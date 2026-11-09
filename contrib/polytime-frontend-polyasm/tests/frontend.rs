@@ -4,7 +4,7 @@ use ::polytime_core::{
     frontend::Frontend,
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program,
+        Convert, Data, Extension, Hint, Import, Instruction, Label, Program,
         Record, Register, Type, Unary, Value,
     },
     machine::Machine,
@@ -45,7 +45,7 @@ fn test_frontend_translate_rows() {
     // The opcode past the last row, a number past 32 bits, a number past 64
     // bits and a name outside UTF-8, each in the place the program spells it.
     let rows: [&[u8]; 4] = [
-        &[0, 1, 0, 0, 0, 1, 35],
+        &[0, 1, 0, 0, 0, 0, 1, 39],
         &[1, 0x80, 0x80, 0x80, 0x80, 0x10],
         &[
             1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
@@ -78,16 +78,17 @@ fn kind(source: &[u8]) -> String {
     )
 }
 
-/// Answers a program whose record holds every instruction of PolyASM IR.
+/// Answers a program whose record, an extension function, holds every
+/// instruction of PolyASM IR.
 fn program() -> Program {
     let [a, b, c, d] = [0, 1, 2, 3].map(|index| Register {
         index,
         ty: Type::I64,
     });
-    let [x, y] = [4, 5].map(|index| Register {
-        index,
+    let x = Register {
+        index: 4,
         ty: Type::F64,
-    });
+    };
     let [start, end] = [Label(0), Label(1)];
     let access = Access {
         address: b,
@@ -100,10 +101,6 @@ fn program() -> Program {
         offset: 0,
         bytes: Bytes::Two,
         atomic: false,
-    };
-    let matrix = Matrix {
-        address: c,
-        stride: d,
     };
     let body = vec![
         Instruction::Label(start),
@@ -188,6 +185,17 @@ fn program() -> Program {
             expected: c,
             replacement: d,
         },
+        Instruction::Notify {
+            to: a,
+            access,
+            count: c,
+        },
+        Instruction::Wait {
+            to: a,
+            access,
+            expected: c,
+            timeout: d,
+        },
         Instruction::Fence,
         Instruction::GlobalGet { to: x, global: 3 },
         Instruction::GlobalSet { global: 3, from: x },
@@ -203,58 +211,58 @@ fn program() -> Program {
             value: b,
             length: c,
         },
-        Instruction::Exp { to: x, from: y },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
+        Instruction::MemoryInit {
+            segment: 1,
             to: a,
             from: b,
-            count: c,
+            length: c,
         },
-        Instruction::Zip {
-            op: Binary::Copysign,
-            element: Type::F64,
+        Instruction::DataDrop { segment: 1 },
+        Instruction::TableGet {
             to: a,
-            a: b,
-            b: c,
-            count: d,
+            table: 2,
+            index: b,
         },
-        Instruction::Reduce {
-            op: Binary::Max,
-            to: x,
+        Instruction::TableSet {
+            table: 2,
+            index: b,
             from: a,
-            count: b,
         },
-        Instruction::Dot {
-            to: x,
-            a,
-            b,
+        Instruction::TableSize { to: a, table: 2 },
+        Instruction::TableGrow {
+            to: a,
+            table: 2,
+            value: b,
             count: c,
         },
-        Instruction::Axpy {
-            alpha: x,
-            x: a,
-            y: b,
+        Instruction::TableFill {
+            table: 2,
+            to: a,
+            value: b,
             count: c,
         },
-        Instruction::Gemm(Gemm {
-            element: Type::F64,
-            rows: a,
-            columns: b,
-            depth: c,
-            a: matrix,
-            b: matrix,
-            c: matrix,
-        }),
-        Instruction::Softmax {
-            element: Type::F32,
+        Instruction::TableCopy {
+            table: 2,
+            source: 3,
             to: a,
             from: b,
             count: c,
         },
+        Instruction::TableInit {
+            table: 2,
+            segment: 4,
+            to: a,
+            from: b,
+            count: c,
+        },
+        Instruction::ElemDrop { segment: 4 },
     ];
     let record = Record {
         name: "every".into(),
+        extension: Some(Extension {
+            namespace: "vector".into(),
+            name: "every".into(),
+        }),
         parameters: vec![a, x],
         results: vec![Type::I64, Type::F64],
         body,
@@ -279,6 +287,9 @@ fn program() -> Program {
             at: 1 << 20,
             bytes: b"polyasm".to_vec(),
         }],
+        segments: vec![Vec::new(), b"segment".to_vec()],
+        tables: vec![vec![0, u32::MAX]],
+        elements: vec![vec![0], vec![u32::MAX, 0]],
         hints: vec![Hint {
             record: 0,
             call: 0,

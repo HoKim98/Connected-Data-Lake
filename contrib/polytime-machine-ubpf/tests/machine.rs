@@ -6,8 +6,8 @@ use ::polytime_core::{
     consts::PAGE,
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Instruction, Label, Matrix, Program,
-        Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Instruction, Label, Program, Record, Register,
+        Type, Unary, Value,
     },
     machine::{Capabilities, Environment, Machine},
     plugin::Plugin,
@@ -27,17 +27,14 @@ type Spelled<T> = (Binary, fn(T, T) -> T);
 fn test_machine_capabilities() {
     // The machine spells what the eBPF Machine spells and demands zero
     // attributes, its run keeping every access inside the guest state.
-    let spells = Families::ATOMIC
-        | Families::DIVIDE
-        | Families::GROW
-        | Families::MEMORY
-        | Families::ARRAY
-        | Families::MATRIX;
+    let spells =
+        Families::ATOMIC | Families::DIVIDE | Families::GROW | Families::MEMORY;
     let capabilities = Capabilities {
         spells,
         accelerates: Families::empty(),
         demands: Attributes::empty(),
         architecture: Architecture::Ebpf,
+        extensions: &[],
     };
     assert_eq!(UbpfMachine::default().capabilities(), capabilities);
     assert_eq!(EbpfMachine::default().capabilities().spells, spells);
@@ -713,102 +710,6 @@ fn test_machine_bulk() {
 }
 
 #[test]
-fn test_machine_arrays() {
-    // Each operation over arrays runs through the base instructions of its
-    // default body.
-    let narrow = |index| self::register(index, Type::I32);
-    let address = |index, at| self::constant(narrow(index), Value::I32(at));
-    let data = self::bytes(&[1, 2, 3, 4, 10, 20, 30, 40]);
-    let body = vec![
-        address(0, 32),
-        address(1, 0),
-        address(2, 4),
-        Instruction::Map {
-            op: Unary::Popcnt,
-            element: Type::I32,
-            to: narrow(0),
-            from: narrow(1),
-            count: narrow(2),
-        },
-    ];
-    let (memory, _) = self::over(data.clone(), body, Vec::new());
-    assert_eq!(self::lanes(&memory[32..48]), [1, 1, 2, 1]);
-    let body = vec![
-        address(0, 32),
-        address(1, 0),
-        address(2, 16),
-        address(3, 4),
-        Instruction::Zip {
-            op: Binary::Mul,
-            element: Type::I32,
-            to: narrow(0),
-            a: narrow(1),
-            b: narrow(2),
-            count: narrow(3),
-        },
-    ];
-    let (memory, _) = self::over(data.clone(), body, Vec::new());
-    assert_eq!(self::lanes(&memory[32..48]), [10, 40, 90, 160]);
-    let body = vec![
-        address(0, 100),
-        address(1, 16),
-        address(2, 4),
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: narrow(0),
-            from: narrow(1),
-            count: narrow(2),
-        },
-        address(3, 1),
-        address(4, 0),
-        Instruction::Dot {
-            to: narrow(3),
-            a: narrow(4),
-            b: narrow(1),
-            count: narrow(2),
-        },
-        address(5, 3),
-        Instruction::Axpy {
-            alpha: narrow(5),
-            x: narrow(4),
-            y: narrow(1),
-            count: narrow(2),
-        },
-    ];
-    let (memory, answers) =
-        self::over(data.clone(), body, vec![narrow(0), narrow(3)]);
-    assert_eq!(answers, [Value::I32(200), Value::I32(301)]);
-    assert_eq!(self::lanes(&memory[16..32]), [13, 26, 39, 52]);
-    let matrix = |address, stride| Matrix {
-        address: narrow(address),
-        stride: narrow(stride),
-    };
-    let body = vec![
-        address(0, 2),
-        address(1, 2),
-        address(2, 3),
-        address(3, 64),
-        address(4, 3),
-        address(5, 96),
-        address(6, 2),
-        address(7, 128),
-        Instruction::Gemm(Gemm {
-            element: Type::I32,
-            rows: narrow(0),
-            columns: narrow(1),
-            depth: narrow(2),
-            a: matrix(3, 4),
-            b: matrix(5, 6),
-            c: matrix(7, 6),
-        }),
-    ];
-    let mut data = vec![0; 64];
-    data.extend(self::bytes(&[1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12]));
-    let (memory, _) = self::over(data, body, Vec::new());
-    assert_eq!(self::lanes(&memory[128..144]), [58, 64, 139, 154]);
-}
-
-#[test]
 fn test_machine_context() {
     // The entry takes its one argument as the context in r1, zero where the
     // caller passes none.
@@ -983,8 +884,8 @@ fn test_machine_open_close() {
 
 #[test]
 fn test_machine_unsupported() {
-    // Floats, imports and calls through a register lie outside eBPF, and the
-    // compilation stops there.
+    // Floats, tables, imports and calls through a register lie outside eBPF,
+    // and the compilation stops there.
     let float = self::register(0, Type::F32);
     let narrow = self::register(1, Type::I32);
     let rows = [
@@ -994,9 +895,9 @@ fn test_machine_unsupported() {
             a: float,
             b: float,
         },
-        Instruction::Exp {
-            to: float,
-            from: float,
+        Instruction::TableSize {
+            to: narrow,
+            table: 0,
         },
         Instruction::Host {
             import: 0,
@@ -1057,11 +958,6 @@ fn bits(value: Value) -> u64 {
         Value::I32(bits) | Value::F32(bits) => u64::from(bits),
         Value::I64(bits) | Value::F64(bits) => bits,
     }
-}
-
-/// Answers the little-endian bytes of `lanes`.
-fn bytes(lanes: &[u32]) -> Vec<u8> {
-    lanes.iter().flat_map(|lane| lane.to_le_bytes()).collect()
 }
 
 /// Answers the values that the comparisons `ops` over `a` and `b` answer.
@@ -1127,12 +1023,6 @@ fn enter(
     (machine, entered.map(|()| results))
 }
 
-/// Answers the 32-bit lanes of `bytes`.
-fn lanes(bytes: &[u8]) -> Vec<u32> {
-    let (lanes, _) = bytes.as_chunks::<4>();
-    lanes.iter().map(|lane| u32::from_le_bytes(*lane)).collect()
-}
-
 /// Runs the entry of `body` over linear memory that holds `data` from address
 /// 0, and answers linear memory and the values it returns from `values`.
 fn over(
@@ -1165,6 +1055,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

@@ -382,6 +382,28 @@ impl State {
         body: &[u8],
         local: bool,
     ) -> Result<Value> {
+        // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계."
+        // "상대방이 나와 같은 버전을 사용하고 있으므로 호환성을 챙겨야 할
+        // 이유가 전혀 없음을 항상 가정한다."
+        // The generic relay forwards this identity probe only inside the
+        // account's token bucket, so a relay-registered account credential
+        // names the caller. A federated access token carries no registered
+        // account here and continues through the account owner below.
+        #[cfg(feature = "relay")]
+        if method == "GET"
+            && path == crate::relay::tunnel::consts::IDENTITY_PATH
+        {
+            let subject = token.to_string();
+            let registered = self
+                .ledger
+                .read(move |ledger| Ok(ledger.relay_registered(&subject)))
+                .await?;
+            if registered {
+                return Ok(serde_json::to_value(
+                    self.identity.info().await,
+                )?);
+            }
+        }
         let user = self.principal(token, local).await?;
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
         // 서브시스템이기도 하다."
@@ -574,6 +596,116 @@ impl State {
         }
         settings.config.validate()?;
         Ok(settings)
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라. 무중단 배포에는 마운트나 VPN, 원격 접속 등
+    // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+    // The resident this process succeeds handed over its mount sessions and
+    // running drivers. Each driver reconnects with its original credentials.
+    #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+    async fn adopt(&self, adoption: &str) -> Result<()> {
+        let mounts::Adoption { sessions, mounts } =
+            serde_json::from_str(adoption)?;
+        let settings = self.configured(None, false).await?;
+        let mut result = Ok(());
+        for adopted in sessions {
+            // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
+            // The handed session names its source resource. A volume query
+            // here would wait on the handed volume, whose driver waits for
+            // this resident to serve.
+            if let Some(resource) = adopted.resource().cloned() {
+                let owner = adopted.owner().clone();
+                self.ledger
+                    .update(move |ledger| {
+                        ledger
+                            .document(&owner)
+                            .resources
+                            .entry(resource.id.clone())
+                            .or_insert(resource);
+                        Ok(())
+                    })
+                    .await?;
+            }
+            let document = self.ledger.document(adopted.owner()).await?;
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            // Each handed session names its source in the lifecycle log.
+            let location = adopted.location().to_string();
+            let adopted =
+                self.files()?.adopt(&settings, document, adopted).await;
+            if let Err(error) = &adopted
+                && let Some(diagnostics) = &self.settings.diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!("controller adoption {location}: {error}"),
+                    )
+                    .await;
+            }
+            result = result.and(adopted.map(|_| ()));
+        }
+        let adopted = match &self.mounts {
+            Some(owner) => owner.adopt(mounts).await,
+            None => Ok(()),
+        };
+        result.and(adopted)
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라. 무중단 배포에는 마운트나 VPN, 원격 접속 등
+    // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+    // Each owned mount queue drains and leaves this resident, every driver
+    // keeps its volume, and the successor started from the staged package
+    // adopts both. The console streams reconnect to it by themselves.
+    #[cfg(all(windows, feature = "lifecycle"))]
+    async fn succeed(&self, program: &str) -> Result<()> {
+        let subsystems: Vec<String> = serde_json::from_value(
+            serde_json::to_value(&self.settings.subsystems)?,
+        )?;
+        let mut arguments = alloc::vec![format!(
+            "{}={}",
+            crate::consts::ARGUMENT_SUBSYSTEMS,
+            subsystems.join(",")
+        )];
+        let mut result = Ok(());
+        #[cfg(feature = "filesystem")]
+        {
+            let sessions = match &self.files {
+                Some(files) => files.handoff().await.unwrap_or_else(|error| {
+                    result = Err(error);
+                    Vec::new()
+                }),
+                None => Vec::new(),
+            };
+            let mounts = match &self.mounts {
+                Some(owner) => owner.detach().await.unwrap_or_else(|error| {
+                    result = Err(error);
+                    Vec::new()
+                }),
+                None => Vec::new(),
+            };
+            arguments.push(format!(
+                "{}={}",
+                crate::consts::ARGUMENT_ADOPT,
+                serde_json::to_string(&mounts::Adoption { sessions, mounts })?
+            ));
+        }
+        arguments.push(crate::consts::COMMAND_DAEMON.into());
+        let arguments =
+            arguments.iter().map(String::as_str).collect::<Vec<_>>();
+        let spawned = self
+            .settings
+            .processes
+            .spawn(
+                program,
+                &arguments,
+                &self.settings.state.to_string_lossy(),
+                "",
+                "",
+            )
+            .await;
+        result.and(spawned.map(|_| ()))
     }
 
     #[cfg(feature = "inventory")]
@@ -1054,6 +1186,7 @@ impl State {
                     location,
                     value["path"].as_str().unwrap_or_default(),
                     value["readOnly"].as_bool().unwrap_or(false),
+                    false,
                 )
                 .await;
         }
@@ -1994,6 +2127,7 @@ pub(crate) async fn serve(
     #[cfg(any(windows, target_os = "linux"))]
     listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
+    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
 ) -> Result<()> {
     // 교시: "wasm-direct-core task spawn + pipe2 로"
     serve_owned(
@@ -2003,6 +2137,8 @@ pub(crate) async fn serve(
         listener,
         #[cfg(feature = "lifecycle")]
         updates,
+        #[cfg(all(windows, feature = "lifecycle"))]
+        adoption,
     )
     .await
 }
@@ -2013,6 +2149,7 @@ async fn serve_owned(
     #[cfg(any(windows, target_os = "linux"))]
     listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
+    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
@@ -2294,6 +2431,24 @@ async fn serve_owned(
         Some(commands) => Some(commands.start(state.clone()).await?),
         None => None,
     };
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // The handed mounts belong to this resident before its listener accepts
+    // their drivers' reconnection.
+    #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+    if let Some(adoption) = adoption
+        && let Err(error) = state.adopt(&adoption).await
+        && let Some(diagnostics) = &state.settings.diagnostics
+    {
+        let _ = diagnostics
+            .write(
+                crate::platform::DiagnosticLevel::Error,
+                format_args!("controller adoption: {error}"),
+            )
+            .await;
+    }
+    #[cfg(all(windows, feature = "lifecycle", not(feature = "filesystem")))]
+    let _ = adoption;
     let request_work = request_commands.start(state.clone()).await?;
     let enrollment_work = enrollment_commands.start(state.clone()).await?;
     let workspace_work = workspace_commands.start(state.clone()).await?;
@@ -2526,9 +2681,32 @@ async fn serve_owned(
         // Mount drivers finish their queues while every accepted connection
         // and owner remains open, before any other owner can delay the stop.
         phase!("mounts");
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // A release that changes the resident executable names its
+        // successor; this stop then hands the mounts over in place of
+        // removing them.
+        #[cfg(all(windows, feature = "lifecycle"))]
+        let successor = match &state.updates {
+            Some(updates) => updates
+                .read()
+                .await
+                .ok()
+                .and_then(|release| release.successor),
+            None => None,
+        };
+        #[cfg(not(all(windows, feature = "lifecycle")))]
+        let successor: Option<String> = None;
+        #[cfg(all(windows, feature = "lifecycle"))]
+        if let Some(program) = &successor {
+            phase!("successor");
+            owners_closed = owners_closed.and(state.succeed(program).await);
+        }
         #[cfg(feature = "filesystem")]
         if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
-            owners_closed = owners_closed.and(mounts.close().await);
+            if successor.is_none() {
+                owners_closed = owners_closed.and(mounts.close().await);
+            }
             owners_closed = owners_closed.and(work.busy_join().await);
         }
         phase!("registrations");

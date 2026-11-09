@@ -1,8 +1,12 @@
 //! Decodes selected PNG images into model inputs inside a WebAssembly guest.
 
+#![no_std]
+#![feature(core_float_math)]
 #![feature(type_alias_impl_trait)]
 
-use std::io::Cursor;
+extern crate alloc;
+
+use alloc::{vec, vec::Vec};
 
 use wasm_direct_core::{
     builtins::{clock, socket},
@@ -21,28 +25,23 @@ struct Pixels {
 
 /// Decodes PNG palette, grayscale, RGB, and alpha-bearing inputs.
 fn decode(input: &[u8]) -> Result<Pixels> {
-    let mut decoder = png::Decoder::new(Cursor::new(input));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info().map_err(|_| ErrorKind::InvalidData)?;
-    let length = reader.output_buffer_size().ok_or(ErrorKind::InvalidData)?;
-    let mut bytes = vec![0; length];
-    let info = reader
-        .next_frame(&mut bytes)
+    let header = minipng::decode_png_header(input)
         .map_err(|_| ErrorKind::InvalidData)?;
-    let channels = match info.color_type {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-        png::ColorType::Indexed => return Err(ErrorKind::InvalidData.into()),
-    };
-    bytes.truncate(info.buffer_size());
+    let mut bytes = vec![0; header.required_bytes_rgba8bpc()];
+    let mut image = minipng::decode_png(input, &mut bytes)
+        .map_err(|_| ErrorKind::InvalidData)?;
+    image
+        .convert_to_rgba8bpc()
+        .map_err(|_| ErrorKind::InvalidData)?;
+    let width =
+        usize::try_from(header.width()).map_err(|_| ErrorKind::InvalidData)?;
+    let height =
+        usize::try_from(header.height()).map_err(|_| ErrorKind::InvalidData)?;
+    bytes.truncate(4 * width * height);
     Ok(Pixels {
-        width: usize::try_from(info.width)
-            .map_err(|_| ErrorKind::InvalidData)?,
-        height: usize::try_from(info.height)
-            .map_err(|_| ErrorKind::InvalidData)?,
-        channels,
+        width,
+        height,
+        channels: 4,
         bytes,
     })
 }
@@ -67,7 +66,8 @@ fn coordinate(
         .clamp(0.0, (source - 1).to_f32_rounded());
     // SAFETY: `value` is finite and lies in `[0, source - 1]`, so its floor
     // fits `usize`.
-    let lower = unsafe { value.floor().to_int_unchecked::<usize>() };
+    let lower =
+        unsafe { core::f32::math::floor(value).to_int_unchecked::<usize>() };
     (
         lower,
         (lower + 1).min(source - 1),
@@ -91,7 +91,9 @@ fn image(pixels: &Pixels, width: usize, height: usize, output: &mut Vec<u8>) {
                 let value = (upper * (1.0 - fy) + lower * fy).clamp(0.0, 255.0);
                 // SAFETY: `value` is finite and lies in `[0, 255]`, so its
                 // rounding fits `u8`.
-                output.push(unsafe { value.round().to_int_unchecked::<u8>() });
+                output.push(unsafe {
+                    core::f32::math::round(value).to_int_unchecked::<u8>()
+                });
                 tensor[channel * count + y * width + x] = value / 255.0;
             }
         }

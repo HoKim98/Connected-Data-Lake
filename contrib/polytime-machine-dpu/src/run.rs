@@ -418,7 +418,7 @@ impl<'a> Run<'a> {
         write: bool,
     ) -> Result<&mut [u8]> {
         let count = u64::from(bytes.count());
-        if address % count != 0 {
+        if !address.is_multiple_of(count) {
             bail!(
                 Interrupted,
                 "{count} bytes at {address:#x} lie off their alignment"

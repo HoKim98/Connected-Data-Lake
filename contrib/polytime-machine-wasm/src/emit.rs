@@ -10,17 +10,18 @@
 //! whose table leaves the blocks up to that segment. An address takes the
 //! width of linear memory: a 32-bit value widens with zero bits into a memory
 //! of 64-bit addresses, and a 64-bit count holds at most `u32::MAX` in a
-//! memory of 32-bit addresses. The loops of the array and matrix
-//! instructions hold zero transfers of the record.
+//! memory of 32-bit addresses. The record of a function of the matrix set
+//! writes its engine, whose loops hold zero transfers of the record.
 
 use ::alloc::vec::Vec;
 use ::core::{fmt::Debug, iter::once};
 use ::polyasm_format::Bytecode;
+use ::polyasm_plugin_matrix as matrix;
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Gemm, Label, Register,
-        Type, Unary, Value,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Extension, Label,
+        Record, Register, Type, Unary, Value,
     },
     machine::Emitter,
 };
@@ -36,16 +37,16 @@ use crate::{
         ATOMIC_STORE, BINARY, BLOCK, BR, BR_IF, BR_TABLE, CALL, CALL_INDIRECT,
         COMPARE, CONSTS, CONVERSIONS, EMPTY, END, EXTEND_S, EXTEND_U, FENCE,
         FORMS, GLOBAL_GET, GLOBAL_SET, I32_AND, I32_EQZ, I32_OR, I64_EQZ, IF,
-        LANE_BINARY, LANE_PRODUCTS, LANE_UNARY, LANES, LE_U, LOCAL_GET,
-        LOCAL_SET, LOOP, LT_U, MEMORY_COPY, MEMORY_FILL, MEMORY_GROW,
-        MEMORY_SIZE, MUL, PADDED, PRODUCTS, RETURN, SELECT, SPLAT, SUB, UNARY,
-        UNREACHABLE, V128, V128_LOAD, V128_STORE, VALUES, VECTOR, WRAP,
+        LANE_PRODUCTS, LANES, LE_U, LOCAL_GET, LOCAL_SET, LOOP, LT_U,
+        MEMORY_COPY, MEMORY_FILL, MEMORY_GROW, MEMORY_SIZE, MUL, PADDED,
+        PRODUCTS, RETURN, SELECT, SPLAT, SUB, UNARY, UNREACHABLE, V128,
+        V128_LOAD, V128_STORE, VALUES, VECTOR, WRAP,
     },
     ordinal,
 };
 
 /// Writes every instruction as WebAssembly over the locals of the open
-/// record, `Exp` through its default body.
+/// record, and the record of each function of the matrix set as its engine.
 impl Emitter for WasmMachine {
     fn register(&mut self, ty: Type) -> Register {
         let index = self.text.registers;
@@ -404,107 +405,47 @@ impl Emitter for WasmMachine {
         Ok(())
     }
 
-    fn emit_map(
+    fn emit_extension(
         &mut self,
-        op: Unary,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
+        extension: &Extension,
+        record: &Record,
     ) -> Result<()> {
-        let code = self::spelled(&UNARY, op, element)?;
-        let [target, source, left] = [to, from, count].map(|r| self.copy(r));
-        if let Some(lane) = self::opcode(&LANE_UNARY, op, element) {
-            let guard = |machine: &mut Self| machine.apart(&[(target, source)]);
-            self.vectors(element, left, &[target, source], guard, |machine| {
-                machine.at(LOCAL_GET, target);
-                machine.at(LOCAL_GET, source);
-                machine.whole(V128_LOAD);
-                machine.vector(lane);
-                machine.whole(V128_STORE);
-                Ok(())
-            })?;
-        }
-        let size = self.constant(u64::from(element.bytes().count()));
-        self.turns(left, 1, &[(target, size), (source, size)], |machine| {
-            machine.at(LOCAL_GET, target);
-            machine.at(LOCAL_GET, source);
-            machine.element(element, false)?;
-            machine.put(&[code]);
-            if op == Unary::Eqz && element == Type::I64 {
-                machine.put(&[EXTEND_U]);
+        let operands = record.parameters.as_slice();
+        match self::accelerated(extension) {
+            Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
+            Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
+            Some(matrix::Name::GemmI32) => self.gemm(Type::I32, operands),
+            Some(matrix::Name::DotI64) => self.dot(Type::I64, operands),
+            Some(matrix::Name::AxpyI64) => self.axpy(Type::I64, operands),
+            Some(matrix::Name::GemmI64) => self.gemm(Type::I64, operands),
+            Some(matrix::Name::DotF32) => self.dot(Type::F32, operands),
+            Some(matrix::Name::AxpyF32) => self.axpy(Type::F32, operands),
+            Some(matrix::Name::GemmF32) => self.gemm(Type::F32, operands),
+            Some(matrix::Name::DotF64) => self.dot(Type::F64, operands),
+            Some(matrix::Name::AxpyF64) => self.axpy(Type::F64, operands),
+            Some(matrix::Name::GemmF64) => self.gemm(Type::F64, operands),
+            None => {
+                let Extension { namespace, name } = extension;
+                bail!(
+                    Unsupported,
+                    "{namespace}.{name} lies outside this machine"
+                )
             }
-            machine.element(element, true)
-        })
-    }
-
-    fn emit_zip(
-        &mut self,
-        op: Binary,
-        element: Type,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    ) -> Result<()> {
-        let code = self::spelled(&BINARY, op, element)?;
-        let [target, x, y, left] = [to, a, b, count].map(|r| self.copy(r));
-        if let Some(lane) = self::opcode(&LANE_BINARY, op, element) {
-            let pairs = [(target, x), (target, y)];
-            let guard = |machine: &mut Self| machine.apart(&pairs);
-            self.vectors(element, left, &[target, x, y], guard, |machine| {
-                machine.at(LOCAL_GET, target);
-                machine.at(LOCAL_GET, x);
-                machine.whole(V128_LOAD);
-                machine.at(LOCAL_GET, y);
-                machine.whole(V128_LOAD);
-                machine.vector(lane);
-                machine.whole(V128_STORE);
-                Ok(())
-            })?;
         }
-        let size = self.constant(u64::from(element.bytes().count()));
-        let cursors = [(target, size), (x, size), (y, size)];
-        self.turns(left, 1, &cursors, |machine| {
-            machine.at(LOCAL_GET, target);
-            machine.at(LOCAL_GET, x);
-            machine.element(element, false)?;
-            machine.at(LOCAL_GET, y);
-            machine.element(element, false)?;
-            machine.put(&[code]);
-            machine.element(element, true)
-        })
     }
+}
 
-    fn emit_reduce(
-        &mut self,
-        op: Binary,
-        to: Register,
-        from: Register,
-        count: Register,
-    ) -> Result<()> {
-        let code = self::spelled(&BINARY, op, to.ty)?;
-        let [source, left] = [from, count].map(|r| self.copy(r));
-        let size = self.constant(u64::from(to.ty.bytes().count()));
-        self.turns(left, 1, &[(source, size)], |machine| {
-            machine.get(to);
-            machine.at(LOCAL_GET, source);
-            machine.element(to.ty, false)?;
-            machine.put(&[code]);
-            machine.set(to);
-            Ok(())
-        })
-    }
-
-    fn emit_dot(
-        &mut self,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    ) -> Result<()> {
-        let ty = to.ty;
-        let [x, y, left] = [a, b, count].map(|r| self.copy(r));
+impl WasmMachine {
+    /// Writes the engine of the dot product of the slices of `operands` over
+    /// `ty` elements, summing the products in order as the fallback body
+    /// does.
+    fn dot(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [a, a_count, b, b_count] = self::operands(operands)?;
+        let to = self.register(ty);
+        self.literal(ty, 0);
+        self.set(to);
+        let [x, y] = [a, b].map(|r| self.copy(r));
+        let left = self.least(a_count, b_count);
         let size = self.constant(u64::from(ty.bytes().count()));
         self.turns(left, 1, &[(x, size), (y, size)], |machine| {
             machine.get(to);
@@ -515,18 +456,17 @@ impl Emitter for WasmMachine {
             machine.put(&PRODUCTS[ordinal(ty)]);
             machine.set(to);
             Ok(())
-        })
+        })?;
+        self.emit_return(&[to])
     }
 
-    fn emit_axpy(
-        &mut self,
-        alpha: Register,
-        x: Register,
-        y: Register,
-        count: Register,
-    ) -> Result<()> {
-        let ty = alpha.ty;
-        let [source, target, left] = [x, y, count].map(|r| self.copy(r));
+    /// Writes the engine of `axpy` over the scalar and the slices of
+    /// `operands` of `ty` elements, in vectors of 128 bits where the turns
+    /// of a vector read elements no turn writes before.
+    fn axpy(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [alpha, x, x_count, y, y_count] = self::operands(operands)?;
+        let [source, target] = [x, y].map(|r| self.copy(r));
+        let left = self.least(x_count, y_count);
         let guard = |machine: &mut Self| machine.apart(&[(target, source)]);
         self.vectors(ty, left, &[source, target], guard, |machine| {
             let [mul, add] = LANE_PRODUCTS[ordinal(ty)];
@@ -552,33 +492,58 @@ impl Emitter for WasmMachine {
             machine.get(alpha);
             machine.put(&PRODUCTS[ordinal(ty)]);
             machine.element(ty, true)
-        })
+        })?;
+        self.emit_return(&[])
     }
 
-    fn emit_gemm(&mut self, gemm: &Gemm) -> Result<()> {
-        let Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        } = *gemm;
+    /// Writes the engine of the product of two matrices of `element` values
+    /// over the shape and the slices of `operands`: each cell sums its depth
+    /// in order, the columns of a row in vectors of 128 bits where the span
+    /// of `c` lies apart from the spans of `a` and `b`. The shape holds six
+    /// words of the address type, and the engine traps where its cells, rows
+    /// or columns reach past their slices.
+    fn gemm(&mut self, element: Type, operands: &[Register]) -> Result<()> {
+        let [shape, a, a_count, b, b_count, c, c_count] =
+            self::operands(operands)?;
+        let width = shape.ty.bytes();
+        let mut fields = [shape; 6];
+        for (offset, field) in
+            (0..).step_by(width.count().into()).zip(&mut fields)
+        {
+            *field = self.register(shape.ty);
+            let access = Access {
+                address: shape,
+                offset,
+                bytes: width,
+                atomic: false,
+            };
+            self.emit_load(*field, access, false)?;
+        }
+        let [rows, columns, depth, a_stride, b_stride, c_stride] = fields;
+        let (cells, sums) =
+            (self.register(Type::I32), self.register(Type::I32));
+        self.emit_unary(Unary::Eqz, cells, rows)?;
+        self.emit_unary(Unary::Eqz, sums, columns)?;
+        self.emit_binary(Binary::Or, cells, cells, sums)?;
+        self.emit_unary(Unary::Eqz, sums, depth)?;
+        self.emit_binary(Binary::Or, sums, sums, cells)?;
+        self.reach(cells, [rows, c_stride, columns, c_count])?;
+        self.reach(sums, [rows, a_stride, depth, a_count])?;
+        self.reach(sums, [depth, b_stride, columns, b_count])?;
         let kind = ordinal(element);
         let size = self.constant(u64::from(element.bytes().count()));
-        let operands = [a.address, b.address, c.address, rows, columns, depth];
+        let operands = [a, b, c, rows, columns, depth];
         let [row, column, out, rows, columns, depth] =
             operands.map(|r| self.copy(r));
         let [line_a, line_b, line_c] =
-            [a.stride, b.stride, c.stride].map(|r| {
+            [a_stride, b_stride, c_stride].map(|r| {
                 self.index(r);
                 self.at(LOCAL_GET, size);
                 self.arith(MUL);
                 self.fresh()
             });
-        // the vectors keep the answers of the default body where c lies apart
-        // from a and b
+        // the vectors keep the answers of the fallback body where c lies
+        // apart from a and b
         let end_c = self.end(out, [rows, line_c], [columns, size]);
         let end_a = self.end(row, [rows, line_a], [depth, size]);
         let end_b = self.end(column, [depth, line_b], [columns, size]);
@@ -639,73 +604,57 @@ impl Emitter for WasmMachine {
                 machine.at(LOCAL_GET, sum);
                 machine.element(element, true)
             })
-        })
-    }
-
-    fn emit_softmax(
-        &mut self,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
-    ) -> Result<()> {
-        let sub = self::spelled(&BINARY, Binary::Sub, element)?;
-        let div = self::spelled(&BINARY, Binary::Div, element)?;
-        let [_, add] = PRODUCTS[ordinal(element)];
-        let least = match element {
-            Type::F64 => f64::NEG_INFINITY.to_bits(),
-            _ => u64::from(f32::NEG_INFINITY.to_bits()),
-        };
-        let peak = self.register(element);
-        self.literal(element, least);
-        self.set(peak);
-        self.emit_reduce(Binary::Max, peak, from, count)?;
-        let (total, item) = (self.register(element), self.register(element));
-        self.literal(element, 0);
-        self.set(total);
-        let [target, source, left] = [to, from, count].map(|r| self.copy(r));
-        let size = self.constant(u64::from(element.bytes().count()));
-        self.turns(left, 1, &[(source, size), (target, size)], |machine| {
-            machine.at(LOCAL_GET, source);
-            machine.element(element, false)?;
-            machine.get(peak);
-            machine.put(&[sub]);
-            machine.set(item);
-            machine.emit_exp(item, item)?;
-            machine.get(total);
-            machine.get(item);
-            machine.put(&[add]);
-            machine.set(total);
-            machine.at(LOCAL_GET, target);
-            machine.get(item);
-            machine.element(element, true)
         })?;
-        let [target, left] = [to, count].map(|r| self.copy(r));
-        if let Some(lane) = self::opcode(&LANE_BINARY, Binary::Div, element) {
-            let guard = |machine: &mut Self| machine.literal(Type::I32, 1);
-            self.vectors(element, left, &[target], guard, |machine| {
-                machine.at(LOCAL_GET, target);
-                machine.at(LOCAL_GET, target);
-                machine.whole(V128_LOAD);
-                machine.get(total);
-                machine.vector(SPLAT[ordinal(element)]);
-                machine.vector(lane);
-                machine.whole(V128_STORE);
-                Ok(())
-            })?;
-        }
-        self.turns(left, 1, &[(target, size)], |machine| {
-            machine.at(LOCAL_GET, target);
-            machine.at(LOCAL_GET, target);
-            machine.element(element, false)?;
-            machine.get(total);
-            machine.put(&[div]);
-            machine.element(element, true)
-        })
+        self.emit_return(&[])
     }
-}
 
-impl WasmMachine {
+    /// Answers a fresh local of the address type holding the lesser of the
+    /// counts `a` and `b`.
+    fn least(&mut self, a: Register, b: Register) -> u64 {
+        self.index(a);
+        self.index(b);
+        self.index(a);
+        self.index(b);
+        self.arith(LT_U);
+        self.put(&[SELECT]);
+        self.fresh()
+    }
+
+    /// Writes a trap where `lines` lines of `width` elements, the start of
+    /// each `stride` elements past the one before, reach past `count`
+    /// elements, and `empty` holds zero, at 64 bits.
+    fn reach(
+        &mut self,
+        empty: Register,
+        [lines, stride, width, count]: [Register; 4],
+    ) -> Result<()> {
+        let [lines, stride, width, count] =
+            [lines, stride, width, count].map(|each| self.widened(each));
+        let (last, one) = (self.register(Type::I64), self.register(Type::I64));
+        self.emit_const(one, Value::I64(1))?;
+        self.emit_binary(Binary::Sub, last, lines?, one)?;
+        self.emit_binary(Binary::Mul, last, last, stride?)?;
+        self.emit_binary(Binary::Add, last, last, width?)?;
+        self.emit_binary(Binary::Sub, last, last, one)?;
+        let past = self.register(Type::I32);
+        self.emit_compare(Compare::GeU, past, last, count?)?;
+        self.get(past);
+        self.get(empty);
+        self.put(&[I32_EQZ, I32_AND, IF, EMPTY, UNREACHABLE, END]);
+        Ok(())
+    }
+
+    /// Writes `register` into a fresh 64-bit register, widened with zero
+    /// bits, and answers the register.
+    fn widened(&mut self, register: Register) -> Result<Register> {
+        let to = self.register(Type::I64);
+        match register.ty {
+            Type::I64 => self.emit_move(to, register)?,
+            _ => self.emit_convert(Convert::ExtendU, to, register)?,
+        }
+        Ok(to)
+    }
+
     /// Writes `bytes` into the code of the open record.
     pub(crate) fn put(&mut self, bytes: &[u8]) {
         self.text.code.extend_from_slice(bytes);
@@ -1129,6 +1078,26 @@ impl Text {
         }
         body.push(END);
         Ok(body)
+    }
+}
+
+/// Answers the function of the matrix set `extension` names.
+pub(crate) fn accelerated(extension: &Extension) -> Option<matrix::Name> {
+    let Extension { namespace, name } = extension;
+    match namespace.as_str() {
+        matrix::consts::NAMESPACE => name.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Answers the registers of `operands`, or stops a record whose parameters
+/// differ in count from those of its extension function.
+fn operands<const N: usize>(operands: &[Register]) -> Result<[Register; N]> {
+    match <[Register; N]>::try_from(operands) {
+        Ok(operands) => Ok(operands),
+        Err(_) => {
+            bail!(InvalidInput, "an extension record takes {N} parameters")
+        }
     }
 }
 

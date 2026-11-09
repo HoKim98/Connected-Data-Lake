@@ -4,13 +4,13 @@
 //! One compilation is one run from the entry of the program. At the first
 //! entry into each record the backend asks the placement for a machine with
 //! the attributes the guard establishes, puts every question of the record to
-//! the guard, and expands each complex instruction into the base instructions
-//! of its default body. Each entry then asks the guard for its call depth, and
-//! each step for the steps the run took. A record steps on the environment of
-//! the machine its placement picks, a record the placement leaves to the
-//! stepping form steps on the environment of its caller, and an entry so left
-//! steps on the unit environment of zero memory, globals and imports. A trap
-//! of the guest stops the run with `Interrupted`.
+//! the guard, and expands each bulk move of linear memory into the
+//! instructions of its default body. Each entry then asks the guard for its
+//! call depth, and each step for the steps the run took. A record steps on
+//! the environment of the machine its placement picks, a record the placement
+//! leaves to the stepping form steps on the environment of its caller, and an
+//! entry so left steps on the unit environment of zero memory, globals and
+//! imports. A trap of the guest stops the run with `Interrupted`.
 
 #![feature(core_float_math)]
 #![feature(decl_macro)]
@@ -275,7 +275,7 @@ impl Run<'_, '_> {
                     frame.set(to, grown.unwrap_or(u64::MAX));
                 }
                 // Labels and fences take zero work, and the lowering leaves
-                // zero complex instructions.
+                // zero bulk moves of linear memory.
                 _ => {}
             }
         }
@@ -338,7 +338,7 @@ impl Run<'_, '_> {
             bail!(PermissionDenied, "record {record} stops at {asked:?}")
         }
         // The first pass raises the fresh names above every name of the
-        // record, and the second expands each complex instruction over them.
+        // record, and the second expands each bulk move over them.
         let mut lowering = Lowering::default();
         source.parameters.raise(&mut lowering.above);
         for _ in 0..2 {
@@ -364,7 +364,7 @@ impl Run<'_, '_> {
 
 /// The base body of one record and the machine its placement picks.
 struct Stepped {
-    /// The base instructions, each complex instruction expanded.
+    /// The instructions, each bulk move of linear memory expanded.
     body: Vec<Instruction>,
     /// The step past the label of each number the record names.
     labels: Vec<Option<usize>>,
@@ -413,8 +413,8 @@ impl Frame {
     }
 }
 
-/// The base body of one record: each base instruction as it stands and each
-/// complex instruction as the default body of its method.
+/// The base body of one record: each instruction as it stands and each bulk
+/// move of linear memory as the default body of its method.
 #[derive(Default)]
 struct Lowering {
     /// The base instructions in order.
@@ -634,7 +634,9 @@ fn put(bytes: &mut [u8], bits: u64) {
 /// Answers every question one instruction puts to the guard.
 fn questions(instruction: &Instruction) -> impl Iterator<Item = Asked<'_>> {
     let (read, write) = match *instruction {
-        Instruction::Load { ref access, .. } => (Some(access), None),
+        Instruction::Load { ref access, .. }
+        | Instruction::Notify { ref access, .. }
+        | Instruction::Wait { ref access, .. } => (Some(access), None),
         Instruction::Store { ref access, .. } => (None, Some(access)),
         Instruction::Atomic { ref access, .. }
         | Instruction::Exchange { ref access, .. } => {
@@ -740,9 +742,9 @@ macro rows($(
     $method:ident $variant:ident $(($item:ident: $item_ty:ty))?
     $({ $($field:ident $(: $field_ty:ty)?),* })?;
 )*) {
-    /// Keeps every base instruction and raises the fresh names above its
-    /// operands; each complex instruction keeps the default body, which
-    /// expands it into base instructions.
+    /// Keeps every instruction and raises the fresh names above its
+    /// operands; each bulk move of linear memory keeps the default body,
+    /// which expands it into the other instructions.
     impl Emitter for Lowering {
         fn register(&mut self, ty: Type) -> Register {
             let index = self.above;

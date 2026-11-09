@@ -7,10 +7,12 @@
 //! `Vec::<u8>::from(&machine)` answers the command image of every record it
 //! closes, in order: each record's ring counts, its command words and its
 //! operand words, little endian. A bulk memory operation runs on the transfer
-//! engine as a `DMA_W` and its `WAIT`, an array and the exponential on the
-//! vector unit as a `LOADSFR`, an `EXEC` of the vector mask and its `WAIT`, and
-//! a matrix on the DPE as the same rows under the DPE mask; `src/arch` branches
-//! name the slices and the EXEC masks of each engine, RNGD first.
+//! engine as a `DMA_W` and its `WAIT`, and the record of a function of the math
+//! or the matrix set runs on its engine: the product of two matrices on the
+//! DPE and every other function on the vector unit, each as the `SETSFR` words
+//! of its register plan, a `LOADSFR` of the Main image, an `EXEC` of the mask
+//! of its unit and its `WAIT`; `src/arch` branches name the PEs of a cluster,
+//! the slices and the EXEC masks of each engine, RNGD first.
 //!
 //! `Environment::enter` runs the stages of a record over linear memory and the
 //! globals of the machine: the device engines write the result the official
@@ -33,6 +35,7 @@ extern crate alloc;
 mod arch;
 mod consts;
 mod emit;
+mod extension;
 mod run;
 mod schedule;
 
@@ -41,7 +44,7 @@ use ::core::mem::take;
 use ::polytime_core::{
     Result,
     consts::PAGE,
-    ir::{Architecture, Instruction, Program, Value},
+    ir::{Architecture, Extension, Instruction, Program, Value},
     machine::{Capabilities, Environment, Machine},
 };
 use ::polytime_machine_polyasm::PolyasmMachine;
@@ -52,7 +55,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     arch::Arch,
-    consts::{ACCELERATES, DEMANDS, SPELLS},
+    consts::{ACCELERATES, DEMANDS, EXTENSIONS, SPELLS},
+    extension::{Engine, Function},
     run::Run,
 };
 
@@ -73,18 +77,22 @@ pub struct RngdMachine {
     open: Option<u32>,
     /// The body of the open record.
     body: Vec<Instruction>,
+    /// The engine of the extension function the open record holds.
+    engine: Option<Engine>,
     /// Linear memory.
     memory: Vec<u8>,
     /// The globals.
     globals: Vec<Value>,
 }
 
-/// The stages of one record: its body, run on the PE core, and its command
-/// image, replayed on the engines.
+/// The stages of one record: its body, run on the PE core, its command
+/// image, replayed on the engines, and the engine of the extension function
+/// it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Lowered {
     body: Vec<Instruction>,
     image: Vec<u8>,
+    engine: Option<Engine>,
 }
 
 /// Lays linear memory, its data and the globals of `program`.
@@ -150,9 +158,10 @@ impl Environment for RngdMachine {
     }
 }
 
-/// The RNGD target, which spells float arithmetic, division, bulk memory, the
-/// exponential, arrays and matrices, accelerates the device families on its
-/// engines, and demands bounded memory and bounded loops.
+/// The RNGD target, which spells float arithmetic, division and bulk memory,
+/// accelerates bulk memory on its transfer engine and the math and the matrix
+/// sets on its vector unit and its DPE, and demands bounded memory and bounded
+/// loops.
 impl Machine for RngdMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -160,7 +169,12 @@ impl Machine for RngdMachine {
             accelerates: ACCELERATES,
             demands: DEMANDS,
             architecture: Architecture::Npu,
+            extensions: EXTENSIONS,
         }
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        Function::of(extension).is_some()
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {
@@ -173,6 +187,7 @@ impl Machine for RngdMachine {
             self.lay(program)?;
         }
         self.body.clear();
+        self.engine = None;
         self.open = Some(record);
         Ok(())
     }
@@ -182,10 +197,17 @@ impl Machine for RngdMachine {
             bail!(InvalidInput, "a close arrives with zero records open")
         };
         self.names.close()?;
-        let body = take(&mut self.body);
-        let image = schedule::image(self.arch, &body);
+        let (body, engine) = (take(&mut self.body), self.engine.take());
+        let image = schedule::image(self.arch, &body, engine.as_ref());
         let bytes = image.len();
-        self.laid.insert(record, Lowered { body, image });
+        self.laid.insert(
+            record,
+            Lowered {
+                body,
+                image,
+                engine,
+            },
+        );
         Ok(bytes)
     }
 }

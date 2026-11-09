@@ -1748,6 +1748,13 @@ function releaseFileSessions() {
   if(view==="files" || desktopSession&&!desktopSession.closed || fileTransfer)return;
   for(const [key,session] of fileSessions)if(session.closed || session.idle){session.close();fileSessions.delete(key);}
 }
+// 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+// The root page opens each local root's file queue and reads its first page,
+// so Open paints that directory from the catalog at once.
+function warmFileRoots() {
+  if(view!=="files" || fileLocation || !nativeController())return;
+  for(const location of fileCatalogItems)if(location.controller===localId && fileOnline(location) && !directoryCatalog.peek(location,"",fileSort))directoryCatalog.read(location,"",false,{...fileSort}).catch(error=>console.warn("Directory read",error));
+}
 // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
 async function releaseFileLocation(location) {
   const pending=[...directoryCatalog.queries].filter(([key])=>{
@@ -2387,6 +2394,7 @@ function renderPage() {
   accountMarkup=accountHTML || "";
   fileMarkup=directoryHTML || "";fileMarkupLocation=directoryLocation;
   fileCatalog.attach($("#file-catalog"),fileCatalogItems,4,catalogFocus);
+  warmFileRoots();
   fileTable.attach($("#file-rows"),fileRows,4,fileFocus);
   inventoryTable.attach($("#inventory-rows"),inventoryRows,inventoryColumns,inventoryFocus);
   dashboards.attach(main,dashboardPage);

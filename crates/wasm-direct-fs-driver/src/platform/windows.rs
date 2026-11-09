@@ -16,11 +16,12 @@ use wasm_direct_core::{
     error::{Error, ErrorKind},
     fd::RawFd,
     futures::future::{Either, select},
-    pipe::TypedTx,
+    pipe::{TypedRx, TypedTx},
     result::Result,
     runtime::LocalRuntime,
     thread::pool::PoolBuilder,
 };
+use wasm_direct_fs_websocket::host::Lifetime;
 use windows_sys::Win32::{
     Foundation::{
         ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_DIR_NOT_EMPTY,
@@ -607,6 +608,7 @@ pub async fn run(
     mountpoint: &str,
     control: Option<&str>,
     owner: Option<u32>,
+    lifetime: &TypedRx<Lifetime>,
 ) -> Result<()> {
     let owner = crate::lifetime::Owner::open(owner)?;
     // 교시: "wasm-direct-fs 마운트 시 OS 브라우저에서 표시할 때도
@@ -707,15 +709,12 @@ pub async fn run(
         let _icon = icon::Registration::install(icon_root, mountpoint).await?;
         let _eject = eject::Registration::install(mountpoint)?;
         let control = async {
+            let Some(control) = control else {
+                return core::future::pending().await;
+            };
+            let path = wasm_direct_core::path::PathBuf::try_from(control)?;
             loop {
                 builtins::time::sleep(CONTROL_INTERVAL).await?;
-                if owner.stopped() {
-                    return Ok(());
-                }
-                let Some(control) = control else {
-                    continue;
-                };
-                let path = wasm_direct_core::path::PathBuf::try_from(control)?;
                 match wasm_direct_core::fs::read(&path).await {
                     Ok(_) => return Ok(()),
                     Err(error) if *error.kind() == ErrorKind::NotFound => (),
@@ -723,11 +722,51 @@ pub async fn run(
                 }
             }
         };
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The volume ends within one owner interval of its controller's exit,
+        // so no package process outlives the resident's stop. A queue handoff
+        // pauses this watch until the successor serving that queue becomes
+        // the owner.
+        let parent = async {
+            let mut owner = owner;
+            let mut paused = false;
+            let mut changed = core::pin::pin!(lifetime.next());
+            loop {
+                if !paused && owner.stopped() {
+                    return Ok(());
+                }
+                let tick = core::pin::pin!(builtins::time::sleep(
+                    crate::consts::OWNER_INTERVAL
+                ));
+                match select(changed.as_mut(), tick).await {
+                    Either::Left((event, _)) => {
+                        match event? {
+                            Lifetime::Paused => paused = true,
+                            Lifetime::Resumed(id) => {
+                                if id.is_some() {
+                                    owner = crate::lifetime::Owner::open(id)?;
+                                }
+                                paused = false;
+                            }
+                        }
+                        changed.set(lifetime.next());
+                    }
+                    Either::Right((slept, _)) => slept?,
+                }
+            }
+        };
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
         // A nonempty message keeps the receive pending until ejection.
         let ejected = async { shutdown.rx.next().await.map(|_| ()) };
-        match select(core::pin::pin!(ejected), core::pin::pin!(control)).await {
-            Either::Left((result, _)) | Either::Right((result, _)) => result,
+        let control = core::pin::pin!(control);
+        let parent = core::pin::pin!(parent);
+        match select(core::pin::pin!(ejected), select(control, parent)).await {
+            Either::Left((result, _))
+            | Either::Right((Either::Left((result, _)), _))
+            | Either::Right((Either::Right((result, _)), _)) => result,
         }
     }
     .await;

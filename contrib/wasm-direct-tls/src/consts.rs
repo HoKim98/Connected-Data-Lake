@@ -177,6 +177,8 @@ pub(crate) mod scheme {
     pub(crate) const RSA_PKCS1_SHA384: u16 = 0x0501;
     /// The TLS signature scheme `ecdsa_secp384r1_sha384`.
     pub(crate) const ECDSA_P384_SHA384: u16 = 0x0503;
+    /// The TLS signature scheme `ecdsa_secp521r1_sha512`.
+    pub(crate) const ECDSA_P521_SHA512: u16 = 0x0603;
     /// The TLS signature scheme `rsa_pkcs1_sha512`.
     pub(crate) const RSA_PKCS1_SHA512: u16 = 0x0601;
     /// The TLS signature scheme `rsa_pss_rsae_sha256`, the one an

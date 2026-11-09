@@ -15,7 +15,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     futures::{
         self, FutureExt,
-        future::{Either, select},
+        future::{Either, FusedFuture, select},
     },
     pipe::TypedRx,
     result::Result,
@@ -153,6 +153,13 @@ pub(super) async fn resident(
             };
             let outcome =
                 answer.and_then(|value| Ok(serde_json::from_slice(&value)?));
+            // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
+            // 순서대로 두어야 한다."
+            // A delivered stop ends this resident; its fused receive stays
+            // complete, so no later retry waits on it.
+            if FusedFuture::is_terminated(&*stop) {
+                break;
+            }
             match outcome {
                 Ok(Outcome::Stopped) => break,
                 Ok(Outcome::Reconnect) => continue,
@@ -238,14 +245,14 @@ pub fn wasm_direct_controller_relay<'a>(
             },
         )
         .await?;
-        let result = async {
+        let result: Result<bool> = async {
             let mut reported = String::new();
             loop {
                 let connected = {
                     let opening = connect(host, &context);
                     futures::pin_mut!(opening);
                     match select(opening, stop.as_mut()).await {
-                        Either::Right((_, opening)) => {
+                        Either::Right((shutdown, opening)) => {
                             // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
                             // 통해서만 가능하고, 예외는 없다."
                             // Join the admitted open before releasing callback
@@ -253,7 +260,7 @@ pub fn wasm_direct_controller_relay<'a>(
                             if let Ok(client) = opening.await {
                                 let _ = client.close().await;
                             }
-                            return Ok(serde_json::to_vec(&Outcome::Stopped)?);
+                            return Ok(shutdown.unwrap_or(true));
                         }
                         Either::Left((connected, _)) => connected,
                     }
@@ -267,7 +274,8 @@ pub fn wasm_direct_controller_relay<'a>(
                         futures::pin_mut!(serving);
                         match select(serving, stop.as_mut()).await {
                             Either::Right((shutdown, serving)) => {
-                                if shutdown.unwrap_or(true) {
+                                let shutdown = shutdown.unwrap_or(true);
+                                if shutdown {
                                     let _ = link.stop().await;
                                 } else {
                                     let _ = link.retire().await;
@@ -276,9 +284,7 @@ pub fn wasm_direct_controller_relay<'a>(
                                 // every reverse
                                 // stream before the resident reclaims us.
                                 let _ = serving.await;
-                                return Ok(serde_json::to_vec(
-                                    &Outcome::Stopped,
-                                )?);
+                                return Ok(shutdown);
                             }
                             Either::Left((answer, _)) => answer,
                         }
@@ -299,19 +305,23 @@ pub fn wasm_direct_controller_relay<'a>(
                     consts::RETRY_MILLISECONDS,
                 ));
                 futures::pin_mut!(retry);
-                if matches!(
-                    select(retry, stop.as_mut()).await,
-                    Either::Right(_)
-                ) {
-                    return Ok(serde_json::to_vec(&Outcome::Stopped)?);
+                if let Either::Right((shutdown, _)) =
+                    select(retry, stop.as_mut()).await
+                {
+                    return Ok(shutdown.unwrap_or(true));
                 }
             }
         }
         .await;
+        // 교시: "컨트롤러 종료 시 자동으로 제거되도록 하라."
+        // Global Stop seals HTTP first and then closes the account owner.
+        // Ordinary retirement releases only this invocation's lease.
         #[cfg(feature = "accounts")]
-        if let Some(account) = account {
+        if !matches!(result, Ok(true))
+            && let Some(account) = account
+        {
             account.close().await?;
         }
-        result
+        result.and_then(|_| Ok(serde_json::to_vec(&Outcome::Stopped)?))
     })
 }

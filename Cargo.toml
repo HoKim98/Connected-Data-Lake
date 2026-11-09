@@ -27,6 +27,11 @@ members = [
     "contrib/modec",
     "contrib/polyasm",
     "contrib/polyasm-format",
+    "contrib/polyasm-plugin-cipher",
+    "contrib/polyasm-plugin-math",
+    "contrib/polyasm-plugin-matrix",
+    "contrib/polyasm-plugin-operator",
+    "contrib/polyasm-plugin-vector",
     "contrib/polyasm-rust",
     "contrib/polydoom/*",
     "contrib/polylogy",
@@ -123,6 +128,11 @@ fio-sys = { path = "contrib/fio-sys" }
 modec = { path = "contrib/modec" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
+polyasm-plugin-cipher = { path = "contrib/polyasm-plugin-cipher" }
+polyasm-plugin-math = { path = "contrib/polyasm-plugin-math" }
+polyasm-plugin-matrix = { path = "contrib/polyasm-plugin-matrix" }
+polyasm-plugin-operator = { path = "contrib/polyasm-plugin-operator" }
+polyasm-plugin-vector = { path = "contrib/polyasm-plugin-vector" }
 polydoom-engine = { path = "contrib/polydoom/engine" }
 polydoom-pure = { path = "contrib/polydoom/pure" }
 polylogy = { path = "contrib/polylogy", default-features = false }
@@ -371,7 +381,7 @@ arrow-schema = { version = "=58.1", default-features = false }
 parquet = { version = "=58.1", default-features = false }
 
 # for examples :: web-converged-image
-png = { version = "=0.18", default-features = false }
+minipng = { version = "=1.0", default-features = false }
 
 # for services :: db-sql
 cc = { version = "=1.4", default-features = false }

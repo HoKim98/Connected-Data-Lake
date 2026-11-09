@@ -87,6 +87,11 @@ pub(crate) struct Release {
     pub staged_package_version: Option<String>,
     #[serde(skip)]
     pub drivers: Vec<Driver>,
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라."
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub successor: Option<String>,
 }
 
 struct State {
@@ -106,6 +111,11 @@ struct State {
     implementation_package: Option<String>,
     #[cfg(windows)]
     package: Option<String>,
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라."
+    // The staged resident executable that succeeds this process.
+    #[cfg(windows)]
+    successor: Option<String>,
     drivers: Vec<Driver>,
     // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
     // 버전을 확인해 무중단 롤아웃을 한다." The resident interval poll reads
@@ -122,6 +132,10 @@ struct Prepared {
     drivers: Vec<Driver>,
     #[cfg(windows)]
     package: Option<String>,
+    #[cfg(windows)]
+    download: Option<wasm_direct_core::path::PathBuf>,
+    #[cfg(windows)]
+    successor: Option<String>,
 }
 
 impl Updates {
@@ -144,9 +158,27 @@ impl Updates {
             .sha256
             .clone();
         let process = Generation::resident(implementation);
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // A successor resident keeps the registered package identity and
+        // runs the staged package version it was started from.
         #[cfg(windows)]
-        let package = crate::platform::package::Package::current()?
-            .map(|package| package.full_name);
+        let package = crate::platform::package::Package::current()?;
+        #[cfg(windows)]
+        let running = package.as_ref().map(|package| package.running.clone());
+        #[cfg(windows)]
+        if let Some(package) = &package
+            && package.running != package.full_name
+            && let Err(error) = package::allow(&package.running).await
+            && let Some(diagnostics) = &settings.diagnostics
+        {
+            let _ = diagnostics
+                .write(
+                    crate::platform::DiagnosticLevel::Error,
+                    alloc::format!("controller firewall: {error}"),
+                )
+                .await;
+        }
         let state = State {
             #[cfg(windows)]
             runtime: runtime.clone(),
@@ -156,11 +188,13 @@ impl Updates {
             diagnostics: settings.diagnostics.clone(),
             resident: current,
             #[cfg(windows)]
-            resident_package: package.clone(),
+            resident_package: package.map(|package| package.full_name),
             #[cfg(windows)]
-            implementation_package: package.clone(),
+            implementation_package: running.clone(),
             #[cfg(windows)]
-            package,
+            package: running,
+            #[cfg(windows)]
+            successor: None,
             drivers: settings.config.drivers.clone(),
             settings: settings.clone(),
             work: None,
@@ -551,6 +585,8 @@ impl State {
         let active = self.process.clone();
         #[cfg(windows)]
         let package = self.package.clone();
+        #[cfg(windows)]
+        let resident = self.resident.clone();
         // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
         // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
         let operation = move || async move {
@@ -563,20 +599,36 @@ impl State {
             // Stage the package before loading its library so updates add no
             // generation directories to the app data store.
             #[cfg(windows)]
-            let package = if discover {
+            let (package, download) = if discover {
                 package::prepare(&settings, package, &active).await?
             } else {
-                package
+                (package, None)
             };
-            let release = settings
-                .config
-                .drivers
-                .iter()
-                .find(|release| driver::matches(release, KIND))
-                .ok_or(ErrorKind::NotFound)?;
-            let process = if release.sha256.eq_ignore_ascii_case(&current) {
-                None
-            } else {
+            let loaded: Result<(Option<Generation>, Option<String>)> = async {
+                // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트
+                // 기능으로 컨트롤러를 무중단 배포하라."
+                // A changed resident executable carries its own engine; the
+                // successor resident runs both.
+                #[cfg(windows)]
+                if discover
+                    && let Some(successor) = package::resident(
+                        &settings,
+                        package.as_deref(),
+                        &resident,
+                    )
+                    .await?
+                {
+                    return Ok((None, Some(successor)));
+                }
+                let release = settings
+                    .config
+                    .drivers
+                    .iter()
+                    .find(|release| driver::matches(release, KIND))
+                    .ok_or(ErrorKind::NotFound)?;
+                if release.sha256.eq_ignore_ascii_case(&current) {
+                    return Ok((None, None));
+                }
                 #[cfg(windows)]
                 let source = package::engine(
                     package.as_deref().ok_or(ErrorKind::NotFound)?,
@@ -591,13 +643,30 @@ impl State {
                 }
                 .to_string_lossy()
                 .into_owned();
-                Some(Generation::open(&source, &release.sha256).await?)
-            };
+                Ok((
+                    Some(Generation::open(&source, &release.sha256).await?),
+                    None,
+                ))
+            }
+            .await;
+            #[cfg(windows)]
+            if loaded.is_err()
+                && let Some(directory) = &download
+            {
+                let _ = package::remove(directory).await;
+            }
+            let (process, successor) = loaded?;
+            #[cfg(not(windows))]
+            let _ = successor;
             Ok(Prepared {
                 process,
                 drivers: settings.config.drivers,
                 #[cfg(windows)]
                 package,
+                #[cfg(windows)]
+                download,
+                #[cfg(windows)]
+                successor,
             })
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -644,6 +713,86 @@ impl State {
         {
             self.package = prepared.package;
         }
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라. 무중단 배포에는 마운트나 VPN, 원격
+        // 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+        // The resident stops in its handoff form: its mounts and drivers
+        // move to the successor this release names.
+        #[cfg(windows)]
+        if let Some(successor) = prepared.successor
+            && self.successor.is_none()
+        {
+            crate::relay::trace(alloc::format!(
+                "controller successor: {successor}"
+            ));
+            self.successor = Some(successor);
+            let shutdown = self.settings.shutdown.clone();
+            completions.push(Box::pin(async move {
+                let _ = shutdown.request().await;
+            }));
+        }
+        // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가
+        // 끝나면 임시 디렉토리는 폐기되어야 함은 원칙이다."
+        // The selected generation is already active. A core worker removes
+        // the download directory once Windows releases the package file.
+        #[cfg(windows)]
+        if let Some(directory) = prepared.download {
+            let runtime = self.runtime.clone();
+            let diagnostics = self.diagnostics.clone();
+            completions.push(Box::pin(async move {
+                let removed = worker::submit(runtime, move || async move {
+                    package::remove(&directory).await
+                })
+                .await;
+                if let Err(error) = removed
+                    && let Some(diagnostics) = diagnostics
+                {
+                    let _ = diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            alloc::format!("controller rollout: {error}"),
+                        )
+                        .await;
+                }
+            }));
+        }
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A core worker removes the replaced package versions while the
+        // selected generation keeps serving.
+        #[cfg(windows)]
+        if let Some(staged) = self.package.clone() {
+            let keep = [&self.resident_package, &self.implementation_package]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>();
+            let registered = self.resident_package.clone();
+            let runtime = self.runtime.clone();
+            let diagnostics = self.diagnostics.clone();
+            completions.push(Box::pin(async move {
+                let collected = worker::submit(runtime, move || async move {
+                    let keep = keep
+                        .iter()
+                        .map(String::as_str)
+                        .chain([staged.as_str()])
+                        .collect::<Vec<_>>();
+                    package::collect(&staged, &keep, registered.as_deref())
+                        .await
+                })
+                .await;
+                if let Err(error) = collected
+                    && let Some(diagnostics) = diagnostics
+                {
+                    let _ = diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            alloc::format!("controller rollout: {error}"),
+                        )
+                        .await;
+                }
+            }));
+        }
         self.retire(completions);
         Ok(self.release(updated))
     }
@@ -661,6 +810,8 @@ impl State {
             #[cfg(windows)]
             staged_package_version: self.package.clone(),
             drivers: self.drivers.clone(),
+            #[cfg(windows)]
+            successor: self.successor.clone(),
         }
     }
 }

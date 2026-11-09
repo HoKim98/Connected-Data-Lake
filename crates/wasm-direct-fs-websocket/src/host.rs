@@ -67,11 +67,22 @@ impl Connection {
     }
 }
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+// A queue publishes its handoff pause and the owner that serves its next
+// connection. The mounted volume follows that owner's process lifetime.
+#[derive(Clone, Copy)]
+pub enum Lifetime {
+    Paused,
+    Resumed(Option<u32>),
+}
+
 struct Start {
     index: usize,
     connection: Connection,
     ready: TypedTx<(usize, Result<TypedTx<Option<Request>, RawFd>>), RawFd>,
     finished: TypedTx<Result<()>, RawFd>,
+    lifetime: Option<TypedTx<Lifetime, RawFd>>,
 }
 
 struct Request {
@@ -169,6 +180,18 @@ impl Session {
         runtime: RuntimeBuilder,
         connections: Vec<Connection>,
     ) -> Result<Self> {
+        Self::owned(runtime, connections, None).await
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // A mounted volume's owner receives each queue's handoff pause and the
+    // owner that serves its next connection.
+    pub async fn owned(
+        runtime: RuntimeBuilder,
+        connections: Vec<Connection>,
+        lifetime: Option<TypedTx<Lifetime, RawFd>>,
+    ) -> Result<Self> {
         if connections.is_empty() || connections.len() > MAX_QUEUES {
             bail!(InvalidInput, "invalid native filesystem queue count");
         }
@@ -192,6 +215,7 @@ impl Session {
                     connection,
                     ready: ready.tx.detach(),
                     finished: completed.tx.detach(),
+                    lifetime,
                 })
                 .await?;
         }
@@ -367,7 +391,7 @@ async fn bounded<T>(
     }
 }
 
-async fn connect(connection: &Connection) -> Result<Socket> {
+async fn connect(connection: &Connection) -> Result<(Socket, Option<u32>)> {
     let mut socket = Socket::connect(&connection.url).await?;
     let result = async {
         let (mut receiver, sender) = socket.split();
@@ -390,14 +414,21 @@ async fn connect(connection: &Connection) -> Result<Socket> {
         {
             bail!(PermissionDenied, "filesystem queue was not authenticated");
         }
-        Ok(())
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        // The serving resident names itself when it owns this mount.
+        Ok(reply["owner"]
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok()))
     }
     .await;
-    if let Err(error) = result {
-        socket.close().await?;
-        return Err(error);
+    match result {
+        Ok(owner) => Ok((socket, owner)),
+        Err(error) => {
+            socket.close().await?;
+            Err(error)
+        }
     }
-    Ok(socket)
 }
 
 struct Queue {
@@ -502,6 +533,7 @@ async fn run_queue(
     mut socket: Socket,
     connection: Connection,
     requests: &TypedRx<Option<Request>>,
+    lifetime: Option<TypedTx<Lifetime, RawFd>>,
 ) -> Result<()> {
     let request = requests.next().fuse();
     wasm_direct_core::futures::pin_mut!(request);
@@ -568,6 +600,16 @@ async fn run_queue(
                     Event::Received(_, Err(error)) => break Err(error),
                     Event::Received(receiver, Ok(Some(message))) => {
                         if message.text && message.bytes == HANDOFF_REQUEST {
+                            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속
+                            // 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                            // The volume keeps its owner watch paused until
+                            // the successor serves this queue.
+                            if let Some(lifetime) = &lifetime
+                                && let Err(error) =
+                                    lifetime.send(Lifetime::Paused).await
+                            {
+                                break Err(error);
+                            }
                             pausing = true;
                             if active.is_none() {
                                 if let Err(error) =
@@ -609,7 +651,12 @@ async fn run_queue(
                 socket.close().await?;
                 socket = loop {
                     match bounded(CONNECT_SECONDS, connect(&connection)).await {
-                        Ok(socket) => break socket,
+                        Ok((socket, owner)) => {
+                            if let Some(lifetime) = &lifetime {
+                                lifetime.send(Lifetime::Resumed(owner)).await?;
+                            }
+                            break socket;
+                        }
                         Err(_) => {
                             builtins::time::sleep(Duration::from_millis(
                                 RECONNECT_MILLIS,
@@ -645,9 +692,10 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
         connection,
         ready,
         finished,
+        lifetime,
     } = args.signal.next().await?;
     let socket = match bounded(CONNECT_SECONDS, connect(&connection)).await {
-        Ok(socket) => socket,
+        Ok((socket, _)) => socket,
         Err(error) => {
             ready.send((index, Err(error))).await?;
             finished.send(Ok(())).await?;
@@ -667,7 +715,7 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
     // The socket and SQ remain in this worker through their last completion.
-    let result = run_queue(socket, connection, &pair.rx).await;
+    let result = run_queue(socket, connection, &pair.rx, lifetime).await;
     let read = pair.rx.close().await;
     let write = pair.tx.close().await;
     let signal = args.signal.close().await;

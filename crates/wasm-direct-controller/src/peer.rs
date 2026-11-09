@@ -404,22 +404,47 @@ async fn request_stopping(
     body: &[u8],
     cancelled: Option<&crate::shutdown::Signal>,
 ) -> Result<Value> {
-    let authorization = format!("Bearer {token}");
     // 교시: "token 관리는 Ops 의 영역" "이 릴레이는 VPN 홀펀칭
     // 등에도 사용한다."
     // The consumer account selects its opaque relay namespace while the
     // destination controller checks the request's independently issued bearer.
+    let tail = url
+        .strip_prefix(RELAY_ORIGIN)
+        .and_then(|path| path.strip_prefix(RELAY_PATH));
+    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계." The account-credential
+    // identity probe keeps its public relay bearer; every other forwarded peer
+    // call reaches the peer's strong authentication and mints a real token.
+    let forwarded = settings.subsystems.accounts()
+        && tail.is_some_and(|suffix| {
+            suffix.starts_with('/') && !suffix.ends_with(RELAY_IDENTITY)
+        });
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.
+    // 이 정보는 로컬 컨트롤러에 있다."
+    // A relay-forwarded peer call reaches the peer's strong authentication.
+    // The stored refresh token mints a real access token the peer validates;
+    // the derivable account subject never becomes that peer authority.
+    let bearer = if forwarded
+        && wasm_direct_console::oidc::account_hint(token).is_err()
+    {
+        minted_bearer(settings, token).await
+    } else {
+        token.to_string()
+    };
+    let authorization = format!("Bearer {bearer}");
     let namespace = if settings.subsystems.accounts()
-        && url.strip_prefix(RELAY_ORIGIN).is_some_and(|path| {
-            path == RELAY_PATH
-                || path
-                    .strip_prefix(RELAY_PATH)
-                    .is_some_and(|suffix| suffix.starts_with('/'))
+        && tail.is_some_and(|suffix| {
+            suffix.is_empty() || suffix.starts_with('/')
         }) {
-        Some(format!(
-            "Bearer {}",
-            wasm_direct_console::oidc::account_hint(token)?,
-        ))
+        // 교시: "token 관리는 Ops 의 영역으로, 릴레이 서버는 token 값을
+        // 마치 Map<token, Map<key, V>> 에서의 token 취급할 뿐이다."
+        // "상대방이 나와 같은 버전을 사용하고 있으므로 호환성을 챙겨야 할
+        // 이유가 전혀 없음을 항상 가정한다."
+        // The federated access token and the stored account credential name
+        // the same relay namespace. A JWT yields its account hint; the account
+        // credential already is that namespace.
+        let account = wasm_direct_console::oidc::account_hint(&bearer)
+            .unwrap_or_else(|_| token.to_string());
+        Some(format!("Bearer {account}"))
     } else {
         None
     };
@@ -455,6 +480,88 @@ async fn request_stopping(
         );
     }
     Ok(value)
+}
+
+// 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.
+// 이 정보는 로컬 컨트롤러에 있다."
+// The local account link holds the console sign-in refresh token. Each peer
+// call mints a Keycloak access token from it, which the peer validates with
+// the realm keys. A build without stored credentials keeps the account
+// subject, which the peer rejects as a non-JWT bearer.
+#[cfg(feature = "accounts")]
+async fn minted_bearer(settings: &crate::Settings, token: &str) -> String {
+    match mint(settings, token).await {
+        Ok(Some(access)) => access,
+        _ => token.to_string(),
+    }
+}
+
+#[cfg(not(feature = "accounts"))]
+async fn minted_bearer(_settings: &crate::Settings, token: &str) -> String {
+    token.to_string()
+}
+
+// 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+// The stored refresh token mints one access token through eDMA HTTP. Keycloak
+// rotates the refresh token, so the rotated value returns to the account link.
+#[cfg(feature = "accounts")]
+async fn mint(
+    settings: &crate::Settings,
+    account: &str,
+) -> Result<Option<String>> {
+    let Some(preferences) = settings.preferences.as_ref() else {
+        return Ok(None);
+    };
+    let subject = account.to_string();
+    let Some((provider_id, refresh)) = preferences
+        .read(move |state| {
+            Ok(state.federation.links.iter().find_map(|link| {
+                (link.user.sub == subject)
+                    .then(|| link.refresh.clone())
+                    .flatten()
+                    .map(|refresh| (link.provider_id.clone(), refresh))
+            }))
+        })
+        .await?
+    else {
+        return Ok(None);
+    };
+    let selector = provider_id.clone();
+    let Some(provider) = preferences
+        .read(move |state| {
+            Ok(state
+                .federation
+                .providers
+                .iter()
+                .find(|provider| provider.provider_id == selector)
+                .cloned())
+        })
+        .await?
+    else {
+        return Ok(None);
+    };
+    let input = json!({"refresh_token":refresh,"subject":account});
+    let tokens = wasm_direct_console::oidc::refresh(&provider, &input).await?;
+    if let Some(rotated) = tokens["refresh_token"].as_str()
+        && rotated != refresh
+    {
+        let rotated = rotated.to_string();
+        let account = account.to_string();
+        preferences
+            .change(move |state| {
+                if let Some(link) = state
+                    .federation
+                    .links
+                    .iter_mut()
+                    .find(|link| link.user.sub == account)
+                {
+                    link.refresh = Some(rotated);
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(tokens["access_token"].as_str().map(str::to_string))
 }
 
 // 교시: "이 릴레이는 VPN 홀펀칭 등에도 사용한다."

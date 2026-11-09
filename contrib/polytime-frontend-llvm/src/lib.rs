@@ -10,8 +10,12 @@
 //! on, as the code generation of WebAssembly breaks them down, a vector holds
 //! one register per element, the address of a function is its ordinal plus
 //! one, and calls of declarations named `polyasm.<row>` spell the rows of
-//! PolyASM IR beyond the LLVM intrinsics, the ordinals of their operations and
-//! types leading their registers.
+//! PolyASM IR beyond the LLVM intrinsics. An intrinsic beyond the instructions
+//! of WebAssembly reads as the call of its function of the C library, as
+//! WebAssembly calls it. A function whose attributes `polyasm-namespace` and
+//! `polyasm-name` name an extension function becomes the record of that
+//! function, its body the fallback, and the target direction writes such a
+//! record as a weak function with the same attributes.
 //!
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
@@ -44,7 +48,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::bail;
 
-use self::consts::{BINARY, PIPELINE, TYPES, UNARY};
+use self::consts::PIPELINE;
 
 /// The Frontend of LLVM IR.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -95,20 +99,14 @@ impl Frontend for LlvmFrontend {
     }
 }
 
-/// One complex row as a call: the name of its call, the ordinals of its
-/// operations and types, its registers, and the register its answer lands in.
-type Row = (&'static str, Vec<usize>, Vec<Register>, Option<Register>);
+/// One row as a call: the name of its call, its registers, and the register
+/// its answer lands in.
+type Row = (&'static str, Vec<Register>, Register);
 
-complex! {
-    encode, decode, ordinals;
-    MemorySize "memory_size" [] [] => to;
-    MemoryGrow "memory_grow" [] [pages] => to;
-    Map "map" [op: UNARY, element: TYPES] [to, from, count];
-    Zip "zip" [op: BINARY, element: TYPES] [to, a, b, count];
-    Reduce "reduce" [op: BINARY] [to, from, count] -> to;
-    Dot "dot" [] [to, a, b, count] -> to;
-    Axpy "axpy" [] [alpha, x, y, count];
-    Softmax "softmax" [element: TYPES] [to, from, count];
+rows! {
+    encode, decode;
+    MemorySize "memory_size" [] => to;
+    MemoryGrow "memory_grow" [pages] => to;
 }
 
 /// Parses `source`, text or bitcode, into a module of `context`.
@@ -138,70 +136,35 @@ fn pick<T: Copy>(table: &[T], ordinal: usize) -> Result<T> {
     }
 }
 
-/// Answers the register the answer of a call lands in.
-fn answer(answer: Option<Register>) -> Result<Register> {
-    match answer {
-        Some(answer) => Ok(answer),
-        None => bail!(InvalidData, "a row answers into zero registers"),
-    }
-}
-
-/// Answers the move of `from` into `to`.
-const fn copy(to: Register, from: Register) -> Instruction {
-    Instruction::Move { to, from }
-}
-
-/// Writes the functions named first, which spell the call form of each
-/// complex row but `Gemm`, from one row each: the variant, the name of its
-/// call, its fields of operations and types with their tables, its register
-/// fields in the order of the call, and the field its answer lands in, read and
-/// written after `->` and written alone after `=>`.
-macro complex($encode:ident, $decode:ident, $ordinals:ident; $(
-    $variant:ident $name:literal [$($s:ident: $table:ident),*]
-    [$($r:ident),*] $(-> $both:ident)? $(=> $out:ident)?;
+/// Writes the functions named first, which spell the call form of each row
+/// of `polyasm.<row>` from one row each: the variant, the name of its call,
+/// its register fields in the order of the call, and the field its answer
+/// lands in.
+macro rows($encode:ident, $decode:ident; $(
+    $variant:ident $name:literal [$($r:ident),*] => $out:ident;
 )*) {
-    /// Answers the call form of one complex row other than `Gemm`.
+    /// Answers the call form of one row of `polyasm.<row>`.
     fn $encode(row: &Instruction) -> Option<Row> {
         match *row {
-            $(Instruction::$variant { $($s,)* $($r,)* $($out,)? } => {
-                let ordinals = vec![$(self::ordinal(&$table, $s)),*];
-                let answer = [$(Some($both),)? $(Some($out),)? None][0];
-                Some(($name, ordinals, vec![$($r),*], answer))
+            $(Instruction::$variant { $($r,)* $out } => {
+                Some(($name, vec![$($r),*], $out))
             })*
             _ => None,
         }
     }
 
-    /// Answers the count of the ordinals the call of `name` leads with.
-    fn $ordinals(name: &str) -> usize {
-        match name {
-            $($name => <[&str]>::len(&[$(stringify!($s)),*]),)*
-            _ => 0,
-        }
-    }
-
-    /// Answers the complex row the call of `name` over `ordinals` and
-    /// `registers` stands for, its answer landing in `answer`, after the
-    /// move of the field it reads and writes.
+    /// Answers the row the call of `name` over `registers` stands for, its
+    /// answer landing in `answer`.
     fn $decode(
         name: &str,
-        ordinals: &[usize],
         registers: &[Register],
         answer: Option<Register>,
-    ) -> Result<Vec<Instruction>> {
-        let mut rows = Vec::new();
-        match (name, ordinals, registers) {
-            $(($name, &[$($s),*], &[$($r),*]) => {
-                $(let $s = self::pick(&$table, $s)?;)*
-                $(let $out = self::answer(answer)?;)?
-                $(
-                    rows.push(self::copy(self::answer(answer)?, $both));
-                    let $both = self::answer(answer)?;
-                )?
-                rows.push(Instruction::$variant { $($s,)* $($r,)* $($out)? });
+    ) -> Result<Instruction> {
+        match (name, registers, answer) {
+            $(($name, &[$($r),*], Some($out)) => {
+                Ok(Instruction::$variant { $($r,)* $out })
             })*
             _ => bail!(Unsupported, "the row {name} lies outside PolyASM IR"),
         }
-        Ok(rows)
     }
 }

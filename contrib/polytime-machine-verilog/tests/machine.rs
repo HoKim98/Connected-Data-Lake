@@ -4,8 +4,8 @@ use ::polytime_core::{
     backend::{Backend, Compile},
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Import, Instruction, Label, Matrix,
-        Program, Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Import, Instruction, Label, Program, Record,
+        Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -23,19 +23,16 @@ type Compared = (Compare, fn([i64; 2], [u64; 2]) -> bool);
 #[test]
 fn test_machine_capabilities() {
     // The machine spells the integer base, atomics, division, the size of
-    // linear memory and the complex families over integers, demands bounded
-    // memory, and holds zero bytes of memory and zero globals by default.
-    let spells = Families::ATOMIC
-        | Families::DIVIDE
-        | Families::GROW
-        | Families::MEMORY
-        | Families::ARRAY
-        | Families::MATRIX;
+    // linear memory and its bulk moves, demands bounded memory, and holds
+    // zero bytes of memory and zero globals by default.
+    let spells =
+        Families::ATOMIC | Families::DIVIDE | Families::GROW | Families::MEMORY;
     let capabilities = Capabilities {
         spells,
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY,
         architecture: Architecture::Fpga,
+        extensions: &[],
     };
     let mut machine = VerilogMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -738,13 +735,11 @@ fn test_machine_transfers_and_globals() {
 
 #[test]
 fn test_machine_complex() {
-    // Every complex instruction over integers runs the arms of its default
-    // body: zips, maps, folds, dot products, axpy, matrix products, fills and
-    // copies over overlapping ranges both ways.
-    let addresses = [0, 16, 32, 48, 64, 80, 112, 114, 128, 130];
-    let [a, b, sums, counts, products, fill, ahead, behind, low, high] =
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-            .map(|index| self::register(index, Type::I32));
+    // Every bulk move of linear memory runs the arms of its default body:
+    // fills and copies over overlapping ranges both ways.
+    let addresses = [80, 112, 114, 128, 130];
+    let [fill, ahead, behind, low, high] =
+        [0, 1, 2, 3, 4].map(|index| self::register(index, Type::I32));
     let places =
         (0..)
             .zip(addresses)
@@ -753,62 +748,14 @@ fn test_machine_complex() {
                 value: Value::I32(address),
             });
     let mut body: Vec<Instruction> = places.collect();
-    let [four, two, total, dot, byte] =
-        [10, 11, 12, 13, 14].map(|index| self::register(index, Type::I32));
-    for (to, value) in [(four, 4), (two, 2), (total, 0), (dot, 0), (byte, 0xab)]
-    {
+    let [four, byte] = [5, 6].map(|index| self::register(index, Type::I32));
+    for (to, value) in [(four, 4), (byte, 0xab)] {
         body.push(Instruction::Const {
             to,
             value: Value::I32(value),
         });
     }
-    let matrix = |address| Matrix {
-        address,
-        stride: two,
-    };
     body.extend([
-        Instruction::Zip {
-            op: Binary::Add,
-            element: Type::I32,
-            to: sums,
-            a,
-            b,
-            count: four,
-        },
-        Instruction::Map {
-            op: Unary::Clz,
-            element: Type::I32,
-            to: counts,
-            from: a,
-            count: four,
-        },
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: total,
-            from: a,
-            count: four,
-        },
-        Instruction::Dot {
-            to: dot,
-            a,
-            b,
-            count: four,
-        },
-        Instruction::Axpy {
-            alpha: two,
-            x: a,
-            y: b,
-            count: four,
-        },
-        Instruction::Gemm(Gemm {
-            element: Type::I32,
-            rows: two,
-            columns: two,
-            depth: two,
-            a: matrix(a),
-            b: matrix(b),
-            c: matrix(products),
-        }),
         Instruction::MemoryFill {
             to: fill,
             value: byte,
@@ -825,15 +772,9 @@ fn test_machine_complex() {
             length: four,
         },
     ]);
-    let mut program = self::transition(Vec::new(), body, vec![total, dot]);
-    let words =
-        |values: [u32; 4]| values.into_iter().flat_map(u32::to_le_bytes);
+    let mut program = self::transition(Vec::new(), body, Vec::new());
     program.pages = 1;
     program.data = vec![
-        Data {
-            at: 0,
-            bytes: words([1, 2, 3, 4]).chain(words([5, 6, 7, 8])).collect(),
-        },
         Data {
             at: 112,
             bytes: (1..=8).collect(),
@@ -844,14 +785,8 @@ fn test_machine_complex() {
         },
     ];
     let mut machine = self::laid(&program);
-    let answers = self::run(&mut machine, 0, &[], 2);
-    assert_eq!(answers.unwrap(), [Value::I32(10), Value::I32(70)]);
+    assert!(self::run(&mut machine, 0, &[], 0).unwrap().is_empty());
     let memory = machine.memory();
-    let read = |at: usize| -> Vec<u8> { memory[at..at + 16].to_vec() };
-    assert_eq!(read(16), words([7, 10, 13, 16]).collect::<Vec<_>>());
-    assert_eq!(read(32), words([6, 8, 10, 12]).collect::<Vec<_>>());
-    assert_eq!(read(48), words([31, 30, 30, 29]).collect::<Vec<_>>());
-    assert_eq!(read(64), words([33, 42, 73, 94]).collect::<Vec<_>>());
     assert_eq!(memory[80..85], [0xab, 0xab, 0xab, 0xab, 0]);
     assert_eq!(memory[112..120], [1, 2, 1, 2, 3, 4, 7, 8]);
     assert_eq!(memory[128..136], [3, 4, 5, 6, 5, 6, 7, 8]);
@@ -996,9 +931,9 @@ fn test_machine_records_outside() {
 
 #[test]
 fn test_machine_stops() {
-    // Float arithmetic, imports and calls through a register lie outside the
-    // design, and a global, a label or a record outside the program stops the
-    // compilation.
+    // Float arithmetic, the passive data segments, imports and calls through
+    // a register lie outside the design, and a global, a label or a record
+    // outside the program stops the compilation.
     let (f, i, j) = (
         self::register(0, Type::F32),
         self::register(1, Type::I32),
@@ -1038,7 +973,7 @@ fn test_machine_stops() {
             to: i,
             from: f,
         },
-        Instruction::Exp { to: f, from: f },
+        Instruction::DataDrop { segment: 0 },
         Instruction::Host {
             import: 0,
             arguments: Vec::new(),
@@ -1196,6 +1131,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

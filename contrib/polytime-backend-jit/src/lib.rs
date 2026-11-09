@@ -4,7 +4,9 @@
 //! One compilation stands for one entry: the backend lowers the record the
 //! `entry` of the program names, alone. It asks the placement for a machine
 //! with the attributes the guard establishes, puts every question of the
-//! record to the guard, and then directs each instruction into that machine.
+//! record to the guard, and then directs the record into that machine, which
+//! spells the engine of an extension function it accelerates and each
+//! instruction of every other record.
 //! Every other record waits for the compilation of its own entry. A program of
 //! zero entries loads with zero records opened, and a record the placement
 //! leaves to the stepping form reaches zero machines.
@@ -71,7 +73,7 @@ impl Backend for JitBackend {
             bail!(PermissionDenied, "record {record} stops at {asked:?}")
         }
         machine.open(program, record)?;
-        source.body.iter().try_for_each(|each| machine.emit(each))?;
+        machine.emit_record(source)?;
         guard.settle(record)?;
         Ok(Some((index, machine.close()?)))
     }
@@ -80,7 +82,9 @@ impl Backend for JitBackend {
 /// Answers every question one instruction puts to the guard.
 fn questions(instruction: &Instruction) -> impl Iterator<Item = Asked<'_>> {
     let (read, write) = match *instruction {
-        Instruction::Load { ref access, .. } => (Some(access), None),
+        Instruction::Load { ref access, .. }
+        | Instruction::Notify { ref access, .. }
+        | Instruction::Wait { ref access, .. } => (Some(access), None),
         Instruction::Store { ref access, .. } => (None, Some(access)),
         Instruction::Atomic { ref access, .. }
         | Instruction::Exchange { ref access, .. } => {

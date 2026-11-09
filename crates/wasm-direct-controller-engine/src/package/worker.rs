@@ -21,8 +21,8 @@ struct Request {
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
-// The selected module keeps this worker joined before its package call ends.
-// Its caller retains the generation and the resident's original connections.
+// The installer's package call keeps this worker joined before it ends. The
+// resident's update runs its deployment on its own release worker instead.
 pub(super) async fn deploy(
     path: &str,
     allow_unsigned: bool,

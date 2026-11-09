@@ -12,7 +12,7 @@ use ::polytime_core::{
 use ::polytime_machine_polyasm::PolyasmMachine;
 use ::polytime_plugin_admission::AdmissionPlugin;
 use ::polytime_plugin_cost::CostPlugin;
-use ::std::{collections::BTreeSet, f64::consts::E};
+use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::ErrorKind;
 
 #[test]
@@ -138,27 +138,6 @@ fn test_backend_floats() {
     assert_eq!(values[..11], expected);
     let nan = |bits| f64::from_bits(bits).is_nan();
     assert!(matches!(values[11], Value::F64(bits) if nan(bits)));
-}
-
-#[test]
-fn test_backend_exp() {
-    // `Exp` steps through the base instructions of its default body.
-    let [one, e] = [0, 1].map(|index| self::at(index, Type::F64));
-    let [zero, unit] = [2, 3].map(|index| self::at(index, Type::F32));
-    let values = self::alone(vec![
-        self::constant(one, Value::F64(1.0_f64.to_bits())),
-        Instruction::Exp { to: e, from: one },
-        self::constant(zero, Value::F32(0.0_f32.to_bits())),
-        Instruction::Exp {
-            to: unit,
-            from: zero,
-        },
-        Instruction::Return(vec![e, unit]),
-    ]);
-    let values = values.unwrap().unwrap();
-    let near = |bits| (f64::from_bits(bits) - E).abs() < 4.0 * f64::EPSILON;
-    assert!(matches!(values[0], Value::F64(bits) if near(bits)));
-    assert_eq!(values[1], Value::F32(1.0_f32.to_bits()));
 }
 
 #[test]
@@ -308,12 +287,6 @@ fn test_backend_memory() {
             length,
         },
         self::constant(start, Value::I32(7)),
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: start,
-            from: address,
-            count: length,
-        },
         Instruction::Return(vec![size, grown, start]),
     ]);
     let expected = [0, u32::MAX, 7].map(Value::I32).to_vec();
@@ -459,6 +432,7 @@ fn program(records: Vec<Record>) -> Program {
 fn record(parameters: Vec<Register>, body: Vec<Instruction>) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results: Vec::new(),
         body,

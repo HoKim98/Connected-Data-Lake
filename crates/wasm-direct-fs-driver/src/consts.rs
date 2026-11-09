@@ -21,6 +21,10 @@ pub(crate) const ENV_CONTROL: &str = "WASM_DIRECT_FS_CONTROL";
 pub(crate) const ENV_OWNER: &str = "WASM_DIRECT_FS_OWNER";
 pub(crate) const OWNER_INTERVAL: core::time::Duration =
     core::time::Duration::from_millis(100);
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+#[cfg(windows)]
+pub(crate) const LIFETIME_DEPTH: i32 = 128;
 pub(crate) const ENV_REMOTE_CONFIG: &str = "WASM_DIRECT_FS_REMOTE_CONFIG";
 #[cfg(target_os = "linux")]
 pub(crate) const ENV_CONTROLLER: &str = "WASM_DIRECT_CONTROLLER_LISTEN";

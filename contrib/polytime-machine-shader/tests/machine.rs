@@ -4,8 +4,8 @@ use ::polytime_core::{
     backend::{Backend, Compile},
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Import, Instruction, Label, Matrix,
-        Program, Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Import, Instruction, Label, Program, Record,
+        Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -22,16 +22,27 @@ type Spelled<T> = (Binary, fn(T, T) -> T);
 /// readings of two values.
 type Compared = (Compare, fn([i64; 2], [u64; 2]) -> bool);
 
+/// A comparison and its spelling in Rust over two values of `T`.
+type Ordered<T> = (Compare, fn(T, T) -> bool);
+
+/// A program whose entry paints and the color it paints at each horizontal
+/// coordinate.
+type Painted = (Program, fn(f32) -> [f32; 4]);
+
 #[test]
 fn test_machine_capabilities() {
-    // The machine spells every family apart from imports, accelerates zero
-    // families, demands bounded memory and bounded loops, and holds zero
-    // bytes of memory and zero globals by default.
+    // The machine spells every family apart from imports, the tables, the
+    // passive data segments and the waits, accelerates zero families, demands
+    // bounded memory and bounded loops, and holds zero bytes of memory and zero
+    // globals by default.
+    let unspelled =
+        Families::HOST | Families::TABLE | Families::SEGMENT | Families::WAIT;
     let capabilities = Capabilities {
-        spells: Families::all().difference(Families::HOST),
+        spells: Families::all().difference(unspelled),
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY | Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Gpu,
+        extensions: &[],
     };
     let mut machine = ShaderMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -327,7 +338,7 @@ fn test_machine_float() {
             }
         }
     }
-    let floats: [(Compare, fn(f32, f32) -> bool); 6] = [
+    let floats: [Ordered<f32>; 6] = [
         (Compare::Eq, |a, b| a == b),
         (Compare::Ne, |a, b| a != b),
         (Compare::Lt, |a, b| a < b),
@@ -943,40 +954,11 @@ fn test_machine_transfers_and_globals() {
 
 #[test]
 fn test_machine_complex_bodies() {
-    // Each bulk copy and fill, map, zip, axpy, reduction, dot product and
-    // matrix product writes what its default body writes, overlapping
-    // copies included, and a zip that divides integers stops at its first
-    // zero divisor with the turns before it written.
-    let singles = |xs: &[f32]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let words = |xs: &[u32]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let longs = |xs: &[i64]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let data = [
-        (100, (0..10).collect()),
-        (200, (0..10).collect()),
-        (256, singles(&[1.5, -2.0, 3.25, 0.5])),
-        (1100, singles(&[4.0, 9.0, 16.0, 2.25])),
-        (301, words(&[1, 0x8000, u32::MAX])),
-        (400, singles(&[1.0, 2.5, -3.0, 4.25])),
-        (432, singles(&[0.5, 0.5, 1.0, -0.25])),
-        (512, singles(&[1.0, 2.0, 3.0, 4.0])),
-        (544, singles(&[10.0, 20.0, 30.0, 40.0])),
-        (600, singles(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
-        (640, singles(&[7.0, 8.0, 9.0, 10.0, 11.0, 12.0])),
-        (800, singles(&[1.0, 2.0, 3.0, 4.0])),
-        (832, singles(&[5.0, 6.0, 7.0, 8.0])),
-        (900, words(&[1, 2, 0, 3, 4, 0])),
-        (940, words(&[5, 6, 7, 8])),
-        (1000, longs(&[3, -4])),
-        (1016, longs(&[5, 6])),
-    ];
+    // Each bulk copy and fill writes what its default body writes,
+    // overlapping copies included.
+    let data = [(100, (0..10).collect()), (200, (0..10).collect())];
     let mut n = Numbers::default();
-    let mut ops = vec![
+    let ops = vec![
         Instruction::MemoryFill {
             to: n.at(0),
             value: n.at(0x1ab),
@@ -997,164 +979,21 @@ fn test_machine_complex_bodies() {
             from: n.at(203),
             length: n.at(7),
         },
-        Instruction::Map {
-            op: Unary::Neg,
-            element: Type::F32,
-            to: n.at(272),
-            from: n.at(256),
-            count: n.at(4),
-        },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to: n.at(1100),
-            from: n.at(1100),
-            count: n.at(4),
-        },
-        Instruction::Map {
-            op: Unary::Clz,
-            element: Type::I32,
-            to: n.at(321),
-            from: n.at(301),
-            count: n.at(3),
-        },
-        Instruction::Zip {
-            op: Binary::Add,
-            element: Type::F32,
-            to: n.at(464),
-            a: n.at(400),
-            b: n.at(432),
-            count: n.at(4),
-        },
-        Instruction::Axpy {
-            alpha: n.value(self::single(2.0)),
-            x: n.at(512),
-            y: n.at(544),
-            count: n.at(4),
-        },
-        n.gemm(Type::F32, [2, 2, 3], [[600, 3], [640, 2], [680, 2]]),
-        n.gemm(Type::F32, [2, 2, 2], [[800, 2], [832, 2], [800, 2]]),
-        n.gemm(Type::I32, [2, 2, 2], [[900, 3], [940, 2], [960, 2]]),
-        Instruction::Zip {
-            op: Binary::Mul,
-            element: Type::I64,
-            to: n.value(Value::I64(1032)),
-            a: n.value(Value::I64(1000)),
-            b: n.value(Value::I64(1016)),
-            count: n.value(Value::I64(2)),
-        },
     ];
-    let (sum, dot) = (n.at(0), n.value(self::single(0.0)));
-    ops.extend([
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: sum,
-            from: n.at(301),
-            count: n.at(3),
-        },
-        Instruction::Dot {
-            to: dot,
-            a: n.at(512),
-            b: n.at(512),
-            count: n.at(4),
-        },
-    ]);
-    let constants = n.constants;
-    let body = [constants, ops].concat();
-    let mut program = self::transition(Vec::new(), body, vec![sum, dot]);
+    let body = [n.constants, ops].concat();
+    let mut program = self::transition(Vec::new(), body, Vec::new());
     program.pages = 1;
     program.data = data
         .into_iter()
         .map(|(at, bytes)| Data { at, bytes })
         .collect();
     let mut machine = self::laid(&program);
-    let answers = self::run(&mut machine, 0, &[], 2).unwrap();
-    assert_eq!(answers, [Value::I32(0x8000), self::single(30.0)]);
+    assert!(self::run(&mut machine, 0, &[], 0).unwrap().is_empty());
     let memory = machine.memory();
     assert_eq!(memory[0..16], [0xab; 16]);
     assert_eq!(memory[32..48], [0xab; 16]);
     assert_eq!(memory[100..110], [0, 1, 2, 0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(memory[200..210], [3, 4, 5, 6, 7, 8, 9, 7, 8, 9]);
-    assert_eq!(memory[272..288], singles(&[-1.5, 2.0, -3.25, -0.5]));
-    assert_eq!(memory[1100..1116], singles(&[2.0, 3.0, 4.0, 1.5]));
-    assert_eq!(memory[321..333], words(&[31, 16, 0]));
-    assert_eq!(memory[464..480], singles(&[1.5, 3.0, -2.0, 4.0]));
-    assert_eq!(memory[544..560], singles(&[12.0, 24.0, 36.0, 48.0]));
-    assert_eq!(memory[680..696], singles(&[58.0, 64.0, 139.0, 154.0]));
-    // the product over its own left matrix takes its cells in order
-    assert_eq!(memory[800..816], singles(&[19.0, 130.0, 43.0, 290.0]));
-    assert_eq!(memory[960..976], words(&[19, 22, 43, 50]));
-    assert_eq!(memory[1032..1048], longs(&[15, -24]));
-    let at = |index| self::register(index, Type::I32);
-    let numbers = [0, 16, 32, 4];
-    let mut body: Vec<Instruction> = (0..)
-        .zip(numbers)
-        .map(|(index, n)| self::constant(at(index), Value::I32(n)))
-        .collect();
-    body.push(Instruction::Zip {
-        op: Binary::DivS,
-        element: Type::I32,
-        to: at(2),
-        a: at(0),
-        b: at(1),
-        count: at(3),
-    });
-    let mut program = self::transition(Vec::new(), body, Vec::new());
-    program.pages = 1;
-    let bytes = [10_u32, 20, 30, 40, 2, 5, 0, 4];
-    let bytes = bytes.iter().flat_map(|x| x.to_le_bytes()).collect();
-    program.data = vec![Data { at: 0, bytes }];
-    let mut machine = self::laid(&program);
-    let stop = self::run(&mut machine, 0, &[], 0).unwrap_err();
-    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
-    let memory = machine.memory();
-    assert_eq!(memory[32..40], [5, 0, 0, 0, 4, 0, 0, 0]);
-    assert_eq!(memory[40..48], [0; 8]);
-}
-
-#[test]
-fn test_machine_exp_and_softmax() {
-    // `Exp` and `Softmax` write their default bodies: each exponential lies
-    // within a relative error of the host exponential, and the softmax
-    // answers the normalized exponentials.
-    let (x, ex) = (self::register(0, Type::F32), self::register(1, Type::F32));
-    let body = vec![Instruction::Exp { to: ex, from: x }];
-    let mut machine = self::laid(&self::transition(vec![x], body, vec![ex]));
-    for z in [0.0_f32, 1.0, -2.5, 10.0] {
-        let answers = self::run(&mut machine, 0, &[self::single(z)], 1);
-        let [Value::F32(answer)] = answers.unwrap()[..] else {
-            panic!("{z}")
-        };
-        let answer = f32::from_bits(answer);
-        assert!((answer / z.exp() - 1.0).abs() < 1e-6, "{z}: {answer}");
-    }
-    let at = |index| self::register(index, Type::I32);
-    let body = vec![
-        self::constant(at(0), Value::I32(0)),
-        self::constant(at(1), Value::I32(16)),
-        self::constant(at(2), Value::I32(4)),
-        Instruction::Softmax {
-            element: Type::F32,
-            to: at(1),
-            from: at(0),
-            count: at(2),
-        },
-    ];
-    let mut program = self::transition(Vec::new(), body, Vec::new());
-    program.pages = 1;
-    let inputs = [1.0_f32, 2.0, 3.0, 4.0];
-    let bytes = inputs.iter().flat_map(|x| x.to_le_bytes()).collect();
-    program.data = vec![Data { at: 0, bytes }];
-    let mut machine = self::laid(&program);
-    self::run(&mut machine, 0, &[], 0).unwrap();
-    let total: f32 = inputs.iter().map(|x| (x - 4.0).exp()).sum();
-    let memory = machine.memory();
-    for (k, x) in inputs.iter().enumerate() {
-        let bytes = memory[16 + 4 * k..20 + 4 * k].try_into().unwrap();
-        let answer = f32::from_le_bytes(bytes);
-        let expected = (x - 4.0).exp() / total;
-        assert!((answer - expected).abs() < 1e-6, "{k}: {answer}");
-    }
 }
 
 #[test]
@@ -1304,6 +1143,45 @@ fn test_machine_laid_state() {
     assert_eq!(*stop.unwrap_err().kind(), ErrorKind::InvalidInput);
 }
 
+#[test]
+fn test_machine_render() {
+    // The render module paints the float the entry answers for the
+    // horizontal coordinate of each pixel as a gray, or the color the entry
+    // writes at the address it takes; an entry answering two values and a
+    // machine holding zero records stop with `Unsupported`.
+    let float = |index| self::register(index, Type::F32);
+    let (h, at) = (float(0), self::register(1, Type::I32));
+    let [one, rest, product] = [float(2), float(3), float(4)];
+    let square = self::binary(Binary::Mul, product, h, h);
+    let gray = self::transition(vec![h], vec![square.clone()], vec![product]);
+    let mut body = vec![
+        self::constant(one, self::single(1.0)),
+        self::binary(Binary::Sub, rest, one, h),
+        square.clone(),
+    ];
+    for (k, from) in (0..).zip([h, rest, product, one]) {
+        body.push(self::store(from, self::access(at, 4 * k, Bytes::Four)));
+    }
+    let color = self::transition(vec![at, h], body, Vec::new());
+    let paints: [Painted; 2] = [
+        (gray, |h| [h * h, h * h, h * h, 1.0]),
+        (color, |h| [h, 1.0 - h, h * h, 1.0]),
+    ];
+    for (program, expected) in paints {
+        let pixels = self::paint(&self::laid(&program));
+        for (k, pixel) in (0_u8..).zip(pixels) {
+            let expected = expected((f32::from(k) + 0.5) / 64.0);
+            let near = |(a, b): (&f32, f32)| (a - b).abs() < 1e-3;
+            assert!(pixel.iter().zip(expected).all(near), "{k}: {pixel:?}");
+        }
+    }
+    let twice = self::transition(vec![h], vec![square], vec![product; 2]);
+    for machine in [self::laid(&twice), ShaderMachine::default()] {
+        let stop = String::try_from(&machine).unwrap_err();
+        assert_eq!(*stop.kind(), ErrorKind::Unsupported);
+    }
+}
+
 /// The constants of a body, each in a fresh register numbered by its turn.
 #[derive(Default)]
 struct Numbers {
@@ -1322,30 +1200,6 @@ impl Numbers {
     /// Answers a fresh 32-bit register holding `n`.
     fn at(&mut self, n: u32) -> Register {
         self.value(Value::I32(n))
-    }
-
-    /// Answers the product of `rows` by `columns` over `depth` of `element`
-    /// values, each matrix given by its address and its stride.
-    fn gemm(
-        &mut self,
-        element: Type,
-        [rows, columns, depth]: [u32; 3],
-        matrices: [[u32; 2]; 3],
-    ) -> Instruction {
-        let [rows, columns, depth] = [rows, columns, depth].map(|n| self.at(n));
-        let [a, b, c] = matrices.map(|[address, stride]| Matrix {
-            address: self.at(address),
-            stride: self.at(stride),
-        });
-        Instruction::Gemm(Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        })
     }
 }
 
@@ -1416,6 +1270,108 @@ fn laid(program: &Program) -> ShaderMachine {
     machine
 }
 
+/// Paints a target of 64 by 1 pixels through the render module of
+/// `machine` on the first graphics adapter the host offers, and answers the
+/// color of each pixel.
+fn paint(machine: &ShaderMachine) -> Vec<[f32; 4]> {
+    use ::wgpu::{
+        BufferDescriptor, BufferUsages, CommandEncoderDescriptor, Extent3d,
+        FragmentState, Instance, MapMode, PollType, RenderPassColorAttachment,
+        RenderPassDescriptor, RenderPipelineDescriptor, ShaderModuleDescriptor,
+        ShaderSource, TexelCopyBufferInfo, TexelCopyBufferLayout,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+        VertexState,
+    };
+    let wgsl = String::try_from(machine).unwrap();
+    let instance = Instance::default();
+    let adapter =
+        ::pollster::block_on(instance.request_adapter(&Default::default()));
+    let adapter = adapter.unwrap();
+    let device = adapter.request_device(&Default::default());
+    let (device, queue) = ::pollster::block_on(device).unwrap();
+    let module = device.create_shader_module(ShaderModuleDescriptor {
+        label: None,
+        source: ShaderSource::Wgsl(wgsl.into()),
+    });
+    let format = TextureFormat::Rgba32Float;
+    let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: VertexState {
+            module: &module,
+            entry_point: Some("polyasm_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module: &module,
+            entry_point: Some("polyasm_fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let size = Extent3d {
+        width: 64,
+        height: 1,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let read = device.create_buffer(&BufferDescriptor {
+        label: None,
+        size: 1024,
+        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let view = texture.create_view(&Default::default());
+    let mut encoder =
+        device.create_command_encoder(&CommandEncoderDescriptor::default());
+    let target = RenderPassColorAttachment {
+        view: &view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: Default::default(),
+    };
+    let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: &[Some(target)],
+        ..Default::default()
+    });
+    pass.set_pipeline(&pipeline);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    let layout = TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(1024),
+        rows_per_image: None,
+    };
+    let copy = TexelCopyBufferInfo {
+        buffer: &read,
+        layout,
+    };
+    encoder.copy_texture_to_buffer(texture.as_image_copy(), copy, size);
+    queue.submit([encoder.finish()]);
+    read.map_async(MapMode::Read, .., |answer| answer.unwrap());
+    device.poll(PollType::wait_indefinitely()).unwrap();
+    let bytes = read.get_mapped_range(..).to_vec();
+    let (words, _) = bytes.as_chunks::<4>();
+    let floats: Vec<f32> =
+        words.iter().map(|&word| f32::from_le_bytes(word)).collect();
+    floats.as_chunks::<4>().0.to_vec()
+}
+
 /// Answers the program of `records`, the first record the entry.
 fn program(records: Vec<Record>) -> Program {
     Program {
@@ -1433,6 +1389,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

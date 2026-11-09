@@ -1,16 +1,20 @@
 //! Every constant of this crate.
 
+use ::polyasm_plugin_matrix as matrix;
 use ::polytime_core::ir::{Attributes, Families};
 
 /// The families the machine spells beside the integer base: every family
-/// apart from `HOST`, since a running kernel reaches zero imports.
-pub(crate) const SPELLS: Families = Families::all().difference(Families::HOST);
+/// apart from `HOST`, since a running kernel reaches zero imports, and apart
+/// from the tables, the passive data segments and the waits.
+pub(crate) const SPELLS: Families = Families::all()
+    .difference(Families::HOST.union(Families::TABLE))
+    .difference(Families::SEGMENT.union(Families::WAIT));
 
-/// The families the lanes of a block share: bulk copies and fills, element
-/// operations and matrix products.
-pub(crate) const ACCELERATES: Families = Families::MEMORY
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+/// The families the lanes of a block share: bulk copies and fills.
+pub(crate) const ACCELERATES: Families = Families::MEMORY;
+
+/// The namespaces of the extension sets the lanes of a block carry.
+pub(crate) const EXTENSIONS: &[&str] = &[matrix::consts::NAMESPACE];
 
 /// The attributes the machine demands of every record: the kernel reaches
 /// linear memory with zero bound guards, and a launch holds the device until

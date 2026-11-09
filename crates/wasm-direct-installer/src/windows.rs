@@ -265,7 +265,10 @@ async fn install(options: &Options) -> Result<u32> {
         // resident through activation. A fresh install or a recovery starts it
         // at once; a seamless update keeps the running resident.
         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
-        crate::task::register(!running || options.recover)?;
+        wasm_direct_controller_engine::package::task::register(
+            consts::TASK_ARGUMENTS,
+            !running || options.recover,
+        )?;
         Ok(result)
     }
     .await;
@@ -302,7 +305,7 @@ pub(super) fn run() -> ExitCode {
     // 모든 흔적이 사라져야 한다." Removal deletes the logon registration with
     // the package, so the interactive session keeps no elevated start behind.
     if options.remove {
-        return match crate::task::remove() {
+        return match wasm_direct_controller_engine::package::task::remove() {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
         };

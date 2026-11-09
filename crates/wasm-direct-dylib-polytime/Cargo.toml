@@ -49,6 +49,7 @@ wasm-direct-core = { workspace = true, features = [
 
 clap = { workspace = true, features = ["derive", "env"] }
 polyasm-format = { workspace = true }
+polylogy-graph = { workspace = true }
 polytime = { workspace = true, features = [
     "backend-aot",
     "backend-jit",
@@ -57,3 +58,4 @@ polytime = { workspace = true, features = [
     "machine-wasm",
 ] }
 serde = { workspace = true }
+serde-json = { workspace = true, features = ["alloc"] }

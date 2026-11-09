@@ -12,18 +12,20 @@
 //! record it enters.
 //!
 //! Thread 0 of the block runs the record, and every other thread waits at a
-//! barrier for the tasks thread 0 shares. Each bulk copy and fill, each
-//! `Map`, `Zip` and `Axpy`, and each `Gemm` becomes the function of a site:
-//! where each range it writes lies apart from each range it reads, or starts
-//! with it for an operation over elements, the lanes of the block take its
-//! turns in strides, and elsewhere thread 0 takes every turn in order, as it
-//! does for a zip that divides integers. A trap writes
+//! barrier for the tasks thread 0 shares. Each bulk copy and fill becomes the
+//! function of a site: where the range it writes lies apart from the range it
+//! reads, the lanes of the block take its turns in strides, and elsewhere
+//! thread 0 takes every turn in order. The record of a function of the matrix
+//! set becomes its engine: `axpy` and the product of two matrices take sites
+//! the same way, each lane of a product summing the depth of one cell in
+//! order, and the dot product sums in order on thread 0; each engine traps
+//! where a slice passes the end of linear memory or a shape reaches past its
+//! slices. A trap writes
 //! the stop word and ends the block. Integer division traps on a zero divisor
 //! and on the quotient of the least value by -1, a trapping truncation traps
 //! outside its range, an atomic access traps off its alignment, every other
 //! access off its alignment moves its bytes one at a time, and linear memory
-//! keeps its size. `Reduce`, `Dot`, `Softmax` and `Exp` write their default
-//! bodies, and imports lie outside the kernel.
+//! keeps its size, and imports lie outside the kernel.
 //!
 //! `Environment::enter` runs the same lines on the lanes of one warp over
 //! linear memory and the globals of the machine, and stops with
@@ -50,7 +52,7 @@ use ::core::{iter::once, mem::take};
 use ::polytime_core::{
     Result,
     consts::PAGE,
-    ir::{Architecture, Program, Type, Value},
+    ir::{Architecture, Extension, Program, Type, Value},
     machine::{Capabilities, Environment, Machine},
 };
 use ::polytime_machine_polyasm::PolyasmMachine;
@@ -61,7 +63,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        ACCELERATES, DEMANDS, EXCHANGE, GLOBALS, MEMORY, REGION, SPELLS, TASK,
+        ACCELERATES, DEMANDS, EXCHANGE, EXTENSIONS, GLOBALS, MEMORY, REGION,
+        SPELLS, TASK,
     },
     ptx::{
         Arg, At, Cmp, Function, Kind, Line, Module, Name, Named, Op, Reg,
@@ -147,10 +150,9 @@ impl Environment for GpuMachine {
         let types = source.results.clone();
         let words = source.parameters.len().max(types.len()) + 1;
         let mut exchange = vec![0; 8 * words];
-        for (word, &argument) in
-            exchange[8..].chunks_exact_mut(8).zip(arguments)
-        {
-            word.copy_from_slice(&self::bits(argument).to_le_bytes());
+        let (words, _) = exchange[8..].as_chunks_mut::<8>();
+        for (word, &argument) in words.iter_mut().zip(arguments) {
+            *word = self::bits(argument).to_le_bytes();
         }
         let globals = self.globals.iter();
         let mut globals: Vec<u8> = globals
@@ -181,7 +183,7 @@ impl Environment for GpuMachine {
 }
 
 /// The PTX target, which spells every family apart from imports,
-/// accelerates bulk memory, arrays and matrices across the lanes of a block,
+/// accelerates bulk memory and the matrix set across the lanes of a block,
 /// and demands bounded memory and bounded loops.
 impl Machine for GpuMachine {
     fn capabilities(&self) -> Capabilities {
@@ -190,7 +192,12 @@ impl Machine for GpuMachine {
             accelerates: ACCELERATES,
             demands: DEMANDS,
             architecture: Architecture::Gpu,
+            extensions: EXTENSIONS,
         }
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        emit::accelerated(extension).is_some()
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {

@@ -7,51 +7,52 @@
 //! adds zero instructions to the body.
 
 use ::core::marker::{PhantomData, Tuple};
-use ::polytime_core::ir::Attributes;
+use ::polytime_core::ir::{self, Attributes};
 
 use crate::{Always, Property};
 
 /// One architecture a hint names.
 pub trait Architecture {
-    /// The ordinal of the architecture in the declaration order of
-    /// `Architecture` of PolyASM IR.
-    const ORDINAL: u8;
+    /// The architecture of PolyASM IR this one names.
+    const ARCHITECTURE: ir::Architecture;
 }
 
 /// The architectures a hint names, each by its name alone.
 pub mod arch {
+    use ::polytime_core::ir;
+
     use super::Architecture;
 
     macro_rules! architectures {
-        ($($(#[$meta:meta])* $name:ident = $ordinal:literal,)+) => {$(
+        ($($(#[$meta:meta])* $name:ident,)+) => {$(
             $(#[$meta])*
             pub struct $name;
 
             impl Architecture for $name {
-                const ORDINAL: u8 = $ordinal;
+                const ARCHITECTURE: ir::Architecture = ir::Architecture::$name;
             }
         )+};
     }
 
     architectures! {
         /// The architecture of the machine the instance enters on.
-        Current = 0,
+        Current,
         /// PolyASM bytecode.
-        Polyasm = 1,
+        Polyasm,
         /// The native code of the host.
-        Host = 2,
+        Host,
         /// WebAssembly.
-        Wasm = 3,
+        Wasm,
         /// A graphics processing unit.
-        Gpu = 4,
+        Gpu,
         /// A neural processing unit.
-        Npu = 5,
+        Npu,
         /// A data processing unit.
-        Dpu = 6,
+        Dpu,
         /// A field-programmable gate array.
-        Fpga = 7,
+        Fpga,
         /// An eBPF virtual machine.
-        Ebpf = 8,
+        Ebpf,
     }
 }
 
@@ -88,7 +89,7 @@ where
     #[inline(always)]
     extern "rust-call" fn call_once(self, args: Args) -> F::Output {
         #[cfg(target_abi = "polyasm")]
-        self::hint(P::ATTRIBUTES.bits(), A::ORDINAL);
+        self::hint(P::ATTRIBUTES.bits(), A::ARCHITECTURE);
         self::enter(self.0, args)
     }
 }
@@ -96,9 +97,9 @@ where
 #[cfg(target_abi = "polyasm")]
 unsafe extern "C" {
     /// Spells one hint of the call that follows it: the bits of its
-    /// attributes and the ordinal of its architecture.
+    /// attributes and its architecture.
     #[link_name = "polyasm.hint"]
-    safe fn hint(attributes: u8, architecture: u8);
+    safe fn hint(attributes: u8, architecture: ir::Architecture);
 }
 
 /// Enters `function` on `args`, the one call a hint names.

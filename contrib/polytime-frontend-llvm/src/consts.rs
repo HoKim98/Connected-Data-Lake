@@ -1,7 +1,7 @@
 //! Every constant of this crate.
 
 use ::core::ffi::CStr;
-use ::polytime_core::ir::{Architecture, Binary, Register, Type, Unary};
+use ::polytime_core::ir::{Architecture, Register, Type};
 
 /// The architectures a hint names, by ordinal.
 pub(crate) const ARCHITECTURES: [Architecture; 9] = [
@@ -27,29 +27,6 @@ pub(crate) const ATTRIBUTES: &str = "attributes #0 = { noinline \
 /// pointer among them, free of data.
 pub(crate) const BASE: u64 = 1024;
 
-/// The binary operations a complex row names, by ordinal.
-pub(crate) const BINARY: [Binary; 19] = [
-    Binary::Add,
-    Binary::Sub,
-    Binary::Mul,
-    Binary::DivS,
-    Binary::DivU,
-    Binary::RemS,
-    Binary::RemU,
-    Binary::And,
-    Binary::Or,
-    Binary::Xor,
-    Binary::Shl,
-    Binary::ShrS,
-    Binary::ShrU,
-    Binary::Rotl,
-    Binary::Rotr,
-    Binary::Div,
-    Binary::Min,
-    Binary::Max,
-    Binary::Copysign,
-];
-
 /// The name of the function a run enters.
 pub(crate) const ENTRY: &str = "main";
 
@@ -62,7 +39,17 @@ pub(crate) const GLOBALS: u32 = 1;
 pub(crate) const HINT: &str = "polyasm.hint";
 
 /// The attribute that holds the name a declaration imports under.
-pub(crate) const IMPORT_NAME: &CStr = c"wasm-import-name";
+pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
+
+/// The function of the C library WebAssembly calls for the exponential of a
+/// 32-bit and of a 64-bit float.
+pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
+
+/// The attribute that holds the name of an extension function.
+pub(crate) const NAME: &str = "polyasm-name";
+
+/// The attribute that holds the namespace of an extension function.
+pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 
 /// The register of an instruction that answers zero values.
 pub(crate) const NOWHERE: Register = Register {
@@ -76,25 +63,3 @@ pub(crate) const PIPELINE: &CStr = c"default<O2>";
 
 /// The bytes the stack spans, above the data.
 pub(crate) const STACK: u64 = 1 << 20;
-
-/// The types a complex row names, by ordinal.
-pub(crate) const TYPES: [Type; 4] =
-    [Type::I32, Type::I64, Type::F32, Type::F64];
-
-/// The unary operations a complex row names, by ordinal.
-pub(crate) const UNARY: [Unary; 14] = [
-    Unary::Clz,
-    Unary::Ctz,
-    Unary::Popcnt,
-    Unary::Eqz,
-    Unary::Extend8S,
-    Unary::Extend16S,
-    Unary::Extend32S,
-    Unary::Abs,
-    Unary::Neg,
-    Unary::Sqrt,
-    Unary::Ceil,
-    Unary::Floor,
-    Unary::Trunc,
-    Unary::Nearest,
-];

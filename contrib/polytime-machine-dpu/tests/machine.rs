@@ -4,8 +4,8 @@ use ::polytime_core::{
     backend::{Backend, Compile},
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Import, Instruction, Label, Matrix,
-        Program, Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Import, Instruction, Label, Program, Record,
+        Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -22,20 +22,26 @@ type Spelled<T> = (Binary, fn(T, T) -> T);
 /// readings of two values.
 type Compared = (Compare, fn([i64; 2], [u64; 2]) -> bool);
 
+/// A comparison and its spelling in Rust over two values of `T`.
+type Ordered<T> = (Compare, fn(T, T) -> bool);
+
 /// The words of the trap and of the stub of a record outside the machine.
 const STUBS: [u32; 2] = [0xd420_0000, 0xd420_0020];
 
 #[test]
 fn test_machine_capabilities() {
-    // The machine spells every family apart from imports, accelerates zero
-    // families, demands bounded memory and bounded loops, holds zero bytes of
-    // memory and zero globals by default, and its image holds the trap and
-    // the stub alone.
+    // The machine spells every family apart from imports, the tables, the
+    // passive data segments and the waits, accelerates zero families, demands
+    // bounded memory and bounded loops, holds zero bytes of memory and zero
+    // globals by default, and its image holds the trap and the stub alone.
+    let unspelled =
+        Families::HOST | Families::TABLE | Families::SEGMENT | Families::WAIT;
     let capabilities = Capabilities {
-        spells: Families::all().difference(Families::HOST),
+        spells: Families::all().difference(unspelled),
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY | Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Dpu,
+        extensions: &[],
     };
     let mut machine = DpuMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -349,7 +355,7 @@ fn test_machine_float() {
             }
         }
     }
-    let floats: [(Compare, fn(f32, f32) -> bool); 6] = [
+    let floats: [Ordered<f32>; 6] = [
         (Compare::Eq, |a, b| a == b),
         (Compare::Ne, |a, b| a != b),
         (Compare::Lt, |a, b| a < b),
@@ -1005,42 +1011,11 @@ fn test_machine_transfers_and_globals() {
 
 #[test]
 fn test_machine_default_bodies() {
-    // Each bulk copy and fill, map, zip, axpy, matrix product, reduction and
-    // dot product writes what its default body writes, ranges that overlap
-    // and elements off their alignment included.
-    let singles = |xs: &[f32]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let doubles = |xs: &[f64]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let words = |xs: &[u32]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let longs = |xs: &[i64]| -> Vec<u8> {
-        xs.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let data = [
-        (100, (0..10).collect()),
-        (200, (0..10).collect()),
-        (256, singles(&[1.5, -2.0, 3.25, 0.5])),
-        (1100, singles(&[4.0, 9.0, 16.0, 2.25])),
-        (301, words(&[1, 0x8000, u32::MAX])),
-        (400, doubles(&[1.0, 2.5, -3.0, 4.25])),
-        (432, doubles(&[0.5, 0.5, 1.0, -0.25])),
-        (512, singles(&[1.0, 2.0, 3.0, 4.0])),
-        (544, singles(&[10.0, 20.0, 30.0, 40.0])),
-        (600, singles(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0])),
-        (640, singles(&[7.0, 8.0, 9.0, 10.0, 11.0, 12.0])),
-        (800, singles(&[1.0, 2.0, 3.0, 4.0])),
-        (832, singles(&[5.0, 6.0, 7.0, 8.0])),
-        (900, words(&[1, 2, 0, 3, 4, 0])),
-        (940, words(&[5, 6, 7, 8])),
-        (1000, longs(&[3, -4])),
-        (1016, longs(&[5, 6])),
-    ];
+    // Each bulk copy and fill writes what its default body writes, ranges
+    // that overlap included.
+    let data = [(100, (0..10).collect()), (200, (0..10).collect())];
     let mut n = Numbers::default();
-    let mut ops = vec![
+    let ops = vec![
         Instruction::MemoryFill {
             to: n.at(0),
             value: n.at(0x1ab),
@@ -1061,174 +1036,21 @@ fn test_machine_default_bodies() {
             from: n.at(203),
             length: n.at(7),
         },
-        Instruction::Map {
-            op: Unary::Neg,
-            element: Type::F32,
-            to: n.at(272),
-            from: n.at(256),
-            count: n.at(4),
-        },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to: n.at(1100),
-            from: n.at(1100),
-            count: n.at(4),
-        },
-        Instruction::Map {
-            op: Unary::Clz,
-            element: Type::I32,
-            to: n.at(321),
-            from: n.at(301),
-            count: n.at(3),
-        },
-        Instruction::Zip {
-            op: Binary::Add,
-            element: Type::F64,
-            to: n.at(464),
-            a: n.at(400),
-            b: n.at(432),
-            count: n.at(4),
-        },
-        Instruction::Axpy {
-            alpha: n.value(self::single(2.0)),
-            x: n.at(512),
-            y: n.at(544),
-            count: n.at(4),
-        },
-        n.gemm(Type::F32, [2, 2, 3], [[600, 3], [640, 2], [680, 2]]),
-        n.gemm(Type::F32, [2, 2, 2], [[800, 2], [832, 2], [800, 2]]),
-        n.gemm(Type::I32, [2, 2, 2], [[900, 3], [940, 2], [960, 2]]),
-        Instruction::Zip {
-            op: Binary::Mul,
-            element: Type::I64,
-            to: n.value(Value::I64(1032)),
-            a: n.value(Value::I64(1000)),
-            b: n.value(Value::I64(1016)),
-            count: n.value(Value::I64(2)),
-        },
     ];
-    let (sum, dot) = (n.at(0), n.value(self::single(0.0)));
-    ops.extend([
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: sum,
-            from: n.at(301),
-            count: n.at(3),
-        },
-        Instruction::Dot {
-            to: dot,
-            a: n.at(512),
-            b: n.at(512),
-            count: n.at(4),
-        },
-    ]);
-    let constants = n.constants;
-    let body = [constants, ops].concat();
-    let mut program = self::transition(Vec::new(), body, vec![sum, dot]);
+    let body = [n.constants, ops].concat();
+    let mut program = self::transition(Vec::new(), body, Vec::new());
     program.pages = 1;
     program.data = data
         .into_iter()
         .map(|(at, bytes)| Data { at, bytes })
         .collect();
     let mut machine = self::laid(&program);
-    let answers = self::run(&mut machine, 0, &[], 2).unwrap();
-    assert_eq!(answers, [Value::I32(0x8000), self::single(30.0)]);
+    assert!(self::run(&mut machine, 0, &[], 0).unwrap().is_empty());
     let memory = machine.memory();
     assert_eq!(memory[0..16], [0xab; 16]);
     assert_eq!(memory[32..48], [0xab; 16]);
     assert_eq!(memory[100..110], [0, 1, 2, 0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(memory[200..210], [3, 4, 5, 6, 7, 8, 9, 7, 8, 9]);
-    assert_eq!(memory[272..288], singles(&[-1.5, 2.0, -3.25, -0.5]));
-    assert_eq!(memory[1100..1116], singles(&[2.0, 3.0, 4.0, 1.5]));
-    assert_eq!(memory[321..333], words(&[31, 16, 0]));
-    assert_eq!(memory[464..496], doubles(&[1.5, 3.0, -2.0, 4.0]));
-    assert_eq!(memory[544..560], singles(&[12.0, 24.0, 36.0, 48.0]));
-    assert_eq!(memory[680..696], singles(&[58.0, 64.0, 139.0, 154.0]));
-    // the product over its own left matrix takes its cells in order
-    assert_eq!(memory[800..816], singles(&[19.0, 130.0, 43.0, 290.0]));
-    assert_eq!(memory[960..976], words(&[19, 22, 43, 50]));
-    assert_eq!(memory[1032..1048], longs(&[15, -24]));
-    // a zip that divides integers stops at the first zero divisor, the
-    // elements before it written
-    let at = |index| self::register(index, Type::I32);
-    let numbers = [0, 16, 32, 4];
-    let mut body: Vec<Instruction> = (0..)
-        .zip(numbers)
-        .map(|(index, n)| self::constant(at(index), Value::I32(n)))
-        .collect();
-    body.push(Instruction::Zip {
-        op: Binary::DivS,
-        element: Type::I32,
-        to: at(2),
-        a: at(0),
-        b: at(1),
-        count: at(3),
-    });
-    let mut program = self::transition(Vec::new(), body, Vec::new());
-    program.pages = 1;
-    let bytes = [10_u32, 20, 30, 40, 2, 5, 0, 4];
-    let bytes = bytes.iter().flat_map(|x| x.to_le_bytes()).collect();
-    program.data = vec![Data { at: 0, bytes }];
-    let mut machine = self::laid(&program);
-    let stop = self::run(&mut machine, 0, &[], 0).unwrap_err();
-    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
-    let memory = machine.memory();
-    assert_eq!(memory[32..40], [5, 0, 0, 0, 4, 0, 0, 0]);
-    assert_eq!(memory[40..48], [0; 8]);
-}
-
-#[test]
-fn test_machine_exponentials() {
-    // `Exp` and `Softmax` write their default bodies: each exponential lies
-    // within a relative error of the host exponential, and the softmax
-    // answers the normalized exponentials.
-    let (x, y) = (self::register(0, Type::F32), self::register(1, Type::F64));
-    let (ex, ey) = (self::register(2, Type::F32), self::register(3, Type::F64));
-    let body = vec![
-        Instruction::Exp { to: ex, from: x },
-        Instruction::Exp { to: ey, from: y },
-    ];
-    let mut machine =
-        self::laid(&self::transition(vec![x, y], body, vec![ex, ey]));
-    for z in [0.0_f32, 1.0, -2.5, 10.0] {
-        let arguments = [self::single(z), self::double(z.into())];
-        let answers = self::run(&mut machine, 0, &arguments, 2).unwrap();
-        let [Value::F32(narrow), Value::F64(wide)] = answers[..] else {
-            panic!("{answers:?}")
-        };
-        let (narrow, wide) = (f32::from_bits(narrow), f64::from_bits(wide));
-        assert!((narrow / z.exp() - 1.0).abs() < 1e-6, "{z}: {narrow}");
-        let host = f64::from(z).exp();
-        assert!((wide / host - 1.0).abs() < 1e-12, "{z}: {wide}");
-    }
-    let at = |index| self::register(index, Type::I32);
-    let body = vec![
-        self::constant(at(0), Value::I32(0)),
-        self::constant(at(1), Value::I32(16)),
-        self::constant(at(2), Value::I32(4)),
-        Instruction::Softmax {
-            element: Type::F32,
-            to: at(1),
-            from: at(0),
-            count: at(2),
-        },
-    ];
-    let mut program = self::transition(Vec::new(), body, Vec::new());
-    program.pages = 1;
-    let inputs = [1.0_f32, 2.0, 3.0, 4.0];
-    let bytes = inputs.iter().flat_map(|x| x.to_le_bytes()).collect();
-    program.data = vec![Data { at: 0, bytes }];
-    let mut machine = self::laid(&program);
-    self::run(&mut machine, 0, &[], 0).unwrap();
-    let total: f32 = inputs.iter().map(|x| (x - 4.0).exp()).sum();
-    let memory = machine.memory();
-    for (k, x) in inputs.iter().enumerate() {
-        let bytes = memory[16 + 4 * k..20 + 4 * k].try_into().unwrap();
-        let answer = f32::from_le_bytes(bytes);
-        let expected = (x - 4.0).exp() / total;
-        assert!((answer - expected).abs() < 1e-6, "{k}: {answer}");
-    }
 }
 
 #[test]
@@ -1706,30 +1528,6 @@ impl Numbers {
     fn at(&mut self, n: u32) -> Register {
         self.value(Value::I32(n))
     }
-
-    /// Answers the product of `rows` by `columns` over `depth` of `element`
-    /// values, each matrix given by its address and its stride.
-    fn gemm(
-        &mut self,
-        element: Type,
-        [rows, columns, depth]: [u32; 3],
-        matrices: [[u32; 2]; 3],
-    ) -> Instruction {
-        let [rows, columns, depth] = [rows, columns, depth].map(|n| self.at(n));
-        let [a, b, c] = matrices.map(|[address, stride]| Matrix {
-            address: self.at(address),
-            stride: self.at(stride),
-        });
-        Instruction::Gemm(Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        })
-    }
 }
 
 /// Answers the access of `bytes` bytes at `address` plus `offset`.
@@ -1837,6 +1635,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,
@@ -1910,10 +1709,8 @@ fn word(ty: Type, x: i64) -> Value {
 /// Answers the little-endian words of the image of `machine`.
 fn words(machine: &DpuMachine) -> Vec<u32> {
     let image: Vec<u8> = Vec::from(machine);
-    let words = image.chunks_exact(4);
-    words
-        .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
-        .collect()
+    let (words, _) = image.as_chunks::<4>();
+    words.iter().map(|&word| u32::from_le_bytes(word)).collect()
 }
 
 /// Answers the program whose entry takes `parameters`, writes one register

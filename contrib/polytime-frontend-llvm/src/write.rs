@@ -5,20 +5,19 @@ use ::alloc::{
     collections::BTreeSet,
     format,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Compare, Convert, Hint, Import, Instruction,
-        Label, Program, Record, Register, Type, Unary, Value,
+        Access, Atomic, Binary, Compare, Convert, Extension, Hint, Import,
+        Instruction, Label, Program, Record, Register, Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, TYPES},
+    consts::{ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, NAME, NAMESPACE},
     width,
 };
 
@@ -122,15 +121,22 @@ impl Writer<'_> {
         }
         let parameters = parameters.join(", ");
         let results = self::returns(record.results.iter().copied());
-        let define = format!("define {results} @r{k}({parameters}) #0 {{\n");
+        let identity = record.extension.as_ref().map(|each| {
+            let Extension { namespace, name } = each;
+            format!(" \"{NAMESPACE}\"=\"{namespace}\" \"{NAME}\"=\"{name}\"")
+        });
+        let linkage = if identity.is_some() { "weak " } else { "" };
+        let identity = identity.unwrap_or_default();
+        let define = format!(
+            "define {linkage}{results} @r{k}({parameters}) #0{identity} {{\n"
+        );
         Ok(define + &head + &self.text + "}\n")
     }
 
     /// Writes one instruction.
     fn instruction(&mut self, instruction: &Instruction) -> Result<()> {
-        if let Some(row) = crate::encode(instruction) {
-            let (name, ordinals, registers, answer) = row;
-            self.row(name, answer, &ordinals, &registers);
+        if let Some((name, registers, answer)) = crate::encode(instruction) {
+            self.row(name, answer, &registers);
             return Ok(());
         }
         match *instruction {
@@ -320,19 +326,10 @@ impl Writer<'_> {
                 let callee = format!("@llvm.memset.p0.{ty}");
                 self.line(&format!("call void {callee}({values}, i1 false)"));
             }
-            Instruction::Exp { to, from } => {
-                let value = self.intrinsic("exp", from.ty, &[from]);
-                self.set(to, &value);
-            }
-            Instruction::Gemm(ref gemm) => {
-                let element = crate::ordinal(&TYPES, gemm.element);
-                let sizes = [gemm.rows, gemm.columns, gemm.depth];
-                let matrices = [gemm.a, gemm.b, gemm.c];
-                let [a, b, c] = matrices.map(|m| [m.address, m.stride]);
-                let registers = [&sizes[..], &a, &b, &c].concat();
-                self.row("gemm", None, &[element], &registers);
-            }
-            _ => {}
+            _ => bail!(
+                Unsupported,
+                "{instruction:?} lies outside the LLVM spelling"
+            ),
         }
         Ok(())
     }
@@ -583,33 +580,19 @@ impl Writer<'_> {
         }
     }
 
-    /// Writes one call of the declaration of `row` over the leading
-    /// `ordinals` and the `registers`, its answer taken into `answer`.
-    fn row(
-        &mut self,
-        row: &str,
-        answer: Option<Register>,
-        ordinals: &[usize],
-        registers: &[Register],
-    ) {
-        let mut types = vec!["i32"; ordinals.len()];
-        types.extend(registers.iter().map(|each| self::name(each.ty)));
-        let ty = answer.map_or("void", |each| self::name(each.ty));
+    /// Writes one call of the declaration of `row` over the `registers`, its
+    /// answer taken into `answer`.
+    fn row(&mut self, row: &str, answer: Register, registers: &[Register]) {
+        let types: Vec<_> =
+            registers.iter().map(|each| self::name(each.ty)).collect();
+        let ty = self::name(answer.ty);
         let callee = format!("@\"polyasm.{row}.{ty}.{}\"", types.join("."));
         let declaration =
             format!("declare {ty} {callee}({})\n", types.join(", "));
         self.rows.insert(declaration);
-        let ordinals = ordinals.iter().map(|ordinal| format!("i32 {ordinal}"));
-        let mut values: Vec<_> = ordinals.collect();
-        values.extend(self.values(registers));
-        let call = format!("call {ty} {callee}({})", values.join(", "));
-        match answer {
-            Some(to) => {
-                let value = self.temp(&call);
-                self.set(to, &value);
-            }
-            None => self.line(&call),
-        }
+        let values = self.values(registers).join(", ");
+        let value = self.temp(&format!("call {ty} {callee}({values})"));
+        self.set(answer, &value);
     }
 
     /// Answers the pointer an access reaches, and the type of LLVM IR its

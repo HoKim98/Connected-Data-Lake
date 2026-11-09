@@ -14,15 +14,15 @@ use ::polytime_core::{
     Result,
     consts::PAGE,
     ir::{
-        Access, Binary, Bytes, Compare, Convert, Gemm, Import, Instruction,
-        Label, Matrix, Program, Record, Register, Type, Unary, Value,
+        Access, Binary, Bytes, Compare, Convert, Import, Instruction, Label,
+        Program, Record, Register, Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::consts::{
     ATOMICS, BASE, BINARY, CONVERTS, ENTRY, FLOATS, IMPORTS, INTS, NOWHERE,
-    RECORDS, ROW, STACK, TYPES, UNARY,
+    RECORDS, ROW, STACK, UNARY,
 };
 
 /// Reads `functions` into PolyASM IR on top of `program`, whose imports,
@@ -104,6 +104,7 @@ impl Reader<'_> {
         let body = self.body;
         Ok(Record {
             name,
+            extension: None,
             parameters,
             results,
             body,
@@ -649,31 +650,9 @@ impl Reader<'_> {
                 let global = self::number(global);
                 Instruction::GlobalSet { global, from }
             }
-            (
-                "gemm",
-                &[element],
-                &[rows, columns, depth, a, sa, b, sb, c, sc],
-                [],
-            ) => {
-                let matrix = |(address, stride)| Matrix { address, stride };
-                let [a, b, c] = [(a, sa), (b, sb), (c, sc)].map(matrix);
-                let element = crate::pick(&TYPES, element)?;
-                Instruction::Gemm(Gemm {
-                    element,
-                    rows,
-                    columns,
-                    depth,
-                    a,
-                    b,
-                    c,
-                })
-            }
             _ => {
                 let answer = results.first().copied();
-                for row in crate::decode(row, &ordinals, arguments, answer)? {
-                    self.push(row);
-                }
-                return Ok(());
+                crate::decode(row, &ordinals, arguments, answer)?
             }
         };
         self.push(instruction);

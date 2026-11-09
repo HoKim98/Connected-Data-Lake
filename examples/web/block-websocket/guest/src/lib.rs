@@ -1,12 +1,20 @@
-//! Guest application protocol. Storage comes from the Rust runner.
+//! Guest application protocol. Storage comes from the Rust runner or a memory
+//! image.
 
+#![feature(type_alias_impl_trait)]
 #![no_std]
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
+use core::hint::black_box;
 
-use wasm_direct_core::{error::bail, primitive::U64Primitive, result::Result};
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    export,
+    primitive::{Primitive, U64Primitive},
+    result::Result,
+};
 
 pub use self::consts::{BLOCK, HEADER, MAX_MESSAGE};
 
@@ -23,6 +31,28 @@ pub trait Storage {
 
     /// Makes every written block durable.
     fn flush_blocks(&mut self) -> Result<()>;
+}
+
+/// A memory image: byte `offset` of the storage is byte `offset` of the
+/// vector, and every block stays durable as it lands.
+impl Storage for Vec<u8> {
+    fn read_blocks(&mut self, offset: u64, dst: &mut [u8]) -> Result<()> {
+        let start = offset.to_usize_or_max();
+        let src = self.get(start..start.saturating_add(dst.len()));
+        dst.copy_from_slice(src.ok_or(ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
+    fn write_blocks(&mut self, offset: u64, src: &[u8]) -> Result<()> {
+        let start = offset.to_usize_or_max();
+        let dst = self.get_mut(start..start.saturating_add(src.len()));
+        dst.ok_or(ErrorKind::UnexpectedEof)?.copy_from_slice(src);
+        Ok(())
+    }
+
+    fn flush_blocks(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Executes one CDLB request against `disk` of `capacity` blocks and answers
@@ -82,4 +112,23 @@ pub fn execute(
         reply[6..8].copy_from_slice(&1u16.to_le_bytes());
     }
     Ok(reply)
+}
+
+/// `block-websocket/round-trip`: the first byte a READ of block 0 answers
+/// after a WRITE of the byte 90 over the block, on a memory image of one
+/// block.
+#[export(namespace = "block-websocket")]
+pub async fn round_trip() -> Result<u32> {
+    let mut image = vec![0; BLOCK];
+    let mut request = vec![90; HEADER + BLOCK];
+    request[..HEADER].copy_from_slice(&[
+        67, 68, 76, 66, 1, 2, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ]);
+    execute(black_box(&request), 1, &mut image)?;
+    request.truncate(HEADER);
+    request[5] = 1;
+    Ok(u32::from(
+        execute(black_box(&request), 1, &mut image)?[HEADER],
+    ))
 }

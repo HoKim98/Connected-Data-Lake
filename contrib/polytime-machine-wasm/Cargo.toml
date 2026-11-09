@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 polyasm-format = { workspace = true }
+polyasm-plugin-matrix = { workspace = true }
 polytime-core = { workspace = true }
 # The WebAssembly engine runs through `std`, which owns `panic_impl` and the
 # allocator.

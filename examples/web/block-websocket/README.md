@@ -25,3 +25,27 @@ cargo run -p wasm-direct-example-web-block-websocket -- "$IMAGE" 127.0.0.1:8091
 
 CDLB는 애플리케이션 블록 프로토콜입니다. Wasm/eDMA 블록 경로는
 [converged-nvme-websocket](../converged-nvme-websocket/README.md)을 사용합니다.
+
+## 작업으로 공개하기
+
+```rust
+#[export(namespace = "block-websocket")]
+pub async fn round_trip() -> Result<u32>
+```
+
+`#[export]`는 `round_trip`을 `block-websocket/round-trip` 작업으로 공개합니다.
+작업은 한 블록의 `Vec<u8>` 메모리 이미지에서 블록 0에 바이트 `90`을 WRITE하고
+같은 블록을 READ하여 첫 바이트 `90`을 반환합니다.
+
+```sh
+RUSTC_BOOTSTRAP=1 cargo +polyasm-stage1-llvm rustc --release --lib \
+  -p wasm-direct-example-web-block-websocket-guest \
+  --target polyasm32-unknown-unknown --crate-type cdylib \
+  -Zbuild-std=core,alloc
+cargo run -p wasm-direct --release --no-default-features \
+  --features dylib-polytime,tracing -- run \
+  target/polyasm32-unknown-unknown/release/wasm_direct_example_web_block_websocket_guest.poly
+```
+
+`wasm-direct`는 이미지의 `block-websocket/round-trip` 작업을 실행하고
+`block-websocket/round-trip: 90`을 기록합니다.

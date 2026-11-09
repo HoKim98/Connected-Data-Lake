@@ -19,12 +19,16 @@ workspace = true
 [dependencies]
 libc = { workspace = true }
 libm = { workspace = true }
+polyasm-plugin-cipher = { workspace = true }
+polyasm-plugin-math = { workspace = true }
+polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-vector = { workspace = true }
 polytime-core = { workspace = true }
 wasm-direct-core = { workspace = true }
+zerocopy = { workspace = true }
 
 [dev-dependencies]
 polytime-backend-aot = { workspace = true }
-polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-plugin-bounds = { workspace = true }
 polytime-plugin-fuel = { workspace = true }

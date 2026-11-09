@@ -4,9 +4,8 @@ use ::polytime_core::{
     backend::Compile,
     frontend::Frontend,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
-        Value,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Extension, Import,
+        Instruction, Label, Program, Record, Register, Type, Unary, Value,
     },
     machine::Machine,
 };
@@ -565,26 +564,21 @@ fn test_frontend_translate_overflow() {
 fn test_frontend_translate_rows() {
     // The library calls of Cranelift and the calls of the names
     // `%polyasm_<row>` spell the rows of PolyASM IR, the ordinals closing
-    // the name.
+    // the name, and a function of Cranelift IR carries zero identities of
+    // extension functions.
     let program = self::translate(
-        "function %rows(i64, i64, i64, f32) -> f32 {
+        "function %rows(i64, i64, i64) -> i64 {
              fn0 = %Memmove(i64, i64, i64)
-             fn1 = %polyasm_map_9_2(i64, i64, i64)
-             fn2 = %polyasm_exp(f32) -> f32
-             fn3 = %polyasm_memory_size() -> i64
-             fn4 = %polyasm_reduce_0(f32, i64, i64) -> f32
-             fn5 = %polyasm_global_get_0() -> i64
-         block0(v0: i64, v1: i64, v2: i64, v3: f32):
+             fn1 = %polyasm_memory_size() -> i64
+             fn2 = %polyasm_global_get_0() -> i64
+         block0(v0: i64, v1: i64, v2: i64):
              call fn0(v0, v1, v2)
-             call fn1(v0, v1, v2)
-             v4 = call fn2(v3)
-             v5 = call fn3()
-             v6 = call fn4(v4, v0, v2)
-             v7 = call fn5()
-             return v6
+             v3 = call fn1()
+             v4 = call fn2()
+             return v3
          }",
     );
-    let (w, f) = (self::wide, self::float);
+    let w = self::wide;
     let body = vec![
         Instruction::Label(Label(0)),
         Instruction::MemoryCopy {
@@ -592,35 +586,15 @@ fn test_frontend_translate_rows() {
             from: w(1),
             length: w(2),
         },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to: w(0),
-            from: w(1),
-            count: w(2),
-        },
-        Instruction::Exp {
-            to: f(4),
-            from: f(3),
-        },
-        Instruction::MemorySize { to: w(5) },
-        Instruction::Move {
-            to: f(6),
-            from: f(4),
-        },
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: f(6),
-            from: w(0),
-            count: w(2),
-        },
+        Instruction::MemorySize { to: w(3) },
         Instruction::GlobalGet {
-            to: w(7),
+            to: w(4),
             global: 0,
         },
-        Instruction::Return(vec![f(6)]),
+        Instruction::Return(vec![w(3)]),
     ];
     assert_eq!(program.records[0].body, body);
+    assert_eq!(program.records[0].extension, None);
 }
 
 #[test]
@@ -754,22 +728,10 @@ fn test_frontend_target_divide() {
 #[test]
 fn test_frontend_target_rows() {
     // Every row beyond Cranelift IR reaches the machine as the row it
-    // stands for.
-    let (r, w, f) = (self::int, self::wide, self::float);
+    // stands for, and each record keeps the identity of the extension
+    // function it holds.
+    let (r, w) = (self::int, self::wide);
     let [to, from, count] = [0, 1, 2].map(w);
-    let matrix = |address| Matrix {
-        address,
-        stride: count,
-    };
-    let gemm = Gemm {
-        element: Type::F64,
-        rows: count,
-        columns: count,
-        depth: count,
-        a: matrix(to),
-        b: matrix(from),
-        c: matrix(to),
-    };
     let body = vec![
         Instruction::MemoryCopy {
             to,
@@ -785,54 +747,6 @@ fn test_frontend_target_rows() {
             value: r(4),
             length: count,
         },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to,
-            from,
-            count,
-        },
-        Instruction::Zip {
-            op: Binary::Add,
-            element: Type::F32,
-            to,
-            a: to,
-            b: from,
-            count,
-        },
-        Instruction::Const {
-            to: f(5),
-            value: Value::F32(0),
-        },
-        Instruction::Reduce {
-            op: Binary::Max,
-            to: f(5),
-            from,
-            count,
-        },
-        Instruction::Dot {
-            to: f(5),
-            a: to,
-            b: from,
-            count,
-        },
-        Instruction::Axpy {
-            alpha: f(3),
-            x: to,
-            y: from,
-            count,
-        },
-        Instruction::Softmax {
-            element: Type::F32,
-            to,
-            from,
-            count,
-        },
-        Instruction::Gemm(gemm),
-        Instruction::Exp {
-            to: f(6),
-            from: f(5),
-        },
         Instruction::MemorySize { to: w(7) },
         Instruction::MemoryGrow {
             to: w(8),
@@ -846,13 +760,18 @@ fn test_frontend_target_rows() {
             global: 0,
             from: r(9),
         },
-        Instruction::Return(vec![f(6)]),
+        Instruction::Return(vec![w(8)]),
     ];
-    let parameters = vec![to, from, count, f(3)];
-    let record = self::record("rows", parameters, vec![Type::F32], body);
-    let mut program = self::program(vec![record]);
+    let parameters = vec![to, from, count];
+    let mut record = self::record("rows", parameters, vec![Type::I64], body);
+    record.extension = Some(Extension {
+        namespace: "memory".into(),
+        name: "rows".into(),
+    });
+    let mut program = self::program(vec![record.clone()]);
     program.globals.push(Value::I32(0));
     let carried = self::carry(&program).unwrap();
+    assert_eq!(carried.records[0].extension, record.extension);
     let body = &carried.records[0].body;
     let found = |row: &dyn Fn(&Instruction) -> bool| body.iter().any(row);
     assert!(found(&|each| matches!(
@@ -863,39 +782,6 @@ fn test_frontend_target_rows() {
         each,
         Instruction::MemoryFill { .. }
     )));
-    assert!(found(&|each| matches!(
-        each,
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            ..
-        }
-    )));
-    assert!(found(&|each| matches!(
-        each,
-        Instruction::Zip {
-            op: Binary::Add,
-            ..
-        }
-    )));
-    assert!(found(&|each| matches!(
-        each,
-        Instruction::Reduce {
-            op: Binary::Max,
-            ..
-        }
-    )));
-    assert!(found(&|each| matches!(each, Instruction::Dot { .. })));
-    assert!(found(&|each| matches!(each, Instruction::Axpy { .. })));
-    assert!(found(&|each| matches!(each, Instruction::Softmax { .. })));
-    assert!(found(&|each| matches!(
-        each,
-        Instruction::Gemm(Gemm {
-            element: Type::F64,
-            ..
-        })
-    )));
-    assert!(found(&|each| matches!(each, Instruction::Exp { .. })));
     assert!(found(&|each| matches!(
         each,
         Instruction::MemorySize { .. }
@@ -1199,6 +1085,7 @@ fn record(
 ) -> Record {
     Record {
         name: name.into(),
+        extension: None,
         parameters,
         results,
         body,
@@ -1218,14 +1105,6 @@ const fn wide(index: u32) -> Register {
     Register {
         index,
         ty: Type::I64,
-    }
-}
-
-/// Answers the 32-bit float register `index`.
-const fn float(index: u32) -> Register {
-    Register {
-        index,
-        ty: Type::F32,
     }
 }
 

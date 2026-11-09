@@ -5,8 +5,8 @@ use ::polytime_core::{
     backend::Compile,
     frontend::Frontend,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Data, Gemm, Import,
-        Instruction, Label, Matrix, Program, Record, Register, Type, Unary,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Data, Extension,
+        Import, Instruction, Label, Program, Record, Register, Type, Unary,
         Value,
     },
     machine::Machine,
@@ -77,17 +77,15 @@ fn test_frontend_translate_cxx() {
 #[test]
 fn test_frontend_translate_rows() {
     // A builtin copy spells `MemoryCopy`, and a declaration labeled
-    // `polyasm.map` spells `Map` over the operation and the element its
-    // leading ordinals name.
+    // `polyasm.memory_size` spells `MemorySize`.
     let program = self::translate(
         "c",
-        r#"void map(unsigned, unsigned, unsigned long, unsigned long,
-                    unsigned long) __asm__("polyasm.map");
+        r#"unsigned long size(void) __asm__("polyasm.memory_size");
            void copy(char *to, char *from, unsigned long n) {
              __builtin_memmove(to, from, n);
            }
-           void roots(float *to, float *from, unsigned long n) {
-             map(9, 2, (unsigned long)to, (unsigned long)from, n);
+           unsigned long pages(void) {
+             return size();
            }"#,
     );
     assert!(self::holds(&program.records[0], |each| matches!(
@@ -96,11 +94,7 @@ fn test_frontend_translate_rows() {
     )));
     assert!(self::holds(&program.records[1], |each| matches!(
         each,
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            ..
-        }
+        Instruction::MemorySize { .. }
     )));
 }
 
@@ -193,7 +187,7 @@ fn test_frontend_target_round_trip() {
             at: 16,
             bytes: b"poly".to_vec(),
         }],
-        hints: Vec::new(),
+        ..Program::default()
     };
     let (_, carried) = self::carry(&program).unwrap();
     assert_eq!(self::names(&carried), ["main", "pair", "twice"]);
@@ -230,146 +224,43 @@ fn test_frontend_target_round_trip() {
 
 #[test]
 fn test_frontend_target_rows() {
-    // Every complex row reaches the machine as the row it stands for, and
-    // the C code declares each row under its label.
+    // Every row of `polyasm.<row>` and every bulk move reaches the machine as
+    // the row it stands for, the C code declares each row under its label,
+    // and the record of an extension function stands as a weak function
+    // that keeps its identity.
     let [to, from, count] = [0, 1, 2].map(self::wide);
-    let [x, e, sum] = [3, 4, 5].map(self::double);
     let pages = self::int(6);
-    let matrix = |address| Matrix {
-        address,
-        stride: count,
-    };
-    let gemm = Gemm {
-        element: Type::F64,
-        rows: count,
-        columns: count,
-        depth: count,
-        a: matrix(to),
-        b: matrix(from),
-        c: matrix(to),
-    };
     let body = vec![
         Instruction::MemoryCopy {
             to,
             from,
             length: count,
         },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to,
-            from,
-            count,
-        },
         Instruction::MemoryFill {
-            to,
+            to: from,
             value: pages,
             length: count,
         },
-        Instruction::Zip {
-            op: Binary::Mul,
-            element: Type::F64,
-            to,
-            a: from,
-            b: to,
-            count,
-        },
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: sum,
-            from,
-            count,
-        },
-        Instruction::Dot {
-            to: sum,
-            a: to,
-            b: from,
-            count,
-        },
-        Instruction::Axpy {
-            alpha: x,
-            x: from,
-            y: to,
-            count,
-        },
-        Instruction::Gemm(gemm),
-        Instruction::Softmax {
-            element: Type::F64,
-            to,
-            from,
-            count,
-        },
         Instruction::MemoryGrow { to: pages, pages },
         Instruction::MemorySize { to: pages },
-        Instruction::Exp { to: e, from: x },
-        Instruction::Binary {
-            op: Binary::Add,
-            to: e,
-            a: e,
-            b: sum,
-        },
-        Instruction::Return(vec![e]),
+        Instruction::Return(vec![pages]),
     ];
-    let parameters = vec![to, from, count, x, pages];
-    let record = self::record("rows", parameters, vec![Type::F64], body);
-    let program = self::program(vec![record]);
+    let parameters = vec![to, from, count, pages];
+    let mut record = self::record("rows", parameters, vec![Type::I32], body);
+    record.extension = Some(Extension {
+        namespace: "memory".into(),
+        name: "rows".into(),
+    });
+    let program = self::program(vec![record.clone()]);
     let (code, carried) = self::carry(&program).unwrap();
-    assert!(code.contains("__asm__(\"polyasm.map.void.i32.i32.i64.i64.i64\")"));
-    let rows: [fn(&Instruction) -> bool; 12] = [
+    assert!(code.contains("__asm__(\"polyasm.memory_size.i32.\")"));
+    assert!(code.contains("__attribute__((weak, noinline))"));
+    assert_eq!(carried.records[0].extension, record.extension);
+    let rows: [fn(&Instruction) -> bool; 4] = [
         |each| matches!(each, Instruction::MemoryCopy { .. }),
         |each| matches!(each, Instruction::MemoryFill { .. }),
-        |each| {
-            matches!(
-                each,
-                Instruction::Map {
-                    op: Unary::Sqrt,
-                    element: Type::F32,
-                    ..
-                }
-            )
-        },
-        |each| {
-            matches!(
-                each,
-                Instruction::Zip {
-                    op: Binary::Mul,
-                    element: Type::F64,
-                    ..
-                }
-            )
-        },
-        |each| {
-            matches!(
-                each,
-                Instruction::Reduce {
-                    op: Binary::Add,
-                    ..
-                }
-            )
-        },
-        |each| matches!(each, Instruction::Dot { .. }),
-        |each| matches!(each, Instruction::Axpy { .. }),
-        |each| {
-            matches!(
-                each,
-                Instruction::Gemm(Gemm {
-                    element: Type::F64,
-                    ..
-                })
-            )
-        },
-        |each| {
-            matches!(
-                each,
-                Instruction::Softmax {
-                    element: Type::F64,
-                    ..
-                }
-            )
-        },
         |each| matches!(each, Instruction::MemoryGrow { .. }),
         |each| matches!(each, Instruction::MemorySize { .. }),
-        |each| matches!(each, Instruction::Exp { .. }),
     ];
     for row in rows {
         assert!(self::holds(&carried.records[0], row));
@@ -744,6 +635,7 @@ fn record(
 ) -> Record {
     Record {
         name: name.into(),
+        extension: None,
         parameters,
         results,
         body,

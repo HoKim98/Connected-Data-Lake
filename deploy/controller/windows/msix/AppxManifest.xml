@@ -9,9 +9,10 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 uap10 uap17 desktop desktop6 rescap">
+  IgnorableNamespaces="uap uap3 uap10 uap17 desktop desktop2 desktop6 rescap">
   <Identity
     Name="@IDENTITY@"
     Publisher="@PUBLISHER@"
@@ -114,6 +115,15 @@
       </Extensions>
     </Application>
   </Applications>
+  <Extensions>
+    <!-- 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로 간주하여, 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다." "마이그레이션은 모두 일회성으로 실시하고, 코드를 남기지 않는다. 코드 뿐만 아니라 프로세스, systemd 설정 등에도 이 원칙을 적용한다." Windows adds these inbound rules with each installed package version and removes them with that version. -->
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="wasm-direct-controller.exe">
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="all" />
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="all" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
   <Capabilities>
     <!-- 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다." -->
     <rescap:Capability Name="allowElevation" />

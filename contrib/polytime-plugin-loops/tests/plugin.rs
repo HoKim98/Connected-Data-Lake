@@ -478,6 +478,7 @@ const fn narrow(index: u32) -> Register {
 fn program(bodies: Vec<Vec<Instruction>>) -> Program {
     let records = bodies.into_iter().map(|body| Record {
         name: "record".into(),
+        extension: None,
         parameters: Vec::new(),
         results: Vec::new(),
         body,

@@ -1,7 +1,7 @@
 use ::polytime_core::{
     ir::{
-        Access, Attributes, Binary, Bytes, Compare, Gemm, Instruction, Label,
-        Matrix, Program, Record, Register, Type, Value,
+        Access, Attributes, Binary, Bytes, Compare, Instruction, Label,
+        Program, Record, Register, Type, Value,
     },
     plugin::{Asked, Guard, Plugin},
 };
@@ -109,20 +109,18 @@ fn test_fuel_landings() {
 #[test]
 fn test_fuel_names() {
     // The fresh numbers stand above the registers of every operand, those of
-    // a matrix product and of an access included, up to `u32::MAX`.
-    let matrix = |address, stride| Matrix {
-        address: self::narrow(address),
-        stride: self::narrow(stride),
+    // a wait and of an access included, up to `u32::MAX`.
+    let wait = Instruction::Wait {
+        to: self::narrow(0),
+        access: Access {
+            address: self::narrow(3),
+            offset: 0,
+            bytes: Bytes::Four,
+            atomic: true,
+        },
+        expected: self::narrow(20),
+        timeout: self::narrow(2),
     };
-    let gemm = Instruction::Gemm(Gemm {
-        element: Type::F32,
-        rows: self::narrow(0),
-        columns: self::narrow(1),
-        depth: self::narrow(2),
-        a: matrix(3, 4),
-        b: matrix(5, 6),
-        c: matrix(7, 20),
-    });
     let load = |address| Instruction::Load {
         to: self::narrow(0),
         access: Access {
@@ -134,7 +132,7 @@ fn test_fuel_names() {
         signed: false,
     };
     let (fuel, last) = (FuelPlugin::from(Some(1)), u32::MAX - 2);
-    for (row, n) in [(gemm, 21), (load(last - 1), last)] {
+    for (row, n) in [(wait, 21), (load(last - 1), last)] {
         let record = self::record(Vec::new(), vec![row.clone()]);
         let mut program = self::program(vec![record]);
         fuel.transform(&mut program, &[]).unwrap();
@@ -231,6 +229,7 @@ fn record(parameters: Vec<Register>, body: Vec<Instruction>) -> Record {
     let (name, results) = ("record".into(), Vec::new());
     Record {
         name,
+        extension: None,
         parameters,
         results,
         body,

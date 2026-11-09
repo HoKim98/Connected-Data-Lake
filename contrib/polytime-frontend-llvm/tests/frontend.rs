@@ -6,8 +6,8 @@ use ::polytime_core::{
     frontend::Frontend,
     ir::{
         Access, Architecture, Attributes, Binary, Bytes, Compare, Convert,
-        Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program, Record,
-        Register, Type, Unary, Value,
+        Data, Extension, Hint, Import, Instruction, Label, Program, Record,
+        Register, Type, Value,
     },
     machine::Machine,
 };
@@ -423,43 +423,97 @@ fn test_frontend_translate_switch() {
 #[test]
 fn test_frontend_translate_rows() {
     // The intrinsics of LLVM and the declarations named `polyasm.<row>`
-    // spell the complex rows of PolyASM IR.
+    // spell the rows of PolyASM IR, and an intrinsic beyond the instructions
+    // of WebAssembly reads as the call of its function of the C library: of
+    // the record the module defines, or of an import.
     let program = self::translate(
-        "declare void @\"polyasm.map\"(i32, i32, ptr, ptr, i32)
-         declare i32 @\"polyasm.memory_size\"()
-         define float @rows(ptr %to, ptr %from, i32 %count, float %x) {
+        "declare i32 @\"polyasm.memory_size\"()
+         define float @expf(float %x) {
+           ret float %x
+         }
+         define double @rows(ptr %to, ptr %from, i32 %count, float %x,
+                             double %y) {
            call void @llvm.memmove.p0.p0.i32(ptr %to, ptr %from, i32 %count,
                                               i1 false)
-           call void @\"polyasm.map\"(i32 9, i32 2, ptr %to, ptr %from,
-                                      i32 %count)
            %e = call float @llvm.exp.f32(float %x)
+           %f = call double @llvm.exp.f64(double %y)
            %n = call i32 @\"polyasm.memory_size\"()
-           ret float %e
+           ret double %f
          }",
     );
-    let [to, from, count, pages] = [0, 1, 2, 5].map(self::int);
-    let [x, e] = [3, 4].map(self::float);
+    let [to, from, count, pages] = [0, 1, 2, 7].map(self::int);
+    let [x, e] = [3, 5].map(self::float);
+    let [y, f] = [4, 6].map(|index| Register {
+        index,
+        ty: Type::F64,
+    });
     let body = vec![
-        Instruction::Label(Label(6)),
+        Instruction::Label(Label(8)),
         Instruction::MemoryCopy {
             to,
             from,
             length: count,
         },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to,
-            from,
-            count,
+        Instruction::Call {
+            record: 0,
+            arguments: vec![x],
+            results: vec![e],
         },
-        Instruction::Exp { to: e, from: x },
+        Instruction::Host {
+            import: 0,
+            arguments: vec![y],
+            results: vec![f],
+        },
         Instruction::MemorySize { to: pages },
-        Instruction::Return(vec![e]),
+        Instruction::Return(vec![f]),
     ];
-    let parameters = vec![to, from, count, x];
-    let rows = self::record("rows", parameters, vec![Type::F32], body);
-    assert_eq!(program.records, [rows]);
+    let parameters = vec![to, from, count, x, y];
+    let rows = self::record("rows", parameters, vec![Type::F64], body);
+    let one = self::float(0);
+    let body =
+        vec![Instruction::Label(Label(1)), Instruction::Return(vec![one])];
+    let expf = self::record("expf", vec![one], vec![Type::F32], body);
+    assert_eq!(program.records, [expf, rows]);
+    let exp = Import {
+        name: "exp".into(),
+        parameters: vec![Type::F64],
+        results: vec![Type::F64],
+    };
+    assert_eq!(program.imports, [exp]);
+}
+
+#[test]
+fn test_frontend_translate_extension() {
+    // A function whose attributes name an extension function becomes the
+    // record of that function, its body the fallback, and the target
+    // direction keeps the identity and the call of the record.
+    let program = self::translate(
+        "define weak i32 @dot(i32 %a) #0 {
+           ret i32 %a
+         }
+         define i32 @main(i32 %a) {
+           %b = call i32 @dot(i32 %a)
+           ret i32 %b
+         }
+         attributes #0 = { \"polyasm-namespace\"=\"vector\"
+                           \"polyasm-name\"=\"dot\" }",
+    );
+    let extension = Extension {
+        namespace: "vector".into(),
+        name: "dot".into(),
+    };
+    let identities = |program: &Program| -> Vec<Option<Extension>> {
+        program
+            .records
+            .iter()
+            .map(|each| each.extension.clone())
+            .collect()
+    };
+    assert_eq!(identities(&program), [Some(extension.clone()), None]);
+    let carried = self::carry(&program).unwrap();
+    assert_eq!(identities(&carried), [Some(extension), None]);
+    let call = |each: &Instruction| matches!(each, Instruction::Call { .. });
+    assert!(carried.records[1].body.iter().any(call));
 }
 
 #[test]
@@ -620,7 +674,8 @@ fn test_frontend_translate_memory_rows() {
 #[test]
 fn test_frontend_translate_barrier() {
     // An empty inline assembly body, the barrier of `black_box`, reads as
-    // zero rows.
+    // zero rows, and the value barrier of C as the move of its operand into
+    // its result.
     let program = self::translate(
         "define void @kept(ptr %p) {
            call void asm sideeffect \"\", \"r,~{memory}\"(ptr %p)
@@ -630,6 +685,11 @@ fn test_frontend_translate_barrier() {
     let body = vec![Instruction::Label(Label(1)), Instruction::Return(vec![])];
     let kept = self::record("kept", vec![self::int(0)], vec![], body);
     assert_eq!(program.records, [kept]);
+    let text = "define i32 @main() {
+                  %b = call i32 asm \"\", \"=r,0\"(i32 7)
+                  ret i32 %b
+                }";
+    assert_eq!(self::run(text), [Value::I32(7)]);
 }
 
 #[test]
@@ -672,7 +732,7 @@ fn test_frontend_translate_stops() {
                call void @\"polyasm.softmax\"(i32 9, i32 %a, i32 %a, i32 %a)
                ret void
              }",
-            ErrorKind::InvalidData,
+            ErrorKind::Unsupported,
         ),
     ];
     for (text, kind) in cases {
@@ -753,6 +813,18 @@ fn test_frontend_translate_wide() {
             100,
         ),
         ("%r = call i128 @llvm.cttz.i128(i128 0, i1 0)".into(), 128),
+        (
+            format!(
+                "%r = call i128 @llvm.fshl.i128(i128 {x}, i128 {x}, i128 64)"
+            ),
+            a.rotate_left(64),
+        ),
+        (
+            format!(
+                "%r = call i128 @llvm.fshr.i128(i128 {x}, i128 {y}, i128 100)"
+            ),
+            a << 28 | b >> 100,
+        ),
         (
             format!(
                 "%c = call i8 @llvm.scmp.i8.i128(i128 {z}, i128 {y})
@@ -951,7 +1023,7 @@ fn test_frontend_target_keeps() {
             at: 16,
             bytes: b"poly".to_vec(),
         }],
-        hints: Vec::new(),
+        ..Program::default()
     };
     let carried = self::carry(&program).unwrap();
     let body = &carried.records[0].body;
@@ -1037,69 +1109,35 @@ fn test_frontend_target_traps() {
 
 #[test]
 fn test_frontend_target_rows() {
-    // Every complex row reaches the machine as the row it stands for.
-    let [to, from, count, two] = [0, 1, 2, 5].map(self::int);
-    let [x, e] = [3, 4].map(self::float);
-    let matrix = |address| Matrix {
-        address,
-        stride: two,
-    };
-    let gemm = Gemm {
-        element: Type::F64,
-        rows: two,
-        columns: two,
-        depth: two,
-        a: matrix(to),
-        b: matrix(from),
-        c: matrix(to),
-    };
+    // Every row of `polyasm.<row>` and every bulk move reaches the machine as
+    // the row it stands for.
+    let [to, from, count, pages] = [0, 1, 2, 3].map(self::int);
     let body = vec![
         Instruction::MemoryCopy {
             to,
             from,
             length: count,
         },
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            to,
-            from,
-            count,
+        Instruction::MemoryFill {
+            to: from,
+            value: to,
+            length: count,
         },
-        Instruction::Const {
-            to: two,
-            value: Value::I32(2),
-        },
-        Instruction::Gemm(gemm),
-        Instruction::Exp { to: e, from: x },
+        Instruction::MemoryGrow { to: pages, pages },
         Instruction::MemorySize { to: count },
-        Instruction::Return(vec![e]),
+        Instruction::Return(vec![count]),
     ];
-    let parameters = vec![to, from, count, x];
+    let parameters = vec![to, from, count, pages];
     let program = Program {
-        records: vec![self::record("rows", parameters, vec![Type::F32], body)],
+        records: vec![self::record("rows", parameters, vec![Type::I32], body)],
         ..Program::default()
     };
     let carried = self::carry(&program).unwrap();
     let body = &carried.records[0].body;
     let found = |row: fn(&Instruction) -> bool| body.iter().any(row);
     assert!(found(|each| matches!(each, Instruction::MemoryCopy { .. })));
-    assert!(found(|each| matches!(
-        each,
-        Instruction::Map {
-            op: Unary::Sqrt,
-            element: Type::F32,
-            ..
-        }
-    )));
-    assert!(found(|each| matches!(
-        each,
-        Instruction::Gemm(Gemm {
-            element: Type::F64,
-            ..
-        })
-    )));
-    assert!(found(|each| matches!(each, Instruction::Exp { .. })));
+    assert!(found(|each| matches!(each, Instruction::MemoryFill { .. })));
+    assert!(found(|each| matches!(each, Instruction::MemoryGrow { .. })));
     assert!(found(|each| matches!(each, Instruction::MemorySize { .. })));
 }
 
@@ -1202,8 +1240,9 @@ fn test_frontend_target_charges() {
 
 #[test]
 fn test_frontend_target_stops() {
-    // A landing the record names zero times stops as invalid data, and an
-    // import outside the program as invalid input.
+    // A landing the record names zero times stops as invalid data, an
+    // import outside the program as invalid input, and a row outside the
+    // LLVM spelling as unsupported.
     let x = self::int(0);
     let host = Instruction::Host {
         import: 3,
@@ -1213,6 +1252,10 @@ fn test_frontend_target_stops() {
     let cases = [
         (Instruction::Jump(Label(9)), ErrorKind::InvalidData),
         (host, ErrorKind::InvalidInput),
+        (
+            Instruction::TableSize { to: x, table: 0 },
+            ErrorKind::Unsupported,
+        ),
     ];
     for (row, kind) in cases {
         let body = vec![row];
@@ -1267,6 +1310,7 @@ fn record(
 ) -> Record {
     Record {
         name: name.into(),
+        extension: None,
         parameters,
         results,
         body,

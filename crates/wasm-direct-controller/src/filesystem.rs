@@ -5,6 +5,8 @@ mod local;
 #[cfg(windows)]
 mod privileges;
 
+pub(crate) use local::Adopted;
+
 use crate::{Settings, files};
 use alloc::{format, rc::Rc, string::String};
 use consts::*;
@@ -60,6 +62,7 @@ impl Sessions {
     }
 
     // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
+    #[allow(clippy::too_many_arguments)]
     pub async fn mount(
         &self,
         settings: &Settings,
@@ -68,10 +71,26 @@ impl Sessions {
         location: &str,
         path: &str,
         read_only: bool,
+        owned: bool,
     ) -> Result<Value> {
         self.local
-            .mount(settings, document, user, location, path, read_only)
+            .mount(settings, document, user, location, path, read_only, owned)
             .await
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    pub(crate) async fn handoff(&self) -> Result<Vec<Adopted>> {
+        self.local.handoff().await
+    }
+
+    pub(crate) async fn adopt(
+        &self,
+        settings: &Settings,
+        document: Document,
+        adopted: Adopted,
+    ) -> Result<Value> {
+        self.local.adopt(settings, document, adopted).await
     }
 
     pub(crate) async fn local_stream(

@@ -5,8 +5,8 @@ use ::polytime_core::{
     consts::PAGE,
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Instruction, Label, Matrix, Program,
-        Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Instruction, Label, Program, Record, Register,
+        Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -21,17 +21,14 @@ type Spelled<T> = (Binary, fn(T, T) -> T);
 
 #[test]
 fn test_machine_capabilities() {
-    let spells = Families::ATOMIC
-        | Families::DIVIDE
-        | Families::GROW
-        | Families::MEMORY
-        | Families::ARRAY
-        | Families::MATRIX;
+    let spells =
+        Families::ATOMIC | Families::DIVIDE | Families::GROW | Families::MEMORY;
     let capabilities = Capabilities {
         spells,
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY | Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Ebpf,
+        extensions: &[],
     };
     assert_eq!(EbpfMachine::default().capabilities(), capabilities);
 }
@@ -410,119 +407,6 @@ fn test_machine_bulk() {
 }
 
 #[test]
-fn test_machine_arrays() {
-    // The complex instructions over integers step through the base
-    // instructions of their default bodies, one program each.
-    let r = |index| self::register(index, Type::I32);
-    let [to, a, b, count, alpha] = [0, 1, 2, 3, 4].map(r);
-    let lay = |at, values: [u32; 4]| Data {
-        at,
-        bytes: values.iter().flat_map(|each| each.to_le_bytes()).collect(),
-    };
-    let data = vec![lay(0, [1, 2, 3, 4]), lay(16, [10, 20, 30, 40])];
-    let head = |at| {
-        vec![
-            self::constant(to, Value::I32(at)),
-            self::constant(a, Value::I32(0)),
-            self::constant(b, Value::I32(16)),
-            self::constant(count, Value::I32(4)),
-            self::constant(alpha, Value::I32(2)),
-        ]
-    };
-    let map = Instruction::Map {
-        op: Unary::Popcnt,
-        element: Type::I32,
-        to,
-        from: b,
-        count,
-    };
-    let zip = Instruction::Zip {
-        op: Binary::Sub,
-        element: Type::I32,
-        to,
-        a: b,
-        b: a,
-        count,
-    };
-    let axpy = Instruction::Axpy {
-        alpha,
-        x: a,
-        y: b,
-        count,
-    };
-    // Axpy writes y in place, and Map and Zip write from address 32.
-    let cases = [
-        (map, 32, [2, 2, 4, 2]),
-        (zip, 32, [9, 18, 27, 36]),
-        (axpy, 16, [12, 24, 36, 48]),
-    ];
-    for (instruction, at, expected) in cases {
-        let mut body = head(32);
-        body.push(instruction);
-        let mut program = self::program(vec![self::entry(body)]);
-        program.data.clone_from(&data);
-        let (answer, memory, _) = self::run(&program, 0).unwrap();
-        let values: Vec<u32> = memory[at..at + 16]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|each| u32::from_le_bytes(*each))
-            .collect();
-        assert_eq!((answer, values), (1, expected.to_vec()));
-    }
-    // Reduce folds from its start and Dot adds into it.
-    let reduce = Instruction::Reduce {
-        op: Binary::Add,
-        to: alpha,
-        from: a,
-        count,
-    };
-    let dot = Instruction::Dot {
-        to: alpha,
-        a,
-        b,
-        count,
-    };
-    for (instruction, expected) in [(reduce, 12), (dot, 302)] {
-        let mut body = head(32);
-        body.push(instruction);
-        body.extend(self::keep(0, alpha));
-        let mut program = self::program(vec![self::entry(body)]);
-        program.data.clone_from(&data);
-        let (answer, memory, _) = self::run(&program, 0).unwrap();
-        assert_eq!((answer, self::words(&memory[..8])), (1, vec![expected]));
-    }
-    // c = a · b over two by two matrices of rows two elements apart.
-    let [rows, stride, left, right] = [5, 6, 7, 8].map(r);
-    let matrix = |address| Matrix { address, stride };
-    let gemm = Instruction::Gemm(Gemm {
-        element: Type::I32,
-        rows,
-        columns: rows,
-        depth: rows,
-        a: matrix(left),
-        b: matrix(right),
-        c: matrix(to),
-    });
-    let body = vec![
-        self::constant(rows, Value::I32(2)),
-        self::constant(stride, Value::I32(2)),
-        self::constant(left, Value::I32(0)),
-        self::constant(right, Value::I32(64)),
-        self::constant(to, Value::I32(96)),
-        gemm,
-    ];
-    let mut program = self::program(vec![self::entry(body)]);
-    program.data = vec![lay(0, [1, 2, 3, 4]), lay(64, [5, 6, 7, 8])];
-    let (answer, memory, _) = self::run(&program, 0).unwrap();
-    let product: Vec<u8> = [19_u32, 22, 43, 50]
-        .iter()
-        .flat_map(|each| each.to_le_bytes())
-        .collect();
-    assert_eq!((answer, &memory[96..112]), (1, product.as_slice()));
-}
-
-#[test]
 fn test_machine_atomics() {
     // Each atomic operation answers the value it read and writes its result,
     // and a compare and exchange writes where memory holds the expected
@@ -680,6 +564,7 @@ fn test_machine_calls() {
     let [s, p, d] = [6, 7, 8].map(|index| self::register(index, ty));
     let three = Record {
         name: "three".into(),
+        extension: None,
         parameters: values.clone(),
         results: vec![ty; 3],
         body: vec![
@@ -707,6 +592,7 @@ fn test_machine_calls() {
     let x = values[0];
     let one = Record {
         name: "one".into(),
+        extension: None,
         parameters: vec![x],
         results: vec![ty],
         body: vec![
@@ -858,6 +744,7 @@ fn test_machine_tails() {
     body.extend(self::keep(0, value));
     let open = Record {
         name: "open".into(),
+        extension: None,
         parameters: vec![value],
         results: vec![Type::I64],
         body: Vec::new(),
@@ -919,7 +806,7 @@ fn test_machine_unsupported() {
             ErrorKind::Unsupported,
         ),
         (
-            vec![Instruction::Exp { to: x, from: y }],
+            vec![Instruction::TableSize { to: a, table: 0 }],
             ErrorKind::Unsupported,
         ),
         (vec![host], ErrorKind::Unsupported),
@@ -1154,6 +1041,7 @@ fn record(parameters: u32, results: usize, body: Vec<Instruction>) -> Record {
     let parameters = 50..50 + parameters;
     Record {
         name: "record".into(),
+        extension: None,
         parameters: parameters
             .map(|index| self::register(index, Type::I64))
             .collect(),

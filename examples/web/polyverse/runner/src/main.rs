@@ -121,23 +121,6 @@ fn shader(args: &Args, workspace: &Workspace) -> io::Result<String> {
             "--gui-height",
             &args.height.to_string(),
         ]);
-    if name == "palette" {
-        command.args(["--gui-color", "rgba"]);
-        if args.backend == "llvm" {
-            command.args([
-                "--gui-horizontal-register",
-                "r1",
-                "--gui-vertical-register",
-                "r2",
-            ]);
-        }
-    }
-    if let Some(frames) = args.frames {
-        command.args(["--gui-frames", &frames.to_string()]);
-    }
-    if args.software {
-        command.arg("--gui-fallback-adapter");
-    }
     command.arg("--machine-output").arg(&path);
     if !command.status()?.success() {
         return Err(io::Error::other("browser shader compilation failed"));

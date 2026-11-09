@@ -428,24 +428,47 @@ impl<P: Preferences> Owner<P> {
                 .as_str()
                 .ok_or(ErrorKind::InvalidInput)?
                 .to_string();
+            let link_id = id.clone();
+            let link_subject = subject.clone();
             let provider = self
                 .preferences
                 .read(move |state| {
                     let accounts = &state.federation;
                     if !accounts.links.iter().any(|link| {
-                        link.provider_id == id && link.user.sub == subject
+                        link.provider_id == link_id
+                            && link.user.sub == link_subject
                     }) {
                         return Err(ErrorKind::PermissionDenied.into());
                     }
                     accounts
                         .providers
                         .iter()
-                        .find(|provider| provider.provider_id == id)
+                        .find(|provider| provider.provider_id == link_id)
                         .cloned()
                         .ok_or_else(|| ErrorKind::NotFound.into())
                 })
                 .await?;
-            return oidc::refresh(&provider, &input).await;
+            let tokens = oidc::refresh(&provider, &input).await?;
+            // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수
+            // 없다." The console renewal keeps the controller's stored refresh
+            // token current, so its minted peer tokens stay valid.
+            if let Some(rotated) = tokens["refresh_token"].as_str() {
+                let rotated = rotated.to_string();
+                self.preferences
+                    .change(move |state| {
+                        if let Some(link) =
+                            state.federation.links.iter_mut().find(|link| {
+                                link.provider_id == id
+                                    && link.user.sub == subject
+                            })
+                        {
+                            link.refresh = Some(rotated);
+                        }
+                        Ok(())
+                    })
+                    .await?;
+            }
+            return Ok(tokens);
         }
         if path == consts::PROVIDERS && method == "POST" {
             let input: Registration = serde_json::from_slice(body)?;
@@ -506,9 +529,20 @@ impl<P: Preferences> Owner<P> {
             let provider =
                 oidc::invitation(&self.origin, invite).await?.payload;
             let user = self.account(&provider, token).await?;
+            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+            // 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+            // The console sign-in hands its refresh token to the link so this
+            // controller mints its own peer access tokens.
+            let refresh = input["refreshToken"]
+                .as_str()
+                .filter(|value| {
+                    !value.is_empty() && value.len() <= consts::TOKEN_BYTES
+                })
+                .map(ToString::to_string);
             let link = Link {
                 provider_id: provider.provider_id.clone(),
                 user: user.clone(),
+                refresh,
             };
             let saved = provider.clone();
             self.preferences

@@ -159,9 +159,24 @@ once per record; a runtime composes one as the `L` of `polytime::Runtime`.
   `Everything` puts every record on one machine, and `Requested` asks the
   machines of the architecture a runtime heterogeneous offload hint on a call
   of the record names first (`Current` names the first machine offered), then
-  the machines that accelerate a family of the body, and then every machine:
-  the hints and the families order the search and the capabilities decide
-  it.
+  the machines whose `extensions` hold the extension set of the function the
+  record holds, then the machines that accelerate a family of the body, and
+  then every machine: the hints, the sets and the families order the search
+  and the capabilities decide it.
+- `Fleet` holds the topology graph, the records every instance of every user
+  seats on it and the seconds their calls measure. `Fleet::instance(user,
+  instance, home, seats)` answers the placement of one instance running at
+  the vertex `home`, each offered machine standing on the device vertex of
+  `seats` at its index, with the route latency from `home` to each device.
+  It answers what `Requested` answers and seats the record a hinted call
+  enters and the record of an extension function stage by stage (`Stage`):
+  `Topology` takes the machine of the requested capabilities whose device
+  the fewest records of other instances hold, the nearest first; for a
+  record `Instance::observe` measured, `Explored` takes each set of
+  capabilities the record has yet to run on for one call, and `Measured`
+  takes the machine where the measured seconds times the instances sharing
+  its device plus the route latency come lowest. Two machines on one device vertex
+  share its load, and `Fleet::release` frees the records of one instance.
 - `Inspected` wraps a policy and writes one `Decision` per record (the
   families, the established attributes and the placement) into a `Journal`.
 - `Stepping` places for a stepping lane: `None`, the stepping form, for every

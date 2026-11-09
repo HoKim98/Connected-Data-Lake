@@ -269,17 +269,6 @@ fn present(
             "--gui-height",
             &args.height.to_string(),
         ]);
-    if matches!(example, Example::Palette) {
-        command.args(["--gui-color", "rgba"]);
-        if args.backend == Backend::Llvm {
-            command.args([
-                "--gui-horizontal-register",
-                "r1",
-                "--gui-vertical-register",
-                "r2",
-            ]);
-        }
-    }
     if let Some(frames) = args.frames {
         command.args(["--gui-frames", &frames.to_string()]);
     }

@@ -595,6 +595,7 @@ fn record(parameters: Vec<Register>, body: Vec<Instruction>) -> Record {
     let (name, results) = ("record".into(), vec![Type::I64]);
     Record {
         name,
+        extension: None,
         parameters,
         results,
         body,

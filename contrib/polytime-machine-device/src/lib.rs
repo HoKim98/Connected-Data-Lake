@@ -2,7 +2,8 @@
 //! the program that loads an artifact onto the device and launches it.
 //!
 //! The machine composes the Machine that writes the artifact and hands every
-//! instruction to it, so the emission, the bytes of each record and the
+//! instruction and every extension function to it, so the emission, the bytes
+//! of each record, the extension functions it accelerates and the
 //! capabilities placement sees stay those of the composed machine.
 //! `Environment::enter` takes the artifact of the composed machine and starts
 //! the runner once with zero shells between: the runner reads the artifact on
@@ -21,8 +22,8 @@ use ::core::{fmt::Display, iter::once};
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Atomic, Binary, Compare, Convert, Gemm, Label, Program,
-        Register, Type, Unary, Value,
+        Access, Atomic, Binary, Compare, Convert, Extension, Label, Program,
+        Record, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -124,6 +125,10 @@ where
         self.machine.capabilities()
     }
 
+    fn accelerates(&self, extension: &Extension) -> bool {
+        self.machine.accelerates(extension)
+    }
+
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {
         self.machine.open(program, record)?;
         self.open = Some(record);
@@ -156,11 +161,17 @@ emits! {
     emit_global_get(to, global: u32), emit_global_set(global: u32, from),
     emit_memory_size(to), emit_memory_grow(to, pages),
     emit_memory_copy(to, from, length), emit_memory_fill(to, value, length),
-    emit_exp(to, from), emit_map(op: Unary, element: Type, to, from, count),
-    emit_zip(op: Binary, element: Type, to, a, b, count),
-    emit_reduce(op: Binary, to, from, count), emit_dot(to, a, b, count),
-    emit_axpy(alpha, x, y, count), emit_gemm(gemm: &Gemm),
-    emit_softmax(element: Type, to, from, count),
+    emit_notify(to, access: Access, count),
+    emit_wait(to, access: Access, expected, timeout),
+    emit_memory_init(segment: u32, to, from, length),
+    emit_data_drop(segment: u32), emit_table_get(to, table: u32, index),
+    emit_table_set(table: u32, index, from), emit_table_size(to, table: u32),
+    emit_table_grow(to, table: u32, value, count),
+    emit_table_fill(table: u32, to, value, count),
+    emit_table_copy(table: u32, source: u32, to, from, count),
+    emit_table_init(table: u32, segment: u32, to, from, count),
+    emit_elem_drop(segment: u32),
+    emit_extension(extension: &Extension, record: &Record),
 }
 
 /// Answers the bits of `value`.

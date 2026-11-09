@@ -20,8 +20,8 @@
 //! value by -1, a trapping truncation traps outside its range, an atomic
 //! access traps off its alignment, and linear memory keeps its size. One
 //! invocation runs a record, so each atomic access reads and writes in turn
-//! and each fence orders the accesses as they stand. Each complex instruction
-//! writes the base instructions of its default body. WGSL spells floats of 32
+//! and each fence orders the accesses as they stand. Each bulk move of linear
+//! memory writes the instructions of its default body. WGSL spells floats of 32
 //! bits alone and keeps the calls of a module acyclic, so a record that names
 //! a 64-bit float or reaches itself through calls stops its compilation with
 //! `Unsupported`, as a call of an import does.
@@ -32,6 +32,17 @@
 //! reaches linear memory with zero bound guards and holds the device until
 //! its loops end, so the machine demands `BOUNDED_MEMORY` and `BOUNDED_LOOPS`
 //! of every record it takes.
+//!
+//! `String::try_from(&machine)` answers the render module of the entry of
+//! the program: the vertex stage `polyasm_vertex` covers the target with one
+//! triangle, and the fragment stage `polyasm_fragment` runs the entry for
+//! each pixel over a private state, the 16 bytes of the color as linear memory
+//! and the globals from zero. The float parameters of the entry take the
+//! horizontal and then the vertical coordinate of the pixel, from 0 to 1, and
+//! its integer parameters the address 0 of the color. The entry answers one
+//! float, painted as a gray of opacity 1, or writes the red, green, blue and
+//! alpha floats of the color at its address. A pixel whose run traps keeps
+//! the clear color of the target.
 
 #![no_std]
 
@@ -62,7 +73,7 @@ use ::polytime_core::{
 };
 use ::polytime_machine_polyasm::PolyasmMachine;
 use ::wasm_direct_core::{
-    error::{bail, error},
+    error::{Error, bail, error},
     primitive::{ShortPrimitive, SplitPrimitive},
 };
 use ::wgpu::{
@@ -74,7 +85,7 @@ use ::wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
 };
 
-use crate::consts::{DEMANDS, PRELUDE, SPELLS};
+use crate::consts::{DEMANDS, PRELUDE, SPELLS, STORAGE, VERTEX};
 
 /// The Machine of WGSL; `Vec::<u8>::from(&machine)` answers the module it
 /// writes.
@@ -120,7 +131,53 @@ struct Function {
 /// Answers the WGSL module of every function the machine closes.
 impl From<&ShaderMachine> for Vec<u8> {
     fn from(machine: &ShaderMachine) -> Self {
-        machine.module().into_bytes()
+        machine.module(machine.offsets().0, STORAGE).into_bytes()
+    }
+}
+
+/// Answers the render module of the entry of the program: the module over a
+/// private state of each pixel, the vertex stage, and the fragment stage that
+/// passes the coordinates of the pixel and the address of its color to the
+/// entry and paints the float it answers or the color it writes.
+impl TryFrom<&ShaderMachine> for String {
+    type Error = Error;
+
+    fn try_from(machine: &ShaderMachine) -> Result<Self> {
+        let laid = machine.program.entry.and_then(|record| {
+            Some((record, &machine.laid.get(&record)?.signature))
+        });
+        let Some((record, (parameters, results))) = laid else {
+            bail!(Unsupported, "the entry lies outside this module")
+        };
+        let mut coordinates = ["p.uv.x", "p.uv.y"].into_iter();
+        let passed: Vec<_> = parameters
+            .chars()
+            .map(|tag| match tag {
+                'f' => coordinates.next().unwrap_or("0.0"),
+                'l' => "vec2(0u)",
+                _ => "0u",
+            })
+            .collect();
+        let call = format!("r{record}({})", passed.join(", "));
+        let (call, color) = match results.as_str() {
+            "f" => (format!("let t = {call};"), "vec4(vec3(t.v0), 1.0)"),
+            "" => (
+                format!("{call};"),
+                "bitcast<vec4<f32>>(vec4(state[0], state[1], state[2], state[3]))",
+            ),
+            _ => bail!(Unsupported, "the entry paints one float or a color"),
+        };
+        let signatures = machine.laid.values().map(|each| &each.signature);
+        let widest = signatures
+            .map(|(passed, answered)| passed.len().max(answered.len()));
+        let globals = 2 * machine.globals.len();
+        let words = 6 + globals + 2 * widest.max().unwrap_or(0);
+        let state = format!("var<private> state: array<u32, {words}>;\n");
+        Ok(machine.module(4, &state)
+            + VERTEX
+            + &format!(
+                "@fragment\nfn polyasm_fragment(p: Pixel) -> @location(0) vec4<f32> {{\n  {call}\n  if stopped {{ discard; }}\n  return {color};\n}}\n"
+            ))
     }
 }
 
@@ -164,7 +221,7 @@ impl Environment for ShaderMachine {
         for word in words {
             state.extend(word.to_le_bytes());
         }
-        let state = self::launch(&self.module(), &state)?;
+        let state = self::launch(&self.module(globals, STORAGE), &state)?;
         let memory = self.memory.len();
         self.memory.copy_from_slice(&state[..memory]);
         let (words, _) = state[4 * globals..].as_chunks::<8>();
@@ -193,6 +250,7 @@ impl Machine for ShaderMachine {
             accelerates: Families::empty(),
             demands: DEMANDS,
             architecture: Architecture::Gpu,
+            extensions: &[],
         }
     }
 
@@ -301,14 +359,15 @@ impl ShaderMachine {
         false
     }
 
-    /// Answers the module: the offsets, the head, the function of each record
-    /// the machine closes, a function that traps for each record outside the
-    /// machine a call reaches, the dispatch of each signature, the entry, and
-    /// the structure of the results of each function.
-    fn module(&self) -> String {
-        let (globals, exchange) = self.offsets();
+    /// Answers the module over `state`, the declaration of a state whose
+    /// globals start at word `globals`: the offsets, the head, the function of
+    /// each record the machine closes, a function that traps for each record
+    /// outside the machine a call reaches, the dispatch of each signature, the
+    /// entry, and the structure of the results of each function.
+    fn module(&self, globals: usize, state: &str) -> String {
+        let exchange = globals + 2 * self.globals.len();
         let mut text = format!(
-            "const GLOBALS = {globals}u;\nconst EXCHANGE = {exchange}u;\n{PRELUDE}"
+            "const GLOBALS = {globals}u;\nconst EXCHANGE = {exchange}u;\n{state}{PRELUDE}"
         );
         let (mut answers, mut stubs, mut indirect) =
             (BTreeSet::new(), BTreeMap::new(), BTreeSet::new());

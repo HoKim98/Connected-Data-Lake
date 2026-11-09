@@ -2,8 +2,11 @@ use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
     Result,
     backend::{Backend, Compile},
-    ir::{Binary, Instruction, Program, Record, Register, Type, Value},
-    machine::{Environment, Machine},
+    ir::{
+        Binary, Extension, Instruction, Label, Program, Record, Register, Type,
+        Value,
+    },
+    machine::{Capabilities, Emitter, Environment, Machine},
 };
 use ::polytime_machine_device::DeviceMachine;
 use ::polytime_machine_polyasm::PolyasmMachine;
@@ -103,6 +106,91 @@ fn machine_entry() {
     assert_eq!(*stop.kind(), ErrorKind::NotFound);
 }
 
+#[test]
+fn machine_extensions() {
+    // The machine accelerates the extension functions the composed Machine
+    // accelerates and hands the record of each one to that Machine, whose
+    // artifact the runner reads.
+    let exp = self::identity("exp_f32");
+    let runner = ["sh", "-c", "cat"].map(String::from).into();
+    let mut machine = DeviceMachine::from((Spelled::default(), runner));
+    assert!(machine.accelerates(&exp));
+    assert!(!machine.accelerates(&self::identity("log_f32")));
+    let mut program = self::calls();
+    program.records.remove(0);
+    program.records[0].extension = Some(exp);
+    self::compile(&program, &mut machine).unwrap();
+    machine.enter(0, &[Value::I64(2)], &mut []).unwrap();
+    assert_eq!(machine.memory(), b"math.exp_f32");
+}
+
+/// The machine that spells the extension function `math.exp_f32` with an
+/// engine of its own, its artifact the identity of each function it spells.
+#[derive(Debug, Default)]
+struct Spelled(Vec<u8>);
+
+/// The artifact of the machine: the identity of each function it spells.
+impl From<&Spelled> for Vec<u8> {
+    fn from(machine: &Spelled) -> Self {
+        machine.0.clone()
+    }
+}
+
+/// The machine holds zero bytes of memory.
+impl Environment for Spelled {
+    fn memory(&mut self) -> &mut [u8] {
+        &mut []
+    }
+}
+
+/// The machine writes the identity of each extension function it spells.
+impl Emitter for Spelled {
+    fn register(&mut self, ty: Type) -> Register {
+        self::register(0, ty)
+    }
+
+    fn label(&mut self) -> Label {
+        Label(0)
+    }
+
+    fn emit_extension(
+        &mut self,
+        extension: &Extension,
+        _record: &Record,
+    ) -> Result<()> {
+        let Extension { namespace, name } = extension;
+        self.0.extend(format!("{namespace}.{name}").bytes());
+        Ok(())
+    }
+}
+
+/// The machine accelerates `math.exp_f32` alone.
+impl Machine for Spelled {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::default()
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        *extension == self::identity("exp_f32")
+    }
+
+    fn open(&mut self, _program: &Program, _record: u32) -> Result<()> {
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<usize> {
+        Ok(self.0.len())
+    }
+}
+
+/// Answers the identity of the function `name` of the math set.
+fn identity(name: &str) -> Extension {
+    Extension {
+        namespace: "math".into(),
+        name: name.into(),
+    }
+}
+
 /// Answers the instruction writing `op` over `a` and `b` into `to`.
 fn binary(op: Binary, to: Register, a: Register, b: Register) -> Instruction {
     Instruction::Binary { op, to, a, b }
@@ -171,6 +259,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

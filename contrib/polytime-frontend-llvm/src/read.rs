@@ -23,16 +23,16 @@ use ::polytime_core::{
     consts::PAGE,
     ir::{
         Access, Atomic, Attributes, Binary, Bytes, Compare, Convert, Data,
-        Gemm, Hint, Import, Instruction, Label, Matrix, Program, Record,
-        Register, Type, Unary, Value,
+        Extension, Hint, Import, Instruction, Label, Program, Record, Register,
+        Type, Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
 
 use crate::{
     consts::{
-        ARCHITECTURES, BASE, ENTRY, GLOBALS, HINT, IMPORT_NAME, NOWHERE, STACK,
-        TYPES,
+        ARCHITECTURES, BASE, ENTRY, EXP, GLOBALS, HINT, IMPORT_NAME, NAME,
+        NAMESPACE, NOWHERE, STACK,
     },
     width,
 };
@@ -241,6 +241,7 @@ impl Reader {
         }
         let record = Record {
             name,
+            extension: self::extension(function),
             parameters,
             results,
             body,
@@ -720,8 +721,9 @@ impl Reader {
     }
 
     /// Reads one call: of an intrinsic, of a row, of a record, of an import,
-    /// or through a register. An empty inline assembly body without results,
-    /// the barrier of `black_box`, reads as zero rows, as in WebAssembly.
+    /// or through a register. An empty inline assembly body, the barrier of
+    /// `black_box` and the value barrier of C, reads as the moves of its
+    /// operands into its results, as in WebAssembly.
     fn call(&mut self, node: Node, to: &[Register]) -> Result<()> {
         let callee = called(node);
         let count = arguments(node);
@@ -729,10 +731,14 @@ impl Reader {
         let function = kind(callee) == LLVMFunctionValueKind;
         let name = self::name(callee);
         let mut length = 1;
-        if kind(callee) == LLVMInlineAsmValueKind && to.is_empty() {
+        if kind(callee) == LLVMInlineAsmValueKind {
             asm(callee, &raw mut length);
         }
         if length == 0 {
+            for (&to, &node) in to.iter().zip(&nodes) {
+                let from = self.one(node)?;
+                self.copy(to, from);
+            }
             return Ok(());
         }
         if function && intrinsic(callee) != 0 {
@@ -828,50 +834,20 @@ impl Reader {
         self.import(function)
     }
 
-    /// Reads one call of a declaration named `polyasm.<row>`, its leading
-    /// operands the ordinals of the row and the others its registers.
+    /// Reads one call of a declaration named `polyasm.<row>` over its
+    /// registers.
     fn row(
         &mut self,
         name: &str,
         nodes: &[Node],
         to: &[Register],
     ) -> Result<()> {
-        let fixed = if name == "gemm" {
-            1
-        } else {
-            crate::ordinals(name)
-        };
-        let (ordinals, operands) = nodes.split_at(fixed.min(nodes.len()));
-        let ordinals: Vec<_> =
-            ordinals.iter().map(|&n| self::count(n)).collect();
         let mut registers = Vec::new();
-        for &operand in operands {
+        for &operand in nodes {
             registers.push(self.one(operand)?);
         }
-        let rows = (name, &ordinals[..], &registers[..]);
-        if let ("gemm", &[element], &[rows, columns, depth, ref matrices @ ..]) =
-            rows
-            && let &[a, sa, b, sb, c, sc] = matrices
-        {
-            let element = crate::pick(&TYPES, element)?;
-            let matrix = |(address, stride)| Matrix { address, stride };
-            let [a, b, c] = [(a, sa), (b, sb), (c, sc)].map(matrix);
-            let gemm = Gemm {
-                element,
-                rows,
-                columns,
-                depth,
-                a,
-                b,
-                c,
-            };
-            self.push(Instruction::Gemm(gemm));
-            return Ok(());
-        }
-        let answer = to.first().copied();
-        for row in crate::decode(name, &ordinals, &registers, answer)? {
-            self.push(row);
-        }
+        let row = crate::decode(name, &registers, to.first().copied())?;
+        self.push(row);
         Ok(())
     }
 
@@ -968,7 +944,10 @@ impl Reader {
                 let sum = self.binary(Binary::Add, from, below);
                 self.unary(Unary::Trunc, to, sum);
             }
-            ("exp", _, &[from]) => self.push(Instruction::Exp { to, from }),
+            ("exp", _, &[from]) => {
+                self::library(node, EXP[usize::from(from.ty == Type::F64)]);
+                return self.call(node, results);
+            }
             ("ceil" | "fabs" | "floor" | "nearbyint", _, &[from])
             | ("rint" | "roundeven" | "sqrt" | "trunc", _, &[from]) => {
                 let op = match head {
@@ -1348,6 +1327,16 @@ impl Reader {
                     words.push(self.select(None, flag, limit, each));
                 }
                 self.settle(results, &words, bits);
+            }
+            ("fshl" | "fshr", _) if bits.is_power_of_two() => {
+                let amount = self.get(nodes[2])?[0];
+                let last = self.constant(Type::I64, (bits - 1).into());
+                let by = self.binary(Binary::And, amount, last);
+                let left = head == "fshl";
+                let op = if left { Binary::Shl } else { Binary::ShrU };
+                let words = self.shift(op, &[b, a].concat(), by);
+                let start = count * usize::from(left);
+                self.settle(results, &words[start..start + count], bits);
             }
             _ => outside!("the intrinsic {head}.{tail} over {bits} bits"),
         }
@@ -2412,20 +2401,51 @@ fn name(node: Node) -> String {
 /// Answers the name the declaration `function` imports under: the value of
 /// its `IMPORT_NAME` attribute, or its own name.
 fn imported(function: Node) -> String {
+    self::attribute(function, IMPORT_NAME)
+        .unwrap_or_else(|| self::name(function))
+}
+
+/// Answers the extension function whose fallback body `function` holds: the
+/// values of its `NAMESPACE` and `NAME` attributes.
+fn extension(function: Node) -> Option<Extension> {
+    let namespace = self::attribute(function, NAMESPACE)?;
+    let name = self::attribute(function, NAME)?;
+    Some(Extension { namespace, name })
+}
+
+/// Answers the value of the attribute `key` of `function`.
+fn attribute(function: Node, key: &str) -> Option<String> {
     let mut length = 0;
-    let count = u32::try_from(IMPORT_NAME.count_bytes()).unwrap_or(0);
-    // SAFETY: LLVM answers the attribute of the declaration, and the bytes of
+    let count = u32::try_from(key.len()).unwrap_or(0);
+    // SAFETY: LLVM answers the attribute of the function, and the bytes of
     // its value and their count.
     let bytes = unsafe {
-        let (index, key) = (LLVMAttributeFunctionIndex, IMPORT_NAME.as_ptr());
+        let (index, key) = (LLVMAttributeFunctionIndex, key.as_ptr().cast());
         let found = LLVMGetStringAttributeAtIndex(function, index, key, count);
         if found.is_null() {
-            return self::name(function);
+            return None;
         }
         let value = LLVMGetStringAttributeValue(found, &raw mut length);
         slice::from_raw_parts(value.cast::<u8>(), self::index(length.into()))
     };
-    String::from_utf8_lossy(bytes).into_owned()
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Turns the call `node` of an intrinsic into the call of the function `name`
+/// of the C library, which the module defines or which this declares.
+fn library(node: Node, name: &CStr) {
+    let callee = self::called(node);
+    // SAFETY: the call and its callee live in their module, and the function
+    // takes the type of the intrinsic, so the call stays whole.
+    unsafe {
+        let module = LLVMGetGlobalParent(callee);
+        let mut function = LLVMGetNamedFunction(module, name.as_ptr());
+        if function.is_null() {
+            let ty = LLVMGlobalGetValueType(callee);
+            function = LLVMAddFunction(module, name.as_ptr(), ty);
+        }
+        LLVMSetOperand(node, self::operands(node) - 1, function);
+    }
 }
 
 /// Answers the indices an aggregate instruction names.

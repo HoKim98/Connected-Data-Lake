@@ -102,12 +102,9 @@ pub(crate) const COUNT: [u64; 4] = [
 pub(crate) const DEMANDS: Attributes =
     Attributes::BOUNDED_MEMORY.union(Attributes::BOUNDED_LOOPS);
 
-/// The families the machine spells beside the integer base: the complex
-/// families over integers through the base instructions of their default
-/// bodies.
+/// The families the machine spells beside the integer base: the atomics, the
+/// division, the size of linear memory and its bulk moves.
 pub(crate) const SPELLS: Families = Families::ATOMIC
     .union(Families::DIVIDE)
     .union(Families::GROW)
-    .union(Families::MEMORY)
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+    .union(Families::MEMORY);

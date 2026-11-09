@@ -3,9 +3,10 @@
 //!
 //! The backend walks the records in ordinal order. For each record it asks
 //! the placement for a machine with the attributes the guard establishes, puts
-//! every question of the record to the guard, and then directs each
-//! instruction into that machine. A record the placement leaves to the
-//! stepping form reaches zero machines.
+//! every question of the record to the guard, and then directs the record into
+//! that machine, which spells the engine of an extension function it
+//! accelerates and each instruction of every other record. A record the
+//! placement leaves to the stepping form reaches zero machines.
 
 #![no_std]
 
@@ -64,7 +65,7 @@ impl Backend for AotBackend {
                 bail!(PermissionDenied, "record {record} stops at {asked:?}")
             }
             machine.open(program, record)?;
-            source.body.iter().try_for_each(|each| machine.emit(each))?;
+            machine.emit_record(source)?;
             guard.settle(record)?;
             laid.push(Some((index, machine.close()?)));
         }
@@ -75,7 +76,9 @@ impl Backend for AotBackend {
 /// Answers every question one instruction puts to the guard.
 fn questions(instruction: &Instruction) -> impl Iterator<Item = Asked<'_>> {
     let (read, write) = match *instruction {
-        Instruction::Load { ref access, .. } => (Some(access), None),
+        Instruction::Load { ref access, .. }
+        | Instruction::Notify { ref access, .. }
+        | Instruction::Wait { ref access, .. } => (Some(access), None),
         Instruction::Store { ref access, .. } => (None, Some(access)),
         Instruction::Atomic { ref access, .. }
         | Instruction::Exchange { ref access, .. } => {

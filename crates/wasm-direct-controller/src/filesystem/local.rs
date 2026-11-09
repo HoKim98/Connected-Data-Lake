@@ -14,8 +14,9 @@ use core::{
     pin::{Pin, pin},
     time::Duration,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasm_direct_console::{Document, User, auth, control, storage};
+use wasm_direct_console::{Document, Resource, User, auth, control, storage};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -24,7 +25,7 @@ use wasm_direct_core::{
         self, FutureExt, StreamExt,
         future::{Either, FusedFuture, select},
     },
-    pipe::{TypedPipe2, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 use wasm_direct_fs_websocket::{
@@ -44,7 +45,36 @@ enum Command {
     End(String, RawFd, Reply<()>),
     Empty(Reply<bool>),
     Ready(Reply<bool>),
+    Handoff(Reply<Vec<Adopted>>),
     Close(Reply<()>),
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+// A mount session the successor resident serves under the same identity and
+// secret, so its driver's queues reconnect with their original credentials.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Adopted {
+    id: String,
+    secret: String,
+    owner: User,
+    input: Value,
+    resource: Option<Resource>,
+}
+
+impl Adopted {
+    pub(crate) fn owner(&self) -> &User {
+        &self.owner
+    }
+
+    pub(crate) fn resource(&self) -> Option<&Resource> {
+        self.resource.as_ref()
+    }
+
+    pub(crate) fn location(&self) -> &str {
+        self.input["location"].as_str().unwrap_or_default()
+    }
 }
 
 #[derive(Clone)]
@@ -64,6 +94,13 @@ struct Session {
     sockets: BTreeSet<RawFd>,
     attached: BTreeSet<u16>,
     closed: bool,
+    input: Value,
+    resource: Option<Resource>,
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // Each queue of this resident's own mount consumes one handoff signal.
+    handoff: Option<TypedPipe2<bool>>,
+    handing: bool,
 }
 
 #[derive(Clone)]
@@ -77,6 +114,8 @@ struct Access {
     bytes: u32,
     mount_secret: Option<String>,
     namespace: Option<Namespace>,
+    handoff: Option<TypedRx<bool, RawFd>>,
+    owner: Option<u32>,
 }
 
 impl Catalog {
@@ -148,12 +187,13 @@ impl Sessions {
         user: &User,
         input: &Value,
     ) -> Result<Value> {
-        self.create_session(settings, document, user, input, false)
+        self.create_session(settings, document, user, input, false, false, None)
             .await
     }
 
     // 교시: "브라우저를 닫아도 컨트롤러 서버와 직접 통신하여 상태를
     // 갱신하거나 제어할 수 있어야 한다."
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn mount(
         &self,
         settings: &Settings,
@@ -162,6 +202,7 @@ impl Sessions {
         location: &str,
         path: &str,
         read_only: bool,
+        owned: bool,
     ) -> Result<Value> {
         self.create_session(
             settings,
@@ -169,10 +210,47 @@ impl Sessions {
             user,
             &json!({"location":location,"path":path,"readOnly":read_only}),
             true,
+            owned,
+            None,
         )
         .await
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // Every queue of this resident's own mounts drains and moves to the
+    // successor. The reply arrives once each such queue has left this
+    // resident.
+    pub(super) async fn handoff(&self) -> Result<Vec<Adopted>> {
+        self.catalog.request(Command::Handoff).await
+    }
+
+    pub(super) async fn adopt(
+        &self,
+        settings: &Settings,
+        document: Document,
+        adopted: Adopted,
+    ) -> Result<Value> {
+        let Adopted {
+            id,
+            secret,
+            owner,
+            input,
+            ..
+        } = adopted;
+        self.create_session(
+            settings,
+            document,
+            &owner,
+            &input,
+            true,
+            true,
+            Some((id, secret)),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn create_session(
         &self,
         settings: &Settings,
@@ -180,6 +258,8 @@ impl Sessions {
         user: &User,
         input: &Value,
         mounted: bool,
+        owned: bool,
+        adopted: Option<(String, String)>,
     ) -> Result<Value> {
         let location = input["location"]
             .as_str()
@@ -187,6 +267,11 @@ impl Sessions {
                 !id.is_empty() && id.len() <= MAX_LOCATION && !id.contains('\0')
             })
             .ok_or(ErrorKind::InvalidInput)?;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A successor serves this source before its inventory scans volumes,
+        // including the handed volume that waits for that successor.
+        let resource = document.resources.get(location).cloned();
         let queues =
             u16::try_from(input["queues"].as_u64().unwrap_or(DEFAULT_QUEUES))
                 .map_err(|_| ErrorKind::InvalidInput)?;
@@ -339,19 +424,28 @@ impl Sessions {
         };
         let (backend, namespace) = Backend::open(prepared).await?;
         let mut random = [0u8; SECRET_BYTES];
-        builtins::clock::fill_random(&mut random).await?;
-        let id = wasm_direct_fs::hex(&random);
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // An adopted mount keeps the identity and secret its driver holds.
+        let (id, mount_secret) = match adopted {
+            Some((id, secret)) => (id, Some(secret)),
+            None => {
+                builtins::clock::fill_random(&mut random).await?;
+                let id = wasm_direct_fs::hex(&random);
+                let mount_secret = if mounted {
+                    builtins::clock::fill_random(&mut random).await?;
+                    Some(wasm_direct_fs::hex(&random))
+                } else {
+                    None
+                };
+                (id, mount_secret)
+            }
+        };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // An attached queue belongs to its connection until that connection
         // closes. Only an unattached session has an attachment deadline.
         let expires = SESSION_EXPIRES;
-        let mount_secret = if mounted {
-            builtins::clock::fill_random(&mut random).await?;
-            Some(wasm_direct_fs::hex(&random))
-        } else {
-            None
-        };
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
         storage::write(
@@ -362,6 +456,14 @@ impl Sessions {
             None,
         )
         .await?;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The catalog owns this handoff queue from its insertion onward.
+        let handoff = if owned {
+            Some(builtins::pipe::pipe2(i32::from(queues)).await?)
+        } else {
+            None
+        };
         let session = Session {
             access: Access {
                 backend,
@@ -373,10 +475,19 @@ impl Sessions {
                 bytes,
                 mount_secret: mount_secret.clone(),
                 namespace: namespace.clone(),
+                handoff: handoff.as_ref().map(|handoff| handoff.rx.detach()),
+                // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시
+                // 자동으로 제거되도록 하라."
+                // This resident's own driver follows the process serving it.
+                owner: owned.then(process),
             },
             sockets: BTreeSet::new(),
             attached: BTreeSet::new(),
             closed: false,
+            input: input.clone(),
+            resource,
+            handoff,
+            handing: false,
         };
         self.catalog
             .request(|reply| Command::Insert(session, reply))
@@ -494,6 +605,7 @@ impl Access {
                             wasm_direct_fs_websocket::nvme::PROTOCOL
                         } else { PROTOCOL },
                         "depth":self.depth,"maxData":MAX_DATA,
+                        "owner":self.owner,
                     }))?,
                 )
                 .await?;
@@ -502,7 +614,19 @@ impl Access {
                 depth: self.depth,
                 bytes: self.bytes,
             };
-            if let Some(namespace) = &self.namespace {
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            if let Some(handoff) = &self.handoff {
+                wasm_direct_fs_websocket::serve_mount(
+                    &mut receiver,
+                    sender,
+                    parameters,
+                    &self.backend,
+                    self.namespace.as_ref(),
+                    handoff,
+                )
+                .await
+            } else if let Some(namespace) = &self.namespace {
                 wasm_direct_fs_websocket::serve_nvme(
                     &mut receiver,
                     sender,
@@ -575,6 +699,19 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
     let _ = reply.close().await;
 }
 
+// 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
+// 하라."
+fn process() -> u32 {
+    #[cfg(windows)]
+    // SAFETY: the call reads this process's identifier.
+    let id =
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
+    #[cfg(unix)]
+    // SAFETY: the call reads this process's identifier.
+    let id = unsafe { libc::getpid() }.cast_unsigned();
+    id
+}
+
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
 // 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
@@ -583,6 +720,7 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut sessions = BTreeMap::<String, Session>::new();
     let mut deadlines = crate::task::Pending::<Deadline>::new();
     let mut closing = None;
+    let mut handing = None;
     let answer = {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
         let command = commands.rx.next().fuse();
@@ -662,6 +800,47 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     });
                     complete(reply, Ok(ready)).await;
                 }
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                // Each served queue of an owned mount receives one handoff
+                // signal; the session leaves once every queue has handed its
+                // driver to the successor.
+                Event::Command(Ok(Command::Handoff(reply))) => {
+                    let mut adopted = Vec::new();
+                    for session in sessions.values_mut() {
+                        let (Some(handoff), Some(secret)) =
+                            (&session.handoff, &session.access.mount_secret)
+                        else {
+                            continue;
+                        };
+                        if session.closed {
+                            continue;
+                        }
+                        session.closed = true;
+                        session.handing = true;
+                        for _ in 0..session.sockets.len() {
+                            let _ = handoff.tx.send(true).await;
+                        }
+                        adopted.push(Adopted {
+                            id: session.access.id.clone(),
+                            secret: secret.clone(),
+                            owner: session.access.user.clone(),
+                            input: session.input.clone(),
+                            resource: session.resource.clone(),
+                        });
+                    }
+                    let idle = sessions
+                        .iter()
+                        .filter(|(_, session)| {
+                            session.handing && session.sockets.is_empty()
+                        })
+                        .map(|(id, _)| id.clone())
+                        .collect::<Vec<_>>();
+                    for id in idle {
+                        let _ = end(&mut sessions, &id, None).await;
+                    }
+                    handing = Some((reply, adopted));
+                }
                 Event::Command(Ok(Command::Close(reply))) => {
                     closing = Some(reply);
                     let ids = sessions.keys().cloned().collect::<Vec<_>>();
@@ -679,6 +858,12 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     }
                 }
             }
+            if handing.is_some()
+                && sessions.values().all(|session| !session.handing)
+            {
+                let (reply, adopted) = handing.take().unwrap();
+                complete(reply, Ok(adopted)).await;
+            }
             if closing.is_some() && sessions.is_empty() {
                 break Ok(());
             }
@@ -687,6 +872,9 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
             }
         }
     };
+    if let Some((reply, _)) = handing {
+        complete(reply, Err(ErrorKind::Interrupted.into())).await;
+    }
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     let closed = read.and(write);
@@ -710,12 +898,22 @@ async fn end(
         session.sockets.remove(&fd);
     }
     session.closed = true;
-    for fd in &session.sockets {
-        crate::http::shutdown(*fd);
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A handed queue leaves on its own; its sibling queues keep draining.
+    if !session.handing {
+        for fd in &session.sockets {
+            crate::http::shutdown(*fd);
+        }
     }
     if session.sockets.is_empty() {
         let session = sessions.remove(id).unwrap();
-        session.access.backend.close().await?;
+        let closed = session.access.backend.close().await;
+        if let Some(handoff) = session.handoff {
+            let _ = handoff.rx.close().await;
+            let _ = handoff.tx.close().await;
+        }
+        closed?;
     }
     Ok(())
 }

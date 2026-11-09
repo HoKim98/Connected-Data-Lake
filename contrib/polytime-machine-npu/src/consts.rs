@@ -1,24 +1,22 @@
 //! Every constant of this crate.
 
+use ::polyasm_plugin_math as math;
+use ::polyasm_plugin_matrix as matrix;
 use ::polytime_core::ir::{Attributes, Families};
 
 /// The families the machine spells beside the integer base: float arithmetic,
-/// integer division, bulk memory, the exponential, arrays and matrices. The
-/// card serves zero imports, reaches zero records through a register, grows no
-/// memory and holds no atomics.
+/// integer division and bulk memory. The card serves zero imports, reaches
+/// zero records through a register, grows no memory and holds no atomics.
 pub(crate) const SPELLS: Families = Families::FLOAT
     .union(Families::DIVIDE)
-    .union(Families::MEMORY)
-    .union(Families::ELEMENTARY)
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+    .union(Families::MEMORY);
 
-/// The families the device engines carry: bulk memory on the transfer engine,
-/// the exponential and arrays on the vector unit, matrices on the DPE.
-pub(crate) const ACCELERATES: Families = Families::MEMORY
-    .union(Families::ELEMENTARY)
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+/// The families the device engines carry: bulk memory on the transfer engine.
+pub(crate) const ACCELERATES: Families = Families::MEMORY;
+
+/// The namespaces of the extension sets the device engines carry.
+pub(crate) const EXTENSIONS: &[&str] =
+    &[math::consts::NAMESPACE, matrix::consts::NAMESPACE];
 
 /// The attributes the machine demands of every record: a stage reaches linear
 /// memory with zero bound guards, and a task holds the card until its loops

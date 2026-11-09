@@ -15,20 +15,17 @@ use ::wasm_direct_core::error::ErrorKind;
 #[test]
 fn machine_capabilities() {
     // The machine spells the integer base, atomics, division, the size of
-    // memory and the complex families over integers, accelerates zero
-    // families, and demands bounded memory and bounded loops, as the eBPF
-    // Machine does, and holds zero bytes of memory and zero globals.
-    let spells = Families::ATOMIC
-        | Families::DIVIDE
-        | Families::GROW
-        | Families::MEMORY
-        | Families::ARRAY
-        | Families::MATRIX;
+    // memory and its bulk moves, accelerates zero families, and demands
+    // bounded memory and bounded loops, as the eBPF Machine does, and holds
+    // zero bytes of memory and zero globals.
+    let spells =
+        Families::ATOMIC | Families::DIVIDE | Families::GROW | Families::MEMORY;
     let capabilities = Capabilities {
         spells,
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY | Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Ebpf,
+        extensions: &[],
     };
     let mut machine = LinuxMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -216,6 +213,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

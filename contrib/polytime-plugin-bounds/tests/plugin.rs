@@ -2,8 +2,7 @@ use ::polytime_core::{
     consts::PAGE,
     ir::{
         Access, Atomic, Attributes, Binary, Bytes, Compare, Convert, Data,
-        Gemm, Instruction, Label, Matrix, Program, Record, Register, Type,
-        Unary, Value,
+        Instruction, Label, Program, Record, Register, Type, Value,
     },
     plugin::{Asked, Guard, Plugin},
 };
@@ -117,16 +116,14 @@ fn test_bounds_grow() {
 }
 
 #[test]
-fn test_bounds_map() {
-    // Each region counts elements of four bytes, and the fresh labels stand
-    // above the label the record names.
+fn test_bounds_copy() {
+    // Each region counts bytes, and the fresh labels stand above the label
+    // the record names.
     let (flag, trap) = (self::narrow(3), Label(5));
-    let map = Instruction::Map {
-        op: Unary::Neg,
-        element: Type::F32,
+    let copy = Instruction::MemoryCopy {
         to: self::narrow(0),
         from: self::narrow(1),
-        count: self::narrow(2),
+        length: self::narrow(2),
     };
     let mut guarded = self::head(Label(4), trap);
     guarded.extend([
@@ -136,90 +133,36 @@ fn test_bounds_map() {
         self::past(flag, 5, 4),
         self::branch(flag, trap),
         self::binary(Binary::Sub, 6, 4, 5),
-        self::constant(7, 2),
-        self::binary(Binary::ShrU, 8, 6, 7),
-        self::extend(9, self::narrow(2)),
-        self::past(flag, 9, 8),
+        self::extend(7, self::narrow(2)),
+        self::past(flag, 7, 6),
         self::branch(flag, trap),
-        self::extend(10, self::narrow(1)),
-        self::past(flag, 10, 4),
+        self::extend(8, self::narrow(1)),
+        self::past(flag, 8, 4),
         self::branch(flag, trap),
-        self::binary(Binary::Sub, 11, 4, 10),
-        self::constant(12, 2),
-        self::binary(Binary::ShrU, 13, 11, 12),
-        self::extend(14, self::narrow(2)),
-        self::past(flag, 14, 13),
+        self::binary(Binary::Sub, 9, 4, 8),
+        self::extend(10, self::narrow(2)),
+        self::past(flag, 10, 9),
         self::branch(flag, trap),
-        map.clone(),
+        copy.clone(),
         Instruction::Jump(Label(3)),
     ]);
     let parameters = [0, 1, 2].map(self::narrow).to_vec();
     let body = vec![
         Instruction::Label(Label(3)),
-        map,
+        copy,
         Instruction::Jump(Label(3)),
     ];
     assert_eq!(self::guarded(parameters, body), guarded);
 }
 
 #[test]
-fn test_bounds_gemm() {
-    // A 64-bit size past u32::MAX traps, so each matrix adds a guard per
-    // size ahead of the guards of its region, and zero rows span zero
-    // elements.
-    let matrix = |k| Matrix {
-        address: self::wide(k),
-        stride: self::wide(k + 1),
-    };
-    let gemm = Instruction::Gemm(Gemm {
-        element: Type::F64,
-        rows: self::wide(0),
-        columns: self::wide(1),
-        depth: self::wide(2),
-        a: matrix(3),
-        b: matrix(5),
-        c: matrix(7),
-    });
-    let body = self::guarded(Vec::new(), vec![gemm.clone()]);
-    assert_eq!(self::branches(&body), 15);
-    let selects = body
-        .iter()
-        .filter(|row| matches!(row, Instruction::Select { .. }));
-    assert_eq!(selects.count(), 3);
-    let most = Value::I64(u32::MAX.into());
-    let limits = body.iter().filter(
-        |row| matches!(row, Instruction::Const { value, .. } if *value == most),
-    );
-    assert_eq!(limits.count(), 9);
-    assert_eq!(body[..4], self::head(Label(0), Label(1)));
-    assert_eq!(body.last(), Some(&gemm));
-}
-
-#[test]
 fn test_bounds_regions() {
     let [a, b, c, d] = [0, 1, 2, 3].map(self::narrow);
-    let float = Register {
-        index: 4,
-        ty: Type::F32,
-    };
     let access = Access {
         address: a,
         offset: 0,
         bytes: Bytes::Two,
         atomic: true,
-    };
-    let matrix = Matrix {
-        address: a,
-        stride: b,
-    };
-    let gemm = Gemm {
-        element: Type::F32,
-        rows: a,
-        columns: b,
-        depth: c,
-        a: matrix,
-        b: matrix,
-        c: matrix,
     };
     // Each instruction and the count of regions of linear memory it reaches.
     let rows = [
@@ -267,63 +210,31 @@ fn test_bounds_regions() {
             1,
         ),
         (
-            Instruction::Map {
-                op: Unary::Abs,
-                element: Type::F32,
+            Instruction::MemoryInit {
+                segment: 0,
                 to: a,
                 from: b,
-                count: c,
-            },
-            2,
-        ),
-        (
-            Instruction::Zip {
-                op: Binary::Add,
-                element: Type::I32,
-                to: a,
-                a: b,
-                b: c,
-                count: d,
-            },
-            3,
-        ),
-        (
-            Instruction::Reduce {
-                op: Binary::Add,
-                to: float,
-                from: a,
-                count: b,
+                length: c,
             },
             1,
         ),
         (
-            Instruction::Dot {
-                to: float,
-                a,
-                b,
+            Instruction::Notify {
+                to: b,
+                access,
                 count: c,
             },
-            2,
+            1,
         ),
         (
-            Instruction::Axpy {
-                alpha: float,
-                x: a,
-                y: b,
-                count: c,
+            Instruction::Wait {
+                to: b,
+                access,
+                expected: c,
+                timeout: d,
             },
-            2,
+            1,
         ),
-        (
-            Instruction::Softmax {
-                element: Type::F64,
-                to: a,
-                from: b,
-                count: c,
-            },
-            2,
-        ),
-        (Instruction::Gemm(gemm), 3),
     ];
     for (row, regions) in rows {
         let body = self::guarded(Vec::new(), vec![row.clone()]);
@@ -338,10 +249,12 @@ fn test_bounds_regions() {
             value: Value::I32(0),
         },
         Instruction::Move { to: a, from: b },
-        Instruction::Exp {
-            to: float,
-            from: float,
+        Instruction::TableGet {
+            to: a,
+            table: 0,
+            index: b,
         },
+        Instruction::DataDrop { segment: 0 },
         Instruction::MemorySize { to: a },
         Instruction::MemoryGrow { to: a, pages: b },
         Instruction::Call {
@@ -479,6 +392,7 @@ fn record(parameters: Vec<Register>, body: Vec<Instruction>) -> Record {
     let (name, results) = ("record".into(), Vec::new());
     Record {
         name,
+        extension: None,
         parameters,
         results,
         body,

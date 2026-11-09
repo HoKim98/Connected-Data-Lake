@@ -14,7 +14,8 @@ pub struct Portable;
 ///
 /// Every element type with a [`Real`] body takes the portable body. On
 /// PolyASM the binary32 and binary64 types are specialised to the elementary
-/// instructions of their width (`core::polyasm::intrinsics`), which polytime
+/// instructions of their width (the exponential of `polyasm_plugin_math`, the
+/// square root of `core::polyasm::intrinsics`), which polytime
 /// answers on each device and whose every lane computes the bits of
 /// `polytime_core::elementary`.
 pub trait Elementary: Copy {
@@ -65,7 +66,7 @@ impl<T: Real> Elementary for T {
 #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
 impl Elementary for f32 {
     fn exp(self) -> f32 {
-        core::polyasm::intrinsics::fexp32(self)
+        polyasm_plugin_math::__exp_f32(self)
     }
 
     fn sqrt(self) -> f32 {
@@ -76,7 +77,7 @@ impl Elementary for f32 {
 #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
 impl Elementary for f64 {
     fn exp(self) -> f64 {
-        core::polyasm::intrinsics::fexp64(self)
+        polyasm_plugin_math::__exp_f64(self)
     }
 
     fn sqrt(self) -> f64 {

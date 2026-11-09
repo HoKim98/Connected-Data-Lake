@@ -85,10 +85,6 @@ fn accounts_empty(value: &wasm_direct_console::oidc::Accounts) -> bool {
 pub async fn load(path: &Path) -> Result<Loaded> {
     #[cfg(windows)]
     let package = crate::platform::package::Package::current()?;
-    #[cfg(windows)]
-    if let Some(package) = &package {
-        package.validate_state().await?;
-    }
     let bytes = match read(path).await {
         Ok(bytes) => bytes,
         #[cfg(windows)]

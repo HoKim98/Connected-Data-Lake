@@ -15,6 +15,7 @@ use core::{
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     error::{ErrorKind, bail},
+    fd::RawFd,
     futures::{self, FutureExt, future::poll_fn},
     pipe::TypedRx,
     result::Result,
@@ -93,7 +94,7 @@ pub async fn serve_mount<H: Handler>(
     parameters: Parameters,
     handler: &H,
     namespace: Option<&crate::nvme::Namespace>,
-    handoff: &TypedRx<bool>,
+    handoff: &TypedRx<bool, RawFd>,
 ) -> Result<()> {
     if let Some(namespace) = namespace {
         namespace.validate()?;
@@ -132,7 +133,7 @@ async fn serve_with<H: Handler>(
     parameters: Parameters,
     handler: &H,
     namespace: Option<&crate::nvme::Namespace>,
-    handoff: Option<&TypedRx<bool>>,
+    handoff: Option<&TypedRx<bool, RawFd>>,
 ) -> Result<()> {
     parameters.validate()?;
     let mut pending = Vec::<Work<'_>>::new();

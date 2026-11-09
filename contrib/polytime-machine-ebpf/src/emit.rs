@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// Writes every instruction as eBPF words over the frame of the open record,
-/// each complex instruction through its default body.
+/// each bulk move of linear memory through its default body.
 impl Emitter for EbpfMachine {
     fn register(&mut self, ty: Type) -> Register {
         let index = self.text.registers;

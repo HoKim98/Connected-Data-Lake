@@ -25,9 +25,9 @@ pub(crate) const FAMILIES: [(Families, u64); 10] = [
     (Families::INDIRECT, 16),
     (Families::GROW, 16),
     (Families::MEMORY, 16),
-    (Families::ELEMENTARY, 16),
-    (Families::ARRAY, 16),
-    (Families::MATRIX, 16),
+    (Families::TABLE, 16),
+    (Families::SEGMENT, 16),
+    (Families::WAIT, 32),
 ];
 
 /// The price one write adds beside its bytes.

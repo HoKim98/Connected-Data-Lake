@@ -5,18 +5,18 @@
 //! eight-byte slots, one slot per virtual register, and maps the function
 //! executable at the close of the record. Every base instruction becomes
 //! x86-64 instructions over the slots, a call enters the code of its record
-//! through the code table, and a run that passes the stack budget traps. Every
-//! complex instruction calls the engines of the machine: BLAS-style loops for
-//! `Dot`, `Axpy` and `Gemm`, element loops for `Map`, `Zip`, `Reduce` and
-//! `Softmax`, block moves for `MemoryCopy` and `MemoryFill`, and the `libm`
-//! exponential for `Exp`; globals, the growth of linear memory and imports
-//! reach the environment through the same entry. The machine holds the guest
-//! state, linear memory and the globals of the program it lays, and
-//! `Environment::enter` runs the code of a record on that state.
+//! through the code table, and every run enters on a stack the machine maps,
+//! whose frames trap past the budget of that stack. Block
+//! moves for `MemoryCopy` and `MemoryFill`, the globals, the growth of linear
+//! memory and imports reach the engines of the machine through one entry. The
+//! record of an extension function of the math, matrix, cipher and vector sets
+//! enters its engine through a second entry, which runs the function of its
+//! set as the host processor spells it. The machine holds the guest
+//! state, linear memory at one address for its whole life and the globals
+//! of the program it lays, and `Environment::enter` runs the code of a
+//! record on that state.
 
-#![feature(core_float_math)]
-#![feature(decl_macro)]
-#![feature(float_minimum_maximum)]
+#![feature(macro_metavar_expr_concat)]
 #![no_std]
 
 extern crate alloc;
@@ -24,6 +24,7 @@ extern crate alloc;
 mod consts;
 mod emit;
 mod engine;
+mod extension;
 mod text;
 
 use ::alloc::{boxed::Box, vec, vec::Vec};
@@ -34,12 +35,15 @@ use ::core::{
     ptr,
 };
 use ::libc::{
-    MAP_ANONYMOUS, MAP_FAILED, MAP_PRIVATE, PROT_EXEC, PROT_READ, PROT_WRITE,
+    MAP_ANONYMOUS, MAP_FAILED, MAP_NORESERVE, MAP_PRIVATE, PROT_EXEC,
+    PROT_READ, PROT_WRITE, c_void,
 };
 use ::polytime_core::{
     Result,
     consts::PAGE,
-    ir::{Architecture, Attributes, Instruction, Program, Type, Value},
+    ir::{
+        Architecture, Attributes, Extension, Instruction, Program, Type, Value,
+    },
     machine::{Capabilities, Environment, Machine},
 };
 use ::wasm_direct_core::{
@@ -48,7 +52,11 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{ABSENT, ABSENT_CODE, ACCELERATES, SPELLS, STACK, TRAP},
+    consts::{
+        ABSENT, ABSENT_CODE, ACCELERATES, ENTER, EXTENSIONS, RESERVE, ROOM,
+        SPELLS, STACK, TRAP,
+    },
+    extension::{Engine, Function},
     text::Text,
 };
 
@@ -70,6 +78,8 @@ pub struct HostMachine {
     laid: Vec<Option<Laid>>,
     /// The code of every record outside the machine.
     absent: Option<Code>,
+    /// The stack every run enters on and the code of `ENTER`.
+    stack: Option<(Code, Code)>,
     /// The ordinal of the open record.
     open: Option<usize>,
     /// The text of the open record.
@@ -138,7 +148,7 @@ impl Environment for HostMachine {
         results: &mut [Value],
     ) -> Result<()> {
         let laid = self.laid.get(record.to_usize()).and_then(Option::as_ref);
-        let Some(laid) = laid else {
+        let (Some(laid), Some((stack, enter))) = (laid, &self.stack) else {
             bail!(Unsupported, "record {record} lies outside this environment")
         };
         let state = &mut self.state;
@@ -150,18 +160,16 @@ impl Environment for HostMachine {
         for (word, &value) in state.passed.iter_mut().zip(arguments) {
             *word = engine::bits(value);
         }
-        let mark = 0_u8;
-        state.limit = ptr::from_ref(&mark).addr().saturating_sub(STACK);
+        state.limit = stack.at + ROOM;
         state.refresh();
-        let code = ptr::with_exposed_provenance::<()>(laid.code.at);
-        // SAFETY: the mapping holds the code the machine wrote for the record,
-        // a function of the C calling convention over the state, which spans
-        // the slots of every frame, the code table and the passed words the
-        // code reaches.
-        let run = unsafe {
-            transmute::<*const (), extern "C" fn(*mut State) -> u32>(code)
-        };
-        let status = run(state);
+        let code = ptr::with_exposed_provenance::<()>(enter.at);
+        // SAFETY: the mapping holds `ENTER`, which calls the code the machine
+        // wrote for the record on the stack whose top it takes: a function of
+        // the C calling convention over the state, which spans the slots of
+        // every frame, the code table and the passed words the code reaches.
+        let run: extern "C" fn(*mut State, usize, usize) -> u32 =
+            unsafe { transmute(code) };
+        let status = run(state, laid.code.at, stack.at + stack.length);
         if let Some(stop) = state.stop.take() {
             return Err(stop);
         }
@@ -180,8 +188,9 @@ impl Environment for HostMachine {
     }
 }
 
-/// The x86-64 target of the host, which spells every family and accelerates
-/// the memory, elementary, array and matrix families.
+/// The x86-64 target of the host, which spells the families of `SPELLS` and
+/// accelerates the memory family and the math, matrix, cipher and vector
+/// sets.
 impl Machine for HostMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -189,7 +198,12 @@ impl Machine for HostMachine {
             accelerates: ACCELERATES,
             demands: Attributes::empty(),
             architecture: Architecture::Host,
+            extensions: EXTENSIONS,
         }
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        Function::of(extension).is_some()
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {
@@ -228,6 +242,7 @@ impl Machine for HostMachine {
         let code = self::map(&text.bytes)?;
         self.state.table[ordinal] = code.at;
         self.state.services[ordinal] = text.services;
+        self.state.engines[ordinal] = text.engine;
         self.laid[ordinal] = Some(Laid {
             code,
             results: text.results,
@@ -245,7 +260,8 @@ impl HostMachine {
             .checked_mul(PAGE)
             .and_then(|n| usize::try_from(n).ok());
         let mut linear = Vec::new();
-        let reserved = |&n: &usize| linear.try_reserve_exact(n).is_ok();
+        let reserved =
+            |&n: &usize| linear.try_reserve_exact(n.max(RESERVE)).is_ok();
         let Some(bytes) = bytes.filter(reserved) else {
             bail!(OutOfMemory, "{pages} pages pass the memory of the host")
         };
@@ -266,11 +282,13 @@ impl HostMachine {
             globals: program.globals.clone(),
             table: vec![absent.at; count],
             services: vec![Vec::new(); count],
+            engines: vec![None; count],
             ..State::default()
         };
         self.state.refresh();
         self.laid = repeat_with(|| None).take(count).collect();
         self.absent = Some(absent);
+        self.stack = Some((self::fresh(STACK)?, self::map(&ENTER)?));
         Ok(())
     }
 }
@@ -294,7 +312,9 @@ struct State {
     limit: usize,
     /// The engine entry.
     serve: Option<extern "C" fn(*mut State, *mut u64, u32, u32) -> u32>,
-    /// Linear memory.
+    /// The entry of the engines of extension functions.
+    extend: Option<extern "C" fn(*mut State, *mut u64, u32) -> u32>,
+    /// Linear memory, which grows inside the capacity `lay` reserves once.
     linear: Vec<u8>,
     /// The globals.
     globals: Vec<Value>,
@@ -304,6 +324,8 @@ struct State {
     table: Vec<usize>,
     /// The instructions each record serves through the engines, by ticket.
     services: Vec<Vec<Instruction>>,
+    /// The engine of each record of an extension function, by ordinal.
+    engines: Vec<Option<Engine>>,
     /// The stop of the engine that stopped the run.
     stop: Option<Error>,
     /// The answer of the consumer to every import.
@@ -319,6 +341,7 @@ impl State {
         self.entries = self.table.as_ptr().expose_provenance();
         self.records = self.table.len().to_u64();
         self.serve = Some(engine::service);
+        self.extend = Some(engine::extend);
     }
 }
 
@@ -341,7 +364,7 @@ struct Laid {
     results: Vec<Type>,
 }
 
-/// One executable mapping of code.
+/// One mapping of code or of the stack of the runs.
 #[derive(Debug)]
 struct Code {
     /// The address of the mapping.
@@ -350,20 +373,22 @@ struct Code {
     length: usize,
 }
 
-/// Unmaps the code, which every run leaves before the drop.
+/// Unmaps the mapping, which every run leaves before the drop.
 impl Drop for Code {
     fn drop(&mut self) {
         let at = ptr::with_exposed_provenance_mut(self.at);
-        // SAFETY: the address and the length name the mapping of this code.
+        // SAFETY: the address and the length name this mapping.
         unsafe { ::libc::munmap(at, self.length) };
     }
 }
 
-/// Maps `text` executable and answers the mapping.
-fn map(text: &[u8]) -> Result<Code> {
-    let length = text.len().max(1);
-    let (protection, flags) =
-        (PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+/// Maps `length` fresh writable bytes, each page taken at its first touch,
+/// and answers the mapping.
+fn fresh(length: usize) -> Result<Code> {
+    let (protection, flags) = (
+        PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+    );
     // SAFETY: an anonymous private mapping takes fresh pages of the process.
     let at = unsafe {
         ::libc::mmap(ptr::null_mut(), length, protection, flags, -1, 0)
@@ -371,10 +396,17 @@ fn map(text: &[u8]) -> Result<Code> {
     if at == MAP_FAILED {
         bail!(OutOfMemory, "the host maps zero pages for {length} bytes")
     }
-    let code = Code {
+    Ok(Code {
         at: at.expose_provenance(),
         length,
-    };
+    })
+}
+
+/// Maps `text` executable and answers the mapping.
+fn map(text: &[u8]) -> Result<Code> {
+    let code = self::fresh(text.len().max(1))?;
+    let at = ptr::with_exposed_provenance_mut::<c_void>(code.at);
+    let length = code.length;
     // SAFETY: the mapping spans `length` writable bytes, the text among them.
     unsafe { ptr::copy_nonoverlapping(text.as_ptr(), at.cast(), text.len()) };
     // SAFETY: the mapping spans `length` bytes.

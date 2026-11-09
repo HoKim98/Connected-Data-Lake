@@ -1,19 +1,14 @@
 //! The Machine role: the target, the state of a guest on it, and the emission
 //! of every PolyASM instruction.
 
-use ::alloc::vec::Vec;
 use ::wasm_direct_core::error::bail;
 
 use crate::{
     Result,
-    consts::{
-        EXP_BOUNDS_F32, EXP_BOUNDS_F64, EXP_LN2_F32, EXP_LN2_F64,
-        EXP_SERIES_F32, EXP_SERIES_F64,
-    },
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Families, Gemm, Instruction, Label, Program, Register, Type,
-        Unary, Value,
+        Convert, Extension, Families, Instruction, Label, Program, Record,
+        Register, Type, Unary, Value,
     },
 };
 
@@ -29,6 +24,9 @@ pub struct Capabilities {
     pub demands: Attributes,
     /// The architecture whose offload hints the machine answers.
     pub architecture: Architecture,
+    /// The namespaces of the extension sets the machine spells with engines
+    /// of its own.
+    pub extensions: &'static [&'static str],
 }
 
 /// The state of a guest running on a machine.
@@ -70,12 +68,12 @@ pub trait Environment {
     }
 }
 
-/// Writes every PolyASM instruction for one machine, one method each.
+/// Writes every instruction of the core instruction set for one machine, one
+/// method each.
 ///
-/// Every method carries a default body. A base instruction answers
-/// `Unsupported` until the machine spells it. A complex instruction expands
-/// into base instructions on the same machine, and a machine with engines of
-/// its own replaces that expansion with its accelerated spelling.
+/// Every method carries a default body. An instruction answers `Unsupported`
+/// until the machine spells it, and `MemoryCopy` and `MemoryFill` expand into
+/// byte loops on the same machine until the machine spells them itself.
 pub trait Emitter {
     /// Answers a fresh virtual register of `ty`, numbered above every
     /// register the open record names.
@@ -152,6 +150,15 @@ pub trait Emitter {
                 expected,
                 replacement,
             } => self.emit_exchange(to, access, expected, replacement),
+            Instruction::Notify { to, access, count } => {
+                self.emit_notify(to, access, count)
+            }
+            Instruction::Wait {
+                to,
+                access,
+                expected,
+                timeout,
+            } => self.emit_wait(to, access, expected, timeout),
             Instruction::Fence => self.emit_fence(),
             Instruction::GlobalGet { to, global } => {
                 self.emit_global_get(to, global)
@@ -169,41 +176,49 @@ pub trait Emitter {
             Instruction::MemoryFill { to, value, length } => {
                 self.emit_memory_fill(to, value, length)
             }
-            Instruction::Exp { to, from } => self.emit_exp(to, from),
-            Instruction::Map {
-                op,
-                element,
+            Instruction::MemoryInit {
+                segment,
                 to,
                 from,
-                count,
-            } => self.emit_map(op, element, to, from, count),
-            Instruction::Zip {
-                op,
-                element,
-                to,
-                a,
-                b,
-                count,
-            } => self.emit_zip(op, element, to, a, b, count),
-            Instruction::Reduce {
-                op,
-                to,
-                from,
-                count,
-            } => self.emit_reduce(op, to, from, count),
-            Instruction::Dot { to, a, b, count } => {
-                self.emit_dot(to, a, b, count)
+                length,
+            } => self.emit_memory_init(segment, to, from, length),
+            Instruction::DataDrop { segment } => self.emit_data_drop(segment),
+            Instruction::TableGet { to, table, index } => {
+                self.emit_table_get(to, table, index)
             }
-            Instruction::Axpy { alpha, x, y, count } => {
-                self.emit_axpy(alpha, x, y, count)
+            Instruction::TableSet { table, index, from } => {
+                self.emit_table_set(table, index, from)
             }
-            Instruction::Gemm(ref gemm) => self.emit_gemm(gemm),
-            Instruction::Softmax {
-                element,
+            Instruction::TableSize { to, table } => {
+                self.emit_table_size(to, table)
+            }
+            Instruction::TableGrow {
+                to,
+                table,
+                value,
+                count,
+            } => self.emit_table_grow(to, table, value, count),
+            Instruction::TableFill {
+                table,
+                to,
+                value,
+                count,
+            } => self.emit_table_fill(table, to, value, count),
+            Instruction::TableCopy {
+                table,
+                source,
                 to,
                 from,
                 count,
-            } => self.emit_softmax(element, to, from, count),
+            } => self.emit_table_copy(table, source, to, from, count),
+            Instruction::TableInit {
+                table,
+                segment,
+                to,
+                from,
+                count,
+            } => self.emit_table_init(table, segment, to, from, count),
+            Instruction::ElemDrop { segment } => self.emit_elem_drop(segment),
         }
     }
 
@@ -372,6 +387,27 @@ pub trait Emitter {
         self::outside("Exchange")
     }
 
+    /// Writes `Notify`.
+    fn emit_notify(
+        &mut self,
+        _to: Register,
+        _access: Access,
+        _count: Register,
+    ) -> Result<()> {
+        self::outside("Notify")
+    }
+
+    /// Writes `Wait`.
+    fn emit_wait(
+        &mut self,
+        _to: Register,
+        _access: Access,
+        _expected: Register,
+        _timeout: Register,
+    ) -> Result<()> {
+        self::outside("Wait")
+    }
+
     /// Writes `Fence`.
     fn emit_fence(&mut self) -> Result<()> {
         self::outside("Fence")
@@ -443,281 +479,107 @@ pub trait Emitter {
         })
     }
 
-    /// Writes `Exp` from base instructions: the argument clamps to the range
-    /// whose answers round to finite values or to their limits, splits into
-    /// `n · ln(2) + r` with `n` a whole number, sums the series of `e^r`, and
-    /// scales the sum by `2^n` in two halves so each power stays normal.
-    fn emit_exp(&mut self, to: Register, from: Register) -> Result<()> {
-        let wide = to.ty == Type::F64;
-        let value = |narrow: f32, double: f64| {
-            if wide {
-                Value::F64(double.to_bits())
-            } else {
-                Value::F32(narrow.to_bits())
-            }
-        };
-        let (whole, mantissa, bias) = if wide {
-            (Type::I64, 52, 1023)
-        } else {
-            (Type::I32, 23, 127)
-        };
-        let x = self.register(to.ty);
-        let [lower, upper] =
-            [0, 1].map(|k| value(EXP_BOUNDS_F32[k], EXP_BOUNDS_F64[k]));
-        let lower = self::constant(self, lower)?;
-        let upper = self::constant(self, upper)?;
-        self.emit_binary(Binary::Max, x, from, lower)?;
-        self.emit_binary(Binary::Min, x, x, upper)?;
-        let log2e =
-            value(::core::f32::consts::LOG2_E, ::core::f64::consts::LOG2_E);
-        let log2e = self::constant(self, log2e)?;
-        let n = self.register(to.ty);
-        self.emit_binary(Binary::Mul, n, x, log2e)?;
-        self.emit_unary(Unary::Nearest, n, n)?;
-        let part = self.register(to.ty);
-        for (narrow, double) in EXP_LN2_F32.into_iter().zip(EXP_LN2_F64) {
-            let ln2 = self::constant(self, value(narrow, double))?;
-            self.emit_binary(Binary::Mul, part, n, ln2)?;
-            self.emit_binary(Binary::Sub, x, x, part)?;
-        }
-        let series: Vec<Value> = if wide {
-            EXP_SERIES_F64
-                .iter()
-                .map(|c| Value::F64(c.to_bits()))
-                .collect()
-        } else {
-            EXP_SERIES_F32
-                .iter()
-                .map(|c| Value::F32(c.to_bits()))
-                .collect()
-        };
-        let sum = self::constant(self, self::zero(to.ty))?;
-        for &c in series.iter().rev() {
-            let c = self::constant(self, c)?;
-            self.emit_binary(Binary::Mul, sum, sum, x)?;
-            self.emit_binary(Binary::Add, sum, sum, c)?;
-        }
-        let rest = self.register(whole);
-        self.emit_convert(Convert::TruncSatS, rest, n)?;
-        let one = self::constant(self, self::integer(whole, 1))?;
-        let half = self.register(whole);
-        self.emit_binary(Binary::ShrS, half, rest, one)?;
-        self.emit_binary(Binary::Sub, rest, rest, half)?;
-        let bias = self::constant(self, self::integer(whole, bias))?;
-        let mantissa = self::constant(self, self::integer(whole, mantissa))?;
-        let scale = self.register(to.ty);
-        for half in [half, rest] {
-            self.emit_binary(Binary::Add, half, half, bias)?;
-            self.emit_binary(Binary::Shl, half, half, mantissa)?;
-            self.emit_convert(Convert::Reinterpret, scale, half)?;
-            self.emit_binary(Binary::Mul, sum, sum, scale)?;
-        }
-        self.emit_move(to, sum)
-    }
-
-    /// Writes `Map` as an element loop over `Unary`.
-    fn emit_map(
+    /// Writes `MemoryInit`.
+    fn emit_memory_init(
         &mut self,
-        op: Unary,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
+        _segment: u32,
+        _to: Register,
+        _from: Register,
+        _length: Register,
     ) -> Result<()> {
-        let step = self::step(self, to.ty, element)?;
-        let (source, target) =
-            (self::copied(self, from)?, self::copied(self, to)?);
-        let item = self.register(element);
-        self::turns(self, count, &[(source, step), (target, step)], |emitter| {
-            emitter.emit_load(
-                item,
-                self::at(source, element.bytes()),
-                false,
-            )?;
-            emitter.emit_unary(op, item, item)?;
-            emitter.emit_store(item, self::at(target, element.bytes()))
-        })
+        self::outside("MemoryInit")
     }
 
-    /// Writes `Zip` as an element loop over `Binary`.
-    fn emit_zip(
+    /// Writes `DataDrop`.
+    fn emit_data_drop(&mut self, _segment: u32) -> Result<()> {
+        self::outside("DataDrop")
+    }
+
+    /// Writes `TableGet`.
+    fn emit_table_get(
         &mut self,
-        op: Binary,
-        element: Type,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
+        _to: Register,
+        _table: u32,
+        _index: Register,
     ) -> Result<()> {
-        let step = self::step(self, to.ty, element)?;
-        let (left, right) = (self::copied(self, a)?, self::copied(self, b)?);
-        let target = self::copied(self, to)?;
-        let (x, y) = (self.register(element), self.register(element));
-        let cursors = [(left, step), (right, step), (target, step)];
-        self::turns(self, count, &cursors, |emitter| {
-            emitter.emit_load(x, self::at(left, element.bytes()), false)?;
-            emitter.emit_load(y, self::at(right, element.bytes()), false)?;
-            emitter.emit_binary(op, x, x, y)?;
-            emitter.emit_store(x, self::at(target, element.bytes()))
-        })
+        self::outside("TableGet")
     }
 
-    /// Writes `Reduce` as an element loop folding into `to`.
-    fn emit_reduce(
+    /// Writes `TableSet`.
+    fn emit_table_set(
         &mut self,
-        op: Binary,
-        to: Register,
-        from: Register,
-        count: Register,
+        _table: u32,
+        _index: Register,
+        _from: Register,
     ) -> Result<()> {
-        let step = self::step(self, from.ty, to.ty)?;
-        let source = self::copied(self, from)?;
-        let item = self.register(to.ty);
-        self::turns(self, count, &[(source, step)], |emitter| {
-            emitter.emit_load(item, self::at(source, to.ty.bytes()), false)?;
-            emitter.emit_binary(op, to, to, item)
-        })
+        self::outside("TableSet")
     }
 
-    /// Writes `Dot` as an element loop adding each product into `to`.
-    fn emit_dot(
+    /// Writes `TableSize`.
+    fn emit_table_size(&mut self, _to: Register, _table: u32) -> Result<()> {
+        self::outside("TableSize")
+    }
+
+    /// Writes `TableGrow`.
+    fn emit_table_grow(
         &mut self,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
+        _to: Register,
+        _table: u32,
+        _value: Register,
+        _count: Register,
     ) -> Result<()> {
-        let step = self::step(self, a.ty, to.ty)?;
-        let (left, right) = (self::copied(self, a)?, self::copied(self, b)?);
-        let (x, y) = (self.register(to.ty), self.register(to.ty));
-        self::turns(self, count, &[(left, step), (right, step)], |emitter| {
-            emitter.emit_load(x, self::at(left, to.ty.bytes()), false)?;
-            emitter.emit_load(y, self::at(right, to.ty.bytes()), false)?;
-            emitter.emit_binary(Binary::Mul, x, x, y)?;
-            emitter.emit_binary(Binary::Add, to, to, x)
-        })
+        self::outside("TableGrow")
     }
 
-    /// Writes `Axpy` as an element loop.
-    fn emit_axpy(
+    /// Writes `TableFill`.
+    fn emit_table_fill(
         &mut self,
-        alpha: Register,
-        x: Register,
-        y: Register,
-        count: Register,
+        _table: u32,
+        _to: Register,
+        _value: Register,
+        _count: Register,
     ) -> Result<()> {
-        let step = self::step(self, x.ty, alpha.ty)?;
-        let (source, target) = (self::copied(self, x)?, self::copied(self, y)?);
-        let (item, sum) = (self.register(alpha.ty), self.register(alpha.ty));
-        self::turns(self, count, &[(source, step), (target, step)], |emitter| {
-            emitter.emit_load(
-                item,
-                self::at(source, alpha.ty.bytes()),
-                false,
-            )?;
-            emitter.emit_load(
-                sum,
-                self::at(target, alpha.ty.bytes()),
-                false,
-            )?;
-            emitter.emit_binary(Binary::Mul, item, item, alpha)?;
-            emitter.emit_binary(Binary::Add, sum, sum, item)?;
-            emitter.emit_store(sum, self::at(target, alpha.ty.bytes()))
-        })
+        self::outside("TableFill")
     }
 
-    /// Writes `Gemm` as three nested loops: rows of `c`, columns of `c`, and
-    /// the depth each element of `c` sums over.
-    fn emit_gemm(&mut self, gemm: &Gemm) -> Result<()> {
-        let Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        } = *gemm;
-        let bytes = element.bytes();
-        let step = self::step(self, a.address.ty, element)?;
-        let mut lines = [a.stride, b.stride, c.stride];
-        for line in &mut lines {
-            let scaled = self.register(line.ty);
-            self.emit_binary(Binary::Mul, scaled, *line, step)?;
-            *line = scaled;
-        }
-        let [line_a, line_b, line_c] = lines;
-        let (left, out) = (
-            self::copied(self, a.address)?,
-            self::copied(self, c.address)?,
-        );
-        let zero = self::constant(self, self::zero(element))?;
-        let (x, y, sum) = (
-            self.register(element),
-            self.register(element),
-            self.register(element),
-        );
-        self::turns(self, rows, &[(left, line_a), (out, line_c)], |emitter| {
-            let top = self::copied(emitter, b.address)?;
-            let cell = self::copied(emitter, out)?;
-            self::turns(
-                emitter,
-                columns,
-                &[(top, step), (cell, step)],
-                |emitter| {
-                    let across = self::copied(emitter, left)?;
-                    let down = self::copied(emitter, top)?;
-                    emitter.emit_move(sum, zero)?;
-                    let cursors = [(across, step), (down, line_b)];
-                    self::turns(emitter, depth, &cursors, |emitter| {
-                        emitter.emit_load(x, self::at(across, bytes), false)?;
-                        emitter.emit_load(y, self::at(down, bytes), false)?;
-                        emitter.emit_binary(Binary::Mul, x, x, y)?;
-                        emitter.emit_binary(Binary::Add, sum, sum, x)
-                    })?;
-                    emitter.emit_store(sum, self::at(cell, bytes))
-                },
-            )
-        })
-    }
-
-    /// Writes `Softmax` from `Reduce` and `Exp`: the largest element, the
-    /// exponential of each element less it with their sum, and the division
-    /// of each exponential by the sum.
-    fn emit_softmax(
+    /// Writes `TableCopy`.
+    fn emit_table_copy(
         &mut self,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
+        _table: u32,
+        _source: u32,
+        _to: Register,
+        _from: Register,
+        _count: Register,
     ) -> Result<()> {
-        let bytes = element.bytes();
-        let step = self::step(self, from.ty, element)?;
-        let peak =
-            self::constant(self, self::float(element, f32::NEG_INFINITY))?;
-        self.emit_reduce(Binary::Max, peak, from, count)?;
-        let total = self::constant(self, self::zero(element))?;
-        let (source, target) =
-            (self::copied(self, from)?, self::copied(self, to)?);
-        let item = self.register(element);
-        self::turns(
-            self,
-            count,
-            &[(source, step), (target, step)],
-            |emitter| {
-                emitter.emit_load(item, self::at(source, bytes), false)?;
-                emitter.emit_binary(Binary::Sub, item, item, peak)?;
-                emitter.emit_exp(item, item)?;
-                emitter.emit_binary(Binary::Add, total, total, item)?;
-                emitter.emit_store(item, self::at(target, bytes))
-            },
-        )?;
-        let target = self::copied(self, to)?;
-        self::turns(self, count, &[(target, step)], |emitter| {
-            emitter.emit_load(item, self::at(target, bytes), false)?;
-            emitter.emit_binary(Binary::Div, item, item, total)?;
-            emitter.emit_store(item, self::at(target, bytes))
-        })
+        self::outside("TableCopy")
+    }
+
+    /// Writes `TableInit`.
+    fn emit_table_init(
+        &mut self,
+        _table: u32,
+        _segment: u32,
+        _to: Register,
+        _from: Register,
+        _count: Register,
+    ) -> Result<()> {
+        self::outside("TableInit")
+    }
+
+    /// Writes `ElemDrop`.
+    fn emit_elem_drop(&mut self, _segment: u32) -> Result<()> {
+        self::outside("ElemDrop")
+    }
+
+    /// Writes the open record `record`, which holds the fallback body of the
+    /// extension function `extension`, with an engine of this machine.
+    fn emit_extension(
+        &mut self,
+        extension: &Extension,
+        _record: &Record,
+    ) -> Result<()> {
+        let Extension { namespace, name } = extension;
+        bail!(Unsupported, "{namespace}.{name} lies outside this machine")
     }
 }
 
@@ -726,8 +588,26 @@ pub trait Machine: Emitter + Environment {
     /// Answers what this machine spells, accelerates and demands.
     fn capabilities(&self) -> Capabilities;
 
+    /// Answers `true` where this machine spells the extension function
+    /// `extension` with an engine of its own in place of its fallback body.
+    fn accelerates(&self, _extension: &Extension) -> bool {
+        false
+    }
+
     /// Opens the record of the ordinal `record` of `program` for emission.
     fn open(&mut self, program: &Program, record: u32) -> Result<()>;
+
+    /// Writes the open record `record`: the engine of the extension function
+    /// it holds where this machine accelerates the function, and each
+    /// instruction of its body elsewhere.
+    fn emit_record(&mut self, record: &Record) -> Result<()> {
+        match record.extension {
+            Some(ref extension) if self.accelerates(extension) => {
+                self.emit_extension(extension, record)
+            }
+            _ => record.body.iter().try_for_each(|each| self.emit(each)),
+        }
+    }
 
     /// Closes the open record and answers the bytes its code spans.
     fn close(&mut self) -> Result<usize>;
@@ -816,14 +696,6 @@ fn copied<E: Emitter + ?Sized>(
     Ok(to)
 }
 
-/// Answers a float of `ty` holding `x`.
-fn float(ty: Type, x: f32) -> Value {
-    match ty {
-        Type::F64 => Value::F64(f64::from(x).to_bits()),
-        _ => Value::F32(x.to_bits()),
-    }
-}
-
 /// Answers an integer of `ty` holding `n`.
 fn integer(ty: Type, n: i32) -> Value {
     match ty {
@@ -835,17 +707,6 @@ fn integer(ty: Type, n: i32) -> Value {
 /// Answers the `Unsupported` stop of an instruction outside this machine.
 fn outside(instruction: &str) -> Result<()> {
     bail!(Unsupported, "{instruction} lies outside this machine")
-}
-
-/// Writes the bytes of one `element` into a fresh register of the address
-/// type `address` and answers the register.
-fn step<E: Emitter + ?Sized>(
-    emitter: &mut E,
-    address: Type,
-    element: Type,
-) -> Result<Register> {
-    let bytes = i32::from(element.bytes().count());
-    self::constant(emitter, self::integer(address, bytes))
 }
 
 /// Writes a loop that runs `body` `count` times and adds each step to its
@@ -870,14 +731,4 @@ fn turns<E: Emitter + ?Sized>(
     emitter.emit_binary(Binary::Sub, left, left, one)?;
     emitter.emit_jump(top)?;
     emitter.emit_label(end)
-}
-
-/// Answers the zero of `ty`.
-const fn zero(ty: Type) -> Value {
-    match ty {
-        Type::I32 => Value::I32(0),
-        Type::I64 => Value::I64(0),
-        Type::F32 => Value::F32(0),
-        Type::F64 => Value::F64(0),
-    }
 }

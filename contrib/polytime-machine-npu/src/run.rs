@@ -1,22 +1,22 @@
 //! A run of the stages of a record over linear memory and the globals: each
-//! base instruction runs on the PE core, each device operation runs the result
-//! its engine computes, and a call enters the stages of its record up to its
-//! return.
+//! base instruction runs on the PE core, each device operation and the engine
+//! of each extension function run the result their engines compute, and a call
+//! enters the stages of its record up to its return.
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Binary, Compare, Convert, Gemm, Instruction, Program, Register,
-        Type, Unary, Value,
+        Access, Binary, Compare, Convert, Instruction, Program, Register, Type,
+        Unary, Value,
     },
 };
 use ::wasm_direct_core::{
     error::bail,
-    primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
+    primitive::{ShortPrimitive, SplitPrimitive},
 };
 
-use crate::Lowered;
+use crate::{Lowered, extension::Engine};
 
 /// The calls a run nests at most before it stops.
 const DEPTH: u32 = 256;
@@ -52,6 +52,18 @@ impl Run<'_> {
         let Some(source) = program.records.get(record.to_usize()) else {
             return outside();
         };
+        if let Some(Engine {
+            function,
+            parameters,
+        }) = &lowered.engine
+        {
+            let words: Vec<_> = (parameters.iter().zip(arguments))
+                .map(|(each, &bits)| (each.ty, self::mask(each.ty, bits)))
+                .collect();
+            let answer = function.run(self.memory, &words);
+            self.depth -= 1;
+            return answer.map(|answer| answer.into_iter().collect());
+        }
         let mut labels = BTreeMap::new();
         for (at, instruction) in lowered.body.iter().enumerate() {
             if let Instruction::Label(label) = *instruction {
@@ -172,61 +184,6 @@ impl Run<'_> {
                 Instruction::MemoryFill { to, value, length } => {
                     self.fill(get(&to), get(&value), get(&length))?;
                 }
-                Instruction::Exp { to, from } => {
-                    let value = self::exp(to.ty, get(&from))?;
-                    self::put(&mut regs, to, value);
-                }
-                Instruction::Map {
-                    op,
-                    element,
-                    to,
-                    from,
-                    count,
-                } => {
-                    let (to, from, count) = (get(&to), get(&from), get(&count));
-                    self.map(op, element, to, from, count)?;
-                }
-                Instruction::Zip {
-                    op,
-                    element,
-                    to,
-                    a,
-                    b,
-                    count,
-                } => {
-                    let plan = [get(&to), get(&a), get(&b), get(&count)];
-                    self.zip(op, element, plan)?;
-                }
-                Instruction::Reduce {
-                    op,
-                    to,
-                    from,
-                    count,
-                } => {
-                    let start = get(&to);
-                    let value =
-                        self.reduce(op, to.ty, start, get(&from), get(&count))?;
-                    self::put(&mut regs, to, value);
-                }
-                Instruction::Dot { to, a, b, count } => {
-                    let plan = [get(&to), get(&a), get(&b), get(&count)];
-                    let value = self.dot(to.ty, plan)?;
-                    self::put(&mut regs, to, value);
-                }
-                Instruction::Axpy { alpha, x, y, count } => {
-                    let plan = [get(&alpha), get(&x), get(&y), get(&count)];
-                    self.axpy(alpha.ty, plan)?;
-                }
-                Instruction::Gemm(ref gemm) => self.gemm(gemm, &regs)?,
-                Instruction::Softmax {
-                    element,
-                    to,
-                    from,
-                    count,
-                } => {
-                    let (to, from, count) = (get(&to), get(&from), get(&count));
-                    self.softmax(element, to, from, count)?;
-                }
                 _ => {
                     bail!(Unsupported, "{instruction:?} lies outside this run")
                 }
@@ -284,190 +241,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Writes `to[i] = op(from[i])` over `count` elements.
-    fn map(
-        &mut self,
-        op: Unary,
-        element: Type,
-        to: u64,
-        from: u64,
-        count: u64,
-    ) -> Result<()> {
-        for i in 0..count {
-            let value =
-                self::unary(op, element, self.element(element, from, i)?)?;
-            self.put_element(element, to, i, value)?;
-        }
-        Ok(())
-    }
-
-    /// Writes `to[i] = op(a[i], b[i])` over `count` elements.
-    fn zip(&mut self, op: Binary, element: Type, plan: [u64; 4]) -> Result<()> {
-        let [to, a, b, count] = plan;
-        for i in 0..count {
-            let (x, y) =
-                (self.element(element, a, i)?, self.element(element, b, i)?);
-            self.put_element(element, to, i, self::binary(op, element, x, y)?)?;
-        }
-        Ok(())
-    }
-
-    /// Folds `count` elements into `start` with `op`.
-    fn reduce(
-        &mut self,
-        op: Binary,
-        element: Type,
-        start: u64,
-        from: u64,
-        count: u64,
-    ) -> Result<u64> {
-        let mut accumulator = start;
-        for i in 0..count {
-            let item = self.element(element, from, i)?;
-            accumulator = self::binary(op, element, accumulator, item)?;
-        }
-        Ok(accumulator)
-    }
-
-    /// Adds the sum of `a[i] · b[i]` over `count` elements to the start.
-    fn dot(&mut self, element: Type, plan: [u64; 4]) -> Result<u64> {
-        let [start, a, b, count] = plan;
-        let mut accumulator = start;
-        for i in 0..count {
-            let (x, y) =
-                (self.element(element, a, i)?, self.element(element, b, i)?);
-            let product = self::binary(Binary::Mul, element, x, y)?;
-            accumulator =
-                self::binary(Binary::Add, element, accumulator, product)?;
-        }
-        Ok(accumulator)
-    }
-
-    /// Writes `y[i] = alpha · x[i] + y[i]` over `count` elements.
-    fn axpy(&mut self, element: Type, plan: [u64; 4]) -> Result<()> {
-        let [alpha, x, y, count] = plan;
-        for i in 0..count {
-            let scaled = self::binary(
-                Binary::Mul,
-                element,
-                alpha,
-                self.element(element, x, i)?,
-            )?;
-            let sum = self::binary(
-                Binary::Add,
-                element,
-                scaled,
-                self.element(element, y, i)?,
-            )?;
-            self.put_element(element, y, i, sum)?;
-        }
-        Ok(())
-    }
-
-    /// Writes the product of two matrices.
-    fn gemm(&mut self, gemm: &Gemm, regs: &BTreeMap<u32, u64>) -> Result<()> {
-        let Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        } = *gemm;
-        let (rows, columns, depth) = (
-            self::get(regs, rows),
-            self::get(regs, columns),
-            self::get(regs, depth),
-        );
-        let (base_a, line_a) =
-            (self::get(regs, a.address), self::get(regs, a.stride));
-        let (base_b, line_b) =
-            (self::get(regs, b.address), self::get(regs, b.stride));
-        let (base_c, line_c) =
-            (self::get(regs, c.address), self::get(regs, c.stride));
-        for row in 0..rows {
-            for column in 0..columns {
-                let mut sum = self::zero(element);
-                for step in 0..depth {
-                    let x =
-                        self.element(element, base_a, row * line_a + step)?;
-                    let y =
-                        self.element(element, base_b, step * line_b + column)?;
-                    let product = self::binary(Binary::Mul, element, x, y)?;
-                    sum = self::binary(Binary::Add, element, sum, product)?;
-                }
-                self.put_element(element, base_c, row * line_c + column, sum)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Writes the normalized exponentials of `count` elements.
-    fn softmax(
-        &mut self,
-        element: Type,
-        to: u64,
-        from: u64,
-        count: u64,
-    ) -> Result<()> {
-        let mut peak = self::float(element, f32::NEG_INFINITY);
-        for i in 0..count {
-            peak = self::binary(
-                Binary::Max,
-                element,
-                peak,
-                self.element(element, from, i)?,
-            )?;
-        }
-        let mut total = self::zero(element);
-        for i in 0..count {
-            let shifted = self::binary(
-                Binary::Sub,
-                element,
-                self.element(element, from, i)?,
-                peak,
-            )?;
-            let value = self::exp(element, shifted)?;
-            total = self::binary(Binary::Add, element, total, value)?;
-            self.put_element(element, to, i, value)?;
-        }
-        for i in 0..count {
-            let value = self::binary(
-                Binary::Div,
-                element,
-                self.element(element, to, i)?,
-                total,
-            )?;
-            self.put_element(element, to, i, value)?;
-        }
-        Ok(())
-    }
-
-    /// Answers the bits of element `i` of `element` at `base`.
-    fn element(&self, element: Type, base: u64, i: u64) -> Result<u64> {
-        let count = usize::from(element.bytes().count());
-        let bytes = self.region(base, i * count.to_u64(), count)?;
-        let mut value = [0; 8];
-        value[..count].copy_from_slice(bytes);
-        Ok(u64::from_le_bytes(value))
-    }
-
-    /// Writes the bits of element `i` of `element` at `base`.
-    fn put_element(
-        &mut self,
-        element: Type,
-        base: u64,
-        i: u64,
-        bits: u64,
-    ) -> Result<()> {
-        let count = usize::from(element.bytes().count());
-        let at = self.span(base, i * count.to_u64(), count)?;
-        self.memory[at..at + count]
-            .copy_from_slice(&bits.to_le_bytes()[..count]);
-        Ok(())
-    }
-
     /// Answers the bytes of `count` at `address` plus `offset`.
     fn region(&self, address: u64, offset: u64, count: usize) -> Result<&[u8]> {
         let at = self.span(address, offset, count)?;
@@ -520,22 +293,6 @@ fn mask(ty: Type, bits: u64) -> u64 {
     match ty {
         Type::I32 | Type::F32 => u64::from(bits.low_half()),
         Type::I64 | Type::F64 => bits,
-    }
-}
-
-/// Answers the zero of `ty`.
-fn zero(ty: Type) -> u64 {
-    match ty {
-        Type::F64 => 0.0_f64.to_bits(),
-        _ => u64::from(0.0_f32.to_bits()),
-    }
-}
-
-/// Answers the bits of `ty` holding `x`.
-fn float(ty: Type, x: f32) -> u64 {
-    match ty {
-        Type::F64 => f64::from(x).to_bits(),
-        _ => u64::from(x.to_bits()),
     }
 }
 
@@ -874,18 +631,4 @@ fn truncate(op: Convert, to: Type, x: f64) -> Result<u64> {
         (_, true) => (trimmed as i64).cast_unsigned(),
         (_, false) => trimmed as u64,
     })
-}
-
-/// Answers the bits of `e` raised to the float of `ty`.
-fn exp(ty: Type, x: u64) -> Result<u64> {
-    match ty {
-        Type::F32 => Ok(u64::from(
-            ::libm::expf(f32::from_bits(x.low_half())).to_bits(),
-        )),
-        Type::F64 => Ok(::libm::exp(f64::from_bits(x)).to_bits()),
-        _ => bail!(
-            Unsupported,
-            "the exponential of {ty:?} lies outside this machine"
-        ),
-    }
 }

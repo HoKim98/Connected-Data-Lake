@@ -1,0 +1,105 @@
+//! The math extension instruction set of PolyASM: the exponential and the
+//! softmax over binary32 and binary64 values.
+//!
+//! Each function is an `extern "polyasm" fn` of the namespace
+//! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
+//! a machine spells each function it accelerates with an engine of its own and
+//! every other one through that body. A machine that accelerates this set
+//! spells an engine for every [`Name`].
+
+#![feature(core_float_math)]
+#![feature(float_minimum_maximum)]
+#![feature(macro_metavar_expr_concat)]
+#![no_std]
+
+pub mod consts;
+
+use ::core::{f32::math as binary32, f64::math as binary64, str::FromStr};
+
+/// Declares the functions of this set over each element type, with its math,
+/// the integer type of its width, the bits of its significand and the bias of
+/// its exponent: the variants of [`Name`] and the `extern "polyasm" fn` of
+/// each.
+macro_rules! math {
+    ($(
+        $ty:ident $Ty:ident $math:ident $int:ident
+            $digits:literal $bias:literal;
+    )+) => {
+        /// One function of this set.
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+        pub enum Name {
+            $(${concat(Exp, $Ty)}, ${concat(Softmax, $Ty)},)+
+        }
+
+        /// Answers the function of each name.
+        impl FromStr for Name {
+            type Err = ();
+
+            fn from_str(name: &str) -> Result<Self, ()> {
+                match name {
+                    $(
+                        concat!("exp_", stringify!($ty)) => {
+                            Ok(Self::${concat(Exp, $Ty)})
+                        }
+                        concat!("softmax_", stringify!($ty)) => {
+                            Ok(Self::${concat(Softmax, $Ty)})
+                        }
+                    )+
+                    _ => Err(()),
+                }
+            }
+        }
+
+        $(
+            /// Answers `e` raised to `value`: the argument clamps to the range
+            /// whose answers round to finite values or to their limits, splits
+            /// into `n · ln(2) + r` with `n` a whole number, the series of
+            /// `e^r` sums, and the sum scales by `2^n` in two halves so each
+            /// power stays normal.
+            #[::core::polyasm::extension(math, ${concat(exp_, $ty)})]
+            #[expect(
+                clippy::as_conversions,
+                reason = "`n` converts as `TruncSatS` does"
+            )]
+            pub extern "polyasm" fn ${concat(__exp_, $ty)}(value: $ty) -> $ty {
+                let [low, high] = consts::${concat(EXP_BOUNDS_, $Ty)};
+                let x = value.maximum(low).minimum(high);
+                let n = $math::round_ties_even(x * ::core::$ty::consts::LOG2_E);
+                let parts = consts::${concat(EXP_LN2_, $Ty)};
+                let r = parts.iter().fold(x, |r, &part| r - n * part);
+                let series = consts::${concat(EXP_SERIES_, $Ty)};
+                let sum = series.iter().rev().fold(0.0, |sum, &c| sum * r + c);
+                let whole = n as $int;
+                let half = whole >> 1;
+                [half, whole - half].into_iter().fold(sum, |sum, k| {
+                    let bits = ((k + $bias) << $digits).cast_unsigned();
+                    sum * <$ty>::from_bits(bits)
+                })
+            }
+
+            /// Writes into `to` the softmax of `from`, each of the same count
+            /// of elements: the exponential of each element less the largest
+            /// one, over the sum of those exponentials.
+            #[::core::polyasm::extension(math, ${concat(softmax_, $ty)})]
+            pub extern "polyasm" fn ${concat(__softmax_, $ty)}(
+                to: &mut [$ty],
+                from: &[$ty],
+            ) {
+                let peak = from
+                    .iter()
+                    .fold($ty::NEG_INFINITY, |peak, &x| peak.max(x));
+                let mut sum = 0.0;
+                for (to, &x) in to.iter_mut().zip(from) {
+                    *to = ${concat(__exp_, $ty)}(x - peak);
+                    sum += *to;
+                }
+                to.iter_mut().for_each(|to| *to /= sum);
+            }
+        )+
+    };
+}
+
+math! {
+    f32 F32 binary32 i32 23 127;
+    f64 F64 binary64 i64 52 1023;
+}

@@ -12,8 +12,8 @@
 //! array `memory`, laid with the data of the program, the globals are the
 //! cells `g`, and linear memory keeps its size. Integer division traps on a
 //! zero divisor and on the quotient of the least value by -1, an atomic access
-//! traps off its alignment, and each complex instruction writes the arms of
-//! the base instructions of its default body. Float arithmetic, imports and
+//! traps off its alignment, and each bulk move of linear memory writes the
+//! arms of the instructions of its default body. Float arithmetic, imports and
 //! calls through a register lie outside the design.
 //!
 //! The module samples `record` and the packed `arguments`, parameter 0 in the
@@ -51,7 +51,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{ARMS, DONE, FRAMES, FUNCTIONS, SPELLS, TRAP},
-    design::{Arm, Cell, Expr, Run, Text},
+    design::{Arm, Cell, Expr, Landings, Run, Text},
 };
 
 /// The Machine of Verilog; `Vec::<u8>::from(&machine)` answers the design it
@@ -245,8 +245,7 @@ impl Environment for VerilogMachine {
 }
 
 /// The Verilog target, which spells the integer base, atomics, division, the
-/// size of linear memory and the complex instructions over integers, and
-/// demands bounded memory.
+/// size of linear memory and its bulk moves, and demands bounded memory.
 impl Machine for VerilogMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -254,6 +253,7 @@ impl Machine for VerilogMachine {
             accelerates: Families::empty(),
             demands: Attributes::BOUNDED_MEMORY,
             architecture: Architecture::Fpga,
+            extensions: &[],
         }
     }
 
@@ -330,7 +330,7 @@ impl VerilogMachine {
 fn layout<'a>(
     laid: &'a BTreeMap<u32, Text>,
     program: &Program,
-) -> (Vec<&'a Arm>, BTreeMap<(u32, Option<u32>), u64>) {
+) -> (Vec<&'a Arm>, Landings) {
     let records = (0..).zip(&program.records);
     let mut landings: BTreeMap<_, _> =
         records.map(|(record, _)| ((record, None), TRAP)).collect();

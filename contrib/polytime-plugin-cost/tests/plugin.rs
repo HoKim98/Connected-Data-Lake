@@ -1,7 +1,7 @@
 use ::polytime_core::{
     ir::{
-        Access, Atomic, Attributes, Binary, Bytes, Convert, Gemm, Instruction,
-        Matrix, Program, Record, Register, Type, Unary, Value,
+        Access, Atomic, Attributes, Binary, Bytes, Convert, Instruction,
+        Program, Record, Register, Type, Value,
     },
     plugin::{Asked, Guard, Plugin},
 };
@@ -25,10 +25,10 @@ fn test_cost_prices() {
         index,
         ty: Type::I32,
     });
-    let [f, g] = [2, 3].map(|index| Register {
-        index,
+    let f = Register {
+        index: 2,
         ty: Type::F32,
-    });
+    };
     let atomic = Access {
         address: n,
         offset: 0,
@@ -40,10 +40,6 @@ fn test_cost_prices() {
         offset: 0,
         bytes: Bytes::Four,
         atomic: false,
-    };
-    let matrix = Matrix {
-        address: n,
-        stride: m,
     };
     // Each instruction and its price: the base price of one and the price
     // of each family it holds.
@@ -121,28 +117,24 @@ fn test_cost_prices() {
             },
             17,
         ),
-        (Instruction::Exp { to: f, from: g }, 20),
+        (Instruction::TableSize { to: n, table: 0 }, 17),
         (
-            Instruction::Map {
-                op: Unary::Abs,
-                element: Type::I32,
+            Instruction::MemoryInit {
+                segment: 0,
                 to: n,
                 from: m,
-                count: m,
+                length: m,
             },
             17,
         ),
         (
-            Instruction::Gemm(Gemm {
-                element: Type::F32,
-                rows: n,
-                columns: m,
-                depth: m,
-                a: matrix,
-                b: matrix,
-                c: matrix,
-            }),
-            20,
+            Instruction::Wait {
+                to: n,
+                access: plain,
+                expected: m,
+                timeout: m,
+            },
+            33,
         ),
         (
             Instruction::Convert {
@@ -216,6 +208,7 @@ fn test_cost_chain() {
     // The rewrite half keeps every program as it stands.
     let record = Record {
         name: "record".into(),
+        extension: None,
         parameters: Vec::new(),
         results: Vec::new(),
         body: vec![row],

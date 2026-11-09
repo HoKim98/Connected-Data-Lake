@@ -22,8 +22,8 @@ use ::polytime_core::{
     Result,
     consts::PAGE,
     ir::{
-        Access, Attributes, Binary, Bytes, Compare, Convert, Gemm, Instruction,
-        Label, Matrix, Program, Register, Type, Unary, Value,
+        Access, Attributes, Binary, Compare, Convert, Instruction, Label,
+        Program, Register, Type, Value,
     },
     machine::Capabilities,
     plugin::{Guard, Plugin},
@@ -154,61 +154,18 @@ impl Rewrite {
         Ok(to)
     }
 
-    /// Answers the address of `matrix` and the elements it spans over `rows`
-    /// by `columns`: `(rows - 1) · stride + columns`, and zero for zero rows.
-    /// A 64-bit size past `u32::MAX`, the range of BLAS, traps, so the
-    /// product stays inside 64 bits.
-    fn extent(
-        &mut self,
-        matrix: Matrix,
-        rows: Register,
-        columns: Register,
-    ) -> Result<(Register, Register)> {
-        let mut sizes = [rows, columns, matrix.stride];
-        for size in &mut sizes {
-            if size.ty == Type::I64 {
-                let most = self.constant(u32::MAX.into())?;
-                self.beyond(*size, most);
-            }
-            *size = self.wide(*size)?;
-        }
-        let [rows, columns, stride] = sizes;
-        let one = self.constant(1)?;
-        let last = self.apply(Binary::Sub, [rows, one])?;
-        let span = self.apply(Binary::Mul, [last, stride])?;
-        let otherwise = self.apply(Binary::Add, [span, columns])?;
-        let (op, to, from) = (Unary::Eqz, self.flag, rows);
-        self.body.push(Instruction::Unary { op, to, from });
-        let (condition, then) = (to, rows);
-        let count = self.emit(|to| Instruction::Select {
-            to,
-            condition,
-            then,
-            otherwise,
-        })?;
-        Ok((matrix.address, count))
-    }
-
     /// Plants the guard of every region `instruction` reaches: each region,
-    /// a base address and a count of elements of `width` bytes, ends inside
-    /// linear memory. The guard reuses the registers above the flag.
+    /// a base address and a count of bytes, ends inside linear memory. The
+    /// guard reuses the registers above the flag.
     fn guard(&mut self, instruction: &Instruction) -> Result<()> {
         self.next = u64::from(self.flag.index) + 1;
-        let width = match *instruction {
-            Instruction::Map { element, .. }
-            | Instruction::Zip { element, .. }
-            | Instruction::Softmax { element, .. }
-            | Instruction::Gemm(Gemm { element, .. }) => element.bytes(),
-            Instruction::Reduce { to: value, .. }
-            | Instruction::Dot { to: value, .. }
-            | Instruction::Axpy { alpha: value, .. } => value.ty.bytes(),
-            _ => Bytes::One,
-        };
         let regions = match *instruction {
             Instruction::Load { access, .. }
             | Instruction::Store { access, .. }
             | Instruction::Atomic { access, .. }
-            | Instruction::Exchange { access, .. } => {
+            | Instruction::Exchange { access, .. }
+            | Instruction::Notify { access, .. }
+            | Instruction::Wait { access, .. } => {
                 let bytes = u64::from(access.bytes.count());
                 let end = self.constant(access.offset.saturating_add(bytes))?;
                 vec![(access.address, end)]
@@ -216,32 +173,8 @@ impl Rewrite {
             Instruction::MemoryCopy { to, from, length } => {
                 vec![(to, length), (from, length)]
             }
-            Instruction::MemoryFill { to, length, .. } => vec![(to, length)],
-            Instruction::Map {
-                to, from, count, ..
-            }
-            | Instruction::Softmax {
-                to, from, count, ..
-            } => {
-                vec![(to, count), (from, count)]
-            }
-            Instruction::Zip {
-                to, a, b, count, ..
-            } => {
-                vec![(to, count), (a, count), (b, count)]
-            }
-            Instruction::Reduce { from, count, .. } => vec![(from, count)],
-            Instruction::Dot { a, b, count, .. }
-            | Instruction::Axpy {
-                x: a, y: b, count, ..
-            } => {
-                vec![(a, count), (b, count)]
-            }
-            Instruction::Gemm(gemm) => vec![
-                self.extent(gemm.a, gemm.rows, gemm.depth)?,
-                self.extent(gemm.b, gemm.depth, gemm.columns)?,
-                self.extent(gemm.c, gemm.rows, gemm.columns)?,
-            ],
+            Instruction::MemoryFill { to, length, .. }
+            | Instruction::MemoryInit { to, length, .. } => vec![(to, length)],
             _ => return Ok(()),
         };
         let limit = match self.bytes {
@@ -255,12 +188,7 @@ impl Rewrite {
         for (base, count) in regions {
             let base = self.wide(base)?;
             self.beyond(base, limit);
-            let mut room = self.apply(Binary::Sub, [limit, base])?;
-            if width != Bytes::One {
-                let shift = width.count().trailing_zeros();
-                let shift = self.constant(shift.into())?;
-                room = self.apply(Binary::ShrU, [room, shift])?;
-            }
+            let room = self.apply(Binary::Sub, [limit, base])?;
             let count = self.wide(count)?;
             self.beyond(count, room);
         }
@@ -301,15 +229,6 @@ impl Names for Access {
     }
 }
 
-impl Names for Gemm {
-    fn add(&self, names: &mut Vec<Register>) {
-        names.extend([self.rows, self.columns, self.depth]);
-        for matrix in [self.a, self.b, self.c] {
-            names.extend([matrix.address, matrix.stride]);
-        }
-    }
-}
-
 impl Names for Register {
     fn add(&self, names: &mut Vec<Register>) {
         names.push(*self);
@@ -332,12 +251,15 @@ names! {
     Unary { to, from }, Binary { to, a, b }, Compare { to, a, b },
     Convert { to, from }, Load { to, access }, Store { from, access },
     Atomic { to, access, value },
-    Exchange { to, access, expected, replacement }, Fence, GlobalGet { to },
-    GlobalSet { from }, MemorySize { to }, MemoryGrow { to, pages },
-    MemoryCopy { to, from, length }, MemoryFill { to, value, length },
-    Exp { to, from }, Map { to, from, count }, Zip { to, a, b, count },
-    Reduce { to, from, count }, Dot { to, a, b, count },
-    Axpy { alpha, x, y, count }, Gemm(gemm), Softmax { to, from, count },
+    Exchange { to, access, expected, replacement },
+    Notify { to, access, count }, Wait { to, access, expected, timeout },
+    Fence, GlobalGet { to }, GlobalSet { from }, MemorySize { to },
+    MemoryGrow { to, pages }, MemoryCopy { to, from, length },
+    MemoryFill { to, value, length }, MemoryInit { to, from, length },
+    DataDrop {}, TableGet { to, index }, TableSet { index, from },
+    TableSize { to }, TableGrow { to, value, count },
+    TableFill { to, value, count }, TableCopy { to, from, count },
+    TableInit { to, from, count }, ElemDrop {},
 }
 
 /// Writes the names of every instruction from one row per variant: the

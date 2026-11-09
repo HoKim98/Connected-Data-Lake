@@ -4,9 +4,17 @@
 //! the PolyASM frontend, the bounds, cost, fuel and loops plugins establish
 //! what each record holds, and the ahead-of-time backend lowers every record
 //! onto the machine crate of the selected target, which writes the artifact
-//! and runs the entry record on its own device.
+//! and runs the entry record on its own device. The `Fleet` of
+//! `polylogy-graph` places the records of each input as one instance, the
+//! selected machine its seat, and each run of a record a hinted call enters
+//! lands in its measured seconds. `run --gui` presents the
+//! entry record in a Polyverse window: the `Entered` placement keeps the entry
+//! on the shader machine, and its render module paints each pixel.
 
 use clap::{Args, ValueEnum};
+#[cfg(feature = "polyverse")]
+use polylogy_graph::placement::Entered;
+use polylogy_graph::placement::{Fleet, Instance};
 use polytime::{
     Runtime,
     backend_aot::AotBackend,
@@ -32,6 +40,13 @@ use polytime::{
     plugin_fuel::FuelPlugin,
     plugin_loops::LoopsPlugin,
 };
+#[cfg(feature = "polyverse")]
+use polyverse::{
+    render::FragmentShader,
+    window::{Status, View},
+};
+#[cfg(feature = "polyverse")]
+use std::num::{NonZeroU32, NonZeroU64};
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -43,6 +58,7 @@ use wasm_direct_core::{
 
 #[cfg(feature = "bench")]
 use crate::consts::machine::PERF_HEADER;
+use crate::consts::machine::{ENTRY, HOME, INSTANCE};
 
 /// The plugins every record is read through: the bounds the machines that
 /// reach linear memory unguarded demand, the cost, the fuel and the loops.
@@ -169,6 +185,38 @@ pub(super) struct Selection {
     /// Initial argument of the entry record, repeatable: r1=64.
     #[arg(long, requires = "machine", value_name = "REGISTER=VALUE")]
     machine_register: Vec<RegisterValue>,
+    /// The seats of the records of every input and their measured seconds.
+    #[arg(skip)]
+    fleet: Fleet,
+    #[cfg(feature = "polyverse")]
+    #[command(flatten)]
+    gui: Gui,
+}
+
+/// The Polyverse window that presents the entry record.
+#[cfg(feature = "polyverse")]
+#[derive(Debug, Args)]
+#[group(skip)]
+struct Gui {
+    /// Present the entry record in a Polyverse window, the shader machine
+    /// painting each pixel; `build` writes its render module.
+    #[arg(long)]
+    gui: bool,
+    /// Title of the window.
+    #[arg(long, default_value = "Polyverse")]
+    gui_title: String,
+    /// Window width in pixels.
+    #[arg(long, default_value = "960")]
+    gui_width: NonZeroU32,
+    /// Window height in pixels.
+    #[arg(long, default_value = "540")]
+    gui_height: NonZeroU32,
+    /// Close the window after this many presented frames.
+    #[arg(long)]
+    gui_frames: Option<NonZeroU64>,
+    /// Present through the software fallback adapter.
+    #[arg(long)]
+    gui_fallback_adapter: bool,
 }
 
 /// The inputs of one machine build.
@@ -185,9 +233,13 @@ struct Image {
 }
 
 impl Selection {
-    /// Answers whether the request selects a machine.
+    /// Answers whether the request selects a machine or the window.
     pub(super) fn selected(&self) -> bool {
-        self.machine.is_some()
+        let gui = cfg_select! {
+            feature = "polyverse" => self.gui.gui,
+            _ => false,
+        };
+        self.machine.is_some() || gui
     }
 
     /// Answers the selected machine once every option agrees with it.
@@ -211,7 +263,11 @@ impl Selection {
     fn open(&self, source: &Path) -> Result<Image> {
         let source = std::fs::read(source)?;
         let program = PolyasmFrontend.translate(&source)?;
-        let Some(entry) = self.machine_record.or(program.entry) else {
+        let mut records = program.records.iter();
+        let named = records.position(|each| each.name.ends_with(ENTRY));
+        let named = named.and_then(|at| u32::try_from(at).ok());
+        let Some(entry) = self.machine_record.or(program.entry).or(named)
+        else {
             bail!(InvalidInput, "the container names zero entry records")
         };
         Ok(Image {
@@ -221,21 +277,47 @@ impl Selection {
         })
     }
 
+    /// Answers the placement of the instance of every input, which stands at
+    /// the host and offers the selected machine on its own seat.
+    fn instance(&self) -> Instance<'_> {
+        let seat = self.machine.map_or(HOME, Target::name);
+        let (user, instance) = INSTANCE;
+        self.fleet.instance(user, instance, HOME, vec![seat.into()])
+    }
+
     /// Lowers every record of `image` onto `machine` and answers it.
     fn lower<M: Machine>(&self, image: &Image, mut machine: M) -> Result<M> {
         let runtime = Runtime {
             frontend: PolyasmFrontend,
             plugin: Checks::default(),
             backend: AotBackend,
-            placement: (),
+            placement: self.instance(),
         };
         runtime.run(&image.source, &mut [&mut machine])?;
+        for each in self.fleet.seated() {
+            ::wasm_direct_core::tracing::info!(
+                record = %each.record,
+                seat = %each.seat,
+                stage = ?each.stage,
+                "the fleet seats a record"
+            );
+        }
         Ok(machine)
     }
 
-    /// Emits one artifact per input.
+    /// Emits one artifact per input, the render module of its entry record
+    /// under `--gui`.
     pub(super) fn build(&self, building: Building<'_>) -> Result<()> {
         let Building { files, directory } = building;
+        #[cfg(feature = "polyverse")]
+        if self.gui.gui {
+            for source in files {
+                let named = source.with_extension("wgsl");
+                let output = self.machine_output.clone().unwrap_or(named);
+                std::fs::write(output, self.render(source)?)?;
+            }
+            return Ok(());
+        }
         let target = self.target(files)?;
         if !self.machine_expect.is_empty()
             || self.machine_memory_output.is_some()
@@ -299,14 +381,66 @@ impl Selection {
 
     /// Executes every input once.
     pub(super) fn run(&self, files: &[PathBuf]) -> Result<()> {
+        #[cfg(feature = "polyverse")]
+        if self.gui.gui {
+            return self.present(files);
+        }
         let target = self.target(files)?;
         if self.machine_output.is_some() {
             bail!(InvalidInput, "--machine-output belongs to build")
         }
         for source in files {
             self.execute(&self.open(source)?, target, 1)?;
+            self.fleet.release(INSTANCE.0, INSTANCE.1);
         }
         Ok(())
+    }
+
+    /// Presents the entry record of every input in a Polyverse window until
+    /// the window closes: the program enters that record, the `Entered`
+    /// placement keeps it on the shader machine, and the render module of the
+    /// machine paints each pixel.
+    #[cfg(feature = "polyverse")]
+    fn present(&self, files: &[PathBuf]) -> Result<()> {
+        let gui = &self.gui;
+        for source in files {
+            let view = View {
+                shader: FragmentShader {
+                    wgsl: self.render(source)?,
+                },
+                title: gui.gui_title.clone(),
+                width: gui.gui_width,
+                height: gui.gui_height,
+                fallback_adapter: gui.gui_fallback_adapter,
+                frame_limit: gui.gui_frames,
+            };
+            match polyverse::window::run(view).map(|each| each.status()) {
+                Ok(Status::Closed { frames }) if frames > 0 => {
+                    ::wasm_direct_core::tracing::info!(frames, "window closes");
+                }
+                status => bail!(Interrupted, "the window stops at {status:?}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers the render module of the entry record of the container at
+    /// `source`: the program enters that record, and the `Entered` placement
+    /// keeps it on the shader machine.
+    #[cfg(feature = "polyverse")]
+    fn render(&self, source: &Path) -> Result<String> {
+        let Image { program, entry, .. } = self.open(source)?;
+        let entry = Some(entry);
+        let source = polyasm_format::encode(&Program { entry, ..program });
+        let runtime = Runtime {
+            frontend: PolyasmFrontend,
+            plugin: Checks::default(),
+            backend: AotBackend,
+            placement: Entered,
+        };
+        let mut machine = ShaderMachine::default();
+        runtime.run(&source, &mut [&mut machine])?;
+        String::try_from(&machine)
     }
 
     /// Lowers `image` onto the machine of `target`, runs its entry `samples`
@@ -400,6 +534,7 @@ impl Selection {
         let mut results: Vec<_> =
             record.results.iter().map(|&ty| zero(ty)).collect();
         let initial = machine.memory().to_vec();
+        let instance = self.instance();
         let mut timings = Vec::with_capacity(samples);
         for _ in 0..samples {
             let memory = machine.memory();
@@ -411,7 +546,9 @@ impl Selection {
                 &arguments,
                 &mut results,
             )?);
-            timings.push(elapsed_ns(started));
+            let ns = elapsed_ns(started);
+            instance.observe(&record.name, ns / 1e9);
+            timings.push(ns);
             for &RegisterValue { register, value } in &self.machine_expect {
                 let Some(&actual) = results.get(register) else {
                     bail!(
@@ -518,6 +655,7 @@ impl Selection {
             let image = self.open(source)?;
             let case = format!("record-{}", image.entry);
             let timings = self.execute(&image, target, samples)?;
+            self.fleet.release(INSTANCE.0, INSTANCE.1);
             let total = timings.iter().sum::<f64>();
             let lower = timings.iter().copied().fold(f64::INFINITY, f64::min);
             let upper = timings.iter().copied().fold(0.0, f64::max);

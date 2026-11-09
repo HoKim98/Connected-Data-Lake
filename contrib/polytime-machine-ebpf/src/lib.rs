@@ -4,7 +4,7 @@
 //! instruction set, and `Vec::<u8>::try_from(&machine)` links the entry and
 //! every record its calls reach into one program, the entry first. Each
 //! virtual register holds one eight-byte slot of the frame below `r10`, and
-//! every complex instruction expands into the base instructions of its
+//! each bulk move of linear memory expands into the instructions of its
 //! default body. Integer division traps on a zero divisor and on the quotient
 //! of the least value by `-1`, an atomic access traps off its alignment, and
 //! linear memory keeps its size: `MemoryGrow` answers the size for zero pages
@@ -37,8 +37,8 @@ use ::core::mem::take;
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Architecture, Families, Gemm, Instruction, Label, Program,
-        Register, Type,
+        Access, Architecture, Families, Instruction, Label, Program, Register,
+        Type,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -119,8 +119,8 @@ impl Environment for EbpfMachine {
 }
 
 /// The eBPF target, which spells the integer base, atomics of four and eight
-/// bytes, division, the size of linear memory and the complex instructions
-/// over integers, and demands bounded memory and bounded loops.
+/// bytes, division, the size of linear memory and its bulk moves, and demands
+/// bounded memory and bounded loops.
 impl Machine for EbpfMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -128,6 +128,7 @@ impl Machine for EbpfMachine {
             accelerates: Families::empty(),
             demands: DEMANDS,
             architecture: Architecture::Ebpf,
+            extensions: &[],
         }
     }
 
@@ -242,15 +243,6 @@ impl Names for Access {
         self.address.above()
     }
 }
-
-impl Names for Gemm {
-    fn above(&self) -> u64 {
-        let sizes = [self.rows, self.columns, self.depth];
-        let matrices = [self.a, self.b, self.c].map(|m| [m.address, m.stride]);
-        sizes.above().max(matrices.as_flattened().above())
-    }
-}
-
 impl Names for Label {
     fn above(&self) -> u64 {
         u64::from(self.0) + 1
@@ -277,12 +269,15 @@ names! {
     Select { to, condition, then, otherwise }, Unary { to, from },
     Binary { to, a, b }, Compare { to, a, b }, Convert { to, from },
     Load { to, access }, Store { from, access }, Atomic { to, access, value },
-    Exchange { to, access, expected, replacement }, Fence, GlobalGet { to },
-    GlobalSet { from }, MemorySize { to }, MemoryGrow { to, pages },
-    MemoryCopy { to, from, length }, MemoryFill { to, value, length },
-    Exp { to, from }, Map { to, from, count }, Zip { to, a, b, count },
-    Reduce { to, from, count }, Dot { to, a, b, count },
-    Axpy { alpha, x, y, count }, Gemm(gemm), Softmax { to, from, count },
+    Exchange { to, access, expected, replacement },
+    Notify { to, access, count }, Wait { to, access, expected, timeout },
+    Fence, GlobalGet { to }, GlobalSet { from }, MemorySize { to },
+    MemoryGrow { to, pages }, MemoryCopy { to, from, length },
+    MemoryFill { to, value, length }, MemoryInit { to, from, length },
+    DataDrop {}, TableGet { to, index }, TableSet { index, from },
+    TableSize { to }, TableGrow { to, value, count },
+    TableFill { to, value, count }, TableCopy { to, from, count },
+    TableInit { to, from, count }, ElemDrop {},
 }
 
 /// Writes the names of every instruction from one row per variant: the

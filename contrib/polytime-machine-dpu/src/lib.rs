@@ -16,8 +16,8 @@
 //! the quotient of the least value by -1, a trapping truncation traps outside
 //! its range, an atomic access takes the acquire and release forms of the
 //! large system extensions, and linear memory keeps its size. Imports lie
-//! outside the machine, and every complex instruction writes its default
-//! body.
+//! outside the machine, and each bulk move of linear memory writes its
+//! default body.
 //!
 //! `Environment::enter` runs the image on one simulated core over linear
 //! memory and the globals of the machine, answering the typed results, or
@@ -147,8 +147,9 @@ impl Environment for DpuMachine {
             .max()
             .unwrap_or_default();
         let mut exchange = vec![0; 8 * words];
-        for (word, &argument) in exchange.chunks_exact_mut(8).zip(arguments) {
-            word.copy_from_slice(&self::bits(argument).to_le_bytes());
+        let (words, _) = exchange.as_chunks_mut::<8>();
+        for (word, &argument) in words.iter_mut().zip(arguments) {
+            *word = self::bits(argument).to_le_bytes();
         }
         let globals = self.globals.iter();
         let mut globals: Vec<u8> = globals
@@ -192,6 +193,7 @@ impl Machine for DpuMachine {
             accelerates: Families::empty(),
             demands: DEMANDS,
             architecture: Architecture::Dpu,
+            extensions: &[],
         }
     }
 

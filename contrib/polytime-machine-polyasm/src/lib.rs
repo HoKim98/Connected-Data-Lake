@@ -1,9 +1,9 @@
 //! The PolyASM machine, whose target is PolyASM bytecode.
 //!
 //! The machine writes each instruction it receives as its own row of the
-//! PolyASM image, the complex instructions included, so the image keeps every
-//! complex instruction for the machine that reads the image to spell with its
-//! own engines.
+//! PolyASM image, and each record with the extension function it holds the
+//! fallback body of, so the image keeps every extension function for the
+//! machine that reads the image to spell with its own engines.
 
 #![feature(decl_macro)]
 #![no_std]
@@ -16,8 +16,8 @@ use ::polyasm_format::Bytecode;
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Architecture, Atomic, Binary, Compare, Convert, Families, Gemm,
-        Instruction, Label, Matrix, Program, Register, Type, Unary, Value,
+        Access, Architecture, Atomic, Binary, Compare, Convert, Families,
+        Instruction, Label, Program, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
 };
@@ -74,6 +74,8 @@ rows! {
     emit_store Store { from, access: Access };
     emit_atomic Atomic { op: Atomic, to, access: Access, value };
     emit_exchange Exchange { to, access: Access, expected, replacement };
+    emit_notify Notify { to, access: Access, count };
+    emit_wait Wait { to, access: Access, expected, timeout };
     emit_fence Fence;
     emit_global_get GlobalGet { to, global: u32 };
     emit_global_set GlobalSet { global: u32, from };
@@ -81,14 +83,16 @@ rows! {
     emit_memory_grow MemoryGrow { to, pages };
     emit_memory_copy MemoryCopy { to, from, length };
     emit_memory_fill MemoryFill { to, value, length };
-    emit_exp Exp { to, from };
-    emit_map Map { op: Unary, element: Type, to, from, count };
-    emit_zip Zip { op: Binary, element: Type, to, a, b, count };
-    emit_reduce Reduce { op: Binary, to, from, count };
-    emit_dot Dot { to, a, b, count };
-    emit_axpy Axpy { alpha, x, y, count };
-    emit_gemm Gemm(gemm: &Gemm);
-    emit_softmax Softmax { element: Type, to, from, count };
+    emit_memory_init MemoryInit { segment: u32, to, from, length };
+    emit_data_drop DataDrop { segment: u32 };
+    emit_table_get TableGet { to, table: u32, index };
+    emit_table_set TableSet { table: u32, index, from };
+    emit_table_size TableSize { to, table: u32 };
+    emit_table_grow TableGrow { to, table: u32, value, count };
+    emit_table_fill TableFill { table: u32, to, value, count };
+    emit_table_copy TableCopy { table: u32, source: u32, to, from, count };
+    emit_table_init TableInit { table: u32, segment: u32, to, from, count };
+    emit_elem_drop ElemDrop { segment: u32 };
 }
 
 /// The guest state of the bytecode target, which runs zero guests and holds
@@ -163,19 +167,6 @@ impl Names for Access {
     }
 }
 
-impl Names for Matrix {
-    fn raise(&self, machine: &mut PolyasmMachine) {
-        [self.address, self.stride].raise(machine);
-    }
-}
-
-impl Names for Gemm {
-    fn raise(&self, machine: &mut PolyasmMachine) {
-        [self.rows, self.columns, self.depth].raise(machine);
-        [self.a, self.b, self.c].raise(machine);
-    }
-}
-
 impl<T: Names> Names for [T] {
     fn raise(&self, machine: &mut PolyasmMachine) {
         self.iter().for_each(|item| item.raise(machine));
@@ -186,7 +177,6 @@ impl Names for Atomic {}
 impl Names for Binary {}
 impl Names for Compare {}
 impl Names for Convert {}
-impl Names for Type {}
 impl Names for Unary {}
 impl Names for Value {}
 impl Names for bool {}
@@ -205,8 +195,7 @@ macro rows($(
     $method:ident $variant:ident $(($item:ident: $item_ty:ty))?
     $({ $($field:ident $(: $field_ty:ty)?),* })?;
 )*) {
-    /// Writes every instruction as its row, the complex instructions
-    /// included, each argument in its owned form.
+    /// Writes every instruction as its row, each argument in its owned form.
     impl Emitter for PolyasmMachine {
         fn register(&mut self, ty: Type) -> Register {
             let index = self.registers;

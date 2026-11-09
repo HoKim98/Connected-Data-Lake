@@ -3,8 +3,11 @@
 use ::polytime_core::ir::{Attributes, Families};
 
 /// The families the machine spells beside the integer base: every family
-/// apart from `HOST`, since a running shader reaches zero imports.
-pub(crate) const SPELLS: Families = Families::all().difference(Families::HOST);
+/// apart from `HOST`, since a running shader reaches zero imports, and apart
+/// from the tables, the passive data segments and the waits.
+pub(crate) const SPELLS: Families = Families::all()
+    .difference(Families::HOST.union(Families::TABLE))
+    .difference(Families::SEGMENT.union(Families::WAIT));
 
 /// The attributes the machine demands of every record: the shader reaches
 /// linear memory with zero bound guards, and a launch holds the device until
@@ -23,7 +26,22 @@ pub(crate) const BOUNDS_F32: [[f32; 2]; 4] = [
     [-1.0, 18_446_744_073_709_551_616.0],
 ];
 
-/// The module after its two offsets: the state of a run, the stop flag of the
+/// The state of a compute run: one storage array of words.
+pub(crate) const STORAGE: &str =
+    "@group(0) @binding(0) var<storage, read_write> state: array<u32>;\n";
+
+/// The vertex stage of the render module: one triangle over the whole target,
+/// whose coordinates `uv` run from 0 to 1 from the left to the right and from
+/// the top to the bottom.
+pub(crate) const VERTEX: &str = r"struct Pixel { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
+@vertex
+fn polyasm_vertex(@builtin(vertex_index) k: u32) -> Pixel {
+  let c = vec2(f32((k << 1u) & 2u), f32(k & 2u));
+  return Pixel(vec4(c * 2.0 - 1.0, 0.0, 1.0), vec2(c.x, 1.0 - c.y));
+}
+";
+
+/// The module after its two offsets and its state: the stop flag of the
 /// invocation, and the functions the statements of the records call. A
 /// 64-bit integer is a `vec2<u32>` of its low and high words; `load<n>` and
 /// `store<n>` move `n` bits of linear memory at any byte, `wide` widens a
@@ -32,8 +50,7 @@ pub(crate) const BOUNDS_F32: [[f32; 2]; 4] = [
 /// `max_f32` answer a NaN for a NaN on either side and order -0 below +0,
 /// `sat_*` truncate a float to an integer at the limits of the integer, and
 /// `u64_f32` and `i64_f32` round a 64-bit integer to the nearest float.
-pub(crate) const PRELUDE: &str = r"@group(0) @binding(0) var<storage, read_write> state: array<u32>;
-var<private> stopped: bool;
+pub(crate) const PRELUDE: &str = r"var<private> stopped: bool;
 fn fbits(x: u32) -> f32 { return bitcast<f32>(x); }
 fn is_nan(x: f32) -> bool { return (bitcast<u32>(x) & 0x7fffffffu) > 0x7f800000u; }
 fn load8(a: u32) -> u32 { return (state[a >> 2u] >> ((a & 3u) * 8u)) & 0xffu; }

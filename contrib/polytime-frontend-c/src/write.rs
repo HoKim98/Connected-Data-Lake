@@ -11,7 +11,7 @@ use ::polytime_core::{
 use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::bail;
 
-use crate::consts::{BINARY, PRELUDE, TYPES, UNARY};
+use crate::consts::PRELUDE;
 
 /// Writes `program` as one unit of C: the prelude, the structures and rows the
 /// unit names, each global, each import, the prototype of each record, and
@@ -36,8 +36,13 @@ pub(crate) fn write(program: &Program) -> Result<String> {
             writer.signature(&format!("r{k}"), &parameters, &record.results);
         let body = writer.record(record)?;
         text += &format!("{signature};\n");
-        bodies +=
-            &format!("__attribute__((noinline)) {signature} {{\n{body}}}\n");
+        let weak = if record.extension.is_some() {
+            "weak, "
+        } else {
+            ""
+        };
+        let head = format!("__attribute__(({weak}noinline)) {signature}");
+        bodies += &format!("{head} {{\n{body}}}\n");
     }
     let heads = writer.heads.iter().map(|head| format!("{head}\n"));
     let heads: String = heads.collect();
@@ -211,11 +216,9 @@ impl Writer {
             Instruction::GlobalSet { global, from } => {
                 format!("g{global} = {};", self.get(from))
             }
-            Instruction::MemorySize { to } => {
-                self.row("memory_size", &[], &[], Some(to))
-            }
+            Instruction::MemorySize { to } => self.row("memory_size", &[], to),
             Instruction::MemoryGrow { to, pages } => {
-                self.row("memory_grow", &[], &[pages], Some(to))
+                self.row("memory_grow", &[pages], to)
             }
             Instruction::MemoryCopy { to, from, length } => {
                 let [to, from, length] =
@@ -227,92 +230,30 @@ impl Writer {
                     [to, value, length].map(|each| self.get(each));
                 format!("__builtin_memset(P({to}), (int){value}, {length});")
             }
-            Instruction::Exp { to, from } => {
-                let [to, x] = [to, from].map(|each| self.get(each));
-                format!("{to} = __builtin_exp{}({x});", self::suffix(from.ty))
-            }
-            Instruction::Map {
-                op,
-                element,
-                to,
-                from,
-                count,
-            } => {
-                let op = self::ordinal(&UNARY, op);
-                let ordinals = [op, self::ordinal(&TYPES, element)];
-                self.row("map", &ordinals, &[to, from, count], None)
-            }
-            Instruction::Zip {
-                op,
-                element,
-                to,
-                a,
-                b,
-                count,
-            } => {
-                let op = self::ordinal(&BINARY, op);
-                let ordinals = [op, self::ordinal(&TYPES, element)];
-                self.row("zip", &ordinals, &[to, a, b, count], None)
-            }
-            Instruction::Reduce {
-                op,
-                to,
-                from,
-                count,
-            } => {
-                let ordinals = [self::ordinal(&BINARY, op)];
-                self.row("reduce", &ordinals, &[to, from, count], Some(to))
-            }
-            Instruction::Dot { to, a, b, count } => {
-                self.row("dot", &[], &[to, a, b, count], Some(to))
-            }
-            Instruction::Axpy { alpha, x, y, count } => {
-                self.row("axpy", &[], &[alpha, x, y, count], None)
-            }
-            Instruction::Gemm(ref gemm) => {
-                let ordinals = [self::ordinal(&TYPES, gemm.element)];
-                let sizes = [gemm.rows, gemm.columns, gemm.depth];
-                let [a, b, c] = [gemm.a, gemm.b, gemm.c]
-                    .map(|each| [each.address, each.stride]);
-                let registers = [&sizes[..], &a, &b, &c].concat();
-                self.row("gemm", &ordinals, &registers, None)
-            }
-            Instruction::Softmax {
-                element,
-                to,
-                from,
-                count,
-            } => {
-                let ordinals = [self::ordinal(&TYPES, element)];
-                self.row("softmax", &ordinals, &[to, from, count], None)
+            ref row => {
+                bail!(Unsupported, "{row:?} lies outside the C spelling")
             }
         })
     }
 
-    /// Answers the call of the declaration of `row` over the leading
-    /// `ordinals` and the `registers`, its answer taken into `answer`.
+    /// Answers the call of the declaration of `row` over the `registers`, its
+    /// answer taken into `answer`.
     fn row(
         &mut self,
         row: &str,
-        ordinals: &[usize],
         registers: &[Register],
-        answer: Option<Register>,
+        answer: Register,
     ) -> String {
-        let ty = answer.map_or("void", |each| self::name(each.ty));
-        let mut types = vec!["i32"; ordinals.len()];
-        types.extend(registers.iter().map(|each| self::name(each.ty)));
+        let ty = self::name(answer.ty);
+        let types: Vec<_> =
+            registers.iter().map(|each| self::name(each.ty)).collect();
         let name = format!("polyasm.{row}.{ty}.{}", types.join("."));
         let (callee, parameters) = (name.replace('.', "_"), types.join(", "));
         let head = format!("{ty} {callee}({parameters}) __asm__(\"{name}\");");
         self.heads.insert(head);
-        let mut values: Vec<_> =
-            ordinals.iter().map(usize::to_string).collect();
-        values.extend(registers.iter().map(|&each| self.get(each)));
-        let call = format!("{callee}({})", values.join(", "));
-        match answer {
-            Some(to) => format!("{} = {call};", self.get(to)),
-            None => format!("{call};"),
-        }
+        let values: Vec<_> =
+            registers.iter().map(|&each| self.get(each)).collect();
+        format!("{} = {callee}({});", self.get(answer), values.join(", "))
     }
 
     /// Answers the call of `callee` over `arguments`, each result taken into
@@ -565,11 +506,6 @@ fn constant(value: Value) -> String {
 /// Answers the type of each of `registers`.
 fn types(registers: &[Register]) -> Vec<Type> {
     registers.iter().map(|each| each.ty).collect()
-}
-
-/// Answers the ordinal of `item` in `table`.
-fn ordinal<T: PartialEq>(table: &[T], item: T) -> usize {
-    table.iter().position(|each| *each == item).unwrap_or(0)
 }
 
 /// Answers the C type of `ty`.

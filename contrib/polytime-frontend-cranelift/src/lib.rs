@@ -12,9 +12,11 @@
 //! ordinal plus one, and the stack slots of each function take their bytes
 //! below a stack pointer global, over a stack of 1 MiB from address 1024 on.
 //! The library calls `%Memcpy`, `%Memmove` and `%Memset` spell the bulk rows,
-//! and the calls of `%polyasm_<row>` spell every row of PolyASM IR beyond
-//! Cranelift IR, the ordinals of their globals, operations and types closing
-//! the name, each after an underscore.
+//! and the calls of `%polyasm_<row>` spell the globals and the size and the
+//! growth of linear memory, the ordinals of their globals closing the name,
+//! each after an underscore. Cranelift IR carries zero identities of
+//! extension functions: the target direction keeps the identity of each
+//! record beside its name.
 //!
 //! As a target it writes PolyASM IR as Cranelift IR in the same spelling,
 //! runs the machine-neutral mid-end of Cranelift over it under its flags with
@@ -46,8 +48,6 @@ use ::polytime_core::{
     ir::{Instruction, Program, Register},
 };
 use ::wasm_direct_core::error::bail;
-
-use self::consts::{BINARY, TYPES, UNARY};
 
 /// The Frontend of Cranelift IR.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -89,32 +89,26 @@ impl Frontend for CraneliftFrontend {
         let mut program = compile.program.clone();
         program.records.clear();
         let mut program = read::read(&functions, program)?;
-        let names = compile.program.records.iter().map(|each| &each.name);
-        for (record, name) in program.records.iter_mut().zip(names) {
-            record.name.clone_from(name);
+        let sources = &compile.program.records;
+        for (record, source) in program.records.iter_mut().zip(sources) {
+            record.name.clone_from(&source.name);
+            record.extension.clone_from(&source.extension);
         }
         let program = &program;
         backend.compile(Compile { program, ..compile })
     }
 }
 
-/// One row as a call: the name of its row, the ordinals of its operations
-/// and types, its registers, and the register its answer lands in.
+/// One row as a call: the name of its row, the ordinals of its globals, its
+/// registers, and the register its answer lands in.
 type Row = (&'static str, Vec<usize>, Vec<Register>, Option<Register>);
 
 rows! {
     encode, decode;
-    MemorySize "memory_size" [] [] => to;
-    MemoryGrow "memory_grow" [] [pages] => to;
-    MemoryCopy "memory_copy" [] [to, from, length];
-    MemoryFill "memory_fill" [] [to, value, length];
-    Exp "exp" [] [from] => to;
-    Map "map" [op: UNARY, element: TYPES] [to, from, count];
-    Zip "zip" [op: BINARY, element: TYPES] [to, a, b, count];
-    Reduce "reduce" [op: BINARY] [to, from, count] -> to;
-    Dot "dot" [] [to, a, b, count] -> to;
-    Axpy "axpy" [] [alpha, x, y, count];
-    Softmax "softmax" [element: TYPES] [to, from, count];
+    MemorySize "memory_size" [] => to;
+    MemoryGrow "memory_grow" [pages] => to;
+    MemoryCopy "memory_copy" [to, from, length];
+    MemoryFill "memory_fill" [to, value, length];
 }
 
 /// Runs the machine-neutral mid-end of Cranelift over the function of
@@ -129,19 +123,6 @@ fn optimize(context: &mut Context, flags: &Flags) -> CodegenResult<()> {
     context.egraph_pass(flags, &mut ControlPlane::default())
 }
 
-/// Answers the ordinal of `item` in `table`.
-fn ordinal<T: PartialEq, U>(table: &[(T, U)], item: T) -> usize {
-    table.iter().position(|each| each.0 == item).unwrap_or(0)
-}
-
-/// Answers the item of `table` at `ordinal`.
-fn pick<T: Copy, U>(table: &[(T, U)], ordinal: usize) -> Result<T> {
-    match table.get(ordinal) {
-        Some(&(item, _)) => Ok(item),
-        None => bail!(InvalidData, "ordinal {ordinal} lies outside its table"),
-    }
-}
-
 /// Answers the register the answer of a call lands in.
 fn answer(answer: Option<Register>) -> Result<Register> {
     match answer {
@@ -150,55 +131,39 @@ fn answer(answer: Option<Register>) -> Result<Register> {
     }
 }
 
-/// Answers the move of `from` into `to`.
-const fn copy(to: Register, from: Register) -> Instruction {
-    Instruction::Move { to, from }
-}
-
 /// Writes the functions named first, which spell the call form of each row
-/// but `GlobalGet`, `GlobalSet` and `Gemm`, from one row each: the variant,
-/// the name of its row, its fields of operations and types with their
-/// tables, its register fields in the order of the call, and the field its
-/// answer lands in, read and written after `->` and written alone after `=>`.
+/// but `GlobalGet` and `GlobalSet`, from one row each: the variant, the name
+/// of its row, its register fields in the order of the call, and the field
+/// its answer lands in after `=>`.
 macro rows($encode:ident, $decode:ident; $(
-    $variant:ident $name:literal [$($s:ident: $table:ident),*]
-    [$($r:ident),*] $(-> $both:ident)? $(=> $out:ident)?;
+    $variant:ident $name:literal [$($r:ident),*] $(=> $out:ident)?;
 )*) {
-    /// Answers the call form of one row other than `GlobalGet`, `GlobalSet`
-    /// and `Gemm`.
+    /// Answers the call form of one row other than `GlobalGet` and
+    /// `GlobalSet`.
     fn $encode(row: &Instruction) -> Option<Row> {
         match *row {
-            $(Instruction::$variant { $($s,)* $($r,)* $($out,)? } => {
-                let ordinals = vec![$(self::ordinal(&$table, $s)),*];
-                let answer = [$(Some($both),)? $(Some($out),)? None][0];
-                Some(($name, ordinals, vec![$($r),*], answer))
+            $(Instruction::$variant { $($r,)* $($out,)? } => {
+                let answer = [$(Some($out),)? None][0];
+                Some(($name, Vec::new(), vec![$($r),*], answer))
             })*
             _ => None,
         }
     }
 
     /// Answers the row the call of `name` over `ordinals` and `registers`
-    /// stands for, its answer landing in `answer`, after the move of the
-    /// field it reads and writes.
+    /// stands for, its answer landing in `answer`.
     fn $decode(
         name: &str,
         ordinals: &[usize],
         registers: &[Register],
         answer: Option<Register>,
-    ) -> Result<Vec<Instruction>> {
-        let mut rows = Vec::new();
+    ) -> Result<Instruction> {
         match (name, ordinals, registers) {
-            $(($name, &[$($s),*], &[$($r),*]) => {
-                $(let $s = self::pick(&$table, $s)?;)*
+            $(($name, [], &[$($r),*]) => {
                 $(let $out = self::answer(answer)?;)?
-                $(
-                    rows.push(self::copy(self::answer(answer)?, $both));
-                    let $both = self::answer(answer)?;
-                )?
-                rows.push(Instruction::$variant { $($s,)* $($r,)* $($out)? });
+                Ok(Instruction::$variant { $($r,)* $($out)? })
             })*
             _ => bail!(Unsupported, "the row {name} lies outside PolyASM IR"),
         }
-        Ok(rows)
     }
 }

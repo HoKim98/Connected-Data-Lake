@@ -29,8 +29,8 @@ use crate::{
     },
 };
 
-/// Writes every instruction as the arms of its clocks, each complex
-/// instruction through its default body.
+/// Writes every instruction as the arms of its clocks, each bulk move of
+/// linear memory through its default body.
 impl Emitter for VerilogMachine {
     fn register(&mut self, ty: Type) -> Register {
         self.names.register(ty)

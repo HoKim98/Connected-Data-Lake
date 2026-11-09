@@ -10,7 +10,9 @@
 //! the calls of
 //! [`::wasm_direct_core::dylib::handle::GuestWorkHandle`] the way a Wasmtime
 //! work does. [`PolytimeMode`] names the backend that lowers each record onto
-//! the host machine.
+//! the host machine. The `Fleet` of `polylogy-graph` places the records of
+//! every work as one instance of the user of the lane, the host machine
+//! seated on the machine vertex of the polylogy graph the lane reads.
 
 #[cfg(feature = "clap")]
 use alloc::borrow::ToOwned;
@@ -21,9 +23,22 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::{alloc::Layout, ffi::c_void, mem, ptr};
-use std::{fs, path::Path};
+use core::{
+    alloc::Layout,
+    ffi::c_void,
+    mem, ptr,
+    sync::atomic::{AtomicU32, Ordering},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
 
+use polylogy_graph::{
+    Availability, Calibration, Graph, Kind, Vertex,
+    placement::{Fleet, Instance},
+};
 use polytime::{
     Runtime,
     backend_aot::AotBackend,
@@ -53,7 +68,7 @@ use wasm_direct_core::{
     runtime::{self, Func, GenericType, PrimitiveType},
 };
 
-use crate::consts::{ALLOC, DEALLOC};
+use crate::consts::{ALLOC, DEALLOC, HOME};
 
 /// Which backend lowers the records of a PolyASM container onto the host
 /// machine.
@@ -98,6 +113,22 @@ pub struct PolytimeLaneBuilder {
         )
     )]
     mode: PolytimeMode,
+    /// The polylogy graph whose free machine vertex seats the works
+    #[cfg_attr(
+        feature = "clap",
+        arg(long = "polytime-graph", env = "POLYTIME_GRAPH")
+    )]
+    graph: Option<PathBuf>,
+    /// The user every work of the lane runs for
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-user",
+            env = "POLYTIME_USER",
+            default_value_t = 0
+        )
+    )]
+    user: u32,
 }
 
 impl PolytimeLaneBuilder {
@@ -109,9 +140,27 @@ impl PolytimeLaneBuilder {
     }
 
     /// Creates a [`PolytimeLane`].
-    #[inline]
     pub fn build(&self) -> Result<PolytimeLane> {
-        Ok(PolytimeLane { mode: self.mode })
+        let graph: Graph = match &self.graph {
+            Some(path) => ::serde_json::from_slice(&fs::read(path)?)?,
+            None => Graph::default(),
+        };
+        let free = |each: &&Vertex| {
+            let open = each.availability.as_ref();
+            each.kind() == Kind::Machine
+                && open.is_none_or(Availability::is_free)
+        };
+        let home = graph.vertices.iter().find(free).map(|each| each.id.clone());
+        let seats = Seats {
+            fleet: Mutex::new(Fleet::new(graph, Calibration::default())),
+            user: self.user,
+            home: home.unwrap_or_else(|| HOME.into()),
+            next: AtomicU32::new(0),
+        };
+        Ok(PolytimeLane {
+            mode: self.mode,
+            seats: Arc::new(seats),
+        })
     }
 }
 
@@ -119,6 +168,27 @@ impl PolytimeLaneBuilder {
 #[derive(Clone, Debug)]
 pub struct PolytimeLane {
     mode: PolytimeMode,
+    seats: Arc<Seats>,
+}
+
+/// The works of one lane, each one instance of its user over one fleet.
+#[derive(Debug)]
+struct Seats {
+    fleet: Mutex<Fleet>,
+    user: u32,
+    /// The vertex the host machine stands on.
+    home: String,
+    /// The number of the next instance.
+    next: AtomicU32,
+}
+
+impl Seats {
+    /// Answers the placement of `instance` over `fleet`, the host machine its
+    /// one seat.
+    fn instance<'a>(&self, fleet: &'a Fleet, instance: u32) -> Instance<'a> {
+        let seats = vec![self.home.clone()];
+        fleet.instance(self.user, instance, &self.home, seats)
+    }
 }
 
 impl PolytimeLane {
@@ -140,6 +210,7 @@ impl PolytimeLane {
         let imports = self::link(&program)?;
         Ok(PolytimeModule(Arc::new(PolytimeModuleInner {
             mode: self.mode,
+            seats: self.seats.clone(),
             source,
             program,
             records,
@@ -156,6 +227,7 @@ pub struct PolytimeModule(Arc<PolytimeModuleInner>);
 #[derive(Debug)]
 struct PolytimeModuleInner {
     mode: PolytimeMode,
+    seats: Arc<Seats>,
     /// The container's bytes.
     source: Vec<u8>,
     /// The program the container spells.
@@ -254,15 +326,19 @@ impl PolytimeTemplate {
         };
         let mut machine = HostMachine::try_from((&inner.program, host))?;
         let mut lowered = BTreeSet::new();
+        let instance = inner.seats.next.fetch_add(1, Ordering::Relaxed);
         if inner.mode == PolytimeMode::Aot {
+            let fleet = inner.seats.fleet.lock();
+            let fleet = fleet.unwrap_or_else(PoisonError::into_inner);
             let runtime = Runtime {
                 frontend: PolyasmFrontend,
                 plugin: (),
                 backend: AotBackend,
-                placement: (),
+                placement: inner.seats.instance(&fleet, instance),
             };
             runtime.run(&inner.source, &mut [&mut machine])?;
             lowered.extend((0..).zip(&inner.program.records).map(|(r, _)| r));
+            self::seated(&fleet, instance);
         }
         let base = machine.memory().as_mut_ptr();
         let Symbol { namespace, name } = &self.symbol;
@@ -278,6 +354,7 @@ impl PolytimeTemplate {
         let mut work = PolytimeWork {
             module,
             machine,
+            instance,
             lowered,
             base,
             ptr: 0,
@@ -340,6 +417,8 @@ struct PolytimeVTable {
 pub struct PolytimeWork {
     module: PolytimeModule,
     machine: HostMachine,
+    /// The instance of the user of the lane this work runs as.
+    instance: u32,
     /// The ordinals of the records the machine holds lowered.
     lowered: BTreeSet<u32>,
     /// The address of linear memory as the last run left it.
@@ -393,13 +472,16 @@ impl PolytimeWork {
             let mut program = inner.program.clone();
             program.entry = Some(reached);
             let source = ::polyasm_format::encode(&program);
+            let fleet = inner.seats.fleet.lock();
+            let fleet = fleet.unwrap_or_else(PoisonError::into_inner);
             let runtime = Runtime {
                 frontend: PolyasmFrontend,
                 plugin: (),
                 backend: JitBackend,
-                placement: (),
+                placement: inner.seats.instance(&fleet, self.instance),
             };
             runtime.run(&source, &mut [&mut self.machine])?;
+            self::seated(&fleet, self.instance);
         }
         let each = &inner.program.records[record.to_usize()];
         let passed: Vec<_> = (each.parameters.iter().zip(arguments))
@@ -510,6 +592,12 @@ impl GuestWorkHandle for PolytimeWork {
 impl Drop for PolytimeWork {
     #[inline]
     fn drop(&mut self) {
+        // Release the seats of the instance
+        let seats = &self.module.0.seats;
+        let fleet = seats.fleet.lock().unwrap_or_else(PoisonError::into_inner);
+        fleet.release(seats.user, self.instance);
+        mem::drop(fleet);
+
         // Do nothing if the guest holds zero futures of this work.
         if self.ptr == 0 {
             return;
@@ -596,6 +684,22 @@ pub unsafe fn open_native(object: &Path) -> Result<NativeWorkModule> {
         object.to_path_buf().try_into()?;
     // SAFETY: the obligation is forwarded whole to this caller.
     unsafe { NativeWorkModule::new(&path) }
+}
+
+/// Writes one event for each record `instance` holds a seat for in `fleet`:
+/// the record a hinted call enters and the record of an extension function.
+fn seated(fleet: &Fleet, instance: u32) {
+    let seated = fleet.seated().into_iter();
+    for each in seated.filter(|it| it.instance == instance) {
+        ::wasm_direct_core::tracing::info!(
+            user = each.user,
+            instance,
+            record = %each.record,
+            seat = %each.seat,
+            stage = ?each.stage,
+            "the fleet seats a record"
+        );
+    }
 }
 
 /// Answers `record` and every record its calls reach, every record of the

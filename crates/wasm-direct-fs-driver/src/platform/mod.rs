@@ -30,14 +30,42 @@ pub fn run(
     runtime.try_block_on(async move {
         // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
         // 허용하고, 예외는 없다."
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The volume follows the resident that serves its queues.
         #[cfg(windows)]
-        let session = Session::open(worker.clone(), connections).await?;
+        let lifetime = wasm_direct_core::builtins::pipe::pipe2(
+            crate::consts::LIFETIME_DEPTH,
+        )
+        .await?;
+        #[cfg(windows)]
+        let session = match Session::owned(
+            worker.clone(),
+            connections,
+            Some(lifetime.tx.detach()),
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                let _ = lifetime.rx.close().await;
+                let _ = lifetime.tx.close().await;
+                return Err(error);
+            }
+        };
         #[cfg(unix)]
         let mut session = Session::open(connections).await?;
         let filesystem = filesystem.with_remote(session.remote());
         #[cfg(windows)]
-        let result =
-            windows::run(worker, filesystem, mountpoint, control, owner).await;
+        let result = windows::run(
+            worker,
+            filesystem,
+            mountpoint,
+            control,
+            owner,
+            &lifetime.rx,
+        )
+        .await;
         // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
         // FUSE and its SQ/CQ pairs progress on the same io-uring runtime.
         #[cfg(unix)]
@@ -57,6 +85,10 @@ pub fn run(
             }
         };
         let closed = session.close().await;
+        #[cfg(windows)]
+        let closed = closed
+            .and(lifetime.rx.close().await)
+            .and(lifetime.tx.close().await);
         result?;
         closed
     })

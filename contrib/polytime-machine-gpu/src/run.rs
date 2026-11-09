@@ -206,7 +206,7 @@ impl<'a> Run<'a> {
             .zip(range)
             .and_then(|(region, range)| region.get_mut(range));
         match place {
-            Some(place) if address % count == 0 => Ok(place),
+            Some(place) if address.is_multiple_of(count) => Ok(place),
             _ => bail!(
                 Interrupted,
                 "{count} bytes at {address:#x} lie outside the regions or off \

@@ -15,15 +15,12 @@ pub(crate) const ARMS: u64 = 2;
 /// The frames a run spans at most, the frame of the entered record among them.
 pub(crate) const FRAMES: u64 = 64;
 
-/// The families the machine spells beside the integer base: the complex
-/// families over integers through the base instructions of their default
-/// bodies.
+/// The families the machine spells beside the integer base: the atomics, the
+/// division, the size of linear memory and its bulk moves.
 pub(crate) const SPELLS: Families = Families::ATOMIC
     .union(Families::DIVIDE)
     .union(Families::GROW)
-    .union(Families::MEMORY)
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+    .union(Families::MEMORY);
 
 /// The functions of the design: the leading zeros, the trailing zeros and the
 /// one bits of a 64-bit value.

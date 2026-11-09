@@ -23,3 +23,12 @@ pub(super) const PACKAGE_TEMP_ID_BYTES: usize = 16;
 pub(super) const PACKAGE_TEMP_MODE: u32 = 0o700;
 #[cfg(windows)]
 pub(super) const ENGINE_LIBRARY: &str = "wasm-direct-controller-engine.dll";
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+#[cfg(windows)]
+pub(super) const RESIDENT: &str = "wasm-direct-controller";
+#[cfg(windows)]
+pub(super) const RESIDENT_EXECUTABLE: &str = "wasm-direct-controller.exe";
+// 교시: "사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
+#[cfg(windows)]
+pub(super) const FIREWALL_RULE: &str = "Data Pond";

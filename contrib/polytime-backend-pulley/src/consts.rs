@@ -3,7 +3,7 @@
 use ::polytime_core::ir::{Atomic, Binary, Compare, Convert, Unary};
 use ::pulley_interpreter::{AddrO32, FReg, XReg, encode};
 
-use crate::write::{Comparison, Encoder, Operation};
+use crate::write::{Comparison, Conversion, Encoder, Operation};
 
 /// The Pulley operation over 64 bits of each atomic read-modify-write, `Swap`
 /// writing the value as it stands.
@@ -58,7 +58,7 @@ pub(crate) const FLOAT_UNARY: [(Unary, [Encoder<FReg, FReg>; 2]); 7] = [
 
 /// The Pulley operation of each conversion of an integer to a float, to 32
 /// and to 64 bits, each from 32 and from 64 bits.
-pub(crate) const FLOATINGS: [(Convert, [[Encoder<FReg, XReg>; 2]; 2]); 2] = [
+pub(crate) const FLOATINGS: [(Convert, Conversion<FReg, XReg>); 2] = [
     (
         Convert::FloatS,
         [
@@ -177,7 +177,7 @@ pub(crate) const SWAPS: [Compare; 6] = [
 
 /// The Pulley operation of each conversion of a float to an integer, to 32
 /// and to 64 bits, each from 32 and from 64 bits.
-pub(crate) const TRUNCATIONS: [(Convert, [[Encoder<XReg, FReg>; 2]; 2]); 4] = [
+pub(crate) const TRUNCATIONS: [(Convert, Conversion<XReg, FReg>); 4] = [
     (
         Convert::TruncS,
         [

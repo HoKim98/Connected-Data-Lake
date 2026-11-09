@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Writes every instruction as A64 instructions over the slots of the frame,
-/// and every complex instruction through its default body.
+/// and each bulk move of linear memory through its default body.
 impl Emitter for DpuMachine {
     fn register(&mut self, ty: Type) -> Register {
         self.names.register(ty)
@@ -593,7 +593,8 @@ impl DpuMachine {
     ) -> Result<()> {
         let bytes = kind.bytes();
         let index = (offset / bytes).try_to_u16();
-        let index = index.filter(|&index| index < 4096 && offset % bytes == 0);
+        let index =
+            index.filter(|&index| index < 4096 && offset.is_multiple_of(bytes));
         let offset = match index {
             Some(index) => Offset::Imm(index),
             None => {

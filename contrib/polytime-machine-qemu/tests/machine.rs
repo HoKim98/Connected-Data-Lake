@@ -4,8 +4,8 @@ use ::polytime_core::{
     backend::{Backend, Compile},
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Families, Gemm, Instruction, Label, Matrix, Program,
-        Record, Register, Type, Unary, Value,
+        Convert, Data, Families, Instruction, Label, Program, Record, Register,
+        Type, Unary, Value,
     },
     machine::{Capabilities, Environment, Machine},
     placement::Placement,
@@ -36,15 +36,18 @@ impl Placement for Leaves {
 
 #[test]
 fn test_machine_capabilities() {
-    // The machine spells every family apart from imports, accelerates zero
-    // families and demands bounded memory and bounded loops, as the DPU
-    // Machine does, and holds zero bytes of memory and zero globals by
-    // default.
+    // The machine spells every family apart from imports, the tables, the
+    // passive data segments and the waits, accelerates zero families and
+    // demands bounded memory and bounded loops, as the DPU Machine does, and
+    // holds zero bytes of memory and zero globals by default.
+    let unspelled =
+        Families::HOST | Families::TABLE | Families::SEGMENT | Families::WAIT;
     let capabilities = Capabilities {
-        spells: Families::all().difference(Families::HOST),
+        spells: Families::all().difference(unspelled),
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_MEMORY | Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Dpu,
+        extensions: &[],
     };
     let mut machine = QemuMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -349,90 +352,37 @@ fn test_machine_stops() {
 
 #[test]
 fn test_machine_default_bodies() {
-    // The complex rows write their default bodies, and the board answers
-    // them bit for bit as the DPU Machine simulates them: the product of two
-    // matrices, a dot product, a fold, an element sum, normalized
-    // exponentials and a scaled addition over 32-bit floats.
+    // The bulk moves of linear memory write their default bodies, and the
+    // board answers them bit for bit as the DPU Machine simulates them.
     let narrow = |index| self::register(index, Type::I32);
-    let single = |index| self::register(index, Type::F32);
-    let [a, b, c, soft, sum, two, four] = [0, 1, 2, 3, 4, 5, 6].map(narrow);
-    let places = [0, 16, 32, 48, 64, 2, 4].map(Value::I32);
-    let mut body: Vec<Instruction> = (0..)
-        .zip(places)
-        .map(|(index, value)| self::constant(narrow(index), value))
-        .collect();
-    let floats = [(7, 0.0), (8, 0.0), (9, 2.0)];
-    body.extend(floats.map(|(index, x)| {
-        self::constant(single(index), Value::F32(f32::to_bits(x)))
-    }));
-    let matrix = |address| Matrix {
-        address,
-        stride: two,
-    };
-    body.extend([
-        Instruction::Gemm(Gemm {
-            element: Type::F32,
-            rows: two,
-            columns: two,
-            depth: two,
-            a: matrix(a),
-            b: matrix(b),
-            c: matrix(c),
-        }),
-        Instruction::Dot {
-            to: single(7),
-            a,
-            b,
-            count: four,
+    let [to, from, value, length] = [0, 1, 2, 3].map(narrow);
+    let body = vec![
+        self::constant(to, Value::I32(16)),
+        self::constant(from, Value::I32(0)),
+        self::constant(value, Value::I32(0xab)),
+        self::constant(length, Value::I32(8)),
+        Instruction::MemoryCopy { to, from, length },
+        Instruction::MemoryFill {
+            to: from,
+            value,
+            length,
         },
-        Instruction::Reduce {
-            op: Binary::Max,
-            to: single(8),
-            from: b,
-            count: four,
-        },
-        Instruction::Zip {
-            op: Binary::Add,
-            element: Type::F32,
-            to: sum,
-            a,
-            b,
-            count: four,
-        },
-        Instruction::Softmax {
-            element: Type::F32,
-            to: soft,
-            from: a,
-            count: four,
-        },
-        Instruction::Axpy {
-            alpha: single(9),
-            x: a,
-            y: b,
-            count: four,
-        },
-    ]);
-    let mut program =
-        self::transition(vec![], body, vec![single(7), single(8)]);
+    ];
+    let mut program = self::transition(vec![], body, Vec::new());
     program.pages = 1;
-    let elements = [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-    let bytes = elements.iter().flat_map(|x| x.to_le_bytes()).collect();
-    program.data = vec![Data { at: 0, bytes }];
+    program.data = vec![Data {
+        at: 0,
+        bytes: (1..=8).collect(),
+    }];
     let (mut machine, mut dpu) = self::laid(&program);
-    let Some(answers) = self::run(&mut machine, 0, &[], 2) else {
+    let Some(answers) = self::run(&mut machine, 0, &[], 0) else {
         return;
     };
-    let answers = answers.unwrap();
-    let simulated = self::run(&mut dpu, 0, &[], 2).unwrap();
-    assert_eq!(answers, simulated.unwrap());
-    assert_eq!(answers, [70.0_f32, 8.0].map(|x| Value::F32(x.to_bits())));
+    let simulated = self::run(&mut dpu, 0, &[], 0).unwrap();
+    assert_eq!(answers.unwrap(), simulated.unwrap());
     assert_eq!(machine.memory(), dpu.memory());
-    let memory = self::floats(machine.memory());
-    assert_eq!(memory[4..8], [7.0, 10.0, 13.0, 16.0]);
-    assert_eq!(memory[8..12], [19.0, 22.0, 43.0, 50.0]);
-    assert_eq!(memory[16..20], [6.0, 8.0, 10.0, 12.0]);
-    let total: f32 = memory[12..16].iter().sum();
-    assert!((total - 1.0).abs() < 1e-6, "{total}");
+    let written = [[0xab; 8], [0; 8], [1, 2, 3, 4, 5, 6, 7, 8]].concat();
+    assert_eq!(machine.memory()[..24], written);
 }
 
 /// Answers the instruction writing `op` over `a` and `b` into `to`.
@@ -527,12 +477,6 @@ const fn double(x: f64) -> Value {
     Value::F64(x.to_bits())
 }
 
-/// Answers the 32-bit floats of `bytes`.
-fn floats(bytes: &[u8]) -> Vec<f32> {
-    let (words, _) = bytes.as_chunks::<4>();
-    words.iter().map(|&word| f32::from_le_bytes(word)).collect()
-}
-
 /// Compiles `program` ahead of time on a fresh QEMU Machine and a fresh DPU
 /// Machine, and answers both.
 fn laid(program: &Program) -> (QemuMachine, DpuMachine) {
@@ -560,6 +504,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

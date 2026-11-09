@@ -1,5 +1,6 @@
 //! Every constant of this crate.
 
+use ::polyasm_plugin_matrix as matrix;
 use ::polytime_core::ir::{
     Binary::{self, *},
     Bytes::{self, *},
@@ -11,11 +12,18 @@ use ::polytime_core::ir::{
 };
 
 /// The families the machine spells with engines of its own: the bulk copy
-/// and fill of linear memory, and the vectors of 128 bits over arrays and
-/// matrices.
-pub(crate) const ACCELERATES: Families = Families::MEMORY
-    .union(Families::ARRAY)
-    .union(Families::MATRIX);
+/// and fill of linear memory.
+pub(crate) const ACCELERATES: Families = Families::MEMORY;
+
+/// The namespaces of the extension sets the machine spells with engines of
+/// its own.
+pub(crate) const EXTENSIONS: &[&str] = &[matrix::consts::NAMESPACE];
+
+/// The families the machine spells: every family but the tables, the passive
+/// data segments and the waits.
+pub(crate) const SPELLS: Families = Families::all()
+    .difference(Families::TABLE.union(Families::SEGMENT))
+    .difference(Families::WAIT);
 
 /// The bytes every module opens with: the magic `\0asm` and format 1.
 pub(crate) const HEADER: [u8; 8] = *b"\0asm\x01\0\0\0";
@@ -224,9 +232,6 @@ pub(crate) const INTEGER_COMPARE: [Compare; 10] =
 /// The float comparisons in the order of their opcodes.
 pub(crate) const FLOAT_COMPARE: [Compare; 6] = [Eq, Ne, Lt, Gt, Le, Ge];
 
-/// The float operations on two vectors in the order of their opcodes.
-pub(crate) const LANE_FLOAT: [Binary; 6] = [Add, Sub, Mul, Div, Min, Max];
-
 /// The opcodes of the operations on one value by the types `I32`, `I64`,
 /// `F32` and `F64`: runs of operations, each holding the opcode of its first
 /// operation and the next opcode for each operation after it.
@@ -259,46 +264,4 @@ pub(crate) const COMPARE: [&[(&[Compare], u8)]; 4] = [
     &[(&INTEGER_COMPARE, 0x51)],
     &[(&FLOAT_COMPARE, 0x5b)],
     &[(&FLOAT_COMPARE, 0x61)],
-];
-
-/// The opcodes of the lane operations on one vector, in the runs of
-/// `UNARY`: the float operations of `Map` whose lanes answer what each
-/// element answers alone.
-pub(crate) const LANE_UNARY: [&[(&[Unary], u8)]; 4] = [
-    &[],
-    &[],
-    &[
-        (&[Abs, Neg], 0xe0),
-        (&[Sqrt], 0xe3),
-        (&[Ceil, Floor, Trunc, Nearest], 0x67),
-    ],
-    &[
-        (&[Abs, Neg], 0xec),
-        (&[Sqrt], 0xef),
-        (&[Ceil, Floor], 0x74),
-        (&[Trunc], 0x7a),
-        (&[Nearest], 0x94),
-    ],
-];
-
-/// The opcodes of the lane operations on two vectors, in the runs of
-/// `UNARY`: the operations of `Zip` whose lanes answer what each element
-/// answers alone.
-pub(crate) const LANE_BINARY: [&[(&[Binary], u8)]; 4] = [
-    &[
-        (&[Add], 0xae),
-        (&[Sub], 0xb1),
-        (&[Mul], 0xb5),
-        (&[And], 0x4e),
-        (&[Or, Xor], 0x50),
-    ],
-    &[
-        (&[Add], 0xce),
-        (&[Sub], 0xd1),
-        (&[Mul], 0xd5),
-        (&[And], 0x4e),
-        (&[Or, Xor], 0x50),
-    ],
-    &[(&LANE_FLOAT, 0xe4)],
-    &[(&LANE_FLOAT, 0xf0)],
 ];

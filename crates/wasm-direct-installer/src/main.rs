@@ -13,8 +13,6 @@
 #[cfg(windows)]
 mod consts;
 #[cfg(windows)]
-mod task;
-#[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]

@@ -4,8 +4,8 @@
 //! A signal transition is a record whose parameters hold the words one step
 //! reads and whose return answers the words the step writes, the form of one
 //! sigBPF step. The machine writes each record as its PolyASM rows through
-//! the PolyASM Machine, each complex instruction through the base rows of its
-//! default body, and lays a record with every record its calls reach as one
+//! the PolyASM Machine, each bulk move of linear memory through the rows of
+//! its default body, and lays a record with every record its calls reach as one
 //! circuit: a reduced ordered decision diagram over the bits of the
 //! parameters, each node a multiplexer whose select line is one input bit.
 //! Integer sums, products, quotients, bitwise operations, shifts, rotations,
@@ -129,6 +129,7 @@ impl Machine for SigbpfMachine {
             accelerates: Families::empty(),
             demands: Attributes::BOUNDED_LOOPS,
             architecture: Architecture::Ebpf,
+            extensions: &[],
         }
     }
 

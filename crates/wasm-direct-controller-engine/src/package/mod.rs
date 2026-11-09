@@ -1,7 +1,9 @@
 //! Native Windows package deployment inside the controller process.
 
 mod consts;
+pub mod firewall;
 mod retirement;
+pub mod task;
 mod worker;
 
 pub use retirement::Retirement;
@@ -240,14 +242,19 @@ pub async fn install(
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
 // Prepare the package and defer its registration while the resident owns
-// active connections. The selected DLL provides the new implementation.
+// active connections. The resident's release worker is the dedicated core
+// task of this call, so the deployment runs on it and returns once Windows
+// completes the Add. The selected DLL then provides the new implementation.
 pub async fn update(
     path: &str,
     allow_unsigned: bool,
 ) -> wasm_direct_core::result::Result<()> {
-    deploy(path, allow_unsigned, true)
-        .await
-        .map_err(Failure::into_core)
+    async {
+        let location = file_uri(path).await?;
+        deploy_native(&location, allow_unsigned, true, false).await
+    }
+    .await
+    .map_err(Failure::into_core)
 }
 
 pub async fn deploy(

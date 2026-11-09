@@ -823,10 +823,7 @@ impl Builder {
                     Some(wasm) => engine.bench_wasm(filename, wasm)?,
                     None => cfg_select! {
                         feature = "dylib-wasm-wasmtime" => engine
-                            .bench_wasm(
-                                filename,
-                                WasmRuntimeType::Wasmtime,
-                            )?,
+                            .bench_wasm(filename, WasmRuntimeType::Wasmtime)?,
                         _ => {
                             bail!(
                                 Unsupported,

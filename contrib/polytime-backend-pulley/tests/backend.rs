@@ -3,8 +3,8 @@ use ::polytime_core::{
     Result,
     backend::{Backend, Compile},
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Gemm, Instruction,
-        Label, Matrix, Program, Record, Register, Type, Unary, Value,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Instruction, Label,
+        Program, Record, Register, Type, Unary, Value,
     },
     machine::Machine,
     plugin::Guard,
@@ -12,7 +12,7 @@ use ::polytime_core::{
 use ::polytime_machine_polyasm::PolyasmMachine;
 use ::polytime_plugin_admission::AdmissionPlugin;
 use ::polytime_plugin_cost::CostPlugin;
-use ::std::{collections::BTreeSet, f64::consts::E};
+use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::ErrorKind;
 
 #[test]
@@ -149,27 +149,6 @@ fn test_backend_floats() {
     assert_eq!(values[..13], expected);
     let nan = |bits| f64::from_bits(bits).is_nan();
     assert!(matches!(values[13], Value::F64(bits) if nan(bits)));
-}
-
-#[test]
-fn test_backend_exp() {
-    // `Exp` steps through the base instructions of its default body.
-    let [one, e] = [0, 1].map(|index| self::at(index, Type::F64));
-    let [zero, unit] = [2, 3].map(|index| self::at(index, Type::F32));
-    let values = self::alone(vec![
-        self::constant(one, Value::F64(1.0_f64.to_bits())),
-        Instruction::Exp { to: e, from: one },
-        self::constant(zero, Value::F32(0.0_f32.to_bits())),
-        Instruction::Exp {
-            to: unit,
-            from: zero,
-        },
-        Instruction::Return(vec![e, unit]),
-    ]);
-    let values = values.unwrap().unwrap();
-    let near = |bits| (f64::from_bits(bits) - E).abs() < 4.0 * f64::EPSILON;
-    assert!(matches!(values[0], Value::F64(bits) if near(bits)));
-    assert_eq!(values[1], Value::F32(1.0_f32.to_bits()));
 }
 
 #[test]
@@ -393,11 +372,6 @@ fn test_backend_memory() {
     // complex instructions over zero elements reach zero bytes.
     let [size, pages, grown, address, length, start] =
         [0, 1, 2, 3, 4, 5].map(|index| self::at(index, Type::I32));
-    let total = self::at(6, Type::F32);
-    let matrix = Matrix {
-        address,
-        stride: length,
-    };
     let values = self::alone(vec![
         Instruction::MemorySize { to: size },
         self::constant(pages, Value::I32(1)),
@@ -415,64 +389,10 @@ fn test_backend_memory() {
             length,
         },
         self::constant(start, Value::I32(7)),
-        Instruction::Reduce {
-            op: Binary::Add,
-            to: start,
-            from: address,
-            count: length,
-        },
-        self::constant(total, Value::F32(1.5_f32.to_bits())),
-        Instruction::Map {
-            op: Unary::Neg,
-            element: Type::F32,
-            to: address,
-            from: address,
-            count: length,
-        },
-        Instruction::Zip {
-            op: Binary::Mul,
-            element: Type::F32,
-            to: address,
-            a: address,
-            b: address,
-            count: length,
-        },
-        Instruction::Dot {
-            to: total,
-            a: address,
-            b: address,
-            count: length,
-        },
-        Instruction::Axpy {
-            alpha: total,
-            x: address,
-            y: address,
-            count: length,
-        },
-        Instruction::Gemm(Gemm {
-            element: Type::F32,
-            rows: length,
-            columns: length,
-            depth: length,
-            a: matrix,
-            b: matrix,
-            c: matrix,
-        }),
-        Instruction::Softmax {
-            element: Type::F32,
-            to: address,
-            from: address,
-            count: length,
-        },
         Instruction::Fence,
-        Instruction::Return(vec![size, grown, start, total]),
+        Instruction::Return(vec![size, grown, start]),
     ]);
-    let expected = vec![
-        Value::I32(0),
-        Value::I32(u32::MAX),
-        Value::I32(7),
-        Value::F32(1.5_f32.to_bits()),
-    ];
+    let expected = [0, u32::MAX, 7].map(Value::I32).to_vec();
     assert_eq!(values.unwrap(), Some(expected));
 }
 
@@ -629,6 +549,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

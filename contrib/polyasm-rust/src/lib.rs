@@ -20,13 +20,21 @@
 //! attributes an offload hint asks of the record its call enters. A PolyASM
 //! target answers `target_arch = "polyasm"` in place of the WebAssembly
 //! architecture its layout comes from.
+//!
+//! Every compilation gives each `extern "polyasm" fn`, an extension function
+//! of PolyASM, a weak symbol, so its body stands as the fallback beside the
+//! engine a machine spells for it. Such a function takes the symbol its crate
+//! gives it and its namespace and name from `core::polyasm::extension`, and
+//! the build stops at every other one.
 
 #![feature(rustc_private)]
 
+extern crate rustc_abi;
 extern crate rustc_attr_ir;
 extern crate rustc_codegen_llvm;
 extern crate rustc_codegen_ssa;
 extern crate rustc_driver;
+extern crate rustc_hir;
 extern crate rustc_interface;
 extern crate rustc_metadata;
 extern crate rustc_middle;
@@ -52,18 +60,24 @@ use ::polytime::{
     plugin_fuel::FuelPlugin,
     plugin_loops::LoopsPlugin,
 };
-use ::rustc_attr_ir::Linkage;
+use ::rustc_abi::ExternAbi;
+use ::rustc_attr_ir::{Linkage, find_attr};
 use ::rustc_codegen_llvm::LlvmCodegenBackend;
 use ::rustc_codegen_ssa::{
     CompiledModules, CrateInfo, TargetConfig, traits::CodegenBackend,
 };
 use ::rustc_driver::Callbacks;
+use ::rustc_hir::def::DefKind;
 use ::rustc_interface::{interface::Config, passes::DEFAULT_QUERY_PROVIDERS};
 use ::rustc_metadata::EncodedMetadata;
 use ::rustc_middle::{
     dep_graph::WorkProductMap,
-    middle::exported_symbols::{
-        ExportedSymbol, SymbolExportInfo, SymbolExportKind, SymbolExportLevel,
+    middle::{
+        codegen_fn_attrs::CodegenFnAttrFlags,
+        exported_symbols::{
+            ExportedSymbol, SymbolExportInfo, SymbolExportKind,
+            SymbolExportLevel,
+        },
     },
     mir::{TerminatorKind, UnevaluatedConst},
     mono::{MonoItem, Visibility},
@@ -96,8 +110,8 @@ type Markers = BTreeMap<(String, u8, bool), Span>;
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PolyasmRust;
 
-/// Admits generic auto traits in every compilation, and configures each
-/// compilation for a PolyASM target.
+/// Admits generic auto traits and settles the extension functions in every
+/// compilation, and configures each compilation for a PolyASM target.
 impl Callbacks for PolyasmRust {
     fn config(&mut self, config: &mut Config) {
         config.early_session = Some(Box::new(|sess| {
@@ -106,6 +120,7 @@ impl Callbacks for PolyasmRust {
             sess.extensions.configure_cfg = self::architecture;
             sess.extensions.insert(Mutex::new(Markers::new()));
         }));
+        config.override_queries = Some(self::extensions);
         let TargetTuple::TargetTuple(tuple) = &config.opts.target_triple else {
             return;
         };
@@ -269,11 +284,44 @@ impl CodegenBackend for Image {
     }
 }
 
+/// Gives each `extern "polyasm" fn` a weak symbol, and stops the build at
+/// one that names its own symbol or misses the namespace and the name of
+/// `core::polyasm::extension`.
+fn extensions(_: &Session, providers: &mut Providers) {
+    providers.queries.codegen_fn_attrs = |tcx, local| {
+        let codegen = DEFAULT_QUERY_PROVIDERS.queries.codegen_fn_attrs;
+        let mut attrs = codegen(tcx, local);
+        let kind = tcx.def_kind(local);
+        let function = matches!(kind, DefKind::Fn | DefKind::AssocFn);
+        let abi = function.then(|| tcx.fn_sig(local).skip_binder().abi());
+        if abi != Some(ExternAbi::Polyasm) {
+            return attrs;
+        }
+        let span = tcx.def_span(local);
+        let named = attrs.flags.contains(CodegenFnAttrFlags::NO_MANGLE);
+        if named || attrs.symbol_name.is_some() {
+            let message = "an `extern \"polyasm\" fn` takes the weak symbol \
+                           its crate gives it, and `#[no_mangle]` and \
+                           `#[export_name]` stop the build";
+            tcx.dcx().span_err(span, message);
+        }
+        if !find_attr!(tcx, local, RustcPolyasmExtension { .. }) {
+            let message = "an `extern \"polyasm\" fn` carries its namespace \
+                           and its name through `core::polyasm::extension`";
+            tcx.dcx().span_err(span, message);
+        }
+        attrs.linkage = Some(Linkage::WeakAny);
+        attrs
+    };
+}
+
 /// Keeps every marker and the body it names through the compiler: the MIR
 /// inliner keeps the call of a marker, the collector compiles each body a
 /// marker names, the partition keeps each marked body an external record, and
-/// the LTO of an image keeps it under its symbol.
-fn queries(_: &Session, providers: &mut Providers) {
+/// the LTO of an image keeps it under its symbol; every compilation of a
+/// PolyASM target takes the queries of [`extensions`] too.
+fn queries(sess: &Session, providers: &mut Providers) {
+    self::extensions(sess, providers);
     providers.hooks.external_inline_policy = |tcx, _, callee, _| {
         self::marker(tcx, callee).map_or(Ok(()), |_| Err(KEPT))
     };

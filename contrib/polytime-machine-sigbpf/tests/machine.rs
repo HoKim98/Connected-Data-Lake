@@ -29,6 +29,7 @@ fn test_machine_capabilities() {
         accelerates: Families::empty(),
         demands: Attributes::BOUNDED_LOOPS,
         architecture: Architecture::Ebpf,
+        extensions: &[],
     };
     let mut machine = SigbpfMachine::default();
     assert_eq!(machine.capabilities(), capabilities);
@@ -698,10 +699,6 @@ fn test_machine_unsupported() {
     let float = self::register(1, Type::F32);
     let rows = [
         self::binary(Binary::Add, float, float, float),
-        Instruction::Exp {
-            to: float,
-            from: float,
-        },
         Instruction::Compare {
             op: Compare::Lt,
             to: narrow,
@@ -954,6 +951,7 @@ fn record(
 ) -> Record {
     Record {
         name: "record".into(),
+        extension: None,
         parameters,
         results,
         body,

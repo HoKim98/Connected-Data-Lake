@@ -10,8 +10,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use wasm_direct_console::{ResourceKind, User, storage};
+use wasm_direct_console::{ResourceKind, User, model::Mount, storage};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -29,7 +30,30 @@ pub(super) enum Command {
     Unmount(User, String, TypedTx<Result<Value>>),
     Observe(TypedTx<Result<()>>),
     Empty(TypedTx<bool>),
+    Detach(TypedTx<Vec<Detached>>),
+    Adopt(Vec<Detached>, TypedTx<Result<()>>),
     Close(TypedTx<Result<()>>),
+}
+
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+// Everything the successor resident adopts from the resident it succeeds.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Adoption {
+    pub(super) sessions: Vec<crate::filesystem::Adopted>,
+    pub(super) mounts: Vec<Detached>,
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+// A mounted volume whose driver keeps running for the successor resident.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Detached {
+    owner: String,
+    record: Mount,
+    control: String,
 }
 
 struct Owner {
@@ -97,6 +121,17 @@ impl Mounts {
         self.request(Command::Empty).await
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    pub(super) async fn detach(&self) -> Result<Vec<Detached>> {
+        self.request(Command::Detach).await
+    }
+
+    pub(super) async fn adopt(&self, detached: Vec<Detached>) -> Result<()> {
+        self.request(|reply| Command::Adopt(detached, reply))
+            .await?
+    }
+
     pub(super) async fn close(&self) -> Result<()> {
         self.request(Command::Close).await?
     }
@@ -132,6 +167,26 @@ pub(super) async fn run(
                 }
                 Command::Empty(reply) => {
                     complete(reply, owner.mounts.is_empty()).await;
+                }
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                // Detached drivers keep their volumes; this owner leaves
+                // with the resident.
+                Command::Detach(reply) => {
+                    let detached = core::mem::take(&mut owner.mounts)
+                        .into_iter()
+                        .map(|((owner, _), live)| Detached {
+                            owner,
+                            record: live.record,
+                            control: live.control,
+                        })
+                        .collect();
+                    complete(reply, detached).await;
+                    return Ok(());
+                }
+                Command::Adopt(detached, reply) => {
+                    let answer = owner.adopt(detached).await;
+                    complete(reply, answer).await;
                 }
                 Command::Close(reply) => {
                     let answer = owner.close().await;
@@ -197,6 +252,7 @@ impl Owner {
                     &request.resource,
                     &request.path,
                     request.read_only,
+                    true,
                 )
                 .await?
         } else {
@@ -340,6 +396,8 @@ impl Owner {
                     // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든
                     // 명령어로든 언마운트가능한 상태로 하라."
                     mount::release(&self.state.settings, live, process).await?;
+                } else if !mount::released(&self.state.settings, live).await? {
+                    continue;
                 }
                 changed.push((key.clone(), live.record.clone()));
                 removed.push(key.clone());
@@ -374,6 +432,43 @@ impl Owner {
             self.state.wake.notify().await?;
         }
         Ok(())
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+    // 끊기지 않게 하는 것을 포함한다."
+    // The successor owns each running driver's volume through its record
+    // and stop file, exactly as the resident that started the driver.
+    async fn adopt(&mut self, detached: Vec<Detached>) -> Result<()> {
+        let mut records = Vec::new();
+        for Detached {
+            owner,
+            record,
+            control,
+        } in detached
+        {
+            records.push((owner.clone(), record.clone()));
+            self.mounts.insert(
+                (owner, record.id.clone()),
+                mount::Live {
+                    record,
+                    process: None,
+                    control,
+                },
+            );
+        }
+        self.state
+            .ledger
+            .update(move |ledger| {
+                for (owner, record) in records {
+                    if let Some(document) = ledger.documents.get_mut(&owner) {
+                        document.mounts.insert(record.id.clone(), record);
+                        document.revision = document.revision.saturating_add(1);
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        self.state.wake.notify().await
     }
 
     // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만

@@ -6,7 +6,7 @@
 //! descriptor: its default body is the portable reference meaning of the row
 //! (generic over every row and every descriptor shape, and what every target
 //! other than PolyASM runs), and on `target_abi = "polyasm"` a specialised
-//! impl issues the row's instruction from `core::polyasm::intrinsics`. The
+//! impl issues the row's instruction from `polyasm_plugin_operator`. The
 //! instruction carries this same portable body as its fallback, so a machine
 //! with no implementation of the row enters exactly the body every other
 //! target runs, and the interpreter and the host entries answer with it too:
@@ -159,7 +159,7 @@ macro_rules! rows {
         }
 
         #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
-        impl ::core::polyasm::intrinsics::Portable for $marker {
+        impl ::polyasm_plugin_operator::Portable for $marker {
             unsafe fn portable(descriptor: *const u64) -> u64 {
                 // SAFETY: forwarded from the instruction's caller.
                 unsafe { portable(descriptor) }
@@ -170,7 +170,7 @@ macro_rules! rows {
         impl Instruction for $marker {
             unsafe fn issue(descriptor: *const u64) -> u64 {
                 // SAFETY: forwarded from the caller.
-                unsafe { ::core::polyasm::intrinsics::$intrinsic::<$marker>(descriptor) }
+                unsafe { ::polyasm_plugin_operator::$intrinsic::<$marker>(descriptor) }
             }
         }
     )+};
@@ -178,49 +178,49 @@ macro_rules! rows {
 
 rows! {
     /// `Y = α·(A·B) + β·Y + bias` over batched matrices.
-    Gemm => GEMM, gemm;
+    Gemm => GEMM, __gemm;
     /// Rows routed to weight groups, combined under their route weights.
-    GemmGrouped => GEMM_GROUPED, gemm_grouped;
+    GemmGrouped => GEMM_GROUPED, __gemm_grouped;
     /// Grouped convolution over one to three spatial axes.
-    Convolve => CONVOLVE, convolve;
+    Convolve => CONVOLVE, __convolve;
     /// Max or average pooling over one to three spatial axes.
-    Pool => POOL, pool;
+    Pool => POOL, __pool;
     /// One unary operation over every element.
-    MapUnary => MAP_UNARY, map_unary;
+    MapUnary => MAP_UNARY, __map_unary;
     /// One binary operation over every pair, broadcasting by strides.
-    MapBinary => MAP_BINARY, map_binary;
+    MapBinary => MAP_BINARY, __map_binary;
     /// `Y = C ? A : B` over every element.
-    Select => SELECT, select;
+    Select => SELECT, __select;
     /// `Y = act(clamp(G)) · (clamp(U) + offset)`.
-    Gated => GATED, gated;
+    Gated => GATED, __gated;
     /// RMS, layer or group normalisation over the innermost axis.
-    Normalize => NORMALIZE, normalize;
+    Normalize => NORMALIZE, __normalize;
     /// Softmax over the innermost axis, with mask, sink and soft-cap.
-    Softmax => SOFTMAX, softmax;
+    Softmax => SOFTMAX, __softmax;
     /// One fold over the axes a bitmask names.
-    Reduce => REDUCE, reduce;
+    Reduce => REDUCE, __reduce;
     /// The `k` largest or smallest values of the innermost axis.
-    TopK => TOP_K, top_k;
+    TopK => TOP_K, __top_k;
     /// A running fold or a linear recurrence along one axis.
-    Scan => SCAN, scan;
+    Scan => SCAN, __scan;
     /// Rotary pairs from cosine and sine tables.
-    Rotate => ROTATE, rotate;
+    Rotate => ROTATE, __rotate;
     /// Table elements selected by an index operand.
-    Gather => GATHER, gather;
+    Gather => GATHER, __gather;
     /// Source elements written into a table at an index operand.
-    Scatter => SCATTER, scatter;
+    Scatter => SCATTER, __scatter;
     /// Every element carried into another encoding or layout.
-    Convert => CONVERT, convert;
+    Convert => CONVERT, __convert;
     /// A constant or an arithmetic sequence.
-    Fill => FILL, fill;
+    Fill => FILL, __fill;
     /// Scaled dot-product attention over a key and value cache.
-    Attend => ATTEND, attend;
+    Attend => ATTEND, __attend;
     /// One ternary operation over every triple, broadcasting by strides.
-    MapTernary => MAP_TERNARY, map_ternary;
+    MapTernary => MAP_TERNARY, __map_ternary;
     /// Elements narrowed into a quantised encoding under block scales and
     /// zero points, read or computed per block.
-    Quantize => QUANTIZE, quantize;
+    Quantize => QUANTIZE, __quantize;
     /// The elements a mask selects, packed in row-major order, and their
     /// count.
-    Compact => COMPACT, compact;
+    Compact => COMPACT, __compact;
 }

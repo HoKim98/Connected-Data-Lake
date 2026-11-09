@@ -1,6 +1,6 @@
 //! Placement: chooses the Machine for each record, under the Placement impls
 //! of [`FirstFit`], [`Everything`], [`Requested`], [`Inspected`],
-//! [`Stepping`], [`PerCall`], [`Pool`] and [`Rent`].
+//! [`Stepping`], [`Instance`], [`PerCall`], [`Pool`] and [`Rent`].
 //!
 //! The placement policies: which machine one record runs on, and which
 //! device of that machine serves one call.
@@ -16,12 +16,20 @@
 //! A machine takes a record where it spells every family of instructions the
 //! record's body uses and the attributes the guard established cover what the
 //! machine demands. A runtime heterogeneous offload hint on a call asks for
-//! the machine of one architecture, and a complex instruction names an
-//! operation a machine accelerates with engines of its own, so a body that
-//! uses one asks for such a machine. [`Requested`] reads the hints and those
-//! families for exactly one thing: which of the offered machines is asked
-//! *first*, so the order moves a record only among the machines that take
-//! it.
+//! the machine of one architecture, the record of an extension function asks
+//! for a machine that accelerates its set, and a bulk move of linear memory
+//! names an operation a machine accelerates with engines of its own, so a
+//! body that uses one asks for such a machine. [`Requested`] reads the hints,
+//! the sets and those families for exactly one thing: which of the offered
+//! machines is asked *first*, so the order moves a record only among the
+//! machines that take it.
+//!
+//! # The instances and the users
+//!
+//! [`Fleet`] holds the records every instance of every user seats over one
+//! topology graph and the seconds their calls measure, and [`Instance`]
+//! places one instance over it stage by stage ([`Stage`]): by the load and
+//! the distance of the devices, then by the measured seconds of each call.
 //!
 //! # What the decision leaves behind
 //!
@@ -54,6 +62,7 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::{
     cell::{Cell, RefCell},
+    cmp::Ordering,
     fmt,
 };
 
@@ -195,20 +204,23 @@ impl Placement for Everything {
 /// order the search while the capabilities decide it.
 ///
 /// A hint on a call that enters the record names an architecture and the
-/// attributes the record holds, and a complex instruction names an operation
-/// a machine accelerates with engines of its own, so the families a body uses
-/// are its request. They are read here for exactly one thing: which of the
-/// offered machines is asked first.
+/// attributes the record holds, and a bulk move of linear memory names an
+/// operation a machine accelerates with engines of its own, so the families a
+/// body uses are its request. They are read here for exactly one thing: which
+/// of the offered machines is asked first.
 ///
-/// # The three passes
+/// # The four passes
 ///
 /// 1. Every machine of the architecture a hint names, in the caller's order,
 ///    `Current` naming the first machine offered, where the established
 ///    attributes cover the attributes of the hint. A record no hinted call
 ///    enters skips this pass.
-/// 2. Every machine that accelerates a family the body uses, in the caller's
+/// 2. Every machine that accelerates the extension set of the function the
+///    record holds, in the caller's order. A record of zero extension functions
+///    skips this pass.
+/// 3. Every machine that accelerates a family the body uses, in the caller's
 ///    order. A body of the integer base alone skips this pass.
-/// 3. Every machine offered, in the caller's order. This is exactly
+/// 4. Every machine offered, in the caller's order. This is exactly
 ///    [`FirstFit`].
 ///
 /// Every pass takes a machine only where it spells every family of the body
@@ -227,7 +239,7 @@ impl Placement for Requested {
     }
 
     /// Asks the machines the hints name, then the machines that accelerate
-    /// the body, then them all.
+    /// the extension set, then the body, then them all.
     fn machine_for(
         &self,
         program: &Program,
@@ -246,7 +258,15 @@ impl Placement for Requested {
                 architecture => offer.architecture == architecture,
             }) && meets(offer)
         };
+        let source = program.records.get(record.to_usize());
+        let set = source.and_then(|each| each.extension.as_ref());
+        let extends = |offer: &Capabilities| {
+            set.is_some_and(|set| {
+                offer.extensions.contains(&set.namespace.as_str())
+            }) && meets(offer)
+        };
         (offers.iter().enumerate().find(asked).map(|(k, _)| k))
+            .or_else(|| offers.iter().position(extends))
             .or_else(|| {
                 offers.iter().position(|offer| {
                     offer.accelerates.intersects(families) && meets(offer)
@@ -472,6 +492,234 @@ impl Placement for Stepping {
         _offers: &[Capabilities],
     ) -> Option<usize> {
         None
+    }
+}
+
+/// The stage of the placement that seats one record of one instance.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// The machine of the capabilities [`Requested`] answers whose device
+    /// the fewest records of other instances hold, the nearest of those
+    /// first.
+    Topology,
+    /// A machine of capabilities the record has yet to run on, so its next
+    /// call measures them.
+    Explored,
+    /// The machine where the measured seconds of a call, times the instances
+    /// sharing its device, plus the route to it come lowest.
+    Measured,
+}
+
+/// One record of one instance of one user on the machine its placement
+/// seats it on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seated {
+    pub user: u32,
+    pub instance: u32,
+    /// The name of the record.
+    pub record: String,
+    /// The machine, by its index into the offers of the instance.
+    pub machine: usize,
+    /// The capabilities of the machine.
+    pub offer: Capabilities,
+    /// The device vertex the machine stands on.
+    pub seat: String,
+    pub stage: Stage,
+}
+
+/// The records every instance of every user seats over one topology, and the
+/// seconds their calls measure.
+///
+/// Each instance places through its own [`Instance`] over the one fleet, so
+/// the load of a device counts the records every other instance seats there.
+#[derive(Debug, Default)]
+pub struct Fleet {
+    graph: Graph,
+    calibration: Calibration,
+    /// The seated records, in the order the placement seats them.
+    seated: RefCell<Vec<Seated>>,
+    /// The seconds of one call of each record, by name, on the machines of
+    /// one set of capabilities alone on their device.
+    measured: RefCell<Vec<(String, Capabilities, Rate)>>,
+}
+
+impl Fleet {
+    /// A fleet over `graph`, whose routes take what `calibration` measured.
+    pub fn new(graph: Graph, calibration: Calibration) -> Self {
+        Self {
+            graph,
+            calibration,
+            ..Self::default()
+        }
+    }
+
+    /// The placement of the instance `instance` of `user`, which runs at the
+    /// vertex `home` and offers each machine on the device vertex of `seats`
+    /// at its index.
+    pub fn instance(
+        &self,
+        user: u32,
+        instance: u32,
+        home: &str,
+        seats: Vec<String>,
+    ) -> Instance<'_> {
+        let view = View::new(&self.graph);
+        let link = |seat: &String| {
+            view.route(home, seat, false).map_or(0.0, |route| {
+                view.link(&route, &self.calibration).latency_seconds
+            })
+        };
+        let links = seats.iter().map(link).collect();
+        Instance {
+            fleet: self,
+            user,
+            instance,
+            seats,
+            links,
+        }
+    }
+
+    /// Answers every seated record.
+    pub fn seated(&self) -> Vec<Seated> {
+        self.seated.borrow().clone()
+    }
+
+    /// Releases every record the instance `instance` of `user` holds.
+    pub fn release(&self, user: u32, instance: u32) {
+        let holds =
+            |each: &Seated| (each.user, each.instance) == (user, instance);
+        self.seated.borrow_mut().retain(|each| !holds(each));
+    }
+}
+
+/// The placement of one instance of one user over a [`Fleet`].
+///
+/// [`Requested`] answers each record, and the record a hinted call enters and
+/// the record of an extension function take their seat stage by stage: the
+/// machine of the requested capabilities by the load and the distance of its
+/// device ([`Stage::Topology`]); for a record a call measured, each set of
+/// capabilities it has yet to run on ([`Stage::Explored`]); and the machine of
+/// the fewest seconds ([`Stage::Measured`]).
+#[derive(Debug)]
+pub struct Instance<'a> {
+    fleet: &'a Fleet,
+    user: u32,
+    instance: u32,
+    /// The device vertex of each offered machine, by offer index.
+    seats: Vec<String>,
+    /// The route latency from the instance to each seat, in seconds.
+    links: Vec<f64>,
+}
+
+impl Instance<'_> {
+    /// One call of the record named `record` took `seconds` on its seat.
+    pub fn observe(&self, record: &str, seconds: f64) {
+        let seated = self.fleet.seated.borrow();
+        let Some(at) = seated.iter().find(|each| self.holds(each, record))
+        else {
+            return;
+        };
+        let sample = seconds / (1.0 + self.load(&seated, &at.seat));
+        let mut measured = self.fleet.measured.borrow_mut();
+        let known = |(name, offer, _): &&mut (String, Capabilities, Rate)| {
+            name == record && *offer == at.offer
+        };
+        match measured.iter_mut().find(known) {
+            Some((.., rate)) => rate.add(sample),
+            None => {
+                let mut rate = Rate::default();
+                rate.add(sample);
+                measured.push((String::from(record), at.offer, rate));
+            }
+        }
+    }
+
+    /// Whether `seated` is the record named `record` of this instance.
+    fn holds(&self, seated: &Seated, record: &str) -> bool {
+        (seated.user, seated.instance) == (self.user, self.instance)
+            && seated.record == record
+    }
+
+    /// Answers the records of the other instances seated on `seat`.
+    fn load(&self, seated: &[Seated], seat: &str) -> f64 {
+        let other = |each: &&Seated| {
+            each.seat == seat
+                && (each.user, each.instance) != (self.user, self.instance)
+        };
+        seated.iter().filter(other).map(|_| 1.0).sum()
+    }
+}
+
+impl Placement for Instance<'_> {
+    /// Names itself `"fleet"`, after the instances it seats together.
+    #[inline]
+    fn name(&self) -> &str {
+        "fleet"
+    }
+
+    /// Answers what [`Requested`] answers, and seats the record a hinted call
+    /// enters and the record of an extension function by their stage.
+    fn machine_for(
+        &self,
+        program: &Program,
+        record: u32,
+        established: Attributes,
+        offers: &[Capabilities],
+    ) -> Option<usize> {
+        let requested =
+            Requested.machine_for(program, record, established, offers)?;
+        let source = program.records.get(record.to_usize())?;
+        let hinted = self::hint(program, record).is_some();
+        if !(hinted || source.extension.is_some())
+            || requested >= self.seats.len()
+        {
+            return Some(requested);
+        }
+        let mut seated = self.fleet.seated.borrow_mut();
+        seated.retain(|each| !self.holds(each, &source.name));
+        let measured = self.fleet.measured.borrow();
+        let rate = |k: usize| {
+            let known = |(name, offer, _): &&(String, Capabilities, Rate)| {
+                *name == source.name && *offer == offers[k]
+            };
+            measured
+                .iter()
+                .find(known)
+                .and_then(|(.., rate)| rate.known())
+        };
+        let cost = |k: usize| {
+            let (load, link) =
+                (self.load(&seated, &self.seats[k]), self.links[k]);
+            [
+                rate(k).map_or(0.0, |rate| rate * (1.0 + load) + link),
+                load,
+                link,
+            ]
+        };
+        let families = self::families(program, record);
+        let taking = (0..offers.len().min(self.seats.len()))
+            .filter(|&k| self::meets(&offers[k], families, established));
+        let ran = measured.iter().any(|(name, ..)| *name == source.name);
+        let (stage, alike) = match taking.clone().find(|&k| rate(k).is_none()) {
+            Some(_) if !ran => (Stage::Topology, Some(requested)),
+            Some(fresh) => (Stage::Explored, Some(fresh)),
+            None => (Stage::Measured, None),
+        };
+        let machine = taking
+            .filter(|&k| alike.is_none_or(|like| offers[k] == offers[like]))
+            .min_by(|&a, &b| {
+                cost(a).partial_cmp(&cost(b)).unwrap_or(Ordering::Equal)
+            })?;
+        seated.push(Seated {
+            user: self.user,
+            instance: self.instance,
+            record: source.name.clone(),
+            machine,
+            offer: offers[machine],
+            seat: self.seats[machine].clone(),
+            stage,
+        });
+        Some(machine)
     }
 }
 

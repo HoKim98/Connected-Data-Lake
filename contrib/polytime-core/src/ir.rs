@@ -90,28 +90,6 @@ pub struct Access {
     pub atomic: bool,
 }
 
-/// One row-major matrix in linear memory: the address of its first element
-/// and the count of elements from one row to the next.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Matrix {
-    pub address: Register,
-    pub stride: Register,
-}
-
-/// The operands of `Gemm`, which writes `c = a · b` over `element` values:
-/// `a` spans `rows` by `depth`, `b` spans `depth` by `columns`, and `c` spans
-/// `rows` by `columns`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Gemm {
-    pub element: Type,
-    pub rows: Register,
-    pub columns: Register,
-    pub depth: Register,
-    pub a: Matrix,
-    pub b: Matrix,
-    pub c: Matrix,
-}
-
 /// An operation on one value; each follows the WebAssembly operation of its
 /// name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -207,12 +185,14 @@ pub enum Atomic {
     Swap,
 }
 
-/// One instruction of PolyASM IR.
+/// One instruction of the core instruction set of PolyASM: an instruction of
+/// WebAssembly over virtual registers.
 ///
-/// The base instructions carry the operations of WebAssembly over virtual
-/// registers. The complex instructions, from `MemoryCopy` on, name common
-/// operations a machine spells with engines of its own; their addresses and
-/// counts hold values of the address type of the program.
+/// Labels and transfers take the place of the blocks of WebAssembly, and
+/// registers the place of its locals and of its operand stack. A register of
+/// the address type of the program holds each address, count and reference:
+/// a reference to a function holds the ordinal of its record, and the null
+/// reference holds all ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instruction {
     /// Marks the landing the label names.
@@ -312,6 +292,23 @@ pub enum Instruction {
         expected: Register,
         replacement: Register,
     },
+    /// Wakes up to `count` waiters at the address of `access` and writes the
+    /// count it woke.
+    Notify {
+        to: Register,
+        access: Access,
+        count: Register,
+    },
+    /// Waits at the address of `access` while memory holds `expected`, for
+    /// `timeout` nanoseconds or, where `timeout` is negative, until a wake,
+    /// and writes `0` on a wake, `1` where memory holds another value and `2`
+    /// past the timeout.
+    Wait {
+        to: Register,
+        access: Access,
+        expected: Register,
+        timeout: Register,
+    },
     /// Orders every access around it, sequentially consistent.
     Fence,
     /// Reads a global.
@@ -336,55 +333,66 @@ pub enum Instruction {
         value: Register,
         length: Register,
     },
-    /// Writes `e` raised to a float.
-    Exp { to: Register, from: Register },
-    /// Writes `to[i] = op(from[i])` over `count` elements.
-    Map {
-        op: Unary,
-        element: Type,
+    /// Copies `length` bytes of the passive data segment `segment` from
+    /// `from` on into linear memory at `to`.
+    MemoryInit {
+        segment: u32,
+        to: Register,
+        from: Register,
+        length: Register,
+    },
+    /// Drops the bytes of the passive data segment `segment`.
+    DataDrop { segment: u32 },
+    /// Reads the reference at `index` of the table `table`.
+    TableGet {
+        to: Register,
+        table: u32,
+        index: Register,
+    },
+    /// Writes the reference `from` at `index` of the table `table`.
+    TableSet {
+        table: u32,
+        index: Register,
+        from: Register,
+    },
+    /// Writes the count of references the table `table` holds.
+    TableSize { to: Register, table: u32 },
+    /// Grows the table `table` by `count` references of `value` and writes
+    /// the count it held before, or all ones where it keeps its size.
+    TableGrow {
+        to: Register,
+        table: u32,
+        value: Register,
+        count: Register,
+    },
+    /// Writes the reference `value` over `count` references of the table
+    /// `table` from `to`.
+    TableFill {
+        table: u32,
+        to: Register,
+        value: Register,
+        count: Register,
+    },
+    /// Copies `count` references of the table `source` from `from` into the
+    /// table `table` at `to`, the two ranges free to overlap.
+    TableCopy {
+        table: u32,
+        source: u32,
         to: Register,
         from: Register,
         count: Register,
     },
-    /// Writes `to[i] = op(a[i], b[i])` over `count` elements.
-    Zip {
-        op: Binary,
-        element: Type,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    },
-    /// Folds `count` elements into `to` with `op`, `to` holding the start.
-    Reduce {
-        op: Binary,
+    /// Copies `count` references of the passive element segment `segment`
+    /// from `from` on into the table `table` at `to`.
+    TableInit {
+        table: u32,
+        segment: u32,
         to: Register,
         from: Register,
         count: Register,
     },
-    /// Adds the sum of `a[i] · b[i]` over `count` elements to `to`.
-    Dot {
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    },
-    /// Writes `y[i] = alpha · x[i] + y[i]` over `count` elements.
-    Axpy {
-        alpha: Register,
-        x: Register,
-        y: Register,
-        count: Register,
-    },
-    /// Writes the product of two matrices.
-    Gemm(Gemm),
-    /// Writes the normalized exponentials of `count` elements.
-    Softmax {
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
-    },
+    /// Drops the references of the passive element segment `segment`.
+    ElemDrop { segment: u32 },
 }
 
 impl Instruction {
@@ -399,19 +407,11 @@ impl Instruction {
             | Self::Atomic { to, .. }
             | Self::Exchange { to, .. }
             | Self::GlobalGet { to, .. }
-            | Self::Exp { to, .. }
-            | Self::Reduce { to, .. }
-            | Self::Dot { to, .. }
-            | Self::Axpy { alpha: to, .. }
             | Self::Binary { a: to, .. }
             | Self::Compare { a: to, .. }
             | Self::Store { from: to, .. }
             | Self::GlobalSet { from: to, .. } => to.ty.float(),
             Self::Convert { to, from, .. } => to.ty.float() || from.ty.float(),
-            Self::Map { element, .. }
-            | Self::Zip { element, .. }
-            | Self::Softmax { element, .. }
-            | Self::Gemm(Gemm { element, .. }) => element.float(),
             _ => false,
         };
         let mut families = match self {
@@ -427,20 +427,24 @@ impl Instruction {
             Self::Atomic { .. } | Self::Exchange { .. } | Self::Fence => {
                 Families::ATOMIC
             }
+            Self::Notify { .. } | Self::Wait { .. } => Families::WAIT,
             Self::Host { .. } => Families::HOST,
             Self::CallIndirect { .. } => Families::INDIRECT,
             Self::MemorySize { .. } | Self::MemoryGrow { .. } => Families::GROW,
             Self::MemoryCopy { .. } | Self::MemoryFill { .. } => {
                 Families::MEMORY
             }
-            Self::Exp { .. } => Families::ELEMENTARY,
-            Self::Map { .. }
-            | Self::Zip { .. }
-            | Self::Reduce { .. }
-            | Self::Dot { .. }
-            | Self::Axpy { .. }
-            | Self::Softmax { .. } => Families::ARRAY,
-            Self::Gemm(_) => Families::MATRIX,
+            Self::MemoryInit { .. } | Self::DataDrop { .. } => {
+                Families::SEGMENT
+            }
+            Self::TableGet { .. }
+            | Self::TableSet { .. }
+            | Self::TableSize { .. }
+            | Self::TableGrow { .. }
+            | Self::TableFill { .. }
+            | Self::TableCopy { .. }
+            | Self::TableInit { .. }
+            | Self::ElemDrop { .. } => Families::TABLE,
             _ => Families::empty(),
         };
         families.set(Families::FLOAT, float);
@@ -467,12 +471,12 @@ impl Instruction {
         const GROW = 1 << 5;
         /// Bulk copies and fills of linear memory.
         const MEMORY = 1 << 6;
-        /// Elementary functions.
-        const ELEMENTARY = 1 << 7;
-        /// Operations over arrays.
-        const ARRAY = 1 << 8;
-        /// Operations over matrices.
-        const MATRIX = 1 << 9;
+        /// The tables of references and their passive element segments.
+        const TABLE = 1 << 7;
+        /// The passive data segments of linear memory.
+        const SEGMENT = 1 << 8;
+        /// Waits and wakes at an address of linear memory.
+        const WAIT = 1 << 9;
     }
 
     /// The properties a plugin establishes of a record, and a machine
@@ -490,11 +494,21 @@ impl Instruction {
     }
 }
 
+/// The identity of an extension function, an `extern "polyasm" fn` of an
+/// extension instruction set: the name of its group and its own name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extension {
+    pub namespace: String,
+    pub name: String,
+}
+
 /// One record: a body of PolyASM IR a caller enters, and the unit of
 /// placement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub name: String,
+    /// The extension function whose fallback body this record holds.
+    pub extension: Option<Extension>,
     /// The registers holding the arguments at entry.
     pub parameters: Vec<Register>,
     /// The types of the values the record returns.
@@ -505,6 +519,7 @@ pub struct Record {
 /// The architecture an offload hint asks for, as each machine names its own
 /// in its capabilities.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Architecture {
     /// The architecture of the machine an instance enters on, the first one
     /// offered.
@@ -561,6 +576,12 @@ pub struct Program {
     pub pages: u64,
     /// The bytes linear memory holds on entry.
     pub data: Vec<Data>,
+    /// The passive data segments `MemoryInit` reads, by ordinal.
+    pub segments: Vec<Vec<u8>>,
+    /// The tables, each with the references it holds on entry, by ordinal.
+    pub tables: Vec<Vec<u32>>,
+    /// The passive element segments `TableInit` reads, by ordinal.
+    pub elements: Vec<Vec<u32>>,
     /// The offload hints of the calls of the records.
     pub hints: Vec<Hint>,
 }

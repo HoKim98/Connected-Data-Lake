@@ -2,14 +2,14 @@
 //! operand ring the card replays for the device operations of the record.
 //!
 //! A bulk memory operation becomes a `DMA_W` over the transfer engine and its
-//! `WAIT`. An array, a matrix or the exponential becomes the `SETSFR` words of
-//! its register plan, a `LOADSFR` of the Main image, an `EXEC` of the unit the
-//! family runs on, and a `WAIT` of that EXEC. The image a run answers holds
+//! `WAIT`. The engine of an extension function becomes the `SETSFR` words of
+//! its register plan, a `LOADSFR` of the Main image, an `EXEC` of the unit its
+//! function runs on, and a `WAIT` of that EXEC. The image a run answers holds
 //! the command words first and the operand words after, each little endian,
 //! behind the count of each ring.
 
 use ::alloc::vec::Vec;
-use ::polytime_core::ir::{Gemm, Instruction, Register};
+use ::polytime_core::ir::{Instruction, Register};
 
 use crate::{
     arch::Arch,
@@ -17,6 +17,7 @@ use crate::{
         DMA_EMPTY, MAIN_BYTES, MAIN_SFR, MAIN_STRIDE, OPCODE_DMA, OPCODE_EXEC,
         OPCODE_LOAD, OPCODE_SET, OPCODE_WAIT, WAIT_DMA, WAIT_EXEC, WORD_WIDTH,
     },
+    extension::Engine,
 };
 
 /// The command and operand rings of a record under construction.
@@ -29,12 +30,24 @@ struct Schedule {
     offset: u64,
 }
 
-/// Answers the command image of `body` on `arch`: the count of each ring, the
+/// Answers the command image of `body` and of `engine`, the engine of the
+/// extension function a record holds, on `arch`: the count of each ring, the
 /// command words and the operand words.
-pub(crate) fn image(arch: Arch, body: &[Instruction]) -> Vec<u8> {
+pub(crate) fn image(
+    arch: Arch,
+    body: &[Instruction],
+    engine: Option<&Engine>,
+) -> Vec<u8> {
     let mut schedule = Schedule::default();
     for instruction in body {
         schedule.encode(arch, instruction);
+    }
+    if let Some(Engine {
+        function,
+        parameters,
+    }) = engine
+    {
+        schedule.unit(arch, function.mask(arch), parameters);
     }
     let mut image = Vec::new();
     // a record of base families alone runs on the PE core and writes no rows
@@ -65,51 +78,6 @@ impl Schedule {
             }
             Instruction::MemoryFill { to, value, length } => {
                 self.transfer(arch, &[to, value, length]);
-            }
-            Instruction::Exp { to, from } => {
-                self.unit(arch, arch.vector_mask(), &[to, from]);
-            }
-            Instruction::Map {
-                to, from, count, ..
-            } => {
-                self.unit(arch, arch.vector_mask(), &[to, from, count]);
-            }
-            Instruction::Zip {
-                to, a, b, count, ..
-            } => {
-                self.unit(arch, arch.vector_mask(), &[to, a, b, count]);
-            }
-            Instruction::Reduce {
-                to, from, count, ..
-            } => {
-                self.unit(arch, arch.vector_mask(), &[to, from, count]);
-            }
-            Instruction::Dot { to, a, b, count } => {
-                self.unit(arch, arch.vector_mask(), &[to, a, b, count]);
-            }
-            Instruction::Axpy { alpha, x, y, count } => {
-                self.unit(arch, arch.vector_mask(), &[alpha, x, y, count]);
-            }
-            Instruction::Softmax {
-                to, from, count, ..
-            } => {
-                self.unit(arch, arch.vector_mask(), &[to, from, count]);
-            }
-            Instruction::Gemm(ref gemm) => {
-                let Gemm {
-                    rows,
-                    columns,
-                    depth,
-                    a,
-                    b,
-                    c,
-                    ..
-                } = *gemm;
-                let plan = [
-                    rows, columns, depth, a.address, a.stride, b.address,
-                    b.stride, c.address, c.stride,
-                ];
-                self.unit(arch, arch.matrix_mask(), &plan);
             }
             _ => {}
         }

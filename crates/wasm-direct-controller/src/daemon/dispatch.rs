@@ -49,6 +49,14 @@ enum Call {
     Wake,
     Login(User),
     Identity(User),
+    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계."
+    // "상대방이 나와 같은 버전을 사용하고 있으므로 호환성을 챙겨야 할
+    // 이유가 전혀 없음을 항상 가정한다."
+    // Same-account controllers identify each other through the account
+    // credential the generic relay already matched. This probe names that
+    // account directly, without a federated access token.
+    #[cfg(feature = "relay")]
+    RelayIdentity(String),
     #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     Drag {
         user: User,
@@ -173,6 +181,26 @@ impl Host for Local<'_> {
                         return Err(ErrorKind::NotFound.into());
                     }
                     serde_json::to_value(state.identity.info().await)?
+                }
+                // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬
+                // 컨트롤러에서 한다." The relay bucket already proved the
+                // caller shares this account. A registered account credential
+                // yields the public identity; any other bearer stays unknown
+                // and returns to the federated account owner.
+                #[cfg(feature = "relay")]
+                Call::RelayIdentity(token) => {
+                    let subject = token.clone();
+                    let registered = state
+                        .ledger
+                        .read(move |ledger| {
+                            Ok(ledger.relay_registered(&subject))
+                        })
+                        .await?;
+                    if registered {
+                        serde_json::to_value(state.identity.info().await)?
+                    } else {
+                        Value::Null
+                    }
                 }
                 #[cfg(all(
                     feature = "desktop",
@@ -306,6 +334,23 @@ pub fn wasm_direct_controller_dispatch(
             value["arch"] = json!(crate::platform::ARCH);
             value["controllerId"] = json!(request.controller);
             return Ok(serde_json::to_vec(&value)?);
+        }
+        // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS
+        // 중계." "상대방이 나와 같은 버전을 사용하고 있으므로 호환성을
+        // 챙겨야 할 이유가 전혀 없음을 항상 가정한다."
+        // The generic relay forwards this identity probe only inside the
+        // account's token bucket, so the account credential itself names the
+        // caller. A federated access token instead carries no registered
+        // account here and continues to its own account owner below.
+        #[cfg(feature = "relay")]
+        if request.method == consts::GET
+            && request.path == crate::relay::tunnel::consts::IDENTITY_PATH
+        {
+            let value =
+                call(host, Call::RelayIdentity(request.token.clone())).await?;
+            if !value.is_null() {
+                return Ok(serde_json::to_vec(&value)?);
+            }
         }
         let user: User = serde_json::from_value(
             call(

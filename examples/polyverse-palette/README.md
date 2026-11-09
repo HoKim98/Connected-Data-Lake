@@ -53,7 +53,7 @@ pub async fn palette() -> Result<()> {
 
 ## 4. 화면에 표시하기
 
-runner는 `wasm-direct run --gui --gui-color rgba`로 Polyverse 창을 엽니다. 각 픽셀의 계산을 맡을 machine은 polytime placement가 고릅니다.
+runner는 `wasm-direct run --gui`로 Polyverse 창을 엽니다. `polyasm_entry`는 `Color`를 호출자가 준 주소에 쓰므로, 창은 그 주소의 네 채널로 픽셀을 칠합니다. 각 픽셀의 계산을 맡을 machine은 polytime placement가 고릅니다.
 
 ## Rust runner
 

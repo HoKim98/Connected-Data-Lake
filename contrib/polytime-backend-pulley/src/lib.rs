@@ -5,7 +5,8 @@
 //! parameters at zero. The backend asks the placement for the machine of each
 //! record with the attributes the guard establishes, puts every question of
 //! each record to the guard, and writes each record as one Pulley function,
-//! each complex instruction through the base instructions of its default body.
+//! each bulk move of linear memory through the instructions of its default
+//! body.
 //! The run then steps the bytecode from the entry. A record steps on the
 //! environment of the machine its placement picks, a record the placement
 //! leaves to the stepping form steps on the environment of its caller, and an

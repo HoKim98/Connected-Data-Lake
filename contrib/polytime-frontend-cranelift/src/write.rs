@@ -22,8 +22,8 @@ use ::cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Bytes, Gemm, Instruction, Label, Program, Record, Register,
-        Type, Unary, Value,
+        Access, Bytes, Instruction, Label, Program, Record, Register, Type,
+        Unary, Value,
     },
 };
 use ::wasm_direct_core::error::bail;
@@ -536,22 +536,6 @@ fn row(instruction: &Instruction) -> Option<Row> {
         }
         Instruction::GlobalSet { global, from } => {
             Some(("global_set", vec![index(global)], vec![from], None))
-        }
-        Instruction::Gemm(Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        }) => {
-            let mut registers = vec![rows, columns, depth];
-            for matrix in [a, b, c] {
-                registers.extend([matrix.address, matrix.stride]);
-            }
-            let ordinals = vec![crate::ordinal(&TYPES, element)];
-            Some(("gemm", ordinals, registers, None))
         }
         _ => crate::encode(instruction),
     }

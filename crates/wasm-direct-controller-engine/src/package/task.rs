@@ -1,4 +1,5 @@
-//! The elevated installer registers the controller's elevated logon start.
+//! The elevated installer registers the controller's elevated logon start,
+//! and every unelevated resident start hands off to that registration.
 //!
 //! 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
 //! 트레이 아이콘을 가져야 한다."
@@ -8,6 +9,7 @@
 //! 하라."
 
 use super::consts;
+use alloc::vec::Vec;
 use core::{ffi::c_void, ptr::null_mut};
 use wasm_direct_core::{
     error::{Error, ErrorKind},
@@ -17,7 +19,7 @@ use windows_sys::core::GUID;
 
 // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
 // 극도로 높은 경우 외엔 예외는 없다." Task Scheduler registration is a COM
-// apartment call sequence that Windows resolves inside this elevated process.
+// apartment call sequence that Windows resolves inside the calling process.
 #[link(name = "ole32")]
 unsafe extern "system" {
     fn CoInitializeEx(reserved: *mut c_void, model: u32) -> i32;
@@ -37,18 +39,17 @@ unsafe extern "system" {
     fn SysFreeString(value: *const u16);
 }
 
-type Object = *mut c_void;
+pub(super) type Object = *mut c_void;
 
 #[repr(C)]
-struct Unknown {
+pub(super) struct Unknown {
     query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> i32,
     _add_ref: unsafe extern "system" fn(Object) -> u32,
     release: unsafe extern "system" fn(Object) -> u32,
 }
 
 // ITaskService: the folder accessor opens the member block above IDispatch,
-// and the running-task, task-factory and connected-state members precede
-// Connect.
+// and the running-task and task-factory members precede Connect.
 #[repr(C)]
 struct Service {
     base: Unknown,
@@ -64,13 +65,15 @@ struct Service {
     ) -> i32,
 }
 
-// ITaskFolder: the registration accessor follows the task-removal accessor,
-// and the removal accessor follows the folder and task getters.
+// ITaskFolder: the task accessor follows the folder members, and the removal
+// and registration accessors follow the task collection accessor.
 #[repr(C)]
 struct Folder {
     base: Unknown,
     _dispatch: [*const c_void; consts::DISPATCH_METHODS],
-    _folder: [*const c_void; consts::FOLDER_METHODS_BEFORE_DELETE],
+    _folder: [*const c_void; consts::FOLDER_METHODS_BEFORE_GET_TASK],
+    get_task: unsafe extern "system" fn(Object, *const u16, *mut Object) -> i32,
+    _tasks: *const c_void,
     delete_task: unsafe extern "system" fn(Object, *const u16, i32) -> i32,
     register_task: unsafe extern "system" fn(
         Object,
@@ -112,13 +115,14 @@ impl Variant {
     };
 }
 
-struct Com {
+pub(super) struct Com {
     owned: bool,
 }
 
 impl Com {
-    fn open() -> Result<Self> {
-        let status = unsafe { CoInitializeEx(null_mut(), consts::MULTITHREADED) };
+    pub(super) fn open() -> Result<Self> {
+        let status =
+            unsafe { CoInitializeEx(null_mut(), consts::COM_MULTITHREADED) };
         if status == consts::CHANGED_MODE {
             return Ok(Self { owned: false });
         }
@@ -136,10 +140,10 @@ impl Drop for Com {
 }
 
 // The counted UTF-16 value Windows copies before every COM string parameter.
-struct Text(*mut u16);
+pub(super) struct Text(pub(super) *mut u16);
 
 impl Text {
-    fn new(value: &str) -> Result<Self> {
+    pub(super) fn new(value: &str) -> Result<Self> {
         let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
         let pointer = unsafe { SysAllocString(wide.as_ptr()) };
         if pointer.is_null() {
@@ -155,28 +159,28 @@ impl Drop for Text {
     }
 }
 
-struct Interface(Object);
+pub(super) struct Interface(pub(super) Object);
 
 impl Interface {
-    fn owned(pointer: Object) -> Result<Self> {
+    pub(super) fn owned(pointer: Object) -> Result<Self> {
         if pointer.is_null() {
             return Err(ErrorKind::InvalidData.into());
         }
         Ok(Self(pointer))
     }
 
-    unsafe fn table<T>(&self) -> &T {
+    pub(super) unsafe fn table<T>(&self) -> &T {
         unsafe { &**self.0.cast::<*const T>() }
     }
 
-    fn create() -> Result<Self> {
+    pub(super) fn create(class: &GUID, interface: &GUID) -> Result<Self> {
         let mut instance = null_mut();
         check(unsafe {
             CoCreateInstance(
-                &consts::TASK_SCHEDULER_CLSID,
+                class,
                 null_mut(),
                 consts::INPROC_SERVER,
-                &consts::TASK_SERVICE_IID,
+                interface,
                 &mut instance,
             )
         })?;
@@ -190,7 +194,7 @@ impl Drop for Interface {
     }
 }
 
-fn check(status: i32) -> Result<()> {
+pub(super) fn check(status: i32) -> Result<()> {
     if status < 0 {
         return Err(Error::from_raw_os_error(status));
     }
@@ -199,7 +203,10 @@ fn check(status: i32) -> Result<()> {
 
 fn root() -> Result<(Com, Interface, Interface)> {
     let com = Com::open()?;
-    let service = Interface::create()?;
+    let service = Interface::create(
+        &consts::TASK_SCHEDULER_CLSID,
+        &consts::TASK_SERVICE_IID,
+    )?;
     let empty = Variant::EMPTY;
     check(unsafe {
         (service.table::<Service>().connect)(
@@ -215,13 +222,34 @@ fn root() -> Result<(Com, Interface, Interface)> {
     Ok((com, service, folder))
 }
 
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고" The registered task
+// starts its action in the interactive session with its registered run level.
+fn start(registered: &Interface) -> Result<()> {
+    let empty = Variant::EMPTY;
+    let mut running = null_mut();
+    check(unsafe {
+        (registered.table::<Registered>().run)(
+            registered.0,
+            &empty,
+            &mut running,
+        )
+    })?;
+    if !running.is_null() {
+        drop(Interface::owned(running)?);
+    }
+    Ok(())
+}
+
 // 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이 있어야
 // 한다." The logon task launches the packaged app's execution alias with the
 // highest run level, so each interactive logon starts one elevated resident.
-pub fn register(run: bool) -> Result<()> {
+pub fn register(arguments: &str, run: bool) -> Result<()> {
     let (_com, _service, folder) = root()?;
     let name = Text::new(consts::TASK_NAME)?;
-    let document = Text::new(consts::TASK_DOCUMENT)?;
+    let document = Text::new(
+        &[consts::TASK_DOCUMENT_HEAD, arguments, consts::TASK_DOCUMENT_TAIL]
+            .concat(),
+    )?;
     let empty = Variant::EMPTY;
     let mut registered = null_mut();
     check(unsafe {
@@ -241,20 +269,22 @@ pub fn register(run: bool) -> Result<()> {
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고" The immediate start
     // takes the same elevated logon path, so installation leaves one resident.
     if run {
-        let mut running = null_mut();
-        check(unsafe {
-            (registered.table::<Registered>().run)(
-                registered.0,
-                &empty,
-                &mut running,
-            )
-        })?;
-        if !running.is_null() {
-            let running = Interface::owned(running)?;
-            drop(running);
-        }
+        start(&registered)?;
     }
     Ok(())
+}
+
+// 교시: "가능하면 관리자 권한 승인 창을 띄우는 일이 없거나 최소화되도록
+// 하라." An unelevated start runs the registered elevated logon start, so the
+// resident receives the full token without a consent window.
+pub fn run() -> Result<()> {
+    let (_com, _service, folder) = root()?;
+    let name = Text::new(consts::TASK_NAME)?;
+    let mut registered = null_mut();
+    check(unsafe {
+        (folder.table::<Folder>().get_task)(folder.0, name.0, &mut registered)
+    })?;
+    start(&Interface::owned(registered)?)
 }
 
 // 교시: "삭제(초기화 포함) 시에는 Microsoft 가 정의한 데이터 디렉토리 등

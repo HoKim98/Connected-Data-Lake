@@ -7,7 +7,7 @@
 //! ahead of the call, and the answers come back through it. A record enters
 //! at a prologue past its body, which writes zero into every slot of its
 //! frame, takes its parameters from the area of its caller and jumps to its
-//! body. Each complex instruction becomes the base instructions of its
+//! body. Each bulk move of linear memory becomes the instructions of its
 //! default body.
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
@@ -40,6 +40,10 @@ use crate::consts::{
 /// The encoder of a Pulley comparison of two `f` registers into an `x`
 /// register.
 pub(crate) type Comparison = fn(&mut Vec<u8>, XReg, FReg, FReg);
+
+/// The encoders of a Pulley conversion to 32 and to 64 bits, each from 32 and
+/// from 64 bits.
+pub(crate) type Conversion<D, S> = [[Encoder<D, S>; 2]; 2];
 
 /// The encoder of a Pulley operation from one operand into another.
 pub(crate) type Encoder<D, S> = fn(&mut Vec<u8>, D, S);
@@ -107,7 +111,7 @@ impl<'a> Writer<'a> {
             self.raise(each.index);
         }
         // The first pass raises the fresh names above every name of the
-        // record, and the second writes each complex instruction over them.
+        // record, and the second writes each bulk move over them.
         for _ in 0..2 {
             self.code.truncate(start.0);
             self.calls.truncate(start.1);
@@ -314,9 +318,9 @@ impl<'a> Writer<'a> {
     }
 }
 
-/// Writes each base instruction as Pulley operations over the slots of its
-/// registers; each complex instruction keeps its default body, which expands
-/// it into base instructions.
+/// Writes each instruction as Pulley operations over the slots of its
+/// registers; each bulk move of linear memory keeps its default body, which
+/// expands it into the other instructions.
 impl Emitter for Writer<'_> {
     fn register(&mut self, ty: Type) -> Register {
         let index = self.above;

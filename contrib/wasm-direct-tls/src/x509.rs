@@ -3,7 +3,9 @@
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
-use crate::consts::scheme::{ECDSA_P256_SHA256, ECDSA_P384_SHA384};
+use crate::consts::scheme::{
+    ECDSA_P256_SHA256, ECDSA_P384_SHA384, ECDSA_P521_SHA512,
+};
 use crate::consts::x509::{
     CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS,
 };
@@ -100,6 +102,8 @@ enum KeyKind {
     P256,
     /// An ECDSA key on P-384.
     P384,
+    /// An ECDSA key on P-521.
+    P521,
 }
 
 /// The checksum and padding a signature uses.
@@ -121,6 +125,8 @@ pub enum SignatureKind {
     EcdsaSha256,
     /// ECDSA with SHA-384.
     EcdsaSha384,
+    /// ECDSA with SHA-512.
+    EcdsaSha512,
 }
 
 /// A parsed certificate borrowing its encoding.
@@ -410,7 +416,10 @@ impl<'a> Certificate<'a> {
         signature: &[u8],
     ) -> Result<()> {
         let key_kind = self.key_kind.ok_or_else(|| {
-            error!(Unsupported, "the check requires an RSA, P-256 or P-384 key")
+            error!(
+                Unsupported,
+                "the check requires an RSA, P-256, P-384 or P-521 key"
+            )
         })?;
         let key = self.key;
         let accepted = match (key_kind, kind) {
@@ -456,11 +465,17 @@ impl<'a> Certificate<'a> {
             (KeyKind::P256, SignatureKind::EcdsaSha384) => {
                 ecdsa_accepts!(p256, key, &Sha384::digest(message), signature)
             }
+            (KeyKind::P256, SignatureKind::EcdsaSha512) => {
+                ecdsa_accepts!(p256, key, &Sha512::digest(message), signature)
+            }
             (KeyKind::P384, SignatureKind::EcdsaSha256) => {
                 ecdsa_accepts!(p384, key, &Sha256::digest(message), signature)
             }
             (KeyKind::P384, SignatureKind::EcdsaSha384) => {
                 ecdsa_accepts!(p384, key, &Sha384::digest(message), signature)
+            }
+            (KeyKind::P384, SignatureKind::EcdsaSha512) => {
+                ecdsa_accepts!(p384, key, &Sha512::digest(message), signature)
             }
             _ => bail!(PermissionDenied, "the key and the signature disagree"),
         };
@@ -483,6 +498,7 @@ impl<'a> Certificate<'a> {
         match self.key_kind {
             Some(KeyKind::P256) => Some((ECDSA_P256_SHA256, self.key)),
             Some(KeyKind::P384) => Some((ECDSA_P384_SHA384, self.key)),
+            Some(KeyKind::P521) => Some((ECDSA_P521_SHA512, self.key)),
             _ => None,
         }
     }
@@ -570,6 +586,8 @@ fn key_kind(oid: &[u8], parameters: &[u8]) -> Result<KeyKind> {
                 }
                 // secp384r1
                 [0x2b, 0x81, 0x04, 0x00, 0x22] => Ok(KeyKind::P384),
+                // secp521r1
+                [0x2b, 0x81, 0x04, 0x00, 0x23] => Ok(KeyKind::P521),
                 _ => bail!(Unsupported, "the certificate names another curve"),
             }
         }
@@ -628,6 +646,10 @@ fn signature_kind(
         // ecdsa-with-SHA384
         [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03] => {
             Ok(Some(SignatureKind::EcdsaSha384))
+        }
+        // ecdsa-with-SHA512
+        [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04] => {
+            Ok(Some(SignatureKind::EcdsaSha512))
         }
         _ => Ok(None),
     }

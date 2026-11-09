@@ -9,10 +9,12 @@
 //! As a target it writes PolyASM IR as one unit of C: the record of ordinal
 //! `k` as the function `r<k>`, the import of ordinal `k` as the declaration
 //! `h<k>`, the global of ordinal `k` as `g<k>` of address space 1, each
-//! register as a local of its type, and each access of linear memory through
-//! the address its register holds. The frontend keeps that C code, reads it
-//! back through Clang, and hands the program to the backend, whose machines
-//! are the target.
+//! register as a local of its type, each access of linear memory through the
+//! address its register holds, and the record of an extension function as a
+//! weak function. The frontend keeps that C code, reads it back through
+//! Clang, keeps the identity of each extension function beside the name of
+//! its record, and hands the program to the backend, whose machines are the
+//! target.
 
 mod consts;
 mod write;
@@ -141,6 +143,7 @@ fn restore(program: &Program, read: Program) -> Result<Program> {
             }
         }
         record.name.clone_from(&each.name);
+        record.extension.clone_from(&each.extension);
         *each = record;
     }
     Ok(answer)

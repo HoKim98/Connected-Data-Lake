@@ -345,12 +345,14 @@ fn step(state: &mut State, instruction: &Instruction) {
         | Instruction::Load { to, .. }
         | Instruction::Atomic { to, .. }
         | Instruction::Exchange { to, .. }
+        | Instruction::Notify { to, .. }
+        | Instruction::Wait { to, .. }
         | Instruction::GlobalGet { to, .. }
         | Instruction::MemorySize { to }
         | Instruction::MemoryGrow { to, .. }
-        | Instruction::Exp { to, .. }
-        | Instruction::Reduce { to, .. }
-        | Instruction::Dot { to, .. } => (from_ref(to), None),
+        | Instruction::TableGet { to, .. }
+        | Instruction::TableSize { to, .. }
+        | Instruction::TableGrow { to, .. } => (from_ref(to), None),
         _ => return,
     };
     for each in written {

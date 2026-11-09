@@ -62,11 +62,19 @@ pub struct Accounts {
     pub links: Vec<Link>,
 }
 
+// 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.
+// 이 정보는 로컬 컨트롤러에 있다."
+// The console sign-in leaves its refresh token in the account link so the
+// local controller mints its own peer access tokens, which peers validate
+// against the realm keys. The derivable account subject stays the public
+// relay identity, never the peer authority.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Link {
     pub provider_id: String,
     pub user: User,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]

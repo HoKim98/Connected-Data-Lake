@@ -61,6 +61,7 @@ machine-sources = [
     "polytime/frontend-llvm",
 ]
 machine-targets = [
+    "dep:polylogy-graph",
     "dep:polytime",
     "polytime/backend-aot",
     "polytime/frontend-polyasm",
@@ -81,7 +82,12 @@ machine-targets = [
     "polytime/plugin-loops",
 ]
 npu = ["dylib-polytime", "wasm-direct-dylib-polytime/npu"]
-polyverse = ["machine-targets"]
+polyverse = [
+    "dep:polyasm-format",
+    "dep:polylogy-graph",
+    "dep:polyverse",
+    "machine-targets",
+]
 runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
 runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]
 
@@ -199,7 +205,10 @@ serde-json = { workspace = true, features = ["std"] }
 wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
 
 # Polytime
+polyasm-format = { workspace = true, optional = true }
+polylogy-graph = { workspace = true, optional = true }
 polytime = { workspace = true, optional = true }
+polyverse = { workspace = true, optional = true, features = ["window"] }
 wasm-direct-dylib-polytime = { workspace = true, optional = true, features = [
     "clap",
 ] }

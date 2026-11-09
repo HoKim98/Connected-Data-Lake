@@ -1,6 +1,6 @@
 //! The WGSL spelling of every PolyASM instruction: each instruction writes
 //! its statements into the open case of the function of its record, and each
-//! complex instruction writes the base instructions of its default body.
+//! bulk move of linear memory writes the instructions of its default body.
 
 use ::alloc::{format, string::String, vec::Vec};
 use ::core::fmt::Display;
@@ -19,8 +19,8 @@ use ::wasm_direct_core::{
 
 use crate::{ShaderMachine, consts::BOUNDS_F32};
 
-/// Writes every base instruction as WGSL statements, imports aside, and each
-/// complex instruction through its default body.
+/// Writes every instruction as WGSL statements, imports aside, and each bulk
+/// move of linear memory through its default body.
 impl Emitter for ShaderMachine {
     fn register(&mut self, ty: Type) -> Register {
         self.names.register(ty)

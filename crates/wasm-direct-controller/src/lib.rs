@@ -153,6 +153,8 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
         settings,
         #[cfg(any(windows, target_os = "linux"))]
         None,
+        #[cfg(all(windows, feature = "lifecycle"))]
+        None,
     )))
 }
 
@@ -165,6 +167,7 @@ pub async fn serve(
     #[cfg(any(windows, target_os = "linux"))] listener: Option<
         platform::activation::Activation,
     >,
+    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
         return core::future::pending().await;
@@ -307,6 +310,8 @@ pub async fn serve(
                     listener,
                     #[cfg(feature = "lifecycle")]
                     current,
+                    #[cfg(all(windows, feature = "lifecycle"))]
+                    adoption,
                 ))
                 .await;
                 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."

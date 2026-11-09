@@ -46,6 +46,12 @@ struct Options {
     // 환경을 구축할 수 있다."
     #[arg(long, env = consts::ENV_UPDATE_SECONDS)]
     update_secs: Option<u64>,
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    // The resident this process succeeds hands its mounts over here.
+    #[cfg(all(windows, feature = "lifecycle"))]
+    #[arg(long, env = consts::ENV_ADOPT, hide = true)]
+    adopt: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -201,6 +207,16 @@ async fn run(options: Options) -> Result<()> {
         platform::activation::bind(options.listen).await?
     } else {
         None
+    };
+    // 교시: "가능하면 관리자 권한 승인 창을 띄우는 일이 없거나 최소화되도록
+    // 하라." The Start menu entry, the startup task and a return after Stop
+    // reach the resident through the elevated logon start.
+    #[cfg(all(windows, feature = "lifecycle"))]
+    let listener = match listener {
+        Some(activation) => {
+            platform::activation::handoff(activation, options.listen).await?
+        }
+        None => None,
     };
     #[cfg(any(windows, target_os = "linux"))]
     let active = resident && listener.is_none();
@@ -405,6 +421,8 @@ async fn run(options: Options) -> Result<()> {
                 settings,
                 #[cfg(any(windows, target_os = "linux"))]
                 listener,
+                #[cfg(all(windows, feature = "lifecycle"))]
+                options.adopt,
             ))
             .await
         }

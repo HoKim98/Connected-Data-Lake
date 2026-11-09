@@ -5,36 +5,43 @@
 //! `rdx`, `xmm0` and `xmm1`, applies the x86-64 instructions of its operation
 //! and stores the answer into the slot of its target. Linear memory lies at
 //! `r15`, each guest address passes through `rsi`, and the state lies at
-//! `r14`. A complex instruction, a global, the growth of linear memory and an
-//! import call the engine entry with the record and the ticket of the
-//! instruction. The code reaches the second level of x86-64, whose SSE4.1
-//! rounds floats and whose POPCNT counts bits.
+//! `r14`. A bulk move of linear memory, a global, the growth of linear memory
+//! and an import call the engine entry with the record and the ticket of the
+//! instruction, and the record of an extension function the machine
+//! accelerates calls the entry of its engine with the record. The code
+//! reaches the second level of x86-64, whose SSE4.1 rounds floats and whose
+//! POPCNT counts bits.
 
 use ::alloc::{vec, vec::Vec};
 use ::polytime_core::{
     Result,
     consts::PAGE,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Gemm, Instruction,
-        Label, Register, Type, Unary, Value,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Extension,
+        Instruction, Label, Record, Register, Type, Unary, Value,
     },
     machine::Emitter,
 };
-use ::wasm_direct_core::{error::bail, primitive::ShortPrimitive};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{ShortPrimitive, U64Primitive},
+};
 
 use crate::{
     HostMachine,
     consts::{
-        A, AE, B, BE, BYTES, E, ENTRIES, G, GE, L, LE, MEMORY, NE, NP, P, R14,
-        R15, RAX, RBX, RCX, RDI, RDX, RECORDS, REGISTERS, RSI, S, SERVE, WORDS,
-        XMM0, XMM1,
+        A, AE, B, BE, BYTES, E, ENTRIES, EXTEND, G, GE, L, LE, MEMORY, NE, NP,
+        P, R14, R15, RAX, RBX, RCX, RDI, RDX, RECORDS, REGISTERS, RSI, S,
+        SERVE, WORDS, XMM0, XMM1,
     },
     engine,
+    extension::{Engine, Function},
     text::{Operand, Target, field},
 };
 
 /// Writes every instruction as x86-64 code over the frame of the open record,
-/// each complex instruction through the engines of the machine.
+/// each bulk move of linear memory and each extension function the machine
+/// accelerates through the engines of the machine.
 impl Emitter for HostMachine {
     fn register(&mut self, ty: Type) -> Register {
         let index = self.text.registers;
@@ -589,113 +596,35 @@ impl Emitter for HostMachine {
         self.serve(Instruction::MemoryFill { to, value, length })
     }
 
-    fn emit_exp(&mut self, to: Register, from: Register) -> Result<()> {
-        if !to.ty.float() {
-            bail!(InvalidData, "Exp lies outside {:?}", to.ty)
+    fn emit_extension(
+        &mut self,
+        extension: &Extension,
+        record: &Record,
+    ) -> Result<()> {
+        let Some(function) = Function::of(extension) else {
+            let Extension { namespace, name } = extension;
+            bail!(Unsupported, "{namespace}.{name} lies outside this machine")
+        };
+        let Some(ordinal) = self.open else {
+            bail!(InvalidInput, "an extension arrives outside a record")
+        };
+        let results: Vec<_> =
+            record.results.iter().map(|&ty| self.register(ty)).collect();
+        for &register in record.parameters.iter().chain(&results) {
+            self.slot(register)?;
         }
-        self.serve(Instruction::Exp { to, from })
-    }
-
-    fn emit_map(
-        &mut self,
-        op: Unary,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
-    ) -> Result<()> {
-        if !engine::spells_unary(op, element) {
-            bail!(InvalidData, "{op:?} lies outside {element:?}")
-        }
-        self.serve(Instruction::Map {
-            op,
-            element,
-            to,
-            from,
-            count,
-        })
-    }
-
-    fn emit_zip(
-        &mut self,
-        op: Binary,
-        element: Type,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    ) -> Result<()> {
-        if !engine::spells_binary(op, element) {
-            bail!(InvalidData, "{op:?} lies outside {element:?}")
-        }
-        self.serve(Instruction::Zip {
-            op,
-            element,
-            to,
-            a,
-            b,
-            count,
-        })
-    }
-
-    fn emit_reduce(
-        &mut self,
-        op: Binary,
-        to: Register,
-        from: Register,
-        count: Register,
-    ) -> Result<()> {
-        if !engine::spells_binary(op, to.ty) {
-            bail!(InvalidData, "{op:?} lies outside {:?}", to.ty)
-        }
-        self.serve(Instruction::Reduce {
-            op,
-            to,
-            from,
-            count,
-        })
-    }
-
-    fn emit_dot(
-        &mut self,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    ) -> Result<()> {
-        self.serve(Instruction::Dot { to, a, b, count })
-    }
-
-    fn emit_axpy(
-        &mut self,
-        alpha: Register,
-        x: Register,
-        y: Register,
-        count: Register,
-    ) -> Result<()> {
-        self.serve(Instruction::Axpy { alpha, x, y, count })
-    }
-
-    fn emit_gemm(&mut self, gemm: &Gemm) -> Result<()> {
-        self.serve(Instruction::Gemm(*gemm))
-    }
-
-    fn emit_softmax(
-        &mut self,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
-    ) -> Result<()> {
-        if !element.float() {
-            bail!(InvalidData, "Softmax lies outside {element:?}")
-        }
-        self.serve(Instruction::Softmax {
-            element,
-            to,
-            from,
-            count,
-        })
+        self.text.engine = Some(Engine {
+            function,
+            parameters: record.parameters.clone(),
+            results: results.clone(),
+        });
+        // mov rdi, r14; mov rsi, rbx; mov edx, record; call [r14 + extend]
+        self.text.op(&[], true, &[0x89], R14, self::reg(RDI));
+        self.text.op(&[], true, &[0x89], RBX, self::reg(RSI));
+        self.text.constant(RDX, ordinal.to_u64());
+        self.text.op(&[], false, &[0xff], 2, field(EXTEND));
+        self.resume();
+        self.emit_return(&results)
     }
 }
 
@@ -1167,13 +1096,16 @@ pub(crate) fn names(instruction: &Instruction) -> (Vec<Register>, Vec<Label>) {
         Instruction::Label(_)
         | Instruction::Jump(_)
         | Instruction::Trap
-        | Instruction::Fence => Vec::new(),
+        | Instruction::Fence
+        | Instruction::DataDrop { .. }
+        | Instruction::ElemDrop { .. } => Vec::new(),
         Instruction::Branch { condition: a, .. }
         | Instruction::Switch { index: a, .. }
         | Instruction::Const { to: a, .. }
         | Instruction::GlobalGet { to: a, .. }
         | Instruction::GlobalSet { from: a, .. }
-        | Instruction::MemorySize { to: a } => vec![a],
+        | Instruction::MemorySize { to: a }
+        | Instruction::TableSize { to: a, .. } => vec![a],
         Instruction::Call {
             ref arguments,
             ref results,
@@ -1193,8 +1125,13 @@ pub(crate) fn names(instruction: &Instruction) -> (Vec<Register>, Vec<Label>) {
         Instruction::Move { to: a, from: b }
         | Instruction::Unary { to: a, from: b, .. }
         | Instruction::Convert { to: a, from: b, .. }
-        | Instruction::Exp { to: a, from: b }
         | Instruction::MemoryGrow { to: a, pages: b }
+        | Instruction::TableGet {
+            to: a, index: b, ..
+        }
+        | Instruction::TableSet {
+            index: a, from: b, ..
+        }
         | Instruction::Load {
             to: a,
             access: Access { address: b, .. },
@@ -1226,19 +1163,36 @@ pub(crate) fn names(instruction: &Instruction) -> (Vec<Register>, Vec<Label>) {
             value: b,
             length: c,
         }
-        | Instruction::Map {
+        | Instruction::MemoryInit {
+            to: a,
+            from: b,
+            length: c,
+            ..
+        }
+        | Instruction::Notify {
+            to: a,
+            access: Access { address: b, .. },
+            count: c,
+        }
+        | Instruction::TableGrow {
+            to: a,
+            value: b,
+            count: c,
+            ..
+        }
+        | Instruction::TableFill {
+            to: a,
+            value: b,
+            count: c,
+            ..
+        }
+        | Instruction::TableCopy {
             to: a,
             from: b,
             count: c,
             ..
         }
-        | Instruction::Reduce {
-            to: a,
-            from: b,
-            count: c,
-            ..
-        }
-        | Instruction::Softmax {
+        | Instruction::TableInit {
             to: a,
             from: b,
             count: c,
@@ -1256,37 +1210,12 @@ pub(crate) fn names(instruction: &Instruction) -> (Vec<Register>, Vec<Label>) {
             expected: c,
             replacement: d,
         }
-        | Instruction::Zip {
+        | Instruction::Wait {
             to: a,
-            a: b,
-            b: c,
-            count: d,
-            ..
-        }
-        | Instruction::Dot {
-            to: a,
-            a: b,
-            b: c,
-            count: d,
-        }
-        | Instruction::Axpy {
-            alpha: a,
-            x: b,
-            y: c,
-            count: d,
+            access: Access { address: b, .. },
+            expected: c,
+            timeout: d,
         } => vec![a, b, c, d],
-        Instruction::Gemm(Gemm {
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-            ..
-        }) => vec![
-            rows, columns, depth, a.address, a.stride, b.address, b.stride,
-            c.address, c.stride,
-        ],
     };
     (registers, labels)
 }

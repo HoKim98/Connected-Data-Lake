@@ -8,10 +8,9 @@ target a record the placement leaves to the card runs on. The crate exposes one
 ## RngdMachine
 
 `RngdMachine` implements `Machine` over `Emitter` and `Environment`. It spells
-float arithmetic, integer division, bulk memory, the exponential, arrays and
-matrices beside the integer base, accelerates bulk memory, the exponential,
-arrays and matrices on its engines, and demands `BOUNDED_MEMORY` and
-`BOUNDED_LOOPS` of every record it takes.
+float arithmetic, integer division and bulk memory beside the integer base,
+accelerates bulk memory on its transfer engine, and demands `BOUNDED_MEMORY`
+and `BOUNDED_LOOPS` of every record it takes.
 
 - `open` names the fresh registers and labels of a record and clears its body.
 - `emit` joins each instruction of a spelled family to the open record whole,
@@ -27,17 +26,14 @@ arrays and matrices on its engines, and demands `BOUNDED_MEMORY` and
   compilation.
 
 A bulk memory operation runs on the transfer engine as a `DMA_W` to the fused
-engines of the cluster and its `WAIT`. An array and the exponential run on the
-vector unit as a `LOADSFR` of the Main image, an `EXEC` of the vector unit mask
-and its `WAIT`. A matrix runs on the DPE as the same rows under the DPE mask.
-The base families run on the PE core.
+engines of the cluster and its `WAIT`. The base families run on the PE core.
 
 ## Inside the crate
 
 | Module     | Content                                                         |
 | ---------- | --------------------------------------------------------------- |
-| `arch`     | the device architectures, RNGD first: slices and EXEC masks     |
-| `consts`   | the families, the TUC opcodes, the EXEC masks and the SFR bases |
+| `arch`     | the device architectures, RNGD first: the PEs of a cluster      |
+| `consts`   | the families, the TUC opcodes and the `DMA_W` words             |
 | `emit`     | the Emitter: each spelled instruction joins the open record     |
 | `schedule` | the TUC command and operand ring of a record's device stages    |
 | `run`      | the run of a record over linear memory and the globals          |

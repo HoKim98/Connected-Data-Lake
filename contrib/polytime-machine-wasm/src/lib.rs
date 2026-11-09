@@ -7,10 +7,12 @@
 //! open structured blocks: a transfer to a later label leaves the blocks up
 //! to it, and a transfer to an earlier label enters a loop that dispatches on
 //! the segment of that label. `MemoryCopy` and `MemoryFill` take the bulk
-//! instructions of linear memory; the array and matrix instructions run loops
-//! of their own, stepping vectors of 128 bits wherever each element keeps the
-//! answer of its default body; and `Exp` expands into the base instructions
-//! of its default body.
+//! instructions of linear memory, and the record of a function of the matrix
+//! set takes its engine: the dot product sums in order, and `axpy` and the
+//! product of two matrices take vectors of 128 bits where their turns stay
+//! apart, each cell summing its depth in order, so every engine answers what
+//! the fallback body answers; a product traps where its shape reaches past
+//! its slices.
 //!
 //! The module imports its environment: function 0 `polytime.absent`, which
 //! the body of each record outside the machine calls; each import of the
@@ -44,7 +46,7 @@ use ::polyasm_format::Bytecode;
 use ::polytime_core::{
     Result,
     ir::{
-        Access, Architecture, Attributes, Families, Gemm, Instruction, Label,
+        Access, Architecture, Attributes, Extension, Instruction, Label,
         Program, Register, Type, Value,
     },
     machine::{Capabilities, Environment, Machine},
@@ -59,9 +61,9 @@ use ::wasmtime::{
 };
 
 use crate::consts::{
-    ABSENT, ACCELERATES, CONSTS, END, FUNCREF, FUNCTION, FUNCTION_KIND,
-    GLOBAL_KIND, HEADER, HOST, MACHINE, MEMORY, MEMORY_KIND, MUTABLE, RETURN,
-    SECTIONS, STUB, VALUES, WIDE,
+    ABSENT, ACCELERATES, CONSTS, END, EXTENSIONS, FUNCREF, FUNCTION,
+    FUNCTION_KIND, GLOBAL_KIND, HEADER, HOST, MACHINE, MEMORY, MEMORY_KIND,
+    MUTABLE, RETURN, SECTIONS, SPELLS, STUB, VALUES, WIDE,
 };
 
 /// The Machine of WebAssembly; `Vec::<u8>::from(&machine)` answers the
@@ -269,16 +271,22 @@ impl Environment for WasmMachine {
     }
 }
 
-/// The WebAssembly target, which spells every family, accelerates the bulk
-/// memory, array and matrix families, and demands zero attributes.
+/// The WebAssembly target, which spells the families of `SPELLS`,
+/// accelerates the bulk memory family and the matrix set, and demands zero
+/// attributes.
 impl Machine for WasmMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            spells: Families::all(),
+            spells: SPELLS,
             accelerates: ACCELERATES,
             demands: Attributes::empty(),
             architecture: Architecture::Wasm,
+            extensions: EXTENSIONS,
         }
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        emit::accelerated(extension).is_some()
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {
@@ -463,15 +471,6 @@ impl Names for Access {
         self.address.above()
     }
 }
-
-impl Names for Gemm {
-    fn above(&self) -> u64 {
-        let sizes = [self.rows, self.columns, self.depth];
-        let matrices = [self.a, self.b, self.c].map(|m| [m.address, m.stride]);
-        sizes.above().max(matrices.as_flattened().above())
-    }
-}
-
 impl Names for Label {
     fn above(&self) -> u64 {
         u64::from(self.0) + 1
@@ -498,12 +497,15 @@ names! {
     Select { to, condition, then, otherwise }, Unary { to, from },
     Binary { to, a, b }, Compare { to, a, b }, Convert { to, from },
     Load { to, access }, Store { from, access }, Atomic { to, access, value },
-    Exchange { to, access, expected, replacement }, Fence, GlobalGet { to },
-    GlobalSet { from }, MemorySize { to }, MemoryGrow { to, pages },
-    MemoryCopy { to, from, length }, MemoryFill { to, value, length },
-    Exp { to, from }, Map { to, from, count }, Zip { to, a, b, count },
-    Reduce { to, from, count }, Dot { to, a, b, count },
-    Axpy { alpha, x, y, count }, Gemm(gemm), Softmax { to, from, count },
+    Exchange { to, access, expected, replacement },
+    Notify { to, access, count }, Wait { to, access, expected, timeout },
+    Fence, GlobalGet { to }, GlobalSet { from }, MemorySize { to },
+    MemoryGrow { to, pages }, MemoryCopy { to, from, length },
+    MemoryFill { to, value, length }, MemoryInit { to, from, length },
+    DataDrop {}, TableGet { to, index }, TableSet { index, from },
+    TableSize { to }, TableGrow { to, value, count },
+    TableFill { to, value, count }, TableCopy { to, from, count },
+    TableInit { to, from, count }, ElemDrop {},
 }
 
 /// Writes the names of every instruction from one row per variant: the
@@ -529,18 +531,14 @@ fn address(instruction: &Instruction) -> Option<Register> {
         Instruction::Load { access, .. }
         | Instruction::Store { access, .. }
         | Instruction::Atomic { access, .. }
-        | Instruction::Exchange { access, .. } => Some(access.address),
+        | Instruction::Exchange { access, .. }
+        | Instruction::Notify { access, .. }
+        | Instruction::Wait { access, .. } => Some(access.address),
         Instruction::MemorySize { to }
         | Instruction::MemoryGrow { to, .. }
         | Instruction::MemoryCopy { to, .. }
         | Instruction::MemoryFill { to, .. }
-        | Instruction::Map { to, .. }
-        | Instruction::Zip { to, .. }
-        | Instruction::Softmax { to, .. }
-        | Instruction::Reduce { from: to, .. }
-        | Instruction::Dot { a: to, .. }
-        | Instruction::Axpy { x: to, .. } => Some(to),
-        Instruction::Gemm(ref gemm) => Some(gemm.a.address),
+        | Instruction::MemoryInit { to, .. } => Some(to),
         _ => None,
     }
 }

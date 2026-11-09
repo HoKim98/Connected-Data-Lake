@@ -205,7 +205,7 @@ impl State {
             #[cfg(feature = "filesystem")]
             Call::FilesExport { location, path, read_only } => {
                 self.files()?.mount(&self.settings, self.ledger.document(user).await?,
-                    user, &location, &path, read_only).await
+                    user, &location, &path, read_only, false).await
             }
             #[cfg(feature = "filesystem")]
             Call::FilesCreate(value) => {

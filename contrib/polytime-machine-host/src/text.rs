@@ -12,8 +12,9 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, U64Primitive},
 };
 
-use crate::consts::{
-    B, LIMIT, MEMORY, R14, R15, RAX, RBX, RDI, REGISTERS, RSP, TRAP,
+use crate::{
+    consts::{B, LIMIT, MEMORY, R14, R15, RAX, RBX, RDI, REGISTERS, RSP, TRAP},
+    extension::Engine,
 };
 
 /// One operand of an instruction.
@@ -52,6 +53,8 @@ pub(crate) struct Text {
     pub(crate) labels: u32,
     /// The instructions the record serves through the engines, by ticket.
     pub(crate) services: Vec<Instruction>,
+    /// The engine of the extension function the record holds.
+    pub(crate) engine: Option<Engine>,
     /// The types of the values the record returns.
     pub(crate) results: Vec<Type>,
     /// The offset of each label the record marks.

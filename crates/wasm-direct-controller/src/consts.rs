@@ -39,6 +39,16 @@ pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
 pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";
 pub const ENV_SUBSYSTEMS: &str = "WASM_DIRECT_CONTROLLER_SUBSYSTEMS";
 pub const ENV_TOKEN: &str = "WASM_DIRECT_TOKEN";
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+#[cfg(windows)]
+pub const ENV_ADOPT: &str = "WASM_DIRECT_CONTROLLER_ADOPT";
+#[cfg(windows)]
+pub(crate) const ARGUMENT_SUBSYSTEMS: &str = "--subsystem";
+#[cfg(windows)]
+pub(crate) const ARGUMENT_ADOPT: &str = "--adopt";
+#[cfg(windows)]
+pub(crate) const COMMAND_DAEMON: &str = "daemon";
 // 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
 // 설치된다."
 pub const STATE_WINDOWS: &str = r"wasm-direct\Data Pond";

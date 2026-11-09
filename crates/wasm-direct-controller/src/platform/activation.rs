@@ -1,8 +1,19 @@
 //! The local listener selects one resident before configuration is loaded.
 
 use core::{net::SocketAddr, time::Duration};
+#[cfg(all(windows, feature = "lifecycle"))]
+use wasm_direct_core::error::Error;
 use wasm_direct_core::{
     builtins, error::ErrorKind, fd::OwnedFd, result::Result,
+};
+#[cfg(all(windows, feature = "lifecycle"))]
+use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    Security::{
+        GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY,
+        TokenElevationType, TokenElevationTypeLimited,
+    },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
 };
 
 pub struct Activation {
@@ -82,4 +93,56 @@ pub async fn bind(address: SocketAddr) -> Result<Option<Activation>> {
             Err(error) => return Err(error),
         }
     }
+}
+
+// 교시: "가능하면 관리자 권한 승인 창을 띄우는 일이 없거나 최소화되도록
+// 하라."
+// 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
+// 제공하는 것에 동의한 것이다."
+// A start holding the filtered half of a split administrator token releases
+// its claim and runs the elevated logon start the installer registered; that
+// start claims the listener, so the one resident holds the full token.
+#[cfg(all(windows, feature = "lifecycle"))]
+pub async fn handoff(
+    activation: Activation,
+    address: SocketAddr,
+) -> Result<Option<Activation>> {
+    if !limited()? {
+        return Ok(Some(activation));
+    }
+    activation.listener.close().await?;
+    if wasm_direct_controller_engine::package::task::run().is_ok() {
+        return Ok(None);
+    }
+    bind(address).await
+}
+
+// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+// Windows reports a limited elevation type only for a filtered token whose
+// elevated counterpart exists.
+#[cfg(all(windows, feature = "lifecycle"))]
+fn limited() -> Result<bool> {
+    let mut token = core::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+        == 0
+    {
+        return Err(Error::last_os_error());
+    }
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    let mut length = 0;
+    let result = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(),
+            core::mem::size_of_val(&kind) as u32,
+            &mut length,
+        )
+    };
+    let error = (result == 0).then(Error::last_os_error);
+    unsafe { CloseHandle(token) };
+    if let Some(error) = error {
+        return Err(error);
+    }
+    Ok(kind == TokenElevationTypeLimited)
 }

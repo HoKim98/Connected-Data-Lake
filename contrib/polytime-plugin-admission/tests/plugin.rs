@@ -84,6 +84,7 @@ fn test_admission_chain() {
     // The rewrite half keeps every program as it stands.
     let record = Record {
         name: "record".into(),
+        extension: None,
         parameters: Vec::new(),
         results: Vec::new(),
         body: vec![Instruction::Trap],

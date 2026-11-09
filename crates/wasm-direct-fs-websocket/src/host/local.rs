@@ -70,7 +70,7 @@ impl Session {
                 connection.namespace.clone(),
             )?;
             let socket = match bounded(10, connect(&connection)).await {
-                Ok(socket) => socket,
+                Ok((socket, _)) => socket,
                 Err(error) => {
                     for socket in sockets {
                         let _ = socket.close().await;

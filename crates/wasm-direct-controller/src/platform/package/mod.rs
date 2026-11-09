@@ -22,12 +22,18 @@ use windows_sys::Win32::{
     Foundation::{APPMODEL_ERROR_NO_PACKAGE, ERROR_SUCCESS},
     Storage::Packaging::Appx::{
         GetCurrentPackageFamilyName, GetCurrentPackageFullName,
-        GetCurrentPackagePath, GetStagedPackagePathByFullName,
+        GetStagedPackagePathByFullName,
     },
+    System::LibraryLoader::GetModuleFileNameW,
 };
 
 pub struct Package {
     pub full_name: String,
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라."
+    // The package version whose folder holds this executable. A successor
+    // resident runs the staged version under the registered identity.
+    pub running: String,
     pub installation: PathBuf,
     pub state: PathBuf,
 }
@@ -83,28 +89,29 @@ impl Package {
             return Err(Error::from_raw_os_error(status as i32));
         }
         let full_name = string(&buffer)?;
-        length = buffer.len() as u32;
-        let status =
-            unsafe { GetCurrentPackagePath(&mut length, buffer.as_mut_ptr()) };
-        if status != ERROR_SUCCESS {
-            return Err(Error::from_raw_os_error(status as i32));
+        // SAFETY: the buffer belongs to this call; NULL names this executable.
+        let count = unsafe {
+            GetModuleFileNameW(
+                core::ptr::null_mut(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+            )
+        } as usize;
+        if count == 0 || count >= buffer.len() {
+            return Err(Error::last_os_error());
         }
-        let installation =
-            PathBuf::try_from(string(&buffer)?.replace('\\', "/"))?;
+        let executable = String::from_utf16(&buffer[..count])
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let (directory, _) =
+            executable.rsplit_once('\\').ok_or(ErrorKind::InvalidData)?;
+        let (_, running) =
+            directory.rsplit_once('\\').ok_or(ErrorKind::InvalidData)?;
         Ok(Some(Self {
+            running: running.into(),
             full_name,
-            installation,
+            installation: PathBuf::try_from(directory.replace('\\', "/"))?,
             state: user::state(&family)?,
         }))
-    }
-
-    pub async fn validate_state(&self) -> Result<()> {
-        // Windows owns the package user's application data directory.
-        let metadata = builtins::fs::statx(&self.state).await?;
-        if !metadata.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
-        }
-        Ok(())
     }
 
     // 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할 수

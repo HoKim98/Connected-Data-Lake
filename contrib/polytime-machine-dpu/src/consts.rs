@@ -117,8 +117,11 @@ pub(crate) const REGION: u32 = 40;
 pub(crate) const SP: u8 = 31;
 
 /// The families the machine spells beside the integer base: every family
-/// apart from `HOST`, since a body reaches the node through its loader alone.
-pub(crate) const SPELLS: Families = Families::all().difference(Families::HOST);
+/// apart from `HOST`, since a body reaches the node through its loader alone,
+/// and apart from the tables, the passive data segments and the waits.
+pub(crate) const SPELLS: Families = Families::all()
+    .difference(Families::HOST.union(Families::TABLE))
+    .difference(Families::SEGMENT.union(Families::WAIT));
 
 /// The bytes of the stack of one run.
 pub(crate) const STACK: usize = 1 << 20;

@@ -1,15 +1,18 @@
 //! The PTX spelling of every PolyASM instruction: each instruction writes its
-//! lines into the open function, and each bulk copy and fill, `Map`, `Zip`,
-//! `Axpy` and `Gemm` writes the function of its site, which the lanes of the
-//! block share.
+//! lines into the open function, and each bulk copy and fill writes the
+//! function of its site, which the lanes of the block share. The record of a
+//! function of the matrix set writes its engine: `axpy` and the product of two
+//! matrices take sites, and the dot product sums on thread 0.
 
 use ::alloc::{vec, vec::Vec};
 use ::core::{iter::once, mem::take};
+use ::polyasm_plugin_matrix as matrix;
 use ::polytime_core::{
     Result,
+    consts::PAGE,
     ir::{
-        Access, Atomic, Binary, Bytes, Compare, Convert, Gemm, Label, Matrix,
-        Register, Type, Unary, Value,
+        Access, Atomic, Binary, Bytes, Compare, Convert, Extension, Label,
+        Record, Register, Type, Unary, Value,
     },
     machine::Emitter,
 };
@@ -26,9 +29,8 @@ use crate::{
     },
 };
 
-/// Writes every instruction as PTX lines, each bulk copy and fill, `Map`,
-/// `Zip`, `Axpy` and `Gemm` as a site, and `Reduce`, `Dot`, `Softmax` and
-/// `Exp` through their default bodies.
+/// Writes every instruction as PTX lines, each bulk copy and fill as a site,
+/// and the record of each function of the matrix set as its engine.
 impl Emitter for GpuMachine {
     fn register(&mut self, ty: Type) -> Register {
         self.names.register(ty)
@@ -675,190 +677,33 @@ impl Emitter for GpuMachine {
         )
     }
 
-    fn emit_map(
+    fn emit_extension(
         &mut self,
-        op: Unary,
-        element: Type,
-        to: Register,
-        from: Register,
-        count: Register,
+        extension: &Extension,
+        record: &Record,
     ) -> Result<()> {
-        let bytes = element.bytes();
-        self.site(
-            &[to, from, count],
-            |machine| {
-                let parallel = machine.apart(&[(to, from)], count, bytes)?;
-                Ok((count, parallel, None))
-            },
-            |machine, turn| {
-                let source = machine.cell(from, turn, bytes)?;
-                let (target, item) =
-                    (machine.cell(to, turn, bytes)?, machine.register(element));
-                machine.emit_load(item, self::at(source, bytes), false)?;
-                machine.emit_unary(op, item, item)?;
-                machine.emit_store(item, self::at(target, bytes))
-            },
-        )
-    }
-
-    fn emit_zip(
-        &mut self,
-        op: Binary,
-        element: Type,
-        to: Register,
-        a: Register,
-        b: Register,
-        count: Register,
-    ) -> Result<()> {
-        let bytes = element.bytes();
-        self.site(
-            &[to, a, b, count],
-            |machine| {
-                // thread 0 takes the turns of a division in order, so the
-                // first turn that traps stops the rest
-                let parallel = match op {
-                    Binary::DivS
-                    | Binary::DivU
-                    | Binary::RemS
-                    | Binary::RemU => machine.number(Type::I32, 0)?,
-                    _ => machine.apart(&[(to, a), (to, b)], count, bytes)?,
-                };
-                Ok((count, parallel, None))
-            },
-            |machine, turn| {
-                let (left, right) = (
-                    machine.cell(a, turn, bytes)?,
-                    machine.cell(b, turn, bytes)?,
-                );
-                let target = machine.cell(to, turn, bytes)?;
-                let (x, y) =
-                    (machine.register(element), machine.register(element));
-                machine.emit_load(x, self::at(left, bytes), false)?;
-                machine.emit_load(y, self::at(right, bytes), false)?;
-                machine.emit_binary(op, x, x, y)?;
-                machine.emit_store(x, self::at(target, bytes))
-            },
-        )
-    }
-
-    fn emit_axpy(
-        &mut self,
-        alpha: Register,
-        x: Register,
-        y: Register,
-        count: Register,
-    ) -> Result<()> {
-        let (element, bytes) = (alpha.ty, alpha.ty.bytes());
-        self.site(
-            &[alpha, x, y, count],
-            |machine| {
-                let parallel = machine.apart(&[(y, x)], count, bytes)?;
-                Ok((count, parallel, None))
-            },
-            |machine, turn| {
-                let (source, target) = (
-                    machine.cell(x, turn, bytes)?,
-                    machine.cell(y, turn, bytes)?,
-                );
-                let (item, sum) =
-                    (machine.register(element), machine.register(element));
-                machine.emit_load(item, self::at(source, bytes), false)?;
-                machine.emit_load(sum, self::at(target, bytes), false)?;
-                machine.emit_binary(Binary::Mul, item, item, alpha)?;
-                machine.emit_binary(Binary::Add, sum, sum, item)?;
-                machine.emit_store(sum, self::at(target, bytes))
-            },
-        )
-    }
-
-    fn emit_gemm(&mut self, gemm: &Gemm) -> Result<()> {
-        let Gemm {
-            element,
-            rows,
-            columns,
-            depth,
-            a,
-            b,
-            c,
-        } = *gemm;
-        let (ty, bytes) = (rows.ty, element.bytes());
-        let operands = [
-            rows, columns, depth, a.address, a.stride, b.address, b.stride,
-            c.address, c.stride,
-        ];
-        self.site(
-            &operands,
-            |machine| {
-                // the lanes share the cells of `c` where its span lies apart
-                // from the spans of `a` and `b`
-                let cells = machine.register(ty);
-                machine.emit_binary(Binary::Mul, cells, rows, columns)?;
-                let parallel = machine.number(Type::I32, 1)?;
-                let [start, end] = machine.span(c, rows, columns, bytes)?;
-                for (matrix, lines, across) in
-                    [(a, rows, depth), (b, depth, columns)]
-                {
-                    let [first, past] =
-                        machine.span(matrix, lines, across, bytes)?;
-                    let below = machine.register(Type::I32);
-                    let above = machine.register(Type::I32);
-                    machine.emit_compare(Compare::LeU, below, end, first)?;
-                    machine.emit_compare(Compare::LeU, above, past, start)?;
-                    machine.emit_binary(Binary::Or, below, below, above)?;
-                    machine.emit_binary(
-                        Binary::And,
-                        parallel,
-                        parallel,
-                        below,
-                    )?;
-                }
-                Ok((cells, parallel, None))
-            },
-            |machine, cell| {
-                // the cell at row `cell / columns` and column `cell % columns`
-                // sums its products over the depth
-                let (row, column) =
-                    (machine.register(ty), machine.register(ty));
-                let [r, k, n, j] =
-                    [row, cell, columns, column].map(|each| machine.reg(each));
-                let unsigned = k.kind.int(false);
-                machine.alu(Op::Div, unsigned, r, [k.into(), n.into()])?;
-                machine.alu(Op::Rem, unsigned, j, [k.into(), n.into()])?;
-                let line = machine.register(ty);
-                machine.emit_binary(Binary::Mul, line, row, a.stride)?;
-                let across = machine.cell(a.address, line, bytes)?;
-                let down = machine.cell(b.address, column, bytes)?;
-                machine.emit_binary(Binary::Mul, line, row, c.stride)?;
-                machine.emit_binary(Binary::Add, line, line, column)?;
-                let target = machine.cell(c.address, line, bytes)?;
-                let step = machine.number(ty, bytes.count().into())?;
-                machine.emit_binary(Binary::Mul, line, b.stride, step)?;
-                let (left, one) =
-                    (machine.register(ty), machine.number(ty, 1)?);
-                machine.emit_move(left, depth)?;
-                let sum = machine.number(element, 0)?;
-                let (x, y) =
-                    (machine.register(element), machine.register(element));
-                let (done, top, end) = (
-                    machine.register(Type::I32),
-                    machine.label(),
-                    machine.label(),
-                );
-                machine.emit_label(top)?;
-                machine.emit_unary(Unary::Eqz, done, left)?;
-                machine.emit_branch(done, end)?;
-                machine.emit_load(x, self::at(across, bytes), false)?;
-                machine.emit_load(y, self::at(down, bytes), false)?;
-                machine.emit_binary(Binary::Mul, x, x, y)?;
-                machine.emit_binary(Binary::Add, sum, sum, x)?;
-                machine.emit_binary(Binary::Add, across, across, step)?;
-                machine.emit_binary(Binary::Add, down, down, line)?;
-                machine.emit_binary(Binary::Sub, left, left, one)?;
-                machine.emit_jump(top)?;
-                machine.emit_label(end)?;
-                machine.emit_store(sum, self::at(target, bytes))
-            },
-        )
+        let operands = record.parameters.as_slice();
+        match self::accelerated(extension) {
+            Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
+            Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
+            Some(matrix::Name::GemmI32) => self.gemm(Type::I32, operands),
+            Some(matrix::Name::DotI64) => self.dot(Type::I64, operands),
+            Some(matrix::Name::AxpyI64) => self.axpy(Type::I64, operands),
+            Some(matrix::Name::GemmI64) => self.gemm(Type::I64, operands),
+            Some(matrix::Name::DotF32) => self.dot(Type::F32, operands),
+            Some(matrix::Name::AxpyF32) => self.axpy(Type::F32, operands),
+            Some(matrix::Name::GemmF32) => self.gemm(Type::F32, operands),
+            Some(matrix::Name::DotF64) => self.dot(Type::F64, operands),
+            Some(matrix::Name::AxpyF64) => self.axpy(Type::F64, operands),
+            Some(matrix::Name::GemmF64) => self.gemm(Type::F64, operands),
+            None => {
+                let Extension { namespace, name } = extension;
+                bail!(
+                    Unsupported,
+                    "{namespace}.{name} lies outside this machine"
+                )
+            }
+        }
     }
 }
 
@@ -1196,27 +1041,6 @@ impl GpuMachine {
         Ok(all)
     }
 
-    /// Writes into two fresh registers the first byte of `matrix` and a byte
-    /// at or past its end at 64 bits, for `lines` lines of `across` elements
-    /// of `bytes` bytes.
-    fn span(
-        &mut self,
-        matrix: Matrix,
-        lines: Register,
-        across: Register,
-        bytes: Bytes,
-    ) -> Result<[Register; 2]> {
-        let (start, end) = (self.wide(matrix.address)?, self.wide(lines)?);
-        let stride = self.wide(matrix.stride)?;
-        self.emit_binary(Binary::Mul, end, end, stride)?;
-        let across = self.wide(across)?;
-        self.emit_binary(Binary::Add, end, end, across)?;
-        let step = self.number(Type::I64, bytes.count().into())?;
-        self.emit_binary(Binary::Mul, end, end, step)?;
-        self.emit_binary(Binary::Add, end, end, start)?;
-        Ok([start, end])
-    }
-
     /// Writes into a fresh register the address `turn` elements of `bytes`
     /// bytes past `start` and answers the register.
     fn cell(
@@ -1232,6 +1056,268 @@ impl GpuMachine {
         self.emit_binary(Binary::Mul, at, turn, step)?;
         self.emit_binary(Binary::Add, at, at, start)?;
         Ok(at)
+    }
+
+    /// Writes the engine of the dot product of the slices of `operands` over
+    /// `ty` elements: thread 0 sums the products in order, as the fallback
+    /// body does.
+    fn dot(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [a, a_count, b, b_count] = self::operands(operands)?;
+        let (count, bytes) = (self.least(a_count, b_count)?, ty.bytes());
+        self.inside(&[(a, count), (b, count)], bytes)?;
+        let (sum, x, y) =
+            (self.number(ty, 0)?, self.register(ty), self.register(ty));
+        let step = self.number(a.ty, bytes.count().into())?;
+        self.turns(count, &[(a, step), (b, step)], |machine| {
+            machine.emit_load(x, self::at(a, bytes), false)?;
+            machine.emit_load(y, self::at(b, bytes), false)?;
+            machine.emit_binary(Binary::Mul, x, x, y)?;
+            machine.emit_binary(Binary::Add, sum, sum, x)
+        })?;
+        self.emit_return(&[sum])
+    }
+
+    /// Writes the engine of `axpy` over the scalar and the slices of
+    /// `operands` of `ty` elements as a site.
+    fn axpy(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [alpha, x, x_count, y, y_count] = self::operands(operands)?;
+        let (count, bytes) = (self.least(x_count, y_count)?, ty.bytes());
+        self.inside(&[(x, count), (y, count)], bytes)?;
+        self.site(
+            &[alpha, x, y, count],
+            |machine| {
+                let parallel = machine.apart(&[(y, x)], count, bytes)?;
+                Ok((count, parallel, None))
+            },
+            |machine, turn| {
+                let (source, target) = (
+                    machine.cell(x, turn, bytes)?,
+                    machine.cell(y, turn, bytes)?,
+                );
+                let (item, sum) = (machine.register(ty), machine.register(ty));
+                machine.emit_load(item, self::at(source, bytes), false)?;
+                machine.emit_load(sum, self::at(target, bytes), false)?;
+                machine.emit_binary(Binary::Mul, item, item, alpha)?;
+                machine.emit_binary(Binary::Add, sum, sum, item)?;
+                machine.emit_store(sum, self::at(target, bytes))
+            },
+        )?;
+        self.emit_return(&[])
+    }
+
+    /// Writes the engine of the product of two matrices of `ty` elements
+    /// over the shape and the slices of `operands` as a site: each lane sums
+    /// the depth of one cell in order, and the lanes share the cells where
+    /// the span of `c` lies apart from the spans of `a` and `b`. The shape
+    /// holds six words of the address type, and the engine traps where its
+    /// cells, rows or columns reach past their slices.
+    fn gemm(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [shape, a, a_count, b, b_count, c, c_count] =
+            self::operands(operands)?;
+        let (address, bytes) = (shape.ty, ty.bytes());
+        let width = address.bytes();
+        let six = self.number(address, 6)?;
+        self.inside(&[(shape, six)], width)?;
+        let mut fields = [shape; 6];
+        for (offset, field) in
+            (0..).step_by(width.count().into()).zip(&mut fields)
+        {
+            *field = self.register(address);
+            let access = Access {
+                address: shape,
+                offset,
+                bytes: width,
+                atomic: false,
+            };
+            self.emit_load(*field, access, false)?;
+        }
+        let [rows, columns, depth, a_stride, b_stride, c_stride] = fields;
+        self.inside(&[(a, a_count), (b, b_count), (c, c_count)], bytes)?;
+        let (cells, sums) =
+            (self.register(Type::I32), self.register(Type::I32));
+        self.emit_unary(Unary::Eqz, cells, rows)?;
+        self.emit_unary(Unary::Eqz, sums, columns)?;
+        self.emit_binary(Binary::Or, cells, cells, sums)?;
+        self.emit_unary(Unary::Eqz, sums, depth)?;
+        self.emit_binary(Binary::Or, sums, sums, cells)?;
+        self.reach(cells, [rows, c_stride, columns, c_count])?;
+        self.reach(sums, [rows, a_stride, depth, a_count])?;
+        self.reach(sums, [depth, b_stride, columns, b_count])?;
+        let operands =
+            [rows, columns, depth, a, a_stride, b, b_stride, c, c_stride];
+        self.site(
+            &operands,
+            |machine| {
+                // the lanes share the cells of `c` where its span lies apart
+                // from the spans of `a` and `b`
+                let cells = machine.register(address);
+                machine.emit_binary(Binary::Mul, cells, rows, columns)?;
+                let parallel = machine.number(Type::I32, 1)?;
+                let [start, end] =
+                    machine.span([c, c_stride], rows, columns, bytes)?;
+                for (matrix, lines, across) in [
+                    ([a, a_stride], rows, depth),
+                    ([b, b_stride], depth, columns),
+                ] {
+                    let [first, past] =
+                        machine.span(matrix, lines, across, bytes)?;
+                    let below = machine.register(Type::I32);
+                    let above = machine.register(Type::I32);
+                    machine.emit_compare(Compare::LeU, below, end, first)?;
+                    machine.emit_compare(Compare::LeU, above, past, start)?;
+                    machine.emit_binary(Binary::Or, below, below, above)?;
+                    machine.emit_binary(
+                        Binary::And,
+                        parallel,
+                        parallel,
+                        below,
+                    )?;
+                }
+                Ok((cells, parallel, None))
+            },
+            |machine, cell| {
+                // the cell at row `cell / columns` and column `cell % columns`
+                // sums its products over the depth
+                let (row, column) =
+                    (machine.register(address), machine.register(address));
+                let [r, k, n, j] =
+                    [row, cell, columns, column].map(|each| machine.reg(each));
+                let unsigned = k.kind.int(false);
+                machine.alu(Op::Div, unsigned, r, [k.into(), n.into()])?;
+                machine.alu(Op::Rem, unsigned, j, [k.into(), n.into()])?;
+                let line = machine.register(address);
+                machine.emit_binary(Binary::Mul, line, row, a_stride)?;
+                let across = machine.cell(a, line, bytes)?;
+                let down = machine.cell(b, column, bytes)?;
+                machine.emit_binary(Binary::Mul, line, row, c_stride)?;
+                machine.emit_binary(Binary::Add, line, line, column)?;
+                let target = machine.cell(c, line, bytes)?;
+                let step = machine.number(address, bytes.count().into())?;
+                machine.emit_binary(Binary::Mul, line, b_stride, step)?;
+                let sum = machine.number(ty, 0)?;
+                let (x, y) = (machine.register(ty), machine.register(ty));
+                let cursors = [(across, step), (down, line)];
+                machine.turns(depth, &cursors, |machine| {
+                    machine.emit_load(x, self::at(across, bytes), false)?;
+                    machine.emit_load(y, self::at(down, bytes), false)?;
+                    machine.emit_binary(Binary::Mul, x, x, y)?;
+                    machine.emit_binary(Binary::Add, sum, sum, x)
+                })?;
+                machine.emit_store(sum, self::at(target, bytes))
+            },
+        )?;
+        self.emit_return(&[])
+    }
+
+    /// Writes a loop that runs `body` `count` times and adds each step to
+    /// its cursor after every turn.
+    fn turns(
+        &mut self,
+        count: Register,
+        cursors: &[(Register, Register)],
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let (left, one) = (self.register(count.ty), self.number(count.ty, 1)?);
+        self.emit_move(left, count)?;
+        let (done, top, end) =
+            (self.register(Type::I32), self.label(), self.label());
+        self.emit_label(top)?;
+        self.emit_unary(Unary::Eqz, done, left)?;
+        self.emit_branch(done, end)?;
+        body(self)?;
+        for &(cursor, step) in cursors {
+            self.emit_binary(Binary::Add, cursor, cursor, step)?;
+        }
+        self.emit_binary(Binary::Sub, left, left, one)?;
+        self.emit_jump(top)?;
+        self.emit_label(end)
+    }
+
+    /// Writes the lesser of the counts `a` and `b` into a fresh register and
+    /// answers the register.
+    fn least(&mut self, a: Register, b: Register) -> Result<Register> {
+        let (to, less) = (self.register(a.ty), self.register(Type::I32));
+        self.emit_compare(Compare::LtU, less, a, b)?;
+        self.emit_select(to, less, a, b)?;
+        Ok(to)
+    }
+
+    /// Transfers to the trap where the region of `count` elements of `bytes`
+    /// bytes from `start`, for one pair of `regions`, passes the end of linear
+    /// memory, which keeps its size.
+    fn inside(
+        &mut self,
+        regions: &[(Register, Register)],
+        bytes: Bytes,
+    ) -> Result<()> {
+        let size = self.program.pages.saturating_mul(PAGE);
+        let n = u64::from(bytes.count());
+        for &(start, count) in regions {
+            let (end, length) = (self.wide(start)?, self.wide(count)?);
+            let (most, past) =
+                (self.number(Type::I64, size / n)?, self.register(Type::I32));
+            self.emit_compare(Compare::GtU, past, length, most)?;
+            self.trap(past)?;
+            let step = self.number(Type::I64, n)?;
+            self.emit_binary(Binary::Mul, length, length, step)?;
+            self.emit_binary(Binary::Add, end, end, length)?;
+            let limit = self.number(Type::I64, size)?;
+            self.emit_compare(Compare::GtU, past, end, limit)?;
+            self.trap(past)?;
+        }
+        Ok(())
+    }
+
+    /// Transfers to the trap where `lines` lines of `width` elements, the
+    /// start of each `stride` elements past the one before, reach past
+    /// `count` elements, and `empty` holds zero.
+    fn reach(
+        &mut self,
+        empty: Register,
+        [lines, stride, width, count]: [Register; 4],
+    ) -> Result<()> {
+        let (last, one) = (self.wide(lines)?, self.number(Type::I64, 1)?);
+        self.emit_binary(Binary::Sub, last, last, one)?;
+        let stride = self.wide(stride)?;
+        self.emit_binary(Binary::Mul, last, last, stride)?;
+        let width = self.wide(width)?;
+        self.emit_binary(Binary::Add, last, last, width)?;
+        self.emit_binary(Binary::Sub, last, last, one)?;
+        let (count, past) = (self.wide(count)?, self.register(Type::I32));
+        self.emit_compare(Compare::GeU, past, last, count)?;
+        let live = self.register(Type::I32);
+        self.emit_unary(Unary::Eqz, live, empty)?;
+        self.emit_binary(Binary::And, past, past, live)?;
+        self.trap(past)
+    }
+
+    /// Transfers to the trap of the open function where `condition` holds a
+    /// value other than zero.
+    fn trap(&mut self, condition: Register) -> Result<()> {
+        let flag = self.flag(condition)?;
+        self.stop_where(flag, true)
+    }
+
+    /// Writes into two fresh registers the first byte of the matrix at
+    /// `start`, whose lines lie `stride` elements apart, and a byte at or past
+    /// its end at 64 bits, for `lines` lines of `across` elements of `bytes`
+    /// bytes.
+    fn span(
+        &mut self,
+        [start, stride]: [Register; 2],
+        lines: Register,
+        across: Register,
+        bytes: Bytes,
+    ) -> Result<[Register; 2]> {
+        let (start, end) = (self.wide(start)?, self.wide(lines)?);
+        let stride = self.wide(stride)?;
+        self.emit_binary(Binary::Mul, end, end, stride)?;
+        let across = self.wide(across)?;
+        self.emit_binary(Binary::Add, end, end, across)?;
+        let step = self.number(Type::I64, bytes.count().into())?;
+        self.emit_binary(Binary::Mul, end, end, step)?;
+        self.emit_binary(Binary::Add, end, end, start)?;
+        Ok([start, end])
     }
 
     /// Writes the low bits of `n` into a fresh register of `ty` and answers
@@ -1255,6 +1341,26 @@ impl GpuMachine {
             self.emit_move(to, from)
         } else {
             self.emit_convert(Convert::ExtendU, to, from)
+        }
+    }
+}
+
+/// Answers the function of the matrix set `extension` names.
+pub(crate) fn accelerated(extension: &Extension) -> Option<matrix::Name> {
+    let Extension { namespace, name } = extension;
+    match namespace.as_str() {
+        matrix::consts::NAMESPACE => name.parse().ok(),
+        _ => None,
+    }
+}
+
+/// Answers the registers of `operands`, or stops a record whose parameters
+/// differ in count from those of its extension function.
+fn operands<const N: usize>(operands: &[Register]) -> Result<[Register; N]> {
+    match <[Register; N]>::try_from(operands) {
+        Ok(operands) => Ok(operands),
+        Err(_) => {
+            bail!(InvalidInput, "an extension record takes {N} parameters")
         }
     }
 }

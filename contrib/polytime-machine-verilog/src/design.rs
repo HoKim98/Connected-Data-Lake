@@ -18,6 +18,10 @@ use ::wasm_direct_core::{
 
 use crate::consts::{ARMS, TRAP};
 
+/// The arm of each landing: the first arm of a record under `None` and the
+/// arm of each label of the record under the label.
+pub(crate) type Landings = BTreeMap<(u32, Option<u32>), u64>;
+
 /// The arms of one record, the arm each label marks, the labels the arms name
 /// and the cells of the frame of the record.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -182,7 +186,7 @@ pub(crate) struct Run<'a> {
     pub(crate) memory: &'a mut [u8],
     pub(crate) globals: &'a mut [Value],
     /// The arm of each landing.
-    pub(crate) landings: &'a BTreeMap<(u32, Option<u32>), u64>,
+    pub(crate) landings: &'a Landings,
 }
 
 impl Run<'_> {

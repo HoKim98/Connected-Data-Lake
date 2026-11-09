@@ -61,9 +61,21 @@ pub(crate) mod gateway {
 }
 
 /// Constants of [`crate::machine`].
-#[cfg(all(feature = "bench", feature = "machine-targets"))]
+#[cfg(feature = "machine-targets")]
 pub(crate) mod machine {
+    /// The end of the name of the record a run enters where the container
+    /// names zero entries.
+    pub(crate) const ENTRY: &str = "polyasm_entry";
+
+    /// The vertex the instance of every input stands at, and the seat of
+    /// the host.
+    pub(crate) const HOME: &str = "host";
+
+    /// The user and the instance every input runs as.
+    pub(crate) const INSTANCE: (u32, u32) = (0, 0);
+
     /// The header line every `PERF.csv` machine benchmark table starts with.
+    #[cfg(feature = "bench")]
     pub(crate) const PERF_HEADER: &str = concat!(
         "date,guest,lane,rustc,toolchain,case,lower_ns,estimate_ns,upper_ns,",
         "samples,measurement_s,poly_md5,so_md5,outcome\n",

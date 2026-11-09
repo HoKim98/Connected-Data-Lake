@@ -4,8 +4,10 @@
 //! records of a [`Program`] over virtual registers alone. Each instruction
 //! takes one row: the byte of its opcode, then its operands in the order its
 //! variant names them. A number takes the unsigned LEB128 form, a register its
-//! number and then its type, a list its length and then its items, and an
-//! image the magic `POLY` and then its program.
+//! number and then its type, a list its length and then its items, a name its
+//! UTF-8 bytes as a list, and an image the magic `POLY` and then its program.
+//! A record spells the extension function it holds the fallback body of, as
+//! its namespace and its name, ahead of its registers.
 
 #![feature(decl_macro)]
 #![no_std]
@@ -19,7 +21,7 @@ use ::polytime_core::{
     Result,
     ir::{
         Access, Architecture, Atomic, Attributes, Binary, Bytes, Compare,
-        Convert, Data, Gemm, Hint, Import, Instruction, Label, Matrix, Program,
+        Convert, Data, Extension, Hint, Import, Instruction, Label, Program,
         Record, Register, Type, Unary, Value,
     },
 };
@@ -214,12 +216,14 @@ macro bytecode(
 bytecode! {
     struct Access { address, offset, bytes, atomic }
     struct Data { at, bytes }
-    struct Gemm { element, rows, columns, depth, a, b, c }
+    struct Extension { namespace, name }
     struct Hint { record, call, attributes, architecture }
     struct Import { name, parameters, results }
-    struct Matrix { address, stride }
-    struct Program { entry, records, imports, globals, pages, data, hints }
-    struct Record { name, parameters, results, body }
+    struct Program {
+        entry, records, imports, globals, pages, data, segments, tables,
+        elements, hints
+    }
+    struct Record { name, extension, parameters, results, body }
     struct Register { index, ty }
     enum Architecture {
         0 Current, 1 Polyasm, 2 Host, 3 Wasm, 4 Gpu, 5 Npu, 6 Dpu, 7 Fpga,
@@ -268,14 +272,18 @@ bytecode! {
         24 MemoryGrow { to, pages },
         25 MemoryCopy { to, from, length },
         26 MemoryFill { to, value, length },
-        27 Exp { to, from },
-        28 Map { op, element, to, from, count },
-        29 Zip { op, element, to, a, b, count },
-        30 Reduce { op, to, from, count },
-        31 Dot { to, a, b, count },
-        32 Axpy { alpha, x, y, count },
-        33 Gemm(gemm),
-        34 Softmax { element, to, from, count },
+        27 MemoryInit { segment, to, from, length },
+        28 DataDrop { segment },
+        29 TableGet { to, table, index },
+        30 TableSet { table, index, from },
+        31 TableSize { to, table },
+        32 TableGrow { to, table, value, count },
+        33 TableFill { table, to, value, count },
+        34 TableCopy { table, source, to, from, count },
+        35 TableInit { table, segment, to, from, count },
+        36 ElemDrop { segment },
+        37 Notify { to, access, count },
+        38 Wait { to, access, expected, timeout },
     }
     enum Type { 0 I32, 1 I64, 2 F32, 3 F64 }
     enum Unary {

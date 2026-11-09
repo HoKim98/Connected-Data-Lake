@@ -473,6 +473,9 @@ pub async fn stop(
                     continue;
                 }
                 release(settings, live, process).await?;
+            } else if !released(settings, live).await? {
+                builtins::time::sleep(consts::INTERVAL).await?;
+                continue;
             }
             if cfg!(windows) && target.len() != consts::DRIVE_LENGTH {
                 builtins::fs::mkdir(
@@ -518,6 +521,32 @@ pub async fn release(
     {
         Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
         result => result,
+    }
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
+// 파일밖에 없어야 한다."
+// An adopted driver started under the previous resident. Its cache leaves
+// once that exited driver releases it.
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+pub async fn released(settings: &Settings, live: &Live) -> Result<bool> {
+    #[cfg(windows)]
+    return match crate::files::remove_tree(directory(
+        settings,
+        &live.record.id,
+    )?)
+    .await
+    {
+        Ok(()) => Ok(true),
+        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(_) => Ok(false),
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = (settings, live);
+        Ok(true)
     }
 }
 
