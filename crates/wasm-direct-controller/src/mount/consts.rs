@@ -26,6 +26,12 @@ pub(super) const GVFS_DAEMONS: [&str; 4] = [
     "/usr/lib/x86_64-linux-gnu/gvfs/gvfsd",
     "/usr/lib/aarch64-linux-gnu/gvfs/gvfsd",
 ];
+#[cfg(target_os = "macos")]
+pub(super) const MFMOUNT: [&str; 3] = [
+    "/Library/Frameworks/MFMount.framework/MFMount",
+    "/Library/Filesystems/macfuse.fs/Contents/Frameworks/MFMount.framework/MFMount",
+    "/Library/Filesystems/macfuse.fs/Contents/Resources/MFMount.framework/MFMount",
+];
 #[cfg(windows)]
 pub(super) const TEMPORARY_PREFIX: &str = "DataPond-Mount-";
 #[cfg(windows)]

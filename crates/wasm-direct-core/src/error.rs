@@ -85,22 +85,13 @@ macro_rules! define_error_kind {
             pub fn from_raw_os_error(code: i32) -> Self {
                 // Some semantic categories share an errno in the wire table.
                 // Prefer the category used by the operating-system API.
-                if code == 22 {
-                    const {
-                        assert!(22 == ::libc::EINVAL);
-                    }
+                if code == crate::consts::EINVAL {
                     return ErrorKind::InvalidInput.into();
                 }
-                if code == 13 {
-                    const {
-                        assert!(13 == ::libc::EACCES);
-                    }
+                if code == crate::consts::EACCES {
                     return ErrorKind::PermissionDenied.into();
                 }
-                if code == 95 {
-                    const {
-                        assert!(95 == ::libc::EOPNOTSUPP);
-                    }
+                if code == crate::consts::EOPNOTSUPP {
                     return ErrorKind::Unsupported.into();
                 }
                 $(if code == $value {

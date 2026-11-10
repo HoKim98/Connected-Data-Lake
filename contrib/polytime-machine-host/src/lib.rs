@@ -216,11 +216,7 @@ impl Environment for HostMachine {
         if state.handed {
             state.take();
         }
-        let word = match *arguments {
-            [Value::I64(word) | Value::F64(word), ..] => word,
-            [Value::I32(word) | Value::F32(word), ..] => u64::from(word),
-            [] => 0,
-        };
+        let word = arguments.first().map_or(0, |&value| engine::bits(value));
         let (entry, wide) = (door.direct, door.wide);
         let answer = memory::within(state, || self::call(state, entry, word));
         let Some(answer) = answer else {
@@ -486,7 +482,7 @@ impl HostMachine {
             ..State::default()
         };
         self.state.native.limit = stack.at + ROOM;
-        self.state.top = stack.at + stack.length - 2048;
+        self.state.top = stack.at + stack.length;
         self.state.refresh();
         self.laid = repeat_with(|| None).take(count).collect();
         let door = |each: &Record| Door {
@@ -709,15 +705,15 @@ impl Run {
         // SAFETY: the function is a function of the Swift calling convention
         // over linear memory, below which the state keeps the native words.
         run.word =
-            unsafe { self::switch(run.memory, run.word, run.entry, run.top) };
+            unsafe { self::switch(run.word, run.memory, run.entry, run.top) };
     }
 
     /// Catches the exception of a trap, which lies in place for the thread,
-    /// and closes the guard pages of the stack of the machine again.
-    fn caught(run: *mut u8, _exception: *mut u8) {
-        // SAFETY: the catch hands the address of its run.
-        let top = unsafe { (*run.cast::<Self>()).top };
-        if !memory::fence(top + 2048 - STACK, PROT_NONE) {
+    /// and closes the guard pages of the stack of the machine of the run of
+    /// this thread again.
+    fn caught(_run: *mut u8, _exception: *mut u8) {
+        let bottom = memory::state().native.limit - ROOM;
+        if !memory::fence(bottom, PROT_NONE) {
             ::wasm_direct_core::tracing::warn!(
                 "the guard pages of the stack stay open past a trap"
             );
@@ -804,8 +800,8 @@ fn run(state: &mut State, entry: usize) -> u64 {
 #[cfg_attr(target_arch = "x86_64", unsafe(naked))]
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 unsafe extern "C-unwind" fn switch(
-    memory: usize,
     word: u64,
+    memory: usize,
     entry: usize,
     top: usize,
 ) -> u64 {
@@ -820,8 +816,7 @@ unsafe extern "C-unwind" fn switch(
                 ".cfi_def_cfa_register rbp",
                 "push r13",
                 ".cfi_offset r13, -24",
-                "mov r13, rdi",
-                "mov rdi, rsi",
+                "mov r13, rsi",
                 "mov rsp, rcx",
                 "call rdx",
                 "lea rsp, [rbp - 8]",

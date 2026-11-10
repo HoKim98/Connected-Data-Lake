@@ -1205,8 +1205,16 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 /* 교시: "모든 UI 는 가운데 정렬을 원칙으로 하되, 가독성을 자체 판단하여 정렬 기준을 재량껏 바꿀 수 있다." */
 .dashboard-widget:is(.widget-resources,.widget-volumes)>.dashboard-widget-content{container-type:inline-size}
 @container(max-width:700px){
-  .widget-resource-summary .overview-categories{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .widget-resource-summary .overview-category{padding:4px 6px;gap:5px}
+  /* 교시: "맥OS 나 plank 패널을 쓰는 환경에서 콘솔 접속 시, 대시보드가 깨져보인다." */
+  .widget-resource-summary .overview-category{padding:4px 2px;gap:5px}
+  .widget-resource-summary .overview-category>.icon{display:none}
+  .widget-resource-summary .overview-category>span{font-size:clamp(9px,1.9cqw,11px);overflow-wrap:normal}
+  .widget-resource-summary .overview-category strong{font-size:clamp(12px,2.7cqw,16px)}
+}
+@container(max-width:420px){
+  .widget-resource-summary .overview-category{padding:2px}
+  .widget-resource-summary .overview-category>span{line-height:1.2}
+  .widget-resource-summary .overview-category strong{line-height:1.1;margin-top:1px}
 }
 @container(max-width:200px){
   .widget-volumes .panel-head{flex-wrap:wrap;justify-content:center}

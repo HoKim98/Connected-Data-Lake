@@ -152,6 +152,22 @@ async fn prepare_target(target: &wasm_direct_core::path::Path) -> Result<()> {
     Ok(())
 }
 
+// 교시: "\"Unsupported\" 예외 처리는 macOS 지원에 한해서 허용한다."
+// macOS filesystem mounts run on the system-installed macFUSE MFMount
+// framework at the locations the filesystem driver loads.
+#[cfg(target_os = "macos")]
+#[cfg(any(feature = "filesystem", feature = "desktop"))]
+async fn macfuse() -> Result<bool> {
+    for path in consts::MFMOUNT {
+        match builtins::fs::statx(&PathBuf::try_from(path)?).await {
+            Ok(_) => return Ok(true),
+            Err(error) if *error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(any(feature = "filesystem", feature = "desktop"))]
 pub async fn start(
     settings: &Settings,
@@ -262,6 +278,17 @@ async fn start_with(
             .any(|d| driver::matches(d, "macfuse"))
     {
         driver::ensure(settings, "macfuse").await?;
+    }
+    // 교시: "\"Unsupported\" 예외 처리는 macOS 지원에 한해서 허용한다."
+    // The macOS NVMe mount frontend and a host without MFMount answer the
+    // mount support state before a driver starts.
+    cfg_select! {
+        target_os = "macos" => {
+            if block || !macfuse().await? {
+                bail!(Unsupported, "macOS mounts run on macFUSE MFMount");
+            }
+        }
+        _ => {}
     }
     if cfg!(windows) && block {
         driver::ensure(settings, "winspd").await?;

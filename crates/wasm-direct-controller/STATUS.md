@@ -10,7 +10,7 @@
 | A04     | Windows installation-page winget instruction component                   | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |
 | A05     | Right-panel entry and exit animation component                           | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:01:28.043Z |
 | A06     | Full-width lists, welcome layout, and installation-page alignment        | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:46:26Z     |
-| A07 | Filesystem root page uses the ordinary directory presentation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A07 | Filesystem root page uses the ordinary directory presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-11-10T15:21:14Z |
 | A08 | Background process launch | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A09 | One Windows resident and the ordered English native tray | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A10 | Immediate controller shutdown | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -30,7 +30,7 @@
 | A24 | Controller migration cleanup | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A25     | Linux FS mount and gvfs or runtime-directory presentation                | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T11:38:48Z     |
 | A26     | Linux NVMe mount and cross-controller native interaction                 | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T13:14:31Z     |
-| A27 | macOS filesystem presentation and mount support state | 관계없음 | 관계없음 | ☐ 부재 | - | - |
+| A27 | macOS filesystem presentation and mount support state | 관계없음 | 관계없음 | ☑ 실행가능 | - | 2026-11-10T15:09:43Z |
 | A28     | Empty-disk NVMe read/write through the Windows mount action              | ☐ 구현금지 | ☐ 구현금지 | 관계없음   | -                     | -                        |
 | A29     | FS-over-WebSocket bandwidth and latency optimization                     | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A30     | NVMe-over-WebSocket bandwidth and latency optimization                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
@@ -43,7 +43,7 @@
 | B02     | Installation introduction                                                | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:43:35Z     |
 | B03     | OS detection and symbols                                                 | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:44:35Z     |
 | B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| B05 | Filesystem Open and Mount actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B05 | Filesystem Open and Mount actions | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-11-10T15:25:38Z |
 | B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B07 | Clap environment and CLI configuration | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B08 | Crate and subsystem constants | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -51,7 +51,7 @@
 | B10 | Controller implementation and packaging toolchain | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B11 | Native package installation and update entrypoints | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B12     | PolyASM crate and image mapping                                          | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:40:03Z     |
-| B13 | Named package downloads and redirects | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B13 | Named package downloads and redirects | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-11-10T15:29:52Z |
 | B14 | JSON configuration and retention settings | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B15 | Diagnostic log lifecycle and rotation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B16     | Update DLL and temporary-file lifecycle                                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T22:32:37Z     |
@@ -67,7 +67,7 @@
 | B26     | Windows WinGet installation                                              | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-11-02T04:39:14Z     |
 | B27 | Windows package removal | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-11-08T14:00:52Z |
 | B28     | Linux distribution packages                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T05:54:18Z     |
-| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☐ 부재 | - | - |
+| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☐ 구현중 | controller_worker | - |
 | B30 | Platform package installer | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B31     | Ubuntu controller container                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T07:26:22Z     |
 | B32 | Platform installation guidance | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -76,7 +76,7 @@
 | B35     | Package signing                                                          | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | B36 | Dashboard control and response time | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B37 | Multiple-node controller interaction: native VM desktop, VPN and file exchange | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☐ 구현중 | controller_worker | 2026-11-10T14:56:34Z |
+| B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B39     | Modec and channel integration                                            | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | B40 | Clippy-clean configuration and ledger owners | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | D01     | Working release/catalog consistency                                      | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:15:46.091Z |

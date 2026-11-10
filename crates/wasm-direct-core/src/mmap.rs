@@ -40,13 +40,13 @@ bitflags! {
 
         /// Like `Fixed`, but FAIL (EEXIST) instead of silently clobbering an
         /// existing mapping at the requested address.
-        const FixedNoreplace = ::libc::MAP_FIXED_NOREPLACE;
+        const FixedNoreplace = consts::MAP_FIXED_NOREPLACE;
 
         /// Whether to lock the memory region to prevent page-swap.
-        const Lock = ::libc::MAP_LOCKED;
+        const Lock = consts::MAP_LOCKED;
 
         /// Whether to populate (prefault) page tables for a mapping.
-        const Populate = ::libc::MAP_POPULATE;
+        const Populate = consts::MAP_POPULATE;
 
         /// Whether to protect the process memory boundary.
         const Private = consts::MAP_PRIVATE;
@@ -76,52 +76,49 @@ bitflags! {
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(i32)]
 pub enum MmapPaging {
     #[default]
     Default = 0,
-    Huge64KB = ::libc::MAP_HUGE_64KB,
-    Huge512KB = ::libc::MAP_HUGE_512KB,
-    Huge1MB = ::libc::MAP_HUGE_1MB,
-    Huge2MB = ::libc::MAP_HUGE_2MB,
-    Huge8MB = ::libc::MAP_HUGE_8MB,
-    Huge16MB = ::libc::MAP_HUGE_16MB,
-    Huge32MB = ::libc::MAP_HUGE_32MB,
-    Huge256MB = ::libc::MAP_HUGE_256MB,
-    Huge512MB = ::libc::MAP_HUGE_512MB,
-    Huge1GB = ::libc::MAP_HUGE_1GB,
-    Huge2GB = ::libc::MAP_HUGE_2GB,
-    Huge16GB = ::libc::MAP_HUGE_16GB,
-    HugeTLB = ::libc::MAP_HUGETLB,
+    Huge64KB,
+    Huge512KB,
+    Huge1MB,
+    Huge2MB,
+    Huge8MB,
+    Huge16MB,
+    Huge32MB,
+    Huge256MB,
+    Huge512MB,
+    Huge1GB,
+    Huge2GB,
+    Huge16GB,
+    HugeTLB,
 }
 
 impl MmapPaging {
     /// Answers the `mmap` flag bits this paging asks the kernel for.
     ///
-    /// Each arm names the C library constant its variant carries, so the bits
-    /// leave here through the same name they enter by. Darwin maps base
-    /// pages, so every paging there asks the kernel for zero bits.
+    /// Each arm names the `::libc` constant its variant carries, so the bits
+    /// leave here through the same name they enter by. Reading the
+    /// discriminant answers whatever the layout puts there, and keeps
+    /// answering it once a variant carries a value the kernel refuses.
     #[inline]
     const fn bits(self) -> i32 {
-        cfg_select! {
-            target_os = "macos" => 0,
-            _ => match self {
+        match self {
             Self::Default => 0,
-                Self::Huge64KB => consts::MAP_HUGE_64KB,
-                Self::Huge512KB => consts::MAP_HUGE_512KB,
-                Self::Huge1MB => consts::MAP_HUGE_1MB,
-                Self::Huge2MB => consts::MAP_HUGE_2MB,
-                Self::Huge8MB => consts::MAP_HUGE_8MB,
-                Self::Huge16MB => consts::MAP_HUGE_16MB,
-                Self::Huge32MB => consts::MAP_HUGE_32MB,
-                Self::Huge256MB => consts::MAP_HUGE_256MB,
-                Self::Huge512MB => consts::MAP_HUGE_512MB,
-                Self::Huge1GB => consts::MAP_HUGE_1GB,
-                Self::Huge2GB => consts::MAP_HUGE_2GB,
-                Self::Huge16GB => consts::MAP_HUGE_16GB,
-                Self::HugeTLB => consts::MAP_HUGETLB,
-            },
-    }
+            Self::Huge64KB => consts::MAP_HUGE_64KB,
+            Self::Huge512KB => consts::MAP_HUGE_512KB,
+            Self::Huge1MB => consts::MAP_HUGE_1MB,
+            Self::Huge2MB => consts::MAP_HUGE_2MB,
+            Self::Huge8MB => consts::MAP_HUGE_8MB,
+            Self::Huge16MB => consts::MAP_HUGE_16MB,
+            Self::Huge32MB => consts::MAP_HUGE_32MB,
+            Self::Huge256MB => consts::MAP_HUGE_256MB,
+            Self::Huge512MB => consts::MAP_HUGE_512MB,
+            Self::Huge1GB => consts::MAP_HUGE_1GB,
+            Self::Huge2GB => consts::MAP_HUGE_2GB,
+            Self::Huge16GB => consts::MAP_HUGE_16GB,
+            Self::HugeTLB => consts::MAP_HUGETLB,
+        }
     }
 }
 
