@@ -40,12 +40,15 @@ bitflags! {
 
         /// Like `Fixed`, but FAIL (EEXIST) instead of silently clobbering an
         /// existing mapping at the requested address.
+        #[cfg(not(target_os = "macos"))]
         const FixedNoreplace = consts::MAP_FIXED_NOREPLACE;
 
         /// Whether to lock the memory region to prevent page-swap.
+        #[cfg(not(target_os = "macos"))]
         const Lock = consts::MAP_LOCKED;
 
         /// Whether to populate (prefault) page tables for a mapping.
+        #[cfg(not(target_os = "macos"))]
         const Populate = consts::MAP_POPULATE;
 
         /// Whether to protect the process memory boundary.
@@ -101,30 +104,32 @@ impl MmapPaging {
     /// leave here through the same name they enter by. Reading the
     /// discriminant answers whatever the layout puts there, and keeps
     /// answering it once a variant carries a value the kernel refuses.
+    /// Darwin maps base pages, so every paging asks for zero bits there.
     #[inline]
     const fn bits(self) -> i32 {
-        match self {
-            Self::Default => 0,
-            Self::Huge64KB => consts::MAP_HUGE_64KB,
-            Self::Huge512KB => consts::MAP_HUGE_512KB,
-            Self::Huge1MB => consts::MAP_HUGE_1MB,
-            Self::Huge2MB => consts::MAP_HUGE_2MB,
-            Self::Huge8MB => consts::MAP_HUGE_8MB,
-            Self::Huge16MB => consts::MAP_HUGE_16MB,
-            Self::Huge32MB => consts::MAP_HUGE_32MB,
-            Self::Huge256MB => consts::MAP_HUGE_256MB,
-            Self::Huge512MB => consts::MAP_HUGE_512MB,
-            Self::Huge1GB => consts::MAP_HUGE_1GB,
-            Self::Huge2GB => consts::MAP_HUGE_2GB,
-            Self::Huge16GB => consts::MAP_HUGE_16GB,
-            Self::HugeTLB => consts::MAP_HUGETLB,
+        cfg_select! {
+            target_os = "macos" => 0,
+            _ => match self {
+                Self::Default => 0,
+                Self::Huge64KB => consts::MAP_HUGE_64KB,
+                Self::Huge512KB => consts::MAP_HUGE_512KB,
+                Self::Huge1MB => consts::MAP_HUGE_1MB,
+                Self::Huge2MB => consts::MAP_HUGE_2MB,
+                Self::Huge8MB => consts::MAP_HUGE_8MB,
+                Self::Huge16MB => consts::MAP_HUGE_16MB,
+                Self::Huge32MB => consts::MAP_HUGE_32MB,
+                Self::Huge256MB => consts::MAP_HUGE_256MB,
+                Self::Huge512MB => consts::MAP_HUGE_512MB,
+                Self::Huge1GB => consts::MAP_HUGE_1GB,
+                Self::Huge2GB => consts::MAP_HUGE_2GB,
+                Self::Huge16GB => consts::MAP_HUGE_16GB,
+                Self::HugeTLB => consts::MAP_HUGETLB,
+            },
         }
     }
 }
 
 /// Maps the region through Darwin `mmap`, whose `off_t` holds 64 bits.
-///
-/// The [`MmapFlags`] bits Darwin names no flag for leave the word here.
 #[cfg(target_os = "macos")]
 #[inline]
 unsafe fn mmap64(
@@ -135,9 +140,6 @@ unsafe fn mmap64(
     fd: RawFd,
     offset: i64,
 ) -> *mut c_void {
-    let darwin =
-        MmapFlags::FixedNoreplace | MmapFlags::Lock | MmapFlags::Populate;
-    let flags = flags & !darwin.bits();
     // SAFETY: the caller hands the parameters `mmap` takes
     unsafe { ::libc::mmap(addr, len, prot, flags, fd, offset) }
 }
@@ -155,7 +157,13 @@ pub struct MmapBuilder {
     exact_capacity: bool,
     file: Option<MmapFile>,
     flags: MmapFlags,
+    /// Whether Darwin, which names no `MAP_LOCKED`, locks the region.
+    #[cfg(target_os = "macos")]
+    lock: bool,
     paging: MmapPaging,
+    /// Whether Darwin, which names no `MAP_POPULATE`, prefaults the region.
+    #[cfg(target_os = "macos")]
+    populate: bool,
     prot: MmapProtocol,
     offset: i64,
 }
@@ -170,7 +178,11 @@ impl MmapBuilder {
             exact_capacity: false,
             file: None,
             flags: MmapFlags::Anonymous,
+            #[cfg(target_os = "macos")]
+            lock: false,
             paging: MmapPaging::Default,
+            #[cfg(target_os = "macos")]
+            populate: false,
             prot: MmapProtocol::ReadWrite,
             offset: 0,
         }
@@ -185,7 +197,11 @@ impl MmapBuilder {
             exact_capacity: false,
             file: Some(MmapFile::Path(path)),
             flags: MmapFlags::empty(),
+            #[cfg(target_os = "macos")]
+            lock: false,
             paging: MmapPaging::Default,
+            #[cfg(target_os = "macos")]
+            populate: false,
             prot: MmapProtocol::ReadWrite,
             offset: 0,
         }
@@ -200,7 +216,11 @@ impl MmapBuilder {
             exact_capacity: false,
             file: None,
             flags: MmapFlags::empty(),
+            #[cfg(target_os = "macos")]
+            lock: false,
             paging: MmapPaging::Default,
+            #[cfg(target_os = "macos")]
+            populate: false,
             prot: MmapProtocol::ReadWrite,
             offset: 0,
         }
@@ -219,6 +239,7 @@ impl MmapBuilder {
     /// Pins the virtual memory address, but FAILS (EEXIST) instead of
     /// clobbering any pre-existing mapping at `addr`
     /// (`MAP_FIXED_NOREPLACE`).
+    #[cfg(not(target_os = "macos"))]
     #[inline]
     pub const fn addr_noreplace(mut self, addr: *mut c_void) -> Self {
         self.addr = addr;
@@ -261,9 +282,16 @@ impl MmapBuilder {
     /// Locks the memory region to prevent page-swap.
     #[inline]
     pub const fn lock(mut self) -> Self {
-        self.flags = MmapFlags::from_bits_retain(
-            self.flags.bits() | MmapFlags::Lock.bits(),
-        );
+        cfg_select! {
+            target_os = "macos" => {
+                self.lock = true;
+            }
+            _ => {
+                self.flags = MmapFlags::from_bits_retain(
+                    self.flags.bits() | MmapFlags::Lock.bits(),
+                );
+            }
+        }
         self
     }
 
@@ -284,9 +312,16 @@ impl MmapBuilder {
     /// Populates (prefault) page tables for a mapping.
     #[inline]
     pub const fn populate(mut self) -> Self {
-        self.flags = MmapFlags::from_bits_retain(
-            self.flags.bits() | MmapFlags::Populate.bits(),
-        );
+        cfg_select! {
+            target_os = "macos" => {
+                self.populate = true;
+            }
+            _ => {
+                self.flags = MmapFlags::from_bits_retain(
+                    self.flags.bits() | MmapFlags::Populate.bits(),
+                );
+            }
+        }
         self
     }
 
@@ -340,10 +375,18 @@ impl MmapBuilder {
             exact_capacity,
             file,
             flags,
+            #[cfg(target_os = "macos")]
+            lock,
             paging,
+            #[cfg(target_os = "macos")]
+            populate,
             prot,
             offset,
         } = self;
+        let lock = cfg_select! {
+            target_os = "macos" => lock,
+            _ => flags.contains(MmapFlags::Lock),
+        };
 
         // Open the file
         let (fd, path) = match file {
@@ -353,7 +396,7 @@ impl MmapBuilder {
                 {
                     let mut options = fs::OpenOptions::new();
 
-                    if flags.contains(MmapFlags::Lock) {
+                    if lock {
                         // Mutual-exclusive
                         if !prot.contains(MmapProtocol::Write) {
                             bail!(
@@ -462,8 +505,20 @@ impl MmapBuilder {
             unsafe { ::libc::munmap(ptr, len) };
         };
 
+        // Populate
+        #[cfg(target_os = "macos")]
+        if populate {
+            let advice = consts::MADV_WILLNEED;
+            // SAFETY: Valid address and length
+            let ret = unsafe { ::libc::madvise(ptr, len, advice) };
+            if ret != 0 {
+                let error = Error::last_os_error();
+                crate::tracing::warn!("failed to prefault a mmap: {error}");
+            }
+        }
+
         // Lock
-        if flags.contains(MmapFlags::Lock) {
+        if lock {
             // SAFETY: Valid address and length
             let addr = ptr;
             let ret = unsafe { ::libc::mlock(addr, len) };
@@ -482,9 +537,7 @@ impl MmapBuilder {
             }
         }
 
-        let phys = if fd != -1
-            && flags.contains(MmapFlags::Lock | MmapFlags::Shared)
-        {
+        let phys = if fd != -1 && lock && flags.contains(MmapFlags::Shared) {
             const ALIGNMENT_WORD: usize = mem::size_of::<usize>();
             const ALIGNMENT_WORD_EXP: usize =
                 ALIGNMENT_WORD.lowest_one().unwrap().to_usize();
@@ -514,6 +567,8 @@ impl MmapBuilder {
             capacity,
             fd,
             flags,
+            #[cfg(target_os = "macos")]
+            lock,
             path,
             phys,
             ptr: ptr.cast(),
@@ -526,6 +581,9 @@ pub struct Mmap {
     capacity: usize,
     fd: RawFd,
     flags: MmapFlags,
+    /// Whether Darwin, which names no `MAP_LOCKED`, locked the region.
+    #[cfg(target_os = "macos")]
+    lock: bool,
     path: Option<PathBuf>,
     phys: crate::mem::PhyAddr,
     ptr: *mut mem::MaybeUninit<u8>,
@@ -602,14 +660,21 @@ impl Drop for Mmap {
             allocated: len,
             capacity: _,
             fd,
+            #[cfg_attr(target_os = "macos", allow(unused_variables))]
             flags,
+            #[cfg(target_os = "macos")]
+            lock,
             ref path,
             phys: _,
             ptr,
         } = self;
+        let lock = cfg_select! {
+            target_os = "macos" => lock,
+            _ => flags.contains(MmapFlags::Lock),
+        };
 
         // Unlock
-        if flags.contains(MmapFlags::Lock) {
+        if lock {
             // Unlock the file
             if fd != -1 {
                 // SAFETY: Valid address and length
