@@ -15,7 +15,10 @@
 //! WebAssembly calls it. A function whose attributes `polyasm-namespace` and
 //! `polyasm-name` name an extension function becomes the record of that
 //! function, its body the fallback, and the target direction writes such a
-//! record as a weak function with the same attributes.
+//! record as a weak function with the same attributes. An operation over each
+//! lane of whole vectors of 128 bits reads as one call per vector of the
+//! record of its function of the vector set, which takes the lanes of each
+//! vector and answers the lanes of one, its body reading the lanes.
 //!
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
@@ -23,7 +26,11 @@
 //! the target. For a machine of `Architecture::Host` it writes the native
 //! spelling instead, runs the pipeline and the code generation of LLVM for the
 //! processor running the process, and hands the object to that machine; once
-//! the machine loads it, the backend compiles the program as it stands. LLVM
+//! the machine loads it, the backend compiles the program as it stands. The
+//! native spelling writes each record of the memory and the vector extension
+//! sets the machine accelerates as vector code that joins its callers, the
+//! binary32 exponential of the math set as code over binary64 values, and
+//! each saturating truncation as the conversion and its selections. LLVM
 //! lives in this crate alone.
 
 #![feature(decl_macro)]
@@ -44,10 +51,7 @@ use ::inkwell::{
     memory_buffer::MemoryBuffer,
     module::Module,
     passes::PassBuilderOptions,
-    targets::{
-        CodeModel, FileType, InitializationConfig, RelocMode, Target,
-        TargetMachine,
-    },
+    targets::{CodeModel, FileType, RelocMode, Target, TargetMachine},
 };
 use ::llvm_sys::{
     error::LLVMConsumeError, transforms::pass_builder::LLVMRunPasses,
@@ -161,7 +165,7 @@ fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
     cfg_select! {
         feature = "hosted" => {}
         _ => {
-            let config = InitializationConfig::default();
+            let config = ::inkwell::targets::InitializationConfig::default();
             if let Err(message) = Target::initialize_native(&config) {
                 bail!(Unsupported, "LLVM holds zero native target: {message}")
             }

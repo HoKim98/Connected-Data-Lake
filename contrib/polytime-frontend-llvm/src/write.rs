@@ -10,7 +10,10 @@ use ::alloc::{
     vec,
     vec::Vec,
 };
-use ::core::{mem::offset_of, slice::from_ref};
+use ::core::{mem::offset_of, slice::from_ref, str::FromStr};
+use ::polyasm_plugin_math::{self as math, consts::NAMESPACE as MATH};
+use ::polyasm_plugin_memory::{self as memory, consts::NAMESPACE as MEMORY};
+use ::polyasm_plugin_vector::{self as vector, consts::NAMESPACE as VECTOR};
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -24,8 +27,8 @@ use ::wasm_direct_core::error::bail;
 
 use crate::{
     consts::{
-        ARCHITECTURES, ATTRIBUTES, GLOBALS, HINT, METADATA, NAME, NAMESPACE,
-        NATIVE, REACH,
+        ARCHITECTURES, ATTRIBUTES, EXP_BOUNDS, EXPONENTIAL, GLOBALS, HINT,
+        LANES, METADATA, NAME, NAMESPACE, NATIVE, REACH, SERIES,
     },
     width,
 };
@@ -42,7 +45,10 @@ use crate::{
 /// an accelerated function entering the engine of the machine. The module
 /// defines the records `native` names, each with the function `@e<k>` that
 /// enters the record of ordinal `k` over the passed words, and declares every
-/// other record.
+/// other record but the records of the memory and the vector sets the
+/// machine accelerates, which it writes as internal copies of vector code,
+/// and of the math set, which it writes as internal copies of their bodies,
+/// the binary32 exponential as code over binary64 values.
 pub(crate) fn write(
     program: &Program,
     native: Option<Spelling<'_>>,
@@ -87,8 +93,18 @@ pub(crate) fn write(
         let parameters = record.parameters.iter().map(|each| each.ty);
         let parameters = parameters.map(self::name).collect::<Vec<_>>();
         let results = self::returns(record.results.iter().copied());
+        let copied =
+            writer.spelled::<memory::Name>(k, record, MEMORY).is_some()
+                || writer.spelled::<vector::Name>(k, record, VECTOR).is_some()
+                || writer.math(k, record);
         out += &match native.defines.get(k) {
             Some(&true) => writer.record(k, record)? + &writer.entry(k, record),
+            _ if copied => {
+                writer.internal = true;
+                let copy = writer.record(k, record);
+                writer.internal = false;
+                copy?
+            }
             _ => format!(
                 "declare hidden {results} @r{k}(ptr{})\n",
                 parameters
@@ -147,6 +163,9 @@ struct Writer<'p> {
     /// Whether the open record leaves each access past the end of linear
     /// memory to the hardware of the machine, guarding the reach alone.
     hardware: bool,
+    /// Whether the open record stands as an internal copy of a record another
+    /// module defines.
+    internal: bool,
     /// The words the calls of entries of the open function pass at most.
     words: usize,
     /// The body of the open function.
@@ -185,8 +204,15 @@ impl Writer<'_> {
         self.slots =
             parameters.filter(|it| !self.direct.contains(it)).collect();
         let engine = self.native.and_then(|it| it.extensions.get(k).copied());
-        let engine = engine == Some(true);
-        if engine {
+        let (engine, math) = (engine == Some(true), self.math(k, record));
+        let spelled = self.spelled(k, record, MEMORY);
+        let leaf = spelled.is_some_and(|name| self.memory(name, record));
+        let lanes = self.spelled(k, record, VECTOR);
+        let leaf = leaf || lanes.is_some_and(|name| self.vector(name, record));
+        let exp = self.spelled(k, record, MATH) == Some(math::Name::ExpF32);
+        let leaf = leaf || (exp && self.exponential(record));
+        let engine = engine && (leaf || (spelled.is_none() && !math));
+        if engine && !leaf {
             self.extend(k, record);
         }
         let near = record
@@ -255,7 +281,15 @@ impl Writer<'_> {
             };
             parameters.push(parameter);
         }
-        if self.native.is_some() {
+        // Every chain of frames past the limit runs through a record that
+        // calls records, so a record that calls zero records skips the bound.
+        let calling = record.body.iter().any(|each| {
+            matches!(
+                each,
+                Instruction::Call { .. } | Instruction::CallIndirect { .. }
+            )
+        });
+        if self.native.is_some() && !leaf && (engine || calling) {
             let limit = offset_of!(Native, limit);
             head += "  %sp = call ptr @llvm.stacksave.p0()\n";
             head +=
@@ -271,14 +305,17 @@ impl Writer<'_> {
             format!(" \"{NAMESPACE}\"=\"{namespace}\" \"{NAME}\"=\"{name}\"")
         });
         let linkage = match (self.native, &identity) {
+            (Some(_), _) if self.internal => "internal ",
             (Some(_), _) => "hidden ",
             (None, Some(_)) => "weak ",
             (None, None) => "",
         };
         let identity = identity.filter(|_| self.native.is_none());
         let identity = identity.unwrap_or_default();
+        let group = u8::from(leaf || math);
         let define = format!(
-            "define {linkage}{results} @r{k}({parameters}) #0{identity} {{\n"
+            "define {linkage}{results} @r{k}({parameters}) #{group}{identity} \
+             {{\n"
         );
         Ok(define + &head + &self.text + "}\n")
     }
@@ -301,6 +338,442 @@ impl Writer<'_> {
         }
         let ty = self::returns(record.results.iter().copied());
         self.answer(&ty, &parts);
+    }
+
+    /// Answers the function of the set of `namespace`, as `N` names it, the
+    /// record of ordinal `k` holds, where the machine accelerates it in the
+    /// native spelling.
+    fn spelled<N: FromStr>(
+        &self,
+        k: usize,
+        record: &Record,
+        namespace: &str,
+    ) -> Option<N> {
+        let native = self.native?;
+        let extension = record.extension.as_ref()?;
+        let accelerated = native.extensions.get(k) == Some(&true);
+        let set = extension.namespace == namespace;
+        extension.name.parse().ok().filter(|_| accelerated && set)
+    }
+
+    /// Answers whether the record of ordinal `k` holds a function of the math
+    /// set the machine accelerates, which the native spelling writes as the
+    /// code of its body for the processor, joining every caller.
+    fn math(&self, k: usize, record: &Record) -> bool {
+        let native = self.native.and_then(|it| it.extensions.get(k).copied());
+        let extension = record.extension.as_ref();
+        let set = extension.is_some_and(|it| it.namespace == MATH);
+        native == Some(true) && set
+    }
+
+    /// Writes the body of the record of the function `name` of the memory
+    /// set as vector code over linear memory, and answers whether the
+    /// parameters and the results of the record fit the function, whose
+    /// record otherwise runs its body. A region
+    /// past the end of linear memory traps, a copy or a fill calls the
+    /// intrinsic of LLVM, and a comparison or a search reads runs of `LANES`
+    /// bytes as vectors, the last run over bytes before it where the region
+    /// spans more than one run, and a shorter region in one run inside
+    /// linear memory or byte by byte.
+    fn memory(&mut self, name: memory::Name, record: &Record) -> bool {
+        use memory::Name;
+        let (p, results) = (&record.parameters[..], &record.results[..]);
+        if name.shape() != (p.len(), results.len()) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let text = match name {
+            Name::Copy | Name::CopyWithin | Name::Fill => {
+                let (to, n) = (self.wide(p[0]), self.wide(p[2]));
+                let to = self.inside(&to, &n, &bytes);
+                let call = match name {
+                    Name::Fill => {
+                        let value = self.narrow(p[1], "i8");
+                        format!("memset.p0.i64(ptr {to}, i8 {value}")
+                    }
+                    _ => {
+                        let from = self.wide(p[1]);
+                        let from = self.inside(&from, &n, &bytes);
+                        let copy = ["memmove", "memcpy"]
+                            [usize::from(name == Name::Copy)];
+                        format!("{copy}.p0.p0.i64(ptr {to}, ptr {from}")
+                    }
+                };
+                format!(
+                    "  call void @llvm.{call}, i64 {n}, i1 false)\n  ret void\n"
+                )
+            }
+            Name::Compare => self.comparison(p, &bytes),
+            Name::FindSubstring => self.substring(p, &bytes, results),
+            Name::Find
+            | Name::FindLast
+            | Name::FindTwo
+            | Name::FindLastTwo
+            | Name::FindThree
+            | Name::FindLastThree => {
+                let last = matches!(
+                    name,
+                    Name::FindLast | Name::FindLastTwo | Name::FindLastThree
+                );
+                self.find(last, p, &bytes, results)
+            }
+        };
+        self.text += &text;
+        self.open = false;
+        true
+    }
+
+    /// Writes the body of the record of the function `name` of the vector
+    /// set as one operation of LLVM over the vectors of its lanes, and
+    /// answers whether the record takes the lanes of each vector as its
+    /// parameters and answers the lanes of one vector, whose record otherwise
+    /// runs its body.
+    fn vector(&mut self, name: vector::Name, record: &Record) -> bool {
+        let (p, results) = (&record.parameters[..], &record.results[..]);
+        let (Some((op, arity)), Some(&ty)) =
+            (self::lanewise(name), results.first())
+        else {
+            return false;
+        };
+        let lanes = results.len();
+        if lanes < 2 || p.len() != arity * lanes {
+            return false;
+        }
+        let element = match ty.float() {
+            true => self::name(ty).to_string(),
+            false => format!("i{}", 128 / lanes),
+        };
+        let v = format!("<{lanes} x {element}>");
+        let mut operands = Vec::new();
+        for chunk in p.chunks(lanes) {
+            let mut vector = "poison".to_string();
+            for (i, &each) in chunk.iter().enumerate() {
+                let value = self.narrow(each, &element);
+                let insert =
+                    format!("{v} {vector}, {element} {value}, i64 {i}");
+                vector = self.temp(&format!("insertelement {insert}"));
+            }
+            operands.push(vector);
+        }
+        let answer = match op.strip_prefix('@') {
+            Some(intrinsic) => {
+                let suffix = match ty.float() {
+                    true => self::suffix(ty),
+                    false => element.as_str(),
+                };
+                let flag = if intrinsic == "abs" { ", i1 false" } else { "" };
+                let values = operands.iter().map(|each| format!("{v} {each}"));
+                let values = values.collect::<Vec<_>>().join(", ");
+                let callee = format!("@llvm.{intrinsic}.v{lanes}{suffix}");
+                self.temp(&format!("call {v} {callee}({values}{flag})"))
+            }
+            None => self.temp(&format!("{op} {v} {}", operands.join(", "))),
+        };
+        let mut parts = Vec::new();
+        for i in 0..lanes {
+            let lane = format!("extractelement {v} {answer}, i64 {i}");
+            let lane = self.temp(&lane);
+            let lane = self.widen(lane, &element, ty, false);
+            parts.push(format!("{} {lane}", self::name(ty)));
+        }
+        self.answer(&self::returns(results.iter().copied()), &parts);
+        true
+    }
+
+    /// Writes the body of the record of the binary32 exponential of the math
+    /// set as code over binary64 values, and answers whether the record takes
+    /// one binary32 value and answers one, whose record otherwise runs its
+    /// body: `x · log2(e)` splits into its nearest whole number `n` and the
+    /// rest `r`, the series of `2^r` sums in the order of Estrin, its last two
+    /// terms scaled by `2^n` through the bits of its exponent, the sum rounds
+    /// to binary32, an argument past the bounds of the set answers zero or
+    /// infinity, and the answer passes through its absolute value, which
+    /// tells every caller its sign bit stays clear.
+    fn exponential(&mut self, record: &Record) -> bool {
+        let (p, results) = (&record.parameters[..], &record.results[..]);
+        if p.len() != 1 || p[0].ty != Type::F32 || results != [Type::F32] {
+            return false;
+        }
+        let x = self.get(p[0]);
+        let wide = self.temp(&format!("fpext float {x} to double"));
+        let [log2, round] = EXPONENTIAL.map(|bits| format!("0x{bits:016X}"));
+        let z = self.temp(&format!("fmul double {wide}, {log2}"));
+        let sum = format!("double {wide}, double {log2}, double {round}");
+        let whole = self.temp(&format!("call double @llvm.fmuladd.f64({sum})"));
+        let n = self.temp(&format!("fsub double {whole}, {round}"));
+        let mut power = self.temp(&format!("fsub double {z}, {n}"));
+        let bits = self.temp(&format!("bitcast double {whole} to i64"));
+        let digits = f64::MANTISSA_DIGITS - 1;
+        let exponent = self.temp(&format!("shl i64 {bits}, {digits}"));
+        let one = 1.0_f64.to_bits();
+        let scale = self.temp(&format!("add i64 {exponent}, {one}"));
+        let scale = self.temp(&format!("bitcast i64 {scale} to double"));
+        let mut terms = SERIES.map(|bits| format!("0x{bits:016X}")).to_vec();
+        while terms.len() > 1 {
+            if terms.len() == 2 {
+                terms = terms
+                    .iter()
+                    .map(|it| self.temp(&format!("fmul double {it}, {scale}")))
+                    .collect();
+            }
+            terms = terms
+                .chunks(2)
+                .map(|pair| {
+                    let (low, high) = (&pair[0], &pair[1]);
+                    let sum =
+                        format!("double {high}, double {power}, double {low}");
+                    self.temp(&format!("call double @llvm.fmuladd.f64({sum})"))
+                })
+                .collect();
+            power = self.temp(&format!("fmul double {power}, {power}"));
+        }
+        let mut y = self.temp(&format!("fptrunc double {} to float", terms[0]));
+        let answers = [("olt", "0.0"), ("ogt", "0x7FF0000000000000")];
+        for (bound, (order, answer)) in EXP_BOUNDS.iter().zip(answers) {
+            let past = self.temp(&format!("fcmp {order} float {x}, {bound:?}"));
+            let pick = format!("select i1 {past}, float {answer}, float {y}");
+            y = self.temp(&pick);
+        }
+        let y = self.temp(&format!("call float @llvm.fabs.f32(float {y})"));
+        self.answer("float", &[format!("float {y}")]);
+        true
+    }
+
+    /// Answers the vector code of the comparison of the regions of the
+    /// addresses of `p[0]` and `p[1]` and the count of bytes of `p[2]`.
+    fn comparison(&mut self, p: &[Register], bytes: &str) -> String {
+        let (a, b, n) = (self.wide(p[0]), self.wide(p[1]), self.wide(p[2]));
+        let (pa, pb) = (self.inside(&a, &n, bytes), self.inside(&b, &n, bytes));
+        let v = format!("<{LANES} x i8>");
+        let mask = format!("<{LANES} x i1>");
+        format!(
+            "  br label %qsize\nqsize:\n  %qbig = icmp uge i64 {n}, {LANES}\n  \
+             br i1 %qbig, label %qloop, label %qsmall\nqsmall:\n  \
+             %qea = add i64 {a}, {LANES}\n  %qeb = add i64 {b}, {LANES}\n  \
+             %qra = icmp ule i64 %qea, {bytes}\n  \
+             %qrb = icmp ule i64 %qeb, {bytes}\n  \
+             %qroom = and i1 %qra, %qrb\n  \
+             br i1 %qroom, label %qshort, label %qbyte\nqshort:\n  \
+             %qsx = load {v}, ptr {pa}, align 1, !tbaa !5\n  \
+             %qsy = load {v}, ptr {pb}, align 1, !tbaa !5\n  \
+             %qsd = icmp ne {v} %qsx, %qsy\n  \
+             %qsm0 = bitcast {mask} %qsd to i32\n  \
+             %qn32 = trunc i64 {n} to i32\n  %qlow0 = shl i32 1, %qn32\n  \
+             %qlow = sub i32 %qlow0, 1\n  %qsm = and i32 %qsm0, %qlow\n  \
+             br label %qtest\nqloop:\n  \
+             %qi = phi i64 [ 0, %qsize ], [ %qnext, %qmore ]\n  \
+             %qlast = sub i64 {n}, {LANES}\n  \
+             %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n  \
+             %qpx = getelementptr i8, ptr {pa}, i64 %qat\n  \
+             %qpy = getelementptr i8, ptr {pb}, i64 %qat\n  \
+             %qx = load {v}, ptr %qpx, align 1, !tbaa !5\n  \
+             %qy = load {v}, ptr %qpy, align 1, !tbaa !5\n  \
+             %qd = icmp ne {v} %qx, %qy\n  %qxm = bitcast {mask} %qd to i32\n  \
+             br label %qtest\nqtest:\n  \
+             %qti = phi i64 [ 0, %qshort ], [ %qi, %qloop ]\n  \
+             %qta = phi i64 [ 0, %qshort ], [ %qat, %qloop ]\n  \
+             %qtm = phi i32 [ %qsm, %qshort ], [ %qxm, %qloop ]\n  \
+             %qhit = icmp ne i32 %qtm, 0\n  \
+             br i1 %qhit, label %qmatch, label %qmore\nqmore:\n  \
+             %qnext = add i64 %qti, {LANES}\n  \
+             %qgo = icmp ult i64 %qnext, {n}\n  \
+             br i1 %qgo, label %qloop, label %qsame\nqmatch:\n  \
+             %qk0 = call i32 @llvm.cttz.i32(i32 %qtm, i1 true)\n  \
+             %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
+             br label %qdiffer\nqbyte:\n  \
+             %qj = phi i64 [ 0, %qsmall ], [ %qj1, %qbody ]\n  \
+             %qjend = icmp eq i64 %qj, {n}\n  \
+             br i1 %qjend, label %qsame, label %qbody\nqbody:\n  \
+             %qbx = getelementptr i8, ptr {pa}, i64 %qj\n  \
+             %qby = getelementptr i8, ptr {pb}, i64 %qj\n  \
+             %qcx = load i8, ptr %qbx, !tbaa !5\n  \
+             %qcy = load i8, ptr %qby, !tbaa !5\n  %qj1 = add i64 %qj, 1\n  \
+             %qne = icmp ne i8 %qcx, %qcy\n  \
+             br i1 %qne, label %qdiffer, label %qbyte\nqdiffer:\n  \
+             %qdp = phi i64 [ %qpos, %qmatch ], [ %qj, %qbody ]\n  \
+             %qdx = getelementptr i8, ptr {pa}, i64 %qdp\n  \
+             %qdy = getelementptr i8, ptr {pb}, i64 %qdp\n  \
+             %qex = load i8, ptr %qdx, !tbaa !5\n  \
+             %qey = load i8, ptr %qdy, !tbaa !5\n  \
+             %qwx = zext i8 %qex to i32\n  %qwy = zext i8 %qey to i32\n  \
+             %qdiff = sub i32 %qwx, %qwy\n  ret i32 %qdiff\nqsame:\n  \
+             ret i32 0\n"
+        )
+    }
+
+    /// Answers the vector code of the search of the haystack of `p[0]` and
+    /// `p[1]` for any byte of the parameters past them, the last one where
+    /// `last` holds.
+    fn find(
+        &mut self,
+        last: bool,
+        p: &[Register],
+        bytes: &str,
+        results: &[Type],
+    ) -> String {
+        let (h, n) = (self.wide(p[0]), self.wide(p[1]));
+        let ph = self.inside(&h, &n, bytes);
+        let mut text = String::new();
+        for (k, &each) in p[2..].iter().enumerate() {
+            let byte = self.narrow(each, "i8");
+            text += &self::splat(k, &byte);
+        }
+        let (count, high, v) =
+            (p.len() - 2, LANES - 1, format!("<{LANES} x i8>"));
+        let (small, run) =
+            (self::lanes("qsx", count), self::lanes("qx", count));
+        let (at, bit) = match last {
+            true => (
+                format!(
+                    "  %qrest = sub i64 {n}, %qi\n  \
+                     %qat0 = sub i64 %qrest, {LANES}\n  \
+                     %qat = call i64 @llvm.smax.i64(i64 %qat0, i64 0)\n"
+                ),
+                format!(
+                    "  %qz = call i32 @llvm.ctlz.i32(i32 %qtm, i1 true)\n  \
+                     %qk0 = sub i32 {high}, %qz\n"
+                ),
+            ),
+            false => (
+                format!(
+                    "  %qlast = sub i64 {n}, {LANES}\n  \
+                     %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n"
+                ),
+                "  %qk0 = call i32 @llvm.cttz.i32(i32 %qtm, i1 true)\n".into(),
+            ),
+        };
+        text += &format!(
+            "  %qempty = icmp eq i64 {n}, 0\n  \
+             br i1 %qempty, label %qnone, label %qsize\nqsize:\n  \
+             %qbig = icmp uge i64 {n}, {LANES}\n  \
+             br i1 %qbig, label %qloop, label %qsmall\nqsmall:\n  \
+             %qe = add i64 {h}, {LANES}\n  \
+             %qroom = icmp ule i64 %qe, {bytes}\n  \
+             %qback = sub i64 {n}, {LANES}\n  \
+             %qoff = select i1 %qroom, i64 0, i64 %qback\n  \
+             %qsp = getelementptr i8, ptr {ph}, i64 %qoff\n  \
+             %qsx = load {v}, ptr %qsp, align 1, !tbaa !5\n{small}  \
+             %qn32 = trunc i64 {n} to i32\n  %qd0 = sub i32 {LANES}, %qn32\n  \
+             %qd = select i1 %qroom, i32 0, i32 %qd0\n  \
+             %qsm1 = lshr i32 %qsxm, %qd\n  %qlow0 = shl i32 1, %qn32\n  \
+             %qlow = sub i32 %qlow0, 1\n  %qsm = and i32 %qsm1, %qlow\n  \
+             br label %qtest\nqloop:\n  \
+             %qi = phi i64 [ 0, %qsize ], [ %qnext, %qmore ]\n{at}  \
+             %qp = getelementptr i8, ptr {ph}, i64 %qat\n  \
+             %qx = load {v}, ptr %qp, align 1, !tbaa !5\n{run}  \
+             br label %qtest\nqtest:\n  \
+             %qti = phi i64 [ 0, %qsmall ], [ %qi, %qloop ]\n  \
+             %qta = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n  \
+             %qtm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
+             %qhit = icmp ne i32 %qtm, 0\n  \
+             br i1 %qhit, label %qmatch, label %qmore\nqmore:\n  \
+             %qnext = add i64 %qti, {LANES}\n  \
+             %qgo = icmp ult i64 %qnext, {n}\n  \
+             br i1 %qgo, label %qloop, label %qnone\nqmatch:\n{bit}  \
+             %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
+             br label %qfound\n"
+        );
+        text + &self::option("qfound", results, 1, "%qpos")
+            + &self::option("qnone", results, 0, "0")
+    }
+
+    /// Answers the vector code of the search of the haystack of `p[0]` and
+    /// `p[1]` for the needle of `p[2]` and `p[3]`: the runs of positions
+    /// whose first and last bytes match the needle, each one compared byte by
+    /// byte between them.
+    fn substring(
+        &mut self,
+        p: &[Register],
+        bytes: &str,
+        results: &[Type],
+    ) -> String {
+        let (h, n) = (self.wide(p[0]), self.wide(p[1]));
+        let (g, m) = (self.wide(p[2]), self.wide(p[3]));
+        let (ph, pg) = (self.inside(&h, &n, bytes), self.inside(&g, &m, bytes));
+        let (first, end) = (self::splat(0, "%qf"), self::splat(1, "%qlb"));
+        let (v, mask) = (format!("<{LANES} x i8>"), format!("<{LANES} x i1>"));
+        let text = format!(
+            "  %qmz = icmp eq i64 {m}, 0\n  \
+             br i1 %qmz, label %qzero, label %qlen\nqlen:\n  \
+             %qlong = icmp ugt i64 {m}, {n}\n  \
+             br i1 %qlong, label %qnone, label %qpre\nqpre:\n  \
+             %qw0 = sub i64 {n}, {m}\n  %qw = add i64 %qw0, 1\n  \
+             %ql = sub i64 {m}, 1\n  %qf = load i8, ptr {pg}, !tbaa !5\n  \
+             %qgl = getelementptr i8, ptr {pg}, i64 %ql\n  \
+             %qlb = load i8, ptr %qgl, !tbaa !5\n{first}{end}  \
+             %qbig = icmp uge i64 %qw, {LANES}\n  \
+             br i1 %qbig, label %qloop, label %qsmall\nqsmall:\n  \
+             %qj = phi i64 [ 0, %qpre ], [ %qj1, %qsstep ]\n  \
+             %qsm = phi i32 [ 0, %qpre ], [ %qsm1, %qsstep ]\n  \
+             %qjend = icmp eq i64 %qj, %qw\n  \
+             br i1 %qjend, label %qtest, label %qsstep\nqsstep:\n  \
+             %qa1 = getelementptr i8, ptr {ph}, i64 %qj\n  \
+             %qc1 = load i8, ptr %qa1, !tbaa !5\n  \
+             %qjl = add i64 %qj, %ql\n  \
+             %qa2 = getelementptr i8, ptr {ph}, i64 %qjl\n  \
+             %qc2 = load i8, ptr %qa2, !tbaa !5\n  \
+             %qm1 = icmp eq i8 %qc1, %qf\n  %qm2 = icmp eq i8 %qc2, %qlb\n  \
+             %qm3 = and i1 %qm1, %qm2\n  %qb = zext i1 %qm3 to i32\n  \
+             %qj32 = trunc i64 %qj to i32\n  %qbit = shl i32 %qb, %qj32\n  \
+             %qsm1 = or i32 %qsm, %qbit\n  %qj1 = add i64 %qj, 1\n  \
+             br label %qsmall\nqloop:\n  \
+             %qi = phi i64 [ 0, %qpre ], [ %qnext, %qmore ]\n  \
+             %qlast = sub i64 %qw, {LANES}\n  \
+             %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n  \
+             %qp = getelementptr i8, ptr {ph}, i64 %qat\n  \
+             %qx = load {v}, ptr %qp, align 1, !tbaa !5\n  \
+             %qatl = add i64 %qat, %ql\n  \
+             %qpl = getelementptr i8, ptr {ph}, i64 %qatl\n  \
+             %qy = load {v}, ptr %qpl, align 1, !tbaa !5\n  \
+             %qe0 = icmp eq {v} %qx, %qv0\n  %qe1 = icmp eq {v} %qy, %qv1\n  \
+             %qe = and {mask} %qe0, %qe1\n  %qxm = bitcast {mask} %qe to i32\n  \
+             br label %qtest\nqtest:\n  \
+             %qti = phi i64 [ 0, %qsmall ], [ %qi, %qloop ]\n  \
+             %qta = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n  \
+             %qtm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
+             %qhit = icmp ne i32 %qtm, 0\n  \
+             br i1 %qhit, label %qcand, label %qmore\nqcand:\n  \
+             %qcm = phi i32 [ %qtm, %qtest ], [ %qcm1, %qreject ]\n  \
+             %qk0 = call i32 @llvm.cttz.i32(i32 %qcm, i1 true)\n  \
+             %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
+             %qph = getelementptr i8, ptr {ph}, i64 %qpos\n  \
+             br label %qcheck\nqcheck:\n  \
+             %qo = phi i64 [ 1, %qcand ], [ %qo1, %qbyte ]\n  \
+             %qod = icmp uge i64 %qo, %ql\n  \
+             br i1 %qod, label %qfound, label %qbyte\nqbyte:\n  \
+             %qbh = getelementptr i8, ptr %qph, i64 %qo\n  \
+             %qbg = getelementptr i8, ptr {pg}, i64 %qo\n  \
+             %qch = load i8, ptr %qbh, !tbaa !5\n  \
+             %qcg = load i8, ptr %qbg, !tbaa !5\n  %qo1 = add i64 %qo, 1\n  \
+             %qeq = icmp eq i8 %qch, %qcg\n  \
+             br i1 %qeq, label %qcheck, label %qreject\nqreject:\n  \
+             %qcm0 = sub i32 %qcm, 1\n  %qcm1 = and i32 %qcm, %qcm0\n  \
+             %qrest = icmp ne i32 %qcm1, 0\n  \
+             br i1 %qrest, label %qcand, label %qmore\nqmore:\n  \
+             %qnext = add i64 %qti, {LANES}\n  \
+             %qgo = icmp ult i64 %qnext, %qw\n  \
+             br i1 %qgo, label %qloop, label %qnone\n"
+        );
+        text + &self::option("qfound", results, 1, "%qpos")
+            + &self::option("qzero", results, 1, "0")
+            + &self::option("qnone", results, 0, "0")
+    }
+
+    /// Branches to the trap where the `n` bytes from the word `at` on pass
+    /// the `bytes` of linear memory, and answers the pointer to the first.
+    fn inside(&mut self, at: &str, n: &str, bytes: &str) -> String {
+        let room = self.temp(&format!("sub i64 {bytes}, {at}"));
+        let past = self.temp(&format!("icmp ugt i64 {at}, {bytes}"));
+        let over = self.temp(&format!("icmp ugt i64 {n}, {room}"));
+        let outside = self.temp(&format!("or i1 {past}, {over}"));
+        self.guard(&outside);
+        self.temp(&format!("getelementptr i8, ptr %m, i64 {at}"))
+    }
+
+    /// Answers the word of 64 bits `register` holds.
+    fn wide(&mut self, register: Register) -> String {
+        let value = self.get(register);
+        self.word(register.ty, &value)
     }
 
     /// Answers the function `@e<k>`, which enters the record of ordinal `k`
@@ -809,6 +1282,11 @@ impl Writer<'_> {
             Convert::Promote => "fpext",
             Convert::Reinterpret => "bitcast",
         };
+        if matches!(op, Convert::TruncSatS | Convert::TruncSatU)
+            && self.native.is_some()
+        {
+            return self.saturate(op == Convert::TruncSatS, to, from);
+        }
         if matches!(op, Convert::TruncSatS | Convert::TruncSatU) {
             let value = self.get(from);
             let suffix = self::suffix(from.ty);
@@ -834,6 +1312,46 @@ impl Writer<'_> {
         }
         let value = self.get(from);
         self.temp(&format!("{name} {source} {value} to {target}"))
+    }
+
+    /// Answers the integer of `to` the float `from` truncates to, saturating
+    /// at the limits of `to` and zero for NaN, signed where `signed` holds, as
+    /// the conversion and the selections the code generation of LLVM turns
+    /// into vector code across lanes.
+    fn saturate(&mut self, signed: bool, to: Type, from: Register) -> String {
+        let (target, source) = (self::name(to), self::name(from.ty));
+        let bits = width(to) - u32::from(signed);
+        let (value, high) = (self.get(from), self::power(bits, false));
+        let convert = ["fptoui", "fptosi"][usize::from(signed)];
+        let whole =
+            self.temp(&format!("{convert} {source} {value} to {target}"));
+        let above = self.temp(&format!("fcmp oge {source} {value}, {high}"));
+        let most = if signed {
+            (1_u64 << bits) - 1
+        } else {
+            u64::MAX
+        };
+        let most = self::signed(most, width(to));
+        let select = format!("select i1 {above}, {target} {most}");
+        let mut answer = self.temp(&format!("{select}, {target} {whole}"));
+        let (low, order, least) = match signed {
+            true => (
+                self::power(bits, true),
+                "ult",
+                format!("-{}", 1_u64 << bits),
+            ),
+            false => (self::power(0, true), "ule", "0".to_string()),
+        };
+        let below = self.temp(&format!("fcmp {order} {source} {value}, {low}"));
+        let select = format!("select i1 {below}, {target} {least}");
+        answer = self.temp(&format!("{select}, {target} {answer}"));
+        if signed {
+            let nan = self.temp(&format!("fcmp uno {source} {value}, 0.0"));
+            answer = self.temp(&format!(
+                "select i1 {nan}, {target} 0, {target} {answer}"
+            ));
+        }
+        answer
     }
 
     /// Answers the value of the LLVM intrinsic `name` over `registers`, at
@@ -906,12 +1424,12 @@ impl Writer<'_> {
             return (self.place(address, access.offset, (align, span)), memory);
         }
         let offset = self::signed(access.offset, width(address.ty));
+        let (ty, at) = (self::name(address.ty), self.address(address));
         if offset == 0 {
-            return (self.address(address), memory);
+            return (at, memory);
         }
-        let (ty, value) = (self::name(address.ty), self.get(address));
-        let value = self.temp(&format!("add {ty} {value}, {offset}"));
-        (self.temp(&format!("inttoptr {ty} {value} to ptr")), memory)
+        let step = format!("getelementptr nuw i8, ptr {at}, {ty} {offset}");
+        (self.temp(&step), memory)
     }
 
     /// Answers the pointer to the address `register` holds.
@@ -1141,6 +1659,51 @@ impl Writer<'_> {
     }
 }
 
+/// Answers the lines that spread the byte `byte` over the lanes of the
+/// vector `%qv<k>`.
+fn splat(k: usize, byte: &str) -> String {
+    let v = format!("<{LANES} x i8>");
+    format!(
+        "  %qs{k} = insertelement {v} poison, i8 {byte}, i64 0\n  \
+         %qv{k} = shufflevector {v} %qs{k}, {v} poison, \
+         <{LANES} x i32> zeroinitializer\n"
+    )
+}
+
+/// Answers the lines that set `%<x>m` to the mask of the lanes of the vector
+/// `%<x>` that hold the byte of any of the first `count` vectors `%qv<k>`.
+fn lanes(x: &str, count: usize) -> String {
+    let (v, mask) = (format!("<{LANES} x i8>"), format!("<{LANES} x i1>"));
+    let mut text = String::new();
+    let mut any = format!("%{x}e0");
+    for k in 0..count {
+        text += &format!("  %{x}e{k} = icmp eq {v} %{x}, %qv{k}\n");
+        if k > 0 {
+            text += &format!("  %{x}o{k} = or {mask} {any}, %{x}e{k}\n");
+            any = format!("%{x}o{k}");
+        }
+    }
+    text + &format!("  %{x}m = bitcast {mask} {any} to i32\n")
+}
+
+/// Answers the block `label`, which returns the `Option` of the types of
+/// `results` that holds the word `offset` where `tag` holds one.
+fn option(label: &str, results: &[Type], tag: u8, offset: &str) -> String {
+    let ty = self::returns(results.iter().copied());
+    let (flag, word) = (self::name(results[0]), self::name(results[1]));
+    let cast = if results[1] == Type::I64 {
+        "bitcast"
+    } else {
+        "trunc"
+    };
+    format!(
+        "{label}:\n  %{label}w = {cast} i64 {offset} to {word}\n  \
+         %{label}a = insertvalue {ty} poison, {flag} {tag}, 0\n  \
+         %{label}b = insertvalue {ty} %{label}a, {word} %{label}w, 1\n  \
+         ret {ty} %{label}b\n"
+    )
+}
+
 /// Answers `body` past each bounds guard the hardware of the machine holds: a
 /// branch under a value that derives from `MemorySize`, to a landing that
 /// traps, drops, and such a branch past which a jump to a landing that traps
@@ -1327,6 +1890,37 @@ const fn name(ty: Type) -> &'static str {
         Type::F32 => "float",
         Type::F64 => "double",
     }
+}
+
+/// Answers the operation of LLVM, an intrinsic after `@`, that the function
+/// `name` of the vector set applies to each lane, and the count of vectors
+/// it takes.
+const fn lanewise(name: vector::Name) -> Option<(&'static str, usize)> {
+    use vector::Name::*;
+    Some(match name {
+        I8x16Add | I16x8Add | I32x4Add | I64x2Add => ("add", 2),
+        I8x16Sub | I16x8Sub | I32x4Sub | I64x2Sub => ("sub", 2),
+        I16x8Mul | I32x4Mul | I64x2Mul => ("mul", 2),
+        F32x4Add | F64x2Add => ("fadd", 2),
+        F32x4Sub | F64x2Sub => ("fsub", 2),
+        F32x4Mul | F64x2Mul => ("fmul", 2),
+        F32x4Div | F64x2Div => ("fdiv", 2),
+        F32x4Min | F64x2Min => ("@minimum", 2),
+        F32x4Max | F64x2Max => ("@maximum", 2),
+        I8x16MinS | I16x8MinS | I32x4MinS => ("@smin", 2),
+        I8x16MinU | I16x8MinU | I32x4MinU => ("@umin", 2),
+        I8x16MaxS | I16x8MaxS | I32x4MaxS => ("@smax", 2),
+        I8x16MaxU | I16x8MaxU | I32x4MaxU => ("@umax", 2),
+        F32x4Neg | F64x2Neg => ("fneg", 1),
+        F32x4Abs | F64x2Abs => ("@fabs", 1),
+        I8x16Abs | I16x8Abs | I32x4Abs | I64x2Abs => ("@abs", 1),
+        F32x4Sqrt | F64x2Sqrt => ("@sqrt", 1),
+        F32x4Ceil | F64x2Ceil => ("@ceil", 1),
+        F32x4Floor | F64x2Floor => ("@floor", 1),
+        F32x4Trunc | F64x2Trunc => ("@trunc", 1),
+        F32x4Nearest | F64x2Nearest => ("@roundeven", 1),
+        _ => return None,
+    })
 }
 
 /// Answers the suffix the intrinsics of LLVM spell for `ty`.

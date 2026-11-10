@@ -27,6 +27,9 @@ linked = ["inkwell/llvm23-1-prefer-static"]
 [dependencies]
 inkwell = { workspace = true, features = ["llvm23-1"] }
 llvm-sys = { workspace = true }
+polyasm-plugin-math = { workspace = true }
+polyasm-plugin-memory = { workspace = true }
+polyasm-plugin-vector = { workspace = true }
 polytime-core = { workspace = true }
 # LLVM links `std`, which owns `panic_impl` and the allocator.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

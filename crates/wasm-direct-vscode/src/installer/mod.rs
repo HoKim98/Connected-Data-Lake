@@ -1,6 +1,7 @@
 //! The extension worker owns its eDMA installation task and completion.
 
 mod consts;
+#[cfg(windows)]
 mod elevation;
 
 use napi::{Env, Task, bindgen_prelude::AsyncTask};
@@ -13,7 +14,10 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
-use wasm_direct_tls::{Credentials, Request};
+#[cfg(windows)]
+use wasm_direct_tls::Credentials;
+use wasm_direct_tls::Request;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::GetTempPath2W;
 
 pub struct Presence;
@@ -121,6 +125,7 @@ pub fn install_controller() -> AsyncTask<Installation> {
 }
 
 // 교시: "winget 패키지는 vscode extension 등에서 자동 설치할 때 사용한다."
+#[cfg(windows)]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Manifest {
@@ -129,12 +134,14 @@ struct Manifest {
     installers: Vec<Installer>,
 }
 
+#[cfg(windows)]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct InstallerSwitches {
     silent: String,
 }
 
+#[cfg(windows)]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Installer {
@@ -142,6 +149,7 @@ struct Installer {
     installer_url: String,
 }
 
+#[cfg(windows)]
 async fn install() -> Result<()> {
     let response = wasm_direct_tls::request(Request {
         method: consts::GET,
@@ -215,15 +223,91 @@ async fn install() -> Result<()> {
     removed
 }
 
-async fn temporary_directory() -> Result<PathBuf> {
-    let mut temporary = vec![0; consts::PATH_UNITS];
-    let length = unsafe {
-        GetTempPath2W(temporary.len() as u32, temporary.as_mut_ptr())
-    };
-    if length == 0 {
-        return Err(Error::last_os_error());
+// 교시: "설치 스크립트는 리눅스와 맥OS 를 내부에서 구분한다. 배포판
+// 다운로드를 위해 리눅스 배포판도 분기한다. 즉, 설치 스크립트는 단 하나의
+// shell script 만 존재한다. https://get.mobilex.kr 링크로 존재한다."
+// The published installer resolves the distribution package and installs it
+// through the native package manager.
+#[cfg(target_os = "linux")]
+async fn install() -> Result<()> {
+    let response = wasm_direct_tls::request(Request {
+        method: consts::GET,
+        url: consts::INSTALLER,
+        headers: &[],
+        body: &[],
+    })
+    .await?;
+    if response.status != consts::OK {
+        bail!(
+            ConnectionAborted,
+            "installer script returned HTTP {}",
+            response.status
+        );
     }
-    let base = PathBuf::try_from(wide(&temporary)?.replace('\\', "/"))?;
+    // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가 끝나면
+    // 임시 디렉토리는 폐기되어야 함은 원칙이다."
+    let directory = temporary_directory().await?;
+    let path = directory.join(consts::DOWNLOAD);
+    let installed = async {
+        let file = File::create(&path, false).await?;
+        let written = file.write_all(&response.body).await;
+        let closed = file.close().await;
+        let installed = match written.and(closed) {
+            Ok(()) => elevate(&path.to_string(), &directory.to_string()).await,
+            Err(error) => Err(error),
+        };
+        let removed = builtins::fs::unlink(&path).await;
+        installed.and(removed)
+    }
+    .await;
+    let removed = builtins::fs::rmdir(&directory).await;
+    installed?;
+    removed
+}
+
+// 교시: "의사를 확인한 경우에 강제 설치하며 이 경우 사용자가 의사를
+// 확인하였기 때문에 서명검사 등 일체를 무시하고 강제 설치한다."
+// polkit runs the installer as root after the desktop administrator consent.
+#[cfg(target_os = "linux")]
+async fn elevate(script: &str, directory: &str) -> Result<()> {
+    // 교시: "특히, 프로세스를 eDMA 없이 직접 생성하는 행위는 부정행위로
+    // 간주한다."
+    let process = builtins::process::spawn(
+        consts::ELEVATION,
+        &[consts::SHELL, script],
+        directory,
+        "",
+        "",
+    )
+    .await?;
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The consent and the package manager keep the installer running.
+    let mut status = builtins::process::status(process).await?;
+    while status == consts::RUNNING {
+        builtins::time::sleep(consts::POLL).await?;
+        status = builtins::process::status(process).await?;
+    }
+    builtins::process::release(process).await?;
+    if status != 0 {
+        bail!(InvalidData, "Linux installer exited with code {status}");
+    }
+    Ok(())
+}
+
+async fn temporary_directory() -> Result<PathBuf> {
+    let base = cfg_select! {
+        windows => {{
+            let mut temporary = vec![0; consts::PATH_UNITS];
+            let length = unsafe {
+                GetTempPath2W(temporary.len() as u32, temporary.as_mut_ptr())
+            };
+            if length == 0 {
+                return Err(Error::last_os_error());
+            }
+            PathBuf::try_from(wide(&temporary)?.replace('\\', "/"))?
+        }}
+        target_os = "linux" => PathBuf::try_from(consts::TEMPORARY)?,
+    };
     let mut random = [0; consts::RANDOM_BYTES];
     builtins::clock::fill_random(&mut random).await?;
     let name = format!(
@@ -236,6 +320,7 @@ async fn temporary_directory() -> Result<PathBuf> {
     Ok(directory)
 }
 
+#[cfg(windows)]
 fn wide(value: &[u16]) -> Result<String> {
     let length = value
         .iter()

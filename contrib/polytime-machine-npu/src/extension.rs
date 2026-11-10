@@ -87,6 +87,10 @@ impl Function {
                 math::Name::SoftmaxF32 => call.softmax(math::__softmax_f32),
                 math::Name::ExpF64 => call.unary(math::__exp_f64),
                 math::Name::SoftmaxF64 => call.softmax(math::__softmax_f64),
+                math::Name::SinF32 => call.unary(math::__sin_f32),
+                math::Name::CosF32 => call.unary(math::__cos_f32),
+                math::Name::SinF64 => call.unary(math::__sin_f64),
+                math::Name::CosF64 => call.unary(math::__cos_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),

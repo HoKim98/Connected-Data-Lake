@@ -625,9 +625,15 @@ impl State {
     // The resident this process succeeds handed over its mount sessions and
     // running drivers. Each driver reconnects with its original credentials.
     #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
-    async fn adopt(&self, adoption: &str) -> Result<()> {
-        let mounts::Adoption { sessions, mounts } =
-            serde_json::from_str(adoption)?;
+    async fn adopt(&self, adoption: &str) -> Result<Vec<String>> {
+        let mounts::Adoption {
+            sessions,
+            mounts,
+            #[cfg(feature = "vpn")]
+            vpn,
+        } = serde_json::from_str(adoption)?;
+        #[cfg(not(feature = "vpn"))]
+        let vpn = Vec::new();
         let settings = self.configured(None, false).await?;
         let mut result = Ok(());
         for adopted in sessions {
@@ -670,7 +676,50 @@ impl State {
             Some(owner) => owner.adopt(mounts).await,
             None => Ok(()),
         };
-        result.and(adopted)
+        result.and(adopted).map(|_| vpn)
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // Each handed tunnel peer connects again through the active account's
+    // binding, the same path a console request to that peer takes.
+    #[cfg(all(
+        windows,
+        feature = "lifecycle",
+        feature = "vpn",
+        feature = "relay"
+    ))]
+    async fn reconnect(&self, peers: Vec<String>) -> Result<()> {
+        let (user, token) = self
+            .ledger
+            .read(|ledger| {
+                let user = ledger.active.clone().ok_or(ErrorKind::NotFound)?;
+                let token = ledger
+                    .relay_bindings
+                    .get(&user.sub)
+                    .cloned()
+                    .ok_or(ErrorKind::NotFound)?;
+                Ok((user, token))
+            })
+            .await?;
+        for controller in peers {
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            // Each handed peer names itself in the lifecycle log.
+            if let Err(error) =
+                self.peer_address(&user, Some(&token), &controller).await
+                && let Some(diagnostics) = &self.settings.diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!(
+                            "controller VPN handoff {controller}: {error}"
+                        ),
+                    )
+                    .await;
+            }
+        }
+        Ok(())
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
@@ -706,10 +755,39 @@ impl State {
                 }),
                 None => Vec::new(),
             };
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            // This resident releases its tunnel interface before the
+            // successor starts, and the successor connects the same peers.
+            #[cfg(feature = "vpn")]
+            let vpn = match &self.vpn {
+                Some(vpn) => {
+                    let peers = vpn.observation().await.map(|observation| {
+                        observation["peers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|peer| peer["controller"].as_str())
+                            .map(String::from)
+                            .collect()
+                    });
+                    vpn.close().await;
+                    peers.unwrap_or_else(|error| {
+                        result = Err(error);
+                        Vec::new()
+                    })
+                }
+                None => Vec::new(),
+            };
             arguments.push(format!(
                 "{}={}",
                 crate::consts::ARGUMENT_ADOPT,
-                serde_json::to_string(&mounts::Adoption { sessions, mounts })?
+                serde_json::to_string(&mounts::Adoption {
+                    sessions,
+                    mounts,
+                    #[cfg(feature = "vpn")]
+                    vpn,
+                })?
             ));
         }
         arguments.push(crate::consts::COMMAND_DAEMON.into());
@@ -2457,17 +2535,48 @@ async fn serve_owned(
     // The handed mounts belong to this resident before its listener accepts
     // their drivers' reconnection.
     #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
-    if let Some(adoption) = adoption
-        && let Err(error) = state.adopt(&adoption).await
-        && let Some(diagnostics) = &state.settings.diagnostics
-    {
-        let _ = diagnostics
-            .write(
-                crate::platform::DiagnosticLevel::Error,
-                format_args!("controller adoption: {error}"),
-            )
-            .await;
-    }
+    let peers = match adoption {
+        Some(adoption) => match state.adopt(&adoption).await {
+            Ok(peers) => peers,
+            Err(error) => {
+                if let Some(diagnostics) = &state.settings.diagnostics {
+                    let _ = diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format_args!("controller adoption: {error}"),
+                        )
+                        .await;
+                }
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // The handed tunnel peers connect again while this resident starts.
+    #[cfg(all(
+        windows,
+        feature = "lifecycle",
+        feature = "filesystem",
+        feature = "vpn",
+        feature = "relay"
+    ))]
+    let reconnection = (!peers.is_empty()).then(|| {
+        let state = state.clone();
+        spawn_local(async move {
+            if let Err(error) = state.reconnect(peers).await
+                && let Some(diagnostics) = &state.settings.diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!("controller VPN handoff: {error}"),
+                    )
+                    .await;
+            }
+        })
+    });
     #[cfg(all(windows, feature = "lifecycle", not(feature = "filesystem")))]
     let _ = adoption;
     let request_work = request_commands.start(state.clone()).await?;
@@ -2793,6 +2902,17 @@ async fn serve_owned(
         if let Some(sampling) = sampling {
             phase!("sampling");
             sampling.await;
+        }
+        #[cfg(all(
+            windows,
+            feature = "lifecycle",
+            feature = "filesystem",
+            feature = "vpn",
+            feature = "relay"
+        ))]
+        if let Some(reconnection) = reconnection {
+            phase!("reconnection");
+            reconnection.await;
         }
         #[cfg(feature = "inventory")]
         if let (Some(sampler), Some(work)) = (&state.telemetry, telemetry_work)

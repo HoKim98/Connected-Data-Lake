@@ -35,7 +35,7 @@ fn test_machine_capabilities() {
         accelerates: Families::MEMORY,
         demands: Attributes::empty(),
         architecture: Architecture::Wasm,
-        extensions: &["matrix"],
+        extensions: &["matrix", "vector"],
     };
     assert_eq!(WasmMachine::default().capabilities(), capabilities);
 }
@@ -1108,6 +1108,67 @@ fn test_machine_matrix() {
     let arguments = [0, 64, 6, 128, 15, 256, 9].map(Value::I32);
     let stop = machine.enter(2, &arguments, &mut []).unwrap_err();
     assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+}
+
+#[test]
+fn test_machine_lanes() {
+    // The machine accelerates each function of the vector set over the lanes
+    // of its vectors with the instruction of 128 bits of its name, and runs
+    // the body of a record of the set whose parameters take another shape.
+    let identity = |name: &str| Extension {
+        namespace: "vector".into(),
+        name: name.into(),
+    };
+    let machine = WasmMachine::default();
+    assert!(machine.accelerates(&identity("i32x4_add")));
+    assert!(!machine.accelerates(&identity("i8x16_shuffle")));
+    let lanes = |ty: Type, count: u32| -> Vec<Register> {
+        (0..count).map(|k| self::register(k, ty)).collect()
+    };
+    let functions = [
+        ("i32x4_add", lanes(Type::I32, 8), vec![Type::I32; 4]),
+        ("f32x4_mul", lanes(Type::F32, 8), vec![Type::F32; 4]),
+        ("i8x16_max_u", lanes(Type::I32, 32), vec![Type::I32; 16]),
+        ("f64x2_sqrt", lanes(Type::F64, 2), vec![Type::F64; 2]),
+        ("i32x4_add", lanes(Type::I32, 3), vec![]),
+    ];
+    let records = functions.map(|(name, parameters, results)| {
+        let mut record = self::record(
+            parameters,
+            results,
+            vec![Instruction::Return(vec![])],
+        );
+        record.extension = Some(identity(name));
+        record
+    });
+    let mut machine = WasmMachine::default();
+    self::compile(&self::program(records.into()), &mut machine).unwrap();
+    let mut sums = [Value::I32(0); 4];
+    let arguments = [1, 2, 3, u32::MAX, 10, 20, 30, 2].map(Value::I32);
+    machine.enter(0, &arguments, &mut sums).unwrap();
+    assert_eq!(sums, [11, 22, 33, 1].map(Value::I32));
+    let float = |x: f32| Value::F32(x.to_bits());
+    let mut products = [Value::F32(0); 4];
+    let arguments = [1.5, -2.0, 0.5, 3.0, 2.0, 4.0, -8.0, 0.25].map(float);
+    machine.enter(1, &arguments, &mut products).unwrap();
+    assert_eq!(products, [3.0, -8.0, -4.0, 0.75].map(float));
+    let mut extremes = [Value::I32(0); 16];
+    let arguments: Vec<_> =
+        (0..32_u32).map(|k| Value::I32((k * 37) % 256)).collect();
+    machine.enter(2, &arguments, &mut extremes).unwrap();
+    let expected: Vec<_> = (0..16_u32)
+        .map(|k| Value::I32(((k * 37) % 256).max(((k + 16) * 37) % 256)))
+        .collect();
+    assert_eq!(extremes.to_vec(), expected);
+    let double = |x: f64| Value::F64(x.to_bits());
+    let mut roots = [Value::F64(0); 2];
+    machine
+        .enter(3, &[2.25, 16.0].map(double), &mut roots)
+        .unwrap();
+    assert_eq!(roots, [1.5, 4.0].map(double));
+    machine
+        .enter(4, &[0, 0, 0].map(Value::I32), &mut [])
+        .unwrap();
 }
 
 #[test]

@@ -16,6 +16,7 @@ CDL_PORT=22260
 CDL_OS=ubuntu
 CDL_DISPLAY=1
 CDL_HTTP_PORT=0
+CDL_ARCH=$(uname -m)
 CDL_LAN="socket,id=lan,mcast=239.192.77.1:47700,localaddr=127.0.0.1"
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "Missing value: $1"
@@ -25,6 +26,7 @@ while [ "$#" -gt 0 ]; do
         --os) CDL_OS=$2 ;;
         --display) CDL_DISPLAY=$2 ;;
         --http-port) CDL_HTTP_PORT=$2 ;;
+        --arch) CDL_ARCH=$2 ;;
         *) fail "Unknown argument: $1" ;;
     esac
     shift 2
@@ -41,21 +43,43 @@ done
     CDL_UUID=$(cat "$CDL_ROOT/uuid")
     CDL_MAC=$(printf '%s' "$CDL_UUID" | tr -d '-' | cut -c 1-8 | sed 's/../:&/g')
     [ -e "$CDL_ROOT/guest.qcow2" ] || qemu-img create -f qcow2 "$CDL_ROOT/guest.qcow2" 96G
-    set -- -name "data-pond-$CDL_OS" -uuid "$CDL_UUID" -machine q35,accel=kvm -smp 4 -m 8192 \
+    # 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
+    case "$CDL_OS:$CDL_ARCH" in
+        *:x86_64) CDL_QEMU=qemu-system-x86_64; CDL_MACHINE=q35,accel=kvm; CDL_SMP=4; CDL_DISK=ide-hd,bus=sata.0 ;;
+        windows:aarch64) CDL_QEMU=qemu-system-aarch64; CDL_MACHINE=virt,gic-version=3; CDL_SMP=8; CDL_DISK=nvme,serial=data-pond ;;
+        *) fail 'Use x86_64, or aarch64 for Windows.' ;;
+    esac
+    set -- -name "data-pond-$CDL_OS" -uuid "$CDL_UUID" -machine "$CDL_MACHINE" -smp "$CDL_SMP" -m 8192 \
         -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0 \
         -drive "if=pflash,format=raw,readonly=on,file=$CDL_ROOT/OVMF_CODE.fd" \
         -drive "if=pflash,format=raw,file=$CDL_ROOT/OVMF_VARS.fd" \
         -device ich9-ahci,id=sata \
         -drive "id=system,if=none,file=$CDL_ROOT/guest.qcow2,format=qcow2" \
-        -device ide-hd,bus=sata.0,drive=system \
+        -device "$CDL_DISK,drive=system" \
         -netdev "user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22,hostfwd=tcp:10.38.36.88:$CDL_PORT-:22" \
         -netdev "$CDL_LAN" \
         -vnc "10.38.36.88:$CDL_DISPLAY,password=on,websocket=$((6080 + CDL_DISPLAY))" \
         -display none -serial "file:$CDL_ROOT/serial.log" -monitor none \
         -qmp "unix:$CDL_ROOT/monitor,server=on,wait=off" \
         -daemonize -pidfile "$CDL_ROOT/qemu.pid"
-    case "$CDL_OS" in
-        windows)
+    case "$CDL_OS:$CDL_ARCH" in
+        windows:aarch64)
+            mkdir -p "$CDL_ROOT/tpm"
+            CDL_TPM_ROOT=$(CDPATH= cd -- "$CDL_ROOT/tpm" && pwd -P)
+            swtpm socket --tpm2 --tpmstate "dir=$CDL_ROOT/tpm" \
+                --ctrl "type=unixio,path=$CDL_TPM_ROOT/socket" \
+                --daemon --pid "file=$CDL_TPM_ROOT/pid"
+            set -- "$@" -accel tcg,thread=multi,tb-size=1024 -cpu neoverse-n1 \
+                -device "virtio-net-pci,netdev=network,mac=52:54$CDL_MAC" \
+                -device "virtio-net-pci,netdev=lan,mac=52:55$CDL_MAC" \
+                -chardev "socket,id=chrtpm,path=$CDL_TPM_ROOT/socket" \
+                -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis-device,tpmdev=tpm0 \
+                -drive "id=installer,if=none,file=$CDL_ROOT/installer.iso,media=cdrom,readonly=on" \
+                -device usb-storage,bus=xhci.0,drive=installer,bootindex=0 \
+                -drive "id=seed,if=none,file=$CDL_ROOT/seed.iso,media=cdrom,readonly=on" \
+                -device usb-storage,bus=xhci.0,drive=seed -device ramfb
+            ;;
+        windows:*)
             mkdir -p "$CDL_ROOT/tpm"
             CDL_TPM_ROOT=$(CDPATH= cd -- "$CDL_ROOT/tpm" && pwd -P)
             swtpm socket --tpm2 --tpmstate "dir=$CDL_ROOT/tpm" \
@@ -70,7 +94,7 @@ done
                 -drive "file=$CDL_ROOT/seed.iso,media=cdrom,readonly=on" \
                 -boot order=d -device VGA
             ;;
-        macos)
+        macos:*)
             set -- "$@" \
                 -cpu Skylake-Client,-hle,-rtm,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt \
                 -smp 4,cores=2,sockets=1,threads=2 \
@@ -85,7 +109,7 @@ done
             ;;
         *) fail 'Use ubuntu, windows, or macos.' ;;
     esac
-    qemu-system-x86_64 "$@"
+    "$CDL_QEMU" "$@"
     printf 'Started %s VM on SSH port %s and display %s.\n' "$CDL_OS" "$CDL_PORT" "$CDL_DISPLAY"
     exit 0
 }
@@ -96,7 +120,11 @@ CDL_ROOT=$(CDPATH= cd -- "$CDL_ROOT" && pwd -P)
 case "$CDL_PORT" in ''|*[!0-9]*) fail 'Invalid SSH port.' ;; esac
 [ "$CDL_PORT" -ge 1024 ] && [ "$CDL_PORT" -le 65535 ] || fail 'Invalid SSH port.'
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || fail 'KVM access is required.'
-case "$(uname -m)" in
+# 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
+CDL_ACCEL=kvm
+CDL_CPU=host
+[ "$CDL_ARCH" = "$(uname -m)" ] || { CDL_ACCEL=tcg; CDL_CPU=neoverse-n1; }
+case "$CDL_ARCH" in
     x86_64) CDL_QEMU=qemu-system-x86_64 ;;
     aarch64) CDL_QEMU=qemu-system-aarch64 ;;
     *) fail 'Use an x86_64 or aarch64 VM host.' ;;
@@ -140,10 +168,10 @@ genisoimage -quiet -output "$CDL_ROOT/seed.iso" -volid cidata -joliet -rock \
 qemu-img create -f qcow2 -F qcow2 -b "$CDL_ROOT/base.img" "$CDL_ROOT/guest.qcow2" 32G
 }
 case "$CDL_QEMU" in
-    qemu-system-x86_64) set -- -machine q35,accel=kvm ;;
+    qemu-system-x86_64) set -- -machine "q35,accel=$CDL_ACCEL" ;;
     qemu-system-aarch64)
         [ -e "$CDL_ROOT/OVMF_VARS.fd" ] || cp /usr/share/AAVMF/AAVMF_VARS.fd "$CDL_ROOT/OVMF_VARS.fd"
-        set -- -machine virt,accel=kvm,gic-version=3 \
+        set -- -machine "virt,accel=$CDL_ACCEL,gic-version=3" \
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
             -drive "if=pflash,format=raw,file=$CDL_ROOT/OVMF_VARS.fd"
         ;;
@@ -156,7 +184,7 @@ if [ "$CDL_HTTP_PORT" != 0 ]; then
     CDL_NETWORK="$CDL_NETWORK,hostfwd=tcp:127.0.0.1:$CDL_HTTP_PORT-:17832"
 fi
 "$CDL_QEMU" -name data-pond-ubuntu "$@" \
-    -cpu host -smp 4 -m 4096 \
+    -cpu "$CDL_CPU" -smp 4 -m 4096 \
     -drive "file=$CDL_ROOT/guest.qcow2,format=qcow2,if=virtio" \
     -drive "file=$CDL_ROOT/seed.iso,format=raw,if=virtio,readonly=on" \
     -netdev "$CDL_NETWORK" \

@@ -44,8 +44,11 @@ use wasm_direct_core::{
 /// A desktop export worker consumes one filesystem record and exits after
 /// the file manager accepts its copy operation.
 #[cfg(any(target_os = "linux", windows))]
-pub async fn drag_files(root: &'static str, request: &str,
-    environment: crate::platform::Environment) -> Result<()> {
+pub async fn drag_files(
+    root: &'static str,
+    request: &str,
+    environment: crate::platform::Environment,
+) -> Result<()> {
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
     struct Export {
@@ -108,7 +111,8 @@ pub async fn drag_files(root: &'static str, request: &str,
             }
         }
         let transfer =
-            input::drag_files(&environment, &value.paths, value.x, value.y).await?;
+            input::drag_files(&environment, &value.paths, value.x, value.y)
+                .await?;
         storage::write(
             fs,
             &completion,

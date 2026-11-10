@@ -11,8 +11,13 @@ pub(super) const RETIRE_MILLISECONDS: u64 = 100;
 #[cfg(windows)]
 pub(super) const WORKERS: usize = 1;
 
+// 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요
+// 아키텍처를 반드시 지원한다."
 #[cfg(windows)]
-pub(super) const PACKAGE_MANIFEST: &str = "controller-windows.json";
+pub(super) const PACKAGE_MANIFEST: &str = cfg_select! {
+    target_arch = "aarch64" => "controller-windows-aarch64.json",
+    _ => "controller-windows.json",
+};
 #[cfg(windows)]
 pub(super) const PACKAGE_DOWNLOAD: &str = "update.msix";
 #[cfg(windows)]

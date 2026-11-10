@@ -548,11 +548,13 @@ async fn mint(
         let account = account.to_string();
         preferences
             .change(move |state| {
-                if let Some(link) = state
-                    .federation
-                    .links
-                    .iter_mut()
-                    .find(|link| link.user.sub == account)
+                // 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+                // The rotated token returns to the one link that held it.
+                if let Some(link) =
+                    state.federation.links.iter_mut().find(|link| {
+                        link.provider_id == provider_id
+                            && link.user.sub == account
+                    })
                 {
                     link.refresh = Some(rotated);
                 }

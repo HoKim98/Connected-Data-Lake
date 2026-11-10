@@ -12,7 +12,9 @@
 //! product of two matrices take vectors of 128 bits where their turns stay
 //! apart, each cell summing its depth in order, so every engine answers what
 //! the fallback body answers; a product traps where its shape reaches past
-//! its slices.
+//! its slices. The record of a function of the vector set that takes the
+//! lanes of its vectors and answers the lanes of one takes the instruction
+//! of 128 bits of its name over the vectors of those lanes.
 //!
 //! The module imports its environment: function 0 `polytime.absent`, which
 //! the body of each record outside the machine calls; each import of the
@@ -272,7 +274,8 @@ impl Environment for WasmMachine {
 }
 
 /// The WebAssembly target, which spells the families of `SPELLS`,
-/// accelerates the bulk memory family and the matrix set, and demands zero
+/// accelerates the bulk memory family, the matrix set and the functions of
+/// the vector set over the lanes of their vectors, and demands zero
 /// attributes.
 impl Machine for WasmMachine {
     fn capabilities(&self) -> Capabilities {
@@ -287,6 +290,7 @@ impl Machine for WasmMachine {
 
     fn accelerates(&self, extension: &Extension) -> bool {
         emit::accelerated(extension).is_some()
+            || emit::lanewise(extension).is_some()
     }
 
     fn open(&mut self, program: &Program, record: u32) -> Result<()> {

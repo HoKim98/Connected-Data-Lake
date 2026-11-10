@@ -42,7 +42,10 @@ pub const VERTICES: [(&str, &str); 6] = [
     ("volume", "database"),
 ];
 pub const VERTEX: &str = "circle-small-filled";
-pub const PLATFORMS: [(&str, &str); 3] =
-    [("windows", "Windows"), ("linux", "Linux"), ("macos", "macOS")];
+pub const PLATFORMS: [(&str, &str); 3] = [
+    ("windows", "Windows"),
+    ("linux", "Linux"),
+    ("macos", "macOS"),
+];
 pub const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 pub const UNIT: f64 = 1024.0;

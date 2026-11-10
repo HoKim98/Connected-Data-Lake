@@ -74,7 +74,7 @@ enum Command {
         allow_unsigned: bool,
     },
     // 교시: "내부용와 패키지용 구분도 못 하냐?"
-    #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+    #[cfg(all(unix, feature = "lifecycle"))]
     #[command(hide = true)]
     PackageConfigure {
         #[arg(long)]
@@ -232,7 +232,7 @@ async fn run(options: Options) -> Result<()> {
     {
         return platform::package::install(path, *allow_unsigned).await;
     }
-    #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+    #[cfg(all(unix, feature = "lifecycle"))]
     if let Some(Command::PackageConfigure {
         template,
         destination,
@@ -430,7 +430,7 @@ async fn run(options: Options) -> Result<()> {
         Command::Modec { .. } => unreachable!(),
         #[cfg(all(windows, feature = "lifecycle"))]
         Command::Activate | Command::PackageInstall { .. } => unreachable!(),
-        #[cfg(all(target_os = "linux", feature = "lifecycle"))]
+        #[cfg(all(unix, feature = "lifecycle"))]
         Command::PackageConfigure { .. } => unreachable!(),
         #[cfg(feature = "lifecycle")]
         Command::StoreImport { .. } | Command::StoreCollect { .. } => {

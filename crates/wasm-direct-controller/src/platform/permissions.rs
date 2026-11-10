@@ -19,9 +19,7 @@ pub(crate) async fn owner(
     // 않는다." SAFETY: the descriptor remains open for the native
     // permission update.
     let result =
-        if unsafe { libc::fchmod(file.as_raw_fd(), consts::OWNER_PERMISSIONS) }
-            == 0
-        {
+        if unsafe { libc::fchmod(file.as_raw_fd(), consts::OWNER_MODE) } == 0 {
             Ok(())
         } else {
             Err(Error::last_os_error())

@@ -5,6 +5,8 @@ mod windows;
 
 use crate::task::LocalJoinHandle;
 use alloc::collections::BTreeMap;
+#[cfg(windows)]
+use wasm_direct_core::futures::{self, FutureExt};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -12,8 +14,6 @@ use wasm_direct_core::{
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
-#[cfg(windows)]
-use wasm_direct_core::futures::{self, FutureExt};
 
 #[derive(Clone, Default)]
 pub struct Signal {

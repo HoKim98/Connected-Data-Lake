@@ -19,9 +19,10 @@ for CDL_ARGUMENT do
     esac
     CDL_PREVIOUS=$CDL_ARGUMENT
 done
-if [ "$CDL_TARGET" != x86_64-pc-windows-msvc ]; then
-    exec "$CDL_RUSTC" "$@"
-fi
+case "$CDL_TARGET" in
+    x86_64-pc-windows-msvc|aarch64-pc-windows-msvc) ;;
+    *) exec "$CDL_RUSTC" "$@" ;;
+esac
 
 CDL_COUNT=$#
 CDL_PREVIOUS=

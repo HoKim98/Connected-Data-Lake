@@ -146,7 +146,7 @@ wasm-direct-core = { workspace = true, features = [
 wasm-direct-x11 = { workspace = true, optional = true, features = ["std"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-wasm-direct-core = { workspace = true, features = ["edma-blocking"] }
+wasm-direct-core = { workspace = true, features = ["edma-tokio"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }

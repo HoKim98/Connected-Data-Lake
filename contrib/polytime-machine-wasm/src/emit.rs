@@ -11,12 +11,15 @@
 //! width of linear memory: a 32-bit value widens with zero bits into a memory
 //! of 64-bit addresses, and a 64-bit count holds at most `u32::MAX` in a
 //! memory of 32-bit addresses. The record of a function of the matrix set
-//! writes its engine, whose loops hold zero transfers of the record.
+//! writes its engine, whose loops hold zero transfers of the record, and the
+//! record of a function of the vector set over the lanes of its vectors the
+//! instruction of its name.
 
 use ::alloc::vec::Vec;
 use ::core::{fmt::Debug, iter::once};
 use ::polyasm_format::Bytecode;
 use ::polyasm_plugin_matrix as matrix;
+use ::polyasm_plugin_vector as vector;
 use ::polytime_core::{
     Result,
     ir::{
@@ -39,7 +42,7 @@ use crate::{
         FORMS, GLOBAL_GET, GLOBAL_SET, I32_AND, I32_EQZ, I32_OR, I64_EQZ, IF,
         LANE_PRODUCTS, LANES, LE_U, LOCAL_GET, LOCAL_SET, LOOP, LT_U,
         MEMORY_COPY, MEMORY_FILL, MEMORY_GROW, MEMORY_SIZE, MUL, PADDED,
-        PRODUCTS, RETURN, SELECT, SPLAT, SUB, UNARY, UNREACHABLE, V128,
+        PRODUCTS, RETURN, SELECT, SHAPES, SPLAT, SUB, UNARY, UNREACHABLE, V128,
         V128_LOAD, V128_STORE, VALUES, VECTOR, WRAP,
     },
     ordinal,
@@ -411,6 +414,9 @@ impl Emitter for WasmMachine {
         record: &Record,
     ) -> Result<()> {
         let operands = record.parameters.as_slice();
+        if let Some((op, arity)) = self::lanewise(extension) {
+            return self.lanes(op, arity, record);
+        }
         match self::accelerated(extension) {
             Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
             Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
@@ -436,6 +442,52 @@ impl Emitter for WasmMachine {
 }
 
 impl WasmMachine {
+    /// Writes the record of a function of the vector set over the lanes of
+    /// its vectors as the vector instruction `op` over the `arity` vectors of
+    /// its parameters, each packed lane by lane, answering each lane of the
+    /// vector `op` writes, and writes its body where the record takes vectors
+    /// in another shape.
+    fn lanes(&mut self, op: u8, arity: usize, record: &Record) -> Result<()> {
+        let (p, results) = (&record.parameters, &record.results);
+        let lanes = results.len();
+        let shape = match (results.first(), lanes) {
+            (Some(Type::I32), 16) => 0,
+            (Some(Type::I32), 8) => 1,
+            (Some(Type::I32), 4) => 2,
+            (Some(Type::I64), 2) => 3,
+            (Some(Type::F32), 4) => 4,
+            (Some(Type::F64), 2) => 5,
+            _ => usize::MAX,
+        };
+        let Some(&(splat, extract, replace)) = SHAPES.get(shape) else {
+            return record.body.iter().try_for_each(|each| self.emit(each));
+        };
+        if p.len() != arity * lanes {
+            return record.body.iter().try_for_each(|each| self.emit(each));
+        }
+        for vector in p.chunks(lanes) {
+            self.get(vector[0]);
+            self.vector(splat);
+            for (k, &lane) in (1..).zip(&vector[1..]) {
+                self.get(lane);
+                self.vector(replace);
+                self.put(&[k]);
+            }
+        }
+        self.vector(op);
+        let answer = self.local(V128);
+        self.at(LOCAL_SET, answer);
+        let answers: Vec<_> =
+            results.iter().map(|&ty| self.register(ty)).collect();
+        for (k, &to) in (0..).zip(&answers) {
+            self.at(LOCAL_GET, answer);
+            self.vector(extract);
+            self.put(&[k]);
+            self.set(to);
+        }
+        self.emit_return(&answers)
+    }
+
     /// Writes the engine of the dot product of the slices of `operands` over
     /// `ty` elements, summing the products in order as the fallback body
     /// does.
@@ -1079,6 +1131,73 @@ impl Text {
         body.push(END);
         Ok(body)
     }
+}
+
+/// Answers the instruction of 128 bits of the function of the vector set
+/// `extension` names, where it applies one operation to each lane, and the
+/// count of vectors it takes.
+pub(crate) fn lanewise(extension: &Extension) -> Option<(u8, usize)> {
+    use vector::Name::*;
+    let Extension { namespace, name } = extension;
+    if namespace != vector::consts::NAMESPACE {
+        return None;
+    }
+    Some(match name.parse().ok()? {
+        I8x16Abs => (0x60, 1),
+        F32x4Ceil => (0x67, 1),
+        F32x4Floor => (0x68, 1),
+        F32x4Trunc => (0x69, 1),
+        F32x4Nearest => (0x6a, 1),
+        I8x16Add => (0x6e, 2),
+        I8x16Sub => (0x71, 2),
+        F64x2Ceil => (0x74, 1),
+        F64x2Floor => (0x75, 1),
+        I8x16MinS => (0x76, 2),
+        I8x16MinU => (0x77, 2),
+        I8x16MaxS => (0x78, 2),
+        I8x16MaxU => (0x79, 2),
+        F64x2Trunc => (0x7a, 1),
+        I16x8Abs => (0x80, 1),
+        I16x8Add => (0x8e, 2),
+        I16x8Sub => (0x91, 2),
+        F64x2Nearest => (0x94, 1),
+        I16x8Mul => (0x95, 2),
+        I16x8MinS => (0x96, 2),
+        I16x8MinU => (0x97, 2),
+        I16x8MaxS => (0x98, 2),
+        I16x8MaxU => (0x99, 2),
+        I32x4Abs => (0xa0, 1),
+        I32x4Add => (0xae, 2),
+        I32x4Sub => (0xb1, 2),
+        I32x4Mul => (0xb5, 2),
+        I32x4MinS => (0xb6, 2),
+        I32x4MinU => (0xb7, 2),
+        I32x4MaxS => (0xb8, 2),
+        I32x4MaxU => (0xb9, 2),
+        I64x2Abs => (0xc0, 1),
+        I64x2Add => (0xce, 2),
+        I64x2Sub => (0xd1, 2),
+        I64x2Mul => (0xd5, 2),
+        F32x4Abs => (0xe0, 1),
+        F32x4Neg => (0xe1, 1),
+        F32x4Sqrt => (0xe3, 1),
+        F32x4Add => (0xe4, 2),
+        F32x4Sub => (0xe5, 2),
+        F32x4Mul => (0xe6, 2),
+        F32x4Div => (0xe7, 2),
+        F32x4Min => (0xe8, 2),
+        F32x4Max => (0xe9, 2),
+        F64x2Abs => (0xec, 1),
+        F64x2Neg => (0xed, 1),
+        F64x2Sqrt => (0xef, 1),
+        F64x2Add => (0xf0, 2),
+        F64x2Sub => (0xf1, 2),
+        F64x2Mul => (0xf2, 2),
+        F64x2Div => (0xf3, 2),
+        F64x2Min => (0xf4, 2),
+        F64x2Max => (0xf5, 2),
+        _ => return None,
+    })
 }
 
 /// Answers the function of the matrix set `extension` names.

@@ -1,5 +1,6 @@
 use ::polyasm_plugin_math::{
-    __exp_f32, __exp_f64, __softmax_f32, __softmax_f64, Name, consts::NAMESPACE,
+    __cos_f32, __cos_f64, __exp_f32, __exp_f64, __sin_f32, __sin_f64,
+    __softmax_f32, __softmax_f64, Name, consts::NAMESPACE,
 };
 
 #[test]
@@ -42,12 +43,36 @@ fn test_math_softmax() {
 }
 
 #[test]
+fn test_math_sin_cos() {
+    for k in -10_000..=10_000_i16 {
+        let x = f32::from(k) / 100.0;
+        let pairs = [(__sin_f32(x), x.sin()), (__cos_f32(x), x.cos())];
+        for (answer, expected) in pairs {
+            let ulps = answer.to_bits().abs_diff(expected.to_bits());
+            assert!(ulps <= 1, "{x}: {answer}, {expected}: {ulps}");
+        }
+        let x = f64::from(x);
+        let pairs = [(__sin_f64(x), x.sin()), (__cos_f64(x), x.cos())];
+        for (answer, expected) in pairs {
+            let ulps = answer.to_bits().abs_diff(expected.to_bits());
+            assert!(ulps <= 1, "{x}: {answer}, {expected}: {ulps}");
+        }
+    }
+    assert!(__sin_f32(f32::INFINITY).is_nan() && __cos_f64(f64::NAN).is_nan());
+    assert_eq!((__sin_f32(-0.0).to_bits(), __cos_f64(0.0)), (1 << 31, 1.0));
+}
+
+#[test]
 fn test_math_name() {
     let names = [
         ("exp_f32", Name::ExpF32),
         ("exp_f64", Name::ExpF64),
         ("softmax_f32", Name::SoftmaxF32),
         ("softmax_f64", Name::SoftmaxF64),
+        ("sin_f32", Name::SinF32),
+        ("cos_f32", Name::CosF32),
+        ("sin_f64", Name::SinF64),
+        ("cos_f64", Name::CosF64),
     ];
     for (name, function) in names {
         assert_eq!(name.parse(), Ok(function));

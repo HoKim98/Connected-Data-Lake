@@ -1,6 +1,7 @@
 // 교시: "extension 형태의 콘솔 제어는 vscode 에 최적화된 콘솔 재구현을 사용하는 것을 원칙으로 하고, 컨트롤러는 기존처럼 동작하며"
 // Rust submits controller I/O through eDMA and forms every console row; this file binds the VS Code APIs.
 const crypto = require("crypto");
+const path = require("path");
 const vscode = require("vscode");
 const native = require("./data-pond.node");
 
@@ -109,10 +110,11 @@ function activate(context) {
     return {controller: uri.authority, location: decodeURIComponent(location), path: path.join("/")};
   };
   const directories = new Map(), watches = new Map();
+  const listing = entry => fileCall(entry, "list").then(reply => reply.metadata.map(([name, metadata]) => ({name, ...metadata})));
   async function directory(entry) {
     const key = uriOf(entry).toString();
     if (directories.has(key)) return directories.get(key);
-    const value = fileCall(entry, "list").then(reply => reply.metadata.map(([name, metadata]) => ({name, ...metadata})));
+    const value = listing(entry);
     directories.set(key, value);
     try { return await value; } catch (error) { directories.delete(key); throw error; }
   }
@@ -284,7 +286,7 @@ function activate(context) {
   // 교시: "마운트 시 드라이브 심볼 \"D:\" 등은 내 입장에서 편리하게 사용할 수 있는 형태를 의미한다."
   function openFolder(node) {
     const folders = vscode.workspace.workspaceFolders || [];
-    const uri = node.data.view === "mount" ? vscode.Uri.file(`${node.data.target}\\`) : uriOf(node.data);
+    const uri = node.data.view === "mount" ? vscode.Uri.file(`${node.data.target}${path.sep}`) : uriOf(node.data);
     vscode.workspace.updateWorkspaceFolders(folders.length, 0, {uri, name: node.label});
   }
 
@@ -373,7 +375,11 @@ function activate(context) {
     try {
       // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
       // Every expanded directory lists again with the published workspace.
-      directories.clear();
+      // The tree reads finished listings, so its rows stay settled while the next listings run.
+      await Promise.all([...directories.keys()].map(async key => {
+        const value = listing(entryOf(vscode.Uri.parse(key)));
+        try { await value; directories.set(key, value); } catch { directories.delete(key); }
+      }));
       await refresh();
       for (const watch of watches.values()) {
         const entry = entryOf(watch.uri);

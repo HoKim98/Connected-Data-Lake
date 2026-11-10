@@ -52,7 +52,7 @@ These are the product's pricing and availability choices. Direct console entry c
 | Account entry | Direct console entry uses the local controller. An anonymous OIDC-provider invitation supplies sign-in for account-linked access. |
 | Network requirement | Internet access for the hosted console, OIDC-provider sign-in, remote connections and release discovery |
 | Device family | Windows desktop PC |
-| Minimum operating system | Windows 11 x64, build `10.0.22000.0` |
+| Minimum operating system | Windows 11 x64 or Arm64, build `10.0.22000.0` |
 | Input | Keyboard and mouse |
 | Memory, storage and GPU | Declare measurements from the submitted package and its exercised feature set |
 | Accessibility and additional hardware declarations | Declare the functions exercised in the submitted package |
@@ -87,7 +87,7 @@ Enter these product facts into the questionnaire, then use its issued regional r
 | Store package format | MSIX, retaining [AppxManifest.xml](../../deploy/controller/windows/msix/AppxManifest.xml) as the source template and applying the assigned Store identity to the submission artifact |
 | WinGet distribution | Rust EXE containing the MSIX, described by the WinGet manifest and REST catalog |
 | Display name / application ID | `Data Pond` / `DataPond` |
-| Device family / architecture | `Windows.Desktop` / `x64` |
+| Device family / architecture | `Windows.Desktop` / `x64`, `arm64` |
 | Minimum OS / manifest compatibility target | `10.0.22000.0` / `10.0.26100.0` |
 | Package resource language | `en-US` |
 | Executable | `wasm-direct-controller.exe` |
@@ -111,6 +111,9 @@ Enter these product facts into the questionnaire, then use its issued regional r
 | WinGet manifest | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget` |
 | WinGet EXE payload | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.exe` |
 | MSIX package | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix` |
+| WinGet manifest (Arm64) | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-aarch64.winget` |
+| WinGet EXE payload (Arm64) | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-aarch64.exe` |
+| MSIX package (Arm64) | `https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-aarch64.msix` |
 
 Each public filename redirects with HTTP 307 to `/downloads/blobs/<sha256sum>.blob`. The blob response retains the public filename in `Content-Disposition`. The console's Windows installation page presents the WinGet command. Package publication and clean-machine installation remain tracked in [TODO.md](TODO.md).
 
@@ -178,7 +181,7 @@ The submission uses screenshots of actual product operation. [Screenshot and ima
 | Publication | Publish upon certification |
 | Submission notifications | Publisher account owner and `ho.kim@ulagbulag.io` |
 | Review account | Dedicated OIDC-provider credentials and an invitation supplied privately for the optional account-linked flow |
-| Review device | Windows 11 x64 with the submitted package and its bundled drivers |
+| Review device | Windows 11 x64 and Windows 11 on Arm with the submitted package of each architecture and its bundled drivers |
 | Credential storage | Partner Center's private submission fields |
 
 **Notes for certification:**
@@ -237,7 +240,7 @@ After account sign-in, the local controller remains preferred. The requested con
 
 The following implementation notes describe the package source. Their executable status is recorded in [STATUS.md](STATUS.md).
 
-패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [MSIX 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고, [WinGet 패키징](../../hack/controller/package-winget.sh)이 Rust 설치 실행파일에 패키지를 담아 EXE와 WinGet 매니페스트를 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. 앱 아이콘은 16·20·24·30·32·36·40·48·60·64·72·80·96·256픽셀 `Square44x44Logo` 대상 크기 자산을 기본, `altform-unplated`, `altform-lightunplated` 이름으로 담고, MakePri가 `priconfig.xml`로 만든 `resources.pri`가 이 자산을 색인한다. Windows는 설정의 앱 목록, 시작, 작업 표시줄, Alt-Tab, 알림에서 배경판 없이 투명한 Data Pond 심볼을 표시한다. [앱 아이콘 구성](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-construction) Windows의 패키지 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
+패키지는 컨트롤러와 보조 실행 파일, DLL, 기본 `configuration.json`, `manifest.json`, `LICENSE`를 직접 포함한다. `--runtime`과 `--crt`는 필수 빌드 입력이다. GStreamer 실행 파일·플러그인·의존 DLL·라이선스를 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64`(x64 패키지) 또는 `VFS/ProgramFilesX64/gstreamer/1.0/msvc_arm64`(arm64 패키지)에 담고, Microsoft 재배포 DLL은 컨트롤러와 데스크톱 실행 파일 곁에 함께 배치한다. [MSIX 패키징](../../hack/controller/package-windows.sh)이 MakeAppx로 MSIX를 만들고, [WinGet 패키징](../../hack/controller/package-winget.sh)이 Rust 설치 실행파일에 패키지를 담아 EXE와 WinGet 매니페스트를 생성한다. `--origin`은 공개 다운로드 서버를 지정한다. 매니페스트와 아이콘은 [배포 자산](../../deploy/controller/windows/msix/)에 둔다. 앱 아이콘은 16·20·24·30·32·36·40·48·60·64·72·80·96·256픽셀 `Square44x44Logo` 대상 크기 자산을 기본, `altform-unplated`, `altform-lightunplated` 이름으로 담고, MakePri가 `priconfig.xml`로 만든 `resources.pri`가 이 자산을 색인한다. Windows는 설정의 앱 목록, 시작, 작업 표시줄, Alt-Tab, 알림에서 배경판 없이 투명한 Data Pond 심볼을 표시한다. [앱 아이콘 구성](https://learn.microsoft.com/en-us/windows/apps/design/iconography/app-icon-construction) Windows의 패키지 배포가 파일과 앱 시작 작업의 설치·제거를 관리한다. 실제 패키지 설치 위치는 Windows가 선택하며 `GetCurrentPackagePath`로 조회한다. [패키지 볼륨](https://learn.microsoft.com/en-us/windows/msix/package/package-volumes)
 
 교시: "설치는 오프라인 air-gapped 설치를 원칙으로 한다."
 

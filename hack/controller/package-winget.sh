@@ -30,8 +30,12 @@ done
 [ -s "$CDL_BOOTSTRAP" ] && [ -s "$CDL_PACKAGE" ] && [ -s "$CDL_RELEASE" ] \
     && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] \
     || { printf 'Required: --bootstrap --package --release --output --publisher\n' >&2; exit 2; }
-[ "$(basename -- "$CDL_OUTPUT")" = wasm-direct-installer-windows-11-x86_64.exe ] \
-    || { printf 'Use the canonical Windows EXE file name.\n' >&2; exit 2; }
+# 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
+case "$(basename -- "$CDL_OUTPUT")" in
+    wasm-direct-installer-windows-11-x86_64.exe) CDL_ARCHITECTURE=x64 ;;
+    wasm-direct-installer-windows-11-aarch64.exe) CDL_ARCHITECTURE=arm64 ;;
+    *) printf 'Use the canonical Windows EXE file name.\n' >&2; exit 2 ;;
+esac
 
 CDL_FULL_NAME=$(jq -er '.fullName' "$CDL_RELEASE")
 # The WinGet catalog and installed package use the same release identity.
@@ -59,7 +63,7 @@ manifest() {
         -e "s|@VERSION@|$(yaml_replacement "$CDL_VERSION")|g" \
         -e "s|@PUBLISHER@|$(yaml_replacement "$CDL_PUBLISHER")|g" \
         -e "s|@FAMILY@|$(yaml_replacement "$CDL_FAMILY")|g" \
-        -e 's|@ARCHITECTURE@|x64|g' \
+        -e "s|@ARCHITECTURE@|$CDL_ARCHITECTURE|g" \
         -e "s|@URL@|$(yaml_replacement "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")|g" \
         -e "s|@SHA256@|$CDL_SHA|g" \
         "$1"

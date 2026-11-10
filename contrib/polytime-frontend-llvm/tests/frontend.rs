@@ -252,6 +252,58 @@ fn test_frontend_translate_memory() {
 }
 
 #[test]
+fn test_frontend_translate_offsets() {
+    // An access through an `inbounds` step of constant bytes reads the base
+    // of the step and the bytes as its offset, and an access through any
+    // other step reads the address the step answers.
+    let program = self::translate(
+        "define i32 @main(ptr %p) {
+           %q = getelementptr inbounds i8, ptr %p, i32 8
+           %v = load i32, ptr %q
+           %r = getelementptr i8, ptr %p, i32 4
+           %w = load i32, ptr %r
+           %s = add i32 %v, %w
+           ret i32 %s
+         }",
+    );
+    let r = self::int;
+    let word = |address, offset| Access {
+        address: r(address),
+        offset,
+        bytes: Bytes::Four,
+        atomic: false,
+    };
+    let binary = |to, a, b| Instruction::Binary {
+        op: Binary::Add,
+        to: r(to),
+        a: r(a),
+        b: r(b),
+    };
+    let constant = |to, value| Instruction::Const {
+        to: r(to),
+        value: Value::I32(value),
+    };
+    let load = |to, access| Instruction::Load {
+        to: r(to),
+        access,
+        signed: false,
+    };
+    let body = vec![
+        Instruction::Label(Label(6)),
+        constant(7, 8),
+        binary(1, 0, 7),
+        load(2, word(0, 8)),
+        constant(8, 4),
+        binary(3, 0, 8),
+        load(4, word(3, 0)),
+        binary(5, 2, 4),
+        Instruction::Return(vec![r(5)]),
+    ];
+    let main = self::record("main", vec![r(0)], vec![Type::I32], body);
+    assert_eq!(program.records, [main]);
+}
+
+#[test]
 fn test_frontend_translate_calls() {
     // A defined function is a record, a declared one an import, and the
     // address of a function its ordinal plus one.
@@ -874,6 +926,75 @@ fn test_frontend_translate_vectors() {
 }
 
 #[test]
+fn test_frontend_translate_lanes() {
+    // An operation over each lane of whole vectors of 128 bits reads as one
+    // call of the record of its function of the vector set over each vector,
+    // the body of the record reading the lanes; a reduction folds the lanes
+    // in order, a count of the lanes ahead of the first set lane of a mask
+    // reads lane by lane, and a constant vector of addresses steps from its
+    // base lane by lane.
+    let text = "@d = global [4 x i32] zeroinitializer
+         define i32 @main() {
+           %a = add <4 x i32> <i32 1, i32 2, i32 3, i32 4>, splat (i32 10)
+           %b = fmul <8 x float> splat (float 2.0), splat (float 1.5)
+           %c = extractelement <8 x float> %b, i32 7
+           %d = fptosi float %c to i32
+           %e = call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> %a)
+           %p = extractelement <2 x ptr> getelementptr (i32, ptr @d,
+                                <2 x i32> <i32 0, i32 2>), i32 1
+           %q = ptrtoint ptr %p to i32
+           %m = icmp ugt <4 x i32> %a, splat (i32 12)
+           %z = call i32 @llvm.experimental.cttz.elts.i32.v4i1(<4 x i1> %m,
+                                                               i1 false)
+           %f = add i32 %d, %e
+           %g = add i32 %f, %q
+           %h = add i32 %g, %z
+           ret i32 %h
+         }";
+    let program = self::translate(text);
+    let shapes: Vec<_> = program
+        .records
+        .iter()
+        .map(|each| {
+            let name = each.extension.as_ref().map(|it| it.name.as_str());
+            (name, each.parameters.len(), each.results.len())
+        })
+        .collect();
+    let lanes = [Some("i32x4_add"), Some("f32x4_mul")].map(|it| (it, 8, 4));
+    assert_eq!(shapes, [[(None, 0, 1)].as_slice(), &lanes].concat());
+    assert_eq!(self::run(text), [Value::I32(3 + 50 + 1032 + 2)]);
+}
+
+#[test]
+fn test_frontend_translate_wide_lanes() {
+    // An operation over the lanes of a vector of integers wider than 64 bits
+    // reads the words of each lane apart.
+    let values = self::run(
+        "define i64 @main() {
+           %x = zext <2 x i64> <i64 -1, i64 2> to <2 x i128>
+           %a = add <2 x i128> %x, <i128 1, i128 18446744073709551615>
+           %b = extractelement <2 x i128> %a, i32 1
+           %c = extractelement <2 x i128> %a, i32 0
+           %d = lshr i128 %b, 64
+           %e = trunc i128 %d to i64
+           %f = trunc i128 %b to i64
+           %g = lshr i128 %c, 64
+           %h = trunc i128 %g to i64
+           %i = trunc i128 %c to i64
+           %j = add i64 %e, %f
+           %k = add i64 %h, %i
+           %l = mul i64 %k, 10
+           %m = add i64 %j, %l
+           %n = trunc <2 x i128> %a to <2 x i64>
+           %o = extractelement <2 x i64> %n, i32 1
+           %p = add i64 %m, %o
+           ret i64 %p
+         }",
+    );
+    assert_eq!(values, [Value::I64(13)]);
+}
+
+#[test]
 fn test_frontend_translate_floats() {
     // `llvm.round`, `frem`, `llvm.is.fpclass`, `llvm.bitreverse`,
     // `llvm.is.constant` and the truncation of WebAssembly read as rows of the
@@ -1164,6 +1285,41 @@ fn test_frontend_target_round_trip() {
 }
 
 #[test]
+fn test_frontend_target_offsets() {
+    // The offset of an access carries on to the target beside its address.
+    let [p, v] = [0, 1].map(self::int);
+    let access = Access {
+        address: p,
+        offset: 8,
+        bytes: Bytes::Four,
+        atomic: false,
+    };
+    let body = vec![
+        Instruction::Load {
+            to: v,
+            access,
+            signed: false,
+        },
+        Instruction::Return(vec![v]),
+    ];
+    let program = Program {
+        records: vec![self::record("main", vec![p], vec![Type::I32], body)],
+        pages: 1,
+        ..Program::default()
+    };
+    let carried = self::carry(&program).unwrap();
+    let offsets =
+        carried.records[0]
+            .body
+            .iter()
+            .filter_map(|each| match each {
+                Instruction::Load { access, .. } => Some(access.offset),
+                _ => None,
+            });
+    assert_eq!(offsets.collect::<Vec<_>>(), [8]);
+}
+
+#[test]
 fn test_frontend_target_charges() {
     // A counter up to a bound the run names, whose turns hold the charges of
     // fuel alone, carries on to the target in scalars: each landing charges
@@ -1314,12 +1470,176 @@ fn test_frontend_target_native() {
     assert_eq!(loader.opened, 2);
 }
 
+#[test]
+fn test_frontend_target_native_memory() {
+    // A machine of the processor running the process that accelerates the
+    // memory set takes one object, over 32-bit and over 64-bit addresses, in
+    // which each record of the set stands as vector code, and a record of the
+    // set whose parameters depart from the shape of its function stands as
+    // its body.
+    let names = [
+        "copy",
+        "copy_within",
+        "fill",
+        "compare",
+        "find",
+        "find_last",
+        "find_two",
+        "find_last_two",
+        "find_three",
+        "find_last_three",
+        "find_substring",
+    ];
+    for ty in [Type::I32, Type::I64] {
+        let mut records: Vec<_> = (names.iter())
+            .map(|&name| {
+                let function: ::polyasm_plugin_memory::Name =
+                    name.parse().unwrap();
+                let (count, answers) = function.shape();
+                let search =
+                    name.starts_with("find") && name != "find_substring";
+                let byte = |index| {
+                    (name == "fill" && index == 1) || search && index > 1
+                };
+                let parameters = (0..).take(count).map(|index| Register {
+                    index,
+                    ty: if byte(index) { Type::I32 } else { ty },
+                });
+                let word = if name == "compare" { Type::I32 } else { ty };
+                let results = vec![word; answers];
+                let trap = vec![Instruction::Trap];
+                let mut record =
+                    self::record(name, parameters.collect(), results, trap);
+                record.extension = Some(Extension {
+                    namespace: "memory".into(),
+                    name: name.into(),
+                });
+                record
+            })
+            .collect();
+        let (a, b) = (self::int(0), self::int(1));
+        let body = vec![Instruction::Return(vec![b])];
+        let mut record =
+            self::record("compare", vec![a, b], vec![Type::I32], body);
+        record.extension = records[3].extension.clone();
+        records.push(record);
+        let program = Program {
+            records,
+            ..Program::default()
+        };
+        let mut loader = Loader {
+            memory: true,
+            ..Loader::default()
+        };
+        let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+        let compile = Compile {
+            program: &program,
+            guard: &(),
+            placement: &(),
+            machines: &mut machines,
+        };
+        LlvmFrontend.target(&AotBackend, compile).unwrap();
+        assert!(loader.object.starts_with(b"\x7fELF"), "{ty:?}");
+        for k in 0..12 {
+            let entry = format!("\0e{k}\0");
+            let entry = entry.as_bytes();
+            let named =
+                loader.object.windows(entry.len()).any(|it| it == entry);
+            assert!(named, "{ty:?} {k}");
+        }
+    }
+}
+
+#[test]
+fn test_frontend_target_native_math() {
+    // A machine of the processor running the process that accelerates the
+    // math set takes one object in which the record of a function of the set
+    // stands as its body, joining its caller, and each record keeps its
+    // entry.
+    let (x, y) = (self::float(0), self::float(1));
+    let mut exp = self::record(
+        "exp",
+        vec![x],
+        vec![Type::F32],
+        vec![Instruction::Return(vec![x])],
+    );
+    exp.extension = Some(Extension {
+        namespace: "math".into(),
+        name: "exp_f32".into(),
+    });
+    let call = vec![
+        Instruction::Call {
+            record: 0,
+            arguments: vec![x],
+            results: vec![y],
+        },
+        Instruction::Return(vec![y]),
+    ];
+    let main = self::record("main", vec![x], vec![Type::F32], call);
+    let program = Program {
+        records: vec![exp, main],
+        ..Program::default()
+    };
+    let mut loader = Loader {
+        memory: true,
+        ..Loader::default()
+    };
+    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&AotBackend, compile).unwrap();
+    assert!(loader.object.starts_with(b"\x7fELF"));
+    for entry in [&b"\0e0\0"[..], b"\0e1\0"] {
+        let named = loader.object.windows(entry.len()).any(|it| it == entry);
+        assert!(named, "{entry:?}");
+    }
+    assert_eq!(loader.opened, 2);
+}
+
+#[test]
+fn test_frontend_target_native_vector() {
+    // A machine of the processor running the process that accelerates the
+    // vector set takes one object in which the record of a function of the
+    // set over the lanes of its vectors stands as one vector operation,
+    // joining its caller, and each record keeps its entry.
+    let program = self::translate(
+        "define <4 x i32> @main(<4 x i32> %a, <4 x i32> %b) {
+           %c = mul <4 x i32> %a, %b
+           ret <4 x i32> %c
+         }",
+    );
+    let mut loader = Loader {
+        memory: true,
+        ..Loader::default()
+    };
+    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&AotBackend, compile).unwrap();
+    assert!(loader.object.starts_with(b"\x7fELF"));
+    for entry in [&b"\0e0\0"[..], b"\0e1\0"] {
+        let named = loader.object.windows(entry.len()).any(|it| it == entry);
+        assert!(named, "{entry:?}");
+    }
+    assert_eq!(loader.opened, 2);
+}
+
 /// A machine of the processor running the process, which keeps the object it
-/// loads and counts the records it opens.
+/// loads and counts the records it opens, and accelerates the memory, the
+/// math and the vector sets where `memory` holds.
 #[derive(Default)]
 struct Loader {
     object: Vec<u8>,
     opened: u32,
+    memory: bool,
 }
 
 impl Emitter for Loader {
@@ -1344,6 +1664,11 @@ impl Machine for Loader {
             architecture: Architecture::Host,
             ..Capabilities::default()
         }
+    }
+
+    fn accelerates(&self, extension: &Extension) -> bool {
+        let sets = ["memory", "math", "vector"];
+        self.memory && sets.contains(&&*extension.namespace)
     }
 
     fn load(

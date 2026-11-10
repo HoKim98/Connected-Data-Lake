@@ -68,11 +68,12 @@ pub fn console_snapshot(
                 .flatten()
                 .filter(|peer| peer["connected"] == true)
             {
-                let remote = [&peer["controller"], &peer["id"], &peer["publicKey"]]
-                    .into_iter()
-                    .map(text)
-                    .find(|value| !value.is_empty())
-                    .unwrap_or_default();
+                let remote =
+                    [&peer["controller"], &peer["id"], &peer["publicKey"]]
+                        .into_iter()
+                        .map(text)
+                        .find(|value| !value.is_empty())
+                        .unwrap_or_default();
                 let mut pair = [id.as_str(), remote];
                 pair.sort();
                 peers.insert(pair.join("/"));
@@ -124,7 +125,10 @@ pub fn console_snapshot(
 // 재구현)"
 // Each console menu entry expands into its own native rows.
 #[napi]
-pub fn console_children(snapshot: String, node: String) -> napi::Result<String> {
+pub fn console_children(
+    snapshot: String,
+    node: String,
+) -> napi::Result<String> {
     let snapshot = parse(&snapshot)?;
     let node = parse(&node)?;
     let items = match node["view"].as_str() {
@@ -147,8 +151,12 @@ fn sections() -> Vec<Value> {
         .iter()
         .map(|(id, label, icon)| match *id {
             // 교시: "클릭한 경우 vscode extension 전용 대시보드로 안내"
-            "overview" => item(*label, icon, json!({"view":"dashboard"}), false),
-            _ => item(*label, icon, json!({"view":"section","section":id}), true),
+            "overview" => {
+                item(*label, icon, json!({"view":"dashboard"}), false)
+            }
+            _ => {
+                item(*label, icon, json!({"view":"section","section":id}), true)
+            }
         })
         .collect()
 }
@@ -351,7 +359,9 @@ fn vertex(snapshot: &Value, id: &str, vertex: Option<&str>) -> Vec<Value> {
     let targets: Vec<(&Value, Option<&Value>)> = match vertex {
         None => vertices
             .iter()
-            .filter(|vertex| !edges.iter().any(|edge| edge["to"] == vertex["id"]))
+            .filter(|vertex| {
+                !edges.iter().any(|edge| edge["to"] == vertex["id"])
+            })
             .map(|vertex| (vertex, None))
             .collect(),
         Some(parent) => edges
@@ -374,7 +384,8 @@ fn vertex(snapshot: &Value, id: &str, vertex: Option<&str>) -> Vec<Value> {
                 .find(|(known, _)| *known == kind)
                 .map_or(VERTEX, |(_, icon)| icon);
             // 교시: "별칭이나 human-readable UI/UX 등 표현법과는 구분하라."
-            let resource = &record["snapshot"]["resources"][text(&vertex["id"])];
+            let resource =
+                &record["snapshot"]["resources"][text(&vertex["id"])];
             let label = [
                 &resource["name"],
                 &vertex["name"],
@@ -382,10 +393,11 @@ fn vertex(snapshot: &Value, id: &str, vertex: Option<&str>) -> Vec<Value> {
                 &vertex["id"],
             ]
             .into_iter()
-                .map(text)
-                .find(|value| !value.is_empty())
-                .unwrap_or_default();
-            let children = edges.iter().any(|edge| edge["from"] == vertex["id"]);
+            .map(text)
+            .find(|value| !value.is_empty())
+            .unwrap_or_default();
+            let children =
+                edges.iter().any(|edge| edge["from"] == vertex["id"]);
             let mut row = item(
                 label,
                 icon,
@@ -446,7 +458,10 @@ fn device(snapshot: &Value, id: &str) -> Vec<Value> {
     rows.push(row(
         "remote",
         "Remote desktop sessions",
-        &telemetry["desktopSessions"].as_u64().unwrap_or(0).to_string(),
+        &telemetry["desktopSessions"]
+            .as_u64()
+            .unwrap_or(0)
+            .to_string(),
     ));
     rows
 }
@@ -462,7 +477,8 @@ fn details(resource: &Value) -> String {
             .map_or(kind, |(_, label, _)| label)
             .to_string(),
     );
-    for (key, label) in [("mountPoint", "Location"), ("filesystem", "Filesystem")]
+    for (key, label) in
+        [("mountPoint", "Location"), ("filesystem", "Filesystem")]
     {
         if let Some(value) = data[key].as_str() {
             lines.push(format!("{label}: {value}"));
@@ -485,12 +501,18 @@ fn details(resource: &Value) -> String {
     lines.join("\n")
 }
 
-fn item(label: impl Into<Value>, icon: &str, data: Value, children: bool) -> Value {
+fn item(
+    label: impl Into<Value>,
+    icon: &str,
+    data: Value,
+    children: bool,
+) -> Value {
     json!({"label":label.into(),"icon":icon,"data":data,"children":children})
 }
 
 fn row(icon: &str, label: &str, description: &str) -> Value {
-    let mut row = item(label, icon, json!({"view":"info","label":label}), false);
+    let mut row =
+        item(label, icon, json!({"view":"info","label":label}), false);
     row["description"] = description.into();
     row
 }
@@ -530,10 +552,14 @@ fn absent(resource: &Value) -> bool {
     let details = &resource["details"];
     !details["discoveryError"].is_null()
         || details["linkUp"] == false
-        || list(&details["status"]["conditions"]).iter().any(|condition| {
-            condition["type"] == READY
-                && NOT_READY.iter().any(|status| condition["status"] == *status)
-        })
+        || list(&details["status"]["conditions"])
+            .iter()
+            .any(|condition| {
+                condition["type"] == READY
+                    && NOT_READY
+                        .iter()
+                        .any(|status| condition["status"] == *status)
+            })
 }
 
 fn visible(graph: &mut Value, hidden: &BTreeSet<String>) {
@@ -544,7 +570,8 @@ fn visible(graph: &mut Value, hidden: &BTreeSet<String>) {
         !hidden.contains(text(&vertex["id"]))
             && vertex["present"] != false
             && vertex["linkUp"] != false
-            && !DOWN.contains(&text(&vertex["oper_state"]).to_lowercase().as_str())
+            && !DOWN
+                .contains(&text(&vertex["oper_state"]).to_lowercase().as_str())
     });
     let shown: BTreeSet<String> = vertices
         .iter()
@@ -552,7 +579,8 @@ fn visible(graph: &mut Value, hidden: &BTreeSet<String>) {
         .collect();
     if let Some(edges) = graph["edges"].as_array_mut() {
         edges.retain(|edge| {
-            shown.contains(text(&edge["from"])) && shown.contains(text(&edge["to"]))
+            shown.contains(text(&edge["from"]))
+                && shown.contains(text(&edge["to"]))
         });
     }
 }

@@ -58,6 +58,29 @@ pub(super) async fn directory() -> Result<String> {
     ))
 }
 
+// 교시: "마운트 시 드라이브 심볼 \"D:\" 등은 내 입장에서 편리하게 사용할 수
+// 있는 형태를 의미한다. 예를 들어, \"C:\" 를 \"D:\" 로 마운트한다면, \"D:\"
+// 가 편집기에서 보여야 하는 식이다. Linux, macOS 등에도 마찬가지다."
+// The desktop user's editor enters the mounts directory of the root
+// controller under any service umask.
+pub(super) async fn enter() -> Result<()> {
+    let path = PathBuf::try_from(directory().await?.as_str())?;
+    builtins::fs::mkdir(&path, consts::DIRECTORY_PERMISSIONS, true).await?;
+    let file =
+        builtins::fs::open_file(&path, FileOptions::default().read_only())
+            .await?;
+    // SAFETY: the descriptor remains open for the native permission update.
+    let result = if unsafe {
+        libc::fchmod(file.as_raw_fd(), consts::DIRECTORY_PERMISSIONS)
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    };
+    result.and(file.close().await)
+}
+
 // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root) 혹은
 // /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을 하여 마운트하라."
 pub(super) async fn desktop(

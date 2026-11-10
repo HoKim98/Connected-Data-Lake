@@ -168,7 +168,17 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
     publish "$CDL_PACKAGE" "$CDL_FILENAME"
     if [ "$CDL_PLATFORM:$CDL_FORMAT" = windows:exe ]; then
         [ -s "$CDL_GROUP/winget.json" ] || fail "WinGet metadata is missing: $CDL_GROUP"
-        install -m 644 "$CDL_GROUP/winget.json" "$CDL_DOWNLOADS/winget.json"
+        # 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
+        # One WinGet package version lists the installer of every architecture.
+        if [ -s "$CDL_STAGE/winget.json" ]; then
+            jq --slurpfile next "$CDL_GROUP/winget.json" \
+                '.Manifest.Versions[0].Installers = ([$next[0].Manifest.Versions[0].Installers[], .Manifest.Versions[0].Installers[]] | unique_by(.Architecture))' \
+                "$CDL_STAGE/winget.json" > "$CDL_STAGE/winget.next.json"
+            cp -f "$CDL_STAGE/winget.next.json" "$CDL_STAGE/winget.json"
+        else
+            cp -f "$CDL_GROUP/winget.json" "$CDL_STAGE/winget.json"
+        fi
+        install -m 644 "$CDL_STAGE/winget.json" "$CDL_DOWNLOADS/winget.json"
         # package-winget.sh emits the matching manifest beside its EXE.
         if [ ! -d "${CDL_GROUP%/exe}/winget" ]; then
             CDL_MANIFEST=${CDL_PACKAGE%.exe}.winget

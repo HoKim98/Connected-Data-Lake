@@ -72,8 +72,11 @@ esac
     && [ -n "$CDL_PUBLISHER" ] && [ -n "$CDL_PUBLISHER_NAME" ] \
     && [ -n "$CDL_VERSION" ] && [ -s "$CDL_BOOTSTRAP" ] \
     || fail 'Required: --source --runtime --crt --staging --output --makeappx --version --bootstrap and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
+# 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
+# The block-device driver and its WinSpd runtime ship with the x86_64 package.
 case "$CDL_ARCH" in
-    x86_64) CDL_PACKAGE_ARCH=x64 ;;
+    x86_64) CDL_PACKAGE_ARCH=x64; CDL_RUNTIME_ARCH=x86_64; CDL_BLOCK_KINDS="wasm-direct-nvme-driver winspd"; CDL_METADATA_NAME=controller-windows.json ;;
+    aarch64) CDL_PACKAGE_ARCH=arm64; CDL_RUNTIME_ARCH=arm64; CDL_BLOCK_KINDS=; CDL_METADATA_NAME=controller-windows-aarch64.json ;;
     *) fail "Invalid Windows architecture: $CDL_ARCH" ;;
 esac
 [ "$(basename -- "$CDL_OUTPUT")" = "wasm-direct-installer-windows-11-$CDL_ARCH.msix" ] \
@@ -109,7 +112,7 @@ printf '"%s" "%s"\r\n' \
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
 for CDL_KIND in \
     wasm-direct-controller wasm-direct-controller-engine \
-    wasm-direct-fs-driver wasm-direct-nvme-driver wireguard winfsp winspd
+    wasm-direct-fs-driver wireguard winfsp $CDL_BLOCK_KINDS
 do
     CDL_ENTRY=$(jq -er --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
         '[.[] | select(.kind == $kind and .platform == "windows" and .arch == $arch)]
@@ -169,10 +172,10 @@ find "$CDL_RUNTIME" -type f -print |
                 [ ! -f "$CDL_CRT/${CDL_RELATIVE#bin/}" ] || continue
                 ;;
         esac
-        mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/$CDL_RELATIVE"
+        mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_$CDL_RUNTIME_ARCH/$CDL_RELATIVE"
     done
 for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
-    mapped_file "$CDL_LIBRARY" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_x86_64/bin/$(basename -- "$CDL_LIBRARY")"
+    mapped_file "$CDL_LIBRARY" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_$CDL_RUNTIME_ARCH/bin/$(basename -- "$CDL_LIBRARY")"
 done
 # 교시: "프로그램 추가/제거에서 Data Pond App 아이콘 배경이 투명이 아니다.
 # 모든 상황에서 아이콘 배경은 투명을 원칙으로 한다."
@@ -237,7 +240,7 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
         | tr -d '=\n')
     [ "${#CDL_PUBLISHER_ID}" = 13 ] || fail 'Cannot derive the Windows publisher ID.'
     CDL_FULL_NAME=${CDL_IDENTITY}_${CDL_VERSION}_${CDL_PACKAGE_ARCH}__${CDL_PUBLISHER_ID}
-    CDL_METADATA=$(dirname -- "$CDL_OUTPUT")/controller-windows.json
+    CDL_METADATA=$(dirname -- "$CDL_OUTPUT")/$CDL_METADATA_NAME
     jq -cn --arg fullName "$CDL_FULL_NAME" \
         --arg url "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")" \
         --arg sha256 "$CDL_PACKAGE_SHA" \

@@ -75,7 +75,10 @@ impl Subsystems {
         {
             self.selected.contains(&Subsystem::Routing)
         }
-        #[cfg(not(all(any(target_os = "linux", windows), feature = "routing")))]
+        #[cfg(not(all(
+            any(target_os = "linux", windows),
+            feature = "routing"
+        )))]
         {
             false
         }

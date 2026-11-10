@@ -13,6 +13,7 @@ CDL_COMPILER=
 CDL_SDK=
 CDL_ICON=
 CDL_IMAGE=
+CDL_ARCH=x86_64
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || exit 2
     case "$1" in
@@ -23,6 +24,7 @@ while [ "$#" -gt 0 ]; do
         --sdk) CDL_SDK=$2 ;;
         --icon) CDL_ICON=$2 ;;
         --image) CDL_IMAGE=$2 ;;
+        --arch) CDL_ARCH=$2 ;;
         *) printf 'Unknown argument: %s\n' "$1" >&2; exit 2 ;;
     esac
     shift 2
@@ -32,6 +34,14 @@ done
     && [ -x "$CDL_COMPILER" ] \
     && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_IMAGE" ] || exit 2
 mkdir -p "$CDL_OUTPUT"
+case "$CDL_ARCH" in
+    x86_64) CDL_LIB=x64 ;;
+    aarch64) CDL_LIB=arm64 ;;
+    *) exit 2 ;;
+esac
+CDL_TARGET=$CDL_ARCH-pc-windows-msvc
+CDL_ENV=$(printf "%s" "$CDL_TARGET" | tr - _)
+CDL_LINKER=CARGO_TARGET_$(printf "%s" "$CDL_ENV" | tr "[:lower:]" "[:upper:]")_LINKER
 CDL_ICON_DIRECTORY=${CDL_ICON%/*}
 
 # 교시: "wasm-direct-core 는 절대로 수정하지 마라."
@@ -56,14 +66,14 @@ exec docker run --rm --user 0 \
     --workdir "$CDL_SOURCE" \
     --env WASM_DIRECT_WINDOWS_ICON="$CDL_ICON" \
     --env RUSTC_WRAPPER="$CDL_SOURCE/hack/controller/rustc-shared-windows.sh" \
-    --env CC_x86_64_pc_windows_msvc=/usr/bin/clang-cl-21 \
-    --env AR_x86_64_pc_windows_msvc=/usr/bin/llvm-lib-21 \
-    --env "CFLAGS_x86_64_pc_windows_msvc=-imsvc$CDL_SDK/msvc/include -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/ucrt -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/shared -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/um" \
+    --env CC_$CDL_ENV=/usr/bin/clang-cl-21 \
+    --env AR_$CDL_ENV=/usr/bin/llvm-lib-21 \
+    --env "CFLAGS_$CDL_ENV=-imsvc$CDL_SDK/msvc/include -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/ucrt -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/shared -imsvc$CDL_SDK/sdk/Include/10.0.26100.0/um" \
     --env CARGO_HOME=/home/h/.cargo \
     --env CARGO_BUILD_PIPELINING=false \
     --env RUSTC="$CDL_COMPILER" \
-    --env CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=/usr/bin/lld-link-21 \
-    --env "RUSTFLAGS=--cfg=tokio_unstable -Zexport-executable-symbols -Znext-solver=globally -Zembed-metadata=yes -Lnative=$CDL_SDK/msvc/lib/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/um/x64 -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/ucrt/x64" \
+    --env "$CDL_LINKER"=/usr/bin/lld-link-21 \
+    --env "RUSTFLAGS=--cfg=tokio_unstable -Zexport-executable-symbols -Znext-solver=globally -Zembed-metadata=yes -Lnative=$CDL_SDK/msvc/lib/$CDL_LIB -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/um/$CDL_LIB -Lnative=$CDL_SDK/sdk/Lib/10.0.26100.0/ucrt/$CDL_LIB" \
     "$CDL_IMAGE" -c \
-    'exec /home/h/.rustup/toolchains/nightly-2026-10-08-x86_64-unknown-linux-gnu/bin/cargo build -j1 -Zbuild-std=std,panic_abort --release --locked --target x86_64-pc-windows-msvc -p wasm-direct-controller --lib --bin wasm-direct-controller --features accounts,lifecycle,filesystem,desktop,inventory,vpn,relay,routing,wasm-direct-core/ring --target-dir "$1"' \
-    sh "$CDL_OUTPUT"
+    'exec /home/h/.rustup/toolchains/nightly-2026-10-08-x86_64-unknown-linux-gnu/bin/cargo build -j1 -Zbuild-std=std,panic_abort --release --locked --target "$2" -p wasm-direct-controller --lib --bin wasm-direct-controller --features accounts,lifecycle,filesystem,desktop,inventory,vpn,relay,routing,wasm-direct-core/ring --target-dir "$1"' \
+    sh "$CDL_OUTPUT" "$CDL_TARGET"

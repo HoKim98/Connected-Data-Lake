@@ -57,7 +57,10 @@ pub(crate) mod dns {
 
 pub(crate) mod handshake {
     /// The trust bundle the checker anchors paths in.
-    pub(crate) const TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+    pub(crate) const TRUST_BUNDLE: &str = cfg_select! {
+        target_os = "macos" => "/etc/ssl/cert.pem",
+        _ => "/etc/ssl/certs/ca-certificates.crt",
+    };
 
     /// The AES-GCM cipher suite the client offers.
     pub(crate) const AES_128_GCM: u16 = 0x1301;

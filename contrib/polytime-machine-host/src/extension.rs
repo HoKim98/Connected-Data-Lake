@@ -16,7 +16,7 @@ use ::polyasm_plugin_memory as memory;
 use ::polyasm_plugin_vector::{self as vector, U8x16};
 use ::polytime_core::{
     Result,
-    ir::{Extension, Register, Type},
+    ir::{Extension, Record, Register, Type},
 };
 use ::wasm_direct_core::{
     error::{bail, error},
@@ -59,6 +59,21 @@ impl Function {
         }
     }
 
+    /// Answers whether the parameters and the results of `record` take the
+    /// shape of the function, which the record of a function of the memory
+    /// set leaves where the LTO of an image rewrites its callers, and the
+    /// record of a function of the vector set where it answers the lanes of
+    /// a vector.
+    pub(crate) fn fits(self, record: &Record) -> bool {
+        match self {
+            Self::Memory(name) => {
+                name.shape() == (record.parameters.len(), record.results.len())
+            }
+            Self::Vector(_) => record.results.len() < 2,
+            _ => true,
+        }
+    }
+
     /// Runs the function over linear memory and the type and the bits of
     /// each parameter of its record, and answers the bits of each value it
     /// returns.
@@ -78,6 +93,10 @@ impl Function {
                 math::Name::SoftmaxF32 => call.softmax(math::__softmax_f32),
                 math::Name::ExpF64 => call.run1(math::__exp_f64),
                 math::Name::SoftmaxF64 => call.softmax(math::__softmax_f64),
+                math::Name::SinF32 => call.run1(math::__sin_f32),
+                math::Name::CosF32 => call.run1(math::__cos_f32),
+                math::Name::SinF64 => call.run1(math::__sin_f64),
+                math::Name::CosF64 => call.run1(math::__cos_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),

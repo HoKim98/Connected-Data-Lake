@@ -13,8 +13,13 @@ pub const TRAY_CLASS: windows_sys::core::PCWSTR =
     windows_sys::core::w!("DataPond.NotificationArea");
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른
 // 설치 과정이 일절 없어야 한다."
-#[cfg(not(feature = "controller-inactive"))]
+// 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요
+// 아키텍처를 반드시 지원한다." The block-device runtime ships with the
+// x86_64 package.
+#[cfg(all(not(feature = "controller-inactive"), not(target_arch = "aarch64")))]
 pub const DRIVERS: [&str; 2] = ["winfsp.msi", "winspd.msi"];
+#[cfg(all(not(feature = "controller-inactive"), target_arch = "aarch64"))]
+pub const DRIVERS: [&str; 1] = ["winfsp.msi"];
 // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
 // 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
 #[cfg(feature = "controller-inactive")]

@@ -452,7 +452,7 @@ pub(super) async fn change(
     // Preserve other interfaces sharing this prefix and metric. The kernel
     // still identifies a duplicate by its actual next hop and interface.
     exchange(libc::RTM_NEWROUTE, ack | libc::NLM_F_CREATE as u16, &body)
-    .await?;
+        .await?;
     if let Err(error) = exchange(libc::RTM_DELROUTE, ack, &observed.body).await
     {
         exchange(libc::RTM_DELROUTE, ack, &body).await?;

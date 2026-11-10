@@ -18,7 +18,8 @@ type Operation = Box<
             &'a mut Ledger,
             &'a crate::configuration::Owner,
             Option<&'a crate::platform::Diagnostics>,
-        ) -> DynFuture<'a, LocalJoinHandle<()>>
+            &'a mut Vec<LocalJoinHandle<()>>,
+        ) -> DynFuture<'a, ()>
         + Send,
 >;
 
@@ -62,7 +63,7 @@ impl Owner {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
         let execute: Operation =
-            Box::new(move |ledger, preferences, diagnostics| {
+            Box::new(move |ledger, preferences, diagnostics, completions| {
                 Box::pin(async move {
                     let answer = if persist {
                         let mut pending = ledger.clone();
@@ -90,7 +91,7 @@ impl Owner {
                     // 구성해 처리해야 한다."
                     // Each reply owns its completion independently of ledger
                     // admission; its value no longer borrows the ledger.
-                    spawn_local(async move {
+                    completions.push(spawn_local(async move {
                         let _ = crate::task::observe(
                             diagnostics.as_ref(),
                             COMPLETE,
@@ -98,7 +99,7 @@ impl Owner {
                         )
                         .await;
                         let _ = reply.tx.close().await;
-                    })
+                    }));
                 })
             });
         let answer = match crate::task::observe(
@@ -137,7 +138,7 @@ impl Owner {
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(REPLIES).await?;
         let execute: Operation =
-            Box::new(move |ledger, preferences, diagnostics| {
+            Box::new(move |ledger, preferences, diagnostics, completions| {
                 Box::pin(async move {
                     let mut pending = ledger.clone();
                     let answer = match function(&mut pending) {
@@ -158,7 +159,7 @@ impl Owner {
                         Err(error) => Err(error),
                     };
                     let diagnostics = diagnostics.cloned();
-                    spawn_local(async move {
+                    completions.push(spawn_local(async move {
                         let _ = crate::task::observe(
                             diagnostics.as_ref(),
                             COMPLETE,
@@ -166,7 +167,7 @@ impl Owner {
                         )
                         .await;
                         let _ = reply.tx.close().await;
-                    })
+                    }));
                 })
             });
         let answer = match crate::task::observe(
@@ -219,14 +220,13 @@ async fn run(
             completions.retain(|work| !work.is_terminated());
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
-                    completions.push(
-                        operation(
-                            &mut ledger,
-                            &preferences,
-                            diagnostics.as_ref(),
-                        )
-                        .await,
-                    );
+                    operation(
+                        &mut ledger,
+                        &preferences,
+                        diagnostics.as_ref(),
+                        &mut completions,
+                    )
+                    .await;
                 }
                 Command::Close(reply) => {
                     for work in completions.drain(..) {

@@ -1,5 +1,5 @@
-//! The math extension instruction set of PolyASM: the exponential and the
-//! softmax over binary32 and binary64 values.
+//! The math extension instruction set of PolyASM: the exponential, the
+//! softmax, the sine and the cosine over binary32 and binary64 values.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -10,6 +10,7 @@
 #![feature(core_float_math)]
 #![feature(float_minimum_maximum)]
 #![feature(macro_metavar_expr_concat)]
+#![cfg_attr(bootstrap, allow(dead_code, unused_imports))]
 #![no_std]
 
 pub mod consts;
@@ -17,18 +18,23 @@ pub mod consts;
 use ::core::{f32::math as binary32, f64::math as binary64, str::FromStr};
 
 /// Declares the functions of this set over each element type, with its math,
-/// the integer type of its width, the bits of its significand and the bias of
-/// its exponent: the variants of [`Name`] and the `extern "polyasm" fn` of
-/// each.
+/// the integer type of its width, the bits of its significand, the bias of
+/// its exponent and the sine and the cosine of `libm` at its width: the
+/// variants of [`Name`] and the `extern "polyasm" fn` of each.
 macro_rules! math {
     ($(
         $ty:ident $Ty:ident $math:ident $int:ident
-            $digits:literal $bias:literal;
+            $digits:literal $bias:literal $sin:ident $cos:ident;
     )+) => {
         /// One function of this set.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum Name {
-            $(${concat(Exp, $Ty)}, ${concat(Softmax, $Ty)},)+
+            $(
+                ${concat(Exp, $Ty)},
+                ${concat(Softmax, $Ty)},
+                ${concat(Sin, $Ty)},
+                ${concat(Cos, $Ty)},
+            )+
         }
 
         /// Answers the function of each name.
@@ -44,6 +50,12 @@ macro_rules! math {
                         concat!("softmax_", stringify!($ty)) => {
                             Ok(Self::${concat(Softmax, $Ty)})
                         }
+                        concat!("sin_", stringify!($ty)) => {
+                            Ok(Self::${concat(Sin, $Ty)})
+                        }
+                        concat!("cos_", stringify!($ty)) => {
+                            Ok(Self::${concat(Cos, $Ty)})
+                        }
                     )+
                     _ => Err(()),
                 }
@@ -56,6 +68,7 @@ macro_rules! math {
             /// into `n · ln(2) + r` with `n` a whole number, the series of
             /// `e^r` sums, and the sum scales by `2^n` in two halves so each
             /// power stays normal.
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(math, ${concat(exp_, $ty)})]
             #[expect(
                 clippy::as_conversions,
@@ -80,6 +93,7 @@ macro_rules! math {
             /// Writes into `to` the softmax of `from`, each of the same count
             /// of elements: the exponential of each element less the largest
             /// one, over the sum of those exponentials.
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(math, ${concat(softmax_, $ty)})]
             pub extern "polyasm" fn ${concat(__softmax_, $ty)}(
                 to: &mut [$ty],
@@ -95,11 +109,25 @@ macro_rules! math {
                 }
                 to.iter_mut().for_each(|to| *to /= sum);
             }
+
+            /// Answers the sine of `value` radians.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(math, ${concat(sin_, $ty)})]
+            pub extern "polyasm" fn ${concat(__sin_, $ty)}(value: $ty) -> $ty {
+                ::libm::$sin(value)
+            }
+
+            /// Answers the cosine of `value` radians.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(math, ${concat(cos_, $ty)})]
+            pub extern "polyasm" fn ${concat(__cos_, $ty)}(value: $ty) -> $ty {
+                ::libm::$cos(value)
+            }
         )+
     };
 }
 
 math! {
-    f32 F32 binary32 i32 23 127;
-    f64 F64 binary64 i64 52 1023;
+    f32 F32 binary32 i32 23 127 sinf cosf;
+    f64 F64 binary64 i64 52 1023 sin cos;
 }

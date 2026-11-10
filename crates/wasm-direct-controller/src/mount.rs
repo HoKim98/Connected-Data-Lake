@@ -139,6 +139,8 @@ pub fn validate_target(target: &str) -> Result<()> {
 
 #[cfg(any(feature = "filesystem", feature = "desktop"))]
 async fn prepare_target(target: &wasm_direct_core::path::Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    linux::enter().await?;
     builtins::fs::mkdir(target, consts::DIRECTORY_PERMISSIONS, true).await?;
     let mut listing = builtins::fs_stream::listdir(target).await?;
     while let Some(entry) = listing.try_next().await? {

@@ -30,7 +30,7 @@ use core::{
     alloc::Layout,
     ffi::c_void,
     mem::{self, replace},
-    ptr, slice,
+    ptr,
     sync::atomic::{AtomicU32, Ordering},
 };
 #[cfg(feature = "runtime-llvm")]
@@ -68,7 +68,7 @@ use wasm_direct_core::{
         native::NativeWorkModule,
     },
     edma::result::Return,
-    error::{ErrorKind, bail},
+    error::{Error, ErrorKind, bail},
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
     runtime::{self, Func, GenericType, PrimitiveType},
@@ -412,9 +412,9 @@ impl PolytimeTemplate {
                 Layout::new::<()>(),
                 Layout::new::<()>(),
             ),
+            ret: ptr::null(),
             vtable,
             future: Value::I64(0),
-            answer: [Value::I64(0)],
             passed: Vec::new(),
             answers: Vec::new(),
         };
@@ -450,6 +450,9 @@ impl PolytimeTemplate {
             }
         };
 
+        // SAFETY: the future spans the return slot at its offset.
+        work.ret = unsafe { work.layout.ret_unchecked(work.ptr()) };
+
         // Deallocate the temporary `memory layout` space
         let (size, align) = (size.to_u64(), align.to_u64());
         work.call(DEALLOC, &[layout_ptr, size, align])?;
@@ -481,11 +484,12 @@ pub struct PolytimeWork {
     ptr: u64,
     state: GuestPoll,
     layout: GuestFutureLayout,
+    /// The address of the return slot of the future, in place for the life of
+    /// the work.
+    ret: *const c_void,
     vtable: PolytimeVTable,
     /// The value of the future of the work, which every poll passes.
     future: Value,
-    /// The value the last poll answered.
-    answer: [Value; 1],
     /// The values the last entry passed.
     passed: Vec<Value>,
     /// The values the last entry answered.
@@ -551,19 +555,34 @@ impl PolytimeWork {
         Ok(self.answers.first().map_or(0, |&value| self::bits(value)))
     }
 
-    /// Enters `record` on the future of the work, lowering first every record
-    /// it reaches where the lane lowers each record at its first entry, and
-    /// answers the bits of its poll.
+    /// Enters `record` on the future of the work, lowering every record it
+    /// reaches at the first entry where the lane lowers each record at its
+    /// first entry, and answers the bits of its poll.
+    #[inline(always)]
     fn step(&mut self, record: Option<u32>) -> Result<u64> {
         let Some(record) = record else {
             bail!(NotFound, "the image publishes zero records of this work")
         };
-        if !self.lowered.get(record.to_usize()).copied().unwrap_or(true) {
-            self.lower(record)?;
+        let future = [self.future];
+        let mut answer = [Value::I64(0)];
+        match self.machine.enter(record, &future, &mut answer) {
+            Ok(()) => Ok(self::bits(answer[0])),
+            Err(error) => self.again(record, error),
         }
-        let future = slice::from_ref(&self.future);
-        self.machine.enter(record, future, &mut self.answer)?;
-        Ok(self::bits(self.answer[0]))
+    }
+
+    /// Answers the stop `error` of the entry of `record` on the future of the
+    /// work where the machine holds the record lowered, and otherwise lowers
+    /// every record it reaches and enters it again.
+    #[cold]
+    fn again(&mut self, record: u32, error: Error) -> Result<u64> {
+        if self.lowered.get(record.to_usize()).copied().unwrap_or(true) {
+            return Err(error);
+        }
+        self.lower(record)?;
+        let (future, mut answer) = ([self.future], [Value::I64(0)]);
+        self.machine.enter(record, &future, &mut answer)?;
+        Ok(self::bits(answer[0]))
     }
 
     /// Lowers every record `record` reaches that the machine holds unlowered.
@@ -593,17 +612,30 @@ impl PolytimeWork {
     }
 
     /// Calls a record of the work on its future and answers its poll.
+    #[inline(always)]
     fn poll_with(&mut self, record: Option<u32>) -> GuestPoll {
         match self.step(record) {
             Ok(state) => state.into(),
-            Err(error) => {
-                ::wasm_direct_core::tracing::warn!(
-                    "failed to run a polytime work: {error}"
-                );
-                self.write_err();
-                GuestPoll::Ready
-            }
+            Err(error) => self.failed(&error),
         }
+    }
+
+    /// Polls the future of a pending work once more and answers its poll.
+    #[inline(never)]
+    fn resume(&mut self) -> GuestPoll {
+        self.state = self.poll_with(self.vtable.poll);
+        self.state
+    }
+
+    /// Writes the failure `error` of a run into the return slot of the work
+    /// and answers the poll of a work that stands ready.
+    #[cold]
+    fn failed(&self, error: &Error) -> GuestPoll {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to run a polytime work: {error}"
+        );
+        self.write_err();
+        GuestPoll::Ready
     }
 
     #[inline]
@@ -648,8 +680,7 @@ impl GuestWorkHandle for PolytimeWork {
 
     #[inline]
     fn ret(&self) -> *const c_void {
-        // SAFETY: the future spans the return slot at its offset.
-        unsafe { self.layout.ret_unchecked(self.ptr()) }
+        self.ret
     }
 
     #[inline]
@@ -664,8 +695,7 @@ impl GuestWorkHandle for PolytimeWork {
         if matches!(self.state, GuestPoll::Ready) {
             return GuestPoll::Ready;
         }
-        self.state = self.poll_with(self.vtable.poll);
-        self.state
+        self.resume()
     }
 
     #[inline]

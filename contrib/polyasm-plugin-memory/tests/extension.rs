@@ -83,6 +83,16 @@ fn test_memory_names() {
         | Name::FindSubstring => "search",
     };
     assert_eq!(every(Name::FindSubstring), "search");
+    let shapes = [(Name::Fill, (3, 0)), (Name::Compare, (3, 1))];
+    let shapes = shapes.into_iter().chain([
+        (Name::FindLast, (3, 2)),
+        (Name::FindTwo, (4, 2)),
+        (Name::FindSubstring, (4, 2)),
+        (Name::FindLastThree, (5, 2)),
+    ]);
+    for (function, shape) in shapes {
+        assert_eq!(function.shape(), shape, "{function:?}");
+    }
     assert_eq!("memchr".parse::<Name>(), Err(()));
     assert_eq!(NAMESPACE, "memory");
 }

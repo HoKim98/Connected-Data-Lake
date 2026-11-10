@@ -759,14 +759,23 @@ impl State {
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // A core worker removes the replaced package versions while the
-        // selected generation keeps serving.
+        // selected generation keeps serving. The running resident's own
+        // package keeps its program folder and its successor firewall rule.
         #[cfg(windows)]
         if let Some(staged) = self.package.clone() {
-            let keep = [&self.resident_package, &self.implementation_package]
-                .into_iter()
+            let running = crate::platform::package::Package::current()
+                .ok()
                 .flatten()
-                .cloned()
-                .collect::<Vec<_>>();
+                .map(|package| package.running);
+            let keep = [
+                &self.resident_package,
+                &self.implementation_package,
+                &running,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>();
             let registered = self.resident_package.clone();
             let runtime = self.runtime.clone();
             let diagnostics = self.diagnostics.clone();

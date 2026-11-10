@@ -21,6 +21,8 @@ pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
 
 #[cfg(unix)]
 pub(super) const OWNER_PERMISSIONS: u32 = 0o700;
+#[cfg(unix)]
+pub(super) const OWNER_MODE: libc::mode_t = 0o700;
 #[cfg(target_os = "linux")]
 pub(super) const MACHINE_UUID_PATH: &str = "/sys/class/dmi/id/product_uuid";
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."

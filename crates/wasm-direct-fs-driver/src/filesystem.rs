@@ -92,6 +92,8 @@ impl Filesystem {
         }
         #[cfg(unix)]
         {
+            use wasm_direct_core::primitive::U64Primitive;
+
             let root = alloc::ffi::CString::new(self.store.root())?;
             let mut stat = core::mem::MaybeUninit::<libc::statvfs>::uninit();
             // SAFETY: root is terminated and the kernel initializes the stat.
@@ -100,8 +102,12 @@ impl Filesystem {
             }
             let stat = unsafe { stat.assume_init() };
             Ok((
-                stat.f_blocks.saturating_mul(stat.f_frsize),
-                stat.f_bavail.saturating_mul(stat.f_frsize),
+                stat.f_blocks
+                    .to_u64()
+                    .saturating_mul(stat.f_frsize.to_u64()),
+                stat.f_bavail
+                    .to_u64()
+                    .saturating_mul(stat.f_frsize.to_u64()),
             ))
         }
         #[cfg(windows)]

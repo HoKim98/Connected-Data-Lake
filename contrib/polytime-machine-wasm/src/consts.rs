@@ -1,6 +1,7 @@
 //! Every constant of this crate.
 
 use ::polyasm_plugin_matrix as matrix;
+use ::polyasm_plugin_vector as vector;
 use ::polytime_core::ir::{
     Binary::{self, *},
     Bytes::{self, *},
@@ -16,8 +17,10 @@ use ::polytime_core::ir::{
 pub(crate) const ACCELERATES: Families = Families::MEMORY;
 
 /// The namespaces of the extension sets the machine spells with engines of
-/// its own.
-pub(crate) const EXTENSIONS: &[&str] = &[matrix::consts::NAMESPACE];
+/// its own: the matrix set, and the functions of the vector set over the
+/// lanes of their vectors.
+pub(crate) const EXTENSIONS: &[&str] =
+    &[matrix::consts::NAMESPACE, vector::consts::NAMESPACE];
 
 /// The families the machine spells: every family but the tables, the passive
 /// data segments and the waits.
@@ -137,6 +140,18 @@ pub(crate) const ATOMIC_STORE: u8 = 0x17;
 pub(crate) const ATOMIC_RMW: u8 = 0x1e;
 pub(crate) const ATOMIC_EXCHANGE: u8 = 0x48;
 pub(crate) const FORMS: u8 = 7;
+
+/// The vector instructions of each shape of lanes, `i8x16`, `i16x8`,
+/// `i32x4`, `i64x2`, `f32x4` and `f64x2`: the splat, the extraction of a lane
+/// with zero bits above it and the replacement of a lane.
+pub(crate) const SHAPES: [(u8, u8, u8); 6] = [
+    (0x0f, 0x16, 0x17),
+    (0x10, 0x19, 0x1a),
+    (0x11, 0x1b, 0x1c),
+    (0x12, 0x1d, 0x1e),
+    (0x13, 0x1f, 0x20),
+    (0x14, 0x21, 0x22),
+];
 
 /// The prefix of the vector instructions, the load and the store of one
 /// vector, and the splats by the types `I32`, `I64`, `F32` and `F64`.

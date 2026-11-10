@@ -21,11 +21,16 @@ use wasm_direct_core::{
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
+#[cfg(unix)]
+use wasm_direct_core::{future::LocalJoinHandle, futures::future::FusedFuture};
+#[cfg(unix)]
+use wasm_direct_fs_driver::remote::Remote;
 use wasm_direct_fs_driver::{filesystem::WriteOptions, remote::Filesystem};
-use wasm_direct_fs_websocket::{
-    Parameters,
-    host::{Connection, Session},
-};
+#[cfg(windows)]
+use wasm_direct_fs_websocket::host::Session;
+#[cfg(unix)]
+use wasm_direct_fs_websocket::host::local::Session;
+use wasm_direct_fs_websocket::{Parameters, host::Connection};
 
 // 교시: "파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서
 // 통신하는 것을 원칙으로 한다."
@@ -252,7 +257,7 @@ impl Request {
         )
     }
 
-    async fn open(&self, runtime: RuntimeBuilder) -> Result<Session> {
+    async fn open(&self, runtime: RuntimeBuilder) -> Result<Owned> {
         let session = crate::connection::request(
             &format!("{}{}", self.base, consts::SESSION),
             consts::POST,
@@ -269,28 +274,90 @@ impl Request {
         .await?;
         let text =
             |key: &str| session[key].as_str().ok_or(ErrorKind::InvalidData);
+        let connections = vec![Connection {
+            url: text("url")?.into(),
+            authentication: json!({
+                "role": "viewer",
+                "session": text("session")?,
+                "queue": consts::QUEUE,
+                "token": self.token,
+            }),
+            parameters: Parameters {
+                id: consts::QUEUE,
+                depth: consts::DEPTH,
+                bytes: consts::BYTES,
+            },
+            namespace: None,
+            origin: Some(crate::connection::CONSOLE_ORIGIN.into()),
+        }];
         // 교시: "wasm-direct-core task spawn + pipe2 로"
         // The existing filesystem host owns its SQ, CQ and socket workers.
-        Session::open(
-            runtime,
-            vec![Connection {
-                url: text("url")?.into(),
-                authentication: json!({
-                    "role": "viewer",
-                    "session": text("session")?,
-                    "queue": consts::QUEUE,
-                    "token": self.token,
-                }),
-                parameters: Parameters {
-                    id: consts::QUEUE,
-                    depth: consts::DEPTH,
-                    bytes: consts::BYTES,
-                },
-                namespace: None,
-                origin: Some(crate::connection::CONSOLE_ORIGIN.into()),
-            }],
-        )
-        .await
+        cfg_select! {
+            windows => Session::open(runtime, connections).await,
+            unix => {{
+                let _ = runtime;
+                Driven::start(Session::open(connections).await?).await
+            }}
+        }
+    }
+}
+
+#[cfg(windows)]
+type Owned = Session;
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이 없으면
+// 스케줄러가 CPU를 할당하지 않고"
+// The native session's sockets progress on this runtime in their own task.
+#[cfg(unix)]
+type Owned = Driven;
+
+#[cfg(unix)]
+struct Driven {
+    remote: Remote,
+    stop: wasm_direct_core::pipe::TypedTx<bool>,
+    task: LocalJoinHandle<Result<()>>,
+}
+
+#[cfg(unix)]
+impl Driven {
+    async fn start(mut session: Session) -> Result<Self> {
+        let remote = session.remote();
+        let stop = builtins::pipe::pipe2::<bool>(consts::REPLIES).await?;
+        let stopped = stop.rx;
+        let task = spawn_local(async move {
+            let result = {
+                let running = session.run().fuse();
+                let ended = stopped.next().fuse();
+                wasm_direct_core::futures::pin_mut!(running, ended);
+                wasm_direct_core::futures::select! {
+                    result = running => result,
+                    result = ended => result.map(drop),
+                }
+            };
+            let closed = session.close().await;
+            let read = stopped.close().await;
+            result.and(closed).and(read)
+        });
+        Ok(Self {
+            remote,
+            stop: stop.tx,
+            task,
+        })
+    }
+
+    fn remote(&self) -> Remote {
+        self.remote.clone()
+    }
+
+    fn ended(&self) -> bool {
+        self.task.is_terminated()
+    }
+
+    async fn close(self) -> Result<()> {
+        let sent = self.stop.send(true).await;
+        let finished = self.task.await;
+        let closed = self.stop.close().await;
+        finished.and(sent).and(closed)
     }
 }
 
@@ -300,8 +367,7 @@ async fn run(
     runtime: RuntimeBuilder,
     requests: TypedRx<Option<Request>>,
 ) -> Result<()> {
-    let mut sessions =
-        BTreeMap::<(String, String, String), Session>::new();
+    let mut sessions = BTreeMap::<(String, String, String), Owned>::new();
     let mut active = FuturesUnordered::new();
     let mut result = async {
         loop {
@@ -328,6 +394,17 @@ async fn run(
                 break;
             };
             let key = request.key();
+            // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+            // A session that its restarted controller closed opens again.
+            let ended = cfg_select! {
+                windows => false,
+                unix => sessions.get(&key).is_some_and(Driven::ended),
+            };
+            if let Some(session) =
+                ended.then(|| sessions.remove(&key)).flatten()
+            {
+                let _ = session.close().await;
+            }
             if !sessions.contains_key(&key) {
                 match request.open(runtime.clone()).await {
                     Ok(session) => {
@@ -407,7 +484,10 @@ async fn execute(
                     &path,
                     WriteOptions::default(),
                     contents,
-                    Some(contents.len() as u64),
+                    Some(
+                        u64::try_from(contents.len())
+                            .map_err(|_| ErrorKind::InvalidInput)?,
+                    ),
                 )
                 .await?;
             filesystem.flush().await?;
@@ -456,11 +536,11 @@ async fn remove(
     let mut entries = vec![(path, false)];
     while let Some((path, visited)) = entries.pop() {
         let metadata = filesystem.metadata(&path).await?;
-        if recursive
-            && !visited
-            && metadata.directory
-            && metadata.reparse_tag.is_none()
-        {
+        let reparse = cfg_select! {
+            windows => metadata.reparse_tag.is_some(),
+            unix => false,
+        };
+        if recursive && !visited && metadata.directory && !reparse {
             entries.push((path.clone(), true));
             for (name, _) in filesystem.read_directory(&path).await? {
                 entries.push((format!("{path}/{name}"), false));

@@ -50,7 +50,7 @@ napi-derive = { version = "3.5", default-features = false }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
 serde-json = { workspace = true, optional = true, features = ["std"] }
 serde-yaml = { workspace = true, optional = true }
-wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "builtins-process", "edma-windows", "macros", "std"] }
+wasm-direct-core = { workspace = true, optional = true, features = ["builtins-full", "builtins-process", "edma-io-uring", "edma-windows", "macros", "std"] }
 wasm-direct-fs-driver = { path = "../wasm-direct-fs-driver", default-features = false, optional = true }
 wasm-direct-fs-websocket = { workspace = true, optional = true, features = ["host"] }
 wasm-direct-tls = { workspace = true, optional = true, features = ["std"] }

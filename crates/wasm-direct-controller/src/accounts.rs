@@ -456,13 +456,19 @@ impl<P: Preferences> Owner<P> {
                 let rotated = rotated.to_string();
                 self.preferences
                     .change(move |state| {
-                        if let Some(link) =
-                            state.federation.links.iter_mut().find(|link| {
-                                link.provider_id == id
-                                    && link.user.sub == subject
-                            })
+                        // 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+                        // 교시: "두 관계는 다대다 관계이자 독립이다."
+                        // One account keeps one refresh token: the renewed
+                        // link holds it and the account's other links drop
+                        // theirs.
+                        for link in state
+                            .federation
+                            .links
+                            .iter_mut()
+                            .filter(|link| link.user.sub == subject)
                         {
-                            link.refresh = Some(rotated);
+                            link.refresh = (link.provider_id == id)
+                                .then(|| rotated.clone());
                         }
                         Ok(())
                     })
@@ -554,6 +560,18 @@ impl<P: Preferences> Owner<P> {
                         previous.provider_id != link.provider_id
                             || previous.user.sub != link.user.sub
                     });
+                    // 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+                    // A handed refresh token replaces the account's earlier
+                    // one.
+                    if link.refresh.is_some() {
+                        for previous in
+                            state.federation.links.iter_mut().filter(
+                                |previous| previous.user.sub == link.user.sub,
+                            )
+                        {
+                            previous.refresh = None;
+                        }
+                    }
                     state.federation.links.push(link);
                     Ok(())
                 })

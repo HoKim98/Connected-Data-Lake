@@ -43,7 +43,7 @@ use ::alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use ::core::{
     fmt,
     iter::repeat_with,
-    mem::{replace, take, transmute},
+    mem::{take, transmute},
     ptr,
 };
 use ::libc::{
@@ -103,6 +103,8 @@ pub struct HostMachine {
     absent: Option<Code>,
     /// The stack every run enters on and the code of `ENTER`.
     stack: Option<(Code, Code)>,
+    /// The address past the stack every run enters on.
+    top: usize,
     /// The native code a frontend compiles, which the machine loads.
     native: Option<Arc<Loaded>>,
     /// The ordinal of the open record.
@@ -200,11 +202,10 @@ impl Environment for HostMachine {
         results: &mut [Value],
     ) -> Result<()> {
         let door = self.doors.get(record.to_usize());
-        let top = self.stack.as_ref().map(|(it, _)| it.at + it.length);
-        let Some((door, top)) = door.filter(|it| it.entry != 0).zip(top) else {
+        let Some(door) = door.filter(|it| it.entry != 0) else {
             return self::outside(record);
         };
-        let state = &mut self.state;
+        let (state, top) = (&mut self.state, self.top);
         let count = arguments.len().max(results.len());
         if state.passed.len() < count {
             state.widen(count);
@@ -215,10 +216,8 @@ impl Environment for HostMachine {
         for (word, &value) in state.passed.iter_mut().zip(arguments) {
             *word = engine::bits(value);
         }
-        if replace(&mut state.handed, false) {
-            for (cell, &value) in state.bits.iter_mut().zip(&state.globals) {
-                *cell = engine::bits(value);
-            }
+        if state.handed {
+            state.take();
         }
         let code = ptr::with_exposed_provenance::<()>(door.enter);
         // SAFETY: the mapping holds `ENTER` or `NATIVE`, which calls the code
@@ -436,6 +435,7 @@ impl HostMachine {
         };
         self.doors = program.records.iter().map(door).collect();
         self.absent = Some(absent);
+        self.top = stack.at + stack.length;
         self.stack = Some((stack, self::map(&ENTER)?));
         Ok(())
     }
@@ -499,6 +499,15 @@ impl State {
     fn widen(&mut self, count: usize) {
         self.passed.resize(count, 0);
         self.refresh();
+    }
+
+    /// Takes the values of the globals the consumer holds into the bits.
+    #[cold]
+    fn take(&mut self) {
+        self.handed = false;
+        for (cell, &value) in self.bits.iter_mut().zip(&self.globals) {
+            *cell = engine::bits(value);
+        }
     }
 
     /// Answers the stop of a run of `record` that answered `status`: the stop

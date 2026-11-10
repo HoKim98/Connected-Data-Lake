@@ -123,6 +123,11 @@ pub(crate) async fn absolute_path(path: &str) -> Result<PathBuf> {
     }
     #[cfg(unix)]
     {
+        // An absolute path names its own location from any working
+        // directory.
+        if path.starts_with('/') {
+            return PathBuf::try_from(path);
+        }
         #[cfg(target_os = "linux")]
         let directory = link(&PathBuf::try_from("/proc/self/cwd")?).await?;
         #[cfg(not(target_os = "linux"))]

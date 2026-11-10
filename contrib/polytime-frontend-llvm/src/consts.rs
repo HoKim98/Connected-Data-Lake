@@ -27,6 +27,9 @@ pub(crate) const ATTRIBUTES: &str = "attributes #0 = { noinline \
 /// pointer among them, free of data.
 pub(crate) const BASE: u64 = 1024;
 
+/// The bytes one vector of the native spelling of the memory set holds.
+pub(crate) const LANES: u32 = 32;
+
 /// The name of the function a run enters.
 pub(crate) const ENTRY: &str = "main";
 
@@ -40,6 +43,17 @@ pub(crate) const HINT: &str = "polyasm.hint";
 
 /// The attribute that holds the name a declaration imports under.
 pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
+
+/// The bounds of the argument of the binary32 exponential of the math set,
+/// below which it answers zero and above which infinity.
+pub(crate) const EXP_BOUNDS: [f32; 2] = [-104.0, 89.0];
+
+/// The bits of the binary64 values the native spelling of the binary32
+/// exponential scales and rounds with: `log2(e)`, and `1.5 · 2^52`, whose sum
+/// with a value below `2^51` rounds that value to its nearest whole number
+/// in the low bits of the sum.
+pub(crate) const EXPONENTIAL: [u64; 2] =
+    [0x3FF7_1547_652B_82FE, 0x4338_0000_0000_0000];
 
 /// The function of the C library WebAssembly calls for the exponential of a
 /// 32-bit and of a 64-bit float.
@@ -62,9 +76,10 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 
 /// The attributes of every function of the native spelling: each record
 /// stays one function, and the pipeline forms zero calls of the C library
-/// from its loops.
-pub(crate) const NATIVE: &str =
-    "attributes #0 = { noinline nounwind \"no-builtins\" }\n";
+/// from its loops, and each record of the memory set the native spelling
+/// writes as vector code and of the math set joins every caller.
+pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind \
+    \"no-builtins\" }\nattributes #1 = { alwaysinline nounwind }\n";
 
 /// The register of an instruction that answers zero values.
 pub(crate) const NOWHERE: Register = Register {
@@ -79,6 +94,19 @@ pub(crate) const PIPELINE: &CStr = c"default<O2>";
 /// The bytes the 32-bit address and the 32-bit offset of one access reach
 /// together.
 pub(crate) const REACH: u64 = 1 << 33;
+
+/// The bits of the series `ln(2)^k / k!` from `k = 0` the native spelling of
+/// the binary32 exponential sums for `2^r`, `|r| <= 1/2`, in binary64.
+pub(crate) const SERIES: [u64; 8] = [
+    0x3FF0_0000_0000_0000,
+    0x3FE6_2E42_FEFA_39EF,
+    0x3FCE_BFBD_FF82_C58F,
+    0x3FAC_6B08_D704_A0C0,
+    0x3F83_B2AB_6FBA_4E77,
+    0x3F55_D87F_E78A_6731,
+    0x3F24_3091_2F86_C787,
+    0x3EEF_FCBF_C588_B0C7,
+];
 
 /// The bytes the stack spans, above the data.
 pub(crate) const STACK: u64 = 1 << 20;

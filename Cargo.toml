@@ -114,6 +114,7 @@ blocks_in_conditions = "allow" # the tracing instrument macro expands into them
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(bootstrap)',                           # the stage 0 build of polyasm-rust
     'cfg(relaxed_coherence)',                   # generic-array
     'cfg(target_abi, values("polyasm"))',
     'cfg(target_arch, values("polyasm"))',

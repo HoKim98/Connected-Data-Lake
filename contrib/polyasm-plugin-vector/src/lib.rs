@@ -20,6 +20,7 @@
 #![feature(core_float_math)]
 #![feature(float_minimum_maximum)]
 #![feature(macro_metavar_expr_concat)]
+#![cfg_attr(bootstrap, allow(dead_code, unused_imports))]
 #![no_std]
 
 pub mod consts;
@@ -144,7 +145,7 @@ macro_rules! vector {
             }
         }
 
-        $(vector!(@$rule $types $name $($op)?);)+
+        $(#[cfg(not(bootstrap))] vector!(@$rule $types $name $($op)?);)+
     };
     (@shuffle ($v:ty) $name:ident) => {
         /// Answers in each lane `k` the lane `lanes[k]` of `a` followed by

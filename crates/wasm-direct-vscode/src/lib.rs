@@ -1,4 +1,4 @@
-//! Data Pond's Windows VS Code console and native installation owner.
+//! Data Pond's VS Code console and native installation owner.
 
 #![cfg_attr(
     all(windows, any(feature = "console", feature = "installer")),
@@ -7,14 +7,14 @@
 
 extern crate alloc;
 
-#[cfg(all(windows, feature = "console"))]
+#[cfg(feature = "console")]
 mod connection;
 #[cfg(feature = "console")]
 mod console;
 mod consts;
-#[cfg(all(windows, feature = "filesystem"))]
+#[cfg(feature = "filesystem")]
 mod filesystem;
-#[cfg(all(windows, feature = "installer"))]
+#[cfg(feature = "installer")]
 mod installer;
 
 use napi_derive::napi;

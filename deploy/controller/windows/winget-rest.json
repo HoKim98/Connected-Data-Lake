@@ -17,7 +17,7 @@
         "Moniker": "data-pond"
       },
       "Installers": [{
-        "Architecture": "x64",
+        "Architecture": "@ARCHITECTURE@",
         "InstallerType": "exe",
         "InstallerUrl": @URL@,
         "InstallerSha256": "@SHA256@",

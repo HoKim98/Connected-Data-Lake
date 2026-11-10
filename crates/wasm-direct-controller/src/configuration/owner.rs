@@ -19,7 +19,8 @@ type Operation = Box<
     dyn for<'a> FnOnce(
             &'a mut Resident,
             &'a Path,
-        ) -> DynFuture<'a, LocalJoinHandle<()>>
+            &'a mut Vec<LocalJoinHandle<()>>,
+        ) -> DynFuture<'a, ()>
         + Send,
 >;
 
@@ -54,7 +55,7 @@ impl Owner {
         persist: bool,
     ) -> Result<T> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-        let operation: Operation = Box::new(move |state, path| {
+        let operation: Operation = Box::new(move |state, path, completions| {
             Box::pin(async move {
                 let result = if persist {
                     let mut pending = state.clone();
@@ -80,10 +81,10 @@ impl Owner {
                 // 구성해 처리해야 한다."
                 // The state owner publishes a value; a separate eDMA task
                 // completes the caller's reply without retaining the state.
-                spawn_local(async move {
+                completions.push(spawn_local(async move {
                     let _ = reply.tx.send(result).await;
                     let _ = reply.tx.close().await;
-                })
+                }));
             })
         });
         let answer = match self.commands.send(Command::Execute(operation)).await
@@ -134,7 +135,7 @@ async fn run(
             completions.retain(|work| !work.is_terminated());
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
-                    completions.push(operation(&mut state, &path).await);
+                    operation(&mut state, &path, &mut completions).await;
                 }
                 Command::Close(reply) => {
                     for work in completions.drain(..) {

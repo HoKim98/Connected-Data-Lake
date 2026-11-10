@@ -1,7 +1,7 @@
 //! The resident reads one small JSON configuration and the installed catalog.
 mod owner;
 pub use owner::Owner;
-#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+#[cfg(all(unix, feature = "lifecycle"))]
 pub mod package;
 
 use crate::consts;

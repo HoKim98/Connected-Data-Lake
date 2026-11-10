@@ -43,6 +43,11 @@ pub(super) enum Command {
 pub(super) struct Adoption {
     pub(super) sessions: Vec<crate::filesystem::Adopted>,
     pub(super) mounts: Vec<Detached>,
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // The tunnel peers the successor connects again with the same key.
+    #[cfg(feature = "vpn")]
+    pub(super) vpn: Vec<String>,
 }
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게

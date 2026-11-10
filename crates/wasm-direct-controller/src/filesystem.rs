@@ -154,10 +154,7 @@ struct Owner {
     operations: Rc<files::Operations>,
     queue: Option<files::Queue>,
     block: Option<block::Block>,
-    remote: Option<(
-        wasm_direct_fs_websocket::host::Remote,
-        Option<Namespace>,
-    )>,
+    remote: Option<(wasm_direct_fs_websocket::host::Remote, Option<Namespace>)>,
     transport: Option<wasm_direct_fs_websocket::host::Session>,
 }
 
@@ -196,9 +193,10 @@ impl Backend {
                 .as_ref()
                 .map(|block| block.namespace.clone())
                 .or_else(|| {
-                    owner.remote.as_ref().and_then(|(_, namespace)| {
-                        namespace.clone()
-                    })
+                    owner
+                        .remote
+                        .as_ref()
+                        .and_then(|(_, namespace)| namespace.clone())
                 });
             let _ =
                 started.tx.send(Ok((requests.tx.detach(), namespace))).await;

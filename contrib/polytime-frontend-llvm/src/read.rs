@@ -1,11 +1,11 @@
 //! The source direction: one LLVM module read into PolyASM IR.
 
-use ::alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+use ::alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use ::core::{ffi::CStr, iter::successors, mem::take, slice};
 use ::llvm_sys::{
     LLVMAtomicOrdering::{self, LLVMAtomicOrderingNotAtomic},
     LLVMAtomicRMWBinOp::{self, *},
-    LLVMAttributeFunctionIndex,
+    LLVMAttributeFunctionIndex, LLVMGEPFlagInBounds, LLVMGEPFlagNUW,
     LLVMIntPredicate::{self, *},
     LLVMOpcode::{self, *},
     LLVMRealPredicate::{self, *},
@@ -18,6 +18,7 @@ use ::llvm_sys::{
     },
     target::*,
 };
+use ::polyasm_plugin_vector as vector;
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -61,12 +62,15 @@ pub(crate) fn read(module: LLVMModuleRef, program: Program) -> Result<Program> {
         end: base,
         stack: None,
         values: BTreeMap::new(),
+        bases: BTreeMap::new(),
         labels: BTreeMap::new(),
         count: 0,
         body: Vec::new(),
         frame: None,
         lane: 0,
         hint: None,
+        functions: 0,
+        vectors: Vec::new(),
     };
     // SAFETY: as above.
     let first = unsafe { LLVMGetFirstFunction(module) };
@@ -81,9 +85,11 @@ pub(crate) fn read(module: LLVMModuleRef, program: Program) -> Result<Program> {
     }
     globals.iter().for_each(|&global| reader.place(global));
     globals.iter().try_for_each(|&global| reader.fill(global))?;
+    reader.functions = functions.len();
     functions
         .iter()
         .try_for_each(|&function| reader.record(function))?;
+    reader.program.records.append(&mut reader.vectors);
     if let Some(stack) = reader.stack {
         reader.end = reader.end.next_multiple_of(16) + STACK;
         let top = self::value(address, reader.end);
@@ -114,6 +120,10 @@ struct Reader {
     stack: Option<u32>,
     /// The registers of each value of the open record.
     values: BTreeMap<usize, Vec<Register>>,
+    /// The register and the bytes past it of each address of the open record
+    /// a frame slot or an `inbounds` or `nuw` step of constant bytes takes,
+    /// which each access through the address reads as its base and its offset.
+    bases: BTreeMap<usize, (Register, u64)>,
     /// The label of each block of the open record.
     labels: BTreeMap<usize, Label>,
     /// The count of the registers and labels of the open record.
@@ -126,6 +136,11 @@ struct Reader {
     lane: usize,
     /// The offload hint of the next call of a record.
     hint: Option<Hint>,
+    /// The count of the functions the module defines.
+    functions: usize,
+    /// The record of each function of the vector set the module calls, which
+    /// follow the records of the functions.
+    vectors: Vec<Record>,
 }
 
 impl Reader {
@@ -190,7 +205,7 @@ impl Reader {
     /// Reads one function into the next record.
     fn record(&mut self, function: Node) -> Result<()> {
         (self.values, self.labels) = (BTreeMap::new(), BTreeMap::new());
-        (self.count, self.frame) = (0, None);
+        (self.bases, self.count, self.frame) = (BTreeMap::new(), 0, None);
         let mut parameters = Vec::new();
         for k in 0..params(function) {
             let parameter = param(function, k);
@@ -228,6 +243,10 @@ impl Reader {
             let label = self.label(block);
             self.push(Instruction::Label(label));
             for node in self::instructions(block) {
+                if let Some((name, operands)) = self.lanewise(node) {
+                    self.vector(name, node, &operands)?;
+                    continue;
+                }
                 for lane in 0..self::lanes(node) {
                     self.lane = self::index(lane.into());
                     self.instruction(node)?;
@@ -250,6 +269,143 @@ impl Reader {
         Ok(())
     }
 
+    /// Answers the name of the function of the vector set that `node`
+    /// applies to each 128 bits of its lanes, and the distinct operands it
+    /// applies it to, where its lanes span whole vectors of 128 bits.
+    fn lanewise(&self, node: Node) -> Option<(String, Vec<Node>)> {
+        let (ty, code) = (type_of(node), opcode(node));
+        let bits = self.bits(ty);
+        if type_kind(ty) != LLVMVectorTypeKind
+            || bits < 8
+            || (bits * elements(ty)) % 128 != 0
+        {
+            return None;
+        }
+        let call = code == LLVMCall && intrinsic(called(node)) != 0;
+        let callee = call.then(|| self::name(called(node)));
+        let op = match (code, callee.as_deref().map(|it| it.split('.'))) {
+            (LLVMAdd | LLVMFAdd, _) => "add",
+            (LLVMSub | LLVMFSub, _) => "sub",
+            (LLVMMul | LLVMFMul, _) => "mul",
+            (LLVMFDiv, _) => "div",
+            (LLVMFNeg, _) => "neg",
+            (LLVMCall, Some(mut parts)) => match parts.nth(1)? {
+                "abs" | "fabs" => "abs",
+                "nearbyint" | "rint" | "roundeven" => "nearest",
+                "maximum" => "max",
+                "minimum" => "min",
+                "smax" => "max_s",
+                "smin" => "min_s",
+                "umax" => "max_u",
+                "umin" => "min_u",
+                op @ ("ceil" | "floor" | "sqrt" | "trunc") => op,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let float = type_kind(element(ty)) != LLVMIntegerTypeKind;
+        let lanes = 128 / bits;
+        let name =
+            format!("{}{bits}x{lanes}_{op}", ["i", "f"][usize::from(float)]);
+        name.parse::<vector::Name>().ok()?;
+        let count = if call {
+            arguments(node)
+        } else {
+            operands(node)
+        };
+        let operands: Vec<_> = (0..count).map(|k| operand(node, k)).collect();
+        let operands: Vec<_> = operands
+            .into_iter()
+            .filter(|&each| type_kind(type_of(each)) == LLVMVectorTypeKind)
+            .collect();
+        let distinct =
+            (1..operands.len()).all(|k| !operands[..k].contains(&operands[k]));
+        distinct.then_some((name, operands))
+    }
+
+    /// Reads `node` as one call of the record of the function `name` of the
+    /// vector set over each 128 bits of the lanes of `operands`, adding the
+    /// record on its first call.
+    fn vector(
+        &mut self,
+        name: String,
+        node: Node,
+        operands: &[Node],
+    ) -> Result<()> {
+        let lanes = self::index((128 / self.bits(type_of(node))).into());
+        let found = self.vectors.iter().position(|each| {
+            each.extension.as_ref().is_some_and(|it| it.name == name)
+        });
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let record = self.fallback(name, node, operands, lanes)?;
+                self.vectors.push(record);
+                self.vectors.len() - 1
+            }
+        };
+        let record = u32::try_from(self.functions + index);
+        let record = record.unwrap_or(u32::MAX);
+        let mut sources = Vec::new();
+        for &operand in operands {
+            sources.push(self.get(operand)?);
+        }
+        let results = self.values[&node.addr()].clone();
+        for (k, results) in results.chunks(lanes).enumerate() {
+            let part = k * lanes..(k + 1) * lanes;
+            let arguments = sources.iter().flat_map(|each| &each[part.clone()]);
+            self.push(Instruction::Call {
+                record,
+                arguments: arguments.copied().collect(),
+                results: results.to_vec(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Answers the record of the function `name` of the vector set, whose
+    /// body, its fallback, reads the first `lanes` lanes of `node` over
+    /// the lanes of its parameters in place of `operands`.
+    fn fallback(
+        &mut self,
+        name: String,
+        node: Node,
+        operands: &[Node],
+        lanes: usize,
+    ) -> Result<Record> {
+        let open = (take(&mut self.values), take(&mut self.body), self.count);
+        self.count = 0;
+        let [(ty, ..)] = self.leaves(element(type_of(node)))?[..] else {
+            bail!(InvalidData, "a lane spans several values")
+        };
+        let mut parameters = Vec::new();
+        for &operand in operands {
+            let registers: Vec<_> =
+                (0..lanes).map(|_| self.fresh(ty)).collect();
+            parameters.extend_from_slice(&registers);
+            self.values.insert(operand.addr(), registers);
+        }
+        let results: Vec<_> = (0..lanes).map(|_| self.fresh(ty)).collect();
+        self.values.insert(node.addr(), results.clone());
+        for lane in 0..lanes {
+            self.lane = lane;
+            self.instruction(node)?;
+        }
+        self.push(Instruction::Return(results));
+        let body = take(&mut self.body);
+        (self.values, self.body, self.count) = open;
+        Ok(Record {
+            name: format!("__{name}"),
+            extension: Some(Extension {
+                namespace: vector::consts::NAMESPACE.into(),
+                name,
+            }),
+            parameters,
+            results: vec![ty; lanes],
+            body,
+        })
+    }
+
     /// Opens a frame of `size` bytes below the stack pointer, each slot of
     /// the frame at its offset.
     fn open(&mut self, size: u64, slots: Vec<(Node, u64)>) {
@@ -265,6 +421,9 @@ impl Reader {
         self.op(Binary::Sub, sp, sp, bytes);
         self.push(Instruction::GlobalSet { global, from: sp });
         for (node, at) in slots {
+            if at > 0 {
+                self.bases.insert(node.addr(), (sp, at));
+            }
             let at = self.constant(ty, at);
             self.op(Binary::Add, self.values[&node.addr()][0], sp, at);
         }
@@ -274,11 +433,14 @@ impl Reader {
     /// Reads one instruction other than a phi, at the open lane.
     fn instruction(&mut self, node: Node) -> Result<()> {
         let results = self.values.get(&node.addr()).cloned();
-        let results = results.unwrap_or_default();
+        let mut results = results.unwrap_or_default();
         let to = results.get(self.lane).copied().unwrap_or(NOWHERE);
         let (code, nth) = (opcode(node), |k| operand(node, k));
         let bits = self.bits(type_of(node));
         let wide = |reader: &Self| reader.bits(type_of(nth(0)));
+        if self::lanes(node) > 1 && bits.max(wide(self)) > 64 {
+            results = self.part(type_of(node), &results);
+        }
         match code {
             LLVMRet => {
                 let mut values = Vec::new();
@@ -298,7 +460,8 @@ impl Reader {
             LLVMUnreachable => self.push(Instruction::Trap),
             LLVMICmp if wide(self) > 64 => {
                 let (op, signed) = self::predicate(icmp(node));
-                let count = self.leaves(type_of(nth(0)))?.len();
+                let ty = type_of(nth(0));
+                let count = self.leaves(ty)?.len() / self::lanes_of(ty);
                 let a = self.words(nth(0), count, signed)?;
                 let b = self.words(nth(1), count, signed)?;
                 let flag = self.order(op, &a, &b);
@@ -395,6 +558,11 @@ impl Reader {
                 if offset == 0 {
                     self.copy(to, at);
                 } else {
+                    let kept = LLVMGEPFlagInBounds | LLVMGEPFlagNUW;
+                    if flags(node) & kept != 0 && u32::try_from(offset).is_ok()
+                    {
+                        self.bases.insert(node.addr(), (at, offset));
+                    }
                     let offset = self.constant(self.address, offset);
                     self.op(Binary::Add, to, at, offset);
                 }
@@ -417,25 +585,40 @@ impl Reader {
                 let from = self.get(nth(0))?;
                 let insert = code == LLVMInsertElement;
                 let index = self.one(nth(1 + u32::from(insert)))?;
-                let value = self.one(nth(1))?;
-                self.copy(to, from[0]);
-                for (k, (&each, at)) in from.iter().zip(0..).enumerate() {
+                let value = self.get(nth(1))?;
+                let size = from.len() / self::lanes_of(type_of(nth(0)));
+                if !insert {
+                    let first = results.iter().zip(&from);
+                    first.for_each(|(&to, &each)| self.copy(to, each));
+                }
+                for (k, (lane, at)) in from.chunks(size).zip(0..).enumerate() {
                     let at = self.constant(index.ty, at);
                     let hit = self.compare(Compare::Eq, index, at);
-                    if insert {
-                        self.select(Some(results[k]), hit, value, each);
-                    } else {
-                        self.select(Some(to), hit, each, to);
+                    for (w, &each) in lane.iter().enumerate() {
+                        if insert {
+                            let to = Some(results[k * size + w]);
+                            self.select(to, hit, value[w], each);
+                        } else {
+                            self.select(
+                                Some(results[w]),
+                                hit,
+                                each,
+                                results[w],
+                            );
+                        }
                     }
                 }
             }
             LLVMShuffleVector => {
                 let mut from = self.get(nth(0))?;
+                let size = from.len() / self::lanes_of(type_of(nth(0)));
                 from.extend(self.get(nth(1))?);
-                for (k, &to) in (0..).zip(&results) {
+                for (k, to) in (0..).zip(results.chunks(size)) {
                     let at = usize::try_from(shuffle(node, k)).ok();
-                    if let Some(&source) = at.and_then(|at| from.get(at)) {
-                        self.copy(to, source);
+                    let span = at.map(|at| at * size..(at + 1) * size);
+                    if let Some(source) = span.and_then(|it| from.get(it)) {
+                        let pairs = to.iter().zip(source);
+                        pairs.for_each(|(&to, &from)| self.copy(to, from));
                     }
                 }
             }
@@ -543,14 +726,17 @@ impl Reader {
             });
             return Ok(());
         }
-        let address = self.one(pointer)?;
+        let (address, base) = match self.bases.get(&pointer.addr()) {
+            Some(&(at, offset)) => (at, offset),
+            None => (self.one(pointer)?, 0),
+        };
         let atomic = ordering(node) != LLVMAtomicOrderingNotAtomic;
         let leaves = self.leaves(type_of(value))?;
         for (register, (_, bits, offset)) in registers.into_iter().zip(leaves) {
             let (count, mut at) = (bits.div_ceil(8), 0);
             while at < count {
                 let size = 1 << (count - at).ilog2();
-                let start = offset + u64::from(at);
+                let start = base + offset + u64::from(at);
                 let access = self::access(address, start, 8 * size, atomic)?;
                 let (to, from, signed) = (register, register, false);
                 if at == 0 {
@@ -876,6 +1062,13 @@ impl Reader {
         if bits.max(result) > 64 || (bits == 64 && head == "smul") {
             return self.wide_intrinsic(head, tail, nodes, results, result);
         }
+        if (head, tail) == ("vector", "reduce") {
+            let op = parts.next().unwrap_or_default();
+            return self.reduce(op, nodes, result, results[0]);
+        }
+        if (head, tail) == ("experimental", "cttz") {
+            return self.first(nodes[0], results[0]);
+        }
         let vector =
             |&each: &Node| type_kind(type_of(each)) == LLVMVectorTypeKind;
         if self::lanes(node) == 1 && nodes.iter().any(vector) {
@@ -1110,6 +1303,78 @@ impl Reader {
             }
             _ => outside!("the intrinsic {name}"),
         }
+        Ok(())
+    }
+
+    /// Reads the reduction `op` of the lanes of the last of `nodes` into
+    /// `to`, folding them in lane order from the start value of the first of
+    /// `nodes` where it holds one, each lane an integer of `bits` bits or a
+    /// float.
+    fn reduce(
+        &mut self,
+        op: &str,
+        nodes: &[Node],
+        bits: u32,
+        to: Register,
+    ) -> Result<()> {
+        let Some((&vector, start)) = nodes.split_last() else {
+            bail!(InvalidData, "a reduction holds zero operands")
+        };
+        let mut lanes = self.get(vector)?;
+        if let Some(&start) = start.first() {
+            lanes.insert(0, self.one(start)?);
+        }
+        let mut sum = lanes[0];
+        for &lane in &lanes[1..] {
+            let order = match op {
+                "smax" => Compare::GtS,
+                "smin" => Compare::LtS,
+                "umax" => Compare::GtU,
+                "umin" => Compare::LtU,
+                _ => {
+                    let both = match op {
+                        "add" | "fadd" => Binary::Add,
+                        "mul" | "fmul" => Binary::Mul,
+                        "and" => Binary::And,
+                        "or" => Binary::Or,
+                        "xor" => Binary::Xor,
+                        "fmax" | "fmaximum" => Binary::Max,
+                        "fmin" | "fminimum" => Binary::Min,
+                        other => outside!("the reduction {other}"),
+                    };
+                    let both = self.binary(both, sum, lane);
+                    if !matches!(op, "fmax" | "fmin") {
+                        sum = both;
+                        continue;
+                    }
+                    let condition = self.compare(Compare::Ne, sum, sum);
+                    let both = self.select(None, condition, lane, both);
+                    let condition = self.compare(Compare::Ne, lane, lane);
+                    sum = self.select(None, condition, sum, both);
+                    continue;
+                }
+            };
+            let signed = op.starts_with('s');
+            let (x, y) = self.signs(sum, lane, bits, signed);
+            let keep = self.compare(order, x, y);
+            sum = self.select(None, keep, sum, lane);
+        }
+        self.copy(to, sum);
+        self.mask(to, bits);
+        Ok(())
+    }
+
+    /// Reads the count of the lanes of the mask `node` ahead of its first
+    /// lane that holds one, or the count of its lanes where every lane holds
+    /// zero, into `to`.
+    fn first(&mut self, node: Node, to: Register) -> Result<()> {
+        let lanes = self.get(node)?;
+        let mut first = self.constant(to.ty, self::amount(lanes.len()));
+        for (k, &lane) in lanes.iter().enumerate().rev() {
+            let at = self.constant(to.ty, self::amount(k));
+            first = self.select(None, lane, at, first);
+        }
+        self.copy(to, first);
         Ok(())
     }
 
@@ -1383,7 +1648,16 @@ impl Reader {
         signed: bool,
     ) -> Result<Vec<Register>> {
         let (registers, bits) = (self.get(node)?, self.bits(type_of(node)));
+        let registers = self.part(type_of(node), &registers);
         Ok(self.extend(registers, bits, count, signed))
+    }
+
+    /// Answers the registers of the open lane among `registers`, the
+    /// registers of every lane of a value of `ty`.
+    fn part(&self, ty: Ty, registers: &[Register]) -> Vec<Register> {
+        let size = registers.len() / self::lanes_of(ty);
+        let start = self.lane * size * usize::from(size < registers.len());
+        registers[start..][..size].to_vec()
     }
 
     /// Answers `words`, the registers of an integer of `bits` bits, as
@@ -1975,8 +2249,34 @@ impl Reader {
                 return Ok(());
             }
         };
-        let mut each = |k| self.scalars(aggregate(node, k), numbers);
+        let mut each = |k| match aggregate(node, k) {
+            element if element.is_null() => {
+                numbers.push(self.lane(node, k)?);
+                Ok(())
+            }
+            element => self.scalars(element, numbers),
+        };
         (0..count).try_for_each(&mut each)
+    }
+
+    /// Answers the lane `k` of the vector of addresses the constant step
+    /// `node` takes from its base by the lanes of its indices.
+    fn lane(&self, node: Node, k: u32) -> Result<u64> {
+        if kind(node) != LLVMConstantExprValueKind
+            || const_opcode(node) != LLVMGetElementPtr
+        {
+            outside!("a vector constant of {:?}", kind(node))
+        }
+        let at = |each: Node| match type_kind(type_of(each)) {
+            LLVMVectorTypeKind => aggregate(each, k),
+            _ => each,
+        };
+        let indices = (1..operands(node)).map(|i| at(operand(node, i)));
+        let (offset, steps) = self.steps(source(node), indices);
+        if !steps.is_empty() {
+            outside!("a constant address of a computed index")
+        }
+        Ok(self.scalar(at(operand(node, 0)))?.wrapping_add(offset))
     }
 
     /// Answers the bits of scalar constant `node`.
@@ -2360,6 +2660,15 @@ fn lanes(node: Node) -> u32 {
     }
 }
 
+/// Answers the count of the lanes of `ty`, one for a type other than a
+/// vector.
+fn lanes_of(ty: Ty) -> usize {
+    match type_kind(ty) {
+        LLVMVectorTypeKind => self::index(elements(ty).into()),
+        _ => 1,
+    }
+}
+
 /// Answers the count of the elements of the array or vector `ty`.
 fn span(ty: Ty) -> u64 {
     match type_kind(ty) {
@@ -2509,6 +2818,7 @@ llvm! {
     fields(ty: Ty) -> u32 = LLVMCountStructElementTypes;
     fixed(node: Node) -> i32 = LLVMIsConstant;
     icmp(node: Node) -> LLVMIntPredicate = LLVMGetICmpPredicate;
+    flags(node: Node) -> ::llvm_sys::LLVMGEPNoWrapFlags = LLVMGEPGetNoWrapFlags;
     incoming(node: Node, index: u32) -> Node = LLVMGetIncomingValue;
     incoming_block(node: Node, index: u32) -> Block = LLVMGetIncomingBlock;
     incomings(node: Node) -> u32 = LLVMCountIncoming;

@@ -135,10 +135,7 @@ impl Elevation for Driver {
     }
 }
 
-pub(super) async fn install(
-    executable: &str,
-    arguments: &str,
-) -> Result<()> {
+pub(super) async fn install(executable: &str, arguments: &str) -> Result<()> {
     runtime::spawn_local_module(Driver::default())?;
     let executable: Vec<u16> = executable
         .replace('/', "\\")
@@ -149,10 +146,7 @@ pub(super) async fn install(
     let exit =
         unsafe { deploy(executable.as_ptr(), arguments.as_ptr()) }.await?;
     if exit != 0 && exit != consts::REBOOT_REQUIRED {
-        bail!(
-            InvalidData,
-            "Windows installer exited with code {exit}"
-        );
+        bail!(InvalidData, "Windows installer exited with code {exit}");
     }
     Ok(())
 }

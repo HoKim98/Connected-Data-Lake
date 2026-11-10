@@ -81,10 +81,11 @@ def extension(options):
 
 
 def compile_extension():
-    """Runs the compiler for Cargo, with the libraries of the compiler beside
-    this crate."""
+    """Runs the compiler for Cargo, with `cfg(bootstrap)` over the code the stage
+    0 compiler leaves to the stage 1 compiler, and with the libraries of the
+    compiler beside this crate."""
     options = json.loads(Path(os.environ["POLYASM_BUILD_OPTIONS"]).read_text())
-    args = sys.argv[1:] + ["--sysroot", options["sysroot"]]
+    args = sys.argv[1:] + ["--sysroot", options["sysroot"], "--cfg", "bootstrap", "--check-cfg", "cfg(bootstrap)"]
     if "--crate-name" in args and args[args.index("--crate-name") + 1] == "polyasm_rust":
         libraries = Path(options["libraries"])
         args += ["-Zbinary-dep-depinfo", "-L", f"dependency={libraries}", "-L", f"native={BUILD / 'llvm/lib'}"]

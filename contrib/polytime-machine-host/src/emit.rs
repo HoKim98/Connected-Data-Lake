@@ -754,6 +754,9 @@ impl Emitter for HostMachine {
             let Extension { namespace, name } = extension;
             bail!(Unsupported, "{namespace}.{name} lies outside this machine")
         };
+        if !function.fits(record) {
+            return self.body(&record.body);
+        }
         let Some(ordinal) = self.open else {
             bail!(InvalidInput, "an extension arrives outside a record")
         };

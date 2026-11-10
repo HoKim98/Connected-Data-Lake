@@ -92,7 +92,8 @@ pub(crate) extern "C" fn extend(
     let count = parameters.len().min(PARAMETERS);
     match function.run(&mut state.linear, &words[..count]) {
         Ok(answer) => {
-            for (&to, bits) in results.iter().zip(answer.into_iter().flatten()) {
+            for (&to, bits) in results.iter().zip(answer.into_iter().flatten())
+            {
                 frame.set(to, bits);
             }
             0
