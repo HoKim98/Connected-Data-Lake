@@ -1,35 +1,24 @@
 pub use crate::consts::p_user::{ANG5, INVERSECOLORMAP, MAXBOB, VIEWHEIGHT};
-use crate::d_mode::GameMode;
-use crate::d_player::CheatFlags;
-use crate::d_player::PlayerId;
-use crate::d_player::PlayerState;
-use crate::d_player::PowerType;
-use crate::d_player::{WeaponType, weapontype_from_raw};
-use crate::d_ticcmd::{
-    BT_CHANGE, BT_SPECIAL, BT_USE, BT_WEAPONMASK, BT_WEAPONSHIFT,
+use crate::{
+    d_mode::GameMode,
+    d_player::{
+        CheatFlags, PlayerId, PlayerState, PowerType, WeaponType,
+        weapontype_from_raw,
+    },
+    d_ticcmd::{BT_CHANGE, BT_SPECIAL, BT_USE, BT_WEAPONMASK, BT_WEAPONSHIFT},
+    game_state::GameState,
+    index::ToIndex,
+    info::StateId,
+    m_fixed::{FRACUNIT, Fixed, fixed_mul},
+    p_map::use_lines,
+    p_mobj::{MobjFlags, MobjId, PMobjState, StateNum, set_mobj_state},
+    p_pspr::move_psprites,
+    p_spec::player_in_special_sector,
+    r_main::point_to_angle2,
+    tables::{
+        ANG90, ANG180, Angle, FINEANGLES, FINEMASK, fine_cosine, fine_sine,
+    },
 };
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::info::StateId;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::p_map::use_lines;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::set_mobj_state;
-use crate::p_pspr::move_psprites;
-use crate::p_spec::player_in_special_sector;
-use crate::r_main::point_to_angle2;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::tables::FINEANGLES;
-use crate::tables::FINEMASK;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
 #[derive(Default)]
 pub struct PUserState {
     onground: bool,

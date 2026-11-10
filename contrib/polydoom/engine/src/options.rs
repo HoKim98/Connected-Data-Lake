@@ -5,8 +5,7 @@
 //! to `doomgeneric_create`. `Options::default()` is "no options"; each field
 //! says which vanilla switch it stands for, so a frontend that does have
 //! a command line (`doomgeneric_cmdline` parses one) maps the switches onto it.
-use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 /// `-warp`, read both ways the game modes need. In Doom II the first
 /// argument is a map number; in the other games it is an episode digit and the

@@ -8,6 +8,7 @@ use futures::Stream;
 use pin_project::pin_project;
 
 use crate::{
+    consts,
     edma::result::IntoReturn,
     error::{Error, bail},
     fd,
@@ -15,8 +16,6 @@ use crate::{
     result::Result,
     runtime::{WorkHandle, WorkId},
 };
-
-use super::consts;
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]

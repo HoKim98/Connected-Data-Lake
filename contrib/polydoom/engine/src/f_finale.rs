@@ -1,40 +1,27 @@
-use crate::consts::f_finale::{INITIAL_CASTORDER, INITIAL_TEXTSCREENS};
 pub use crate::consts::f_finale::{TEXTSPEED, TEXTWAIT};
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::d_event::GameAction;
-use crate::d_event::GameScreenState;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::GameVersion;
-use crate::d_player::PlayerId;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::hu_stuff::HU_FONTSIZE;
-use crate::hu_stuff::HU_FONTSTART;
-use crate::i_video::IVideoState;
-use crate::index::ToIndex;
-use crate::info::StateId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::StateNum;
-use crate::patch::Patch;
-use crate::r_defs::SpriteImage;
-use crate::r_things::FF_FRAMEMASK;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::change_music;
-use crate::s_sound::s_start_sound;
-use crate::s_sound::start_music;
-use crate::sounds::MusicName;
-use crate::sounds::SfxName;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::cache_patch_name;
-use crate::v_video::cache_patch_num;
-use crate::v_video::draw_patch;
-use crate::v_video::draw_patch_flipped;
-use crate::v_video::mark_rect;
-use crate::w_wad::lump_bytes_name;
+use crate::{
+    consts::f_finale::{INITIAL_CASTORDER, INITIAL_TEXTSCREENS},
+    d_event::{EvType, Event, GameAction, GameScreenState},
+    d_mode::{GameMission, GameMode, GameVersion},
+    d_player::PlayerId,
+    doomdef::{SCREENHEIGHT, SCREENWIDTH},
+    game_state::GameState,
+    hu_stuff::{HU_FONTSIZE, HU_FONTSTART},
+    i_video::IVideoState,
+    index::ToIndex,
+    info::StateId,
+    p_mobj::{MobjType, StateNum},
+    patch::Patch,
+    r_defs::SpriteImage,
+    r_things::FF_FRAMEMASK,
+    s_sound::{SoundOrigin, change_music, s_start_sound, start_music},
+    sounds::{MusicName, SfxName},
+    v_video::{
+        Screen, cache_loaded_patch, cache_patch_name, cache_patch_num,
+        draw_patch, draw_patch_flipped, mark_rect,
+    },
+    w_wad::lump_bytes_name,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum FinaleStage {

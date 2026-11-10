@@ -43,10 +43,10 @@ mod target;
 #[cfg(windows)]
 pub mod windows;
 
-pub use self::execution::{
-    CommercialResult, ExecutionResult, commercial_wire_schema,
+pub use self::{
+    execution::{CommercialResult, ExecutionResult, commercial_wire_schema},
+    stream::Receiver,
 };
-pub use self::stream::Receiver;
 
 const RUNNING: i32 = -1;
 const FRAME_LIMIT: u64 = 16 * 1024 * 1024;

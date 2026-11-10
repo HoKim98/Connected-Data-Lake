@@ -1,6 +1,4 @@
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::GameVersion;
+use crate::d_mode::{GameMission, GameMode, GameVersion};
 pub struct DoomstatState {
     pub gamemode: GameMode,
     pub gamemission: GameMission,

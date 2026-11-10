@@ -3,8 +3,7 @@
 //! the helper joins it before the OS creates the sandboxed child.
 
 use flatbuffers::FlatBufferBuilder;
-use wasm_direct_core::fd::AsRawFd;
-use wasm_direct_core::futures::TryStreamExt;
+use wasm_direct_core::{fd::AsRawFd, futures::TryStreamExt};
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, FreeLibrary, WAIT_TIMEOUT},
     Security::Isolation::DeleteAppContainerProfile,

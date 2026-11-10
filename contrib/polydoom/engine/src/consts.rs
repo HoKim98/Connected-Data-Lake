@@ -1,10 +1,10 @@
 //! Every constant this crate defines.
 
 pub(crate) mod am_map {
-    use crate::d_event::EvType;
-    use crate::d_event::Event;
-    use crate::m_fixed::FRACBITS;
-    use crate::m_fixed::FRACUNIT;
+    use crate::{
+        d_event::{EvType, Event},
+        m_fixed::{FRACBITS, FRACUNIT},
+    };
 
     pub const AM_MSGHEADER: i32 = (('a' as i32) << 24) + (('m' as i32) << 16);
 
@@ -102,9 +102,9 @@ pub(crate) mod d_loop {
 }
 
 pub(crate) mod d_main {
-    use crate::d_main::MissionPack;
-    use crate::d_mode::GameMission;
-    use crate::fixed_cstr::FixedCStr;
+    use crate::{
+        d_main::MissionPack, d_mode::GameMission, fixed_cstr::FixedCStr,
+    };
 
     pub const PACKAGE_STRING: FixedCStr<17> = FixedCStr(*b"Doom Generic 0.1\0");
 
@@ -135,11 +135,10 @@ pub(crate) mod d_main {
 }
 
 pub(crate) mod d_net {
-    use crate::d_loop::LoopInterface;
-    use crate::d_main::d_process_events;
-    use crate::d_net::run_tic;
-    use crate::g_game::g_build_ticcmd;
-    use crate::m_menu::m_ticker;
+    use crate::{
+        d_loop::LoopInterface, d_main::d_process_events, d_net::run_tic,
+        g_game::g_build_ticcmd, m_menu::m_ticker,
+    };
 
     pub(crate) const DOOM_LOOP_INTERFACE: LoopInterface = LoopInterface {
         process_events: Some(d_process_events),
@@ -203,9 +202,11 @@ pub(crate) mod doomgeneric {
 }
 
 pub(crate) mod f_finale {
-    use crate::d_mode::GameMission;
-    use crate::f_finale::{CastInfo, TextScreen};
-    use crate::p_mobj::MobjType;
+    use crate::{
+        d_mode::GameMission,
+        f_finale::{CastInfo, TextScreen},
+        p_mobj::MobjType,
+    };
 
     pub const E1TEXT: &str = "Once you beat the big badasses and\nclean out the moon base you're supposed\nto win, aren't you? Aren't you? Where's\nyour fat reward and ticket home? What\nthe hell is this? It's not supposed to\nend this way!\n\nIt stinks like rotten meat, but looks\nlike the lost Deimos base.  Looks like\nyou're stuck on The Shores of Hell.\nThe only way out is through.\n\nTo continue the DOOM experience, play\nThe Shores of Hell and its amazing\nsequel, Inferno!\n";
 
@@ -523,14 +524,14 @@ pub(crate) mod f_finale {
 }
 
 pub(crate) mod g_game {
-    use crate::d_player::CheatFlags;
-    use crate::d_player::WeaponType;
-    use crate::d_player::{Player, PlayerState};
-    use crate::d_ticcmd::TicCmd;
-    use crate::doomdef::MAXPLAYERS;
-    use crate::enum_array::EnumArray;
-    use crate::m_fixed::Fixed;
-    use crate::p_mobj::PspDef;
+    use crate::{
+        d_player::{CheatFlags, Player, PlayerState, WeaponType},
+        d_ticcmd::TicCmd,
+        doomdef::MAXPLAYERS,
+        enum_array::EnumArray,
+        m_fixed::Fixed,
+        p_mobj::PspDef,
+    };
 
     pub(crate) const NEW_PLAYER: Player = Player {
         mo: None,
@@ -640,9 +641,10 @@ pub(crate) mod hu_lib {
 }
 
 pub(crate) mod hu_stuff {
-    use crate::doomdef::MAXPLAYERS;
-    use crate::doomdef::TICRATE;
-    use crate::m_controls::KEY_RALT;
+    use crate::{
+        doomdef::{MAXPLAYERS, TICRATE},
+        m_controls::KEY_RALT,
+    };
 
     pub const KEY_LALT: i32 = KEY_RALT;
 
@@ -1151,8 +1153,7 @@ pub(crate) mod opl_music {
 }
 
 pub(crate) mod p_ceilng {
-    use crate::m_fixed::FRACUNIT;
-    use crate::m_fixed::Fixed;
+    use crate::m_fixed::{FRACUNIT, Fixed};
 
     pub const CEILSPEED: Fixed = FRACUNIT;
 
@@ -1164,9 +1165,10 @@ pub(crate) mod p_doors {
 }
 
 pub(crate) mod p_enemy {
-    use crate::m_fixed::Fixed;
-    use crate::tables::ANG90;
-    use crate::tables::Angle;
+    use crate::{
+        m_fixed::Fixed,
+        tables::{ANG90, Angle},
+    };
 
     pub const MELEERANGE: Fixed = Fixed::from_int(64);
 
@@ -1180,8 +1182,7 @@ pub(crate) mod p_enemy {
 }
 
 pub(crate) mod p_floor {
-    use crate::m_fixed::FRACUNIT;
-    use crate::m_fixed::Fixed;
+    use crate::m_fixed::{FRACUNIT, Fixed};
 
     pub const FLOORSPEED: Fixed = FRACUNIT;
 }
@@ -1255,8 +1256,7 @@ pub(crate) mod p_map {
 }
 
 pub(crate) mod p_maputl {
-    use crate::m_fixed::FRACBITS;
-    use crate::m_fixed::Fixed;
+    use crate::m_fixed::{FRACBITS, Fixed};
 
     pub const MAPBLOCKUNITS: i32 = 128;
 
@@ -1276,10 +1276,7 @@ pub(crate) mod p_maputl {
 }
 
 pub(crate) mod p_mobj {
-    use crate::m_fixed::FRACUNIT;
-    use crate::m_fixed::Fixed;
-    use crate::m_fixed::INT_MAX;
-    use crate::m_fixed::INT_MIN;
+    use crate::m_fixed::{FRACUNIT, Fixed, INT_MAX, INT_MIN};
 
     pub const MTF_AMBUSH: i32 = 8;
 
@@ -1301,8 +1298,7 @@ pub(crate) mod p_mobj {
 }
 
 pub(crate) mod p_plats {
-    use crate::m_fixed::FRACUNIT;
-    use crate::m_fixed::Fixed;
+    use crate::m_fixed::{FRACUNIT, Fixed};
 
     pub const PLATWAIT: i32 = 3;
 
@@ -1326,14 +1322,15 @@ pub(crate) mod p_saveg {
 pub(crate) mod p_setup {
     use alloc::vec::Vec;
 
-    use crate::enum_array::EnumArray;
-    use crate::m_bbox::BBox;
-    use crate::m_fixed::Fixed;
-    use crate::p_mobj::LineFlags;
-    use crate::p_mobj::{
-        DegenMobj, Line, Sector, SlopeType, Thinker, ThinkerFn,
+    use crate::{
+        enum_array::EnumArray,
+        m_bbox::BBox,
+        m_fixed::Fixed,
+        p_mobj::{
+            DegenMobj, Line, LineFlags, Sector, SlopeType, Thinker, ThinkerFn,
+        },
+        p_setup::VertexId,
     };
-    use crate::p_setup::VertexId;
 
     pub const ZERO_LINE: Line = Line {
         v1: VertexId(0),
@@ -1407,10 +1404,11 @@ pub(crate) mod p_spec {
 }
 
 pub(crate) mod p_switch {
-    use crate::p_setup::LineId;
-    use crate::p_setup::SectorId;
-    use crate::p_spec::Button;
-    use crate::p_switch::BWhere;
+    use crate::{
+        p_setup::{LineId, SectorId},
+        p_spec::Button,
+        p_switch::BWhere,
+    };
 
     pub const MAXSWITCHES: usize = 50;
 
@@ -1428,9 +1426,10 @@ pub(crate) mod p_switch {
 }
 
 pub(crate) mod p_user {
-    use crate::m_fixed::Fixed;
-    use crate::tables::ANG90;
-    use crate::tables::Angle;
+    use crate::{
+        m_fixed::Fixed,
+        tables::{ANG90, Angle},
+    };
 
     pub const VIEWHEIGHT: Fixed = Fixed::from_int(41);
 
@@ -1686,9 +1685,7 @@ pub(crate) mod sounds {
 }
 
 pub(crate) mod st_stuff {
-    use crate::doomdef::SCREENHEIGHT;
-    use crate::doomdef::SCREENWIDTH;
-    use crate::doomdef::TICRATE;
+    use crate::doomdef::{SCREENHEIGHT, SCREENWIDTH, TICRATE};
 
     pub const DEH_DEFAULT_GOD_MODE_HEALTH: i32 = 100;
 

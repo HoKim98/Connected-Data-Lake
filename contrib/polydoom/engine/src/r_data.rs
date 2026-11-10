@@ -1,25 +1,21 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
-use crate::console::{doom_print, doom_println};
-use crate::filesystem::DoomFileSystem;
-use crate::fixed_cstr::FixedCStr;
-use crate::game_state::GameState;
-use crate::i_system::console_stdout;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::le::{le_i16, le_i32};
-use crate::m_fixed::Fixed;
-use crate::p_tick::mobj_thinker_ids;
-use crate::r_defs::LightTable;
-use crate::r_draw::ColumnSource;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_length;
-use crate::w_wad::lump_name_key;
-use crate::w_wad::{
-    check_num_for_name, get_num_for_name, lump_bytes_name, release_lump_name,
+use crate::{
+    console::{doom_print, doom_println},
+    filesystem::DoomFileSystem,
+    fixed_cstr::FixedCStr,
+    game_state::GameState,
+    i_system::{console_stdout, error},
+    index::ToIndex,
+    le::{le_i16, le_i32},
+    m_fixed::Fixed,
+    p_tick::mobj_thinker_ids,
+    r_defs::LightTable,
+    r_draw::ColumnSource,
+    w_wad::{
+        LumpNum, WWadState, check_num_for_name, get_num_for_name, lump_bytes,
+        lump_bytes_name, lump_length, lump_name_key, release_lump_name,
+    },
 };
 
 pub struct RDataState {

@@ -32,12 +32,11 @@ pub struct Capabilities {
 }
 
 /// The words of the environment of native code, which lie right below linear
-/// memory, with the bits of the globals right below them, eight bytes each in
-/// the order of the globals. Each function of the native code a frontend
-/// compiles takes the address of linear memory ahead of its parameters, as
-/// the self parameter of the Swift calling convention, and the machine that
-/// loads the code keeps these words current for every run. Each entry takes
-/// the address of these words first.
+/// memory. Each function of the native code a frontend compiles takes the
+/// address of linear memory ahead of its parameters, as the self parameter of
+/// the Swift calling convention, and the machine that loads the code keeps
+/// these words current for every run. Each entry takes the address of these
+/// words first.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Native {

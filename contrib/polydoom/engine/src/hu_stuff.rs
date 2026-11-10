@@ -1,5 +1,4 @@
-use alloc::string::String;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
 pub use crate::consts::hu_stuff::{
     HU_BROADCAST, HU_FONTSIZE, HU_FONTSTART, HU_INPUTX, HU_MSGHEIGHT,
@@ -26,36 +25,28 @@ pub use crate::consts::hu_stuff::{
     THUSTR_24, THUSTR_25, THUSTR_26, THUSTR_27, THUSTR_28, THUSTR_29,
     THUSTR_30, THUSTR_31, THUSTR_32,
 };
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::GameVersion;
-use crate::d_player::PlayerId;
-use crate::doomdef::MAXPLAYERS;
-use crate::filesystem::DoomFileSystem;
-use crate::g_game::GGameState;
-use crate::game_state::GameState;
-use crate::hu_lib::{
-    HuIText, HuSText, HuTextLine, hulib_add_char_to_text_line,
-    hulib_add_message_to_stext, hulib_draw_itext, hulib_draw_stext,
-    hulib_draw_text_line, hulib_erase_itext, hulib_erase_stext,
-    hulib_erase_text_line, hulib_init_itext, hulib_init_stext,
-    hulib_init_text_line, hulib_key_in_itext, hulib_reset_itext,
+use crate::{
+    d_event::{EvType, Event},
+    d_mode::{GameMission, GameMode, GameVersion},
+    d_player::PlayerId,
+    doomdef::MAXPLAYERS,
+    filesystem::DoomFileSystem,
+    g_game::GGameState,
+    game_state::GameState,
+    hu_lib::{
+        HuIText, HuSText, HuTextLine, hulib_add_char_to_text_line,
+        hulib_add_message_to_stext, hulib_draw_itext, hulib_draw_stext,
+        hulib_draw_text_line, hulib_erase_itext, hulib_erase_stext,
+        hulib_erase_text_line, hulib_init_itext, hulib_init_stext,
+        hulib_init_text_line, hulib_key_in_itext, hulib_reset_itext,
+    },
+    index::ToIndex,
+    m_controls::{KEY_ENTER, KEY_ESCAPE, KEY_RALT, KEY_RSHIFT, MControlsState},
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    v_video::cache_loaded_patch,
+    w_wad::{LumpNum, WWadState, get_num_for_name, lump_bytes},
 };
-use crate::index::ToIndex;
-use crate::m_controls::KEY_ENTER;
-use crate::m_controls::KEY_ESCAPE;
-use crate::m_controls::KEY_RALT;
-use crate::m_controls::KEY_RSHIFT;
-use crate::m_controls::MControlsState;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::v_video::cache_loaded_patch;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::{get_num_for_name, lump_bytes};
 
 pub struct HuStuffState {
     pub plr: PlayerId,

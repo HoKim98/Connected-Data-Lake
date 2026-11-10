@@ -6,9 +6,10 @@
 //! 호출은 호스트 CPU가 config.json을 해석하는 일이다. 공식 artifact는 같은
 //! 값을 artifact.json `hf_configs`에 담는다.
 
-use cdl_model_ai_inference::config::{Config, Value, flag, real, size};
-
-use cdl_model_ai_inference::layer::Rope;
+use cdl_model_ai_inference::{
+    config::{Config, Value, flag, real, size},
+    layer::Rope,
+};
 
 use crate::consts::*;
 

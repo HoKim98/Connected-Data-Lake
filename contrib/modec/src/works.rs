@@ -11,8 +11,8 @@ use wasm_direct_core::{
 use wasm_direct_fs::Filesystem;
 
 // 교시: "마이그레이션은 모두 일회성으로 실시하고, 코드를 남기지 않는다."
-use crate::commands::write;
 use crate::{
+    commands::write,
     discord::{Bindings, Service},
     safe_tools::Frames,
 };

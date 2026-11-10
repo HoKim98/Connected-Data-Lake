@@ -1,28 +1,23 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 pub use crate::consts::p_ceilng::{CEILSPEED, MAXCEILINGS};
-use crate::game_state::GameState;
-use crate::m_fixed::FRACUNIT;
-use crate::p_floor::ResultE;
-use crate::p_floor::move_plane;
-use crate::p_mobj::SectorSpecial;
-use crate::p_mobj::ThinkerFn;
-use crate::p_setup::LineId;
-use crate::p_setup::PSetupState;
-use crate::p_spec::Ceiling;
-use crate::p_spec::find_highest_ceiling_surrounding;
-use crate::p_spec::sectors_with_line_tag;
-use crate::p_spec::{Direction, Plane};
-use crate::p_tick::PTickState;
-use crate::p_tick::ThinkerId;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
+use crate::{
+    game_state::GameState,
+    m_fixed::FRACUNIT,
+    p_floor::{ResultE, move_plane},
+    p_mobj::{SectorSpecial, ThinkerFn},
+    p_setup::{LineId, PSetupState},
+    p_spec::{
+        Ceiling, Direction, Plane, find_highest_ceiling_surrounding,
+        sectors_with_line_tag,
+    },
+    p_tick::{
+        PTickState, ThinkerId, ThinkerKind, ThinkerPayload, add_thinker,
+        remove_thinker,
+    },
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum CeilingE {

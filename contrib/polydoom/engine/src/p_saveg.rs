@@ -1,65 +1,44 @@
-use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
-use crate::console::doom_eprintln;
 pub use crate::consts::p_saveg::{SAVEGAME_EOF, VERSIONSIZE};
-use crate::d_main::DMainState;
-use crate::d_mode::skill_from_raw;
-use crate::d_player::CheatFlags;
-use crate::d_player::NUMAMMO;
-use crate::d_player::NUMPOWERS;
-use crate::d_player::NUMPSPRITES;
-use crate::d_player::{NUMWEAPONS, weapontype_from_raw};
-use crate::d_player::{Player, PlayerId, PlayerState};
-use crate::d_ticcmd::TicCmd;
-use crate::doomdef::MAXPLAYERS;
-use crate::g_game::GGameState;
-use crate::g_game::vanilla_version_code;
-use crate::game_state::GameState;
-use crate::game_state::World;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::info::StateId;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::Fixed;
-use crate::m_menu::SAVESTRINGSIZE;
-use crate::p_ceilng::CeilingE;
-use crate::p_ceilng::MAXCEILINGS;
-use crate::p_ceilng::add_active_ceiling;
-use crate::p_ceilng::move_ceiling;
-use crate::p_doors::VlDoor;
-use crate::p_doors::VldoorE;
-use crate::p_doors::t_vertical_door;
-use crate::p_floor::FloorE;
-use crate::p_floor::move_floor;
-use crate::p_inter::NUMCARDS;
-use crate::p_lights::{Glow, LightFlash, Strobe};
-use crate::p_lights::{glow, light_flash, strobe_flash};
-use crate::p_maputl::set_thing_position;
-use crate::p_mobj::mobj_thinker;
-use crate::p_mobj::mobjtype_from_raw;
-use crate::p_mobj::remove_mobj;
-use crate::p_mobj::spritenum_from_raw;
-use crate::p_mobj::{LineFlags, MobjFlags};
-use crate::p_mobj::{MapThing, SectorSpecial, Thinker, ThinkerFn};
-use crate::p_mobj::{Mobj, PspDef};
-use crate::p_plats::PlatE;
-use crate::p_plats::PlattypeE;
-use crate::p_plats::add_active_plat;
-use crate::p_plats::plat_raise;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SectorId;
-use crate::p_setup::SubsectorId;
-use crate::p_spec::Direction;
-use crate::p_spec::{Ceiling, FloorMove, Plat};
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::p_tick::free_thinker_payload;
-use crate::p_tick::init_thinkers;
-use crate::p_tick::thinker_function;
-use crate::platform::DoomPlatform;
-use crate::tables::Angle;
+use crate::{
+    console::doom_eprintln,
+    d_main::DMainState,
+    d_mode::skill_from_raw,
+    d_player::{
+        CheatFlags, NUMAMMO, NUMPOWERS, NUMPSPRITES, NUMWEAPONS, Player,
+        PlayerId, PlayerState, weapontype_from_raw,
+    },
+    d_ticcmd::TicCmd,
+    doomdef::MAXPLAYERS,
+    g_game::{GGameState, vanilla_version_code},
+    game_state::{GameState, World},
+    i_system::error,
+    index::ToIndex,
+    info::StateId,
+    m_fixed::{FRACBITS, Fixed},
+    m_menu::SAVESTRINGSIZE,
+    p_ceilng::{CeilingE, MAXCEILINGS, add_active_ceiling, move_ceiling},
+    p_doors::{VlDoor, VldoorE, t_vertical_door},
+    p_floor::{FloorE, move_floor},
+    p_inter::NUMCARDS,
+    p_lights::{Glow, LightFlash, Strobe, glow, light_flash, strobe_flash},
+    p_maputl::set_thing_position,
+    p_mobj::{
+        LineFlags, MapThing, Mobj, MobjFlags, PspDef, SectorSpecial, Thinker,
+        ThinkerFn, mobj_thinker, mobjtype_from_raw, remove_mobj,
+        spritenum_from_raw,
+    },
+    p_plats::{PlatE, PlattypeE, add_active_plat, plat_raise},
+    p_setup::{PSetupState, SectorId, SubsectorId},
+    p_spec::{Ceiling, Direction, FloorMove, Plat},
+    p_tick::{
+        ThinkerKind, ThinkerPayload, add_thinker, free_thinker_payload,
+        init_thinkers, thinker_function,
+    },
+    platform::DoomPlatform,
+    tables::Angle,
+};
 
 #[derive(Default)]
 pub struct PSavegState {

@@ -16,10 +16,10 @@ use alloc::rc::Rc;
 use core::ops::Range;
 
 pub use crate::consts::sfx_mixer::NUM_CHANNELS;
-use crate::consts::sfx_mixer::{
-    CHUNK_FRAMES, DMX_TRIM, HEADER_LEN, MIN_LENGTH,
+use crate::{
+    consts::sfx_mixer::{CHUNK_FRAMES, DMX_TRIM, HEADER_LEN, MIN_LENGTH},
+    le::{le_u16, le_u32},
 };
-use crate::le::{le_u16, le_u32};
 
 /// A parsed sound effect: the samples are `data[samples]`, kept in place in
 /// the (shared, cached) lump so starting a sound copies nothing.

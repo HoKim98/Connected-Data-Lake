@@ -6,10 +6,12 @@
 //! playback skips.
 
 pub use crate::consts::genmidi::{FLAG_FIXED, FLAG_TWO_VOICE, NUM_INSTRUMENTS};
-use crate::consts::genmidi::{
-    INSTRUMENT_LEN, PERCUSSION_BASE, PERCUSSION_KEYS, TAG, VOICE_LEN,
+use crate::{
+    consts::genmidi::{
+        INSTRUMENT_LEN, PERCUSSION_BASE, PERCUSSION_KEYS, TAG, VOICE_LEN,
+    },
+    le::{le_i16, le_u16},
 };
-use crate::le::{le_i16, le_u16};
 
 /// One operator's register values, in the units the OPL registers take.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

@@ -15,8 +15,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::works::CHUNK;
-use crate::{Credentials, Request, Response};
+use crate::{Credentials, Request, Response, consts::works::CHUNK};
 
 /// Reads standard input to its end.
 async fn read_stdin() -> Result<Vec<u8>> {

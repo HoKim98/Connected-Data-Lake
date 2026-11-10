@@ -7,16 +7,16 @@
 
 use oplon::Opl2;
 
-use crate::consts::opl_music::{
-    ATTENUATION, KEY_ON, MAX_POSITION, MUSIC_GAIN, NUM_CHANNELS, NUM_VOICES,
-    OPERATOR_OFFSETS, PITCH_TABLE, REG_ATTACK, REG_FEEDBACK, REG_FREQ_LOW,
-    REG_KEY_ON, REG_LEVEL, REG_SUSTAIN, REG_TREMOLO, REG_WAVEFORM,
-    STEPS_PER_OCTAVE,
-};
-use crate::genmidi::{self, GenMidi, Instrument};
-use crate::index::ToIndex;
-use crate::mus::{
-    Event, PERCUSSION_CHANNEL, Sequencer, Song, TICKS_PER_SECOND,
+use crate::{
+    consts::opl_music::{
+        ATTENUATION, KEY_ON, MAX_POSITION, MUSIC_GAIN, NUM_CHANNELS,
+        NUM_VOICES, OPERATOR_OFFSETS, PITCH_TABLE, REG_ATTACK, REG_FEEDBACK,
+        REG_FREQ_LOW, REG_KEY_ON, REG_LEVEL, REG_SUSTAIN, REG_TREMOLO,
+        REG_WAVEFORM, STEPS_PER_OCTAVE,
+    },
+    genmidi::{self, GenMidi, Instrument},
+    index::ToIndex,
+    mus::{Event, PERCUSSION_CHANNEL, Sequencer, Song, TICKS_PER_SECOND},
 };
 
 /// F-number and block (octave) for a pitch given in 1/64 semitones from MIDI

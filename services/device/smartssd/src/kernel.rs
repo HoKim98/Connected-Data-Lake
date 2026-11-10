@@ -29,13 +29,13 @@ use std::{
 
 use wasm_direct_core::primitive::{Primitive, SplitPrimitive};
 
-use crate::consts;
 use crate::{
     Memory,
     compute::{
         Access, Runtime, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE,
         SIGBPF_PROGRAM_TYPE,
     },
+    consts,
     wire::Status,
 };
 

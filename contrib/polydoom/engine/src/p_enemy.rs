@@ -1,64 +1,42 @@
 pub use crate::consts::p_enemy::{
     FATSPREAD, MELEERANGE, MISSILERANGE, SKULLSPEED, TRACEANGLE,
 };
-use crate::d_mode::GameMode;
-use crate::d_mode::SkillType;
-use crate::d_player::PlayerId;
-use crate::doomstat::DoomstatState;
-use crate::g_game::GGameState;
-use crate::g_game::exit_level;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::m_random::p_random;
-use crate::p_doors::VldoorE;
-use crate::p_doors::do_door;
-use crate::p_floor::FloorE;
-use crate::p_floor::do_floor;
-use crate::p_inter::damage_mobj;
-use crate::p_map::aim_line_attack;
-use crate::p_map::check_position;
-use crate::p_map::line_attack;
-use crate::p_map::p_radius_attack;
-use crate::p_map::teleport_move;
-use crate::p_map::try_move;
-use crate::p_maputl::aprox_distance;
-use crate::p_maputl::block_things_iterator;
-use crate::p_maputl::line_opening;
-use crate::p_maputl::set_thing_position;
-use crate::p_maputl::unset_thing_position;
-use crate::p_mobj::FLOATSPEED;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::remove_mobj;
-use crate::p_mobj::set_mobj_state;
-use crate::p_mobj::spawn_missile;
-use crate::p_mobj::spawn_mobj;
-use crate::p_mobj::spawn_puff;
-use crate::p_mobj::subst_null_mobj;
-use crate::p_pspr::re_fire;
-use crate::p_setup::LineId;
-use crate::p_setup::SectorId;
-use crate::p_sight::check_sight;
-use crate::p_switch::use_special_line;
-use crate::p_tick::mobj_thinker_ids;
-use crate::r_main::point_to_angle2;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::ANG270;
-use crate::tables::Angle;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    d_mode::{GameMode, SkillType},
+    d_player::PlayerId,
+    doomstat::DoomstatState,
+    g_game::{GGameState, exit_level},
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_fixed::{FRACUNIT, Fixed, fixed_mul},
+    m_random::p_random,
+    p_doors::{VldoorE, do_door},
+    p_floor::{FloorE, do_floor},
+    p_inter::damage_mobj,
+    p_map::{
+        aim_line_attack, check_position, line_attack, p_radius_attack,
+        teleport_move, try_move,
+    },
+    p_maputl::{
+        aprox_distance, block_things_iterator, line_opening,
+        set_thing_position, unset_thing_position,
+    },
+    p_mobj::{
+        FLOATSPEED, LineFlags, MobjFlags, MobjId, MobjType, PMobjState,
+        StateNum, remove_mobj, set_mobj_state, spawn_missile, spawn_mobj,
+        spawn_puff, subst_null_mobj,
+    },
+    p_pspr::re_fire,
+    p_setup::{LineId, SectorId},
+    p_sight::check_sight,
+    p_switch::use_special_line,
+    p_tick::mobj_thinker_ids,
+    r_main::point_to_angle2,
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    tables::{ANG90, ANG180, ANG270, Angle, fine_cosine, fine_sine},
+};
 
 #[derive(Default)]
 pub struct PEnemyState {

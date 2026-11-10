@@ -1,7 +1,7 @@
-use crate::console::doom_println;
-use crate::d_iwad::try_find_wadby_name;
-use crate::game_state::GameState;
-use crate::w_wad::w_add_file;
+use crate::{
+    console::doom_println, d_iwad::try_find_wadby_name, game_state::GameState,
+    w_wad::w_add_file,
+};
 
 pub fn parse_command_line(state: &mut GameState) -> bool {
     let mut modifiedgame: bool = false;

@@ -13,22 +13,26 @@ use core::mem;
 use std::{
     fs::File,
     io,
-    os::fd::{AsRawFd, OwnedFd},
-    os::unix::fs::FileTypeExt,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::FileTypeExt,
+    },
 };
 
-use wasm_direct_core::primitive::{
-    SignedPrimitive, SplitPrimitive, U64Primitive,
-};
-use wasm_direct_core::subring::Entry;
 pub use wasm_direct_core::subring::{
     Arena, Lease, LeaseTransfer, RingError, SubRing, Transfer,
 };
+use wasm_direct_core::{
+    primitive::{SignedPrimitive, SplitPrimitive, U64Primitive},
+    subring::Entry,
+};
 
-use crate::consts;
-use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
-use crate::frame::receive;
 pub use crate::frame::{Client, Frame, Reply};
+use crate::{
+    consts,
+    consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED},
+    frame::receive,
+};
 
 pub mod pages;
 #[cfg(feature = "rdma")]

@@ -24,8 +24,10 @@ use datafusion::{
     },
     catalog::streaming::StreamingTable,
     error::DataFusionError,
-    execution::TaskContext,
-    execution::context::{SessionConfig, SessionContext},
+    execution::{
+        TaskContext,
+        context::{SessionConfig, SessionContext},
+    },
     physical_plan::{
         ExecutionPlan, collect, stream::RecordBatchStreamAdapter,
         streaming::PartitionStream,

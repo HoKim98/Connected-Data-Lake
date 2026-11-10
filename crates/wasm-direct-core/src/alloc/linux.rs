@@ -7,24 +7,12 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const LARGE_CLASS: usize = usize::MAX;
-const MAP_ANONYMOUS: usize = 0x20;
-const MAP_PRIVATE: usize = 0x02;
-const PROT_READ: usize = 0x01;
-const PROT_WRITE: usize = 0x02;
-
-#[cfg(target_arch = "x86_64")]
-const MMAP: usize = 9;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-const MMAP: usize = 222;
-#[cfg(target_arch = "x86_64")]
-const MUNMAP: usize = 11;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-const MUNMAP: usize = 215;
+use crate::{consts, primitive::ShortPrimitive};
 
 const CLASS_SIZES: [usize; 12] = [
     32, 64, 128, 256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536,
 ];
+const LARGE_CLASS: usize = usize::MAX;
 const POOL_BYTES: usize = 65_536;
 
 #[derive(Copy, Clone)]
@@ -207,8 +195,9 @@ unsafe impl GlobalAlloc for LinuxAllocator {
         if header.class == LARGE_CLASS {
             // SAFETY: The header retains the exact mmap base and length.
             let result = unsafe {
+                let number = consts::SYS_MUNMAP.to_usize();
                 syscall(
-                    MUNMAP,
+                    number,
                     [header.base.expose_provenance(), header.span, 0, 0, 0, 0],
                 )
             };
@@ -352,7 +341,10 @@ unsafe fn allocate_mapping(layout: Layout, required: usize) -> *mut u8 {
     let base = mapping.expose_provenance();
     let Some(address) = user_address(base, layout.align()) else {
         // SAFETY: `mapping` and `required` name the just-created mapping.
-        let result = unsafe { syscall(MUNMAP, [base, required, 0, 0, 0, 0]) };
+        let result = unsafe {
+            let number = consts::SYS_MUNMAP.to_usize();
+            syscall(number, [base, required, 0, 0, 0, 0])
+        };
         if result != 0 {
             crate::tracing::warn!("failed to unmap a mapping: {result}");
         }
@@ -379,13 +371,14 @@ unsafe fn allocate_mapping(layout: Layout, required: usize) -> *mut u8 {
 unsafe fn map(size: usize) -> *mut u8 {
     // SAFETY: The arguments form a valid anonymous Linux mmap request.
     let result = unsafe {
+        let number = consts::SYS_MMAP.to_usize();
         syscall(
-            MMAP,
+            number,
             [
                 0,
                 size,
-                PROT_READ | PROT_WRITE,
-                MAP_ANONYMOUS | MAP_PRIVATE,
+                (consts::PROT_READ | consts::PROT_WRITE).to_usize(),
+                (consts::MAP_ANONYMOUS | consts::MAP_PRIVATE).to_usize(),
                 usize::MAX,
                 0,
             ],
@@ -401,64 +394,64 @@ unsafe fn map(size: usize) -> *mut u8 {
 unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     cfg_select! {
         target_arch = "x86_64" => {
-    let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
-    let result: isize;
-    // SAFETY: Register assignment follows the Linux x86_64 syscall ABI.
-    unsafe {
-        ::core::arch::asm!(
-            "syscall",
-            inlateout("rax") number.cast_signed() => result,
-            in("rdi") arg0,
-            in("rsi") arg1,
-            in("rdx") arg2,
-            in("r10") arg3,
-            in("r8") arg4,
-            in("r9") arg5,
-            lateout("rcx") _,
-            lateout("r11") _,
-            options(nostack),
-        );
-    }
-    result
-}
+            let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
+            let result: isize;
+            // SAFETY: Register assignment follows the Linux x86_64 syscall ABI.
+            unsafe {
+                ::core::arch::asm!(
+                    "syscall",
+                    inlateout("rax") number.cast_signed() => result,
+                    in("rdi") arg0,
+                    in("rsi") arg1,
+                    in("rdx") arg2,
+                    in("r10") arg3,
+                    in("r8") arg4,
+                    in("r9") arg5,
+                    lateout("rcx") _,
+                    lateout("r11") _,
+                    options(nostack),
+                );
+            }
+            result
+        }
         target_arch = "aarch64" => {
-    let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
-    let result: isize;
+            let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
+            let result: isize;
             // SAFETY: Register assignment follows the Linux AArch64 syscall
             // ABI.
-    unsafe {
-        ::core::arch::asm!(
-            "svc 0",
-            in("x8") number,
-            inlateout("x0") arg0.cast_signed() => result,
-            in("x1") arg1,
-            in("x2") arg2,
-            in("x3") arg3,
-            in("x4") arg4,
-            in("x5") arg5,
-            options(nostack),
-        );
-    }
-    result
-}
+            unsafe {
+                ::core::arch::asm!(
+                    "svc 0",
+                    in("x8") number,
+                    inlateout("x0") arg0.cast_signed() => result,
+                    in("x1") arg1,
+                    in("x2") arg2,
+                    in("x3") arg3,
+                    in("x4") arg4,
+                    in("x5") arg5,
+                    options(nostack),
+                );
+            }
+            result
+        }
         target_arch = "riscv64" => {
-    let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
-    let result: isize;
-    // SAFETY: Register assignment follows the Linux RISC-V syscall ABI.
-    unsafe {
-        ::core::arch::asm!(
-            "ecall",
-            in("a7") number,
-            inlateout("a0") arg0.cast_signed() => result,
-            in("a1") arg1,
-            in("a2") arg2,
-            in("a3") arg3,
-            in("a4") arg4,
-            in("a5") arg5,
-            options(nostack),
-        );
-    }
-    result
+            let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
+            let result: isize;
+            // SAFETY: Register assignment follows the Linux RISC-V syscall ABI.
+            unsafe {
+                ::core::arch::asm!(
+                    "ecall",
+                    in("a7") number,
+                    inlateout("a0") arg0.cast_signed() => result,
+                    in("a1") arg1,
+                    in("a2") arg2,
+                    in("a3") arg3,
+                    in("a4") arg4,
+                    in("a5") arg5,
+                    options(nostack),
+                );
+            }
+            result
         }
     }
 }

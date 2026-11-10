@@ -30,14 +30,18 @@
 //! The management stream attaches one device for each synthetic function the
 //! `functions=` parameter asks for, so a function that binds takes its own
 //! instance down before it publishes it again with the function behind it.
-use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::{
+    cell::UnsafeCell,
+    mem::MaybeUninit,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
-use kernel::bindings;
-use kernel::ffi::{c_char, c_int, c_void};
-use kernel::prelude::*;
+use kernel::{
+    bindings,
+    ffi::{c_char, c_int, c_void},
+    prelude::*,
+};
 
 use crate::consts::identity::{
     ATTRIBUTES, CHANNELS, CLASS_MASK, EINVAL, EIO, EMPTY_ATTRIBUTE,

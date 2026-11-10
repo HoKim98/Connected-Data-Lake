@@ -1,36 +1,28 @@
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 
-use crate::console::doom_print;
 pub use crate::consts::wi_stuff::{
     DM_KILLERSX, DM_KILLERSY, DM_MATRIXX, DM_MATRIXY, DM_SPACINGX, DM_TOTALSX,
     DM_VICTIMSX, DM_VICTIMSY, NG_SPACINGX, NG_STATSY, NUMMAPS,
     SHOWNEXTLOCDELAY, SP_STATSX, SP_STATSY, SP_TIMEX, SP_TIMEY, WI_SPACINGY,
     WI_TITLEY,
 };
-use crate::d_mode::GameMode;
-use crate::d_ticcmd::{BT_ATTACK, BT_USE};
-use crate::doomdef::MAXPLAYERS;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::doomdef::TICRATE;
-use crate::g_game::GGameState;
-use crate::g_game::world_done;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_random::m_random;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::change_music;
-use crate::s_sound::s_start_sound;
-use crate::sounds::MusicName;
-use crate::sounds::SfxName;
-use crate::st_stuff::LoadCallback;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::draw_patch;
-use crate::w_wad::LumpNum;
-use crate::w_wad::{
-    check_num_for_name, get_num_for_name, lump_bytes, release_lump_name,
+use crate::{
+    console::doom_print,
+    d_mode::GameMode,
+    d_ticcmd::{BT_ATTACK, BT_USE},
+    doomdef::{MAXPLAYERS, SCREENHEIGHT, SCREENWIDTH, TICRATE},
+    g_game::{GGameState, world_done},
+    game_state::GameState,
+    index::ToIndex,
+    m_random::m_random,
+    s_sound::{SoundOrigin, change_music, s_start_sound},
+    sounds::{MusicName, SfxName},
+    st_stuff::LoadCallback,
+    v_video::{Screen, cache_loaded_patch, draw_patch},
+    w_wad::{
+        LumpNum, check_num_for_name, get_num_for_name, lump_bytes,
+        release_lump_name,
+    },
 };
 
 pub struct WiStuffState {

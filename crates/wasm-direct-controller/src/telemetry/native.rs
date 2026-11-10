@@ -56,6 +56,61 @@ pub(super) fn volume_id(path: &str) -> String {
                 return format!("volume-serial:{serial:08x}");
             }
         }
+        target_os = "macos" => {
+            use alloc::{ffi::CString, format};
+            if let Ok(path) = CString::new(path) {
+                // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+                // APFS and HFS+ answer the native volume UUID of the mount.
+                let mut list = libc::attrlist {
+                    bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+                    reserved: 0,
+                    commonattr: 0,
+                    volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
+                    dirattr: 0,
+                    fileattr: 0,
+                    forkattr: 0,
+                };
+                let mut buffer = [0u32; 5];
+                // SAFETY: getattrlist writes the length word and the uuid_t
+                // into the live buffer of the requested size.
+                if unsafe {
+                    libc::getattrlist(
+                        path.as_ptr(),
+                        core::ptr::addr_of_mut!(list).cast(),
+                        buffer.as_mut_ptr().cast(),
+                        core::mem::size_of_val(&buffer),
+                        0,
+                    )
+                } == 0
+                {
+                    let mut id = [0u8; 16];
+                    // SAFETY: the uuid_t follows the length word in the buffer.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            buffer[1..].as_ptr().cast::<u8>(),
+                            id.as_mut_ptr(),
+                            id.len(),
+                        )
+                    };
+                    return wasm_direct_fs::hex(&id);
+                }
+                let mut stat = core::mem::MaybeUninit::<libc::statfs>::uninit();
+                // SAFETY: statfs writes the complete SDK structure on success.
+                if unsafe { libc::statfs(path.as_ptr(), stat.as_mut_ptr()) } == 0 {
+                    let stat = unsafe { stat.assume_init() };
+                    let mut id = [0u8; core::mem::size_of::<libc::fsid_t>()];
+                    // SAFETY: fsid_t is an initialized, opaque native identifier.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            core::ptr::addr_of!(stat.f_fsid).cast::<u8>(),
+                            id.as_mut_ptr(),
+                            id.len(),
+                        )
+                    };
+                    return format!("fsid:{}", wasm_direct_fs::hex(&id));
+                }
+            }
+        }
         unix => {
             use alloc::{ffi::CString, format};
             if let Ok(path) = CString::new(path) {

@@ -1,7 +1,6 @@
 use io_uring::{opcode, types};
 
-use crate::edma::blocking::consts;
-use crate::result::Result;
+use crate::{consts, result::Result};
 
 impl crate::builtins::time::Time for super::LocalIoUring {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(

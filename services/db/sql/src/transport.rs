@@ -17,18 +17,18 @@ use portable_atomic::{AtomicU64, Ordering};
 use wasm_direct_core::primitive::Primitive;
 use wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
-use crate::consts;
-use crate::consts::transport::{BIND, NOTIFY, SIGNAL_BIND};
-#[cfg(feature = "subring-rdma")]
-pub use crate::rdma::Configuration as RdmaConfiguration;
-use crate::subring_device::{self as accelerator, ComparisonDevice};
-#[cfg(feature = "subring-rdma")]
-pub use crate::subring_storage::Configuration as FileConfiguration;
 use crate::{
-    Engine,
+    Engine, consts,
+    consts::transport::{BIND, NOTIFY, SIGNAL_BIND},
     query::RingContext,
     subring::{Arena, Entry, Payload, SubRing, Transfer},
+    subring_device::{self as accelerator, ComparisonDevice},
     subring_sql::{self, *},
+};
+#[cfg(feature = "subring-rdma")]
+pub use crate::{
+    rdma::Configuration as RdmaConfiguration,
+    subring_storage::Configuration as FileConfiguration,
 };
 
 fn fault(error: impl core::fmt::Display) -> io::Error {

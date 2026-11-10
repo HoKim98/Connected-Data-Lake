@@ -21,10 +21,12 @@
 //! to even. Sums run in ascending index order. A scalar attribute is the
 //! bits of a binary64 value and a binary32 computation rounds it once.
 
-use super::decoder::Math;
-use super::elementary::{Portable, exponential, ln};
-use super::instruction as rows;
 pub use super::instruction::{Descriptor, Execute};
+use super::{
+    decoder::Math,
+    elementary::{Portable, exponential, ln},
+    instruction as rows,
+};
 
 /// Words one operand record spans.
 pub const OPERAND_WORDS: usize = 16;

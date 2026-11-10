@@ -1,8 +1,10 @@
 //! Aligned packet storage and eight-device eDMA block access.
 
-use alloc::alloc::{Layout, alloc_zeroed, dealloc};
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{
+    alloc::{Layout, alloc_zeroed, dealloc},
+    boxed::Box,
+    vec::Vec,
+};
 use core::{future::poll_fn, pin::Pin, ptr::NonNull, slice, task::Poll};
 
 use wasm_direct_core::{

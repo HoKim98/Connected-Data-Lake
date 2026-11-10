@@ -1,8 +1,8 @@
 use core::ptr;
 
-use crate::{edma::result::IntoReturn, fd, result::Result, runtime::WorkId};
-
-use super::consts;
+use crate::{
+    consts, edma::result::IntoReturn, fd, result::Result, runtime::WorkId,
+};
 
 impl crate::builtins::socket_stream::SocketStreamModule for super::Blocking {
     #[inline]

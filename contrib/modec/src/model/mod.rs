@@ -18,9 +18,11 @@ use wasm_direct_core::{
 };
 use wasm_direct_http::wire::{HttpRequest, encode};
 
-pub use self::budget::Budget;
-pub use self::owner::{Client, Manager, Session};
-pub use self::transport::Transport;
+pub use self::{
+    budget::Budget,
+    owner::{Client, Manager, Session},
+    transport::Transport,
+};
 use self::{stream::JsonStream, wire::ResponseDecoder};
 
 mod budget;

@@ -1,20 +1,18 @@
 use alloc::vec::Vec;
 
-use crate::d_player::PlayerId;
-use crate::doomdef::MAXPLAYERS;
-use crate::game_state::GameState;
-use crate::game_state::World;
-use crate::m_fixed::Fixed;
-use crate::p_ceilng::CeilingId;
-use crate::p_doors::DoorId;
-use crate::p_lights::{FireFlickerId, GlowId, LightFlashId, StrobeId};
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::respawn_specials;
-use crate::p_mobj::{MobjId, Thinker, ThinkerFn};
-use crate::p_plats::PlatId;
-use crate::p_spec::FloorId;
-use crate::p_spec::update_specials;
-use crate::p_user::player_think;
+use crate::{
+    d_player::PlayerId,
+    doomdef::MAXPLAYERS,
+    game_state::{GameState, World},
+    m_fixed::Fixed,
+    p_ceilng::CeilingId,
+    p_doors::DoorId,
+    p_lights::{FireFlickerId, GlowId, LightFlashId, StrobeId},
+    p_mobj::{MobjId, PMobjState, Thinker, ThinkerFn, respawn_specials},
+    p_plats::PlatId,
+    p_spec::{FloorId, update_specials},
+    p_user::player_think,
+};
 
 // A handle into PTickState's own node table -- constructed inside this
 // module alone, handed out by head()/next() and walked by callers.

@@ -1,54 +1,43 @@
 use alloc::vec::Vec;
 
-use crate::console::doom_eprintln;
-use crate::consts::p_setup::{
-    MAPLINEDEF_SIZE, MAPNODE_SIZE, MAPSECTOR_SIZE, MAPSEG_SIZE,
-    MAPSIDEDEF_SIZE, MAPSUBSECTOR_SIZE, MAPTHING_SIZE, MAPVERTEX_SIZE,
-};
 pub use crate::consts::p_setup::{ZERO_LINE, ZERO_SECTOR};
-use crate::d_mode::GameMode;
-use crate::d_player::PlayerId;
-use crate::doomdef::MAXPLAYERS;
-use crate::filesystem::DoomFileSystem;
-use crate::fixed_cstr::FixedCStr;
-use crate::g_game::death_match_spawn_player;
-use crate::game_state::GameState;
-use crate::i_system::ISystemState;
-use crate::i_system::get_memory_value;
-use crate::index::ToIndex;
-use crate::le::le_i16;
-use crate::m_bbox::BBox;
-use crate::m_bbox::BoxIndex;
-use crate::m_bbox::add_to_box;
-use crate::m_bbox::clear_box;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::options::Options;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::spawn_map_thing;
-use crate::p_mobj::{
-    Line, MapThing, MobjId, Sector, SlopeType, Subsector, Vertex,
+use crate::{
+    console::doom_eprintln,
+    consts::p_setup::{
+        MAPLINEDEF_SIZE, MAPNODE_SIZE, MAPSECTOR_SIZE, MAPSEG_SIZE,
+        MAPSIDEDEF_SIZE, MAPSUBSECTOR_SIZE, MAPTHING_SIZE, MAPVERTEX_SIZE,
+    },
+    d_mode::GameMode,
+    d_player::PlayerId,
+    doomdef::MAXPLAYERS,
+    filesystem::DoomFileSystem,
+    fixed_cstr::FixedCStr,
+    g_game::death_match_spawn_player,
+    game_state::GameState,
+    i_system::{ISystemState, get_memory_value},
+    index::ToIndex,
+    le::le_i16,
+    m_bbox::{BBox, BoxIndex, add_to_box, clear_box},
+    m_fixed::{FRACUNIT, Fixed, fixed_div},
+    options::Options,
+    p_mobj::{
+        Line, LineFlags, MapThing, MobjId, Sector, SlopeType, Subsector,
+        Vertex, spawn_map_thing,
+    },
+    p_spec::{init_pic_anims, spawn_specials},
+    p_switch::init_switch_list,
+    p_tick::init_thinkers,
+    platform::DoomPlatform,
+    r_data::{flat_num_for_name, precache_level, texture_num_for_name},
+    r_defs::{Node, Seg, Side},
+    r_things::init_sprites,
+    s_sound::s_start,
+    tables::Angle,
+    w_wad::{
+        LumpNum, WWadState, get_num_for_name, lump_bytes, lump_length,
+        read_lump, release_lump_num,
+    },
 };
-use crate::p_spec::init_pic_anims;
-use crate::p_spec::spawn_specials;
-use crate::p_switch::init_switch_list;
-use crate::p_tick::init_thinkers;
-use crate::platform::DoomPlatform;
-use crate::r_data::flat_num_for_name;
-use crate::r_data::precache_level;
-use crate::r_data::texture_num_for_name;
-use crate::r_defs::{Node, Seg, Side};
-use crate::r_things::init_sprites;
-use crate::s_sound::s_start;
-use crate::tables::Angle;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::get_num_for_name;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_length;
-use crate::w_wad::read_lump;
-use crate::w_wad::release_lump_num;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SectorId(pub u32);

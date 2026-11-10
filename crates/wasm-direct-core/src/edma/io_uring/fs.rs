@@ -4,7 +4,7 @@ use io_uring::{opcode, types};
 
 use crate::{
     builtins::pipe::Pipe,
-    edma::blocking::consts,
+    consts,
     edma::blocking::fs::{dirfd, statx_flags, statx_mask, validate_path},
     fd::RawFd,
     fs::{FILE_MODE, File, FileMetadata, FileOptions},

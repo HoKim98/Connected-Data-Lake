@@ -86,7 +86,6 @@ std = [
     "wasmtime?/std",
     "zerocopy/std",
 ]
-hw = ["nvme", "pci"]
 standalone = [
     "atomic-cas",
     "builtins-full",
@@ -99,6 +98,7 @@ standalone = [
     "mmap",
     "runtime",
 ]
+hw = ["nvme", "pci"]
 
 # Atomic CAS
 atomic = []

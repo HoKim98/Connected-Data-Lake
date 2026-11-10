@@ -114,6 +114,7 @@ pub enum Shutdown {
 }
 
 #[cfg(feature = "builtins-socket")]
-pub use self::tcp::{TcpListener, TcpStream};
-#[cfg(feature = "builtins-socket")]
-pub use self::udp::UdpStream;
+pub use self::{
+    tcp::{TcpListener, TcpStream},
+    udp::UdpStream,
+};

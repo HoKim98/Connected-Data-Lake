@@ -1,24 +1,18 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 pub use crate::consts::p_lights::{GLOWSPEED, SLOWDARK, STROBEBRIGHT};
-use crate::game_state::GameState;
-use crate::game_state::World;
-use crate::index::ToIndex;
-use crate::m_random::p_random;
-use crate::p_mobj::Thinker;
-use crate::p_mobj::ThinkerFn;
-use crate::p_setup::LineId;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SectorId;
-use crate::p_spec::Direction;
-use crate::p_spec::find_min_surrounding_light;
-use crate::p_spec::get_next_sector;
-use crate::p_spec::sectors_with_line_tag;
-use crate::p_tick::PTickState;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
+use crate::{
+    game_state::{GameState, World},
+    index::ToIndex,
+    m_random::p_random,
+    p_mobj::{Thinker, ThinkerFn},
+    p_setup::{LineId, PSetupState, SectorId},
+    p_spec::{
+        Direction, find_min_surrounding_light, get_next_sector,
+        sectors_with_line_tag,
+    },
+    p_tick::{PTickState, ThinkerKind, ThinkerPayload, add_thinker},
+};
 
 #[derive(Copy, Clone)]
 pub struct FireFlicker {

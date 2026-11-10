@@ -1,37 +1,26 @@
-use alloc::boxed::Box;
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, string::ToString, vec::Vec};
 
-use crate::console::doom_eprintln;
 pub use crate::consts::p_doors::VDOORWAIT;
-use crate::doomdef::TICRATE;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::p_floor::ResultE;
-use crate::p_floor::move_plane;
-use crate::p_inter::CardType;
-use crate::p_mobj::Line;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::PlayerId;
-use crate::p_mobj::SectorSpecial;
-use crate::p_mobj::Thinker;
-use crate::p_mobj::ThinkerFn;
-use crate::p_setup::LineId;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SectorId;
-use crate::p_spec::find_lowest_ceiling_surrounding;
-use crate::p_spec::sectors_with_line_tag;
-use crate::p_spec::{Direction, Plane};
-use crate::p_tick::PTickState;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
+use crate::{
+    console::doom_eprintln,
+    doomdef::TICRATE,
+    game_state::GameState,
+    index::ToIndex,
+    m_fixed::{FRACUNIT, Fixed},
+    p_floor::{ResultE, move_plane},
+    p_inter::CardType,
+    p_mobj::{Line, MobjId, PlayerId, SectorSpecial, Thinker, ThinkerFn},
+    p_setup::{LineId, PSetupState, SectorId},
+    p_spec::{
+        Direction, Plane, find_lowest_ceiling_surrounding,
+        sectors_with_line_tag,
+    },
+    p_tick::{
+        PTickState, ThinkerKind, ThinkerPayload, add_thinker, remove_thinker,
+    },
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+};
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum VldoorE {
     Normal,

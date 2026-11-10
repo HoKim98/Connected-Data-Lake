@@ -1,22 +1,19 @@
-pub use crate::consts::d_loop::{BACKUPTICS, NET_MAXPLAYERS};
-use crate::d_ticcmd::BT_SPECIAL;
-pub use crate::d_ticcmd::TicCmd;
-use crate::doomdef::TICRATE;
-use crate::dummy::DRONE;
-use crate::dummy::NET_CLIENT_CONNECTED;
-use crate::game_state::GameState;
-use crate::i_system::ISystemState;
-use crate::i_system::at_exit;
-use crate::i_system::error;
-use crate::i_timer::ITimerState;
-use crate::i_timer::get_time;
-use crate::i_timer::get_time_ms;
-use crate::i_timer::sleep;
-use crate::i_video::start_tic;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::platform::DoomPlatform;
+pub use crate::{
+    consts::d_loop::{BACKUPTICS, NET_MAXPLAYERS},
+    d_ticcmd::TicCmd,
+};
+use crate::{
+    d_ticcmd::BT_SPECIAL,
+    doomdef::TICRATE,
+    dummy::{DRONE, NET_CLIENT_CONNECTED},
+    game_state::GameState,
+    i_system::{ISystemState, at_exit, error},
+    i_timer::{ITimerState, get_time, get_time_ms, sleep},
+    i_video::start_tic,
+    index::ToIndex,
+    m_fixed::{FRACUNIT, Fixed},
+    platform::DoomPlatform,
+};
 
 pub struct DLoopState {
     pub ticdata: [TicCmdSet; 128],

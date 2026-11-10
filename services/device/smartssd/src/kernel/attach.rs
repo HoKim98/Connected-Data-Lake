@@ -8,8 +8,10 @@ use core::{
 use std::{
     fs::{self, File, OpenOptions},
     io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
-    os::unix::fs::{FileTypeExt, MetadataExt},
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+        unix::fs::{FileTypeExt, MetadataExt},
+    },
     path::Path,
     vec,
     vec::Vec,

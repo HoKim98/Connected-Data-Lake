@@ -84,7 +84,7 @@ pub async fn observe(server: SocketAddrV4) -> Result<Observation> {
                                             | ErrorKind::Interrupted
                                     ) =>
                                 {
-                                    builtins::time::sleep(Duration::from_millis(
+                                    sleep(Duration::from_millis(
                                         STUN_RECEIVE_INTERVAL_MS,
                                     ))
                                     .await?;
@@ -93,8 +93,7 @@ pub async fn observe(server: SocketAddrV4) -> Result<Observation> {
                             }
                         }
                     };
-                    let elapsed =
-                        builtins::time::sleep(Duration::from_millis(delay));
+                    let elapsed = sleep(Duration::from_millis(delay));
                     match select(pin!(received), pin!(elapsed)).await {
                         Either::Left((endpoint, _)) => {
                             return endpoint.map(|endpoint| Observation {
@@ -111,6 +110,44 @@ pub async fn observe(server: SocketAddrV4) -> Result<Observation> {
             socket.close().await?;
             result
         }
+    }
+}
+
+// 교시: "니놈 새끼는 영구히 작업을 멈추거나 블로킹 이지랄 할 권한이 없다."
+#[cfg(unix)]
+async fn sleep(duration: Duration) -> Result<()> {
+    cfg_select! {
+        target_os = "macos" => {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고, 여러
+            // 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로 busy-poll 을
+            // 하므로"
+            // The Darwin eDMA kind resumes every idle work through its waker,
+            // the way its descriptor receives do, so the deadline reads the
+            // wall clock on each turn and hands the local thread to the other
+            // works until the deadline passes.
+            let deadline = builtins::clock::wall_clock_now()
+                .await?
+                .as_nanosecond()
+                .saturating_add(
+                    i128::try_from(duration.as_nanos()).unwrap_or(i128::MAX),
+                );
+            while builtins::clock::wall_clock_now().await?.as_nanosecond()
+                < deadline
+            {
+                let mut turn = true;
+                core::future::poll_fn(|context| {
+                    if core::mem::take(&mut turn) {
+                        context.waker().wake_by_ref();
+                        core::task::Poll::Pending
+                    } else {
+                        core::task::Poll::Ready(())
+                    }
+                })
+                .await;
+            }
+            Ok(())
+        }
+        _ => builtins::time::sleep(duration).await,
     }
 }
 

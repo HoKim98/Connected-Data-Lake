@@ -3,12 +3,14 @@ use alloc::string::String;
 pub use crate::consts::d_player::{
     NUMAMMO, NUMPOWERS, NUMPSPRITES, NUMWEAPONS,
 };
-use crate::d_ticcmd::TicCmd;
-use crate::doomdef::MAXPLAYERS;
-use crate::enum_array::{ArrayIndex, EnumArray};
-use crate::m_fixed::Fixed;
-use crate::p_inter::CardType;
-use crate::p_mobj::{MobjId, PspDef};
+use crate::{
+    d_ticcmd::TicCmd,
+    doomdef::MAXPLAYERS,
+    enum_array::{ArrayIndex, EnumArray},
+    m_fixed::Fixed,
+    p_inter::CardType,
+    p_mobj::{MobjId, PspDef},
+};
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum AmmoType {
     Clip,

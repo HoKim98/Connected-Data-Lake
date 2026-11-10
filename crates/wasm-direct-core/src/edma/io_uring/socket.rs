@@ -7,8 +7,8 @@ use io_uring::{opcode, types};
 
 use crate::{
     builtins::pipe::Pipe,
+    consts,
     dylib::abi::CURRENT_GUEST,
-    edma::blocking::consts,
     edma::blocking::socket::{
         SocketAddr, address_family, setsockopts, socket_len, unix_sockaddr,
     },

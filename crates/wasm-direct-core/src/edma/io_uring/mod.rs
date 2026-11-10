@@ -20,7 +20,7 @@ use slab::Slab;
 #[cfg(feature = "builtins-socket")]
 use crate::edma::result::IntoReturn;
 use crate::{
-    edma::blocking::consts,
+    consts,
     error::{Error, bail},
     link_builtins,
     primitive::{ShortPrimitive, U64Primitive},

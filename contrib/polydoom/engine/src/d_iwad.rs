@@ -1,15 +1,17 @@
-use alloc::string::String;
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 
-use crate::console::doom_println;
 pub use crate::consts::d_iwad::{DIR_SEPARATOR, DIR_SEPARATOR_S, FILES_DIR};
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::filesystem::DoomFileSystem;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::platform::DoomPlatform;
+use crate::{
+    console::doom_println,
+    d_mode::{GameMission, GameMode},
+    filesystem::DoomFileSystem,
+    game_state::GameState,
+    i_system::error,
+    platform::DoomPlatform,
+};
 #[derive(Copy, Clone)]
 pub struct Iwad {
     pub name: &'static str,

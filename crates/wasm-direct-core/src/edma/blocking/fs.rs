@@ -4,6 +4,7 @@ use core::{
 };
 
 use crate::{
+    consts,
     dylib::abi::CURRENT_GUEST,
     fd::RawFd,
     fs::{File, FileMetadata, FileOptions},
@@ -12,8 +13,6 @@ use crate::{
 };
 #[cfg(not(target_os = "macos"))]
 use crate::{fs::OpenHow, primitive::Primitive};
-
-use super::consts;
 
 #[inline]
 pub(crate) const fn dirfd() -> RawFd {

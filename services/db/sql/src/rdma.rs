@@ -15,8 +15,7 @@ use wasm_direct_core::primitive::{
     Primitive, SplitPrimitive, U64Primitive, UnsignedPrimitive,
 };
 
-use crate::consts;
-use crate::{subring::Entry, subring_carrier::Remote};
+use crate::{consts, subring::Entry, subring_carrier::Remote};
 
 unsafe extern "C" {
     fn cdl_rdma_open(

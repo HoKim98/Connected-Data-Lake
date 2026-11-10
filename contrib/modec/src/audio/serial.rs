@@ -10,9 +10,10 @@ use wasm_direct_core::{
     result::Result as IoResult,
 };
 
+use crate::consts;
+
 use super::{Binding, Port};
 
-mod consts;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

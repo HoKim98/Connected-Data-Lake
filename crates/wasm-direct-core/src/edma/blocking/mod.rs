@@ -1,8 +1,6 @@
 #[cfg_attr(not(feature = "builtins-full"), allow(dead_code))]
 mod asyncify;
 #[cfg_attr(not(feature = "builtins-full"), allow(dead_code))]
-mod consts;
-#[cfg_attr(not(feature = "builtins-full"), allow(dead_code))]
 mod io;
 pub mod ioctl;
 

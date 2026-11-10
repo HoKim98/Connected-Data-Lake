@@ -30,9 +30,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE};
 use crate::{
-    Credentials, client, handshake,
+    Credentials, client,
+    consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE},
+    handshake,
     record::{self, Protection},
 };
 

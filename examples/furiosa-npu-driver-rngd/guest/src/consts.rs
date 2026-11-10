@@ -13,10 +13,7 @@ pub const NO_ROOM: i32 = -28;
 pub const PAGE: usize = wasm_direct_core::page::PAGE_SIZE;
 
 pub(crate) mod identity {
-    use crate::identity::Channel;
-    use crate::identity::Source;
-    use crate::identity::Step;
-    use crate::identity::Unit;
+    use crate::identity::{Channel, Source, Step, Unit};
 
     /// The PCI vendor word FuriosaAI publishes, `PCI_VENDOR_ID_FURIOSA` at
     /// `npu_fn_config.h:22` of the RNGD 2026.3.1 source and the `vendor`
@@ -456,12 +453,9 @@ pub(crate) mod manage {
 }
 
 pub(crate) mod node {
-    use crate::node::Node;
-    use crate::node::Role;
-    use crate::node::channel;
-    use crate::node::element_nodes;
-    use crate::node::element_nodes_table;
-    use crate::node::window;
+    use crate::node::{
+        Node, Role, channel, element_nodes, element_nodes_table, window,
+    };
 
     /// The directory the vendor driver populates and `furiosa-smi info` opens.
     pub const DIRECTORY: &str = "/dev/rngd";

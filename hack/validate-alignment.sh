@@ -94,6 +94,10 @@ set -o nounset -o pipefail
 #   root reaches its own modules through `self::` as well; a `mod`
 #   item and a private `use` item stand in separate blocks of lines; a
 #   private `use` item of the file level stands above the items of the file.
+# - `use-merge`: in each run of `use` items, the items of one root (`crate`,
+#   `super`, `self`, `alloc`, `core`, `std` or one external crate) with one
+#   visibility and one set of attributes form one item, and the entries of
+#   one brace list that start with one segment form one nested entry.
 # - `consts-order`: each module of a `consts.rs` lists use items, then
 #   constants, then nested modules sorted by name.
 # - `md-table`: Markdown table pipes stand at one display column per
@@ -1399,6 +1403,8 @@ FNR == 1 {
     use_text = ""
     group_text = ""
     group_prev = -1
+    split("", merge_seen)
+    merge_attr = ""
     group_blank = 0
     # A crate root reaches its own modules through self::, outside its
     # inline modules.
@@ -1806,6 +1812,7 @@ function use_grouped(text, line,    path, spaced, group, n, items, k, name, root
     group_prev = group
     group_path = path
     group_blank = 0
+    use_merge(text, path, line)
     if (match(spaced, /\{[^{}]*\}[ ]*$/)) {
         n = split(substr(spaced, RSTART + 1, RLENGTH - 2), items, ",")
     } else {
@@ -1820,6 +1827,59 @@ function use_grouped(text, line,    path, spaced, group, n, items, k, name, root
         sub(/.*::/, "", name)
         if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && name != "self") {
             group_bound[name] = group
+        }
+    }
+}
+
+# One use item per root in a run: the use items of one run that share their
+# visibility, their attributes and their root form one item, and the entries
+# of one brace list that start with one segment form one nested entry.
+function use_merge(text, path, line,    vis, root, key, i, c, level, seg, has, rd, list, seen) {
+    vis = ""
+    if (match(text, /^pub(\([^)]*\))?/)) {
+        vis = substr(text, RSTART, RLENGTH)
+    }
+    root = path
+    sub(/^::/, "", root)
+    sub(/(::|[{ ]).*/, "", root)
+    key = depth SUBSEP vis SUBSEP merge_attr SUBSEP root
+    if (key in merge_seen) {
+        report(line, "use-merge", sprintf("use %s joins the %s:: item of its run (line %d); one item carries them", path, root, merge_seen[key]))
+    } else {
+        merge_seen[key] = line
+    }
+    merge_attr = ""
+    level = 0
+    rd[0] = 1
+    for (i = 1; i <= length(path); i++) {
+        c = substr(path, i, 1)
+        if (c == "{") {
+            level++
+            list[level] = i
+            seg[level] = ""
+            has[level] = 0
+            rd[level] = 1
+        } else if (c == "," || c == "}") {
+            if (level > 0 && has[level] && seg[level] != "self") {
+                if ((list[level], seg[level]) in seen) {
+                    report(line, "use-merge", sprintf("use %s holds two %s:: entries in one brace list; one nested entry carries them", path, seg[level]))
+                }
+                seen[list[level], seg[level]] = 1
+            }
+            if (c == "}") {
+                level--
+            } else {
+                seg[level] = ""
+                has[level] = 0
+                rd[level] = 1
+            }
+        } else if (c == ":") {
+            if (rd[level]) {
+                rd[level] = 0
+                has[level] = 1
+            }
+        } else if (rd[level]) {
+            seg[level] = seg[level] c
         }
     }
 }
@@ -1944,6 +2004,13 @@ function consts_item(text, line, opens,    cat, name, kind) {
             group_local[name] = 1
         }
         group_prev = -1
+        split("", merge_seen)
+        merge_attr = ""
+    }
+    # The attributes of the next use item, every line of them with their
+    # literal values, key its merging.
+    if (group_text == "" && (attr != "" || text ~ /^#\[/)) {
+        merge_attr = merge_attr $0
     }
 
     # Attributes, collected across lines until their brackets close.

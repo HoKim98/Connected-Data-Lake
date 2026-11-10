@@ -1,53 +1,32 @@
-use crate::console::doom_print;
 pub use crate::consts::r_main::{
     DBITS, DISTMAP, FIELDOFVIEW, LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT,
     LIGHTZSHIFT, MAXLIGHTSCALE, MAXLIGHTZ, NUMCOLORMAPS,
 };
-use crate::d_player::PlayerId;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::game_state::Render;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SegId;
-use crate::p_setup::SubsectorId;
-use crate::r_bsp::NF_SUBSECTOR;
-use crate::r_bsp::clear_clip_segs;
-use crate::r_bsp::clear_draw_segs;
-use crate::r_bsp::render_bspnode;
-use crate::r_data::r_init_data;
-use crate::r_defs::Node;
-use crate::r_draw::RDrawState;
-use crate::r_draw::init_buffer;
-use crate::r_draw::init_translation_tables;
-use crate::r_draw::{
-    draw_column, draw_column_low, draw_fuzz_column, draw_fuzz_column_low,
-    draw_span, draw_span_low, draw_translated_column,
-    draw_translated_column_low,
+use crate::{
+    console::doom_print,
+    d_player::PlayerId,
+    doomdef::{SCREENHEIGHT, SCREENWIDTH},
+    game_state::{GameState, Render},
+    index::ToIndex,
+    m_fixed::{FRACBITS, FRACUNIT, Fixed, fixed_div, fixed_mul},
+    p_setup::{PSetupState, SegId, SubsectorId},
+    r_bsp::{NF_SUBSECTOR, clear_clip_segs, clear_draw_segs, render_bspnode},
+    r_data::r_init_data,
+    r_defs::Node,
+    r_draw::{
+        RDrawState, draw_column, draw_column_low, draw_fuzz_column,
+        draw_fuzz_column_low, draw_span, draw_span_low, draw_translated_column,
+        draw_translated_column_low, init_buffer, init_translation_tables,
+    },
+    r_plane::{clear_planes, draw_planes},
+    r_segs::RSegsState,
+    r_sky::init_sky_map,
+    r_things::{clear_sprites, draw_masked},
+    tables::{
+        ANG90, ANG180, ANG270, ANGLETOFINESHIFT, Angle, FINEANGLES,
+        fine_cosine, fine_sine, fine_tangent, slope_div, tan_to_angle,
+    },
 };
-use crate::r_plane::clear_planes;
-use crate::r_plane::draw_planes;
-use crate::r_segs::RSegsState;
-use crate::r_sky::init_sky_map;
-use crate::r_things::clear_sprites;
-use crate::r_things::draw_masked;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::ANG270;
-use crate::tables::ANGLETOFINESHIFT;
-use crate::tables::Angle;
-use crate::tables::FINEANGLES;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
-use crate::tables::fine_tangent;
-use crate::tables::slope_div;
-use crate::tables::tan_to_angle;
 
 // A colormap is identified by its row index into r_data.colormaps (each row
 // is 256 bytes) rather than a raw pointer into that Vec.

@@ -7,7 +7,12 @@
 
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::{cell::Cell, mem, ptr};
-use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, rc::Rc};
+use std::{
+    fs::File,
+    io,
+    os::{fd::AsRawFd, unix::fs::FileExt},
+    rc::Rc,
+};
 
 use wasm_direct_core::primitive::{U64Primitive, UnsignedPrimitive};
 

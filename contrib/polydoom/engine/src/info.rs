@@ -1,25 +1,28 @@
-use crate::m_fixed::{FRACUNIT, Fixed};
-use crate::p_enemy::{
-    a_fire, a_tracer, baby_metal, boss_death, brain_awake, brain_die,
-    brain_explode, brain_pain, brain_scream, brain_spit, bruis_attack,
-    bspi_attack, chase, close_shotgun2, cpos_attack, cpos_refire, cyber_attack,
-    explode, face_target, fall, fat_attack1, fat_attack2, fat_attack3,
-    fat_raise, fire_crackle, head_attack, hoof, keen_die, load_shotgun2, look,
-    metal, open_shotgun2, pain, pain_attack, pain_die, player_scream,
-    pos_attack, sarg_attack, scream, skel_fist, skel_missile, skel_whoosh,
-    skull_attack, spawn_fly, spawn_sound, spid_refire, spos_attack, start_fire,
-    troop_attack, vile_attack, vile_chase, vile_start, vile_target, xscream,
+use crate::{
+    m_fixed::{FRACUNIT, Fixed},
+    p_enemy::{
+        a_fire, a_tracer, baby_metal, boss_death, brain_awake, brain_die,
+        brain_explode, brain_pain, brain_scream, brain_spit, bruis_attack,
+        bspi_attack, chase, close_shotgun2, cpos_attack, cpos_refire,
+        cyber_attack, explode, face_target, fall, fat_attack1, fat_attack2,
+        fat_attack3, fat_raise, fire_crackle, head_attack, hoof, keen_die,
+        load_shotgun2, look, metal, open_shotgun2, pain, pain_attack, pain_die,
+        player_scream, pos_attack, sarg_attack, scream, skel_fist,
+        skel_missile, skel_whoosh, skull_attack, spawn_fly, spawn_sound,
+        spid_refire, spos_attack, start_fire, troop_attack, vile_attack,
+        vile_chase, vile_start, vile_target, xscream,
+    },
+    p_mobj::{
+        MobjFlags, MobjInfo, MobjType, SpriteNum, State, StateAction, StateNum,
+    },
+    p_pspr::{
+        bfgsound, bfgspray, check_reload, fire_bfg, fire_cgun, fire_missile,
+        fire_pistol, fire_plasma, fire_shotgun, fire_shotgun2, gun_flash,
+        light0, light1, light2, lower, punch, raise, re_fire, saw,
+        weapon_ready,
+    },
+    sounds::SfxName,
 };
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::SpriteNum;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::{MobjInfo, MobjType, State, StateAction};
-use crate::p_pspr::{
-    bfgsound, bfgspray, check_reload, fire_bfg, fire_cgun, fire_missile,
-    fire_pistol, fire_plasma, fire_shotgun, fire_shotgun2, gun_flash, light0,
-    light1, light2, lower, punch, raise, re_fire, saw, weapon_ready,
-};
-use crate::sounds::SfxName;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StateId(pub u32);

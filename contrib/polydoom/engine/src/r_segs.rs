@@ -4,36 +4,24 @@ pub use crate::consts::r_segs::{
     HEIGHTBITS, HEIGHTUNIT, MAXDRAWSEGS, SHRT_MAX, SIL_BOTH, SIL_BOTTOM,
     SIL_TOP,
 };
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::INT_MAX;
-use crate::m_fixed::INT_MIN;
-use crate::m_fixed::fixed_mul;
-use crate::p_mobj::LineFlags;
-use crate::p_setup::SectorId;
-use crate::r_data::get_column;
-use crate::r_defs::ClipArray;
-use crate::r_defs::DrawSeg;
-use crate::r_defs::VisPlane;
-use crate::r_draw::advance_source;
-use crate::r_main::LIGHTLEVELS;
-use crate::r_main::LIGHTSCALESHIFT;
-use crate::r_main::LIGHTSEGSHIFT;
-use crate::r_main::LightRow48;
-use crate::r_main::MAXLIGHTSCALE;
-use crate::r_main::point_to_dist;
-use crate::r_main::scale_from_global_angle;
-use crate::r_plane::check_plane;
-use crate::r_things::draw_masked_column;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::tables::FINETANGENT_LEN;
-use crate::tables::fine_sine;
-use crate::tables::fine_tangent;
+use crate::{
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_fixed::{FRACBITS, Fixed, INT_MAX, INT_MIN, fixed_mul},
+    p_mobj::LineFlags,
+    p_setup::SectorId,
+    r_data::get_column,
+    r_defs::{ClipArray, DrawSeg, VisPlane},
+    r_draw::advance_source,
+    r_main::{
+        LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT, LightRow48, MAXLIGHTSCALE,
+        point_to_dist, scale_from_global_angle,
+    },
+    r_plane::check_plane,
+    r_things::draw_masked_column,
+    tables::{ANG90, ANG180, Angle, FINETANGENT_LEN, fine_sine, fine_tangent},
+};
 
 pub struct RSegsState {
     pub segtextured: bool,

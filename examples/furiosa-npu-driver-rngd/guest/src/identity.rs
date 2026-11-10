@@ -27,10 +27,11 @@ pub use crate::consts::identity::{
     INITIAL_HOST_MASK, LINK_STATUS, MSIX, POWER_AVERAGE, POWER_MAXIMUM,
     PRODUCT_ID, SUBSYSTEM_DEVICE, SUBSYSTEM_VENDOR, TEMPERATURES, VENDOR,
 };
-use crate::consts::identity::{
-    BRING_UP, CHANNELS, CHIP_PREFIX, TEMPERATURE_LABELS,
+use crate::{
+    Answer, Unserved, code,
+    consts::identity::{BRING_UP, CHANNELS, CHIP_PREFIX, TEMPERATURE_LABELS},
+    count, place,
 };
-use crate::{Answer, Unserved, code, count, place};
 
 /// The PCI header words that name an RNGD function.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

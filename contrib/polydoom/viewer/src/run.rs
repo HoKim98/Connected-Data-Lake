@@ -18,9 +18,8 @@ use wasm_direct_core::{
     tracing::{debug, info, warn},
 };
 
-use crate::consts;
 use crate::{
-    Play,
+    Play, consts,
     consts::run::{ACCEPT_POLL, LINK, NAMESPACE, WORK},
     frame::{self, Frame, FrameReader, InputWriter},
     keys,

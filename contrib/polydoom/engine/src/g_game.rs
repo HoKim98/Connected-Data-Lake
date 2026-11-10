@@ -1,119 +1,75 @@
-use alloc::string::String;
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 
-use crate::am_map::am_responder;
-use crate::am_map::am_stop;
-use crate::am_map::am_ticker;
-use crate::console::doom_println;
-use crate::consts::g_game::NEW_PLAYER;
 pub use crate::consts::g_game::{
     BODYQUESIZE, DEH_INITIAL_BULLETS, DEH_INITIAL_HEALTH, DEMOMARKER,
     DOOM_191_VERSION, MAX_JOY_BUTTONS, MAX_MOUSE_BUTTONS, NUMKEYS,
     SAVEGAMESIZE, SLOWTURNTICS, TURBOTHRESHOLD,
 };
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::d_event::GameAction;
-use crate::d_event::GameScreenState;
-use crate::d_loop::BACKUPTICS;
-use crate::d_loop::DLoopState;
-use crate::d_main::advance_demo;
-use crate::d_main::page_ticker;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::GameVersion;
-use crate::d_mode::{SkillType, skill_from_raw};
-use crate::d_player::AmmoType;
-use crate::d_player::PerPlayer;
-use crate::d_player::PowerType;
-use crate::d_player::WeaponType;
-use crate::d_player::{Player, PlayerId, PlayerState};
-use crate::d_ticcmd::TicCmd;
-use crate::d_ticcmd::{
-    BT_ATTACK, BT_CHANGE, BT_SPECIAL, BT_SPECIALMASK, BT_USE, BT_WEAPONSHIFT,
-    BTS_PAUSE, BTS_SAVEGAME, BTS_SAVEMASK, BTS_SAVESHIFT,
+use crate::{
+    am_map::{am_responder, am_stop, am_ticker},
+    console::doom_println,
+    consts::g_game::NEW_PLAYER,
+    d_event::{EvType, Event, GameAction, GameScreenState},
+    d_loop::{BACKUPTICS, DLoopState},
+    d_main::{advance_demo, page_ticker},
+    d_mode::{GameMission, GameMode, GameVersion, SkillType, skill_from_raw},
+    d_player::{
+        AmmoType, PerPlayer, Player, PlayerId, PlayerState, PowerType,
+        WeaponType,
+    },
+    d_ticcmd::{
+        BT_ATTACK, BT_CHANGE, BT_SPECIAL, BT_SPECIALMASK, BT_USE,
+        BT_WEAPONSHIFT, BTS_PAUSE, BTS_SAVEGAME, BTS_SAVEMASK, BTS_SAVESHIFT,
+        TicCmd,
+    },
+    doomdef::{MAXPLAYERS, TICRATE},
+    doomstat::DoomstatState,
+    enum_array::EnumArray,
+    f_finale::{f_responder, f_start_finale, f_ticker},
+    filesystem::read_file,
+    fixed_cstr::FixedCStr,
+    game_state::{Game, GameState},
+    hu_stuff::{PLAYER_NAMES, dequeue_chat_char, hu_responder, hu_ticker},
+    i_system::{error, i_quit},
+    i_timer::get_time,
+    index::ToIndex,
+    m_controls::MControlsState,
+    m_fixed::{FRACUNIT, Fixed},
+    m_menu::start_control_panel,
+    m_random::{clear_random, p_random},
+    options::Options,
+    p_inter::MAXAMMO,
+    p_map::check_position,
+    p_mobj::{
+        MapThing, MobjFlags, MobjId, MobjType, PMobjState, StateNum,
+        remove_mobj, spawn_mobj, spawn_player,
+    },
+    p_saveg::{
+        archive_players, archive_specials, archive_thinkers, archive_world,
+        read_save_game_eof, read_save_game_header, report_save_game_read_error,
+        save_game_file, temp_save_game_file, un_archive_players,
+        un_archive_specials, un_archive_thinkers, un_archive_world,
+        write_save_game_eof, write_save_game_header,
+    },
+    p_setup::setup_level,
+    p_tick::p_ticker,
+    r_data::{flat_num_for_name, texture_num_for_name},
+    r_draw::fill_back_screen,
+    r_main::{execute_set_view_size, point_in_subsector},
+    s_sound::{SoundOrigin, pause_sound, resume_sound, s_start_sound},
+    sounds::SfxName,
+    st_stuff::{st_responder, st_ticker},
+    tables::{ANG45, fine_cosine, fine_sine, fine_tangent},
+    v_video::v_screen_shot,
+    w_wad::{
+        WWadState, check_num_for_name, get_num_for_name, lump_bytes,
+        lump_length, release_lump_name,
+    },
+    wi_stuff::{WbPlayerStruct, WbStartStruct, wi_end, wi_start, wi_ticker},
 };
-use crate::doomdef::MAXPLAYERS;
-use crate::doomdef::TICRATE;
-use crate::doomstat::DoomstatState;
-use crate::enum_array::EnumArray;
-use crate::f_finale::f_responder;
-use crate::f_finale::f_start_finale;
-use crate::f_finale::f_ticker;
-use crate::filesystem::read_file;
-use crate::fixed_cstr::FixedCStr;
-use crate::game_state::Game;
-use crate::game_state::GameState;
-use crate::hu_stuff::PLAYER_NAMES;
-use crate::hu_stuff::dequeue_chat_char;
-use crate::hu_stuff::hu_responder;
-use crate::hu_stuff::hu_ticker;
-use crate::i_system::error;
-use crate::i_system::i_quit;
-use crate::i_timer::get_time;
-use crate::index::ToIndex;
-use crate::m_controls::MControlsState;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_menu::start_control_panel;
-use crate::m_random::clear_random;
-use crate::m_random::p_random;
-use crate::options::Options;
-use crate::p_inter::MAXAMMO;
-use crate::p_map::check_position;
-use crate::p_mobj::MapThing;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::remove_mobj;
-use crate::p_mobj::spawn_mobj;
-use crate::p_mobj::spawn_player;
-use crate::p_saveg::archive_players;
-use crate::p_saveg::archive_specials;
-use crate::p_saveg::archive_thinkers;
-use crate::p_saveg::archive_world;
-use crate::p_saveg::read_save_game_eof;
-use crate::p_saveg::read_save_game_header;
-use crate::p_saveg::report_save_game_read_error;
-use crate::p_saveg::save_game_file;
-use crate::p_saveg::temp_save_game_file;
-use crate::p_saveg::un_archive_players;
-use crate::p_saveg::un_archive_specials;
-use crate::p_saveg::un_archive_thinkers;
-use crate::p_saveg::un_archive_world;
-use crate::p_saveg::write_save_game_eof;
-use crate::p_saveg::write_save_game_header;
-use crate::p_setup::setup_level;
-use crate::p_tick::p_ticker;
-use crate::r_data::flat_num_for_name;
-use crate::r_data::texture_num_for_name;
-use crate::r_draw::fill_back_screen;
-use crate::r_main::execute_set_view_size;
-use crate::r_main::point_in_subsector;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::pause_sound;
-use crate::s_sound::resume_sound;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::st_stuff::st_responder;
-use crate::st_stuff::st_ticker;
-use crate::tables::ANG45;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
-use crate::tables::fine_tangent;
-use crate::v_video::v_screen_shot;
-use crate::w_wad::WWadState;
-use crate::w_wad::{
-    check_num_for_name, get_num_for_name, lump_bytes, lump_length,
-    release_lump_name,
-};
-use crate::wi_stuff::wi_end;
-use crate::wi_stuff::wi_start;
-use crate::wi_stuff::wi_ticker;
-use crate::wi_stuff::{WbPlayerStruct, WbStartStruct};
 
 pub struct GGameState {
     pub oldgamestate: GameScreenState,

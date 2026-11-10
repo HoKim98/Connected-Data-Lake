@@ -19,15 +19,17 @@
 //! float-to-integer copies truncate toward zero. Sums and means of float
 //! tensors accumulate in binary64, in ascending index order.
 
-use super::instruction::Execute;
-use super::kernel::{
-    self, AttendDescriptor, CompactDescriptor, ConvertDescriptor,
-    FillDescriptor, GatherDescriptor, GemmDescriptor, MapBinaryDescriptor,
-    MapTernaryDescriptor, MapUnaryDescriptor, Operand, QuantizeDescriptor,
-    RANK, ReduceDescriptor, ScanDescriptor, ScatterDescriptor,
-    SelectDescriptor, SoftmaxDescriptor, TopKDescriptor, binary, code, fold,
-    form, indexing, outside, role, scalar, scaling, selecting, status, ternary,
-    unary,
+use super::{
+    instruction::Execute,
+    kernel::{
+        self, AttendDescriptor, CompactDescriptor, ConvertDescriptor,
+        FillDescriptor, GatherDescriptor, GemmDescriptor, MapBinaryDescriptor,
+        MapTernaryDescriptor, MapUnaryDescriptor, Operand, QuantizeDescriptor,
+        RANK, ReduceDescriptor, ScanDescriptor, ScatterDescriptor,
+        SelectDescriptor, SoftmaxDescriptor, TopKDescriptor, binary, code,
+        fold, form, indexing, outside, role, scalar, scaling, selecting,
+        status, ternary, unary,
+    },
 };
 
 #[cfg(feature = "alloc")]

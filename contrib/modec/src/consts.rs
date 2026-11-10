@@ -1,82 +1,82 @@
 //! The C library values the serial port passes.
 
 #[cfg(target_os = "macos")]
-pub(super) const B9600: ::libc::speed_t = 9600;
+pub(crate) const B9600: ::libc::speed_t = 9600;
 #[cfg(target_os = "linux")]
-pub(super) const BOTHER: ::libc::speed_t = 0o010000;
+pub(crate) const BOTHER: ::libc::speed_t = 0o010000;
 #[cfg(target_os = "linux")]
-pub(super) const CBAUD: ::libc::tcflag_t = 0o0010017;
+pub(crate) const CBAUD: ::libc::tcflag_t = 0o0010017;
 #[cfg(target_os = "linux")]
-pub(super) const CIBAUD: ::libc::tcflag_t = 0o02003600000;
-pub(super) const CLOCAL: ::libc::tcflag_t = cfg_select! {
+pub(crate) const CIBAUD: ::libc::tcflag_t = 0o02003600000;
+pub(crate) const CLOCAL: ::libc::tcflag_t = cfg_select! {
     target_os = "macos" => 0x00008000,
     _ => 0x00000800,
 };
-pub(super) const CREAD: ::libc::tcflag_t = cfg_select! {
+pub(crate) const CREAD: ::libc::tcflag_t = cfg_select! {
     target_os = "macos" => 0x00000800,
     _ => 0x00000080,
 };
 #[cfg(target_os = "linux")]
-pub(super) const CRTSCTS: ::libc::tcflag_t = 0x80000000;
-pub(super) const CS8: ::libc::tcflag_t = cfg_select! {
+pub(crate) const CRTSCTS: ::libc::tcflag_t = 0x80000000;
+pub(crate) const CS8: ::libc::tcflag_t = cfg_select! {
     target_os = "macos" => 0x00000300,
     _ => 0x00000030,
 };
 #[cfg(target_os = "linux")]
-pub(super) const CSIZE: ::libc::tcflag_t = 0x00000030;
+pub(crate) const CSIZE: ::libc::tcflag_t = 0x00000030;
 #[cfg(target_os = "linux")]
-pub(super) const CSTOPB: ::libc::tcflag_t = 0x00000040;
+pub(crate) const CSTOPB: ::libc::tcflag_t = 0x00000040;
 #[cfg(target_os = "macos")]
-pub(super) const HUPCL: ::libc::tcflag_t = 0x00004000;
-pub(super) const IGNPAR: ::libc::tcflag_t = 0x00000004;
-pub(super) const LOCK_EX: ::libc::c_int = 2;
-pub(super) const LOCK_NB: ::libc::c_int = 4;
-pub(super) const O_CLOEXEC: ::libc::c_int = cfg_select! {
+pub(crate) const HUPCL: ::libc::tcflag_t = 0x00004000;
+pub(crate) const IGNPAR: ::libc::tcflag_t = 0x00000004;
+pub(crate) const LOCK_EX: ::libc::c_int = 2;
+pub(crate) const LOCK_NB: ::libc::c_int = 4;
+pub(crate) const O_CLOEXEC: ::libc::c_int = cfg_select! {
     target_os = "macos" => 0x01000000,
     _ => 0x80000,
 };
-pub(super) const O_NOCTTY: ::libc::c_int = cfg_select! {
+pub(crate) const O_NOCTTY: ::libc::c_int = cfg_select! {
     target_os = "macos" => 0x00020000,
     _ => 256,
 };
-pub(super) const O_NONBLOCK: ::libc::c_int = cfg_select! {
+pub(crate) const O_NONBLOCK: ::libc::c_int = cfg_select! {
     target_os = "macos" => 0x4,
     _ => 2048,
 };
-pub(super) const O_RDWR: ::libc::c_int = 2;
+pub(crate) const O_RDWR: ::libc::c_int = 2;
 #[cfg(target_os = "linux")]
-pub(super) const PARENB: ::libc::tcflag_t = 0x00000100;
+pub(crate) const PARENB: ::libc::tcflag_t = 0x00000100;
 #[cfg(target_os = "linux")]
-pub(super) const PARODD: ::libc::tcflag_t = 0x00000200;
+pub(crate) const PARODD: ::libc::tcflag_t = 0x00000200;
 #[cfg(target_os = "linux")]
-pub(super) const TCGETS2: ::libc::Ioctl = 0x802c542a;
-pub(super) const TCIFLUSH: ::libc::c_int = cfg_select! {
+pub(crate) const TCGETS2: ::libc::Ioctl = 0x802c542a;
+pub(crate) const TCIFLUSH: ::libc::c_int = cfg_select! {
     target_os = "macos" => 1,
     _ => 0,
 };
 #[cfg(target_os = "macos")]
-pub(super) const TCSANOW: ::libc::c_int = 0;
+pub(crate) const TCSANOW: ::libc::c_int = 0;
 #[cfg(target_os = "linux")]
-pub(super) const TCSETS2: ::libc::Ioctl = 0x402c542b;
-pub(super) const TIOCEXCL: cfg_select! {
+pub(crate) const TCSETS2: ::libc::Ioctl = 0x402c542b;
+pub(crate) const TIOCEXCL: cfg_select! {
     target_os = "macos" => ::libc::c_int,
     _ => ::libc::Ioctl,
 } = cfg_select! {
     target_os = "macos" => 0x2000740d,
     _ => 0x540C,
 };
-pub(super) const TIOCNXCL: cfg_select! {
+pub(crate) const TIOCNXCL: cfg_select! {
     target_os = "macos" => ::libc::c_int,
     _ => ::libc::Ioctl,
 } = cfg_select! {
     target_os = "macos" => 0x2000740e,
     _ => 0x540D,
 };
-pub(super) const VMIN: usize = cfg_select! {
+pub(crate) const VMIN: usize = cfg_select! {
     target_os = "macos" => 16,
     _ => 6,
 };
-pub(super) const VTIME: usize = cfg_select! {
+pub(crate) const VTIME: usize = cfg_select! {
     target_os = "macos" => 17,
     _ => 5,
 };

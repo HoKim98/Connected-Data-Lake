@@ -18,26 +18,28 @@ use std::{
 };
 
 use clap::Args;
-use polytime::Runtime;
-use polytime::backend_aot::AotBackend;
-use polytime::backend_interpret::InterpretBackend;
-use polytime::backend_jit::JitBackend;
-use polytime::core::{
-    Result,
-    backend::Backend,
-    frontend::Frontend,
-    machine::Machine,
-    plugin::{Guard, Plugin},
+use polytime::{
+    Runtime,
+    backend_aot::AotBackend,
+    backend_interpret::InterpretBackend,
+    backend_jit::JitBackend,
+    core::{
+        Result,
+        backend::Backend,
+        frontend::Frontend,
+        machine::Machine,
+        plugin::{Guard, Plugin},
+    },
+    frontend_c::CFrontend,
+    frontend_cranelift::CraneliftFrontend,
+    frontend_polyasm::PolyasmFrontend,
+    machine_polyasm::PolyasmMachine,
+    plugin_admission::AdmissionPlugin,
+    plugin_bounds::BoundsPlugin,
+    plugin_cost::CostPlugin,
+    plugin_fuel::FuelPlugin,
+    plugin_loops::LoopsPlugin,
 };
-use polytime::frontend_c::CFrontend;
-use polytime::frontend_cranelift::CraneliftFrontend;
-use polytime::frontend_polyasm::PolyasmFrontend;
-use polytime::machine_polyasm::PolyasmMachine;
-use polytime::plugin_admission::AdmissionPlugin;
-use polytime::plugin_bounds::BoundsPlugin;
-use polytime::plugin_cost::CostPlugin;
-use polytime::plugin_fuel::FuelPlugin;
-use polytime::plugin_loops::LoopsPlugin;
 
 use crate::{
     consts::{

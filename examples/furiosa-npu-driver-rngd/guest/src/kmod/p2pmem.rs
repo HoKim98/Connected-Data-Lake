@@ -7,12 +7,16 @@
 //! extent as uncached PCI pages, retaining the provider's page accounting.
 //! The two information ioctls have a complete lifetime through the node gate.
 
-use core::ptr;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::{
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
-use kernel::bindings;
-use kernel::ffi::{c_int, c_long, c_ulong, c_void};
-use kernel::prelude::*;
+use kernel::{
+    bindings,
+    ffi::{c_int, c_long, c_ulong, c_void},
+    prelude::*,
+};
 
 use crate::consts::p2pmem::{
     BAR, HELD, NO_ACCESS, NO_DEVICE, NO_MEMORY, OUTSIDE, P2P_OFFSET,

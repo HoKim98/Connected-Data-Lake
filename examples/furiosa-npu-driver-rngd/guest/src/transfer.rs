@@ -57,8 +57,10 @@ pub use crate::consts::transfer::{
     PROCESSING_ELEMENT_SOURCES, PRODUCT_ID, START_PLAN, STOP_AT_ERROR,
     STOP_AT_LENGTH, STOPPED, TOO_WIDE,
 };
-use crate::consts::transfer::{DEVICE_INTERFACE, HOST_INTERFACE};
-use crate::{Answer, Unserved};
+use crate::{
+    Answer, Unserved,
+    consts::transfer::{DEVICE_INTERFACE, HOST_INTERFACE},
+};
 
 // The vendor interface. Each constant restates one `pcie.rs` declaration and
 // names the line that carries it.

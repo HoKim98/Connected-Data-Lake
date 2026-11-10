@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 
-use super::consts;
+use crate::consts;
 
 pub(super) fn configure(fd: libc::c_int, baud: u32) -> Result<()> {
     // Configure the original 8N1, raw, no-flow-control USB PCM port.

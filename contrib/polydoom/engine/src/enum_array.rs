@@ -5,8 +5,10 @@
 //! the enum itself be the index (`weaponowned[WeaponType::Shotgun]`), so a
 //! `PowerType` index on an ammo table fails to compile. A plain `usize` still
 //! works for the loops that walk every slot.
-use core::marker::PhantomData;
-use core::ops::{Index, IndexMut};
+use core::{
+    marker::PhantomData,
+    ops::{Index, IndexMut},
+};
 
 /// A type that names a slot of an [`EnumArray`].
 pub trait ArrayIndex: Copy {

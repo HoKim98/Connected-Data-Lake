@@ -1,48 +1,36 @@
 use alloc::string::ToString;
 
-use crate::am_map::am_stop;
 pub use crate::consts::p_inter::{
     BASETHRESHOLD, BONUSADD, DEH_BLUE_ARMOR_CLASS, DEH_GREEN_ARMOR_CLASS,
     DEH_MAX_ARMOR, DEH_MAX_HEALTH, DEH_MAX_SOULSPHERE, DEH_MEGASPHERE_HEALTH,
     DEH_SOULSPHERE_HEALTH, INFRATICS, INVISTICS, INVULNTICS, IRONTICS,
     MAXHEALTH, NUMCARDS,
 };
-use crate::d_items::WEAPONINFO;
-use crate::d_mode::SkillType;
-use crate::d_mode::{GameMode, GameVersion};
-use crate::d_player::CheatFlags;
-use crate::d_player::PowerType;
-use crate::d_player::WeaponType;
-use crate::d_player::{AmmoType, NUMAMMO, ammotype_from_raw};
-use crate::d_player::{Player, PlayerId, PlayerState};
-use crate::enum_array::{ArrayIndex, EnumArray};
-use crate::g_game::GGameState;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::info::StateId;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::m_random::p_random;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::ONFLOORZ;
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::SpriteNum;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::remove_mobj;
-use crate::p_mobj::set_mobj_state;
-use crate::p_mobj::spawn_mobj;
-use crate::p_pspr::drop_weapon;
-use crate::r_main::point_to_angle2;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    am_map::am_stop,
+    d_items::WEAPONINFO,
+    d_mode::{GameMode, GameVersion, SkillType},
+    d_player::{
+        AmmoType, CheatFlags, NUMAMMO, Player, PlayerId, PlayerState,
+        PowerType, WeaponType, ammotype_from_raw,
+    },
+    enum_array::{ArrayIndex, EnumArray},
+    g_game::GGameState,
+    game_state::GameState,
+    i_system::error,
+    info::StateId,
+    m_fixed::{FRACUNIT, Fixed, fixed_mul},
+    m_random::p_random,
+    p_mobj::{
+        MobjFlags, MobjId, MobjType, ONFLOORZ, PMobjState, SpriteNum, StateNum,
+        remove_mobj, set_mobj_state, spawn_mobj,
+    },
+    p_pspr::drop_weapon,
+    r_main::point_to_angle2,
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    tables::{ANG180, Angle, fine_cosine, fine_sine},
+};
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum CardType {
     Bluecard,

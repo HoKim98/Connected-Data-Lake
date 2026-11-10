@@ -20,8 +20,8 @@ use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-use crate::consts;
 use crate::{
+    consts,
     subring::{DeviceBuffer, Entry},
     subring_device::{FILE_ALIGN, FILE_DEVICE, FILE_READ, FileEndpoint},
 };

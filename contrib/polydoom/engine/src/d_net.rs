@@ -1,25 +1,22 @@
-use crate::console::{doom_print, doom_println};
-use crate::consts::d_net::DOOM_LOOP_INTERFACE;
-use crate::d_loop::init_net_game;
-use crate::d_loop::register_loop_callbacks;
-use crate::d_loop::start_net_game;
-use crate::d_loop::{NetConnectData, NetGameSettings};
-use crate::d_main::DMainState;
-use crate::d_main::do_advance_demo;
-use crate::d_mode::skill_from_raw;
-use crate::d_player::PlayerId;
-use crate::d_ticcmd::TicCmd;
-use crate::doomdef::MAXPLAYERS;
-use crate::g_game::GGameState;
-use crate::g_game::check_demo_status;
-use crate::g_game::g_ticker;
-use crate::game_state::Game;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::platform::DoomPlatform;
-use crate::tables::ANG90;
-use crate::tables::ANG270;
-use crate::w_wad::check_num_for_name;
+use crate::{
+    console::{doom_print, doom_println},
+    consts::d_net::DOOM_LOOP_INTERFACE,
+    d_loop::{
+        NetConnectData, NetGameSettings, init_net_game,
+        register_loop_callbacks, start_net_game,
+    },
+    d_main::{DMainState, do_advance_demo},
+    d_mode::skill_from_raw,
+    d_player::PlayerId,
+    d_ticcmd::TicCmd,
+    doomdef::MAXPLAYERS,
+    g_game::{GGameState, check_demo_status, g_ticker},
+    game_state::{Game, GameState},
+    index::ToIndex,
+    platform::DoomPlatform,
+    tables::{ANG90, ANG270},
+    w_wad::check_num_for_name,
+};
 fn player_quit_game(state: &mut GameState, player: PlayerId) {
     state.game.g_game.playeringame[player] = false;
     state.game.g_game.players[state.game.g_game.consoleplayer].message =

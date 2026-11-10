@@ -35,8 +35,10 @@ pub mod transport;
 #[cfg(all(feature = "subring-polytime", target_os = "linux"))]
 mod transport_signal;
 
-pub use self::engine::Engine;
-pub use self::model::{
-    Catalog, Column, ResultSet, SqlError, SqlResult, StatementResult, Table,
-    Value,
+pub use self::{
+    engine::Engine,
+    model::{
+        Catalog, Column, ResultSet, SqlError, SqlResult, StatementResult,
+        Table, Value,
+    },
 };

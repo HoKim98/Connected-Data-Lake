@@ -12,9 +12,9 @@ use wasm_direct_core::{
 };
 
 pub(crate) use crate::consts::object::{ALGORITHM, PART, RETAIN, WIDTH};
-use crate::consts::object::{OVERLAP, RESERVE, STALE};
 use crate::{
     clock,
+    consts::object::{OVERLAP, RESERVE, STALE},
     key::ContentKey,
     layout,
     lock::Lock,

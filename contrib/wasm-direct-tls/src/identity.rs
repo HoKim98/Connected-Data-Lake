@@ -17,16 +17,21 @@ use wasm_direct_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::consts::handshake::CERTIFICATE;
-use crate::consts::identity::{
-    EC_KEY_BEGIN, EC_KEY_END, PKCS8_BEGIN, PKCS8_END, RSA_KEY_BEGIN,
-    RSA_KEY_END,
+use crate::{
+    consts::{
+        handshake::CERTIFICATE,
+        identity::{
+            EC_KEY_BEGIN, EC_KEY_END, PKCS8_BEGIN, PKCS8_END, RSA_KEY_BEGIN,
+            RSA_KEY_END,
+        },
+        scheme::{
+            ECDSA_P256_SHA256, ECDSA_P384_SHA384, RSA_PKCS1_SHA256,
+            RSA_PSS_RSAE_SHA256,
+        },
+    },
+    record::be24_bytes,
+    x509::{self, Certificate},
 };
-use crate::consts::scheme::{
-    ECDSA_P256_SHA256, ECDSA_P384_SHA384, RSA_PKCS1_SHA256, RSA_PSS_RSAE_SHA256,
-};
-use crate::record::be24_bytes;
-use crate::x509::{self, Certificate};
 
 /// A checked certificate chain and its matching private key.
 pub struct Identity {

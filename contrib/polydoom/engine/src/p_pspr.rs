@@ -1,46 +1,32 @@
 pub use crate::consts::p_pspr::DEH_BFG_CELLS_PER_SHOT;
-use crate::d_items::WEAPONINFO;
-use crate::d_mode::GameMode;
-use crate::d_player::PlayerId;
-use crate::d_player::PlayerState;
-use crate::d_player::PowerType;
-use crate::d_player::WeaponType;
-use crate::d_player::{AmmoType, NUMAMMO};
-use crate::d_player::{NUMPSPRITES, PSpriteNum};
-use crate::d_ticcmd::BT_ATTACK;
-use crate::g_game::GGameState;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::info::StateId;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::m_random::p_random;
-use crate::p_enemy::MELEERANGE;
-use crate::p_enemy::MISSILERANGE;
-use crate::p_enemy::noise_alert;
-use crate::p_inter::damage_mobj;
-use crate::p_map::aim_line_attack;
-use crate::p_map::line_attack;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::StateAction;
-use crate::p_mobj::set_mobj_state;
-use crate::p_mobj::spawn_mobj;
-use crate::p_mobj::spawn_player_missile;
-use crate::p_mobj::{StateNum, statenum_from_raw};
-use crate::r_main::point_to_angle2;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::tables::FINEANGLES;
-use crate::tables::FINEMASK;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    d_items::WEAPONINFO,
+    d_mode::GameMode,
+    d_player::{
+        AmmoType, NUMAMMO, NUMPSPRITES, PSpriteNum, PlayerId, PlayerState,
+        PowerType, WeaponType,
+    },
+    d_ticcmd::BT_ATTACK,
+    g_game::GGameState,
+    game_state::GameState,
+    index::ToIndex,
+    info::StateId,
+    m_fixed::{FRACUNIT, Fixed, fixed_mul},
+    m_random::p_random,
+    p_enemy::{MELEERANGE, MISSILERANGE, noise_alert},
+    p_inter::damage_mobj,
+    p_map::{aim_line_attack, line_attack},
+    p_mobj::{
+        MobjFlags, MobjId, MobjType, StateAction, StateNum, set_mobj_state,
+        spawn_mobj, spawn_player_missile, statenum_from_raw,
+    },
+    r_main::point_to_angle2,
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    tables::{
+        ANG90, ANG180, Angle, FINEANGLES, FINEMASK, fine_cosine, fine_sine,
+    },
+};
 pub fn set_psprite(
     state: &mut GameState,
     player_id: PlayerId,

@@ -3,8 +3,10 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     net::TcpStream,
-    os::fd::{AsRawFd, FromRawFd, RawFd},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd, RawFd},
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Mutex, OnceLock},

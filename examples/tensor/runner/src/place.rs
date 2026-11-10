@@ -14,24 +14,30 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use clap::ValueEnum;
 use polylogy_graph::placement::{Inspected, Journal, Requested};
-use polytime::Runtime;
-use polytime::core::{
-    frontend::Frontend,
-    ir::Program,
-    placement::Placement,
-    plugin::{Guard, Plugin},
-};
-use polytime::frontend_polyasm::PolyasmFrontend;
-use polytime::plugin_bounds::BoundsPlugin;
-use polytime::plugin_loops::LoopsPlugin;
 use polytime::{
-    machine_device::DeviceMachine, machine_dpu::DpuMachine,
-    machine_ebpf::EbpfMachine, machine_gpu::GpuMachine,
-    machine_host::HostMachine, machine_linux::LinuxMachine,
-    machine_npu::RngdMachine, machine_polyasm::PolyasmMachine,
-    machine_qemu::QemuMachine, machine_shader::ShaderMachine,
-    machine_ubpf::UbpfMachine, machine_verilog::VerilogMachine,
+    Runtime,
+    core::{
+        frontend::Frontend,
+        ir::Program,
+        placement::Placement,
+        plugin::{Guard, Plugin},
+    },
+    frontend_polyasm::PolyasmFrontend,
+    machine_device::DeviceMachine,
+    machine_dpu::DpuMachine,
+    machine_ebpf::EbpfMachine,
+    machine_gpu::GpuMachine,
+    machine_host::HostMachine,
+    machine_linux::LinuxMachine,
+    machine_npu::RngdMachine,
+    machine_polyasm::PolyasmMachine,
+    machine_qemu::QemuMachine,
+    machine_shader::ShaderMachine,
+    machine_ubpf::UbpfMachine,
+    machine_verilog::VerilogMachine,
     machine_wasm::WasmMachine,
+    plugin_bounds::BoundsPlugin,
+    plugin_loops::LoopsPlugin,
 };
 use wasm_direct_core::result::Result;
 

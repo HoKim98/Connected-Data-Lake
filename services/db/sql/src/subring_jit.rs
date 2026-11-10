@@ -1,5 +1,4 @@
-use alloc::boxed::Box;
-use alloc::format;
+use alloc::{boxed::Box, format};
 use core::{
     ffi::{c_int, c_void},
     mem::MaybeUninit,

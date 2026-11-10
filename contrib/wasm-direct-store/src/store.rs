@@ -12,8 +12,10 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::{Filesystem, missing};
 
-use crate::consts::store::{ATTEMPTS, HEAD, PAGE, PARALLEL, WHOLE};
-use crate::{Volume, check_key};
+use crate::{
+    Volume, check_key,
+    consts::store::{ATTEMPTS, HEAD, PAGE, PARALLEL, WHOLE},
+};
 
 fn busy(error: &Error) -> bool {
     *error.kind() == ErrorKind::ResourceBusy

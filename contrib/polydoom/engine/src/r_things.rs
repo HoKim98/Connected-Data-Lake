@@ -3,43 +3,28 @@ use alloc::vec::Vec;
 pub use crate::consts::r_things::{
     BASEYCENTER, FF_FRAMEMASK, FF_FULLBRIGHT, MAXVISSPRITES, MINZ,
 };
-use crate::d_player::NUMPSPRITES;
-use crate::d_player::PowerType;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::PspDef;
-use crate::p_mobj::SpriteNum;
-use crate::p_setup::SectorId;
-use crate::patch::Patch;
-use crate::r_data::RDataState;
-use crate::r_defs::ClipArray;
-use crate::r_defs::{SpriteDef, SpriteFrame, SpriteImage, SpriteLump};
-use crate::r_draw::{ColumnSource, advance_source, read_source};
-use crate::r_main::ColormapId;
-use crate::r_main::LIGHTLEVELS;
-use crate::r_main::LIGHTSCALESHIFT;
-use crate::r_main::LIGHTSEGSHIFT;
-use crate::r_main::LightRow48;
-use crate::r_main::MAXLIGHTSCALE;
-use crate::r_main::point_on_seg_side;
-use crate::r_main::point_to_angle;
-use crate::r_segs::SIL_BOTTOM;
-use crate::r_segs::SIL_TOP;
-use crate::r_segs::render_masked_seg_range;
-use crate::tables::ANG45;
-use crate::tables::Angle;
-use crate::v_video::cache_patch_num;
-use crate::w_wad::LumpNum;
-use crate::w_wad::get_num_for_name;
+use crate::{
+    d_player::{NUMPSPRITES, PowerType},
+    doomdef::SCREENWIDTH,
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_fixed::{FRACBITS, FRACUNIT, Fixed, fixed_div, fixed_mul},
+    p_mobj::{MobjFlags, MobjId, PspDef, SpriteNum},
+    p_setup::SectorId,
+    patch::Patch,
+    r_data::RDataState,
+    r_defs::{ClipArray, SpriteDef, SpriteFrame, SpriteImage, SpriteLump},
+    r_draw::{ColumnSource, advance_source, read_source},
+    r_main::{
+        ColormapId, LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT, LightRow48,
+        MAXLIGHTSCALE, point_on_seg_side, point_to_angle,
+    },
+    r_segs::{SIL_BOTTOM, SIL_TOP, render_masked_seg_range},
+    tables::{ANG45, Angle},
+    v_video::cache_patch_num,
+    w_wad::{LumpNum, get_num_for_name},
+};
 
 pub struct RThingsState {
     pub pspritescale: Fixed,

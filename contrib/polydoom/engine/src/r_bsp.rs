@@ -1,26 +1,19 @@
 pub use crate::consts::r_bsp::NF_SUBSECTOR;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_bbox::BBox;
-use crate::m_bbox::BoxIndex;
-use crate::m_fixed::Fixed;
-use crate::p_setup::LineId;
-use crate::p_setup::SectorId;
-use crate::p_setup::SegId;
-use crate::p_setup::SideId;
-use crate::p_setup::SubsectorId;
-use crate::r_defs::DrawSeg;
-use crate::r_draw::RDrawState;
-use crate::r_main::RMainState;
-use crate::r_main::point_on_side;
-use crate::r_main::point_to_angle;
-use crate::r_plane::find_plane;
-use crate::r_segs::store_wall_range;
-use crate::r_things::add_sprites;
-use crate::tables::ANG90;
-use crate::tables::ANG180;
-use crate::tables::Angle;
+use crate::{
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_bbox::{BBox, BoxIndex},
+    m_fixed::Fixed,
+    p_setup::{LineId, SectorId, SegId, SideId, SubsectorId},
+    r_defs::DrawSeg,
+    r_draw::RDrawState,
+    r_main::{RMainState, point_on_side, point_to_angle},
+    r_plane::find_plane,
+    r_segs::store_wall_range,
+    r_things::add_sprites,
+    tables::{ANG90, ANG180, Angle},
+};
 
 pub struct RBspState {
     pub curline: SegId,

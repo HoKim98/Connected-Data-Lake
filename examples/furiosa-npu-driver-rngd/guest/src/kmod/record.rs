@@ -17,8 +17,10 @@
 //! the record, and the polylogy class names the attributes a lease
 //! snapshots.
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::consts::record::{BUSY, INVALID, SLOT_BYTES};
 

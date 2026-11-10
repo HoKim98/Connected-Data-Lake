@@ -1,16 +1,14 @@
 use alloc::vec::Vec;
 
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_bbox::BBox;
-use crate::m_fixed::Fixed;
-use crate::p_setup::LineId;
-use crate::p_setup::SectorId;
-use crate::p_setup::SegId;
-use crate::p_setup::SideId;
-use crate::p_setup::VertexId;
-use crate::tables::Angle;
-use crate::w_wad::LumpNum;
+use crate::{
+    game_state::GameState,
+    index::ToIndex,
+    m_bbox::BBox,
+    m_fixed::Fixed,
+    p_setup::{LineId, SectorId, SegId, SideId, VertexId},
+    tables::Angle,
+    w_wad::LumpNum,
+};
 pub type LightTable = u8;
 
 // A sprite/wall vertical-clip array, always one of these fixed i16 arrays in

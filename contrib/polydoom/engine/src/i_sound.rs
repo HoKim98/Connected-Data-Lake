@@ -1,23 +1,18 @@
-use alloc::format;
-use alloc::string::String;
+use alloc::{format, string::String};
 
-use crate::consts::i_sound::CHUNK_FRAMES;
-use crate::game_state::GameState;
-use crate::genmidi::GenMidi;
-use crate::i_video::IVideoState;
-use crate::index::ToIndex;
-use crate::opl_music::MusicPlayer;
-use crate::options::Options;
-use crate::platform::{DoomPlatform, MusicCommand};
-use crate::sfx_mixer::Mixer;
-use crate::sfx_mixer::Sample;
-use crate::sounds::SfxId;
-use crate::sounds::SoundsState;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::check_num_for_name;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_length;
+use crate::{
+    consts::i_sound::CHUNK_FRAMES,
+    game_state::GameState,
+    genmidi::GenMidi,
+    i_video::IVideoState,
+    index::ToIndex,
+    opl_music::MusicPlayer,
+    options::Options,
+    platform::{DoomPlatform, MusicCommand},
+    sfx_mixer::{Mixer, Sample},
+    sounds::{SfxId, SoundsState},
+    w_wad::{LumpNum, WWadState, check_num_for_name, lump_bytes, lump_length},
+};
 /// Values of the `snd_musicdevice` / `snd_sfxdevice` config variables. Only
 /// `Adlib` and `Sb` are compared against; the rest document the config values.
 #[expect(

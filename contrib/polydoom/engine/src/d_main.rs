@@ -1,93 +1,58 @@
 use alloc::string::String;
 
-use crate::am_map::am_drawer;
-use crate::console::{doom_print, doom_println};
-use crate::consts::d_main::PACKS;
 pub use crate::consts::d_main::{D_DEVSTR, PACKAGE_STRING};
-use crate::d_event::GameAction;
-use crate::d_event::GameScreenState;
-use crate::d_event::pop_event;
-use crate::d_iwad::find_iwad;
-use crate::d_iwad::save_game_iwadname;
-use crate::d_loop::start_game_loop;
-use crate::d_loop::try_run_tics;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::GameVersion;
-use crate::d_mode::SkillType;
-use crate::d_net::check_net_game;
-use crate::d_net::connect_net_game;
-use crate::d_player::PlayerState;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::doomdef::TICRATE;
-use crate::doomstat::DoomstatState;
-use crate::f_finale::f_drawer;
-use crate::f_wipe::wipe_end_screen;
-use crate::f_wipe::wipe_screen_wipe;
-use crate::f_wipe::wipe_start_screen;
-use crate::filesystem::DoomFileSystem;
-use crate::fixed_cstr::FixedCStr;
-use crate::g_game::GGameState;
-use crate::g_game::begin_recording;
-use crate::g_game::check_demo_status;
-use crate::g_game::defered_play_demo;
-use crate::g_game::g_load_game;
-use crate::g_game::g_responder;
-use crate::g_game::init_new;
-use crate::g_game::record_demo;
-use crate::g_game::time_demo;
-use crate::game_state::GameState;
-use crate::hu_stuff::erase;
-use crate::hu_stuff::hu_drawer;
-use crate::hu_stuff::hu_init;
-use crate::i_sound::init_music;
-use crate::i_sound::init_sound;
-use crate::i_system::at_exit;
-use crate::i_system::error;
-use crate::i_system::print_banner;
-use crate::i_system::print_divider;
-use crate::i_system::print_startup_banner;
-use crate::i_timer::get_time;
-use crate::i_timer::sleep;
-use crate::i_video::finish_update;
-use crate::i_video::i_set_window_title;
-use crate::i_video::init_graphics;
-use crate::i_video::set_palette;
-use crate::m_config::get_save_game_dir;
-use crate::m_config::load_defaults;
-use crate::m_config::set_config_dir;
-use crate::m_config::set_config_filename;
-use crate::m_menu::m_drawer;
-use crate::m_menu::m_init;
-use crate::m_menu::m_responder;
-use crate::m_misc::string_ends_with;
-use crate::p_saveg::save_game_file;
-use crate::p_setup::p_init;
-use crate::platform::DoomPlatform;
-use crate::r_draw::draw_view_border;
-use crate::r_draw::fill_back_screen;
-use crate::r_main::execute_set_view_size;
-use crate::r_main::r_init;
-use crate::r_main::render_player_view;
-use crate::s_sound::s_init;
-use crate::s_sound::start_music;
-use crate::s_sound::update_sounds;
-use crate::sounds::MusicName;
-use crate::st_stuff::st_drawer;
-use crate::st_stuff::st_init;
-use crate::v_video::Screen;
-use crate::v_video::cache_patch_name;
-use crate::v_video::draw_mouse_speed_box;
-use crate::v_video::draw_patch;
-use crate::v_video::draw_patch_direct;
-use crate::w_main::parse_command_line;
-use crate::w_wad::WWadState;
-use crate::w_wad::check_correct_iwad;
-use crate::w_wad::generate_lump_buckets;
-use crate::w_wad::w_add_file;
-use crate::w_wad::{check_num_for_name, lump_bytes_name};
-use crate::wi_stuff::wi_drawer;
+use crate::{
+    am_map::am_drawer,
+    console::{doom_print, doom_println},
+    consts::d_main::PACKS,
+    d_event::{GameAction, GameScreenState, pop_event},
+    d_iwad::{find_iwad, save_game_iwadname},
+    d_loop::{start_game_loop, try_run_tics},
+    d_mode::{GameMission, GameMode, GameVersion, SkillType},
+    d_net::{check_net_game, connect_net_game},
+    d_player::PlayerState,
+    doomdef::{SCREENHEIGHT, SCREENWIDTH, TICRATE},
+    doomstat::DoomstatState,
+    f_finale::f_drawer,
+    f_wipe::{wipe_end_screen, wipe_screen_wipe, wipe_start_screen},
+    filesystem::DoomFileSystem,
+    fixed_cstr::FixedCStr,
+    g_game::{
+        GGameState, begin_recording, check_demo_status, defered_play_demo,
+        g_load_game, g_responder, init_new, record_demo, time_demo,
+    },
+    game_state::GameState,
+    hu_stuff::{erase, hu_drawer, hu_init},
+    i_sound::{init_music, init_sound},
+    i_system::{
+        at_exit, error, print_banner, print_divider, print_startup_banner,
+    },
+    i_timer::{get_time, sleep},
+    i_video::{finish_update, i_set_window_title, init_graphics, set_palette},
+    m_config::{
+        get_save_game_dir, load_defaults, set_config_dir, set_config_filename,
+    },
+    m_menu::{m_drawer, m_init, m_responder},
+    m_misc::string_ends_with,
+    p_saveg::save_game_file,
+    p_setup::p_init,
+    platform::DoomPlatform,
+    r_draw::{draw_view_border, fill_back_screen},
+    r_main::{execute_set_view_size, r_init, render_player_view},
+    s_sound::{s_init, start_music, update_sounds},
+    sounds::MusicName,
+    st_stuff::{st_drawer, st_init},
+    v_video::{
+        Screen, cache_patch_name, draw_mouse_speed_box, draw_patch,
+        draw_patch_direct,
+    },
+    w_main::parse_command_line,
+    w_wad::{
+        WWadState, check_correct_iwad, check_num_for_name,
+        generate_lump_buckets, lump_bytes_name, w_add_file,
+    },
+    wi_stuff::wi_drawer,
+};
 
 pub struct DMainState {
     pub savegamedir: String,

@@ -1,7 +1,9 @@
-use crate::consts::sounds::{MUSIC_NAMES, SFX_TABLE};
 pub use crate::consts::sounds::{NUMMUSIC, NUMSFX};
-use crate::fixed_cstr::FixedCStr;
-use crate::w_wad::LumpNum;
+use crate::{
+    consts::sounds::{MUSIC_NAMES, SFX_TABLE},
+    fixed_cstr::FixedCStr,
+    w_wad::LumpNum,
+};
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[expect(
     dead_code,

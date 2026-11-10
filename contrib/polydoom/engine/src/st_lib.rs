@@ -1,15 +1,12 @@
-use crate::filesystem::DoomFileSystem;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::st_stuff::ST_Y;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::copy_rect;
-use crate::v_video::draw_patch;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::{get_num_for_name, lump_bytes};
+use crate::{
+    filesystem::DoomFileSystem,
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    st_stuff::ST_Y,
+    v_video::{Screen, cache_loaded_patch, copy_rect, draw_patch},
+    w_wad::{LumpNum, WWadState, get_num_for_name, lump_bytes},
+};
 
 // Identifies one of StStuffState's own fixed lump-number arrays -- always
 // what a raw `*mut i32` used to point at here (tallnum/shortnum/faces/keys,

@@ -1,7 +1,8 @@
-use crate::d_player::AmmoType;
-use crate::d_player::WeaponType;
-use crate::enum_array::EnumArray;
-use crate::p_mobj::StateNum;
+use crate::{
+    d_player::{AmmoType, WeaponType},
+    enum_array::EnumArray,
+    p_mobj::StateNum,
+};
 #[derive(Copy, Clone)]
 pub struct WeaponInfo {
     pub ammo: AmmoType,

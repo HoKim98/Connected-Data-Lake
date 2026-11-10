@@ -14,9 +14,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::host::{BATCH, DRAIN, PARALLEL};
 use crate::{
-    clock, group, layout,
+    clock,
+    consts::host::{BATCH, DRAIN, PARALLEL},
+    group, layout,
     object::{self, Pending},
     stage::{self, side},
     table,

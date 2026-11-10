@@ -1,8 +1,8 @@
 use alloc::string::String;
 
-use crate::console::doom_println;
-use crate::fixed_cstr::FixedCStr;
-use crate::platform::DoomPlatform;
+use crate::{
+    console::doom_println, fixed_cstr::FixedCStr, platform::DoomPlatform,
+};
 fn m_strtoint_digit_prefix(s: &str, radix: u32) -> Option<i32> {
     let end = s.find(|c: char| !c.is_digit(radix)).unwrap_or(s.len());
     if end == 0 {

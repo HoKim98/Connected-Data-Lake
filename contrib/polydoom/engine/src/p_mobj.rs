@@ -1,63 +1,48 @@
-use alloc::boxed::Box;
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
-pub use crate::consts::p_mobj::{
-    FLOATSPEED, FRICTION, GRAVITY, ITEMQUESIZE, MAXMOVE, MTF_AMBUSH,
-    ONCEILINGZ, ONFLOORZ, STOPSPEED,
+pub use crate::{
+    consts::p_mobj::{
+        FLOATSPEED, FRICTION, GRAVITY, ITEMQUESIZE, MAXMOVE, MTF_AMBUSH,
+        ONCEILINGZ, ONFLOORZ, STOPSPEED,
+    },
+    d_player::{PlayerId, PlayerState},
 };
-use crate::d_mode::SkillType;
-use crate::d_player::CheatFlags;
-pub use crate::d_player::{PlayerId, PlayerState};
-use crate::doomdef::MAXPLAYERS;
-use crate::doomdef::TICRATE;
-use crate::enum_array::EnumArray;
-use crate::g_game::player_reborn;
-use crate::game_state::GameState;
-use crate::hu_stuff::hu_start;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::info::StateId;
-use crate::m_bbox::BBox;
-use crate::m_bbox::BoxIndex;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::m_random::p_random;
-use crate::p_ceilng::CeilingId;
-use crate::p_doors::DoorId;
-use crate::p_enemy::MELEERANGE;
-use crate::p_inter::NUMCARDS;
-use crate::p_lights::{FireFlickerId, GlowId, LightFlashId, StrobeId};
-use crate::p_map::aim_line_attack;
-use crate::p_map::check_position;
-use crate::p_map::slide_move;
-use crate::p_map::try_move;
-use crate::p_maputl::aprox_distance;
-use crate::p_maputl::set_thing_position;
-use crate::p_maputl::unset_thing_position;
-use crate::p_plats::PlatId;
-use crate::p_pspr::setup_psprites;
-use crate::p_setup::SideId;
-use crate::p_setup::{LineId, SectorId, SubsectorId, VertexId};
-use crate::p_spec::FloorId;
-use crate::p_tick::ThinkerId;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
-use crate::p_user::VIEWHEIGHT;
-use crate::r_main::point_in_subsector;
-use crate::r_main::point_to_angle2;
-use crate::raw_enum::raw_enum;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::s_sound::s_stop_sound;
-use crate::sounds::SfxName;
-use crate::st_stuff::st_start;
-use crate::tables::ANG45;
-use crate::tables::Angle;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    d_mode::SkillType,
+    d_player::CheatFlags,
+    doomdef::{MAXPLAYERS, TICRATE},
+    enum_array::EnumArray,
+    g_game::player_reborn,
+    game_state::GameState,
+    hu_stuff::hu_start,
+    i_system::error,
+    index::ToIndex,
+    info::StateId,
+    m_bbox::{BBox, BoxIndex},
+    m_fixed::{FRACUNIT, Fixed, fixed_mul},
+    m_random::p_random,
+    p_ceilng::CeilingId,
+    p_doors::DoorId,
+    p_enemy::MELEERANGE,
+    p_inter::NUMCARDS,
+    p_lights::{FireFlickerId, GlowId, LightFlashId, StrobeId},
+    p_map::{aim_line_attack, check_position, slide_move, try_move},
+    p_maputl::{aprox_distance, set_thing_position, unset_thing_position},
+    p_plats::PlatId,
+    p_pspr::setup_psprites,
+    p_setup::{LineId, SectorId, SideId, SubsectorId, VertexId},
+    p_spec::FloorId,
+    p_tick::{
+        ThinkerId, ThinkerKind, ThinkerPayload, add_thinker, remove_thinker,
+    },
+    p_user::VIEWHEIGHT,
+    r_main::{point_in_subsector, point_to_angle2},
+    raw_enum::raw_enum,
+    s_sound::{SoundOrigin, s_start_sound, s_stop_sound},
+    sounds::SfxName,
+    st_stuff::st_start,
+    tables::{ANG45, Angle, fine_cosine, fine_sine},
+};
 
 #[derive(Copy, Clone)]
 pub enum StateAction {

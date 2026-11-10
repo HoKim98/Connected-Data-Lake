@@ -1,26 +1,20 @@
 use alloc::vec::Vec;
 
 pub use crate::consts::r_draw::{FUZZOFF, FUZZTABLE, SBARHEIGHT};
-use crate::d_mode::GameMode;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::i_video::IVideoState;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::Fixed;
-use crate::patch::Patch;
-use crate::r_data::RDataState;
-use crate::r_main::ColormapId;
-use crate::v_video::Screen;
-use crate::v_video::VVideoState;
-use crate::v_video::cache_patch_name;
-use crate::v_video::draw_patch;
-use crate::v_video::mark_rect;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::lump_bytes_name;
+use crate::{
+    d_mode::GameMode,
+    doomdef::{SCREENHEIGHT, SCREENWIDTH},
+    game_state::GameState,
+    i_system::error,
+    i_video::IVideoState,
+    index::ToIndex,
+    m_fixed::{FRACBITS, Fixed},
+    patch::Patch,
+    r_data::RDataState,
+    r_main::ColormapId,
+    v_video::{Screen, VVideoState, cache_patch_name, draw_patch, mark_rect},
+    w_wad::{LumpNum, WWadState, lump_bytes_name},
+};
 
 #[derive(Copy, Clone)]
 pub enum ColumnSource {

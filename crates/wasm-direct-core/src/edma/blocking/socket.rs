@@ -4,14 +4,13 @@ use core::{
 };
 
 use crate::{
+    consts,
     dylib::abi::CURRENT_GUEST,
     error::{bail, error},
     fd, net,
     primitive::{Primitive, U64Primitive},
     result::Result,
 };
-
-use super::consts;
 
 pub(crate) macro setsockopts {
     ($setsockopt:ident) => {

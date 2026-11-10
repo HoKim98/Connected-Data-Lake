@@ -1,5 +1,4 @@
-use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 /// Handle to a file opened through a [`DoomFileSystem`]. Only meaningful to
 /// the filesystem that returned it, and only until it is passed to `close`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

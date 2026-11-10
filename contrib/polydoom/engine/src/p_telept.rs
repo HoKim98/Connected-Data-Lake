@@ -1,20 +1,16 @@
-use crate::d_mode::GameVersion;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
-use crate::p_map::teleport_move;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::ThinkerFn;
-use crate::p_mobj::spawn_mobj;
-use crate::p_setup::LineId;
-use crate::p_tick::ThinkerPayload;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    d_mode::GameVersion,
+    game_state::GameState,
+    index::ToIndex,
+    m_fixed::Fixed,
+    p_map::teleport_move,
+    p_mobj::{MobjFlags, MobjId, MobjType, ThinkerFn, spawn_mobj},
+    p_setup::LineId,
+    p_tick::ThinkerPayload,
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    tables::{fine_cosine, fine_sine},
+};
 pub fn teleport(
     state: &mut GameState,
     line: LineId,

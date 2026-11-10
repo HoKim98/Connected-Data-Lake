@@ -80,8 +80,7 @@ pub(crate) mod capture {
 pub(crate) mod identity {
     use core::ptr;
 
-    use kernel::bindings;
-    use kernel::ffi::c_int;
+    use kernel::{bindings, ffi::c_int};
 
     /// Temperature channels the chip publishes.
     pub(crate) const TEMPERATURES: usize = 12;
@@ -165,8 +164,7 @@ pub(crate) mod identity {
 }
 
 pub(crate) mod manage {
-    use kernel::ffi::c_char;
-    use kernel::ffi::c_int;
+    use kernel::ffi::{c_char, c_int};
 
     /// The management class name, `NPU_MGMT_CLASS_NAME`.
     ///
@@ -280,8 +278,7 @@ pub(crate) mod native_boot {
 }
 
 pub(crate) mod node {
-    use kernel::bindings;
-    use kernel::ffi::c_int;
+    use kernel::{bindings, ffi::c_int};
 
     /// Character devices one function publishes: the freestanding half's
     /// twenty-two fixed nodes and its fourteen element nodes, one per aligned

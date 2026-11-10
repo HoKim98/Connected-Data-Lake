@@ -1,14 +1,12 @@
 use alloc::vec::Vec;
 
-use crate::game_state::GameState;
-use crate::i_video::IVideoState;
-use crate::i_video::read_screen;
-use crate::index::ToIndex;
-use crate::m_random::MRandomState;
-use crate::m_random::m_random;
-use crate::v_video::Screen;
-use crate::v_video::draw_block;
-use crate::v_video::mark_rect;
+use crate::{
+    game_state::GameState,
+    i_video::{IVideoState, read_screen},
+    index::ToIndex,
+    m_random::{MRandomState, m_random},
+    v_video::{Screen, draw_block, mark_rect},
+};
 
 #[derive(Default)]
 pub struct FWipeState {

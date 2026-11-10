@@ -16,13 +16,13 @@
 | A10 | Immediate controller shutdown | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A11 | Existing Windows local HTTP service and two native display streams | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A12 | Immediate Windows pointer, keyboard, native windows, and desktop actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| A14 | Automatic resource enumeration, registration, and refresh | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| A14 | Automatic resource enumeration, registration, and refresh | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A15     | Windows FS-over-WebSocket native filesystem mount driver                 | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T22:52:43Z     |
 | A16 | Windows NVMe-over-WebSocket initiator integration | ☐ 구현금지 | 관계없음 | 관계없음 | - | 2026-11-01T08:03:01Z |
 | A17 | Local-controller mount routing | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A18 | Mounted drive letters and existing-editor visibility | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-11-07T09:03:37Z |
-| A19 | Local HTTP resource backend and stateless console boundary | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A19 | Local HTTP resource backend and stateless console boundary | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A20 | Direct resource connection and VPN hole punching | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A21 | Controller transport selection and low-volume relay rendezvous | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A22     | latest-tag image publication and prior-image cleanup                     | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | -                        |
@@ -39,12 +39,12 @@
 | A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현중 | controller_worker | 2026-11-10T12:15:23Z |
+| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B02     | Installation introduction                                                | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:43:35Z     |
 | B03     | OS detection and symbols                                                 | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:44:35Z     |
-| B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B05 | Filesystem Open and Mount actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B07 | Clap environment and CLI configuration | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B08 | Crate and subsystem constants | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B09 | Source formatting and teaching comments | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -70,13 +70,13 @@
 | B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☐ 부재 | - | - |
 | B30 | Platform package installer | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B31     | Ubuntu controller container                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T07:26:22Z     |
-| B32 | Platform installation guidance | 관계없음 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B32 | Platform installation guidance | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B33 | Package migration cleanup | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B34     | Public asset and installer image volumes                                 | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T17:06:06Z     |
 | B35     | Package signing                                                          | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | B36 | Dashboard control and response time | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B37 | Multiple-node controller interaction: native VM desktop, VPN and file exchange | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☐ 구현중 | controller_worker | 2026-11-10T14:56:34Z |
 | B39     | Modec and channel integration                                            | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | B40 | Clippy-clean configuration and ledger owners | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | D01     | Working release/catalog consistency                                      | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:15:46.091Z |

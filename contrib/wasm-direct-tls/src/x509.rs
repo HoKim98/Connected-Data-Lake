@@ -13,11 +13,9 @@ use wasm_direct_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::consts::scheme::{
-    ECDSA_P256_SHA256, ECDSA_P384_SHA384, ECDSA_P521_SHA512,
-};
-use crate::consts::x509::{
-    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS,
+use crate::consts::{
+    scheme::{ECDSA_P256_SHA256, ECDSA_P384_SHA384, ECDSA_P521_SHA512},
+    x509::{CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS},
 };
 
 /// The big endian unsigned integer `digits` spell.

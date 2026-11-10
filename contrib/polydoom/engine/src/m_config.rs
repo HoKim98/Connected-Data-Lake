@@ -1,11 +1,9 @@
-use alloc::string::String;
-use alloc::string::ToString;
+use alloc::string::{String, ToString};
 
-use crate::console::doom_println;
-use crate::consts::d_iwad::DIR_SEPARATOR_S;
-use crate::filesystem::DoomFileSystem;
-use crate::options::Options;
-use crate::platform::DoomPlatform;
+use crate::{
+    console::doom_println, consts::d_iwad::DIR_SEPARATOR_S,
+    filesystem::DoomFileSystem, options::Options, platform::DoomPlatform,
+};
 
 /// The configuration directory and the main configuration file name. The
 /// engine announces the configuration files on the console and keeps every

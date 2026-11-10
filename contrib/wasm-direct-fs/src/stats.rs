@@ -14,9 +14,9 @@ use alloc::{collections::BTreeMap, format, vec::Vec};
 use spin::Mutex;
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
-use crate::consts::stats::{AGE, BATCH, SCHEMA, TEXT_ROOM};
 use crate::{
     clock,
+    consts::stats::{AGE, BATCH, SCHEMA, TEXT_ROOM},
     parquet::{self, Column, Packed},
     stage::{Hold, Staged},
 };

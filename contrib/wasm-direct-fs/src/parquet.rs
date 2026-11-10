@@ -14,8 +14,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::parquet::{BYTE_ARRAY, INT32, INT64, MAGIC};
-use crate::thrift::{BINARY, Cursor, I32, I64, LIST, STRUCT, Writer};
+use crate::{
+    consts::parquet::{BYTE_ARRAY, INT32, INT64, MAGIC},
+    thrift::{BINARY, Cursor, I32, I64, LIST, STRUCT, Writer},
+};
 
 #[derive(Copy, Clone)]
 pub(crate) enum Kind {

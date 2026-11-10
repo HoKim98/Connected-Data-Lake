@@ -13,16 +13,14 @@
 //! second copy of the interface: it maps a BAR, publishes the words the
 //! freestanding half computes, and carries the interrupts back.
 
-use core::cell::UnsafeCell;
-use core::ffi::c_void;
-use core::ptr;
-use core::sync::atomic::{
-    AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+use core::{
+    cell::UnsafeCell,
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 
-use kernel::alloc::KVVec;
-use kernel::bindings;
-use kernel::prelude::*;
+use kernel::{alloc::KVVec, bindings, prelude::*};
 
 use crate::consts::transfer::{
     CONTROL_REGISTER, DIRECT_DMA_CHUNK, DIRECT_DMA_MINIMUM,

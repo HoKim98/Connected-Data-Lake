@@ -9,11 +9,12 @@
 //! firmware answers (command 113). A card whose release has no descriptor
 //! answers `-ENODEV` and names the release it runs.
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
-use kernel::bindings;
-use kernel::prelude::*;
+use kernel::{bindings, prelude::*};
 
 use crate::consts::native_boot::{
     BUSY, DEVICE, HBM_IMAGE_BASE, HBM_IMAGE_STRIDE, IMAGE_BASE, INVALID, IO,

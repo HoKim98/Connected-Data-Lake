@@ -1,5 +1,4 @@
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
+use crate::m_fixed::{FRACUNIT, Fixed};
 
 #[derive(Default)]
 pub struct RSkyState {

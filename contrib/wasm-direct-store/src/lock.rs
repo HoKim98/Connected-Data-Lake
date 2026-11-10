@@ -13,8 +13,7 @@ use wasm_direct_core::{
 
 use wasm_direct_fs::{Filesystem, missing};
 
-use crate::Volume;
-use crate::consts::lock::LEASE;
+use crate::{Volume, consts::lock::LEASE};
 
 async fn now() -> Result<i64> {
     Ok(builtins::clock::wall_clock_now().await?.as_millisecond())

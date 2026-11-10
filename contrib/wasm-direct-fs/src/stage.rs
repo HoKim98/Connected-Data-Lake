@@ -14,8 +14,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::stage::BARRIER;
-use crate::{layout, side::Ordered};
+use crate::{consts::stage::BARRIER, layout, side::Ordered};
 
 /// The stem of file `index` of kind `kind` (`o` for an object, `r` for a
 /// row) in the batch of `token`.

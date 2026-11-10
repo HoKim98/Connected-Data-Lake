@@ -12,15 +12,18 @@ use core::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::primitive::U64Primitive;
 
-use crate::model::{
-    Catalog, Column, Index, ResultSet, SqlError, SqlResult, StatementResult,
-    Table, Value, encode_name, name_parts, relation_key,
-};
-use crate::query;
-use crate::syntax::{
-    self, AlterColumnAction, AlterTableAction, DropBehavior, DropObject, Expr,
-    InsertSource, Query, ReferentialAction, Select, SelectItem, SetExpr,
-    Statement, TableAlias, TableConstraint, TableFactor, TableWithJoins,
+use crate::{
+    model::{
+        Catalog, Column, Index, ResultSet, SqlError, SqlResult,
+        StatementResult, Table, Value, encode_name, name_parts, relation_key,
+    },
+    query,
+    syntax::{
+        self, AlterColumnAction, AlterTableAction, DropBehavior, DropObject,
+        Expr, InsertSource, Query, ReferentialAction, Select, SelectItem,
+        SetExpr, Statement, TableAlias, TableConstraint, TableFactor,
+        TableWithJoins,
+    },
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

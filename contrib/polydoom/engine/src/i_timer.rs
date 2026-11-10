@@ -1,5 +1,4 @@
-use crate::doomdef::TICRATE;
-use crate::platform::DoomPlatform;
+use crate::{doomdef::TICRATE, platform::DoomPlatform};
 #[derive(Default)]
 pub struct ITimerState {
     basetime: u32,

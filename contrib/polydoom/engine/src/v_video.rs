@@ -3,23 +3,19 @@ use alloc::vec::Vec;
 pub use crate::consts::v_video::{
     MOUSE_SPEED_BOX_HEIGHT, MOUSE_SPEED_BOX_WIDTH,
 };
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::filesystem::DoomFileSystem;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::i_video::IVideoState;
-use crate::i_video::get_palette_index;
-use crate::index::ToIndex;
-use crate::m_bbox::BBox;
-use crate::m_bbox::add_to_box;
-use crate::m_fixed::Fixed;
-use crate::patch::Patch;
-use crate::platform::DoomPlatform;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_bytes_name;
+use crate::{
+    doomdef::{SCREENHEIGHT, SCREENWIDTH},
+    filesystem::DoomFileSystem,
+    game_state::GameState,
+    i_system::error,
+    i_video::{IVideoState, get_palette_index},
+    index::ToIndex,
+    m_bbox::{BBox, add_to_box},
+    m_fixed::Fixed,
+    patch::Patch,
+    platform::DoomPlatform,
+    w_wad::{LumpNum, WWadState, lump_bytes, lump_bytes_name},
+};
 
 /// Which framebuffer a drawing call targets.
 #[derive(Copy, Clone, PartialEq, Eq)]

@@ -1,10 +1,5 @@
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{string::ToString, vec::Vec};
 
-use crate::am_map::{AM_MSGENTERED, AM_MSGEXITED, AM_MSGHEADER};
-use crate::consts::st_stuff::{
-    AMMO_WIDGETS, KEYBOX_POSITIONS, MAXAMMO_WIDGETS,
-};
 pub use crate::consts::st_stuff::{
     DEH_GOD_MODE_HEALTH, DEH_IDFA_ARMOR, DEH_IDFA_ARMOR_CLASS, DEH_IDKFA_ARMOR,
     DEH_IDKFA_ARMOR_CLASS, NUMBONUSPALS, NUMREDPALS, RADIATIONPAL,
@@ -17,53 +12,38 @@ pub use crate::consts::st_stuff::{
     ST_TURNCOUNT, ST_TURNOFFSET, ST_WIDTH, ST_X, ST_Y, STARTBONUSPALS,
     STARTREDPALS,
 };
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::d_items::WEAPONINFO;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::{GameVersion, SkillType};
-use crate::d_player::CheatFlags;
-use crate::d_player::PlayerId;
-use crate::d_player::PowerType;
-use crate::d_player::{AmmoType, NUMAMMO};
-use crate::d_player::{NUMWEAPONS, WeaponType};
-use crate::doomdef::MAXPLAYERS;
-use crate::g_game::GGameState;
-use crate::g_game::defered_init_new;
-use crate::game_state::GameState;
-use crate::i_video::set_palette;
-use crate::index::ToIndex;
-use crate::m_cheat::CheatSeq;
-use crate::m_cheat::cht_check_cheat;
-use crate::m_random::m_random;
-use crate::p_inter::NUMCARDS;
-use crate::p_inter::give_power;
-use crate::p_mobj::PMobjState;
-use crate::r_main::point_to_angle2;
-use crate::s_sound::change_music;
-use crate::sounds::MusicName;
-use crate::st_lib::StDigitSet;
-use crate::st_lib::stlib_init;
-use crate::st_lib::stlib_init_bin_icon;
-use crate::st_lib::stlib_init_mult_icon;
-use crate::st_lib::stlib_init_num;
-use crate::st_lib::stlib_init_percent;
-use crate::st_lib::stlib_update_bin_icon;
-use crate::st_lib::stlib_update_mult_icon;
-use crate::st_lib::stlib_update_num;
-use crate::st_lib::stlib_update_percent;
-use crate::st_lib::{StBinIcon, StMultiIcon, StNumber, StPercent};
-use crate::tables::ANG45;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::copy_rect;
-use crate::v_video::draw_patch;
-use crate::w_wad::LumpNum;
-use crate::w_wad::get_num_for_name;
-use crate::w_wad::lump_bytes;
+use crate::{
+    am_map::{AM_MSGENTERED, AM_MSGEXITED, AM_MSGHEADER},
+    consts::st_stuff::{AMMO_WIDGETS, KEYBOX_POSITIONS, MAXAMMO_WIDGETS},
+    d_event::{EvType, Event},
+    d_items::WEAPONINFO,
+    d_mode::{GameMission, GameMode, GameVersion, SkillType},
+    d_player::{
+        AmmoType, CheatFlags, NUMAMMO, NUMWEAPONS, PlayerId, PowerType,
+        WeaponType,
+    },
+    doomdef::MAXPLAYERS,
+    g_game::{GGameState, defered_init_new},
+    game_state::GameState,
+    i_video::set_palette,
+    index::ToIndex,
+    m_cheat::{CheatSeq, cht_check_cheat},
+    m_random::m_random,
+    p_inter::{NUMCARDS, give_power},
+    p_mobj::PMobjState,
+    r_main::point_to_angle2,
+    s_sound::change_music,
+    sounds::MusicName,
+    st_lib::{
+        StBinIcon, StDigitSet, StMultiIcon, StNumber, StPercent, stlib_init,
+        stlib_init_bin_icon, stlib_init_mult_icon, stlib_init_num,
+        stlib_init_percent, stlib_update_bin_icon, stlib_update_mult_icon,
+        stlib_update_num, stlib_update_percent,
+    },
+    tables::{ANG45, ANG180, Angle},
+    v_video::{Screen, cache_loaded_patch, copy_rect, draw_patch},
+    w_wad::{LumpNum, get_num_for_name, lump_bytes},
+};
 
 pub struct StStuffState {
     pub st_backing_screen: Vec<u8>,

@@ -30,8 +30,8 @@ use wasm_direct_core::{
 };
 
 pub(crate) use crate::consts::table::INLINE;
-use crate::consts::table::{ROW_READ, SCHEMA};
 use crate::{
+    consts::table::{ROW_READ, SCHEMA},
     layout, object,
     parquet::{self, Column, Plain},
     side,

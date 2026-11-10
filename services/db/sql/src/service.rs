@@ -9,22 +9,23 @@ use alloc::{
 
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::primitive::U64Primitive;
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     export,
+    primitive::U64Primitive,
     result::Result,
 };
 use wasm_direct_fs::{Filesystem, missing};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
-use crate::consts::service::{CHUNK, REQUEST_BYTES, ROOT, SESSIONS};
 #[cfg(feature = "distributed")]
 use crate::execution::{self, Settings, WorkerResponse};
 use crate::{
     Catalog, Engine, SqlError, SqlResult, StatementResult, Value,
-    model::Context, syntax,
+    consts::service::{CHUNK, REQUEST_BYTES, ROOT, SESSIONS},
+    model::Context,
+    syntax,
 };
 
 #[derive(Deserialize)]

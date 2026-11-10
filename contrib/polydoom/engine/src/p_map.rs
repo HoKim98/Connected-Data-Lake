@@ -1,68 +1,40 @@
-use crate::console::doom_eprintln;
 pub use crate::consts::p_map::{
     DEFAULT_SPECHIT_MAGIC, DEH_SPECIES_INFIGHTING, MAXSPECIALCROSS_ORIGINAL,
     USERANGE,
 };
-use crate::d_player::PlayerId;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_bbox::BBox;
-use crate::m_bbox::BoxIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::m_misc::str_to_int;
-use crate::m_random::p_random;
-use crate::options::Options;
-use crate::p_inter::damage_mobj;
-use crate::p_inter::touch_special_thing;
-use crate::p_maputl::Intercept;
-use crate::p_maputl::InterceptTarget;
-use crate::p_maputl::PT_ADDLINES;
-use crate::p_maputl::PT_ADDTHINGS;
-use crate::p_maputl::aprox_distance;
-use crate::p_maputl::block_lines_iterator;
-use crate::p_maputl::block_things_iterator;
-use crate::p_maputl::box_on_line_side;
-use crate::p_maputl::line_opening;
-use crate::p_maputl::path_traverse;
-use crate::p_maputl::point_on_line_side;
-use crate::p_maputl::set_thing_position;
-use crate::p_maputl::unset_thing_position;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::PMobjState;
-use crate::p_mobj::SlopeType;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::remove_mobj;
-use crate::p_mobj::set_mobj_state;
-use crate::p_mobj::spawn_blood;
-use crate::p_mobj::spawn_mobj;
-use crate::p_mobj::spawn_puff;
-use crate::p_mobj::subst_null_mobj;
-use crate::p_setup::LineId;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SectorId;
-use crate::p_setup::SubsectorId;
-use crate::p_sight::check_sight;
-use crate::p_spec::cross_special_line;
-use crate::p_spec::shoot_special_line;
-use crate::p_switch::use_special_line;
-use crate::platform::DoomPlatform;
-use crate::r_main::point_in_subsector;
-use crate::r_main::point_to_angle2;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-use crate::tables::ANG180;
-use crate::tables::Angle;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
+use crate::{
+    console::doom_eprintln,
+    d_player::PlayerId,
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_bbox::{BBox, BoxIndex},
+    m_fixed::{FRACBITS, FRACUNIT, Fixed, fixed_div, fixed_mul},
+    m_misc::str_to_int,
+    m_random::p_random,
+    options::Options,
+    p_inter::{damage_mobj, touch_special_thing},
+    p_maputl::{
+        Intercept, InterceptTarget, PT_ADDLINES, PT_ADDTHINGS, aprox_distance,
+        block_lines_iterator, block_things_iterator, box_on_line_side,
+        line_opening, path_traverse, point_on_line_side, set_thing_position,
+        unset_thing_position,
+    },
+    p_mobj::{
+        LineFlags, MobjFlags, MobjId, MobjType, PMobjState, SlopeType,
+        StateNum, remove_mobj, set_mobj_state, spawn_blood, spawn_mobj,
+        spawn_puff, subst_null_mobj,
+    },
+    p_setup::{LineId, PSetupState, SectorId, SubsectorId},
+    p_sight::check_sight,
+    p_spec::{cross_special_line, shoot_special_line},
+    p_switch::use_special_line,
+    platform::DoomPlatform,
+    r_main::{point_in_subsector, point_to_angle2},
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+    tables::{ANG180, Angle, fine_cosine, fine_sine},
+};
 
 pub struct PMapState {
     pub tmbbox: BBox,

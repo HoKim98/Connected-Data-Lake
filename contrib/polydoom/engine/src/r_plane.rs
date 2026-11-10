@@ -1,27 +1,19 @@
 pub use crate::consts::r_plane::{ANGLETOSKYSHIFT, MAXVISPLANES};
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::r_data::get_column;
-use crate::r_defs::VisPlane;
-use crate::r_draw::ColumnSource;
-use crate::r_draw::RDrawState;
-use crate::r_main::LIGHTLEVELS;
-use crate::r_main::LIGHTSEGSHIFT;
-use crate::r_main::LIGHTZSHIFT;
-use crate::r_main::MAXLIGHTZ;
-use crate::r_main::RMainState;
-use crate::r_segs::MAXDRAWSEGS;
-use crate::r_sky::RSkyState;
-use crate::tables::ANG90;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::release_lump_num;
+use crate::{
+    doomdef::SCREENWIDTH,
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_fixed::{Fixed, fixed_div, fixed_mul},
+    r_data::get_column,
+    r_defs::VisPlane,
+    r_draw::{ColumnSource, RDrawState},
+    r_main::{LIGHTLEVELS, LIGHTSEGSHIFT, LIGHTZSHIFT, MAXLIGHTZ, RMainState},
+    r_segs::MAXDRAWSEGS,
+    r_sky::RSkyState,
+    tables::{ANG90, fine_cosine, fine_sine},
+    w_wad::{lump_bytes, release_lump_num},
+};
 
 pub struct RPlaneState {
     pub visplanes: [VisPlane; 128],

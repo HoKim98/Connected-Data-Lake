@@ -162,8 +162,15 @@ pub mod digest {
 }
 
 // Systems
-#[cfg(all(feature = "sys", unix))]
-#[cfg_attr(not(feature = "mmap"), allow(dead_code))]
+#[cfg_attr(
+    not(all(
+        feature = "builtins-full",
+        feature = "edma-blocking",
+        feature = "mmap",
+        unix,
+    )),
+    allow(dead_code)
+)]
 mod consts;
 pub mod fd;
 pub mod fs;

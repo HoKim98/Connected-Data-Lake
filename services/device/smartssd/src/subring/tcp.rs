@@ -17,8 +17,10 @@ use std::{
 use io_uring::{cqueue, opcode, types};
 use wasm_direct_core::subring::{Arena, DeviceBuffer, Entry, SubRing};
 
-use crate::consts;
-use crate::receive::{Area, Client, Fragment};
+use crate::{
+    consts,
+    receive::{Area, Client, Fragment},
+};
 
 type Ring = io_uring::IoUring<io_uring::squeue::Entry, cqueue::Entry32>;
 const REGISTER_IFQ: u32 = 32;

@@ -4,8 +4,10 @@ use alloc::{
     collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec,
 };
 
-use crate::model::{Catalog, Column, Table, Value};
-use crate::syntax::{DataType, TableConstraint};
+use crate::{
+    model::{Catalog, Column, Table, Value},
+    syntax::{DataType, TableConstraint},
+};
 
 pub fn query_catalog(
     catalog: &Catalog,

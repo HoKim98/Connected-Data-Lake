@@ -1,20 +1,18 @@
 use alloc::vec::Vec;
 
-use crate::console::doom_println;
-use crate::d_event::DEventState;
-use crate::doomdef::Pixel;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::doomgeneric::DOOMGENERIC_RESX;
-use crate::doomgeneric::DOOMGENERIC_RESY;
-use crate::i_input::IInputState;
-use crate::i_input::get_event;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::INT_MAX;
-use crate::options::Options;
-use crate::platform::DoomPlatform;
-use crate::tables::GAMMATABLE;
+use crate::{
+    console::doom_println,
+    d_event::DEventState,
+    doomdef::{Pixel, SCREENHEIGHT, SCREENWIDTH},
+    doomgeneric::{DOOMGENERIC_RESX, DOOMGENERIC_RESY},
+    i_input::{IInputState, get_event},
+    i_system::error,
+    index::ToIndex,
+    m_fixed::INT_MAX,
+    options::Options,
+    platform::DoomPlatform,
+    tables::GAMMATABLE,
+};
 
 pub struct IVideoState {
     pub s_fb: FBScreenInfo,

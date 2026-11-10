@@ -25,8 +25,11 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::store::{CACHE, ROOT, WRITER_PART};
-use crate::{Filesystem, Stat, rows::Values};
+use crate::{
+    Filesystem, Stat,
+    consts::store::{CACHE, ROOT, WRITER_PART},
+    rows::Values,
+};
 
 /// A blocking handle on one root.
 pub struct Store {

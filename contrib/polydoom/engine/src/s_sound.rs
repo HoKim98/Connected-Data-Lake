@@ -3,44 +3,26 @@ use alloc::vec::Vec;
 pub use crate::consts::s_sound::{
     NORM_SEP, S_ATTENUATOR, S_CLIPPING_DIST, S_CLOSE_DIST, S_STEREO_SWING,
 };
-use crate::d_mode::GameMode;
-use crate::game_state::GameState;
-use crate::i_sound::ISoundState;
-use crate::i_sound::SndDevice;
-use crate::i_sound::get_sfx_lump_num;
-use crate::i_sound::i_set_music_volume;
-use crate::i_sound::i_start_sound;
-use crate::i_sound::i_stop_sound;
-use crate::i_sound::pause_song;
-use crate::i_sound::play_song;
-use crate::i_sound::register_song;
-use crate::i_sound::resume_song;
-use crate::i_sound::shutdown_sound;
-use crate::i_sound::sound_is_playing;
-use crate::i_sound::stop_song;
-use crate::i_sound::un_register_song;
-use crate::i_sound::update_sound;
-use crate::i_sound::update_sound_params;
-use crate::i_system::at_exit;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_mul;
-use crate::p_mobj::MobjId;
-use crate::p_setup::SectorId;
-use crate::platform::DoomPlatform;
-use crate::r_main::point_to_angle2;
-use crate::sounds::NUMSFX;
-use crate::sounds::SfxId;
-use crate::sounds::SfxName;
-use crate::sounds::SoundsState;
-use crate::sounds::{MusicName, NUMMUSIC};
-use crate::tables::Angle;
-use crate::tables::fine_sine;
-use crate::w_wad::get_num_for_name;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_length;
-use crate::w_wad::release_lump_num;
+use crate::{
+    d_mode::GameMode,
+    game_state::GameState,
+    i_sound::{
+        ISoundState, SndDevice, get_sfx_lump_num, i_set_music_volume,
+        i_start_sound, i_stop_sound, pause_song, play_song, register_song,
+        resume_song, shutdown_sound, sound_is_playing, stop_song,
+        un_register_song, update_sound, update_sound_params,
+    },
+    i_system::{at_exit, error},
+    index::ToIndex,
+    m_fixed::{Fixed, fixed_mul},
+    p_mobj::MobjId,
+    p_setup::SectorId,
+    platform::DoomPlatform,
+    r_main::point_to_angle2,
+    sounds::{MusicName, NUMMUSIC, NUMSFX, SfxId, SfxName, SoundsState},
+    tables::{Angle, fine_sine},
+    w_wad::{get_num_for_name, lump_bytes, lump_length, release_lump_num},
+};
 
 pub struct SSoundState {
     pub channels: Vec<Channel>,

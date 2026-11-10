@@ -14,12 +14,12 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::record::TAG_LEN;
 pub use crate::consts::record::{
     ALERT, APPLICATION, CHANGE_CIPHER_SPEC, HANDSHAKE, PLAINTEXT_MAX,
 };
 use crate::{
     client::{Halt, recv_exact},
+    consts::record::TAG_LEN,
     schedule::{self, CipherSuite, IV_LEN, Sum, ZERO},
 };
 

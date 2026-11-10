@@ -1,17 +1,13 @@
-use crate::game_state::GameState;
-use crate::i_system::error;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::p_maputl::DivLine;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::MobjId;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SubsectorId;
-
-use crate::r_bsp::NF_SUBSECTOR;
+use crate::{
+    game_state::GameState,
+    i_system::error,
+    index::ToIndex,
+    m_fixed::{FRACBITS, Fixed, fixed_div, fixed_mul},
+    p_maputl::DivLine,
+    p_mobj::{LineFlags, MobjId},
+    p_setup::{PSetupState, SubsectorId},
+    r_bsp::NF_SUBSECTOR,
+};
 
 pub struct PSightState {
     sightzstart: Fixed,

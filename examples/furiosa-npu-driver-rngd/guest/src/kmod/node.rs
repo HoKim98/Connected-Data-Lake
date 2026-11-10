@@ -65,13 +65,17 @@
 //! read, and `unregister_module_notifier` takes that same rwsem for write, so
 //! a notifier that released itself blocked the unloading task on itself.
 
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use core::{
+    ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering},
+};
 
-use kernel::alloc::KVVec;
-use kernel::bindings;
-use kernel::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
-use kernel::prelude::*;
+use kernel::{
+    alloc::KVVec,
+    bindings,
+    ffi::{c_int, c_long, c_uint, c_ulong, c_void},
+    prelude::*,
+};
 
 use crate::consts::node::{
     AGAIN, CLASS_CHANNEL, HBM_BASE, HBM_USABLE, INLINE_BYTES, MINOR_BITS,

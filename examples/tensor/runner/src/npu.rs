@@ -9,8 +9,7 @@
 use std::{fs, path::Path};
 
 use polylogy_graph::placement::Journal;
-use polytime::backend_aot::AotBackend;
-use polytime::machine_npu::RngdMachine;
+use polytime::{backend_aot::AotBackend, machine_npu::RngdMachine};
 use wasm_direct_core::result::Result;
 
 use crate::{

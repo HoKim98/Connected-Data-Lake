@@ -1,7 +1,9 @@
 use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
-use crate::subring::{Arena, Entry, SubRing};
-use crate::subring_device::PendingComparison;
+use crate::{
+    subring::{Arena, Entry, SubRing},
+    subring_device::PendingComparison,
+};
 
 use super::*;
 

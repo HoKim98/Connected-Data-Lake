@@ -10,11 +10,13 @@ use core::cmp::Ordering;
 
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 
-use crate::model::{
-    Catalog, ResultSet, SqlError, SqlResult, Value, encode_name, name_parts,
-    relation_key,
+use crate::{
+    model::{
+        Catalog, ResultSet, SqlError, SqlResult, Value, encode_name,
+        name_parts, relation_key,
+    },
+    syntax::*,
 };
-use crate::syntax::*;
 
 mod count;
 mod graph;

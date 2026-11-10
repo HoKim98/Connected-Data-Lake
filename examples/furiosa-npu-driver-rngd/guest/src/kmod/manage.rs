@@ -69,13 +69,17 @@
 //! node stream's character devices carry `fops.owner`, which is the reference
 //! the kernel takes for each open file and returns when that file closes.
 
-use core::cell::UnsafeCell;
-use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use core::{
+    cell::UnsafeCell,
+    ptr,
+    sync::atomic::{AtomicI32, AtomicPtr, Ordering},
+};
 
-use kernel::bindings;
-use kernel::ffi::{c_char, c_int, c_void};
-use kernel::prelude::*;
+use kernel::{
+    bindings,
+    ffi::{c_char, c_int, c_void},
+    prelude::*,
+};
 
 use crate::consts::manage::{
     ABSENT, ABSENT_ANSWER, CLASS_NAME, ELEMENTS, FREQUENCY_OFFSETS, INVALID,

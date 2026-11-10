@@ -42,12 +42,12 @@ use crate::{
 ///
 /// The native spelling of `native` passes the address of linear memory ahead
 /// of the parameters of each function, as the self parameter of the Swift
-/// calling convention, and reaches the entries of the machine through the
-/// [`Native`] words right below it and the globals right below them, the
-/// record of an accelerated function entering the engine of the machine. The
-/// module defines the records `native` names, each with the function `@e<k>`
-/// that enters the record of ordinal `k` over the passed words, and declares
-/// every other record but the records of the memory and the vector sets the
+/// calling convention, and reaches the globals and the entries of the machine
+/// through the [`Native`] words right below it, the record of
+/// an accelerated function entering the engine of the machine. The module
+/// defines the records `native` names, each with the function `@e<k>` that
+/// enters the record of ordinal `k` over the passed words, and declares every
+/// other record but the records of the memory and the vector sets the
 /// machine accelerates, which it writes as internal copies of vector code,
 /// and of the math set, which it writes as internal copies of their bodies,
 /// the binary32 exponential as code over binary64 values.
@@ -81,7 +81,6 @@ pub(crate) fn write(
         hints,
         native,
         records: program.records.len(),
-        globals: program.globals.len(),
         ..Writer::default()
     };
     writer.guarded = native.is_some_and(|it| it.guards >= REACH);
@@ -162,8 +161,6 @@ struct Writer<'p> {
     native: Option<Spelling<'p>>,
     /// The count of records of the program.
     records: usize,
-    /// The count of globals of the program.
-    globals: usize,
     /// Whether each record holds a function of the memory or the vector set
     /// the machine accelerates, which every caller holds an internal copy of.
     sets: Vec<bool>,
@@ -270,7 +267,11 @@ impl Writer<'_> {
             let entry = self.field(offset_of!(Native, trap), "ptr");
             self.line(&format!("call void {entry}(ptr %env)"));
             self.end("unreachable");
+            let globals = offset_of!(Native, globals);
             head += &self::environment();
+            head +=
+                &format!("  %gp = getelementptr i8, ptr %env, i64 {globals}\n");
+            head += "  %g = load ptr, ptr %gp, !invariant.load !0\n";
             head += &format!("  %w = alloca [{} x i64]\n", self.words);
             parameters.push(SELF.to_string());
         }
@@ -733,18 +734,18 @@ impl Writer<'_> {
              %qj32 = trunc i64 %qj to i32\n  %qbit = shl i32 %qb, %qj32\n  \
              %qsm1 = or i32 %qsm, %qbit\n  %qj1 = add i64 %qj, 1\n  \
              br label %qsmall, !llvm.loop !6\nqloop:\n  \
-             %qi = phi i64 [ 0, %qpre ], [ %qnext, %qmore ]\n  \
-             %qlast = sub i64 %qw, {LANES}\n  \
-             %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n  \
+             %qat = phi i64 [ 0, %qpre ], [ %qto, %qstep ]\n  \
              %qp = getelementptr i8, ptr {ph}, i64 %qat\n  \
              %qx = load {v}, ptr %qp, align 1, !tbaa !5\n  \
              %qatl = add i64 %qat, %ql\n  \
              %qpl = getelementptr i8, ptr {ph}, i64 %qatl\n  \
              %qy = load {v}, ptr %qpl, align 1, !tbaa !5\n  \
-             %qe0 = icmp eq {v} %qx, %qv0\n  %qe1 = icmp eq {v} %qy, %qv1\n  \
-             %qe = and {mask} %qe0, %qe1\n  %qxm = bitcast {mask} %qe to i32\n  \
+             %qx0 = xor {v} %qx, %qv0\n  %qy1 = xor {v} %qy, %qv1\n  \
+             %qxy = or {v} %qx0, %qy1\n  %qsat = call {v} \
+             @llvm.usub.sat.v{LANES}i8({v} splat (i8 -128), {v} %qxy)\n  \
+             %qe = icmp slt {v} %qsat, zeroinitializer\n  \
+             %qxm = bitcast {mask} %qe to i32\n  \
              br label %qtest\nqtest:\n  \
-             %qti = phi i64 [ 0, %qsmall ], [ %qi, %qloop ]\n  \
              %qta = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n  \
              %qtm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
              %qhit = icmp ne i32 %qtm, 0\n  \
@@ -788,9 +789,12 @@ impl Writer<'_> {
              %qcm0 = sub i32 %qcm, 1\n  %qcm1 = and i32 %qcm, %qcm0\n  \
              %qrest = icmp ne i32 %qcm1, 0\n  \
              br i1 %qrest, label %qcand, label %qmore\nqmore:\n  \
-             %qnext = add i64 %qti, {LANES}\n  \
+             %qnext = add i64 %qta, {LANES}\n  \
              %qgo = icmp ult i64 %qnext, %qw\n  \
-             br i1 %qgo, label %qloop, label %qnone\n"
+             br i1 %qgo, label %qstep, label %qnone\nqstep:\n  \
+             %qlast = sub i64 %qw, {LANES}\n  \
+             %qto = call i64 @llvm.umin.i64(i64 %qnext, i64 %qlast)\n  \
+             br label %qloop\n"
         );
         text + &self::option("qfound", results, 1, "%qpos")
             + &self::option("qzero", results, 1, "0")
@@ -819,14 +823,6 @@ impl Writer<'_> {
         }
         self.bound(at, n);
         self.temp(&format!("getelementptr i8, ptr %m, i64 {at}"))
-    }
-
-    /// Answers the pointer to the bits of `global` in the native spelling,
-    /// which lie right below the [`Native`] words in the order of the globals.
-    fn global(&mut self, global: u32) -> String {
-        let k = usize::try_from(global).unwrap_or(usize::MAX);
-        let below = 8 * self.globals.saturating_sub(k);
-        self.temp(&format!("getelementptr i8, ptr %env, i64 -{below}"))
     }
 
     /// Answers the word of 64 bits `register` holds.
@@ -893,7 +889,8 @@ impl Writer<'_> {
                 }
             }
             Instruction::GlobalGet { to, global } => {
-                let at = self.global(global);
+                let at = self
+                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
                 let ty = self::name(to.ty);
                 let value =
                     self.temp(&format!("load {ty}, ptr {at}, !tbaa !3"));
@@ -901,7 +898,8 @@ impl Writer<'_> {
             }
             Instruction::GlobalSet { global, from } => {
                 let value = self.values(&[from]).join("");
-                let at = self.global(global);
+                let at = self
+                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
                 self.line(&format!("store {value}, ptr {at}, !tbaa !3"));
             }
             Instruction::MemorySize { to } => {

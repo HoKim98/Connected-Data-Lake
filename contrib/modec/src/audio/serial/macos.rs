@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 
-use super::consts;
+use crate::consts;
 
 // IOKit/serial/ioss.h: _IOW('T', 2, speed_t). The payload has the native
 // speed_t width, including the 64-bit IOSerial interface on Apple silicon.

@@ -19,8 +19,10 @@
 //! than at a block, and the block answer is what makes it a single backward
 //! pass per block rather than a fixpoint of its own.
 
-use cranelift_codegen::entity::EntityRef;
-use cranelift_codegen::ir::{Block, Function, Inst};
+use cranelift_codegen::{
+    entity::EntityRef,
+    ir::{Block, Function, Inst},
+};
 
 use crate::{
     grid::Grid,

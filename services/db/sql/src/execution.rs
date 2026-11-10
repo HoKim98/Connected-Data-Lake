@@ -17,20 +17,23 @@ use polylogy_control::{
 };
 use polylogy_graph::{Body, Graph, Path as GraphPath, View};
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::primitive::{Primitive, SignedPrimitive, U64Primitive};
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, IntoRawFd, OwnedFd},
     fs::FileOptions,
     path::PathBuf,
+    primitive::{Primitive, SignedPrimitive, U64Primitive},
 };
 use wasm_direct_tls::{Credentials, Halt, Request as TlsRequest};
 
-use crate::consts::execution::{CHUNK, GRAPH_EDGES, GRAPH_VERTICES};
 pub use crate::consts::execution::{
     SETTINGS_PATH, WORKER_PATH, WORKER_REQUEST_BYTES,
 };
-use crate::{Catalog, ResultSet, SqlError, SqlResult, Value, syntax::Query};
+use crate::{
+    Catalog, ResultSet, SqlError, SqlResult, Value,
+    consts::execution::{CHUNK, GRAPH_EDGES, GRAPH_VERTICES},
+    syntax::Query,
+};
 
 fn request_bytes() -> u64 {
     WORKER_REQUEST_BYTES.to_u64()

@@ -15,11 +15,11 @@ use alloc::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-use crate::schema::validate_value;
 use crate::{
     Outcome, Request,
     config::{ALL, OWNER, Pattern, Stage, Target},
     model::Budget,
+    schema::validate_value,
 };
 
 /// The stage's selected HTTP or GUI transport must honor this same budget.

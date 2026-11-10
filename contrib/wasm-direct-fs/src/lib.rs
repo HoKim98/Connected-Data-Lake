@@ -58,7 +58,6 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use self::consts::TAIL;
 pub use self::{
     clock::hex,
     host::{read_host, write_host},
@@ -69,6 +68,7 @@ pub use self::{
     side::Ordered,
 };
 use self::{
+    consts::TAIL,
     lock::Lock,
     parquet::Extents,
     stats::{Event, Outcome},

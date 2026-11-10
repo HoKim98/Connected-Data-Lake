@@ -28,11 +28,13 @@
 //! cell, so a slot accessed at mixed widths keeps the accesses this promotion
 //! leaves to memory.
 
-use cranelift_codegen::entity::SecondaryMap;
-use cranelift_codegen::flowgraph::ControlFlowGraph;
-use cranelift_codegen::ir::{
-    Block, Function, Inst, InstructionData, Opcode, StackSlot, Type, Value,
-    ValueDef,
+use cranelift_codegen::{
+    entity::SecondaryMap,
+    flowgraph::ControlFlowGraph,
+    ir::{
+        Block, Function, Inst, InstructionData, Opcode, StackSlot, Type, Value,
+        ValueDef,
+    },
 };
 
 /// The tuning choices of one slot promotion.

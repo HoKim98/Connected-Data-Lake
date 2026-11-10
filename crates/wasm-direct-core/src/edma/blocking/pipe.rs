@@ -1,11 +1,9 @@
 use core::{cell::LazyCell, ffi::c_void, ptr};
 
 use crate::{
-    dylib::abi::CURRENT_GUEST, fd::RawFd, pipe::Pipe2, primitive::U64Primitive,
-    result::Result,
+    consts, dylib::abi::CURRENT_GUEST, fd::RawFd, pipe::Pipe2,
+    primitive::U64Primitive, result::Result,
 };
-
-use super::consts;
 
 #[thread_local]
 static MAX_PIPE_SIZE: LazyCell<Result<i32>> = LazyCell::new(read_max_pipe_size);
@@ -19,7 +17,7 @@ fn read_max_pipe_size() -> Result<i32> {
         target_os = "macos" => {
             // Darwin pipes hold 16 KiB (`PIPE_SIZE`) and take no resize, so a
             // chunk of that size always fits a drained pipe.
-            Ok(super::consts::PIPE_SIZE)
+            Ok(consts::PIPE_SIZE)
         }
         _ => {
             use crate::error::{Error, ErrorKind};
@@ -34,7 +32,7 @@ fn read_max_pipe_size() -> Result<i32> {
                 return Err(Error::last_os_error());
             }
             let result = (|| {
-                let mut bytes = [0; super::consts::PIPE_SIZE_TEXT_BYTES];
+                let mut bytes = [0; consts::PIPE_SIZE_TEXT_BYTES];
                 let mut length = 0;
                 loop {
                     if length == bytes.len() {
@@ -98,7 +96,7 @@ unsafe fn move_through_buffer(
 ) -> isize {
     use crate::primitive::ShortPrimitive;
 
-    let mut buf = [0u8; super::consts::PIPE_SIZE.to_usize()];
+    let mut buf = [0u8; consts::PIPE_SIZE.to_usize()];
     let len = len.min(buf.len());
     let buf = buf.as_mut_ptr().cast::<c_void>();
 

@@ -11,12 +11,13 @@
 //! its admin queue. Removal withdraws the BAR, then waits for every reference
 //! before unmapping it.
 
-use core::ffi::c_void;
-use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence};
+use core::{
+    ffi::c_void,
+    ptr,
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence},
+};
 
-use kernel::bindings;
-use kernel::prelude::*;
+use kernel::{bindings, prelude::*};
 
 use crate::consts::admin::{
     BUSY, COMPLETION_NS, COMPLETION_SPINS, CQ_HEAD, CQ_TAIL, CQE,

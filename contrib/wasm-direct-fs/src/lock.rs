@@ -12,8 +12,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::lock::{ATTEMPTS, EXCLUSIVE_NOWAIT};
-use crate::layout;
+use crate::{
+    consts::lock::{ATTEMPTS, EXCLUSIVE_NOWAIT},
+    layout,
+};
 
 pub(crate) struct Lock(RawFd);
 

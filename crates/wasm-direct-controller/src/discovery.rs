@@ -45,6 +45,17 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
             let snapshot = windows::read(settings).await?;
             let machine_uuid = snapshot.machine_uuid.clone();
         }
+        target_os = "macos" => {
+            // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+            // The kernel answers the IOPlatformUUID of the host.
+            let mut id = [0u8; 16];
+            let wait = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: gethostuuid writes the complete 16-byte uuid_t on success.
+            let machine_uuid = (unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) }
+                == 0)
+                .then(|| wasm_direct_fs::hex(&id))
+                .and_then(|value| uuid::native(&value));
+        }
         _ => {
             let machine_uuid =
                 polylogy_probe::sysfs::text("/sys/class/dmi/id/product_uuid")

@@ -4,12 +4,12 @@ use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-use crate::consts::slm::{
-    ADDRESS, COPY_LIMIT, FAST_COPY, FORMAT, OVERLAP, UNREACHABLE,
-};
 pub use crate::consts::slm::{COPY_BYTES, COPY_RANGES, CSI};
 use crate::{
     Memory,
+    consts::slm::{
+        ADDRESS, COPY_LIMIT, FAST_COPY, FORMAT, OVERLAP, UNREACHABLE,
+    },
     wire::{Command, Completion, Status, u32_at, u64_at},
 };
 

@@ -9,6 +9,7 @@
 use core::fmt;
 
 use crate::{
+    consts,
     fd::{AsRawFd, RawFd},
     result::Result,
 };
@@ -85,29 +86,12 @@ where
     }
 }
 
-const STDIN_FILENO: i32 = 0;
-const STDOUT_FILENO: i32 = 1;
-const STDERR_FILENO: i32 = 2;
-
-// Validate stdio filenos
-#[cfg(all(feature = "sys", unix))]
-const _: () = const {
-    use crate::primitive::ShortPrimitive;
-
-    const _: [(); 0] =
-        [(); STDIN_FILENO.abs_diff(::libc::STDIN_FILENO).to_usize()];
-    const _: [(); 0] =
-        [(); STDOUT_FILENO.abs_diff(::libc::STDOUT_FILENO).to_usize()];
-    const _: [(); 0] =
-        [(); STDERR_FILENO.abs_diff(::libc::STDERR_FILENO).to_usize()];
-};
-
 #[doc(hidden)]
-pub const STDIN: Printer<RawFd> = Printer(STDIN_FILENO.as_raw_fd());
+pub const STDIN: Printer<RawFd> = Printer(consts::STDIN_FILENO.as_raw_fd());
 #[doc(hidden)]
-pub const STDOUT: Printer<RawFd> = Printer(STDOUT_FILENO.as_raw_fd());
+pub const STDOUT: Printer<RawFd> = Printer(consts::STDOUT_FILENO.as_raw_fd());
 #[doc(hidden)]
-pub const STDERR: Printer<RawFd> = Printer(STDERR_FILENO.as_raw_fd());
+pub const STDERR: Printer<RawFd> = Printer(consts::STDERR_FILENO.as_raw_fd());
 
 cfg_select! {
     any(

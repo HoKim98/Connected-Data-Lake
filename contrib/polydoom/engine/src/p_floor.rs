@@ -1,36 +1,24 @@
 pub use crate::consts::p_floor::FLOORSPEED;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::INT_MAX;
-use crate::p_map::p_change_sector;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::SectorSpecial;
-use crate::p_mobj::ThinkerFn;
-use crate::p_setup::LineId;
-use crate::p_setup::PSetupState;
-use crate::p_setup::SectorId;
-use crate::p_spec::FloorId;
-use crate::p_spec::FloorMove;
-use crate::p_spec::PSpecState;
-use crate::p_spec::find_highest_floor_surrounding;
-use crate::p_spec::find_lowest_ceiling_surrounding;
-use crate::p_spec::find_lowest_floor_surrounding;
-use crate::p_spec::find_next_highest_floor;
-use crate::p_spec::get_sector;
-use crate::p_spec::get_side;
-use crate::p_spec::two_sided;
-use crate::p_spec::{Direction, Plane};
-use crate::p_spec::{find_sector_from_line_tag, sectors_with_line_tag};
-use crate::p_tick::PTickState;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
+use crate::{
+    game_state::GameState,
+    index::ToIndex,
+    m_fixed::{FRACUNIT, Fixed, INT_MAX},
+    p_map::p_change_sector,
+    p_mobj::{LineFlags, SectorSpecial, ThinkerFn},
+    p_setup::{LineId, PSetupState, SectorId},
+    p_spec::{
+        Direction, FloorId, FloorMove, PSpecState, Plane,
+        find_highest_floor_surrounding, find_lowest_ceiling_surrounding,
+        find_lowest_floor_surrounding, find_next_highest_floor,
+        find_sector_from_line_tag, get_sector, get_side, sectors_with_line_tag,
+        two_sided,
+    },
+    p_tick::{
+        PTickState, ThinkerKind, ThinkerPayload, add_thinker, remove_thinker,
+    },
+    s_sound::{SoundOrigin, s_start_sound},
+    sounds::SfxName,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum FloorE {

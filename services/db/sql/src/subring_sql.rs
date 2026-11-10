@@ -400,8 +400,10 @@ mod guest {
         result::Result,
     };
 
-    use crate::subring::{SubRing, Transfer};
-    use crate::subring_device::{self as accelerator, ComparisonDevice};
+    use crate::{
+        subring::{SubRing, Transfer},
+        subring_device::{self as accelerator, ComparisonDevice},
+    };
 
     use super::*;
 

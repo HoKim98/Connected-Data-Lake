@@ -1,9 +1,8 @@
-use crate::d_event::DEventState;
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::d_event::post_event;
-use crate::m_controls::KEY_RSHIFT;
-use crate::platform::DoomPlatform;
+use crate::{
+    d_event::{DEventState, EvType, Event, post_event},
+    m_controls::KEY_RSHIFT,
+    platform::DoomPlatform,
+};
 
 pub struct IInputState {
     pub vanilla_keyboard_mapping: i32,

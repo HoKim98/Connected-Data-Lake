@@ -6,15 +6,16 @@
 //! uploads and PE opens share a per-function lock so an open sees either the
 //! complete new image and its metadata or the previous image and metadata.
 
-use core::cell::UnsafeCell;
-use core::ffi::c_void;
-use core::ptr;
-use core::sync::atomic::{
-    AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence,
+use core::{
+    cell::UnsafeCell,
+    ffi::c_void,
+    ptr,
+    sync::atomic::{
+        AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence,
+    },
 };
 
-use kernel::bindings;
-use kernel::prelude::*;
+use kernel::{bindings, prelude::*};
 
 use crate::consts::pe::{
     BUSY, CQ_BYTES, CQ_ENTRIES, DEVICE, INVALID, IO, IO_URING_QUEUED,

@@ -1,60 +1,46 @@
-use alloc::string::String;
-use alloc::string::ToString;
-use alloc::vec::Vec;
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
 
-use crate::console::doom_eprintln;
 pub use crate::consts::m_menu::{
     EMPTYSTRING, GAMMALVL0, GAMMALVL1, GAMMALVL2, GAMMALVL3, GAMMALVL4,
     KEY_NUMLOCK, LINEHEIGHT, NUM_QUITMESSAGES, SAVE_SLOTS, SAVESTRINGSIZE,
     SKULLXOFF,
 };
-use crate::d_event::EvType;
-use crate::d_event::{Event, GameScreenState};
-use crate::d_loop::DLoopState;
-use crate::d_main::DMainState;
-use crate::d_main::start_title;
-use crate::d_mode::GameMission;
-use crate::d_mode::GameMode;
-use crate::d_mode::{GameVersion, skill_from_raw};
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::doomstat::DoomstatState;
-use crate::dstrings::{DOOM1_ENDMSG, DOOM2_ENDMSG};
-use crate::filesystem::DoomFileSystem;
-use crate::fixed_cstr::FixedCStr;
-use crate::g_game::GGameState;
-use crate::g_game::defered_init_new;
-use crate::g_game::g_load_game;
-use crate::g_game::g_save_game;
-use crate::g_game::g_screen_shot;
-use crate::game_state::GameState;
-use crate::hu_stuff::HU_FONTSIZE;
-use crate::hu_stuff::HU_FONTSTART;
-use crate::hu_stuff::HuStuffState;
-use crate::i_system::error;
-use crate::i_system::i_quit;
-use crate::i_timer::get_time;
-use crate::i_video::set_palette;
-use crate::index::ToIndex;
-use crate::m_controls::KEY_BACKSPACE;
-use crate::m_controls::KEY_CAPSLOCK;
-use crate::m_controls::KEY_ENTER;
-use crate::m_controls::KEY_ESCAPE;
-use crate::m_controls::KEY_PAUSE;
-use crate::m_controls::KEY_SCRLCK;
-use crate::p_saveg::save_game_file;
-use crate::r_main::set_view_size;
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_set_music_volume;
-use crate::s_sound::s_start_sound;
-use crate::s_sound::set_sfx_volume;
-use crate::sounds::SfxName;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::cache_patch_name;
-use crate::v_video::draw_patch_direct;
-use crate::w_wad::WWadState;
-use crate::w_wad::lump_bytes_name;
+use crate::{
+    console::doom_eprintln,
+    d_event::{EvType, Event, GameScreenState},
+    d_loop::DLoopState,
+    d_main::{DMainState, start_title},
+    d_mode::{GameMission, GameMode, GameVersion, skill_from_raw},
+    doomdef::{SCREENHEIGHT, SCREENWIDTH},
+    doomstat::DoomstatState,
+    dstrings::{DOOM1_ENDMSG, DOOM2_ENDMSG},
+    filesystem::DoomFileSystem,
+    fixed_cstr::FixedCStr,
+    g_game::{
+        GGameState, defered_init_new, g_load_game, g_save_game, g_screen_shot,
+    },
+    game_state::GameState,
+    hu_stuff::{HU_FONTSIZE, HU_FONTSTART, HuStuffState},
+    i_system::{error, i_quit},
+    i_timer::get_time,
+    i_video::set_palette,
+    index::ToIndex,
+    m_controls::{
+        KEY_BACKSPACE, KEY_CAPSLOCK, KEY_ENTER, KEY_ESCAPE, KEY_PAUSE,
+        KEY_SCRLCK,
+    },
+    p_saveg::save_game_file,
+    r_main::set_view_size,
+    s_sound::{SoundOrigin, s_set_music_volume, s_start_sound, set_sfx_volume},
+    sounds::SfxName,
+    v_video::{
+        Screen, cache_loaded_patch, cache_patch_name, draw_patch_direct,
+    },
+    w_wad::{WWadState, lump_bytes_name},
+};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum MenuId {

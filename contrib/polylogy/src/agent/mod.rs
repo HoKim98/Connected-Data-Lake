@@ -51,11 +51,11 @@ use serde_json::{Map, Value, json};
 use wasm_direct_core::{builtins, error::ErrorKind};
 use wasm_direct_http::HttpClient;
 
-use crate::consts::agent::{LAUNCH_SCHEME, VM_SCHEME};
 pub use crate::consts::agent::{VFIO_RUNTIME, VM_ANNOTATION, WORK_RUNTIME};
 use crate::{
     Fault, Result,
     api::PREFIX,
+    consts::agent::{LAUNCH_SCHEME, VM_SCHEME},
     node::{Local, Node, VmRequest},
     peers::Peer,
 };

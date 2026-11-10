@@ -153,9 +153,12 @@ pub use crate::consts::manage::{
     NOT_HELD, OCCUPANCY_ATTRIBUTE, OCCUPANCY_BYTES, PLATFORM_TYPE,
     UNIDENTIFIED, UNSETTLED, VERSION,
 };
-use crate::consts::manage::{ATTEMPTS, DIGITS, RETRIES};
-use crate::table::Table;
-use crate::{Answer, Unserved, place};
+use crate::{
+    Answer, Unserved,
+    consts::manage::{ATTEMPTS, DIGITS, RETRIES},
+    place,
+    table::Table,
+};
 
 /// Why a claim, a release or a read failed.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

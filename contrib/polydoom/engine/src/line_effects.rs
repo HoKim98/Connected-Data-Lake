@@ -8,19 +8,19 @@
 //! [`LineEffect`]s and the two callers only differ in what they do around the
 //! effect.
 
-use crate::g_game::{exit_level, secret_exit_level};
-use crate::game_state::GameState;
-use crate::p_ceilng::{CeilingE, ceiling_crush_stop, do_ceiling};
-use crate::p_doors::{VldoorE, do_door, do_locked_door, ev_vertical_door};
-use crate::p_floor::{FloorE, StairE, build_stairs, do_floor};
-use crate::p_lights::{
-    light_turn_on, start_light_strobing, turn_tag_lights_off,
+use crate::{
+    g_game::{exit_level, secret_exit_level},
+    game_state::GameState,
+    p_ceilng::{CeilingE, ceiling_crush_stop, do_ceiling},
+    p_doors::{VldoorE, do_door, do_locked_door, ev_vertical_door},
+    p_floor::{FloorE, StairE, build_stairs, do_floor},
+    p_lights::{light_turn_on, start_light_strobing, turn_tag_lights_off},
+    p_mobj::MobjId,
+    p_plats::{PlattypeE, do_plat, stop_plat},
+    p_setup::LineId,
+    p_spec::do_donut,
+    p_telept::teleport,
 };
-use crate::p_mobj::MobjId;
-use crate::p_plats::{PlattypeE, do_plat, stop_plat};
-use crate::p_setup::LineId;
-use crate::p_spec::do_donut;
-use crate::p_telept::teleport;
 
 /// One thing a special line does.
 #[derive(Copy, Clone, PartialEq, Eq)]

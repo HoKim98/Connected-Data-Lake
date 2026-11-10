@@ -1,15 +1,14 @@
 use alloc::string::String;
 
 pub use crate::consts::hu_lib::HU_MAXLINELENGTH;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_controls::KEY_BACKSPACE;
-use crate::m_controls::KEY_ENTER;
-use crate::r_draw::video_erase;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-use crate::v_video::draw_patch_direct;
+use crate::{
+    doomdef::SCREENWIDTH,
+    game_state::GameState,
+    index::ToIndex,
+    m_controls::{KEY_BACKSPACE, KEY_ENTER},
+    r_draw::video_erase,
+    v_video::{Screen, cache_loaded_patch, draw_patch_direct},
+};
 #[derive(Clone)]
 pub struct HuTextLine {
     pub x: i32,

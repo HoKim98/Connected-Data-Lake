@@ -3,8 +3,8 @@ use core::ffi::c_void;
 use io_uring::{opcode, types};
 
 use crate::{
+    consts,
     dylib::abi::CURRENT_GUEST,
-    edma::blocking::consts,
     fd::RawFd,
     pipe::Pipe2,
     primitive::{SignedPrimitive, U64Primitive},

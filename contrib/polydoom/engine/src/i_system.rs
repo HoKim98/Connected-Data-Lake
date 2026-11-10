@@ -1,12 +1,14 @@
 use alloc::vec::Vec;
 
-use crate::console::{doom_print, doom_println};
 pub use crate::consts::i_system::DOS_MEM_DUMP_SIZE;
-use crate::game_state::GameState;
-use crate::index::ToIndex;
-use crate::m_misc::str_to_int;
-use crate::options::Options;
-use crate::platform::DoomPlatform;
+use crate::{
+    console::{doom_print, doom_println},
+    game_state::GameState,
+    index::ToIndex,
+    m_misc::str_to_int,
+    options::Options,
+    platform::DoomPlatform,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum DosMemDump {

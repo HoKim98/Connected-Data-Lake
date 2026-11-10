@@ -6,7 +6,7 @@ use core::{
 use io_uring::squeue;
 
 use crate::{
-    edma::blocking::consts,
+    consts,
     error::Error,
     primitive::{ShortPrimitive, U64Primitive},
     result::Result,

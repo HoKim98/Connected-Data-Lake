@@ -1,6 +1,7 @@
 use core::{ffi::c_void, mem, slice};
 
 use crate::{
+    consts,
     dylib::abi::CURRENT_GUEST,
     edma::link::LinkOptions,
     error::{Error, ErrorKind, bail},
@@ -8,8 +9,6 @@ use crate::{
     result::Result,
     time::Duration,
 };
-
-use super::consts;
 
 const RANDOM_CHUNK_SIZE: usize = 256;
 

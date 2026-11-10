@@ -127,23 +127,6 @@ impl Linear {
         }
     }
 
-    /// Answers the bits of `count` globals right below the [`Native`] words,
-    /// eight bytes each in the order of the globals, where the page below
-    /// linear memory spans them.
-    pub(crate) fn bits(&mut self, count: usize) -> Option<&mut [u64]> {
-        let room = (BELOW - size_of::<Native>()) / 8;
-        if self.mapping.is_none() || count > room {
-            return None;
-        }
-        // SAFETY: the mapping opens the page below linear memory to reads and
-        // writes, the bits right below the words, and the borrow of the bits
-        // holds the borrow of linear memory.
-        unsafe {
-            let at = self.at().cast::<Native>().sub(1).cast::<u64>().sub(count);
-            Some(slice::from_raw_parts_mut(at, count))
-        }
-    }
-
     /// Opens `extra` bytes past the end to reads and writes, inside the
     /// capacity, and the page below linear memory with the first bytes.
     fn open(&mut self, extra: usize) -> Option<()> {
