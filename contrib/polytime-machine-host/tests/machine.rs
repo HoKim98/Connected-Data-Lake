@@ -1770,8 +1770,10 @@ fn test_machine_native() {
     // the sum through a call and again through the code table, keeps it in a
     // global, grows linear memory, runs an import, and runs again past the
     // trap of a division by zero; a record of one integer argument and one
-    // integer result runs straight in its function `r<k>`, past its trap too,
-    // and past the trap of a record it calls, which unwinds both frames, and
+    // integer result runs straight in its function `r<k>` over values and
+    // over words, past its trap too, a record of four results answers the word
+    // of its first over a word, and past the trap of a record it calls, which
+    // unwinds both frames, and
     // past an endless recursion, which traps in the guard pages of the stack
     // twice.
     let r = |k| self::at(k, Type::I32);
@@ -1933,6 +1935,10 @@ fn test_machine_native() {
     let mut doubled = [Value::I32(0)];
     machine.enter(1, &[Value::I32(21)], &mut doubled).unwrap();
     assert_eq!(doubled, [Value::I32(42)]);
+    assert_eq!(machine.enter_word(1, 21).unwrap(), 42);
+    let stop = machine.enter_word(3, 7).unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+    assert_eq!(machine.enter_word(0, 3).unwrap(), 12);
     let stop = machine
         .enter(3, &[Value::I32(7)], &mut doubled)
         .unwrap_err();

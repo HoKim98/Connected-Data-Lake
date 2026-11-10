@@ -103,6 +103,13 @@ pub trait Environment {
     ) -> Result<()> {
         bail!(Unsupported, "record {record} lies outside this environment")
     }
+
+    /// Enters the record of the ordinal `record`, which takes one integer and
+    /// answers one integer, over the bits `word` of its argument, and answers
+    /// the bits of its answer.
+    fn enter_word(&mut self, record: u32, _word: u64) -> Result<u64> {
+        bail!(Unsupported, "record {record} lies outside this environment")
+    }
 }
 
 /// Writes every instruction of the core instruction set for one machine, one

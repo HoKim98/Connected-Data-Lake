@@ -412,7 +412,6 @@ impl PolytimeTemplate {
             ),
             ret: ptr::null(),
             vtable,
-            future: [Value::I64(0)],
             passed: Vec::new(),
             answers: Vec::new(),
         };
@@ -430,10 +429,6 @@ impl PolytimeTemplate {
         // Allocate
         let alloc = get_symbol(namespace, name, "alloc");
         work.ptr = work.call(&alloc, &[layout_ptr])?;
-        work.future = [self::value(
-            [Type::I32, Type::I64][usize::from(wide)],
-            work.ptr,
-        )];
         let layout = work.ptr_from(layout_ptr);
         // SAFETY: the guest writes its layout at the address it allocated.
         work.layout = unsafe {
@@ -488,8 +483,6 @@ pub struct PolytimeWork {
     /// the work.
     ret: *const c_void,
     vtable: PolytimeVTable,
-    /// The value of the future of the work, which every poll passes.
-    future: [Value; 1],
     /// The values the last entry passed.
     passed: Vec<Value>,
     /// The values the last entry answered.
@@ -537,7 +530,7 @@ impl PolytimeWork {
     /// answers the bits of its first result.
     fn enter(&mut self, record: Option<u32>, arguments: &[u64]) -> Result<u64> {
         let Some(record) = record else {
-            bail!(NotFound, "the image publishes zero records of this work")
+            return self::absent();
         };
         if !self.lowered.get(record.to_usize()).copied().unwrap_or(true) {
             self.lower(record)?;
@@ -555,24 +548,6 @@ impl PolytimeWork {
         Ok(self.answers.first().map_or(0, |&value| self::bits(value)))
     }
 
-    /// Enters `record` on the future of the work, lowering every record it
-    /// reaches at the first entry where the lane lowers each record at its
-    /// first entry, and answers the bits of its poll.
-    #[inline(always)]
-    fn step(&mut self, record: Option<u32>) -> Result<u64> {
-        let Some(record) = record else {
-            bail!(NotFound, "the image publishes zero records of this work")
-        };
-        let mut poll = [Value::I64(0)];
-        match self.machine.enter(record, &self.future, &mut poll) {
-            Ok(()) => Ok(match poll {
-                [Value::I32(bits)] => u64::from(bits),
-                [value] => self::bits(value),
-            }),
-            Err(error) => self.again(record, error),
-        }
-    }
-
     /// Answers the stop `error` of the entry of `record` on the future of the
     /// work where the machine holds the record lowered, and otherwise lowers
     /// every record it reaches and enters it again.
@@ -582,9 +557,7 @@ impl PolytimeWork {
             return Err(error);
         }
         self.lower(record)?;
-        let mut poll = [Value::I64(0)];
-        self.machine.enter(record, &self.future, &mut poll)?;
-        Ok(self::bits(poll[0]))
+        self.machine.enter_word(record, self.ptr)
     }
 
     /// Lowers every record `record` reaches that the machine holds unlowered.
@@ -616,7 +589,23 @@ impl PolytimeWork {
     /// Calls a record of the work on its future and answers its poll.
     #[inline(always)]
     fn poll_with(&mut self, record: Option<u32>) -> GuestPoll {
-        match self.step(record) {
+        let answer = record.map(|it| self.machine.enter_word(it, self.ptr));
+        match answer {
+            Some(Ok(state)) => state.into(),
+            answer => self.slow(record, answer.and_then(Result::err)),
+        }
+    }
+
+    /// Answers the poll of `record` past the stop `error` of its entry on the
+    /// future of the work, lowering every record it reaches and entering it
+    /// again where the lane lowers each record at its first entry.
+    #[cold]
+    fn slow(&mut self, record: Option<u32>, error: Option<Error>) -> GuestPoll {
+        let answer = match (record, error) {
+            (Some(record), Some(error)) => self.again(record, error),
+            _ => self::absent(),
+        };
+        match answer {
             Ok(state) => state.into(),
             Err(error) => self.failed(&error),
         }
@@ -862,6 +851,13 @@ fn value(ty: Type, bits: u64) -> Value {
         Type::F32 => Value::F32(bits.low_half()),
         Type::F64 => Value::F64(bits),
     }
+}
+
+/// Answers the stop of an entry of a work whose image publishes zero records
+/// for it.
+#[cold]
+fn absent() -> Result<u64> {
+    bail!(NotFound, "the image publishes zero records of this work")
 }
 
 /// Answers the bits of `value`.

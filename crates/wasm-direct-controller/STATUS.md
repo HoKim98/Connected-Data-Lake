@@ -36,7 +36,7 @@
 | A30     | NVMe-over-WebSocket bandwidth and latency optimization                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A31     | Automatic response-system and channel configuration                      | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A32     | Channel response exercise and learned-rule improvement                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
-| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현중 | controller_worker | - |
 | A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -67,8 +67,8 @@
 | B26     | Windows WinGet installation                                              | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-11-02T04:39:14Z     |
 | B27 | Windows package removal | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-11-08T14:00:52Z |
 | B28     | Linux distribution packages                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T05:54:18Z     |
-| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☐ 구현중 | controller_worker | - |
-| B30 | Platform package installer | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☑ 실행가능 | - | - |
+| B30 | Platform package installer | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B31     | Ubuntu controller container                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T07:26:22Z     |
 | B32 | Platform installation guidance | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B33 | Package migration cleanup | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -108,7 +108,7 @@
 | D27     | Relay rendezvous and controller-owned VPN data path                      | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T21:45:04Z     |
 | D28     | Provided gateway traffic restrictions and Helm inputs                    | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T17:44:16Z     |
 | D29     | Linux VM controller package/runtime completion                           | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T13:02:15Z     |
-| D30 | macOS VM controller package/runtime completion | 관계없음 | 관계없음 | ☐ 부재 | - | - |
+| D30 | macOS VM controller package/runtime completion | 관계없음 | 관계없음 | ☑ 실행가능 | - | - |
 | D31     | Cross-OS and multiple-node interaction                                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | D32 | Short-key latency and service throughput optimization; Gateway API shard routing and control-plane election; accepted source freeze | ☐ 구현금지 | ☑ 실행가능 | ☐ 구현금지 | - | 2026-11-03T09:07:11Z |
 | D33K    | Product SCRATCH publication and exact image cleanup (K)                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T19:33:11Z     |

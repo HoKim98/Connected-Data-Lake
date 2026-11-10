@@ -230,6 +230,27 @@ impl Environment for HostMachine {
         }
         Ok(())
     }
+
+    /// Enters the function `r<k>` of native code straight over `word`, which
+    /// answers the word of the one result, and every other record through
+    /// the passed words.
+    #[inline(always)]
+    fn enter_word(&mut self, record: u32, word: u64) -> Result<u64> {
+        let door = self.doors.get(record.to_usize());
+        let door = door.filter(|it| it.direct != 0 && !self.state.handed);
+        let (ran, answer) = match door {
+            Some(&Door { direct, wide, .. }) => {
+                let state = &mut self.state;
+                let at =
+                    memory::within(state, || self::call(state, direct, word));
+                let mask =
+                    |it| [u64::from(engine::low(it)), it][usize::from(wide)];
+                (true, at.map(mask))
+            }
+            None => (false, None),
+        };
+        answer.map_or_else(|| self.word(record, word, ran), Ok)
+    }
 }
 
 /// The x86-64 target of the host, which spells the families of `SPELLS` and
@@ -366,6 +387,19 @@ impl Machine for HostMachine {
 }
 
 impl HostMachine {
+    /// Answers the stop of the straight run of `record` where it `ran`, and
+    /// otherwise enters it over `word` through `enter` and answers the bits
+    /// of its one result.
+    #[cold]
+    fn word(&mut self, record: u32, word: u64, ran: bool) -> Result<u64> {
+        if ran {
+            return self.state.stopped(record, TRAP).map(|()| 0);
+        }
+        let mut results = [Value::I64(0)];
+        self.enter(record, &[Value::I64(word)], &mut results)?;
+        Ok(engine::bits(results[0]))
+    }
+
     /// Answers `true` where the native code alone runs the record of
     /// `ordinal`, whose code the machine then writes zero bytes of.
     fn alone(&self, ordinal: usize) -> bool {
