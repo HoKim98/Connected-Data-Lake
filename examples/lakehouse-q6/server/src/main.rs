@@ -529,7 +529,13 @@ fn start_endpoint_observer(
                             );
                         }
                     }
-                    Err(_) => break,
+                    Err(error) => {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to accept an observer control \
+                             connection: {error}"
+                        );
+                        break;
+                    }
                 }
             }
         })?;

@@ -11,13 +11,13 @@ pub use self::slab::{
 // linux allocator
 cfg_select! {
     all(
-        target_os = "linux",
-        target_pointer_width = "64",
         any(
             target_arch = "aarch64",
             target_arch = "riscv64",
             target_arch = "x86_64"
-        )
+        ),
+        target_os = "linux",
+        target_pointer_width = "64"
     ) => {
         mod linux;
         pub use self::linux::LinuxAllocator;
@@ -25,29 +25,56 @@ cfg_select! {
     _ => {}
 }
 
+/// The global allocator of this target.
+pub type GlobalAlloc = cfg_select! {
+    feature = "std" => std::alloc::System,
+    target_arch = "nvptx64" => NvptxAllocator,
+    all(
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        ),
+        target_os = "linux",
+        target_pointer_width = "64"
+    ) => LinuxAllocator,
+    all(
+        feature = "foreign-lang-items",
+        not(feature = "std"),
+        target_os = "unknown"
+    ) => ForeignAllocator,
+    not(target_os = "none") => DlmallocAllocator,
+    _ => HostAllocator,
+};
+
+#[cfg(not(all(
+    any(feature = "foreign-lang-items", target_os = "none"),
+    feature = "std"
+)))]
+#[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
+#[cfg_attr(
+    all(not(feature = "foreign-lang-items"), not(feature = "std")),
+    global_allocator
+)]
+pub(crate) static GLOBAL_ALLOC: GlobalAlloc = cfg_select! {
+    feature = "std" => std::alloc::System,
+    _ => Default::default(),
+};
+
 cfg_select! {
     feature = "std" => {
         extern crate std;
-        #[cfg(all(
-            not(feature = "foreign-lang-items"),
-            not(target_os = "none"),
-        ))]
-        const GLOBAL_ALLOC: std::alloc::System = std::alloc::System;
     }
     target_arch = "nvptx64" => {
         use core::{alloc::Layout, ffi::c_void};
 
         /// A default host memory allocator.
         #[derive_const(Default)]
-        pub struct GlobalAlloc {
+        pub struct NvptxAllocator {
             _private: (),
         }
 
-        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
-        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
-        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
-
-        unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
+        unsafe impl ::core::alloc::GlobalAlloc for NvptxAllocator {
             #[inline]
             unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
                 let size = layout.size();
@@ -62,20 +89,14 @@ cfg_select! {
         }
     }
     all(
-        target_os = "linux",
-        target_pointer_width = "64",
         any(
             target_arch = "aarch64",
             target_arch = "riscv64",
             target_arch = "x86_64"
-        )
-    ) => {
-        pub use self::linux::LinuxAllocator as GlobalAlloc;
-
-        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
-        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
-        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = GlobalAlloc::new();
-    }
+        ),
+        target_os = "linux",
+        target_pointer_width = "64"
+    ) => {}
     all(
         feature = "foreign-lang-items",
         not(feature = "std"),
@@ -87,13 +108,11 @@ cfg_select! {
 
         /// The global allocator the linked artifact owns.
         #[derive_const(Default)]
-        pub struct GlobalAlloc {
+        pub struct ForeignAllocator {
             _private: (),
         }
 
-        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
-
-        unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
+        unsafe impl ::core::alloc::GlobalAlloc for ForeignAllocator {
             #[inline]
             unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
                 unsafe { alloc::alloc::alloc(layout) }
@@ -126,20 +145,16 @@ cfg_select! {
         use dlmalloc::Dlmalloc as Allocator;
 
         /// A default host memory allocator.
-        pub struct GlobalAlloc(UnsafeCell<Allocator>);
+        pub struct DlmallocAllocator(UnsafeCell<Allocator>);
 
-        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
-        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
-        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
-
-        const impl Default for GlobalAlloc {
+        const impl Default for DlmallocAllocator {
             #[inline]
             fn default() -> Self {
                 Self(UnsafeCell::new(Allocator::new()))
             }
         }
 
-        impl GlobalAlloc {
+        impl DlmallocAllocator {
             #[inline]
             const fn call<F, R>(&self, f: F) -> R
             where
@@ -156,9 +171,9 @@ cfg_select! {
         /// **In fact, thread boundaries stay uncrossed!**
         /// This reference must be used thread-locally.
         #[cfg(not(feature = "threads"))]
-        unsafe impl Sync for GlobalAlloc {}
+        unsafe impl Sync for DlmallocAllocator {}
 
-        unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
+        unsafe impl ::core::alloc::GlobalAlloc for DlmallocAllocator {
             #[inline]
             unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
                 let size = layout.size();
@@ -210,13 +225,9 @@ cfg_select! {
 
         /// A default host memory allocator.
         #[derive_const(Default)]
-        pub struct GlobalAlloc {
+        pub struct HostAllocator {
             _private: (),
         }
-
-        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
-        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
-        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
         #[repr(transparent)]
         struct AllocResult(*mut u8);
@@ -240,7 +251,7 @@ cfg_select! {
             ) -> AllocResult;
         }
 
-        unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
+        unsafe impl ::core::alloc::GlobalAlloc for HostAllocator {
             #[inline]
             unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
                 let size = layout.size();
@@ -279,8 +290,8 @@ cfg_select! {
 
 #[cfg(any(
     all(
-        not(feature = "foreign-lang-items"),
-        any(feature = "std", not(target_os = "none"))
+        any(feature = "std", not(target_os = "none")),
+        not(feature = "foreign-lang-items")
     ),
     all(
         feature = "foreign-lang-items",

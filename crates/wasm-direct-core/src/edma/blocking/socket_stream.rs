@@ -2,6 +2,8 @@ use core::ptr;
 
 use crate::{edma::result::IntoReturn, fd, result::Result, runtime::WorkId};
 
+use super::consts;
+
 impl crate::builtins::socket_stream::SocketStreamModule for super::Blocking {
     #[inline]
     fn __accept_multishot_raw(
@@ -31,7 +33,7 @@ pub(crate) fn accept_multishot_raw(
         ::libc::accept(fd, address, address_len)
     };
     let future = super::asyncify::AsyncifyBuilder::default()
-        .readiness(fd, ::libc::POLLIN)
+        .readiness(fd, consts::POLLIN)
         .repeat(handle)
         .return_fd()
         .into_work(ret);

@@ -16,6 +16,8 @@ use crate::{
     runtime::{WorkHandle, WorkId},
 };
 
+use super::consts;
+
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]
 struct AsyncifyOptions {
@@ -173,49 +175,64 @@ where
             Poll::Ready(Some(Ok(ret)))
         } else {
             // handle an error
-            let errno = unsafe { *::libc::__errno_location() };
+            let errno = cfg_select! {
+                target_os = "macos" => unsafe { *::libc::__error() },
+                _ => unsafe { *::libc::__errno_location() },
+            };
             match errno {
-                9 => {
-                    const {
-                        assert!(9 == ::libc::EBADF);
-                    }
-
+                consts::EBADF => {
                     // bad file descriptor
                     Poll::Ready(Some(Ok(FR::ZERO)))
                 }
-                11 | 114 | 115 => {
-                    const {
-                        assert!(11 == ::libc::EAGAIN);
-                        assert!(11 == ::libc::EWOULDBLOCK);
-                        assert!(114 == ::libc::EALREADY);
-                        assert!(115 == ::libc::EINPROGRESS);
-                    }
-
+                consts::EAGAIN | consts::EALREADY | consts::EINPROGRESS => {
                     // Nonblocking listeners and worker pipes otherwise retry
                     // read/accept immediately and consume a core while idle.
                     // ppoll resumes as soon as the descriptor is ready. The
                     // short timeout lets another local work run promptly even
                     // when this descriptor stays idle; operations without a
                     // descriptor use the same bounded pause.
-                    let timeout = ::libc::timespec {
-                        tv_sec: 0,
-                        tv_nsec: 20_000,
-                    };
                     if let Some((fd, events)) = readiness {
                         let mut pollfd = ::libc::pollfd {
                             fd,
                             events,
                             revents: 0,
                         };
-                        // SAFETY: pollfd and timeout remain valid for this
-                        // synchronous call. The next read handles errors.
-                        unsafe {
-                            ::libc::ppoll(
-                                &raw mut pollfd,
-                                1,
-                                &raw const timeout,
-                                ::core::ptr::null(),
-                            );
+                        cfg_select! {
+                            target_os = "macos" => {
+                                // Darwin takes no `ppoll`, so `poll` looks at
+                                // the descriptor without waiting: a ready
+                                // descriptor resumes at once, and an idle one
+                                // takes the same bounded pause as an operation
+                                // without a descriptor.
+                                // SAFETY: pollfd remains valid for this
+                                // synchronous call. The next read handles
+                                // errors.
+                                if unsafe {
+                                    ::libc::poll(&raw mut pollfd, 1, 0)
+                                } == 0
+                                {
+                                    ::std::thread::sleep(
+                                        ::std::time::Duration::from_micros(20),
+                                    );
+                                }
+                            }
+                            _ => {
+                                let timeout = ::libc::timespec {
+                                    tv_sec: 0,
+                                    tv_nsec: 20_000,
+                                };
+                                // SAFETY: pollfd and timeout remain valid for
+                                // this synchronous call. The next read handles
+                                // errors.
+                                unsafe {
+                                    ::libc::ppoll(
+                                        &raw mut pollfd,
+                                        1,
+                                        &raw const timeout,
+                                        ::core::ptr::null(),
+                                    );
+                                }
+                            }
                         }
                     } else {
                         ::std::thread::sleep(

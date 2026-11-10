@@ -62,14 +62,22 @@ pub(super) async fn read(
 
 fn components(path: &str) -> impl Iterator<Item = &str> {
     path.split(|character| {
-        character == '/' || cfg!(windows) && character == '\\'
+        character == '/'
+            || cfg_select! {
+                windows => character == '\\',
+                _ => false,
+            }
     })
     .filter(|part| !part.is_empty() && *part != ".")
 }
 
+#[cfg_attr(not(windows), allow(unused_variables))]
 pub(super) fn contains(root: &str, path: &str) -> bool {
     if root.starts_with('/') != path.starts_with('/')
-        || cfg!(windows) && root.starts_with("\\\\") != path.starts_with("\\\\")
+        || cfg_select! {
+            windows => root.starts_with("\\\\") != path.starts_with("\\\\"),
+            _ => false,
+        }
     {
         return false;
     }
@@ -77,11 +85,15 @@ pub(super) fn contains(root: &str, path: &str) -> bool {
     components(root).enumerate().all(|(index, part)| {
         path.next().is_some_and(|next| {
             part == next
-                || cfg!(windows)
-                    && index == 0
-                    && part.len() == 2
-                    && part.ends_with(':')
-                    && part.eq_ignore_ascii_case(next)
+                || cfg_select! {
+                    windows => {
+                        index == 0
+                            && part.len() == 2
+                            && part.ends_with(':')
+                            && part.eq_ignore_ascii_case(next)
+                    }
+                    _ => false,
+                }
         })
     })
 }

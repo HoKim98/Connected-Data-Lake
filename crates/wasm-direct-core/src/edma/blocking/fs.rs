@@ -6,24 +6,59 @@ use core::{
 use crate::{
     dylib::abi::CURRENT_GUEST,
     fd::RawFd,
-    fs::{File, FileMetadata, FileOptions, OpenHow},
-    primitive::{Primitive, ShortPrimitive},
+    fs::{File, FileMetadata, FileOptions},
+    primitive::ShortPrimitive,
     result::Result,
 };
+#[cfg(not(target_os = "macos"))]
+use crate::{fs::OpenHow, primitive::Primitive};
+
+use super::consts;
 
 #[inline]
 pub(crate) const fn dirfd() -> RawFd {
-    ::libc::AT_FDCWD | ::libc::AT_SYMLINK_NOFOLLOW
+    consts::AT_FDCWD | consts::AT_SYMLINK_NOFOLLOW
 }
 
+#[cfg(not(target_os = "macos"))]
 #[inline]
 pub(crate) const fn statx_flags() -> i32 {
-    ::libc::AT_STATX_SYNC_AS_STAT
+    consts::AT_STATX_SYNC_AS_STAT
 }
 
+#[cfg(not(target_os = "macos"))]
 #[inline]
 pub(crate) const fn statx_mask() -> u32 {
-    ::libc::STATX_BASIC_STATS | ::libc::STATX_BTIME
+    consts::STATX_BASIC_STATS | consts::STATX_BTIME
+}
+
+/// Answers the Darwin `open` flags for the Linux flag word a [`FileOptions`]
+/// carries, the way the Windows eDMA reads that word.
+///
+/// Darwin numbers its flags apart from Linux and names no `O_NOATIME`, so
+/// each named bit takes its Darwin flag and `O_NOATIME` leaves the word.
+/// Darwin turns the page cache off per descriptor (`F_NOCACHE`), so the
+/// `O_DIRECT` bit answers apart in the second field.
+#[cfg(target_os = "macos")]
+#[inline]
+fn open_flags(options: FileOptions) -> (i32, bool) {
+    let flags = options.flags();
+    let base = FileOptions::default().flags();
+    let direct = FileOptions::default().direct().flags() ^ base;
+    let directory = FileOptions::default().directory().flags() ^ base;
+    let darwin = [
+        (64, consts::O_CREAT),
+        (128, consts::O_EXCL),
+        (512, consts::O_TRUNC),
+        (1024, consts::O_APPEND),
+        (directory, consts::O_DIRECTORY),
+    ]
+    .into_iter()
+    .filter(|&(linux, _)| flags & linux != 0)
+    .fold(flags & 3 | consts::O_CLOEXEC, |darwin, (_, flag)| {
+        darwin | flag
+    });
+    (darwin, flags & direct != 0)
 }
 
 #[inline]
@@ -94,6 +129,15 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
         // Validate path
         let path = validate_path(path_ptr, path_len)?;
 
+        // Darwin holds a mode in a 16-bit `mode_t`, which the permission bits
+        // fit whole.
+        let mode = cfg_select! {
+            target_os = "macos" => {
+                crate::primitive::SplitPrimitive::low_half(mode & 0o0777)
+            }
+            _ => mode,
+        };
+
         // Handle recursive mkdir
         if recursive {
             extern crate alloc;
@@ -128,8 +172,8 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
                     }
                     // SAFETY: stat succeeded.
                     if unsafe { metadata.assume_init() }.st_mode
-                        & ::libc::S_IFMT
-                        != ::libc::S_IFDIR
+                        & consts::S_IFMT
+                        != consts::S_IFDIR
                     {
                         return Err(ErrorKind::NotADirectory.into());
                     }
@@ -168,36 +212,59 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
         // Call
         let dirfd = dirfd();
         let pathname = path.as_ptr();
-        let flags = options.flags() | ::libc::O_CLOEXEC;
-        let handle = move || unsafe {
-            if flags & ::libc::O_CREAT == ::libc::O_CREAT {
-                let how = OpenHow::new(flags);
-                let size = size_of::<OpenHow>();
-
-                // SAFETY: Valid parameters, and `openat2` answers either a
-                // file descriptor or a negated `errno`, both of which a
-                // `c_int` names whole.
-                ::libc::syscall(
-                    ::libc::SYS_openat2,
-                    dirfd,
-                    pathname,
-                    &how,
-                    size,
-                )
-                .to_i32_unchecked()
-            } else {
-                // SAFETY: Valid parameters
-                let fd = ::libc::openat(dirfd, pathname, flags);
-                if fd == -1 && *::libc::__errno_location() == ::libc::EPERM {
-                    // `O_NOATIME` belongs to the file owner
-                    let flags = flags & !::libc::O_NOATIME;
-
+        let handle = cfg_select! {
+            target_os = "macos" => {{
+                let (flags, direct) = self::open_flags(options);
+                move || unsafe {
                     // SAFETY: Valid parameters
-                    ::libc::openat(dirfd, pathname, flags)
-                } else {
+                    let fd = ::libc::openat(
+                        dirfd,
+                        pathname,
+                        flags,
+                        crate::fs::FILE_MODE,
+                    );
+                    if fd != -1 && direct {
+                        // SAFETY: the descriptor is open
+                        ::libc::fcntl(fd, consts::F_NOCACHE, 1);
+                    }
                     fd
                 }
-            }
+            }}
+            _ => {{
+                let flags = options.flags() | consts::O_CLOEXEC;
+                move || unsafe {
+                    if flags & consts::O_CREAT == consts::O_CREAT {
+                        let how = OpenHow::new(flags);
+                        let size = size_of::<OpenHow>();
+
+                        // SAFETY: Valid parameters, and `openat2` answers
+                        // either a file descriptor or a negated `errno`, both
+                        // of which a `c_int` names whole.
+                        ::libc::syscall(
+                            consts::SYS_OPENAT2,
+                            dirfd,
+                            pathname,
+                            &how,
+                            size,
+                        )
+                        .to_i32_unchecked()
+                    } else {
+                        // SAFETY: Valid parameters
+                        let fd = ::libc::openat(dirfd, pathname, flags);
+                        if fd == -1
+                            && *::libc::__errno_location() == consts::EPERM
+                        {
+                            // `O_NOATIME` belongs to the file owner
+                            let flags = flags & !consts::O_NOATIME;
+
+                            // SAFETY: Valid parameters
+                            ::libc::openat(dirfd, pathname, flags)
+                        } else {
+                            fd
+                        }
+                    }
+                }
+            }}
         };
         super::asyncify::AsyncifyBuilder::default()
             .repeat(handle)
@@ -221,14 +288,28 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
 
         // Call
         let dirfd = fd;
+        #[cfg(not(target_os = "macos"))]
         let pathname = c"".as_ptr();
-        let flags = self::statx_flags() | ::libc::AT_EMPTY_PATH;
+        #[cfg(not(target_os = "macos"))]
+        let flags = self::statx_flags() | consts::AT_EMPTY_PATH;
+        #[cfg(not(target_os = "macos"))]
         let mask = self::statx_mask();
         let mut statx = mem::MaybeUninit::uninit();
         let statxbuf = statx.as_mut_ptr();
-        let handle = move || unsafe {
-            // SAFETY: Valid parameters
-            ::libc::statx(dirfd, pathname, flags, mask, statxbuf)
+        let handle = cfg_select! {
+            // Darwin names no `statx`, so `fstat` reads the open descriptor.
+            target_os = "macos" => {
+                move || unsafe {
+                    // SAFETY: Valid parameters
+                    ::libc::fstat(dirfd, statxbuf)
+                }
+            }
+            _ => {
+                move || unsafe {
+                    // SAFETY: Valid parameters
+                    ::libc::statx(dirfd, pathname, flags, mask, statxbuf)
+                }
+            }
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
             .repeat(handle)
@@ -236,7 +317,9 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
             .await
         {
             // Close
-            let _ = super::pipe::close(fd).await;
+            if let Err(error) = super::pipe::close(fd).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -342,13 +425,27 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
         // Call
         let dirfd = dirfd();
         let pathname = path.as_ptr();
+        #[cfg(not(target_os = "macos"))]
         let flags = self::statx_flags();
+        #[cfg(not(target_os = "macos"))]
         let mask = self::statx_mask();
         let mut statx = mem::MaybeUninit::uninit();
         let statxbuf = statx.as_mut_ptr();
-        let handle = move || unsafe {
-            // SAFETY: Valid parameters
-            ::libc::statx(dirfd, pathname, flags, mask, statxbuf)
+        let handle = cfg_select! {
+            // Darwin names no `statx`, so `fstatat` reads the path the way the
+            // `statx` flags above read it.
+            target_os = "macos" => {
+                move || unsafe {
+                    // SAFETY: Valid parameters
+                    ::libc::fstatat(dirfd, pathname, statxbuf, 0)
+                }
+            }
+            _ => {
+                move || unsafe {
+                    // SAFETY: Valid parameters
+                    ::libc::statx(dirfd, pathname, flags, mask, statxbuf)
+                }
+            }
         };
         super::asyncify::AsyncifyBuilder::default()
             .repeat(handle)

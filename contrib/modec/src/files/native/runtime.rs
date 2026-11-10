@@ -109,14 +109,20 @@ impl Manifest {
     fn validate(&self) -> Result<()> {
         ensure!(self.schema == 1, "Unknown file runtime manifest schema");
         ensure!(
-            cfg!(windows) && self.platform == "windows"
-                || cfg!(target_os = "linux") && self.platform == "linux"
-                || cfg!(target_os = "macos") && self.platform == "macos",
+            cfg_select! {
+                target_os = "linux" => self.platform == "linux",
+                target_os = "macos" => self.platform == "macos",
+                windows => self.platform == "windows",
+                _ => false,
+            },
             "File runtime platform differs from this host"
         );
         ensure!(
-            cfg!(target_arch = "x86_64") && self.arch == "x86_64"
-                || cfg!(target_arch = "aarch64") && self.arch == "aarch64",
+            cfg_select! {
+                target_arch = "aarch64" => self.arch == "aarch64",
+                target_arch = "x86_64" => self.arch == "x86_64",
+                _ => false,
+            },
             "File runtime architecture differs from this host"
         );
         let mut names = BTreeSet::new();

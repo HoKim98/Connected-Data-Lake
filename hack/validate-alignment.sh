@@ -268,7 +268,9 @@ set -o nounset -o pipefail
 # - `error-drop`: an error reaches `crate::tracing::warn!` (or `error!`,
 #   `debug!`) through the facade in place of a `let _ =` (a binding on the
 #   next line and a typed `let _: T =` included) or a `_ =` statement; the
-#   print, panic and error modules of wasm-direct-core write directly.
+#   print, panic and error modules of wasm-direct-core write directly, and a
+#   `let _ =` of a call to a fn of the same file whose every return type
+#   holds no Result and no error drops a value, and no error.
 # - `libc-value`: a C library value reaches code as the crate's own literal
 #   const in its `consts.rs`, compared with the libc value at compile time
 #   where libc is a dependency; libc functions, types and those compile-time
@@ -1406,6 +1408,9 @@ FNR == 1 {
     split("", group_inner)
     split("", group_bound)
     split("", enum_key)
+    split("", drop_plain)
+    split("", drop_error)
+    drop_sig = ""
     # The names of an inline `mod x { .. }` reach the use items inside it,
     # keyed by the line that opens it; the names of the file reach the rest.
     group_no = group_depth = group_start = 0
@@ -1414,6 +1419,15 @@ FNR == 1 {
         enum_keys(group_read)
         group_code = group_read
         gsub(/"([^"\\]|\\.)*"|'([^'\\]|\\.)'|\/\/.*/, "", group_code)
+        # The return type of each fn of the file, its signature gathered
+        # until its body, its `;` or its `where` clause opens.
+        if (drop_sig != "" || group_code ~ /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/) {
+            drop_sig = drop_sig " " group_code
+            if (group_code ~ /[{;][ \t]*$/ || group_code ~ /(^|[ \t])where([ \t]|$)/) {
+                drop_fn(drop_sig)
+                drop_sig = ""
+            }
+        }
         if (match(group_read, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?(mod|enum|struct|trait|union|type)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
             group_read = substr(group_read, RSTART, RLENGTH)
             sub(/.*[ \t]/, "", group_read)
@@ -2259,6 +2273,52 @@ function enum_flush(    k) {
     enum_n = 0
 }
 
+# Files the fn of one gathered signature under the names whose return type
+# holds no Result and no error, or under the names that answer an error.
+function drop_fn(sig,    name, at, level, i, c, ret) {
+    if (!match(sig, /(^|[^A-Za-z0-9_])fn[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        return
+    }
+    name = substr(sig, RSTART, RLENGTH)
+    sub(/.*fn[ \t]+/, "", name)
+    at = index(substr(sig, RSTART + RLENGTH), "(")
+    if (!at) {
+        return
+    }
+    at += RSTART + RLENGTH - 1
+    level = 0
+    for (i = at; i <= length(sig); i++) {
+        c = substr(sig, i, 1)
+        if (c == "(") {
+            level++
+        } else if (c == ")" && --level == 0) {
+            break
+        }
+    }
+    ret = substr(sig, i + 1)
+    if (!sub(/^[ \t]*->[ \t]*/, "", ret)) {
+        ret = ""
+    }
+    sub(/[ \t]*([{;]|(^|[ \t])where([ \t]|$)).*$/, "", ret)
+    if (ret == "" || ret ~ /Result|Error|Err([^A-Za-z0-9_]|$)/) {
+        drop_error[name] = 1
+    } else {
+        drop_plain[name] = 1
+    }
+}
+
+# A `let _ =` of a call to a fn of the file whose every declaration returns a
+# type with no Result and no error in it drops a value, and no error.
+function drop_value(s,    name) {
+    if (!match(s, /^[ \t]*let _ = (self\.)?[A-Za-z_][A-Za-z0-9_]*[ \t]*(::<[^;]*>)?\(/)) {
+        return 0
+    }
+    name = substr(s, RSTART, RLENGTH)
+    sub(/^[ \t]*let _ = (self\.)?/, "", name)
+    sub(/[^A-Za-z0-9_].*$/, "", name)
+    return (name in drop_plain) && !(name in drop_error)
+}
+
 {
     item = text
     if (substr(item, 1, 1) == "#") {
@@ -2389,8 +2449,9 @@ function enum_flush(    k) {
         }
     }
 
-    # Errors through the facade.
-    if (!print_home && (clean ~ /^[ \t]*let _ = / || clean ~ /^[ \t]*let _ =[ \t]*$/ || clean ~ /^[ \t]*let _[ \t]*:[^=]*=[ \t]/ || (clean ~ /^[ \t]*_ = / && clean !~ /=>/)) && clean !~/^[ \t]*let _ = (&|\(|[A-Za-z_][A-Za-z0-9_.]*;)|ManuallyDrop|Box::from_raw|::into_raw\(|\.load\(|(\?|\.unwrap\(\));[ \t]*$/ && rel !~ /\/tracing\.rs$/) {
+    # Errors through the facade; a value of a fn whose return type holds no
+    # error carries none.
+    if (!print_home && (clean ~ /^[ \t]*let _ = / || clean ~ /^[ \t]*let _ =[ \t]*$/ || clean ~ /^[ \t]*let _[ \t]*:[^=]*=[ \t]/ || (clean ~ /^[ \t]*_ = / && clean !~ /=>/)) && clean !~/^[ \t]*let _ = (&|\(|[A-Za-z_][A-Za-z0-9_.]*;)|ManuallyDrop|Box::from_raw|::into_raw\(|\.load\(|(\?|\.unwrap\(\));[ \t]*$/ && rel !~ /\/tracing\.rs$/ && !drop_value(clean)) {
         report(FNR, "error-drop", "an error reaches crate::tracing::warn! through the facade")
     }
 

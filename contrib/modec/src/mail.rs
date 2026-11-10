@@ -161,10 +161,16 @@ pub async fn prepare(
 // Preserve host path separators without treating a Unix backslash as a
 // directory.
 fn filename(name: &str) -> Option<&str> {
-    name.split(|c| c == '/' || cfg!(windows) && c == '\\')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .next_back()
-        .filter(|part| *part != "..")
+    name.split(|c| {
+        c == '/'
+            || cfg_select! {
+                windows => c == '\\',
+                _ => false,
+            }
+    })
+    .filter(|part| !part.is_empty() && *part != ".")
+    .next_back()
+    .filter(|part| *part != "..")
 }
 
 fn endpoint(binding: &Binding) -> Result<()> {

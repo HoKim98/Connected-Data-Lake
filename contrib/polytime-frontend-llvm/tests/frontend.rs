@@ -1358,7 +1358,8 @@ fn test_frontend_target_stops() {
 fn test_frontend_target_native() {
     // A machine of the processor running the process takes one relocatable
     // object of that processor, which defines the entry `e<k>` of each
-    // record, and the backend then opens every record on the machine.
+    // record, a record that keeps a global among them, and the backend then
+    // opens every record on the machine.
     let [a, b, c] = [0, 1, 2].map(self::int);
     let body = vec![
         Instruction::Binary {
@@ -1377,11 +1378,18 @@ fn test_frontend_target_native() {
         },
         Instruction::Return(vec![c]),
     ];
+    let keep = vec![
+        Instruction::GlobalSet { global: 1, from: a },
+        Instruction::GlobalGet { to: c, global: 0 },
+        Instruction::Return(vec![c]),
+    ];
     let program = Program {
         records: vec![
             self::record("add", vec![a, b], vec![Type::I32], body),
             self::record("twice", vec![a], vec![Type::I32], call),
+            self::record("keep", vec![a], vec![Type::I32], keep),
         ],
+        globals: vec![Value::I32(0); 2],
         ..Program::default()
     };
     let mut loader = Loader::default();
@@ -1394,11 +1402,11 @@ fn test_frontend_target_native() {
     };
     LlvmFrontend.target(&AotBackend, compile).unwrap();
     assert!(loader.object.starts_with(b"\x7fELF"));
-    for entry in [&b"\0e0\0"[..], b"\0e1\0"] {
+    for entry in [&b"\0e0\0"[..], b"\0e1\0", b"\0e2\0"] {
         let named = loader.object.windows(entry.len()).any(|it| it == entry);
         assert!(named, "{entry:?}");
     }
-    assert_eq!(loader.opened, 2);
+    assert_eq!(loader.opened, 3);
 }
 
 #[test]

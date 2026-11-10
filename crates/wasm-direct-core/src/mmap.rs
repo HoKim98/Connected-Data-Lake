@@ -15,7 +15,7 @@ use bitflags::bitflags;
 
 use crate::{
     buf::{Buf, BufMut},
-    builtins,
+    builtins, consts,
     error::{Error, bail},
     fd,
     page::{PAGE_EXP, PAGE_SIZE},
@@ -33,10 +33,10 @@ bitflags! {
         /// `Uninitialized` flag can disable this behavior, but it may
         /// causes the critical security flaw. It is only useful for the
         /// mission-critical provisioned devices such as embedded devices.
-        const Anonymous = ::libc::MAP_ANONYMOUS;
+        const Anonymous = consts::MAP_ANONYMOUS;
 
         /// Whether to pin the virtual memory address.
-        const Fixed = ::libc::MAP_FIXED;
+        const Fixed = consts::MAP_FIXED;
 
         /// Like `Fixed`, but FAIL (EEXIST) instead of silently clobbering an
         /// existing mapping at the requested address.
@@ -49,10 +49,10 @@ bitflags! {
         const Populate = ::libc::MAP_POPULATE;
 
         /// Whether to protect the process memory boundary.
-        const Private = ::libc::MAP_PRIVATE;
+        const Private = consts::MAP_PRIVATE;
 
         /// Whether to share the memory pool across the processes.
-        const Shared = ::libc::MAP_SHARED;
+        const Shared = consts::MAP_SHARED;
 
         // /// Whether to create anonymous pages without clearing.
         // ///
@@ -66,10 +66,10 @@ bitflags! {
     #[derive(Copy, Clone, Debug)]
     struct MmapProtocol: i32 {
         /// Whether to grant READ permission.
-        const Read = ::libc::PROT_READ;
+        const Read = consts::PROT_READ;
 
         /// Whether to grant WRITE permission.
-        const Write = ::libc::PROT_WRITE;
+        const Write = consts::PROT_WRITE;
 
         const ReadWrite = Self::Read.bits() | Self::Write.bits();
     }
@@ -98,29 +98,51 @@ pub enum MmapPaging {
 impl MmapPaging {
     /// Answers the `mmap` flag bits this paging asks the kernel for.
     ///
-    /// Each arm names the `::libc` constant its variant carries, so the bits
-    /// leave here through the same name they enter by. Reading the
-    /// discriminant answers whatever the layout puts there, and keeps
-    /// answering it once a variant carries a value the kernel refuses.
+    /// Each arm names the C library constant its variant carries, so the bits
+    /// leave here through the same name they enter by. Darwin maps base
+    /// pages, so every paging there asks the kernel for zero bits.
     #[inline]
     const fn bits(self) -> i32 {
-        match self {
+        cfg_select! {
+            target_os = "macos" => 0,
+            _ => match self {
             Self::Default => 0,
-            Self::Huge64KB => ::libc::MAP_HUGE_64KB,
-            Self::Huge512KB => ::libc::MAP_HUGE_512KB,
-            Self::Huge1MB => ::libc::MAP_HUGE_1MB,
-            Self::Huge2MB => ::libc::MAP_HUGE_2MB,
-            Self::Huge8MB => ::libc::MAP_HUGE_8MB,
-            Self::Huge16MB => ::libc::MAP_HUGE_16MB,
-            Self::Huge32MB => ::libc::MAP_HUGE_32MB,
-            Self::Huge256MB => ::libc::MAP_HUGE_256MB,
-            Self::Huge512MB => ::libc::MAP_HUGE_512MB,
-            Self::Huge1GB => ::libc::MAP_HUGE_1GB,
-            Self::Huge2GB => ::libc::MAP_HUGE_2GB,
-            Self::Huge16GB => ::libc::MAP_HUGE_16GB,
-            Self::HugeTLB => ::libc::MAP_HUGETLB,
-        }
+                Self::Huge64KB => consts::MAP_HUGE_64KB,
+                Self::Huge512KB => consts::MAP_HUGE_512KB,
+                Self::Huge1MB => consts::MAP_HUGE_1MB,
+                Self::Huge2MB => consts::MAP_HUGE_2MB,
+                Self::Huge8MB => consts::MAP_HUGE_8MB,
+                Self::Huge16MB => consts::MAP_HUGE_16MB,
+                Self::Huge32MB => consts::MAP_HUGE_32MB,
+                Self::Huge256MB => consts::MAP_HUGE_256MB,
+                Self::Huge512MB => consts::MAP_HUGE_512MB,
+                Self::Huge1GB => consts::MAP_HUGE_1GB,
+                Self::Huge2GB => consts::MAP_HUGE_2GB,
+                Self::Huge16GB => consts::MAP_HUGE_16GB,
+                Self::HugeTLB => consts::MAP_HUGETLB,
+            },
     }
+    }
+}
+
+/// Maps the region through Darwin `mmap`, whose `off_t` holds 64 bits.
+///
+/// The [`MmapFlags`] bits Darwin names no flag for leave the word here.
+#[cfg(target_os = "macos")]
+#[inline]
+unsafe fn mmap64(
+    addr: *mut c_void,
+    len: usize,
+    prot: i32,
+    flags: i32,
+    fd: RawFd,
+    offset: i64,
+) -> *mut c_void {
+    let darwin =
+        MmapFlags::FixedNoreplace | MmapFlags::Lock | MmapFlags::Populate;
+    let flags = flags & !darwin.bits();
+    // SAFETY: the caller hands the parameters `mmap` takes
+    unsafe { ::libc::mmap(addr, len, prot, flags, fd, offset) }
 }
 
 #[derive(Debug)]
@@ -342,7 +364,7 @@ impl MmapBuilder {
                                 "Locked mmap should be writable"
                             )
                         }
-                        options.create_new(true).custom_flags(::libc::O_SYNC);
+                        options.create_new(true).custom_flags(consts::O_SYNC);
                     } else if prot.contains(MmapProtocol::Write) {
                         options.create(true);
                     }
@@ -407,10 +429,15 @@ impl MmapBuilder {
             let paging = paging.bits();
             let prot = prot.bits();
             let flags = flags.bits() | paging;
-            ::libc::mmap64(addr, len, prot, flags, fd, offset)
+            cfg_select! {
+                target_os = "macos" => {
+                    self::mmap64(addr, len, prot, flags, fd, offset)
+                }
+                _ => ::libc::mmap64(addr, len, prot, flags, fd, offset),
+            }
         };
 
-        if ptr == ::libc::MAP_FAILED && paging != MmapPaging::Default {
+        if ptr == consts::MAP_FAILED && paging != MmapPaging::Default {
             len = if exact_capacity {
                 capacity
             } else {
@@ -419,10 +446,15 @@ impl MmapBuilder {
             ptr = unsafe {
                 let prot = prot.bits();
                 let flags = flags.bits();
-                ::libc::mmap64(addr, len, prot, flags, fd, offset)
+                cfg_select! {
+                    target_os = "macos" => {
+                        self::mmap64(addr, len, prot, flags, fd, offset)
+                    }
+                    _ => ::libc::mmap64(addr, len, prot, flags, fd, offset),
+                }
             };
         }
-        if ptr == ::libc::MAP_FAILED {
+        if ptr == consts::MAP_FAILED {
             return Err(Error::last_os_error());
         }
 
@@ -447,7 +479,7 @@ impl MmapBuilder {
             if fd != -1 {
                 // SAFETY: Valid address and length
                 let fd = fd.as_raw_fd();
-                let operation = ::libc::LOCK_EX | ::libc::LOCK_NB;
+                let operation = consts::LOCK_EX | consts::LOCK_NB;
                 let future = builtins::fs::flock(fd, operation);
                 crate::future::block_on(future)?
             }
@@ -584,7 +616,7 @@ impl Drop for Mmap {
             // Unlock the file
             if fd != -1 {
                 // SAFETY: Valid address and length
-                let operation = ::libc::LOCK_UN;
+                let operation = consts::LOCK_UN;
                 let ret = unsafe { ::libc::flock(fd, operation) };
                 if ret != 0 {
                     let error = Error::last_os_error();
@@ -614,10 +646,16 @@ impl Drop for Mmap {
             && let Some(path) = path.as_ref()
         {
             // Close the file
-            let _ = unsafe { ::libc::close(fd) };
+            if unsafe { ::libc::close(fd) } != 0 {
+                crate::tracing::warn!("failed to close the descriptor {fd}");
+            }
 
             // Remove the file
-            let _ = fs::remove_file(path.to_std()); // Ignore errors
+            if let Err(error) = fs::remove_file(path.to_std()) {
+                crate::tracing::warn!(
+                    "failed to remove a mapped file: {error}"
+                );
+            }
         }
     }
 }

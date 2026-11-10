@@ -4,11 +4,12 @@ use core::{
     task::{Context, Poll},
 };
 
-use super::asyncify::AsyncifyBuilder;
 use crate::{
     primitive::{ShortPrimitive, SignedPrimitive, U64Primitive},
     result::Result,
 };
+
+use super::asyncify::AsyncifyBuilder;
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]

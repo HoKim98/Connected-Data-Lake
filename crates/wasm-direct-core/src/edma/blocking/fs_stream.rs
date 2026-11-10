@@ -74,14 +74,21 @@ pub(crate) fn listdir_raw(
             // Poll next
             let entry_ptr = unsafe {
                 // SAFETY: Valid parameters
-                *::libc::__errno_location() = 0; // clear
+                let errno = cfg_select! {
+                    target_os = "macos" => ::libc::__error(),
+                    _ => ::libc::__errno_location(),
+                };
+                *errno = 0; // clear
                 ::libc::readdir(self.dirp)
             };
 
             // Branch if empty
             if entry_ptr.is_null() {
                 // SAFETY: Always safe
-                let errno = unsafe { *::libc::__errno_location() };
+                let errno = cfg_select! {
+                    target_os = "macos" => unsafe { *::libc::__error() },
+                    _ => unsafe { *::libc::__errno_location() },
+                };
                 if errno == 0 {
                     // Success -> EOS
                     self.ret.close()

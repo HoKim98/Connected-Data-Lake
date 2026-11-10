@@ -5,6 +5,8 @@ use crate::{
     result::Result,
 };
 
+use super::consts;
+
 #[thread_local]
 static MAX_PIPE_SIZE: LazyCell<Result<i32>> = LazyCell::new(read_max_pipe_size);
 
@@ -13,59 +15,138 @@ fn max_pipe_size() -> Result<i32> {
 }
 
 fn read_max_pipe_size() -> Result<i32> {
-    use crate::error::{Error, ErrorKind};
-    // SAFETY: a static NUL-terminated path and read-only flags.
-    let fd = unsafe {
-        ::libc::open(
-            c"/proc/sys/fs/pipe-max-size".as_ptr(),
-            ::libc::O_RDONLY | ::libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(Error::last_os_error());
-    }
-    let result = (|| {
-        let mut bytes = [0; super::consts::PIPE_SIZE_TEXT_BYTES];
-        let mut length = 0;
-        loop {
-            if length == bytes.len() {
-                return Err(ErrorKind::InvalidData.into());
-            }
-            // SAFETY: the remaining slice is writable and fd is still open.
-            let count = unsafe {
-                ::libc::read(
-                    fd,
-                    bytes[length..].as_mut_ptr().cast(),
-                    bytes.len() - length,
+    cfg_select! {
+        target_os = "macos" => {
+            // Darwin pipes hold 16 KiB (`PIPE_SIZE`) and take no resize, so a
+            // chunk of that size always fits a drained pipe.
+            Ok(super::consts::PIPE_SIZE)
+        }
+        _ => {
+            use crate::error::{Error, ErrorKind};
+            // SAFETY: a static NUL-terminated path and read-only flags.
+            let fd = unsafe {
+                ::libc::open(
+                    c"/proc/sys/fs/pipe-max-size".as_ptr(),
+                    consts::O_RDONLY | consts::O_CLOEXEC,
                 )
             };
-            if count < 0 {
-                let error = Error::last_os_error();
-                if error.kind() == &ErrorKind::Interrupted {
-                    continue;
+            if fd < 0 {
+                return Err(Error::last_os_error());
+            }
+            let result = (|| {
+                let mut bytes = [0; super::consts::PIPE_SIZE_TEXT_BYTES];
+                let mut length = 0;
+                loop {
+                    if length == bytes.len() {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    // SAFETY: the remaining slice is writable and fd is still
+                    // open.
+                    let count = unsafe {
+                        ::libc::read(
+                            fd,
+                            bytes[length..].as_mut_ptr().cast(),
+                            bytes.len() - length,
+                        )
+                    };
+                    if count < 0 {
+                        let error = Error::last_os_error();
+                        if error.kind() == &ErrorKind::Interrupted {
+                            continue;
+                        }
+                        return Err(error);
+                    }
+                    if count == 0 {
+                        break;
+                    }
+                    length += count as usize;
                 }
-                return Err(error);
+                let size: i32 = core::str::from_utf8(&bytes[..length])?
+                    .trim()
+                    .parse()
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                if size <= 0 {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                Ok(size)
+            })();
+            // SAFETY: fd was opened above and is closed exactly once, on every
+            // path.
+            let closed = unsafe { ::libc::close(fd) };
+            if closed < 0 && result.is_ok() {
+                return Err(Error::last_os_error());
             }
-            if count == 0 {
-                break;
-            }
-            length += count as usize;
+            result
         }
-        let size: i32 = core::str::from_utf8(&bytes[..length])?
-            .trim()
-            .parse()
-            .map_err(|_| ErrorKind::InvalidData)?;
-        if size <= 0 {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(size)
-    })();
-    // SAFETY: fd was opened above and is closed exactly once, on every path.
-    let closed = unsafe { ::libc::close(fd) };
-    if closed < 0 && result.is_ok() {
-        return Err(Error::last_os_error());
     }
-    result
+}
+
+/// Moves up to `len` bytes from `fd_in` to `fd_out` the way `splice` does,
+/// where Darwin names no `splice`.
+///
+/// The bytes pass through a buffer one Darwin pipe holds, and every byte read
+/// leaves through `fd_out` before the call answers: `poll` waits while
+/// `fd_out` holds no room, and a write of zero bytes answers the bytes sent
+/// so far. A null offset reads or writes at the file position.
+#[cfg(target_os = "macos")]
+unsafe fn move_through_buffer(
+    fd_in: RawFd,
+    off_in: *mut i64,
+    fd_out: RawFd,
+    off_out: *mut i64,
+    len: usize,
+) -> isize {
+    use crate::primitive::ShortPrimitive;
+
+    let mut buf = [0u8; super::consts::PIPE_SIZE.to_usize()];
+    let len = len.min(buf.len());
+    let buf = buf.as_mut_ptr().cast::<c_void>();
+
+    // Read
+    // SAFETY: the buffer holds `len` bytes, and an offset points to a live
+    // value
+    let read = unsafe {
+        if off_in.is_null() {
+            ::libc::read(fd_in, buf, len)
+        } else {
+            ::libc::pread(fd_in, buf, len, *off_in)
+        }
+    };
+    if read <= 0 {
+        return read;
+    }
+
+    // Send
+    let mut sent = 0;
+    while sent < read.cast_unsigned() {
+        // SAFETY: `sent` stays below the bytes the buffer holds, and an
+        // offset points to a live value
+        let ret = unsafe {
+            let src = buf.byte_add(sent);
+            let count = read.cast_unsigned() - sent;
+            if off_out.is_null() {
+                ::libc::write(fd_out, src, count)
+            } else {
+                ::libc::pwrite(fd_out, src, count, *off_out + sent.to_i64())
+            }
+        };
+        match ret {
+            -1 if unsafe { *::libc::__error() } == consts::EAGAIN => {
+                let mut pollfd = ::libc::pollfd {
+                    fd: fd_out,
+                    events: consts::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: pollfd remains valid for this synchronous call.
+                // The next write handles errors.
+                unsafe { ::libc::poll(&raw mut pollfd, 1, -1) };
+            }
+            -1 => return -1,
+            0 => return sent.cast_signed(),
+            ret => sent += ret.cast_unsigned(),
+        }
+    }
+    read
 }
 
 #[::wasm_direct_bindgen::attribute_blocking]
@@ -196,9 +277,9 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
     #[inline]
     async fn get_pipe_size(&self, fd: RawFd) -> Result<i32> {
         cfg_select! {
-            not(miri) => {
+            all(not(miri), not(target_os = "macos")) => {
                 let handle = move || unsafe {
-                    ::libc::fcntl(fd, ::libc::F_GETPIPE_SZ)
+                    ::libc::fcntl(fd, consts::F_GETPIPE_SZ)
                 };
                 super::asyncify::AsyncifyBuilder::default()
                     .repeat(handle)
@@ -218,19 +299,34 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
     ))]
     async fn pipe2_raw(&self, size: i32) -> Result<Pipe2<RawFd, RawFd>> {
         // Parse the flags
-        let flags = ::libc::O_CLOEXEC | ::libc::O_NONBLOCK;
+        #[cfg(not(target_os = "macos"))]
+        let flags = consts::O_CLOEXEC | consts::O_NONBLOCK;
 
         // Create a pipe pair
         let mut pair = [-1; 2]; // [rx, tx]
         let fds = pair.as_mut_ptr();
-        let handle = move || unsafe { ::libc::pipe2(fds, flags) };
+        let handle = cfg_select! {
+            // Darwin names no `pipe2`, so both ends take `FD_CLOEXEC` and
+            // `O_NONBLOCK` through `fcntl` right after `pipe`.
+            target_os = "macos" => move || unsafe {
+                let ret = ::libc::pipe(fds);
+                if ret == 0 {
+                    for fd in [*fds, *fds.add(1)] {
+                        ::libc::fcntl(fd, consts::F_SETFD, consts::FD_CLOEXEC);
+                        ::libc::fcntl(fd, consts::F_SETFL, consts::O_NONBLOCK);
+                    }
+                }
+                ret
+            },
+            _ => move || unsafe { ::libc::pipe2(fds, flags) },
+        };
         super::asyncify::AsyncifyBuilder::default()
             .repeat(handle)
             .return_ok()
             .block_once()?;
 
         cfg_select! {
-            not(miri) => {
+            all(not(miri), not(target_os = "macos")) => {
                 use crate::{
                     error::bail,
                     primitive::{SignedPrimitive, UnsignedPrimitive},
@@ -247,7 +343,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
 
                 let fd = pair[0]; // rx
                 let handle = move || unsafe {
-                    ::libc::fcntl(fd, ::libc::F_SETPIPE_SZ, size)
+                    ::libc::fcntl(fd, consts::F_SETPIPE_SZ, size)
                 };
                 let ret = super::asyncify::AsyncifyBuilder::default()
                     .repeat(handle)
@@ -300,7 +396,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLIN)
+            .readiness(fd, consts::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -338,7 +434,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLOUT)
+            .readiness(fd, consts::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -375,7 +471,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLIN)
+            .readiness(fd, consts::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -401,9 +497,10 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         }
 
         // Parse the flags
-        let flags = ::libc::SPLICE_F_MOVE
-            | ::libc::SPLICE_F_MORE
-            | ::libc::SPLICE_F_NONBLOCK;
+        #[cfg(not(target_os = "macos"))]
+        let flags = consts::SPLICE_F_MOVE
+            | consts::SPLICE_F_MORE
+            | consts::SPLICE_F_NONBLOCK;
 
         let fd_in = crate::fd::validate(src)?;
         let fd_out = crate::fd::validate(dst)?;
@@ -427,7 +524,14 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
 
             // SAFETY: Valid parameters
             unsafe {
-                ::libc::splice(fd_in, off_in, fd_out, off_out, len, flags)
+                cfg_select! {
+                    target_os = "macos" => {
+                        move_through_buffer(fd_in, off_in, fd_out, off_out, len)
+                    }
+                    _ => ::libc::splice(
+                        fd_in, off_in, fd_out, off_out, len, flags,
+                    ),
+                }
             }
         };
         super::io::AsyncPipeBuilder::default()
@@ -468,7 +572,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLOUT)
+            .readiness(fd, consts::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await

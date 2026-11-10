@@ -135,25 +135,17 @@ pub mod subring;
 
 // Errors & Result
 pub mod error;
+pub mod print;
 pub mod result {
     pub type Result<T> = ::core::result::Result<T, super::error::Error>;
 }
 
-// Macros
-cfg_select! {
-    feature = "macros" => {
-        pub mod print;
-
-        // Re-exports
-        pub use wasm_direct_bindgen::{
-            attribute_interface as wasm_direct_interface,
-            attribute_main as main, attribute_sandbox_export as export,
-        };
-    }
-    _ => {
-        mod print;
-    }
-}
+// Re-exports
+#[cfg(feature = "macros")]
+pub use wasm_direct_bindgen::{
+    attribute_interface as wasm_direct_interface, attribute_main as main,
+    attribute_sandbox_export as export,
+};
 
 // Panicking & Unwinding
 pub mod panic;

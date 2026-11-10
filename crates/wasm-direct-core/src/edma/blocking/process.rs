@@ -3,6 +3,9 @@ use crate::{
     result::Result,
 };
 
+#[cfg(feature = "std")]
+use self::host::spawn_host;
+
 impl crate::builtins::process::Process for super::Blocking {
     const __RELEASE_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
     const __SPAWN_RAW_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;
@@ -109,14 +112,12 @@ pub(crate) unsafe fn spawn_raw(
     if !argv.is_empty() && argv.last() != Some(&0) {
         bail!(InvalidInput, "process argument vector is malformed");
     }
-    #[cfg(feature = "std")]
-    {
-        spawn_host(program, argv, cwd, stdout, stderr)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = (program, argv, cwd, stdout, stderr);
-        bail!(Unsupported, "process eDMA needs host std support")
+    cfg_select! {
+        feature = "std" => spawn_host(program, argv, cwd, stdout, stderr),
+        _ => {
+            let _ = (program, argv, cwd, stdout, stderr);
+            bail!(Unsupported, "process eDMA needs host std support")
+        }
     }
 }
 
@@ -249,7 +250,11 @@ mod host {
         let mut entries = lock()?;
         let entry = entries.get_mut(&id).ok_or(ErrorKind::NotFound)?;
         if let Entry::Running(child) = entry {
-            let _ = child.kill();
+            if let Err(error) = child.kill() {
+                crate::tracing::warn!(
+                    "failed to kill a child process: {error}"
+                );
+            }
             let exit = child.wait()?;
             *entry = Entry::Completed(exit_code(exit));
         }
@@ -266,57 +271,46 @@ mod host {
     }
 }
 
-#[cfg(feature = "std")]
-use host::spawn_host;
-
 #[inline]
 pub(crate) fn status(id: u64) -> Result<i32> {
-    #[cfg(feature = "std")]
-    {
-        host::status(id)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = id;
-        bail!(Unsupported, "process eDMA needs host std support")
+    cfg_select! {
+        feature = "std" => host::status(id),
+        _ => {
+            let _ = id;
+            bail!(Unsupported, "process eDMA needs host std support")
+        }
     }
 }
 
 #[inline]
 pub(crate) fn wait(id: u64, timeout_ms: u32) -> Result<i32> {
-    #[cfg(feature = "std")]
-    {
-        host::wait(id, timeout_ms)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = (id, timeout_ms);
-        bail!(Unsupported, "process eDMA needs host std support")
+    cfg_select! {
+        feature = "std" => host::wait(id, timeout_ms),
+        _ => {
+            let _ = (id, timeout_ms);
+            bail!(Unsupported, "process eDMA needs host std support")
+        }
     }
 }
 
 #[inline]
 pub(crate) fn terminate(id: u64) -> Result<()> {
-    #[cfg(feature = "std")]
-    {
-        host::terminate(id)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = id;
-        bail!(Unsupported, "process eDMA needs host std support")
+    cfg_select! {
+        feature = "std" => host::terminate(id),
+        _ => {
+            let _ = id;
+            bail!(Unsupported, "process eDMA needs host std support")
+        }
     }
 }
 
 #[inline]
 pub(crate) fn release(id: u64) -> Result<()> {
-    #[cfg(feature = "std")]
-    {
-        host::release(id)
-    }
-    #[cfg(not(feature = "std"))]
-    {
-        let _ = id;
-        bail!(Unsupported, "process eDMA needs host std support")
+    cfg_select! {
+        feature = "std" => host::release(id),
+        _ => {
+            let _ = id;
+            bail!(Unsupported, "process eDMA needs host std support")
+        }
     }
 }

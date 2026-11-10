@@ -1,13 +1,18 @@
-pub use libc::Ioctl;
-
 use crate::{
     fd::{self, AsRawFd},
     result::Result,
 };
 
+/// Darwin takes an `ioctl` request as an `unsigned long`.
+pub type Ioctl = cfg_select! {
+    target_os = "macos" => ::libc::c_ulong,
+    _ => ::libc::Ioctl,
+};
+
 mod sealed {
-    use super::Ioctl;
     use crate::fd::RawFd;
+
+    use super::Ioctl;
 
     trait IoctlArg {}
 

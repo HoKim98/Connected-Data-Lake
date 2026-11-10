@@ -206,12 +206,15 @@ unsafe impl GlobalAlloc for LinuxAllocator {
         let header = unsafe { read_header(pointer) };
         if header.class == LARGE_CLASS {
             // SAFETY: The header retains the exact mmap base and length.
-            let _ = unsafe {
+            let result = unsafe {
                 syscall(
                     MUNMAP,
                     [header.base.expose_provenance(), header.span, 0, 0, 0, 0],
                 )
             };
+            if result != 0 {
+                crate::tracing::warn!("failed to unmap a mapping: {result}");
+            }
         } else {
             // SAFETY: The header retains the originating size class and block.
             unsafe { release_class(header.class, header.base) };
@@ -349,7 +352,10 @@ unsafe fn allocate_mapping(layout: Layout, required: usize) -> *mut u8 {
     let base = mapping.expose_provenance();
     let Some(address) = user_address(base, layout.align()) else {
         // SAFETY: `mapping` and `required` name the just-created mapping.
-        let _ = unsafe { syscall(MUNMAP, [base, required, 0, 0, 0, 0]) };
+        let result = unsafe { syscall(MUNMAP, [base, required, 0, 0, 0, 0]) };
+        if result != 0 {
+            crate::tracing::warn!("failed to unmap a mapping: {result}");
+        }
         return null_mut();
     };
     let user: *mut u8 = ptr::with_exposed_provenance_mut(address);
@@ -392,8 +398,9 @@ unsafe fn map(size: usize) -> *mut u8 {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
+    cfg_select! {
+        target_arch = "x86_64" => {
     let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
     let result: isize;
     // SAFETY: Register assignment follows the Linux x86_64 syscall ABI.
@@ -414,12 +421,11 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     }
     result
 }
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
+        target_arch = "aarch64" => {
     let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
     let result: isize;
-    // SAFETY: Register assignment follows the Linux AArch64 syscall ABI.
+            // SAFETY: Register assignment follows the Linux AArch64 syscall
+            // ABI.
     unsafe {
         ::core::arch::asm!(
             "svc 0",
@@ -435,9 +441,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     }
     result
 }
-
-#[cfg(target_arch = "riscv64")]
-unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
+        target_arch = "riscv64" => {
     let [arg0, arg1, arg2, arg3, arg4, arg5] = arguments;
     let result: isize;
     // SAFETY: Register assignment follows the Linux RISC-V syscall ABI.
@@ -455,6 +459,8 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
         );
     }
     result
+        }
+    }
 }
 
 /// Copies `len` bytes without relying on a C runtime.
@@ -681,8 +687,9 @@ mod tests {
     use alloc::vec::Vec;
     use core::alloc::GlobalAlloc;
 
-    use super::*;
     use crate::primitive::{SplitPrimitive, U64Primitive};
+
+    use super::*;
 
     static ALLOCATOR: LinuxAllocator = LinuxAllocator::new();
 

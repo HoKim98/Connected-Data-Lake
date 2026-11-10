@@ -22,7 +22,11 @@ async fn walk(path: &[u8], hash: &mut Sha256) -> Result<()> {
             "Source symlinks are outside the learning write scope"
         );
         let mut child = path.to_vec();
-        if !child.ends_with(b"/") && !(cfg!(windows) && child.ends_with(b"\\"))
+        if !child.ends_with(b"/")
+            && !cfg_select! {
+                windows => child.ends_with(b"\\"),
+                _ => false,
+            }
         {
             child.push(cfg_select! {
                 windows => b'\\',

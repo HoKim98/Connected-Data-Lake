@@ -11,211 +11,231 @@ use crate::{
     result::Result,
 };
 
+use super::consts;
+
 pub(crate) macro setsockopts {
     ($setsockopt:ident) => {
         // Define well-known values
+        #[cfg(not(target_os = "macos"))]
         static DISABLE: i32 = 0;
         static ENABLE: i32 = 1;
 
         // Enable REUSEADDR
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_REUSEADDR;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_REUSEADDR;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
         // Enable REUSEPORT
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_REUSEPORT;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_REUSEPORT;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
 
         // Configure send/recv buffer size
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_SNDBUF;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_SNDBUF;
             let optval = &(4 * 1048576);
             $setsockopt(level, optname, optval)
         }
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_RCVBUF;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_RCVBUF;
             let optval = &(4 * 1048576);
             $setsockopt(level, optname, optval)
         }
 
         // Enable NODELAY
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_NODELAY;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_NODELAY;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::SOL_TCP;
-            let optname = ::libc::TCP_CORK;
+            let level = consts::SOL_TCP;
+            let optname = consts::TCP_CORK;
             let optval = &DISABLE;
             $setsockopt(level, optname, optval)
         }
 
         // Enable FASTOPEN
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::SOL_TCP;
-            let optname = ::libc::TCP_FASTOPEN;
+            let level = consts::SOL_TCP;
+            let optname = consts::TCP_FASTOPEN;
             let optval = &(32 * 1024);
             $setsockopt(level, optname, optval)
         }
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_FASTOPEN_CONNECT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_FASTOPEN_CONNECT;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
 
         // Enable QUICKACK
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_QUICKACK;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_QUICKACK;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
 
         // Enable KEEPALIVE
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_KEEPALIVE;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_KEEPALIVE;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval)
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPIDLE;
+            let level = consts::IPPROTO_TCP;
+            let optname = cfg_select! {
+                target_os = "macos" => consts::TCP_KEEPALIVE,
+                _ => consts::TCP_KEEPIDLE,
+            };
             let optval = &15;
             $setsockopt(level, optname, optval)
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPCNT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_KEEPCNT;
             let optval = &5;
             $setsockopt(level, optname, optval)
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPINTVL;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_KEEPINTVL;
             let optval = &15;
             $setsockopt(level, optname, optval)
         }
 
         // Configure USER_TIMEOUT
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_USER_TIMEOUT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_USER_TIMEOUT;
             let optval = &(10 * 60 * 1000);
             $setsockopt(level, optname, optval)
         }
     },
     ($setsockopt:ident .await) => {
         // Define well-known values
+        #[cfg(not(target_os = "macos"))]
         static DISABLE: i32 = 0;
         static ENABLE: i32 = 1;
 
         // Enable REUSEADDR
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_REUSEADDR;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_REUSEADDR;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
         // Enable REUSEPORT
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_REUSEPORT;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_REUSEPORT;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
 
         // Configure send/recv buffer size
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_SNDBUF;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_SNDBUF;
             let optval = &(4 * 1048576);
             $setsockopt(level, optname, optval).await?
         }
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_RCVBUF;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_RCVBUF;
             let optval = &(4 * 1048576);
             $setsockopt(level, optname, optval).await?
         }
 
         // Enable NODELAY
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_NODELAY;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_NODELAY;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::SOL_TCP;
-            let optname = ::libc::TCP_CORK;
+            let level = consts::SOL_TCP;
+            let optname = consts::TCP_CORK;
             let optval = &DISABLE;
             $setsockopt(level, optname, optval).await?
         }
 
         // Enable FASTOPEN
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::SOL_TCP;
-            let optname = ::libc::TCP_FASTOPEN;
+            let level = consts::SOL_TCP;
+            let optname = consts::TCP_FASTOPEN;
             let optval = &(32 * 1024);
             $setsockopt(level, optname, optval).await?
         }
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_FASTOPEN_CONNECT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_FASTOPEN_CONNECT;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
 
         // Enable QUICKACK
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_QUICKACK;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_QUICKACK;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
 
         // Enable KEEPALIVE
         {
-            let level = ::libc::SOL_SOCKET;
-            let optname = ::libc::SO_KEEPALIVE;
+            let level = consts::SOL_SOCKET;
+            let optname = consts::SO_KEEPALIVE;
             let optval = &ENABLE;
             $setsockopt(level, optname, optval).await?
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPIDLE;
+            let level = consts::IPPROTO_TCP;
+            let optname = cfg_select! {
+                target_os = "macos" => consts::TCP_KEEPALIVE,
+                _ => consts::TCP_KEEPIDLE,
+            };
             let optval = &15;
             $setsockopt(level, optname, optval).await?
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPCNT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_KEEPCNT;
             let optval = &5;
             $setsockopt(level, optname, optval).await?
         }
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_KEEPINTVL;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_KEEPINTVL;
             let optval = &15;
             $setsockopt(level, optname, optval).await?
         }
 
         // Configure USER_TIMEOUT
+        #[cfg(not(target_os = "macos"))]
         {
-            let level = ::libc::IPPROTO_TCP;
-            let optname = ::libc::TCP_USER_TIMEOUT;
+            let level = consts::IPPROTO_TCP;
+            let optname = consts::TCP_USER_TIMEOUT;
             let optval = &(10 * 60 * 1000);
             $setsockopt(level, optname, optval).await?
         }
@@ -228,17 +248,53 @@ pub(crate) macro setsockopts {
 /// while a `sockaddr` holds the same fact in a `sa_family_t` half that wide.
 /// The narrowing is the whole of what this answers, and a domain the
 /// narrower field cannot hold is refused here rather than stamped in with
-/// its high half gone, which is what a silent cast wrote.
+/// its high half gone, which is what a silent cast wrote. Darwin holds the
+/// family in a one-byte `sa_family_t` beside `sa_len`, so there the domain
+/// narrows to that byte.
 #[inline]
 pub(crate) fn address_family(
     domain: ::libc::c_int,
 ) -> Result<::libc::sa_family_t> {
-    match domain.try_to_u16() {
+    let family = cfg_select! {
+        target_os = "macos" => domain.try_to_u8(),
+        _ => domain.try_to_u16(),
+    };
+    match family {
         Some(family) => Ok(family),
         None => Err(error!(
             InvalidInput,
             "address family beyond a sockaddr: {domain}"
         )),
+    }
+}
+
+/// Puts a new Darwin socket in the state `SOCK_CLOEXEC | SOCK_NONBLOCK` gives
+/// a Linux socket.
+///
+/// Darwin names neither flag, so `FD_CLOEXEC` and `O_NONBLOCK` go on through
+/// `fcntl`, and a failed step closes the socket.
+#[cfg(target_os = "macos")]
+async fn cloexec_nonblock(socket: fd::RawFd) -> Result<fd::RawFd> {
+    let handle = move || unsafe {
+        // SAFETY: Valid parameters
+        match ::libc::fcntl(socket, consts::F_SETFD, consts::FD_CLOEXEC) {
+            -1 => -1,
+            _ => ::libc::fcntl(socket, consts::F_SETFL, consts::O_NONBLOCK),
+        }
+    };
+    match super::asyncify::AsyncifyBuilder::default()
+        .repeat(handle)
+        .return_ok()
+        .block_once()
+    {
+        Ok(()) => Ok(socket),
+        Err(error) => {
+            // Close
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
+            Err(error)
+        }
     }
 }
 
@@ -274,7 +330,7 @@ pub(crate) fn unix_sockaddr(
         CURRENT_GUEST.map_slice_with_ptr(path_ptr.cast::<u8>(), path_len)?
     };
     CStr::from_bytes_with_nul(bytes)?;
-    address.sun_family = address_family(::libc::AF_UNIX)?;
+    address.sun_family = address_family(consts::AF_UNIX)?;
     for (dst, src) in address.sun_path.iter_mut().zip(bytes) {
         *dst = *src as c_char;
     }
@@ -306,12 +362,19 @@ impl fmt::Debug for SocketAddr {
 
 impl SocketAddr {
     #[inline]
-    pub(crate) const fn new(sa: net::SocketAddr, family: u16) -> (Self, usize) {
+    pub(crate) const fn new(
+        sa: net::SocketAddr,
+        family: ::libc::sa_family_t,
+    ) -> (Self, usize) {
         match sa.version {
             net::IpVersion::V4 => {
                 let sa = unsafe { sa.addr.v4 };
                 let addr = SocketAddr {
                     v4: ::libc::sockaddr_in {
+                        #[cfg(target_os = "macos")]
+                        sin_len: size_of::<::libc::sockaddr_in>()
+                            .try_to_u8()
+                            .unwrap(),
                         sin_family: family,
                         sin_port: ::libc::htons(sa.port),
                         sin_addr: ::libc::in_addr {
@@ -343,7 +406,7 @@ impl crate::builtins::socket::Socket for super::Blocking {
             ::libc::accept(fd, address, address_len)
         };
         super::asyncify::AsyncifyBuilder::default()
-            .readiness(fd, ::libc::POLLIN)
+            .readiness(fd, consts::POLLIN)
             .repeat(handle)
             .return_fd()
             .await
@@ -359,10 +422,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_INET;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_STREAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_STREAM
+            }
+        };
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -377,6 +446,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         let setsockopt =
             async |level: i32, name: i32, optval: &i32| -> Result<()> {
@@ -393,7 +466,11 @@ impl crate::builtins::socket::Socket for super::Blocking {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         // Close
-                        let _ = super::pipe::close(socket).await;
+                        if let Err(error) = super::pipe::close(socket).await {
+                            crate::tracing::warn!(
+                                "failed to close a descriptor: {error}"
+                            );
+                        }
                         Err(error)
                     }
                 }
@@ -412,7 +489,9 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -430,10 +509,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_DGRAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_INET;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_DGRAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_DGRAM
+            }
+        };
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -447,6 +532,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         // Bind the socket
         let handle = move || unsafe {
@@ -460,7 +549,9 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -479,10 +570,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         path_len: u64,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_UNIX;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_UNIX;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_STREAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_STREAM
+            }
+        };
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
@@ -494,6 +591,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         // Bind the socket
         let handle = move || unsafe {
@@ -507,7 +608,9 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -525,10 +628,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_INET;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_STREAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_STREAM
+            }
+        };
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -542,6 +651,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         // Connect
         //
@@ -557,14 +670,26 @@ impl crate::builtins::socket::Socket for super::Blocking {
             // SAFETY: Valid parameters
             ::libc::connect(socket, address, addrlen)
         };
+        // Darwin answers the repeated connect of a connected socket with
+        // `EISCONN`, which completes the connect.
+        let handle = cfg_select! {
+            target_os = "macos" => move || match handle() {
+                // SAFETY: libc returns a live thread-local errno pointer.
+                -1 if unsafe { *::libc::__error() } == consts::EISCONN => 0,
+                answer => answer,
+            },
+            _ => handle,
+        };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
-            .readiness(socket, ::libc::POLLOUT)
+            .readiness(socket, consts::POLLOUT)
             .repeat(handle)
             .return_ok()
             .await
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -582,10 +707,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_DGRAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_INET;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_DGRAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_DGRAM
+            }
+        };
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -599,6 +730,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         // Connect
         //
@@ -615,13 +750,15 @@ impl crate::builtins::socket::Socket for super::Blocking {
             ::libc::connect(socket, address, addrlen)
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
-            .readiness(socket, ::libc::POLLOUT)
+            .readiness(socket, consts::POLLOUT)
             .repeat(handle)
             .return_ok()
             .await
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -640,10 +777,16 @@ impl crate::builtins::socket::Socket for super::Blocking {
         path_len: u64,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_UNIX;
-        let ty =
-            ::libc::SOCK_CLOEXEC | ::libc::SOCK_NONBLOCK | ::libc::SOCK_STREAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_UNIX;
+        let ty = cfg_select! {
+            target_os = "macos" => consts::SOCK_STREAM,
+            _ => {
+                consts::SOCK_CLOEXEC
+                    | consts::SOCK_NONBLOCK
+                    | consts::SOCK_STREAM
+            }
+        };
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
@@ -655,6 +798,10 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .return_fd()
             .block_once()?;
+        let socket = cfg_select! {
+            target_os = "macos" => self::cloexec_nonblock(socket).await?,
+            _ => socket,
+        };
 
         // Connect
         let handle = move || unsafe {
@@ -663,13 +810,15 @@ impl crate::builtins::socket::Socket for super::Blocking {
             ::libc::connect(socket, address, addrlen)
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
-            .readiness(socket, ::libc::POLLOUT)
+            .readiness(socket, consts::POLLOUT)
             .repeat(handle)
             .return_ok()
             .await
         {
             // Close
-            let _ = super::pipe::close(socket).await;
+            if let Err(error) = super::pipe::close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -719,13 +868,13 @@ impl crate::builtins::socket::Socket for super::Blocking {
         let handle = move |state: &super::io::AsyncPipeState| {
             let buf = unsafe { dst.byte_add(state.done()) };
             let count = state.remaining();
-            let flags = ::libc::MSG_DONTWAIT;
+            let flags = consts::MSG_DONTWAIT;
             // SAFETY: Valid parameters
             unsafe { ::libc::recv(fd, buf, count, flags) }
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLIN)
+            .readiness(fd, consts::POLLIN)
             .total_bytes(count)
             .repeat(handle)
             .await
@@ -756,13 +905,13 @@ impl crate::builtins::socket::Socket for super::Blocking {
         let handle = move |state: &super::io::AsyncPipeState| {
             let buf = unsafe { src.byte_add(state.done()) };
             let count = state.remaining();
-            let flags = ::libc::MSG_DONTWAIT | ::libc::MSG_NOSIGNAL;
+            let flags = consts::MSG_DONTWAIT | consts::MSG_NOSIGNAL;
             // SAFETY: Valid parameters
             unsafe { ::libc::send(fd, buf, count, flags) }
         };
         super::io::AsyncPipeBuilder::default()
             .nonblock(nonblock)
-            .readiness(fd, ::libc::POLLOUT)
+            .readiness(fd, consts::POLLOUT)
             .total_bytes(count)
             .repeat(handle)
             .await

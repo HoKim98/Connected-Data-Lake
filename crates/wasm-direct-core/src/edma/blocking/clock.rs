@@ -9,6 +9,8 @@ use crate::{
     time::Duration,
 };
 
+use super::consts;
+
 const RANDOM_CHUNK_SIZE: usize = 256;
 
 impl crate::builtins::clock::Clock for super::Blocking {
@@ -57,51 +59,44 @@ where
     Ok(())
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
 fn read_random(dst: &mut [u8]) -> Result<usize> {
-    let ret = unsafe {
-        ::libc::getrandom(dst.as_mut_ptr().cast::<c_void>(), dst.len(), 0)
-    };
-    if ret < 0 {
-        Err(Error::last_os_error())
-    } else {
-        Ok(ret.cast_unsigned())
+    cfg_select! {
+        any(target_os = "android", target_os = "linux") => {
+            let ret = unsafe {
+                ::libc::getrandom(
+                    dst.as_mut_ptr().cast::<c_void>(),
+                    dst.len(),
+                    0,
+                )
+            };
+            if ret < 0 {
+                Err(Error::last_os_error())
+            } else {
+                Ok(ret.cast_unsigned())
+            }
+        }
+        any(
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "haiku",
+            target_os = "macos",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "solaris"
+        ) => {
+            let ret = unsafe {
+                ::libc::getentropy(dst.as_mut_ptr().cast::<c_void>(), dst.len())
+            };
+            if ret < 0 {
+                Err(Error::last_os_error())
+            } else {
+                Ok(dst.len())
+            }
+        }
+        _ => {
+            bail!(Unsupported, "random source unavailable: {} bytes", dst.len())
+        }
     }
-}
-
-#[cfg(any(
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "haiku",
-    target_os = "macos",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "solaris",
-))]
-fn read_random(dst: &mut [u8]) -> Result<usize> {
-    let ret = unsafe {
-        ::libc::getentropy(dst.as_mut_ptr().cast::<c_void>(), dst.len())
-    };
-    if ret < 0 {
-        Err(Error::last_os_error())
-    } else {
-        Ok(dst.len())
-    }
-}
-
-#[cfg(not(any(
-    target_os = "android",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "haiku",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "solaris",
-)))]
-fn read_random(_dst: &mut [u8]) -> Result<usize> {
-    bail!(Unsupported, "random source unavailable")
 }
 
 #[inline]
@@ -128,7 +123,7 @@ pub(crate) unsafe fn fill_random_raw(
 
 #[inline]
 pub(crate) fn wall_clock_now_raw() -> Result<Duration> {
-    let clock_id = ::libc::CLOCK_REALTIME;
+    let clock_id = consts::CLOCK_REALTIME;
     let mut timespec = mem::MaybeUninit::uninit();
     let tp = timespec.as_mut_ptr();
     let handle = move || unsafe {

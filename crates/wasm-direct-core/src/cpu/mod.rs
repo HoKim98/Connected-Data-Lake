@@ -72,6 +72,11 @@ impl CpuSet {
                     _ => Ok(()),
                 }
             }
+            target_os = "macos" => {
+                // Darwin binds no thread to a CPU.
+                let _ = pid;
+                Err(crate::error::ErrorKind::Unsupported.into())
+            }
             _ => {
                 let cpusetsize = size_of::<::libc::cpu_set_t>();
                 // SAFETY: Valid cpuset, and the error is handled
