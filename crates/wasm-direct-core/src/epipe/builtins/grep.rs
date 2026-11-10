@@ -1,8 +1,7 @@
 extern crate alloc;
 
-use core::future::ready;
-
 use alloc::{collections::VecDeque, format, string::String};
+use core::future::ready;
 
 use bytes::{Buf as _, Bytes, BytesMut};
 use regex::bytes::Regex;

@@ -26,3 +26,24 @@ pub(crate) const ATTRIBUTE: usize = 160;
 
 /// The bytes the kernel program-run boundary holds for its packet.
 pub(crate) const PACKET: usize = 16;
+
+/// The C library values the `bpf` system call and its errno answers name.
+#[cfg(target_os = "linux")]
+pub(crate) const EACCES: i32 = 13;
+#[cfg(target_os = "linux")]
+pub(crate) const EINVAL: i32 = 22;
+#[cfg(target_os = "linux")]
+pub(crate) const EPERM: i32 = 1;
+#[cfg(target_os = "linux")]
+pub(crate) const SYS_BPF: c_long = cfg_select! {
+    any(target_arch = "aarch64", target_arch = "riscv64") => 280,
+    _ => 321,
+};
+
+#[cfg(target_os = "linux")]
+const _: () = const {
+    assert!(EACCES == ::libc::EACCES);
+    assert!(EINVAL == ::libc::EINVAL);
+    assert!(EPERM == ::libc::EPERM);
+    assert!(SYS_BPF == ::libc::SYS_bpf);
+};

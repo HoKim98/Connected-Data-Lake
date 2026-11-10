@@ -1,11 +1,13 @@
 //! works::discord_service with the original configured CLI arguments.
 //! Credentials and the journal retain their explicit wasm-direct-fs owner.
 
-use super::*;
 use core::pin::pin;
+
 use wasm_direct_core::futures::future::{Either, select};
 
 use crate::discord::{Bindings, Service};
+
+use super::*;
 
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -30,10 +32,10 @@ pub(super) async fn run(
     let mut intents = None;
     let mut options = arguments[4..].iter();
     while let Some(option) = options.next() {
-        match option.as_str() {
-            "--probe" if !probe => probe = true,
-            "--control-stdin" if !controlled => controlled = true,
-            "--intents" if intents.is_none() => {
+        match Flag::of(option) {
+            Some(Flag::Probe) if !probe => probe = true,
+            Some(Flag::ControlStdin) if !controlled => controlled = true,
+            Some(Flag::Intents) if intents.is_none() => {
                 intents = Some(
                     options
                         .next()
@@ -106,6 +108,26 @@ pub(super) async fn run(
             service.stop();
             let closed = running.await;
             result.and(closed)
+        }
+    }
+}
+
+/// An option of the Discord command.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Flag {
+    Probe,
+    ControlStdin,
+    Intents,
+}
+
+impl Flag {
+    /// The option `option` names.
+    fn of(option: &str) -> Option<Self> {
+        match option {
+            "--probe" => Some(Self::Probe),
+            "--control-stdin" => Some(Self::ControlStdin),
+            "--intents" => Some(Self::Intents),
+            _ => None,
         }
     }
 }

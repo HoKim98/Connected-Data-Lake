@@ -63,7 +63,7 @@ impl<T: Real> Elementary for T {
     }
 }
 
-#[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
 impl Elementary for f32 {
     fn exp(self) -> f32 {
         polyasm_plugin_math::__exp_f32(self)
@@ -74,7 +74,7 @@ impl Elementary for f32 {
     }
 }
 
-#[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
 impl Elementary for f64 {
     fn exp(self) -> f64 {
         polyasm_plugin_math::__exp_f64(self)
@@ -269,6 +269,10 @@ fn logarithm(mut value: f32) -> f64 {
     F64_TWO * sum + f64::from(exponent) * ELEMENTARY_LN_2
 }
 
+#[cfg(not(all(
+    not(feature = "polyasm-portable-math"),
+    target_abi = "polyasm"
+)))]
 fn reduced(angle: f32) -> (usize, f64) {
     if f64::from(angle) <= ELEMENTARY_QUARTER_PI {
         return (ZERO, f64::from(angle));
@@ -444,39 +448,50 @@ impl Math for Portable {
     }
 
     fn sin_cos(&mut self, angle: f32) -> (f32, f32) {
-        if !angle.is_finite() {
-            return (f32::NAN, f32::NAN);
+        cfg_select! {
+            all(
+                not(feature = "polyasm-portable-math"),
+                target_abi = "polyasm"
+            ) => {
+                let sine = polyasm_plugin_math::__sin_f32(angle);
+                (sine, polyasm_plugin_math::__cos_f32(angle))
+            }
+            _ => {
+                if !angle.is_finite() {
+                    return (f32::NAN, f32::NAN);
+                }
+                if angle == F32_ZERO {
+                    return (angle, F32_ONE);
+                }
+                let (quadrant, value) = reduced(angle.abs());
+                let square = -value * value;
+                let mut sine = value;
+                let mut cosine = F64_ONE;
+                let mut sin_term = value;
+                let mut cos_term = F64_ONE;
+                for index in ONE..ELEMENTARY_TRIG_TERMS {
+                    let twice = index + index;
+                    sin_term *= square / (twice * (twice + ONE)) as f64;
+                    cos_term *= square / (twice * (twice - ONE)) as f64;
+                    sine += sin_term;
+                    cosine += cos_term;
+                }
+                let (sine, cosine) = match quadrant {
+                    ZERO => (sine, cosine),
+                    ONE => (cosine, -sine),
+                    MATRIX_RANK => (-sine, -cosine),
+                    _ => (-cosine, sine),
+                };
+                (
+                    if angle.is_sign_negative() {
+                        -sine as f32
+                    } else {
+                        sine as f32
+                    },
+                    cosine as f32,
+                )
+            }
         }
-        if angle == F32_ZERO {
-            return (angle, F32_ONE);
-        }
-        let (quadrant, value) = reduced(angle.abs());
-        let square = -value * value;
-        let mut sine = value;
-        let mut cosine = F64_ONE;
-        let mut sin_term = value;
-        let mut cos_term = F64_ONE;
-        for index in ONE..ELEMENTARY_TRIG_TERMS {
-            let twice = index + index;
-            sin_term *= square / (twice * (twice + ONE)) as f64;
-            cos_term *= square / (twice * (twice - ONE)) as f64;
-            sine += sin_term;
-            cosine += cos_term;
-        }
-        let (sine, cosine) = match quadrant {
-            ZERO => (sine, cosine),
-            ONE => (cosine, -sine),
-            MATRIX_RANK => (-sine, -cosine),
-            _ => (-cosine, sine),
-        };
-        (
-            if angle.is_sign_negative() {
-                -sine as f32
-            } else {
-                sine as f32
-            },
-            cosine as f32,
-        )
     }
 
     fn sqrt(&mut self, value: f32) -> f32 {

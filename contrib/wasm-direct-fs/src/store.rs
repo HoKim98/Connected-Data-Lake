@@ -314,7 +314,11 @@ impl Store {
         let area = String::from(area);
         self.run(move |fs| async move {
             let published = fs.publish_rows(&area, &columns).await;
-            let _ = fs.flush().await;
+            if let Err(error) = fs.flush().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to flush the store: {error}"
+                );
+            }
             published
         })
     }

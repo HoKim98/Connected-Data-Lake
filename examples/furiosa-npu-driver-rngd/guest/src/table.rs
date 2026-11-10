@@ -6,11 +6,12 @@
 //! it. The directory spans one PCI segment's function space (256 buses, 32
 //! devices, 8 functions), so a host binds every function it carries.
 
-use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGES};
-pub use crate::consts::table::{PAGE, SPAN};
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
+
+use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGES};
+pub use crate::consts::table::{PAGE, SPAN};
 
 // The kernel half supplies zeroed pages and takes them back
 // (`kvzalloc`/`kvfree` in `kmod/pdma_user.c`).

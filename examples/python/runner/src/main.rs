@@ -157,7 +157,11 @@ struct Gateway {
 impl Drop for Gateway {
     fn drop(&mut self) {
         if let Ok(pid) = i32::try_from(self.child.id()) {
-            let _ = kill(Pid::from_raw(pid), Signal::SIGINT);
+            if let Err(error) = kill(Pid::from_raw(pid), Signal::SIGINT) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to interrupt the gateway: {error}"
+                );
+            }
         }
         let began = Instant::now();
         while began.elapsed() < consts::GATEWAY_GRACE {
@@ -166,8 +170,16 @@ impl Drop for Gateway {
             }
             thread::sleep(consts::GATEWAY_POLL);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(error) = self.child.kill() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to kill the gateway: {error}"
+            );
+        }
+        if let Err(error) = self.child.wait() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to wait for the gateway: {error}"
+            );
+        }
     }
 }
 

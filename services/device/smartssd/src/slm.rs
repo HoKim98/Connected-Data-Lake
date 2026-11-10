@@ -4,15 +4,14 @@ use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-use crate::{
-    Memory,
-    wire::{Command, Completion, Status, u32_at, u64_at},
-};
-
 use crate::consts::slm::{
     ADDRESS, COPY_LIMIT, FAST_COPY, FORMAT, OVERLAP, UNREACHABLE,
 };
 pub use crate::consts::slm::{COPY_BYTES, COPY_RANGES, CSI};
+use crate::{
+    Memory,
+    wire::{Command, Completion, Status, u32_at, u64_at},
+};
 
 pub struct Namespace {
     id: u32,

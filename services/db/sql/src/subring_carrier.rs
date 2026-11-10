@@ -1,10 +1,11 @@
-use crate::subring::{Arena, DeviceBuffer, RingError};
 use alloc::rc::Rc;
 use core::cell::Cell;
+
 use portable_atomic::{AtomicU64, Ordering};
 use wasm_direct_core::primitive::U64Primitive;
 
 use crate::consts::subring_carrier::{CLOSING, DATA, FORMAT, PREFIX, STRIDE};
+use crate::subring::{Arena, DeviceBuffer, RingError};
 
 /// Answers the atomic word `offset` bytes past `base`, in the byte order
 /// the shared mapping holds.

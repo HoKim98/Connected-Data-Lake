@@ -49,6 +49,7 @@ use ::alloc::{
     borrow::Cow, collections::BTreeMap, string::ToString, vec, vec::Vec,
 };
 use ::core::{iter::once, mem::take};
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -61,7 +62,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, SplitPrimitive},
 };
 
-use crate::{
+use self::{
     consts::{
         ACCELERATES, DEMANDS, EXCHANGE, EXTENSIONS, GLOBALS, MEMORY, REGION,
         SPELLS, TASK,

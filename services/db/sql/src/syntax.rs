@@ -5,14 +5,14 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use serde::{Deserialize, Serialize};
 
-use crate::model::{Column, SqlError, SqlResult};
+use serde::{Deserialize, Serialize};
 
 pub use crate::consts::syntax::{
     MAX_SQL_BYTES, MAX_SQL_COMPLEXITY, MAX_SQL_NESTING, MAX_SQL_PARAMETERS,
     MAX_SQL_STATEMENTS, MAX_SQL_TOKENS,
 };
+use crate::model::{Column, SqlError, SqlResult};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DataType {
@@ -528,6 +528,26 @@ pub enum Statement {
         query: Query,
         analyze: bool,
     },
+}
+
+/// A function whose arguments take keyword syntax.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Special {
+    Extract,
+    Position,
+    Substring,
+}
+
+impl Special {
+    /// The function the lowercase name `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "extract" => Some(Self::Extract),
+            "position" => Some(Self::Position),
+            "substring" => Some(Self::Substring),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1382,16 +1402,17 @@ impl Parser {
         }
         let mut args = Vec::new();
         if !self.eat_symbol(')') {
-            if !quoted && name == "extract" {
+            let special = Special::of(&name).filter(|_| !quoted);
+            if special == Some(Special::Extract) {
                 let field = self.identifier()?;
                 self.expect_keyword("from")?;
                 args.push(Expr::String(field));
                 args.push(self.expr()?);
-            } else if !quoted && name == "position" {
+            } else if special == Some(Special::Position) {
                 args.push(self.expr_bp(5)?);
                 self.expect_keyword("in")?;
                 args.push(self.expr()?);
-            } else if !quoted && name == "substring" {
+            } else if special == Some(Special::Substring) {
                 args.push(self.expr()?);
                 if self.eat_keyword("from") {
                     args.push(self.expr()?);
@@ -3268,7 +3289,7 @@ pub fn render_expr(expr: &Expr) -> String {
                 .contains(&name.as_str())
             {
                 name.to_ascii_uppercase()
-            } else if name == "extract"
+            } else if Special::of(name) == Some(Special::Extract)
                 && !*distinct
                 && args.len() == 2
                 && matches!(&args[0], Expr::String(_))
@@ -3281,13 +3302,16 @@ pub fn render_expr(expr: &Expr) -> String {
                     quoted_identifier(field),
                     render_expr(&args[1])
                 )
-            } else if name == "position" && !*distinct && args.len() == 2 {
+            } else if Special::of(name) == Some(Special::Position)
+                && !*distinct
+                && args.len() == 2
+            {
                 format!(
                     "POSITION({} IN {})",
                     render_expr(&args[0]),
                     render_expr(&args[1])
                 )
-            } else if name == "substring"
+            } else if Special::of(name) == Some(Special::Substring)
                 && !*distinct
                 && (args.len() == 2 || args.len() == 3)
             {

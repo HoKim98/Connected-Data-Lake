@@ -127,11 +127,12 @@ mod run {
     };
     use wasm_direct_fs::Filesystem;
 
-    use super::{Imported, Projected, Projection, Request};
     use crate::{
         column,
         consts::{BATCH_ROWS, IMPORT_MINIMUM, IMPORT_SEQUENCE},
     };
+
+    use super::{Imported, Projected, Projection, Request};
 
     /// Answers the result of one Arrow or Parquet call.
     fn columnar<T, E: Display>(

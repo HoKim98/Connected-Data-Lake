@@ -5,14 +5,11 @@ use crate::m_fixed::Fixed;
 use crate::p_map::teleport_move;
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
-use crate::p_tick::ThinkerPayload;
-
 use crate::p_mobj::MobjType;
 use crate::p_mobj::ThinkerFn;
 use crate::p_mobj::spawn_mobj;
-
 use crate::p_setup::LineId;
-
+use crate::p_tick::ThinkerPayload;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;

@@ -11,8 +11,9 @@ use alloc::{
     vec::Vec,
 };
 
-use super::Response;
 use crate::consts::client::meter::{HEAD_MAX, LINE_MAX};
+
+use super::Response;
 
 /// How the body after the head is delimited.
 #[derive(Copy, Clone)]

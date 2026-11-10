@@ -5,8 +5,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Context, Result, bail, ensure};
 use core::{cell::Cell, pin::pin, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use wasm_direct_core::{
@@ -16,7 +17,6 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::Filesystem;
 
-use super::{Binding, Dispatch, Email, Inbox, authentication};
 use crate::{
     Outcome, Request,
     channel::{Channel, Identity, Outgoing},
@@ -28,6 +28,8 @@ use crate::{
     settings::Settings,
     storage,
 };
+
+use super::{Binding, Dispatch, Email, Inbox, authentication};
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -96,7 +98,6 @@ impl Service {
                 .await?;
         Self::open_at(subject, channel, bindings).await
     }
-
 
     async fn open_at(
         subject: &str,

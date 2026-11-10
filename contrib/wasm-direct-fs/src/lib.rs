@@ -58,8 +58,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::TAIL;
-pub use crate::{
+use self::consts::TAIL;
+pub use self::{
     clock::hex,
     host::{read_host, write_host},
     key::ContentKey,
@@ -68,7 +68,7 @@ pub use crate::{
     rows::{Values, encode_rows},
     side::Ordered,
 };
-use crate::{
+use self::{
     lock::Lock,
     parquet::Extents,
     stats::{Event, Outcome},
@@ -189,7 +189,10 @@ impl Filesystem {
     pub async fn close_memory(&self) -> Result<()> {
         if let Some(client) = self.memory_client() {
             client
-                .call(json!({"operation":"close"}), Vec::new())
+                .call(
+                    json!({"operation":memory::Operation::Close.name()}),
+                    Vec::new(),
+                )
                 .await?;
         }
         Ok(())
@@ -201,7 +204,7 @@ impl Filesystem {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
             client
-                .call(json!({"operation":"mkdir","name":name}), Vec::new())
+                .call(json!({"operation":memory::Operation::Mkdir.name(),"name":name}), Vec::new())
                 .await?;
             return Ok(());
         }
@@ -214,7 +217,7 @@ impl Filesystem {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
             let reply = client
-                .call(json!({"operation":"directory","name":name}), Vec::new())
+                .call(json!({"operation":memory::Operation::Directory.name(),"name":name}), Vec::new())
                 .await?;
             return Ok(reply.value == true);
         }
@@ -394,7 +397,7 @@ impl Filesystem {
     ) -> Result<Vec<(String, bool)>> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            let reply = client.call(json!({"operation":"list","name":layout::directory(directory)?}), Vec::new()).await?;
+            let reply = client.call(json!({"operation":memory::Operation::List.name(),"name":layout::directory(directory)?}), Vec::new()).await?;
             return Ok(serde_json::from_value(reply.value)?);
         }
         let started = clock::micros().await?;
@@ -550,7 +553,7 @@ impl Filesystem {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
             let reply = client
-                .call(json!({"operation":"object","key":key}), Vec::new())
+                .call(json!({"operation":memory::Operation::Object.name(),"key":key}), Vec::new())
                 .await?;
             for part in reply.data.chunks(object::PART as usize) {
                 visit(part)?;
@@ -667,7 +670,7 @@ impl Filesystem {
     ) -> Result<Vec<u8>> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            let reply = client.call(json!({"operation":"read","name":layout::file(name)?,"offset":offset,"length":length}), Vec::new()).await?;
+            let reply = client.call(json!({"operation":memory::Operation::Read.name(),"name":layout::file(name)?,"offset":offset,"length":length}), Vec::new()).await?;
             note.object = reply.value["object"]
                 .as_str()
                 .ok_or(wasm_direct_core::error::ErrorKind::InvalidData)?
@@ -734,7 +737,7 @@ impl Filesystem {
         if let Some(client) = self.memory_client() {
             let reply = client
                 .call(
-                    json!({"operation":"read","name":layout::file(name)?}),
+                    json!({"operation":memory::Operation::Read.name(),"name":layout::file(name)?}),
                     Vec::new(),
                 )
                 .await?;
@@ -885,7 +888,7 @@ impl Filesystem {
     ) -> Result<u64> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            let reply = client.call(json!({"operation":"object","key":key,"offset":offset,"length":length}), Vec::new()).await?;
+            let reply = client.call(json!({"operation":memory::Operation::Object.name(),"key":key,"offset":offset,"length":length}), Vec::new()).await?;
             let length = size(&reply.data);
             buffer.extend_from_slice(&reply.data);
             return Ok(length);
@@ -932,7 +935,7 @@ impl Filesystem {
     ) -> Result<Value> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            let reply = client.call(json!({"operation":"write","name":layout::file(name)?,"conditional":expected.is_some(),"expected":expected.flatten()}), bytes.to_vec()).await?;
+            let reply = client.call(json!({"operation":memory::Operation::Write.name(),"name":layout::file(name)?,"conditional":expected.is_some(),"expected":expected.flatten()}), bytes.to_vec()).await?;
             return Ok(reply.value);
         }
         let started = clock::micros().await?;
@@ -1000,7 +1003,7 @@ impl Filesystem {
                 data.extend_from_slice(bytes);
             }
             let reply = client
-                .call(json!({"operation":"batch","entries":entries}), data)
+                .call(json!({"operation":memory::Operation::Batch.name(),"entries":entries}), data)
                 .await?;
             return Ok(serde_json::from_value(reply.value)?);
         }
@@ -1112,7 +1115,7 @@ impl Filesystem {
     ) -> Result<()> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            client.call(json!({"operation":"rename","name":layout::file(from)?,"destination":layout::file(to)?}), Vec::new()).await?;
+            client.call(json!({"operation":memory::Operation::Rename.name(),"name":layout::file(from)?,"destination":layout::file(to)?}), Vec::new()).await?;
             return Ok(());
         }
         let from = layout::file(from)?;
@@ -1129,7 +1132,11 @@ impl Filesystem {
             match Lock::directory(&parents[1]).await {
                 Ok(lock) => Some(lock),
                 Err(error) => {
-                    let _ = first.release().await;
+                    if let Err(error) = first.release().await {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to release a lock: {error}"
+                        );
+                    }
                     return Err(error);
                 }
             }
@@ -1197,7 +1204,7 @@ impl Filesystem {
     ) -> Result<()> {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
-            client.call(json!({"operation":"delete","name":layout::file(name)?,"expected":expected}), Vec::new()).await?;
+            client.call(json!({"operation":memory::Operation::Delete.name(),"name":layout::file(name)?,"expected":expected}), Vec::new()).await?;
             return Ok(());
         }
         let name = layout::file(name)?;
@@ -1291,7 +1298,10 @@ impl Filesystem {
         #[cfg(feature = "memory")]
         if let Some(client) = self.memory_client() {
             return Ok(client
-                .call(json!({"operation":"collect"}), Vec::new())
+                .call(
+                    json!({"operation":memory::Operation::Collect.name()}),
+                    Vec::new(),
+                )
                 .await?
                 .value);
         }

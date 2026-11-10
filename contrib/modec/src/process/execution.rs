@@ -1,17 +1,20 @@
 //! Desktop/modec/src/router.rs::commercial and execution, using the owned
 //! process service and the response engine's durable async trace interface.
 
-use super::{Client, Command, Plan, Receiver, Scratch};
-use crate::{
-    config::Stage, model::Budget, response::Trace, schema::validate_value,
-};
 use alloc::{
     format,
     string::{String, ToString},
     vec::Vec,
 };
+
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+
+use crate::{
+    config::Stage, model::Budget, response::Trace, schema::validate_value,
+};
+
+use super::{Client, Command, Plan, Receiver, Scratch};
 
 pub struct CommercialResult {
     pub value: Value,
@@ -35,19 +38,22 @@ impl Invocation {
     pub(super) async fn prepare(&self, scratch: &Scratch) -> Result<Command> {
         let stage = &self.stage;
         let context = &self.context;
-        #[cfg(not(windows))]
-        let filename = stage.endpoint.rsplit('/').next().unwrap_or("");
-        #[cfg(not(windows))]
-        ensure!(
-            stage.endpoint.starts_with('/')
-                && (filename == ".exe" || !filename.ends_with(".exe")),
-            "Execution endpoint must be the authenticated Linux CLI"
-        );
-        #[cfg(windows)]
-        ensure!(
-            super::windows::absolute(&stage.endpoint),
-            "Execution endpoint must be an absolute native CLI path"
-        );
+        cfg_select! {
+            windows => {
+                ensure!(
+                    super::windows::absolute(&stage.endpoint),
+                    "Execution endpoint must be an absolute native CLI path"
+                );
+            }
+            _ => {
+                let filename = stage.endpoint.rsplit('/').next().unwrap_or("");
+                ensure!(
+                    stage.endpoint.starts_with('/')
+                        && (filename == ".exe" || !filename.ends_with(".exe")),
+                    "Execution endpoint must be the authenticated Linux CLI"
+                );
+            }
+        }
         let schema_path = scratch.file("wire-schema")?;
         scratch
             .write("wire-schema", &serde_json::to_vec(&self.schema)?)
@@ -122,16 +128,20 @@ impl Invocation {
                     .context("Safe-tool server program required")?,
                 context,
             )?;
-            #[cfg(not(windows))]
-            ensure!(
-                program.starts_with('/'),
-                "Safe-tool server program must be absolute"
-            );
-            #[cfg(windows)]
-            ensure!(
-                super::windows::absolute(&program),
-                "Safe-tool server program must be absolute"
-            );
+            cfg_select! {
+                windows => {
+                    ensure!(
+                        super::windows::absolute(&program),
+                        "Safe-tool server program must be absolute"
+                    );
+                }
+                _ => {
+                    ensure!(
+                        program.starts_with('/'),
+                        "Safe-tool server program must be absolute"
+                    );
+                }
+            }
             let binding =
                 json!({"request":context["request"],"read_only":self.readonly});
             scratch

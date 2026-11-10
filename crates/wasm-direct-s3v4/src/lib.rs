@@ -16,7 +16,7 @@ use ring::digest;
 use wasm_direct_core::{error::bail, result::Result};
 use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
-use crate::consts::{
+use self::consts::{
     ALGORITHM, AUTHORIZATION_PREFIX, EMPTY_PAYLOAD_SHA256,
     HEADER_AUTHORIZATION, LONG_DATETIME, TERMINAL,
 };

@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 pub use crate::consts::hu_lib::HU_MAXLINELENGTH;
 use crate::doomdef::SCREENWIDTH;
 use crate::game_state::GameState;
@@ -8,7 +10,6 @@ use crate::r_draw::video_erase;
 use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch_direct;
-use alloc::string::String;
 #[derive(Clone)]
 pub struct HuTextLine {
     pub x: i32,

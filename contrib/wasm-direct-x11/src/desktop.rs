@@ -3,6 +3,7 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 use core::net::SocketAddr;
+
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
 use crate::{

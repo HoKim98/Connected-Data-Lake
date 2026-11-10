@@ -2,6 +2,9 @@
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
+/// The version of the RFC 8601 header fields and methods this reader takes.
+const VERSION: &str = "1";
+
 #[derive(PartialEq)]
 enum Token {
     Word(String),
@@ -85,7 +88,7 @@ pub fn verified(results: &[String], service: &str, sender: &str) -> bool {
         return false;
     }
     if first.len() == 2
-        && !matches!(&first[1], Token::Word(version) if version == "1")
+        && !matches!(&first[1], Token::Word(version) if version == VERSION)
     {
         return false;
     }
@@ -104,8 +107,9 @@ pub fn verified(results: &[String], service: &str, sender: &str) -> bool {
         else {
             return false;
         };
-        let (method, version) = method.split_once('/').unwrap_or((method, "1"));
-        if version != "1" {
+        let (method, version) =
+            method.split_once('/').unwrap_or((method, VERSION));
+        if version != VERSION {
             return false;
         }
         let method = method.to_ascii_lowercase();

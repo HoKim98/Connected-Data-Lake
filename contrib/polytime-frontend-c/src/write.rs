@@ -1,6 +1,8 @@
 //! The target direction: PolyASM IR written as one unit of C, in the spelling
 //! the source direction reads.
 
+use ::std::collections::BTreeSet;
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -8,7 +10,6 @@ use ::polytime_core::{
         Register, Type, Unary, Value,
     },
 };
-use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::bail;
 
 use crate::consts::PRELUDE;

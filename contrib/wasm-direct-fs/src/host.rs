@@ -351,7 +351,13 @@ pub(crate) async fn import(
     }
     if remove {
         for directory in visited.iter().rev() {
-            let _ = builtins::fs::rmdir(&layout::path(directory)?).await;
+            if let Err(error) =
+                builtins::fs::rmdir(&layout::path(directory)?).await
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove a directory: {error}"
+                );
+            }
         }
     }
     Ok(tally)
@@ -389,7 +395,12 @@ async fn export_file(root: &str, name: &str, destination: &str) -> Result<u64> {
         }
     };
     if let Err(error) = copied {
-        let _ = builtins::fs::unlink(&layout::path(&staged)?).await;
+        if let Err(error) = builtins::fs::unlink(&layout::path(&staged)?).await
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a staged file: {error}"
+            );
+        }
         return Err(error);
     }
     object::publish(&staged, destination).await?;

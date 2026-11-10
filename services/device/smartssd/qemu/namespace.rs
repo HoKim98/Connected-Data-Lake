@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Durable namespace allocation and controller attachment under QEMU's BQL.
 
-use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
-use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
     collections::BTreeSet,
     ffi::CString,
@@ -13,6 +11,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
+use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 const INTERNAL: u16 = 0x4006;
 const INVALID_NSID: u16 = 0x400b;
@@ -845,7 +846,14 @@ pub(crate) unsafe fn command(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> u16 {
         store.busy = true;
         drop(stores);
         if materialize(n, &path, &entry).is_err() {
-            let _ = fs::remove_file(path);
+            if let Err(error) = fs::remove_file(path) {
+                if dispatch::tracing() {
+                    ffi::qemu_log(
+                        c"pci_nvme_sigbpf_namespace event=remove errno=%d\n".as_ptr(),
+                        error.raw_os_error().unwrap_or(0),
+                    );
+                }
+            }
             STORES
                 .lock()
                 .unwrap()

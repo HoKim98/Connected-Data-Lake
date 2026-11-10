@@ -1,17 +1,22 @@
+use alloc::string::ToString;
+
 use crate::am_map::am_stop;
+pub use crate::consts::p_inter::{
+    BASETHRESHOLD, BONUSADD, DEH_BLUE_ARMOR_CLASS, DEH_GREEN_ARMOR_CLASS,
+    DEH_MAX_ARMOR, DEH_MAX_HEALTH, DEH_MAX_SOULSPHERE, DEH_MEGASPHERE_HEALTH,
+    DEH_SOULSPHERE_HEALTH, INFRATICS, INVISTICS, INVULNTICS, IRONTICS,
+    MAXHEALTH, NUMCARDS,
+};
 use crate::d_items::WEAPONINFO;
 use crate::d_mode::SkillType;
 use crate::d_mode::{GameMode, GameVersion};
 use crate::d_player::CheatFlags;
 use crate::d_player::PowerType;
 use crate::d_player::WeaponType;
-use crate::enum_array::{ArrayIndex, EnumArray};
-use crate::g_game::GGameState;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::PMobjState;
-
 use crate::d_player::{AmmoType, NUMAMMO, ammotype_from_raw};
 use crate::d_player::{Player, PlayerId, PlayerState};
+use crate::enum_array::{ArrayIndex, EnumArray};
+use crate::g_game::GGameState;
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::info::StateId;
@@ -19,17 +24,11 @@ use crate::m_fixed::FRACUNIT;
 use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
+use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
-use alloc::string::ToString;
-
-pub use crate::consts::p_inter::{
-    BASETHRESHOLD, BONUSADD, DEH_BLUE_ARMOR_CLASS, DEH_GREEN_ARMOR_CLASS,
-    DEH_MAX_ARMOR, DEH_MAX_HEALTH, DEH_MAX_SOULSPHERE, DEH_MEGASPHERE_HEALTH,
-    DEH_SOULSPHERE_HEALTH, INFRATICS, INVISTICS, INVULNTICS, IRONTICS,
-    MAXHEALTH, NUMCARDS,
-};
 use crate::p_mobj::MobjType;
 use crate::p_mobj::ONFLOORZ;
+use crate::p_mobj::PMobjState;
 use crate::p_mobj::SpriteNum;
 use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;

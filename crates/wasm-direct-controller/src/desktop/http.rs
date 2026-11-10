@@ -315,10 +315,10 @@ impl Sessions {
         let relay = Self {
             commands: access.commands,
         };
-        #[cfg(not(windows))]
-        let mut connection = Client::accepted(fd);
-        #[cfg(windows)]
-        let mut connection = Client::accepted(fd).await?;
+        let mut connection = cfg_select! {
+            windows => Client::accepted(fd).await?,
+            _ => Client::accepted(fd),
+        };
         let answer = async {
             let (mut receiver, sender) = connection.split();
             let first = receiver
@@ -336,14 +336,16 @@ impl Sessions {
             if viewer && value["secret"].is_null() {
                 let token = value["token"].as_str().unwrap_or_default();
                 // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며"
-                #[cfg(feature = "accounts")]
-                let user = if let Some(authentication) = authentication {
-                    authentication.authenticate(token).await?
-                } else {
-                    auth::authenticate(&settings.config, token).await?
+                let user = cfg_select! {
+                    feature = "accounts" => {
+                        if let Some(authentication) = authentication {
+                            authentication.authenticate(token).await?
+                        } else {
+                            auth::authenticate(&settings.config, token).await?
+                        }
+                    },
+                    _ => auth::authenticate(&settings.config, token).await?,
                 };
-                #[cfg(not(feature = "accounts"))]
-                let user = auth::authenticate(&settings.config, token).await?;
                 if user.sub != access.owner {
                     bail!(PermissionDenied, "desktop owner mismatch")
                 }

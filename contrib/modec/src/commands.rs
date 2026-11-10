@@ -27,12 +27,13 @@ use crate::{
     process::Manager,
     response::Model,
     router::Router,
+    routing_update::Level,
     safe_tools::{self, Binding, Frames},
     settings::Settings,
 };
 
 mod configured;
-pub use configured::configured;
+pub use self::configured::configured;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,8 +155,12 @@ pub async fn run(
     name: &str,
     files: Option<(&str, &str)>,
 ) -> wasm_direct_core::result::Result<()> {
+    let command = Command::of(name);
     if let Some((session, binding)) = files {
-        if matches!(name, "safe-server" | "safe-server-inherited") {
+        if matches!(
+            command,
+            Some(Command::SafeServer | Command::SafeServerInherited)
+        ) {
             return safe_server_files(session, binding).await;
         }
         wasm_direct_core::error::bail!(
@@ -163,43 +168,105 @@ pub async fn run(
             "Session and binding files require safe-server"
         );
     }
-    match name {
-        #[cfg(all(feature = "archive-host", any(unix, windows)))]
-        "archive-codec" => crate::archive::serve().await,
-        #[cfg(all(feature = "archive-host", any(unix, windows)))]
-        "files-codec" => crate::files::serve().await,
-        #[cfg(all(feature = "archive-host", windows))]
-        "files-runtime-import" => files_runtime_import().await,
-        "files" => file_command().await,
-        "mail" => mail_command().await,
-        "route-verify" => route_verify().await,
-        "route-update" => route_update().await,
-        "route-report" => route_report().await,
-        "config-export" => config_export().await,
-        "validate" => validate().await,
-        "route" => route().await,
-        "acknowledge" => acknowledge().await,
-        "safe-server" => safe_server().await,
-        "safe-server-inherited" => {
-            // Open native Windows bindings through eDMA in this process.
-            // A parent handle belongs to that parent's completion port.
-            #[cfg(windows)]
-            wasm_direct_core::error::bail!(
-                InvalidInput,
-                "Native session and binding files required"
-            );
-            #[cfg(not(windows))]
-            safe_server_inherited().await
-        }
-        "safe-tool" => safe_tool().await,
-        "retry" => retry().await,
-        "events" => events().await,
-        "registry" => registry().await,
-        "probe" => probe().await,
-        _ => wasm_direct_core::error::bail!(
+    let Some(command) = command else {
+        wasm_direct_core::error::bail!(
             InvalidInput,
             "Unknown modec command: {name}"
-        ),
+        );
+    };
+    match command {
+        #[cfg(all(any(unix, windows), feature = "archive-host"))]
+        Command::ArchiveCodec => crate::archive::serve().await,
+        #[cfg(all(any(unix, windows), feature = "archive-host"))]
+        Command::FilesCodec => crate::files::serve().await,
+        #[cfg(all(feature = "archive-host", windows))]
+        Command::FilesRuntimeImport => files_runtime_import().await,
+        Command::Files => file_command().await,
+        Command::Mail => mail_command().await,
+        Command::RouteCheck => route_verify().await,
+        Command::RouteUpdate => route_update().await,
+        Command::RouteReport => route_report().await,
+        Command::ConfigExport => config_export().await,
+        Command::Compile => validate().await,
+        Command::Route => route().await,
+        Command::Acknowledge => acknowledge().await,
+        Command::SafeServer => safe_server().await,
+        Command::SafeServerInherited => {
+            // Open native Windows bindings through eDMA in this process.
+            // A parent handle belongs to that parent's completion port.
+            cfg_select! {
+                windows => {
+                    wasm_direct_core::error::bail!(
+                        InvalidInput,
+                        "Native session and binding files required"
+                    );
+                }
+                _ => safe_server_inherited().await,
+            }
+        }
+        Command::SafeTool => safe_tool().await,
+        Command::Retry => retry().await,
+        Command::Events => events().await,
+        Command::Registry => registry().await,
+        Command::Probe => probe().await,
+    }
+}
+
+/// A modec command.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Command {
+    #[cfg(all(any(unix, windows), feature = "archive-host"))]
+    ArchiveCodec,
+    #[cfg(all(any(unix, windows), feature = "archive-host"))]
+    FilesCodec,
+    #[cfg(all(feature = "archive-host", windows))]
+    FilesRuntimeImport,
+    Files,
+    Mail,
+    RouteCheck,
+    RouteUpdate,
+    RouteReport,
+    ConfigExport,
+    Compile,
+    Route,
+    Acknowledge,
+    SafeServer,
+    SafeServerInherited,
+    SafeTool,
+    Retry,
+    Events,
+    Registry,
+    Probe,
+}
+
+impl Command {
+    /// The command `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            #[cfg(all(any(unix, windows), feature = "archive-host"))]
+            "archive-codec" => Some(Self::ArchiveCodec),
+            #[cfg(all(any(unix, windows), feature = "archive-host"))]
+            "files-codec" => Some(Self::FilesCodec),
+            #[cfg(all(feature = "archive-host", windows))]
+            "files-runtime-import" => Some(Self::FilesRuntimeImport),
+            "files" => Some(Self::Files),
+            "mail" => Some(Self::Mail),
+            "route-verify" => Some(Self::RouteCheck),
+            "route-update" => Some(Self::RouteUpdate),
+            "route-report" => Some(Self::RouteReport),
+            "config-export" => Some(Self::ConfigExport),
+            "validate" => Some(Self::Compile),
+            "route" => Some(Self::Route),
+            "acknowledge" => Some(Self::Acknowledge),
+            "safe-server" => Some(Self::SafeServer),
+            "safe-server-inherited" => Some(Self::SafeServerInherited),
+            "safe-tool" => Some(Self::SafeTool),
+            "retry" => Some(Self::Retry),
+            "events" => Some(Self::Events),
+            "registry" => Some(Self::Registry),
+            "probe" => Some(Self::Probe),
+            _ => None,
+        }
     }
 }
 
@@ -390,28 +457,64 @@ async fn mail_receipt(
 /// the owned process lifetime already used by route and safe-tool.
 async fn routing_command(update: bool) -> wasm_direct_core::result::Result<()> {
     async {
-        let input:Routing=binding(&mut Frames::new(0)).await?;
-        let session=input.session;
-        let (fs,subject,config)=session.store.open().await?;
-        let policy=Policy::compile(&config).await?;
-        let journal=Journal::open(fs,&subject).await?;
-        let (manager,client)=Manager::new(session.scratch,session.concurrency,Duration::from_millis(session.poll_ms))?;
-        let model=Transport{processes:&client,directory:&session.directory};
-        let route=Router{policy:&policy,journal:&journal,model:&model,processes:&client,directory:&session.directory};
-        let work=async {
+        let input: Routing = binding(&mut Frames::new(0)).await?;
+        let session = input.session;
+        let (fs, subject, config) = session.store.open().await?;
+        let policy = Policy::compile(&config).await?;
+        let journal = Journal::open(fs, &subject).await?;
+        let (manager, client) = Manager::new(
+            session.scratch,
+            session.concurrency,
+            Duration::from_millis(session.poll_ms),
+        )?;
+        let model = Transport {
+            processes: &client,
+            directory: &session.directory,
+        };
+        let route = Router {
+            policy: &policy,
+            journal: &journal,
+            model: &model,
+            processes: &client,
+            directory: &session.directory,
+        };
+        let work = async {
             if update {
-                let source=input.source.as_deref().context("Source directory required for the learning write guard")?;
-                let cycle=crate::routing_update::Cycle{fs,subject:&subject,model:&model,processes:&client,directory:&session.directory};
-                return Ok::<_,anyhow::Error>((cycle.apply(source,&input.report).await?,true));
+                let source = input.source.as_deref().context(
+                    "Source directory required for the learning write guard",
+                )?;
+                let cycle = crate::routing_update::Cycle {
+                    fs,
+                    subject: &subject,
+                    model: &model,
+                    processes: &client,
+                    directory: &session.directory,
+                };
+                return Ok::<_, anyhow::Error>((
+                    cycle.apply(source, &input.report).await?,
+                    true,
+                ));
             }
             verify_routes(&route, fs, &subject, &input.report).await
         };
-        let (result,cleanup)=join(async {let result=work.await;client.close();result},manager.serve()).await;
-        cleanup?;let (report,passed)=result?;
-        fs.flush().await?;line(&report).await?;
-        anyhow::ensure!(passed,"Routing candidate checks failed");
-        Ok::<_,anyhow::Error>(())
-    }.await.map_err(failure)
+        let (result, cleanup) = join(
+            async {
+                let result = work.await;
+                client.close();
+                result
+            },
+            manager.serve(),
+        )
+        .await;
+        cleanup?;
+        let (report, passed) = result?;
+        fs.flush().await?;
+        line(&report).await?;
+        anyhow::ensure!(passed, "Routing candidate checks failed");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await
+    .map_err(failure)
 }
 
 /// Desktop/modec/src/cli.rs::route-verify: both native argv and the saved
@@ -424,15 +527,15 @@ async fn verify_routes(
 ) -> Result<(Value, bool)> {
     let config = route.policy.config();
     let mut rows = Vec::new();
-    for (name, stage) in [
-        ("judgment", &config.routing.judgment),
-        ("response", &config.routing.response),
+    for (level, stage) in [
+        (Level::Judgment, &config.routing.judgment),
+        (Level::Response, &config.routing.response),
     ] {
         for pattern in stage.patterns.iter().filter(|pattern| pattern.verified)
         {
             let result =
-                crate::routing_update::verify(route, name, pattern).await;
-            rows.push(json!({"stage":name,"id":pattern.id,
+                crate::routing_update::verify(route, level, pattern).await;
+            rows.push(json!({"stage":level.name(),"id":pattern.id,
                 "passed":result.is_ok(),"checks":result.as_ref().ok(),
                 "error":result.err().map(|error|error.to_string())}));
         }

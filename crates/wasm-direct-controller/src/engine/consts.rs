@@ -1,10 +1,10 @@
 //! Same-process controller command entry point.
 
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-#[cfg(windows)]
-pub(super) const ENTRY: &[u8] = b"wasm_direct_controller_execute\0";
-#[cfg(not(windows))]
-pub(super) const ENTRY: &[u8] = b"wasm_direct_controller_command\0";
+pub(super) const ENTRY: &[u8] = cfg_select! {
+    windows => b"wasm_direct_controller_execute\0",
+    _ => b"wasm_direct_controller_command\0",
+};
 #[cfg(windows)]
 pub(super) const DISPATCH: &[u8] = b"wasm_direct_controller_dispatch\0";
 #[cfg(all(windows, feature = "accounts"))]

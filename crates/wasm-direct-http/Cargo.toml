@@ -20,21 +20,21 @@ workspace = true
 
 [features]
 default = []
-graphql = ["serde-json"]
-clap = ["dep:clap", "std", "wasm-direct-core/clap"]
-runtime = ["wasm-direct-core/runtime"]
 std = [
     "base64/std",
     "bytes/std",
     "clap?/std",
+    "dep:quick-xml",
     "httparse/std",
     "regex/std",
     "ring/std",
-    "dep:quick-xml",
     "serde?/std",
     "serde-json?/std",
     "wasm-direct-core/std",
 ]
+clap = ["dep:clap", "std", "wasm-direct-core/clap"]
+graphql = ["serde-json"]
+runtime = ["wasm-direct-core/runtime"]
 
 # Macros
 macros = ["dep:wasm-direct-http-bindgen"]

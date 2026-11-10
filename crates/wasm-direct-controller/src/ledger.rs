@@ -29,14 +29,14 @@ pub struct Ledger {
 impl Ledger {
     // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
     pub(crate) fn relay_registered(&self, subject: &str) -> bool {
-        #[cfg(feature = "relay")]
-        {
-            self.relay_bindings.contains_key(subject)
-        }
-        #[cfg(not(feature = "relay"))]
-        {
-            let _ = subject;
-            false
+        cfg_select! {
+            feature = "relay" => {
+                self.relay_bindings.contains_key(subject)
+            }
+            _ => {
+                let _ = subject;
+                false
+            }
         }
     }
 

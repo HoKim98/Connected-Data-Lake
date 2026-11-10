@@ -36,39 +36,42 @@ struct Options {
 
 // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그 파일은
 // 하나 뿐이다."
-#[cfg(windows)]
-fn main() -> std::process::ExitCode {
-    let options = Options::parse();
-    let runtime = options.runtime.clone();
-    let result = wasm_direct_fs_driver::network::Network::open()
-        .and_then(|_network| run(options));
-    wasm_direct_fs_driver::finish(runtime, result)
-}
-
-#[cfg(not(windows))]
-fn main() -> Result<()> {
-    let options = Options::parse();
-    let root = options.root.clone();
-    let runtime = options.runtime.clone();
-    let result = run(options);
-    // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
-    if let (Some(root), Err(error)) = (root, &result) {
-        let path = format!("{root}/{}", consts::ERROR_FILE);
-        let message = format!("{error:?}\n");
-        let _ = runtime.try_block_on(async {
-            let file = wasm_direct_core::fs::File::open(
-                &wasm_direct_core::path::PathBuf::try_from(path.as_str())?,
-                wasm_direct_core::fs::FileOptions::default()
-                    .create()
-                    .write_only(),
-            )
-            .await?;
-            let written = file.write_all(message.into_bytes()).await;
-            file.close().await?;
-            written.map(|_| ())
-        });
+cfg_select! {
+    windows => {
+        fn main() -> std::process::ExitCode {
+            let options = Options::parse();
+            let runtime = options.runtime.clone();
+            let result = wasm_direct_fs_driver::network::Network::open()
+                .and_then(|_network| run(options));
+            wasm_direct_fs_driver::finish(runtime, result)
+        }
     }
-    result
+    _ => {
+        fn main() -> Result<()> {
+            let options = Options::parse();
+            let root = options.root.clone();
+            let runtime = options.runtime.clone();
+            let result = run(options);
+            // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+            if let (Some(root), Err(error)) = (root, &result) {
+                let path = format!("{root}/{}", consts::ERROR_FILE);
+                let message = format!("{error:?}\n");
+                let _ = runtime.try_block_on(async {
+                    let file = wasm_direct_core::fs::File::open(
+                        &wasm_direct_core::path::PathBuf::try_from(path.as_str())?,
+                        wasm_direct_core::fs::FileOptions::default()
+                            .create()
+                            .write_only(),
+                    )
+                    .await?;
+                    let written = file.write_all(message.into_bytes()).await;
+                    file.close().await?;
+                    written.map(|_| ())
+                });
+            }
+            result
+        }
+    }
 }
 
 fn run(options: Options) -> Result<()> {

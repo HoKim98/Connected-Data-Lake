@@ -3,6 +3,7 @@
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::core::mem::take;
+
 use ::polytime_core::{
     Result,
     ir::{Instruction, Label, Register, Type},

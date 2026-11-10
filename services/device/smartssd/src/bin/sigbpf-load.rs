@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Command-line admission and invocation of scalar sigBPF images.
 
-use wasm_direct_core::primitive::{SignedPrimitive, SplitPrimitive};
-use wasm_direct_service_device_smartssd::kernel::{attach, offload};
-
 use std::{
     env, fs,
     io::{self, Write},
@@ -14,10 +11,23 @@ use std::{
     process::{Command, ExitCode},
 };
 
+use wasm_direct_core::primitive::{SignedPrimitive, SplitPrimitive};
+use wasm_direct_service_device_smartssd::kernel::{attach, offload};
+
+const EINVAL: i32 = 22;
+
+const _: () = const {
+    assert!(EINVAL == ::libc::EINVAL);
+};
+
 struct Registration(OwnedFd);
 impl Drop for Registration {
     fn drop(&mut self) {
-        let _ = attach::detach(self.0.as_fd());
+        if let Err(error) = attach::detach(self.0.as_fd()) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to detach a registration: {error}"
+            );
+        }
     }
 }
 
@@ -37,7 +47,7 @@ fn rejected(error: io::Error, log: &[u8]) -> ExitCode {
     let end = log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
     println!(
         "admitted=0 errno={}\n{}",
-        error.raw_os_error().unwrap_or(libc::EINVAL),
+        error.raw_os_error().unwrap_or(EINVAL),
         String::from_utf8_lossy(&log[..end])
     );
     ExitCode::from(2)
@@ -157,7 +167,9 @@ fn main() -> ExitCode {
 fn automatic(arguments: &[String]) -> ExitCode {
     use std::path::Path;
     if arguments.len() != 9 {
-        eprintln!("usage: sigbpf-load <auto-hold|auto-paired> image namespace[,namespace...] state input auxiliary metadata lane\nUse - for local kernel placement.");
+        eprintln!(
+            "usage: sigbpf-load <auto-hold|auto-paired> image namespace[,namespace...] state input auxiliary metadata lane\nUse - for local kernel placement."
+        );
         return ExitCode::from(64);
     }
     let result = (|| -> io::Result<u64> {
@@ -165,7 +177,9 @@ fn automatic(arguments: &[String]) -> ExitCode {
         let image = fs::read(&arguments[2])?;
         let mut inputs = [0; 5];
         for (input, text) in inputs.iter_mut().zip(&arguments[4..]) {
-            *input = argument(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            *input = argument(text).map_err(|error| {
+                io::Error::new(io::ErrorKind::InvalidInput, error)
+            })?;
         }
         let mut endpoints = Vec::new();
         for path in arguments[3].split(',').filter(|path| *path != "-") {
@@ -174,16 +188,35 @@ fn automatic(arguments: &[String]) -> ExitCode {
                 Err(error) => eprintln!("placement candidate {path}: {error}"),
             }
         }
-        let placed = offload::Placement::automatic(&image, member, &endpoints, Path::new("/dev/sigbpf"))?;
-        for (path, error) in &placed.attempts { eprintln!("placement candidate {}: {error}", path.display()); }
-        if let Some((path, index)) = placed.device() { println!("placement=nvme namespace={} index={index}", path.display()); }
-        else { println!("placement=kernel"); }
+        let placed = offload::Placement::automatic(
+            &image,
+            member,
+            &endpoints,
+            Path::new("/dev/sigbpf"),
+        )?;
+        for (path, error) in &placed.attempts {
+            eprintln!("placement candidate {}: {error}", path.display());
+        }
+        if let Some((path, index)) = placed.device() {
+            println!(
+                "placement=nvme namespace={} index={index}",
+                path.display()
+            );
+        } else {
+            println!("placement=kernel");
+        }
         let output = placed.invoke(inputs)?;
         placed.retire()?;
         Ok(output)
     })();
     match result {
-        Ok(output) => { println!("admitted=1 output={output}"); ExitCode::SUCCESS },
-        Err(error) => { eprintln!("automatic placement: {error}"); ExitCode::FAILURE },
+        Ok(output) => {
+            println!("admitted=1 output={output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("automatic placement: {error}");
+            ExitCode::FAILURE
+        }
     }
 }

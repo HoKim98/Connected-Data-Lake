@@ -1,6 +1,8 @@
-use super::*;
-use crate::subring::{Arena, Entry, SubRing};
 use wasm_direct_core::primitive::{Primitive, U64Primitive};
+
+use crate::subring::{Arena, Entry, SubRing};
+
+use super::*;
 
 struct Prefix<'a> {
     fields: Vec<Field>,
@@ -750,7 +752,11 @@ fn join(
     }
     if outcome.is_err() {
         for (_, _, request) in pending.drain(..) {
-            let _ = request.finish();
+            if let Err(error) = request.finish() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to finish a pending comparison: {error}"
+                );
+            }
         }
     }
     drop(emit);

@@ -148,6 +148,11 @@ impl Endpoint {
             Self::Score => "score",
         }
     }
+
+    /// The endpoint a plan's `endpoint` text names.
+    fn of(text: &str) -> Option<Self> {
+        <Self as clap::ValueEnum>::from_str(text, false).ok()
+    }
 }
 
 /// The role one runner process plays in an experiment.
@@ -477,10 +482,14 @@ pub fn experiment(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         Role::Node => node(arguments),
         Role::Guest => guest(arguments).inspect_err(|failed| {
             if let Some(run_directory) = &arguments.run {
-                let _ = write_file(
+                if let Err(error) = write_file(
                     &run_directory.join("control/guest-fault.txt"),
                     &format!("{failed}\n"),
-                );
+                ) {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to write the guest fault: {error}"
+                    );
+                }
             }
         }),
     }
@@ -698,7 +707,7 @@ fn fetch(
             .unwrap_or_default(),
     );
     make_directory(&kept)?;
-    let _ = tolerate(
+    if let Err(error) = tolerate(
         Path::new("scp"),
         &[
             "-r".to_owned(),
@@ -708,12 +717,16 @@ fn fetch(
         ],
         None,
         &[],
-    );
+    ) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to run a node command: {error}"
+        );
+    }
     ::wasm_direct_core::tracing::info!(
         logs = %kept.display(),
         "the node logs landed",
     );
-    let _ = tolerate(
+    if let Err(error) = tolerate(
         Path::new("ssh"),
         &[
             node.to_owned(),
@@ -724,7 +737,11 @@ fn fetch(
         ],
         None,
         &[],
-    );
+    ) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to run a node command: {error}"
+        );
+    }
     if !finished || !fetched.is_ok_and(|(copied, _)| copied) {
         return Err(Fault::new(format!(
             "the node role ended before its results landed; {}",
@@ -1185,7 +1202,11 @@ fn polylogy_on(
         .spawn()
         .map_err(|source| fault("polylogy", source))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(call.to_string().as_bytes());
+        if let Err(error) = stdin.write_all(call.to_string().as_bytes()) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to write a polylogy call: {error}"
+            );
+        }
     }
     let output = child
         .wait_with_output()
@@ -1245,7 +1266,11 @@ fn lock(cards: &[usize]) -> Outcome<()> {
                 owner = owner.trim(),
                 "the hardware lock passes on from an ended runner",
             );
-            let _ = std::fs::remove_dir_all(&lock);
+            if let Err(error) = std::fs::remove_dir_all(&lock) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove a hardware lock: {error}"
+                );
+            }
             continue;
         }
         ::wasm_direct_core::tracing::info!(
@@ -1262,7 +1287,11 @@ fn unlock(cards: &[usize]) {
     if std::fs::read_to_string(lock.join("owner"))
         .is_ok_and(|owner| owner.trim() == holder())
     {
-        let _ = std::fs::remove_dir_all(&lock);
+        if let Err(error) = std::fs::remove_dir_all(&lock) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a hardware lock: {error}"
+            );
+        }
     }
 }
 
@@ -1324,7 +1353,13 @@ fn node_locked(arguments: &Experiment) -> Outcome<()> {
             write_json(&control.join("plan.json"), &plan)?;
             boot(arguments, &run_directory, &lease, vcpus)
         })();
-        let _ = polylogy(arguments, &json!({"op": "release", "lease": lease}));
+        if let Err(error) =
+            polylogy(arguments, &json!({"op": "release", "lease": lease}))
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to release a lease: {error}"
+            );
+        }
         booted
     })()
 }
@@ -1825,7 +1860,11 @@ fn fs_call(
         return json!({"error": "wasm-direct-fs"});
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(request.to_string().as_bytes());
+        if let Err(error) = stdin.write_all(request.to_string().as_bytes()) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to write a request: {error}"
+            );
+        }
     }
     let Ok(output) = child.wait_with_output() else {
         return json!({"error": "wasm-direct-fs"});
@@ -2067,7 +2106,11 @@ fn boot(
     for applet in ["sh", "mount", "insmod", "mkdir", "ip", "chroot", "poweroff"]
     {
         let link = init_root.join("bin").join(applet);
-        let _ = std::os::unix::fs::symlink("busybox", &link);
+        if let Err(error) = std::os::unix::fs::symlink("busybox", &link) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to link a busybox applet: {error}"
+            );
+        }
     }
     for module in ["netfs", "9pnet", "9pnet_virtio", "9p"] {
         copy_file(
@@ -2194,7 +2237,11 @@ fn boot(
     if let Some(serial) = serial {
         let log = run_directory.join("vm.log");
         if std::fs::copy(&serial, &log).is_ok() {
-            let _ = crate::vm::set_readable(&log);
+            if let Err(error) = crate::vm::set_readable(&log) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to make the VM log readable: {error}"
+                );
+            }
         }
     }
     ::wasm_direct_core::tracing::info!(
@@ -2293,22 +2340,23 @@ fn words(ids: &[Value]) -> String {
 fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
     let served = plan["served"].as_str().unwrap_or_default();
     let seconds = plan["request_seconds"].as_u64().unwrap_or(900);
-    let endpoint = plan["endpoint"].as_str().unwrap_or("completions");
+    let endpoint = Endpoint::of(plan["endpoint"].as_str().unwrap_or_default())
+        .unwrap_or(Endpoint::Completions);
     let port = plan["port"]
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())
         .unwrap_or(PORT);
     let ids = prompt.as_array().cloned().unwrap_or_default();
     let (path, body) = match endpoint {
-        "embeddings" => {
+        Endpoint::Embeddings => {
             ("/v1/embeddings", json!({"model": served, "input": prompt}))
         }
-        "score" => (
+        Endpoint::Score => (
             "/v1/score",
             json!({"model": served, "text_1": words(&ids[..ids.len().min(16)]),
                 "text_2": words(&ids)}),
         ),
-        _ => (
+        Endpoint::Completions => (
             "/v1/completions",
             json!({"model": served, "prompt": prompt, "max_tokens": max_tokens, "temperature": 0,
                 "ignore_eos": true, "stream": true, "return_token_ids": true, "logprobs": 1}),
@@ -2394,7 +2442,7 @@ fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
         }
         _ => None,
     };
-    let (bits, units) = if endpoint == "completions" {
+    let (bits, units) = if endpoint == Endpoint::Completions {
         (core::mem::take(&mut events.bits), events.ids.len())
     } else {
         let reply = serde_json::from_slice::<Value>(&events.body)
@@ -2418,7 +2466,7 @@ fn ask(plan: &Value, prompt: &Value, max_tokens: u64) -> Outcome<Value> {
     let mut answer = json!({"status": status, "ids": events.ids, "bits": bits, "units": units,
         "e2e": e2e, "ttft": events.arrivals.first(), "itl": itl});
     let complete = status.starts_with("HTTP/1.1 2")
-        && if endpoint == "completions" {
+        && if endpoint == Endpoint::Completions {
             events.done && u64::try_from(units).ok() == Some(max_tokens)
         } else {
             units > 0
@@ -2441,12 +2489,20 @@ fn ready_official(server: &mut Child, deadline: Instant) -> Outcome<()> {
             return Err(Fault::new(format!("server exited: {status}")));
         }
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", PORT)) {
-            let _ = write!(
+            if let Err(error) = write!(
                 stream,
                 "GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-            );
+            ) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to ask the gateway for its models: {error}"
+                );
+            }
             let mut answer = String::new();
-            let _ = stream.read_to_string(&mut answer);
+            if let Err(error) = stream.read_to_string(&mut answer) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to read the gateway answer: {error}"
+                );
+            }
             if answer.starts_with("HTTP/1.1 200") {
                 return Ok(());
             }
@@ -2719,14 +2775,22 @@ fn module_counters() -> Option<std::collections::BTreeMap<String, u64>> {
 fn pe_record() -> Value {
     // Reading `pe_profile` prints every slot to the kernel log and clears
     // the slots.
-    let _ = std::fs::read_to_string(format!(
+    if let Err(error) = std::fs::read_to_string(format!(
         "/sys/module/{MODULE}/parameters/pe_profile"
-    ));
+    )) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to read the PE profile: {error}"
+        );
+    }
     let log = Command::new("/usr/bin/dmesg")
         .output()
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
-    let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
+    if let Err(error) = Command::new("/usr/bin/dmesg").arg("-C").status() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to clear the kernel log: {error}"
+        );
+    }
     let field = |line: &str, key: &str| {
         line.split_whitespace()
             .find_map(|word| word.strip_prefix(key))
@@ -2840,9 +2904,14 @@ fn start_probe(
 fn stop_probe(mut probe: Child) {
     // The probe leads a process group of its own, so the interrupt
     // reaches the command its shell runs as well.
-    let _ = Command::new("/bin/kill")
+    if let Err(error) = Command::new("/bin/kill")
         .args(["-INT", "--", &format!("-{}", probe.id())])
-        .status();
+        .status()
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to interrupt the probe group: {error}"
+        );
+    }
     let deadline = Instant::now() + Duration::from_secs(POLL_SECONDS);
     while Instant::now() < deadline {
         if let Ok(Some(_)) = probe.try_wait() {
@@ -2850,8 +2919,14 @@ fn stop_probe(mut probe: Child) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = probe.kill();
-    let _ = probe.wait();
+    if let Err(error) = probe.kill() {
+        ::wasm_direct_core::tracing::warn!("failed to kill the probe: {error}");
+    }
+    if let Err(error) = probe.wait() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to wait for the probe: {error}"
+        );
+    }
 }
 
 /// Holds a serving arm for clients outside the VM: `control/serving` names
@@ -3007,10 +3082,14 @@ fn block(
             // The gateway's lease loads the own module itself: its PE
             // request trace turns on once the module stands.
             if traced {
-                let _ = std::fs::write(
+                if let Err(error) = std::fs::write(
                     format!("/sys/module/{MODULE}/parameters/pe_trace"),
                     "1",
-                );
+                ) {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to turn the PE trace on: {error}"
+                    );
+                }
             }
         } else {
             ready_official(&mut server, deadline)?;
@@ -3047,8 +3126,16 @@ fn block(
     // Keep completed answers before process and device teardown, which
     // outlasts the block when the device stops answering.
     write_json(&control.join(format!("{tag}.json")), &record)?;
-    let _ = server.kill();
-    let _ = server.wait();
+    if let Err(error) = server.kill() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to kill the server: {error}"
+        );
+    }
+    if let Err(error) = server.wait() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to wait for the server: {error}"
+        );
+    }
     if traced && gateway {
         record["stages"] = stage_slots(&log);
     }
@@ -3073,7 +3160,11 @@ fn block(
         }
     }
     record["parameters"] = Value::Object(parameters);
-    let _ = Command::new("/usr/bin/dmesg").arg("-C").status();
+    if let Err(error) = Command::new("/usr/bin/dmesg").arg("-C").status() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to clear the kernel log: {error}"
+        );
+    }
     if gateway {
         record["release"] =
             release_server_leases(arguments, server.id(), functions)?;
@@ -3199,7 +3290,11 @@ fn run_once(
         std::thread::spawn(move || std::io::copy(&mut piped, &mut stdout))
     });
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes());
+        if let Err(error) = stdin.write_all(input.as_bytes()) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to write a command input: {error}"
+            );
+        }
     }
     ::wasm_direct_core::tracing::info!(
         run = tag,
@@ -3215,14 +3310,22 @@ fn run_once(
                 std::thread::sleep(Duration::from_millis(200));
             }
             _ => {
-                let _ = child.kill();
+                if let Err(error) = child.kill() {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to kill a child process: {error}"
+                    );
+                }
                 break child.wait().ok().and_then(|status| status.code());
             }
         }
     };
     let seconds = started.elapsed().as_secs_f64();
     if let Some(copying) = copying {
-        let _ = copying.join();
+        if let Err(error) = copying.join() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to join the copy thread: {error:?}"
+            );
+        }
     }
     record["seconds"] = json!(seconds);
     record["status"] = json!(status);
@@ -3242,7 +3345,11 @@ fn run_once(
         .collect::<Vec<_>>();
     objects.sort_unstable();
     record["objects"] = json!(objects);
-    let _ = std::fs::remove_dir_all(&directory);
+    if let Err(error) = std::fs::remove_dir_all(&directory) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to remove a directory: {error}"
+        );
+    }
     record["unload"] =
         act(arguments, &[json!({"op": "rmmod", "module": MODULE})])
             .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
@@ -3295,7 +3402,9 @@ fn guest(arguments: &Experiment) -> Outcome<()> {
     let comparison = compare(&plan, &blocks[warm.min(blocks.len())..]);
     // A pooling answer keeps the bits of its first values in the results;
     // the comparison read every value.
-    if plan["endpoint"] != "completions" {
+    if Endpoint::of(plan["endpoint"].as_str().unwrap_or_default())
+        != Some(Endpoint::Completions)
+    {
         for row in blocks
             .iter_mut()
             .filter_map(|block| block["rows"].as_array_mut())

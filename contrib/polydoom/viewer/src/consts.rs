@@ -1,5 +1,18 @@
 //! Every constant this crate defines.
 
+#[cfg(not(target_os = "macos"))]
+pub(crate) const PR_SET_PDEATHSIG: i32 = 1;
+pub(crate) const SIGKILL: i32 = 9;
+
+const _: () = const {
+    assert!(SIGKILL == ::libc::SIGKILL);
+};
+
+#[cfg(not(target_os = "macos"))]
+const _: () = const {
+    assert!(PR_SET_PDEATHSIG == ::libc::PR_SET_PDEATHSIG);
+};
+
 pub(crate) mod frame {
     use polydoom_pure::protocol::{PALETTE_BYTES, SCREEN_HEIGHT, SCREEN_WIDTH};
     use wasm_direct_core::primitive::{SplitPrimitive, U64Primitive};

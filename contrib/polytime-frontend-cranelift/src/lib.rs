@@ -35,6 +35,7 @@ mod write;
 
 use ::alloc::{vec, vec::Vec};
 use ::core::str;
+
 use ::cranelift_codegen::{
     CodegenResult, Context,
     control::ControlPlane,

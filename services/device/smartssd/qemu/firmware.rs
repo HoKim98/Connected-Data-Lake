@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Durable firmware slots for admitted device-defined sigBPF compute microcode.
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
-use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
     ffi::c_void,
     fs::{self, File, OpenOptions},
@@ -12,6 +10,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
+use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 const MAX_IMAGE: usize = 16 << 20;
 const SLOT: u16 = 0x4106;

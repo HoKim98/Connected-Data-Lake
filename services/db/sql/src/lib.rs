@@ -11,7 +11,7 @@ pub mod catalog;
 mod consts;
 mod copy;
 pub mod engine;
-#[cfg(all(feature = "guest", feature = "distributed"))]
+#[cfg(all(feature = "distributed", feature = "guest"))]
 pub mod execution;
 pub mod model;
 pub mod query;
@@ -35,8 +35,8 @@ pub mod transport;
 #[cfg(all(feature = "subring-polytime", target_os = "linux"))]
 mod transport_signal;
 
-pub use engine::Engine;
-pub use model::{
+pub use self::engine::Engine;
+pub use self::model::{
     Catalog, Column, ResultSet, SqlError, SqlResult, StatementResult, Table,
     Value,
 };

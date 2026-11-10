@@ -298,13 +298,13 @@ pub(crate) fn run(args: &Args) -> Result<()> {
     Ok(())
 }
 
-fn relative_verdict(a_over_c: f64) -> &'static str {
+fn relative_verdict(a_over_c: f64) -> Verdict {
     if a_over_c >= 1.05 {
-        "superior"
+        Verdict::Superior
     } else if a_over_c > 0.95 {
-        "equal"
+        Verdict::Equal
     } else {
-        "inferior"
+        Verdict::Inferior
     }
 }
 
@@ -393,9 +393,9 @@ fn core_scenario_analysis(root: &Path) -> Result<Value> {
         let ratio = a / c;
         let verdict = relative_verdict(ratio);
         match verdict {
-            "superior" => superior += 1,
-            "equal" => equal += 1,
-            _ => {}
+            Verdict::Superior => superior += 1,
+            Verdict::Equal => equal += 1,
+            Verdict::Inferior => {}
         }
         response_map.insert(
             name.to_owned(),
@@ -403,7 +403,7 @@ fn core_scenario_analysis(root: &Path) -> Result<Value> {
                 "pull": fixed4(a),
                 "offload": fixed4(c),
                 "pull_over_offload": fixed4(ratio),
-                "offload_verdict": verdict,
+                "offload_verdict": verdict.name(),
             }),
         );
     }
@@ -953,4 +953,23 @@ fn render_csv(analysis: &Value) -> Result<String> {
         }
     }
     Ok(csv)
+}
+
+/// The verdict of the offload path against the pull path.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Verdict {
+    Superior,
+    Equal,
+    Inferior,
+}
+
+impl Verdict {
+    /// The text of the verdict.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Superior => "superior",
+            Self::Equal => "equal",
+            Self::Inferior => "inferior",
+        }
+    }
 }

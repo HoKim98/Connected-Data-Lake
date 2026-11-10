@@ -2,6 +2,7 @@
 //! files/native.rs supplies the owned directory stream and recursive walk.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
+
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use wasm_direct_core::{builtins, fs, futures::StreamExt, path::PathBuf};
@@ -23,7 +24,10 @@ async fn walk(path: &[u8], hash: &mut Sha256) -> Result<()> {
         let mut child = path.to_vec();
         if !child.ends_with(b"/") && !(cfg!(windows) && child.ends_with(b"\\"))
         {
-            child.push(if cfg!(windows) { b'\\' } else { b'/' });
+            child.push(cfg_select! {
+                windows => b'\\',
+                _ => b'/',
+            });
         }
         child.extend_from_slice(name);
         entries.push((child, entry.is_dir()));

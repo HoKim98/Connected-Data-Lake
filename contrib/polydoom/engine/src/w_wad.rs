@@ -1,19 +1,19 @@
+use alloc::vec::Vec;
+
 use crate::console::doom_println;
+use crate::consts::w_wad::CACHE_PAD;
+pub use crate::consts::w_wad::PROGRAM_PREFIX;
 use crate::d_iwad::suggest_game_name;
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
 use crate::d_mode::game_mission_string;
+use crate::filesystem::{DoomFileSystem, FileId};
 use crate::fixed_cstr::FixedCStr;
 use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::le::le_i32;
 use crate::m_misc::extract_file_base;
 use crate::platform::DoomPlatform;
-use alloc::vec::Vec;
-
-use crate::consts::w_wad::CACHE_PAD;
-pub use crate::consts::w_wad::PROGRAM_PREFIX;
-use crate::filesystem::{DoomFileSystem, FileId};
 
 /// The number of a lump in the loaded WADs (an index into
 /// `WWadState::lumpinfo`).

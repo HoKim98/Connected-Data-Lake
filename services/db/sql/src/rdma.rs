@@ -1,19 +1,22 @@
-use crate::{subring::Entry, subring_carrier::Remote};
 use alloc::{collections::VecDeque, rc::Rc, vec::Vec};
 use core::{
     any::Any,
     ffi::{c_char, c_int, c_uint, c_void},
     ptr::NonNull,
 };
-use serde::Serialize;
 use std::{
     ffi::{CStr, CString},
     io,
     time::{Duration, Instant},
 };
+
+use serde::Serialize;
 use wasm_direct_core::primitive::{
     Primitive, SplitPrimitive, U64Primitive, UnsignedPrimitive,
 };
+
+use crate::consts;
+use crate::{subring::Entry, subring_carrier::Remote};
 
 unsafe extern "C" {
     fn cdl_rdma_open(
@@ -266,7 +269,9 @@ impl Native {
         ::wasm_direct_core::tracing::warn!("{error}");
         self.ready.push_back(Self::completion(
             entry,
-            u64::from(error.raw_os_error().unwrap_or(libc::EIO).unsigned_abs()),
+            u64::from(
+                error.raw_os_error().unwrap_or(consts::EIO).unsigned_abs(),
+            ),
         ));
     }
 
@@ -297,7 +302,7 @@ impl Native {
         if !self.active {
             self.ready.push_back(Self::completion(
                 entry,
-                u64::from(libc::ENOTCONN.unsigned_abs()),
+                u64::from(consts::ENOTCONN.unsigned_abs()),
             ));
             return;
         }
@@ -309,10 +314,10 @@ impl Native {
                 .iter()
                 .any(|operation| operation.entry.request == entry.request)
         {
-            self.stop(u64::from(libc::EINVAL.unsigned_abs()));
+            self.stop(u64::from(consts::EINVAL.unsigned_abs()));
             self.ready.push_back(Self::completion(
                 entry,
-                u64::from(libc::EINVAL.unsigned_abs()),
+                u64::from(consts::EINVAL.unsigned_abs()),
             ));
             return;
         }
@@ -514,7 +519,7 @@ impl Native {
                 self.released = released.to_usize_or_max();
                 return self.release();
             }
-            self.stop(u64::from(libc::EIO.unsigned_abs()));
+            self.stop(u64::from(consts::EIO.unsigned_abs()));
         } else if status < 0 {
             ::wasm_direct_core::tracing::warn!(
                 "RNIC completion: {}",
@@ -529,7 +534,7 @@ impl Native {
                 operation.submitted.elapsed() > Duration::from_secs(5)
             })
         {
-            self.stop(u64::from(libc::ETIMEDOUT.unsigned_abs()));
+            self.stop(u64::from(consts::ETIMEDOUT.unsigned_abs()));
         }
         self.ready.pop_front()
     }

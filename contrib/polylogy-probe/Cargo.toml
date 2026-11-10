@@ -24,8 +24,6 @@ test = false
 
 [features]
 default = []
-# SNMPv2c over the core's UDP socket operations.
-snmp = ["wasm-direct-core/builtins-socket"]
 std = [
     "base64/std",
     "polylogy-graph/std",
@@ -34,6 +32,8 @@ std = [
     "wasm-direct-core/std",
     "wasm-direct-tls/std",
 ]
+# SNMPv2c over the core's UDP socket operations.
+snmp = ["wasm-direct-core/builtins-socket"]
 # The works (`discover`, `status`, `network`) read one optional JSON request
 # from standard input and answer on standard output; a cdylib build of the
 # library carries them (`cargo rustc --crate-type cdylib --features works`).

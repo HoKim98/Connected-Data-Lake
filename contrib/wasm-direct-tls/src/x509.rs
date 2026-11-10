@@ -3,12 +3,6 @@
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
-use crate::consts::scheme::{
-    ECDSA_P256_SHA256, ECDSA_P384_SHA384, ECDSA_P521_SHA512,
-};
-use crate::consts::x509::{
-    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS,
-};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey, traits::SignatureScheme};
@@ -18,6 +12,13 @@ use wasm_direct_core::{
     result::Result,
 };
 use zeroize::Zeroizing;
+
+use crate::consts::scheme::{
+    ECDSA_P256_SHA256, ECDSA_P384_SHA384, ECDSA_P521_SHA512,
+};
+use crate::consts::x509::{
+    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS,
+};
 
 /// The big endian unsigned integer `digits` spell.
 fn unsigned(digits: &[u8]) -> usize {

@@ -7,11 +7,12 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use anyhow::{Context, Result, ensure};
 use core::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -24,11 +25,12 @@ use wasm_direct_core::{
     result::Result as IoResult,
 };
 
+use crate::{model::Budget, network::now_ms};
+
 use super::{
     Binding, Call, Calls, Receiver, Segmenter, SendError, Sender, TryRecvError,
     during_call, pcm_from_wav,
 };
-use crate::{model::Budget, network::now_ms};
 
 /// A device owner provides the already configured full-duplex PCM endpoint.
 /// The worker owns close and uses eDMA timers for read and playback deadlines.
@@ -141,7 +143,11 @@ pub async fn run<P: Port>(
         tick = Some(Box::pin(builtins::time::sleep(Duration::from_millis(
             binding.read_timeout_ms,
         ))));
-        let _ = ready.send(());
+        if ready.send(()).is_err() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to report the audio worker ready"
+            );
+        }
 
         loop {
             if calls.closed() {
@@ -159,9 +165,18 @@ pub async fn run<P: Port>(
                 port.clear_input().await?;
                 input = Box::pin(receive(&port));
                 if let Some(pending) = playback.take() {
-                    let _ = pending.job.reply.send(Err(
-                        "Audio reply belongs to an expired call".into(),
-                    ));
+                    if pending
+                        .job
+                        .reply
+                        .send(Err(
+                            "Audio reply belongs to an expired call".into(),
+                        ))
+                        .is_err()
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to answer an audio job"
+                        );
+                    }
                 }
             }
 
@@ -169,9 +184,17 @@ pub async fn run<P: Port>(
             if playback.is_none() {
                 match jobs.try_recv() {
                     Ok(job) if current.as_ref() != Some(&job.call) => {
-                        let _ = job.reply.send(Err(
-                            "Audio reply belongs to an expired call".into(),
-                        ));
+                        if job
+                            .reply
+                            .send(Err(
+                                "Audio reply belongs to an expired call".into(),
+                            ))
+                            .is_err()
+                        {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer an audio job"
+                            );
+                        }
                     }
                     Ok(job) => match pcm_from_wav(&job.wav) {
                         Ok(pcm) => {
@@ -191,7 +214,12 @@ pub async fn run<P: Port>(
                             });
                         }
                         Err(error) => {
-                            let _ = job.reply.send(Err(error.to_string()));
+                            if job.reply.send(Err(error.to_string())).is_err()
+                            {
+                                ::wasm_direct_core::tracing::warn!(
+                                    "failed to answer an audio job"
+                                );
+                            }
                         }
                     },
                     Err(TryRecvError::Closed) => return Ok(()),
@@ -203,9 +231,18 @@ pub async fn run<P: Port>(
                     Ok(_) => {}
                     Err(error) if *error.kind() == ErrorKind::TimedOut => {
                         let pending = playback.take().unwrap();
-                        let _ = pending.job.reply.send(Err(
-                            "PCM playback write deadline exceeded".into(),
-                        ));
+                        if pending
+                            .job
+                            .reply
+                            .send(Err(
+                                "PCM playback write deadline exceeded".into(),
+                            ))
+                            .is_err()
+                        {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer an audio job"
+                            );
+                        }
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -244,7 +281,16 @@ pub async fn run<P: Port>(
                                 }) =>
                     {
                         let pending = playback.take().unwrap();
-                        let _ = pending.job.reply.send(Err(error.to_string()));
+                        if pending
+                            .job
+                            .reply
+                            .send(Err(error.to_string()))
+                            .is_err()
+                        {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer an audio job"
+                            );
+                        }
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -314,11 +360,18 @@ pub async fn run<P: Port>(
                 && now_ms().await? >= pending.due
             {
                 let pending = playback.take().unwrap();
-                let _ = pending.job.reply.send(Ok(json!({
-                    "transport":"usb_pcm", "call":pending.job.call.session,
-                    "pcm_bytes_written":pending.pcm.len(), "sample_rate":8000,
-                    "audibility_verified":false,
-                })));
+                if pending
+                    .job
+                    .reply
+                    .send(Ok(json!({
+                        "transport":"usb_pcm", "call":pending.job.call.session,
+                        "pcm_bytes_written":pending.pcm.len(), "sample_rate":8000,
+                        "audibility_verified":false,
+                    })))
+                    .is_err()
+                {
+                    ::wasm_direct_core::tracing::warn!("failed to answer an audio job");
+                }
             }
         }
     }

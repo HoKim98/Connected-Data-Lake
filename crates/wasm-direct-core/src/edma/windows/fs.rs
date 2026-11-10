@@ -221,7 +221,11 @@ impl crate::builtins::fs::Filesystem for super::LocalIocp {
             Ok(metadata) => metadata,
             Err(error) => {
                 // Close
-                let _ = self.close(fd).await;
+                if let Err(error) = self.close(fd).await {
+                    crate::tracing::warn!(
+                        "failed to close a descriptor: {error}"
+                    );
+                }
                 return Err(error);
             }
         };

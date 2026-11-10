@@ -120,7 +120,7 @@ async fn exchange(
             }
             None => return Err(ErrorKind::BrokenPipe.into()),
         }
-        builtins::time::sleep(Duration::from_millis(25)).await?;
+        crate::time::delay(Duration::from_millis(25)).await?;
     }
 }
 
@@ -224,7 +224,7 @@ pub async fn worker(path: &str) -> Result<()> {
                     )
                     .await?;
                 }
-                builtins::time::sleep(Duration::from_millis(100)).await?;
+                crate::time::delay(Duration::from_millis(100)).await?;
             }
         };
         let running = pin!(service.serve());

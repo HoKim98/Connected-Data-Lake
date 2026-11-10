@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 pub use crate::consts::s_sound::{
     NORM_SEP, S_ATTENUATOR, S_CLIPPING_DIST, S_CLOSE_DIST, S_STEREO_SWING,
 };
@@ -39,7 +41,6 @@ use crate::w_wad::get_num_for_name;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_length;
 use crate::w_wad::release_lump_num;
-use alloc::vec::Vec;
 
 pub struct SSoundState {
     pub channels: Vec<Channel>,

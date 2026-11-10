@@ -41,13 +41,11 @@ pub struct Subsystems {
 macro_rules! selected {
     ($name:ident, $feature:literal, $variant:ident) => {
         pub fn $name(&self) -> bool {
-            #[cfg(feature = $feature)]
-            {
-                self.selected.contains(&Subsystem::$variant)
-            }
-            #[cfg(not(feature = $feature))]
-            {
-                false
+            cfg_select! {
+                feature = $feature => {
+                    self.selected.contains(&Subsystem::$variant)
+                }
+                _ => false,
             }
         }
     };
@@ -71,16 +69,11 @@ impl Subsystems {
     selected!(modec, "modec", Modec);
 
     pub fn routing(&self) -> bool {
-        #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
-        {
-            self.selected.contains(&Subsystem::Routing)
-        }
-        #[cfg(not(all(
-            any(target_os = "linux", windows),
-            feature = "routing"
-        )))]
-        {
-            false
+        cfg_select! {
+            all(any(target_os = "linux", windows), feature = "routing") => {
+                self.selected.contains(&Subsystem::Routing)
+            }
+            _ => false,
         }
     }
 

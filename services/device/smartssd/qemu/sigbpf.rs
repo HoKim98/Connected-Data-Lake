@@ -34,13 +34,14 @@ mod power;
 mod sanitize;
 mod telemetry;
 
-use ffi::{
-    Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,
-};
 use std::{
     ffi::{c_void, CStr},
     ptr,
     sync::atomic::{AtomicU64, Ordering},
+};
+
+use self::ffi::{
+    Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,
 };
 
 const NAMESPACES: usize = 256;

@@ -3,39 +3,37 @@
 //! timers and output use the existing eDMA operations.
 
 use alloc::{collections::VecDeque, string::String, vec::Vec};
-use anyhow::{Context, Result, ensure};
-#[cfg(not(target_abi = "polyasm"))]
-use core::intrinsics::log10;
 use core::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_abi = "polyasm")]
-use libm::log10;
+
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod queue;
 #[cfg(any(
-    target_os = "macos",
     all(
-        target_os = "linux",
-        not(any(target_arch = "powerpc", target_arch = "powerpc64"))
-    )
+        not(any(target_arch = "powerpc", target_arch = "powerpc64")),
+        target_os = "linux"
+    ),
+    target_os = "macos"
 ))]
 mod serial;
 #[cfg(windows)]
-#[path = "audio/serial_windows.rs"]
-mod serial;
+mod serial_windows;
 mod session;
 mod worker;
 
 #[cfg(any(
-    windows,
-    target_os = "macos",
     all(
-        target_os = "linux",
-        not(any(target_arch = "powerpc", target_arch = "powerpc64"))
-    )
+        not(any(target_arch = "powerpc", target_arch = "powerpc64")),
+        target_os = "linux"
+    ),
+    target_os = "macos",
+    windows
 ))]
-pub use self::serial::Serial;
-
+pub type Serial = cfg_select! {
+    windows => self::serial_windows::Serial,
+    _ => self::serial::Serial,
+};
 
 pub use self::{
     queue::{Receiver, SendError, Sender, TryRecvError, channel},
@@ -114,6 +112,14 @@ pub(crate) fn windows_port(path: &str) -> bool {
                 && number.bytes().all(|byte| byte.is_ascii_digit())
                 && number.parse::<u32>().is_ok_and(|number| number > 0)
         })
+}
+
+/// The base-10 logarithm: libm on PolyASM, the compiler intrinsic elsewhere.
+fn log10(value: f64) -> f64 {
+    cfg_select! {
+        target_abi = "polyasm" => libm::log10(value),
+        _ => core::intrinsics::log10(value),
+    }
 }
 
 // EC25 USB voice is fixed at mono, signed 16-bit, little endian, 8kHz.
@@ -301,10 +307,13 @@ pub fn pcm_from_wav(wav: &[u8]) -> Result<&[u8]> {
 
 pub fn update_flow(response: &str, ready: &AtomicBool) {
     for line in response.lines().map(str::trim) {
-        match line {
-            "+QPCMV: 0" => ready.store(false, Ordering::SeqCst),
-            "+QPCMV: 1" => ready.store(true, Ordering::SeqCst),
-            _ => {}
+        let state = match line {
+            "+QPCMV: 0" => Some(false),
+            "+QPCMV: 1" => Some(true),
+            _ => None,
+        };
+        if let Some(state) = state {
+            ready.store(state, Ordering::SeqCst);
         }
     }
 }

@@ -4,6 +4,7 @@ use ::alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+
 use ::cranelift_codegen::ir::{
     self, BlockArg, BlockCall, ExternalName, FuncRef, Function, Inst,
     InstructionData, LibCall, Opcode, Signature, UserFuncName, Value as Node,

@@ -1,6 +1,8 @@
 mod guest;
-pub use self::guest::{GuestRing, RawGuestRing};
+
 use crate::{primitive::Primitive, ring::SQValue};
+
+pub use self::guest::{GuestRing, RawGuestRing};
 
 /// Upper ring trait.
 ///

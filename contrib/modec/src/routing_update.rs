@@ -2,9 +2,24 @@
 //! cycle. Models, tools, source reads and durable reports use the existing eDMA
 //! paths.
 
+use alloc::{
+    boxed::Box,
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use wasm_direct_core::{builtins, error::ErrorKind};
+use wasm_direct_fs::Filesystem;
+
 use crate::{
     Outcome, Request,
-    config::{Pattern, SafeTool, Target},
+    config::{ALL, Pattern, SafeTool, Target},
     journal::Journal,
     model::Budget,
     network::now_ms,
@@ -16,19 +31,6 @@ use crate::{
     settings::Settings,
     storage, template,
 };
-use alloc::{
-    boxed::Box,
-    collections::BTreeMap,
-    format,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
-use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
-use serde_json::{Value, json};
-use wasm_direct_core::{builtins, error::ErrorKind};
-use wasm_direct_fs::Filesystem;
 
 mod fingerprint;
 
@@ -53,10 +55,21 @@ struct Proposal {
 }
 #[derive(Deserialize, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
-enum Level {
+pub enum Level {
     Judgment,
     Response,
 }
+
+impl Level {
+    /// The text of the stage.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Judgment => "judgment",
+            Self::Response => "response",
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExistingPattern {
@@ -66,7 +79,7 @@ struct ExistingPattern {
 
 pub async fn verify(
     route: &Router<'_, impl Model>,
-    name: &str,
+    level: Level,
     pattern: &Pattern,
 ) -> Result<Vec<Value>> {
     let config = route.policy.config();
@@ -74,12 +87,9 @@ pub async fn verify(
     let candidate = pattern.clone();
     let resolved = route.policy.resolve_pattern(pattern).await?;
     let pattern = &resolved;
-    let stage = match name {
-        "judgment" => &config.routing.judgment,
-        "response" => &config.routing.response,
-        _ => anyhow::bail!(
-            "Only lower routing stages can be verified for offload"
-        ),
+    let stage = match level {
+        Level::Judgment => &config.routing.judgment,
+        Level::Response => &config.routing.response,
     };
     ensure!(
         pattern.checks.iter().any(|check| check.selected)
@@ -136,7 +146,7 @@ pub async fn verify(
         context["caller_role"] = json!(role);
         let eligible = pattern.roles.iter().any(|r| r == role)
             && template::condition(&pattern.condition, &context)?;
-        if name == "response" {
+        if matches!(level, Level::Response) {
             let started = now_ms().await?;
             let deadline = Budget::for_stage(stage).await?;
             let available = if matches!(
@@ -462,14 +472,14 @@ impl<M: Model> Cycle<'_, M> {
                     .is_some_and(|contact| contact
                         .permissions
                         .iter()
-                        .any(|permission| permission == "*")),
+                        .any(|permission| permission == ALL)),
                 "Teaching must originate from the authenticated owner"
             );
         }
         let identity = config
             .phonebook
             .iter()
-            .find(|row| row.permissions.iter().any(|p| p == "*"))
+            .find(|row| row.permissions.iter().any(|p| p == ALL))
             .and_then(|row| row.identity.iter().next())
             .context("No authorized automation principal in phonebook")?;
         let sender = identity
@@ -561,7 +571,7 @@ impl<M: Model> Cycle<'_, M> {
             let checked={
                 let policy=Policy::compile(&next).await?;
                 let route=Router{policy:&policy,journal:&journal,model:self.model,processes:self.processes,directory:self.directory};
-                verify(&route,match proposal.stage{Level::Judgment=>"judgment",Level::Response=>"response"},&proposal.pattern).await
+                verify(&route,proposal.stage,&proposal.pattern).await
             };
             match checked {
                 Ok(checks)=>{
@@ -583,12 +593,12 @@ impl<M: Model> Cycle<'_, M> {
         Policy::compile(&next).await?;
         // 교시: "모든 기능이 바로 수행되고"
         if next!=config && !report["validated"].as_array().context("Report format")?.is_empty() {
-            for (name,stage) in [("judgment",&next.routing.judgment),("response",&next.routing.response)] {
+            for (level,stage) in [(Level::Judgment,&next.routing.judgment),(Level::Response,&next.routing.response)] {
                 for pattern in stage.patterns.iter().filter(|pattern|pattern.verified) {
                     let policy=Policy::compile(&next).await?;
                     let route=Router{policy:&policy,journal:&journal,model:self.model,processes:self.processes,directory:self.directory};
-                    let checks=verify(&route,name,pattern).await?;
-                    report["regressions"].as_array_mut().context("Report format")?.push(json!({"stage":name,"id":pattern.id,"checks":checks}));
+                    let checks=verify(&route,level,pattern).await?;
+                    report["regressions"].as_array_mut().context("Report format")?.push(json!({"stage":level.name(),"id":pattern.id,"checks":checks}));
                 }
             }
         }

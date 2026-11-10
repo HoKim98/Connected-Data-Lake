@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+use crate::consts;
+
 pub(crate) struct Model {
     library: NonNull<c_void>,
     instance: NonNull<c_void>,
@@ -18,7 +20,10 @@ impl Model {
         let pathname = CString::new(path.as_os_str().as_bytes())
             .map_err(io::Error::other)?;
         let library = NonNull::new(unsafe {
-            libc::dlopen(pathname.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL)
+            libc::dlopen(
+                pathname.as_ptr(),
+                consts::RTLD_NOW | consts::RTLD_LOCAL,
+            )
         })
         .ok_or_else(|| {
             io::Error::other("Signal model requires a loadable shared object")

@@ -16,7 +16,7 @@ use crate::{
         },
         experiment::REGION_BYTES,
     },
-    experiment::{E, Files, Region, Request, bad},
+    experiment::{E, Files, Policy, Region, Request, bad},
 };
 
 /// Bytes one projected column reads.
@@ -200,7 +200,8 @@ fn bounds(
 /// Measures one pass over the left relation `input` and answers `rows.csv`
 /// and `result.csv`.
 pub(crate) fn execute(request: &Request, input: &[u8]) -> Result<Files, E> {
-    let policy = request.get("policy")?;
+    let policy = Policy::of(request.get("policy")?)
+        .ok_or_else(|| bad("dataset protocol"))?;
     let batch: usize = request.parse("batch")?;
     let minimum: i64 = request.parse("minimum")?;
     let mode = request.get("mode")?;
@@ -231,7 +232,7 @@ pub(crate) fn execute(request: &Request, input: &[u8]) -> Result<Files, E> {
             if let Ok(buffer) = pool.try_alloc() {
                 break buffer;
             }
-            if policy == "group" && queue.reclaim(reserve) {
+            if policy == Policy::Group && queue.reclaim(reserve) {
                 continue;
             }
             outcome = "blocked";
@@ -257,11 +258,11 @@ pub(crate) fn execute(request: &Request, input: &[u8]) -> Result<Files, E> {
                     Column::Shared(id, 1),
                 ],
             });
-            if policy == "group" {
+            if policy == Policy::Group {
                 queue.heap.push(Reverse((cost, index)));
             }
-            if policy == "eager"
-                || policy == "headroom" && retained >= capacity - 1
+            if policy == Policy::Eager
+                || policy == Policy::Headroom && retained >= capacity - 1
             {
                 if !queue.copy(index, reserve) {
                     outcome = "copy-budget-exhausted";

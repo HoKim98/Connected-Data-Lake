@@ -368,8 +368,10 @@ unsafe extern "system" fn wait(port: *mut core::ffi::c_void) -> u32 {
                     )
                 };
             }
-            if active() > 1 {
-                let _ = activate(port);
+            if active() > 1
+                && let Err(error) = activate(port)
+            {
+                crate::tracing::warn!("failed to activate a port: {error}");
             }
             break;
         }
@@ -387,7 +389,7 @@ unsafe extern "system" fn wait(port: *mut core::ffi::c_void) -> u32 {
             )
         };
         if ret == 0 {
-            crate::error::unsaid_error(last_error());
+            crate::tracing::warn!("{}", last_error());
             continue;
         }
         for packet in &entries[..removed.to_usize()] {
@@ -432,8 +434,10 @@ unsafe extern "system" fn wait(port: *mut core::ffi::c_void) -> u32 {
                     )
                 };
             }
-            if active() > 1 {
-                let _ = activate(port);
+            if active() > 1
+                && let Err(error) = activate(port)
+            {
+                crate::tracing::warn!("failed to activate a port: {error}");
             }
             break;
         }

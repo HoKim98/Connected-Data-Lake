@@ -1,39 +1,6 @@
-use crate::console::doom_eprint;
-use crate::d_event::EvType;
-use crate::d_event::Event;
-use crate::filesystem::DoomFileSystem;
-use crate::g_game::GGameState;
-use crate::i_video::IVideoState;
-use crate::index::ToIndex;
-use crate::p_mobj::Line;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::PMobjState;
-use crate::p_setup::PSetupState;
-use crate::platform::DoomPlatform;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
 use alloc::string::ToString;
 
-use crate::d_player::PlayerId;
-use crate::d_player::PowerType;
-use crate::doomdef::MAXPLAYERS;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::game_state::GameState;
-use crate::m_cheat::CheatSeq;
-use crate::m_cheat::cht_check_cheat;
-use crate::m_fixed::FRACBITS;
-use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::INT_MAX;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::p_maputl::MAPBLOCKUNITS;
-use crate::v_video::Screen;
-use crate::v_video::cache_loaded_patch;
-
-use crate::st_stuff::st_responder;
-
+use crate::console::doom_eprint;
 pub use crate::consts::am_map::{
     AM_MSGENTERED, AM_MSGEXITED, AM_MSGHEADER, AM_NUMMARKPOINTS, BACKGROUND,
     CDWALLCOLORS, FDWALLCOLORS, GRAYS, GRIDCOLORS, INITSCALEMTOF, M_ZOOMIN,
@@ -43,11 +10,42 @@ pub use crate::consts::am_map::{
 use crate::consts::am_map::{
     ST_NOTIFY_ENTERED, ST_NOTIFY_EXITED, THEIR_COLORS,
 };
+use crate::d_event::EvType;
+use crate::d_event::Event;
+use crate::d_player::PlayerId;
+use crate::d_player::PowerType;
+use crate::doomdef::MAXPLAYERS;
+use crate::doomdef::SCREENHEIGHT;
+use crate::doomdef::SCREENWIDTH;
+use crate::filesystem::DoomFileSystem;
+use crate::g_game::GGameState;
+use crate::game_state::GameState;
+use crate::i_video::IVideoState;
+use crate::index::ToIndex;
+use crate::m_cheat::CheatSeq;
+use crate::m_cheat::cht_check_cheat;
+use crate::m_fixed::FRACBITS;
+use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::INT_MAX;
+use crate::m_fixed::fixed_div;
+use crate::m_fixed::fixed_mul;
+use crate::p_maputl::MAPBLOCKUNITS;
+use crate::p_mobj::Line;
+use crate::p_mobj::LineFlags;
+use crate::p_mobj::PMobjState;
+use crate::p_setup::PSetupState;
+use crate::platform::DoomPlatform;
+use crate::st_stuff::st_responder;
 use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
+use crate::v_video::Screen;
+use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch;
 use crate::v_video::mark_rect;
+use crate::w_wad::LumpNum;
+use crate::w_wad::WWadState;
 use crate::w_wad::{get_num_for_name, lump_bytes, release_lump_num};
 
 pub struct AmMapState {

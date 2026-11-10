@@ -1,6 +1,7 @@
 //! Original serialport setup; PCM transfers use the existing eDMA pipe work.
 
 use alloc::{ffi::CString, vec::Vec};
+
 use anyhow::{Result, ensure};
 use wasm_direct_core::{
     builtins,
@@ -11,15 +12,11 @@ use wasm_direct_core::{
 
 use super::{Binding, Port};
 
+mod consts;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-
-#[cfg(target_os = "linux")]
-use self::linux::configure;
-#[cfg(target_os = "macos")]
-use self::macos::configure;
 
 pub struct Serial {
     fd: Option<OwnedFd>,
@@ -47,10 +44,10 @@ impl Serial {
         let fd = unsafe {
             libc::open(
                 path.as_ptr(),
-                libc::O_RDWR
-                    | libc::O_NOCTTY
-                    | libc::O_NONBLOCK
-                    | libc::O_CLOEXEC,
+                consts::O_RDWR
+                    | consts::O_NOCTTY
+                    | consts::O_NONBLOCK
+                    | consts::O_CLOEXEC,
             )
         };
         ensure!(fd >= 0, "Serial port could not be opened");
@@ -62,20 +59,28 @@ impl Serial {
             // Lock before changing the device. A live original worker keeps
             // its flock and its settings if an overlapping open is attempted.
             ensure!(
-                unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0,
+                unsafe { libc::flock(fd, consts::LOCK_EX | consts::LOCK_NB) }
+                    == 0,
                 "Serial port is already reserved"
             );
             ensure!(
-                unsafe { libc::ioctl(fd, libc::TIOCEXCL as _) } == 0,
+                unsafe { libc::ioctl(fd, consts::TIOCEXCL as _) } == 0,
                 "Serial port could not be reserved"
             );
             port.exclusive = true;
 
-            configure(fd, baud)
+            cfg_select! {
+                target_os = "linux" => linux::configure(fd, baud),
+                target_os = "macos" => macos::configure(fd, baud),
+            }
         }
         .await;
         if let Err(error) = result {
-            let _ = port.close().await;
+            if let Err(error) = port.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a serial port: {error}"
+                );
+            }
             return Err(error);
         }
         Ok(port)
@@ -85,7 +90,7 @@ impl Serial {
         if self.exclusive {
             if let Some(fd) = &self.fd {
                 // serialport::TTYPort's exclusive-mode release, before close.
-                unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCNXCL as _) };
+                unsafe { libc::ioctl(fd.as_raw_fd(), consts::TIOCNXCL as _) };
             }
             self.exclusive = false;
         }
@@ -122,7 +127,7 @@ impl Port for Serial {
 
     async fn clear_input(&self) -> IoResult<()> {
         let fd = self.fd.as_ref().unwrap().as_raw_fd();
-        if unsafe { libc::tcflush(fd, libc::TCIFLUSH) } != 0 {
+        if unsafe { libc::tcflush(fd, consts::TCIFLUSH) } != 0 {
             bail!(Other, "Serial input could not be cleared");
         }
         Ok(())

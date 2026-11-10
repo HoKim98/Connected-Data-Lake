@@ -3,14 +3,16 @@
 //! The record exchange follows `client`; frame lengths and masking follow
 //! `examples/web/converged-nvme-websocket/guest/src/protocol.rs`.
 
-#[cfg(windows)]
-mod owner;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod owner;
 
 use alloc::{format, rc::Rc, vec::Vec};
+#[cfg(windows)]
+use core::future::Future;
 use core::net::{Ipv4Addr, SocketAddr};
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use core::{
     cell::RefCell,
     ops::{Deref, DerefMut},
@@ -19,7 +21,7 @@ use core::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 use wasm_direct_core::futures::future::poll_fn;
 use wasm_direct_core::{
     builtins,
@@ -28,19 +30,19 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE};
 use crate::{
     Credentials, client, handshake,
     record::{self, Protection},
 };
 
-use crate::consts::websocket::{GUID, MAX_MESSAGE, READ_SIZE};
-
-#[cfg(not(any(windows, target_os = "linux")))]
-type SharedWriter = Lock<Writer>;
-#[cfg(target_os = "linux")]
-type SharedWriter = linux::Output;
-#[cfg(windows)]
-type SharedWriter = owner::Output;
+type SharedWriter = cfg_select! {
+    target_os = "linux" => linux::Output,
+    windows => owner::Output,
+    _ => {
+        Lock<Writer>
+    }
+};
 
 /// A message after its fragments have arrived and its mask is removed.
 #[derive(Clone, Debug)]
@@ -51,13 +53,13 @@ pub struct Message {
 
 // The writer has one owner while an eDMA send is pending. Other futures
 // register their wakers without retaining a RefCell borrow across an await.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct Lock<T> {
     value: RefCell<Option<T>>,
     waiting: RefCell<Vec<Waker>>,
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl<T> Lock<T> {
     fn new(value: T) -> Self {
         Self {
@@ -84,13 +86,13 @@ impl<T> Lock<T> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct Guard<'a, T> {
     lock: &'a Lock<T>,
     value: Option<T>,
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl<T> Deref for Guard<'_, T> {
     type Target = T;
 
@@ -99,14 +101,14 @@ impl<T> Deref for Guard<'_, T> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl<T> DerefMut for Guard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.value.as_mut().unwrap()
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         *self.lock.value.borrow_mut() = self.value.take();
@@ -117,7 +119,7 @@ impl<T> Drop for Guard<'_, T> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Lock<Writer> {
     async fn protect(&self, protection: Protection) -> Result<()> {
         self.lock().await.protection = Some(protection);
@@ -300,6 +302,72 @@ pub struct Client {
 }
 
 impl Client {
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    fn new(
+        fd: RawFd,
+        masked: bool,
+    ) -> cfg_select! {
+        windows => { impl Future<Output = Result<Self>> }
+        _ => { Self }
+    } {
+        let writer = Writer {
+            fd,
+            protection: None,
+            masked,
+        };
+        cfg_select! {
+            target_os = "linux" => {
+                Self::from_writer(fd, masked, linux::Output::new(writer))
+            }
+            windows => {
+                async move {
+                    let writer = owner::Output::open(writer).await?;
+                    Ok(Self::from_writer(fd, masked, writer))
+                }
+            }
+            _ => Self::from_writer(fd, masked, Lock::new(writer)),
+        }
+    }
+
+    /// Borrows the socket whose HTTP upgrade the caller has accepted.
+    /// The HTTP owner sends its closing frame and releases the
+    /// connection.
+    pub fn accepted(
+        fd: RawFd,
+    ) -> cfg_select! {
+        windows => { impl Future<Output = Result<Self>> }
+        _ => { Self }
+    } {
+        Self::new(fd, false)
+    }
+
+    // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
+    // An owned upgrade closes its socket before pending reader work
+    // drops.
+    pub fn accepted_owned(
+        socket: OwnedFd,
+    ) -> cfg_select! {
+        windows => { impl Future<Output = Result<Self>> }
+        _ => { Self }
+    } {
+        let accepted = Self::accepted(socket.as_raw_fd());
+        cfg_select! {
+            windows => {
+                async move {
+                    let mut client = accepted.await?;
+                    client.socket = Some(socket);
+                    Ok(client)
+                }
+            }
+            _ => {
+                let mut client = accepted;
+                client.socket = Some(socket);
+                client
+            }
+        }
+    }
+
     fn from_writer(fd: RawFd, masked: bool, writer: SharedWriter) -> Self {
         Self {
             socket: None,
@@ -313,75 +381,6 @@ impl Client {
             }),
             writer: Rc::new(writer),
         }
-    }
-
-    #[cfg(not(any(windows, target_os = "linux")))]
-    fn new(fd: RawFd, masked: bool) -> Self {
-        Self::from_writer(
-            fd,
-            masked,
-            Lock::new(Writer {
-                fd,
-                protection: None,
-                masked,
-            }),
-        )
-    }
-
-    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-    // wasm-direct-core task spawn + pipe2 로"
-    #[cfg(target_os = "linux")]
-    fn new(fd: RawFd, masked: bool) -> Self {
-        Self::from_writer(
-            fd,
-            masked,
-            linux::Output::new(Writer {
-                fd,
-                protection: None,
-                masked,
-            }),
-        )
-    }
-
-    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
-    // wasm-direct-core task spawn + pipe2 로"
-    #[cfg(windows)]
-    async fn new(fd: RawFd, masked: bool) -> Result<Self> {
-        let writer = owner::Output::open(Writer {
-            fd,
-            protection: None,
-            masked,
-        })
-        .await?;
-        Ok(Self::from_writer(fd, masked, writer))
-    }
-
-    /// Borrows the socket whose HTTP upgrade the caller has accepted.
-    /// The HTTP owner sends its closing frame and releases the connection.
-    #[cfg(not(windows))]
-    pub fn accepted(fd: RawFd) -> Self {
-        Self::new(fd, false)
-    }
-
-    #[cfg(windows)]
-    pub async fn accepted(fd: RawFd) -> Result<Self> {
-        Self::new(fd, false).await
-    }
-
-    // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
-    // An owned upgrade closes its socket before pending reader work drops.
-    #[cfg(not(windows))]
-    pub fn accepted_owned(socket: OwnedFd) -> Self {
-        let mut client = Self::accepted(socket.as_raw_fd());
-        client.socket = Some(socket);
-        client
-    }
-
-    #[cfg(windows)]
-    pub async fn accepted_owned(socket: OwnedFd) -> Result<Self> {
-        let mut client = Self::accepted(socket.as_raw_fd()).await?;
-        client.socket = Some(socket);
-        Ok(client)
     }
 
     // 교시: "WS 세션 종료 시 컨트롤러 정보를 지체없이 폐기한다."
@@ -459,10 +458,10 @@ impl Client {
             builtins::socket::connect_tcp(SocketAddr::from((address, port)))
                 .await?;
         let fd = socket.as_raw_fd();
-        #[cfg(not(windows))]
-        let mut connection = Self::new(fd, true);
-        #[cfg(windows)]
-        let mut connection = Self::new(fd, true).await?;
+        let mut connection = cfg_select! {
+            windows => Self::new(fd, true).await?,
+            _ => Self::new(fd, true),
+        };
         connection.socket = Some(socket);
         let answer = async {
             if secure {
@@ -550,9 +549,12 @@ impl Client {
             Some(socket) => socket.close().await,
             None => Ok(()),
         };
-        #[cfg(any(windows, target_os = "linux"))]
-        let closed = closed.and(self.writer.close().await);
-        closed
+        cfg_select! {
+            any(target_os = "linux", windows) => {
+                closed.and(self.writer.close().await)
+            }
+            _ => closed,
+        }
     }
 }
 
@@ -567,7 +569,9 @@ impl Sender<'_> {
     // 휘발되도록 보장되어야 한다."
     // The receive owner retains its eDMA storage through the peer's close.
     pub async fn close(&self) -> Result<()> {
-        self.writer.frame(crate::consts::websocket::CLOSE, &[]).await
+        self.writer
+            .frame(crate::consts::websocket::CLOSE, &[])
+            .await
     }
 
     pub async fn send(&self, text: bool, bytes: &[u8]) -> Result<()> {

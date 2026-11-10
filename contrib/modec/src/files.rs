@@ -6,6 +6,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,12 +17,12 @@ use crate::{
     process::{self, Command, Receiver},
 };
 
-#[cfg(all(feature = "archive-host", any(unix, windows)))]
+#[cfg(all(any(unix, windows), feature = "archive-host"))]
 mod native;
 #[cfg(all(feature = "archive-host", windows))]
-pub use native::runtime;
-#[cfg(all(feature = "archive-host", any(unix, windows)))]
-pub use native::serve;
+pub use self::native::runtime;
+#[cfg(all(any(unix, windows), feature = "archive-host"))]
+pub use self::native::serve;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

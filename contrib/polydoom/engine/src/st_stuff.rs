@@ -1,4 +1,22 @@
+use alloc::string::ToString;
+use alloc::vec::Vec;
+
 use crate::am_map::{AM_MSGENTERED, AM_MSGEXITED, AM_MSGHEADER};
+use crate::consts::st_stuff::{
+    AMMO_WIDGETS, KEYBOX_POSITIONS, MAXAMMO_WIDGETS,
+};
+pub use crate::consts::st_stuff::{
+    DEH_GOD_MODE_HEALTH, DEH_IDFA_ARMOR, DEH_IDFA_ARMOR_CLASS, DEH_IDKFA_ARMOR,
+    DEH_IDKFA_ARMOR_CLASS, NUMBONUSPALS, NUMREDPALS, RADIATIONPAL,
+    ST_AMMOWIDTH, ST_AMMOX, ST_AMMOY, ST_ARMORX, ST_ARMORY, ST_ARMSBGX,
+    ST_ARMSBGY, ST_ARMSX, ST_ARMSXSPACE, ST_ARMSY, ST_ARMSYSPACE, ST_DEADFACE,
+    ST_EVILGRINCOUNT, ST_EVILGRINOFFSET, ST_FACESTRIDE, ST_FACESX, ST_FACESY,
+    ST_FRAGSWIDTH, ST_FRAGSX, ST_FRAGSY, ST_FX, ST_GODFACE, ST_HEALTHX,
+    ST_HEALTHY, ST_HEIGHT, ST_MUCHPAIN, ST_NUMPAINFACES, ST_NUMSTRAIGHTFACES,
+    ST_OUCHOFFSET, ST_RAMPAGEDELAY, ST_RAMPAGEOFFSET, ST_STRAIGHTFACECOUNT,
+    ST_TURNCOUNT, ST_TURNOFFSET, ST_WIDTH, ST_X, ST_Y, STARTBONUSPALS,
+    STARTREDPALS,
+};
 use crate::d_event::EvType;
 use crate::d_event::Event;
 use crate::d_items::WEAPONINFO;
@@ -36,28 +54,10 @@ use crate::st_lib::stlib_update_mult_icon;
 use crate::st_lib::stlib_update_num;
 use crate::st_lib::stlib_update_percent;
 use crate::st_lib::{StBinIcon, StMultiIcon, StNumber, StPercent};
-use crate::v_video::Screen;
-use alloc::string::ToString;
-use alloc::vec::Vec;
-
-use crate::consts::st_stuff::{
-    AMMO_WIDGETS, KEYBOX_POSITIONS, MAXAMMO_WIDGETS,
-};
-pub use crate::consts::st_stuff::{
-    DEH_GOD_MODE_HEALTH, DEH_IDFA_ARMOR, DEH_IDFA_ARMOR_CLASS, DEH_IDKFA_ARMOR,
-    DEH_IDKFA_ARMOR_CLASS, NUMBONUSPALS, NUMREDPALS, RADIATIONPAL,
-    ST_AMMOWIDTH, ST_AMMOX, ST_AMMOY, ST_ARMORX, ST_ARMORY, ST_ARMSBGX,
-    ST_ARMSBGY, ST_ARMSX, ST_ARMSXSPACE, ST_ARMSY, ST_ARMSYSPACE, ST_DEADFACE,
-    ST_EVILGRINCOUNT, ST_EVILGRINOFFSET, ST_FACESTRIDE, ST_FACESX, ST_FACESY,
-    ST_FRAGSWIDTH, ST_FRAGSX, ST_FRAGSY, ST_FX, ST_GODFACE, ST_HEALTHX,
-    ST_HEALTHY, ST_HEIGHT, ST_MUCHPAIN, ST_NUMPAINFACES, ST_NUMSTRAIGHTFACES,
-    ST_OUCHOFFSET, ST_RAMPAGEDELAY, ST_RAMPAGEOFFSET, ST_STRAIGHTFACECOUNT,
-    ST_TURNCOUNT, ST_TURNOFFSET, ST_WIDTH, ST_X, ST_Y, STARTBONUSPALS,
-    STARTREDPALS,
-};
 use crate::tables::ANG45;
 use crate::tables::ANG180;
 use crate::tables::Angle;
+use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::copy_rect;
 use crate::v_video::draw_patch;

@@ -10,12 +10,13 @@
 use alloc::string::String;
 use core::convert::Infallible;
 
-use super::{ChatMlReader, Template};
 use crate::{
     error::Rejection,
     request::{Chat, Role},
     tokenizer::Tokenizer,
 };
+
+use super::{ChatMlReader, Template};
 
 /// Llama 3.1's role headers and published default system preamble.
 #[derive(Copy, Clone, Debug)]

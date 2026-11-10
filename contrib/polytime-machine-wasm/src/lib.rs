@@ -44,6 +44,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::{iter::repeat, mem::take};
+
 use ::polyasm_format::Bytecode;
 use ::polytime_core::{
     Result,
@@ -62,7 +63,7 @@ use ::wasmtime::{
     Mutability, Store, Trap, Val, ValType,
 };
 
-use crate::consts::{
+use self::consts::{
     ABSENT, ACCELERATES, CONSTS, END, EXTENSIONS, FUNCREF, FUNCTION,
     FUNCTION_KIND, GLOBAL_KIND, HEADER, HOST, MACHINE, MEMORY, MEMORY_KIND,
     MUTABLE, RETURN, SECTIONS, SPELLS, STUB, VALUES, WIDE,

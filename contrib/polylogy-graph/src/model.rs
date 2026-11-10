@@ -314,18 +314,18 @@ impl<'g> View<'g> {
                 .map(|&child| Hop { child, up: false }),
         );
         let class = match self.vertex(turn).map(|vertex| vertex.kind()) {
-            _ if a == b => String::from("local"),
-            Some(Kind::PciPort) => String::from("switch"),
-            Some(Kind::RootComplex) => String::from("root_complex"),
-            Some(Kind::Numa) => String::from("numa"),
-            Some(Kind::Machine) => String::from("machine"),
-            _ => String::from("other"),
+            _ if a == b => Turn::Local,
+            Some(Kind::PciPort) => Turn::Switch,
+            Some(Kind::RootComplex) => Turn::RootComplex,
+            Some(Kind::Numa) => Turn::Numa,
+            Some(Kind::Machine) => Turn::Machine,
+            _ => Turn::Other,
         };
         Some(Route {
             from: up_a.first().copied()?,
             to: up_b.first().copied()?,
             turn,
-            class,
+            class: String::from(class.name()),
             hops,
         })
     }
@@ -1060,7 +1060,10 @@ fn selected(view: &View<'_>, vertex: &Vertex, demand: &Demand) -> bool {
 /// Whether a ranked ring keeps every hop inside one PCIe switch.
 fn direct(candidate: &Candidate) -> bool {
     candidate.devices.len() < 2
-        || candidate.turns.keys().all(|turn| turn == "switch")
+        || candidate
+            .turns
+            .keys()
+            .all(|turn| turn == Turn::Switch.name())
 }
 
 /// One card of a placement with what the graph names about it.
@@ -1349,5 +1352,31 @@ pub fn direct_peers(
     translated: bool,
 ) -> bool {
     view.route(a, b, translated)
-        .is_some_and(|route| route.class == "switch")
+        .is_some_and(|route| route.class == Turn::Switch.name())
+}
+
+/// The class of the vertex where a route turns, the key its calibration
+/// measures by.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Turn {
+    Local,
+    Switch,
+    RootComplex,
+    Numa,
+    Machine,
+    Other,
+}
+
+impl Turn {
+    /// The text of the class.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Switch => "switch",
+            Self::RootComplex => "root_complex",
+            Self::Numa => "numa",
+            Self::Machine => "machine",
+            Self::Other => "other",
+        }
+    }
 }

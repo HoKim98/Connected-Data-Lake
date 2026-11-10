@@ -17,6 +17,7 @@ extern crate alloc;
 pub mod consts;
 
 use ::alloc::{string::String, vec::Vec};
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -27,7 +28,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
-use crate::consts::MAGIC;
+use self::consts::MAGIC;
 
 /// The bytecode form of one piece of PolyASM IR.
 pub trait Bytecode: Sized {

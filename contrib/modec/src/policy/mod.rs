@@ -8,6 +8,7 @@ use alloc::{
     boxed::Box, collections::BTreeSet, format, string::String, vec::Vec,
 };
 use core::fmt;
+
 use serde_json::Value;
 
 use crate::{
@@ -15,11 +16,14 @@ use crate::{
     schema, template,
 };
 
+/// The root directory, which no sandbox mount or directory grant names.
+#[cfg(not(windows))]
+const ROOT: &str = "/";
+
 #[cfg(not(windows))]
 mod path;
 #[cfg(windows)]
-#[path = "windows.rs"]
-pub(crate) mod path;
+pub(crate) mod windows;
 
 pub(crate) struct ResolvedPath {
     #[cfg(windows)]
@@ -30,15 +34,11 @@ pub(crate) struct ResolvedPath {
 async fn resolved(
     path: &str,
 ) -> wasm_direct_core::result::Result<Option<ResolvedPath>> {
-    #[cfg(windows)]
-    {
-        self::path::resolved(path).await
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(self::path::canonical(path)
+    cfg_select! {
+        windows => self::windows::resolved(path).await,
+        _ => Ok(self::path::canonical(path)
             .await?
-            .map(|identity| ResolvedPath { identity }))
+            .map(|identity| ResolvedPath { identity })),
     }
 }
 
@@ -216,13 +216,17 @@ impl<'a> Policy<'a> {
                 )
             {
                 *mount = template::render(mount, &context)?;
-                #[cfg(not(windows))]
-                require(
-                    mount.starts_with('/') && mount != "/",
-                    "Unscoped sandbox mount",
-                )?;
-                #[cfg(windows)]
-                require(path::scoped(mount), "Unscoped sandbox mount")?;
+                cfg_select! {
+                    windows => {
+                        require(path::scoped(mount), "Unscoped sandbox mount")?;
+                    }
+                    _ => {
+                        require(
+                            mount.starts_with('/') && mount != ROOT,
+                            "Unscoped sandbox mount",
+                        )?;
+                    }
+                }
                 let directory = self.config.directories.values()
                     .filter(|directory| path::contains(directory.path.as_bytes(), mount.as_bytes()))
                     .max_by_key(|directory| directory.path.len())
@@ -280,40 +284,51 @@ impl<'a> Policy<'a> {
                     }
                 }
             }
-            #[cfg(windows)]
-            if let Some(canonical) = resolved(program).await? {
-                let mut included = false;
-                for mount in read_only.iter().chain(read_write.iter()) {
-                    if let Some(root) = resolved(mount).await?
-                        && path::contains(&root.identity, &canonical.identity)
-                    {
-                        included = true;
-                        break;
+            cfg_select! {
+                windows => {
+                    if let Some(canonical) = resolved(program).await? {
+                        let mut included = false;
+                        for mount in read_only.iter().chain(read_write.iter()) {
+                            if let Some(root) = resolved(mount).await?
+                                && path::contains(
+                                    &root.identity,
+                                    &canonical.identity,
+                                )
+                            {
+                                included = true;
+                                break;
+                            }
+                        }
+                        require(
+                            included,
+                            "Safe tool executable is outside its sandbox mounts",
+                        )?;
+                        *program = String::from_utf8(canonical.name).map_err(
+                            |_| {
+                                Error::Rule(
+                                    "Executable path is not UTF-8".into(),
+                                )
+                            },
+                        )?;
                     }
+                    require(
+                        path::scoped(program),
+                        "Safe tool path must be absolute",
+                    )?;
                 }
-                require(
-                    included,
-                    "Safe tool executable is outside its sandbox mounts",
-                )?;
-                *program = String::from_utf8(canonical.name).map_err(|_| {
-                    Error::Rule("Executable path is not UTF-8".into())
-                })?;
+                _ => {
+                    let file = path::components(program.as_bytes())
+                        .next_back()
+                        .unwrap_or(b"");
+                    let executable = file.rsplit(|byte| *byte == b'.').next()
+                        == Some(b"exe")
+                        && file.len() > 4;
+                    require(
+                        program.starts_with('/') && !executable,
+                        "Safe tools require a Linux executable",
+                    )?;
+                }
             }
-            #[cfg(not(windows))]
-            let file = path::components(program.as_bytes())
-                .next_back()
-                .unwrap_or(b"");
-            #[cfg(not(windows))]
-            let executable = file.rsplit(|byte| *byte == b'.').next()
-                == Some(b"exe")
-                && file.len() > 4;
-            #[cfg(not(windows))]
-            require(
-                program.starts_with('/') && !executable,
-                "Safe tools require a Linux executable",
-            )?;
-            #[cfg(windows)]
-            require(path::scoped(program), "Safe tool path must be absolute")?;
             require(
                 read_only.iter().chain(read_write.iter()).any(|mount| {
                     path::contains(mount.as_bytes(), program.as_bytes())
@@ -365,11 +380,10 @@ impl<'a> Policy<'a> {
             }
         }
         for (name, directory) in &config.directories {
-            #[cfg(not(windows))]
-            let scoped =
-                directory.path.starts_with('/') && directory.path != "/";
-            #[cfg(windows)]
-            let scoped = path::scoped(&directory.path);
+            let scoped = cfg_select! {
+                windows => path::scoped(&directory.path),
+                _ => directory.path.starts_with('/') && directory.path != ROOT,
+            };
             require(
                 !name.is_empty() && scoped,
                 "Registered directories need a name and scoped absolute path",

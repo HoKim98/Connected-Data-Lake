@@ -358,7 +358,11 @@ fn main() {
         {
             // Passthrough
             let pid = ::nix::unistd::Pid::from_raw(pid);
-            let _ = signal::kill(pid, Some(signal));
+            if let Err(error) = signal::kill(pid, Some(signal)) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to pass a signal on: {error}"
+                );
+            }
         }
     }
 

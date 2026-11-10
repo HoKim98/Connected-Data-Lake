@@ -144,13 +144,12 @@ impl StaticElement for FileSink {
 }
 
 #[cfg(all(
-    test,
     feature = "runtime",
     feature = "std",
-    not(feature = "debug-counter")
+    not(feature = "debug-counter"),
+    test
 ))]
 mod tests {
-    use ::std::{os::fd::IntoRawFd, vec};
     use core::{
         ffi::c_void,
         future::Future,
@@ -158,8 +157,8 @@ mod tests {
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::{Context, Poll},
     };
+    use std::{os::fd::IntoRawFd, vec};
 
-    use super::*;
     use crate::{
         buf::BufDyn,
         builtins::pipe::{self, Pipe, PipeModule},
@@ -171,6 +170,8 @@ mod tests {
         pipe::Pipe2,
         runtime::{LocalRuntime, WorkHandle, WorkId, WorkModule},
     };
+
+    use super::*;
 
     static PARTIAL_THEN_ZERO: AtomicBool = AtomicBool::new(false);
     static WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);

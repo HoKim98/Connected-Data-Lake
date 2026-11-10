@@ -59,7 +59,13 @@ impl Held {
             }
             Self::Mkdir { path } => {
                 for name in attr::names(&path).await.unwrap_or_default() {
-                    let _ = attr::unlink(&format!("{path}/{name}")).await;
+                    if let Err(error) =
+                        attr::unlink(&format!("{path}/{name}")).await
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to remove a lock entry: {error}"
+                        );
+                    }
                 }
                 attr::rmdir(&path).await
             }
@@ -93,7 +99,11 @@ async fn take_flock(path: &str, operation: i32) -> Result<Held> {
             fd,
         }),
         Err(error) => {
-            let _ = builtins::pipe::close(fd.into_raw_fd()).await;
+            if let Err(error) = builtins::pipe::close(fd.into_raw_fd()).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a lock descriptor: {error}"
+                );
+            }
             match error.kind() {
                 ErrorKind::WouldBlock => {
                     bail!(ResourceBusy, "{path} is locked")
@@ -180,7 +190,11 @@ pub async fn take_all(
 /// Drops every held lock in reverse order.
 pub async fn release_all(held: Vec<Held>) {
     for lock in held.into_iter().rev() {
-        let _ = lock.release().await;
+        if let Err(error) = lock.release().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to release a lock: {error}"
+            );
+        }
     }
 }
 

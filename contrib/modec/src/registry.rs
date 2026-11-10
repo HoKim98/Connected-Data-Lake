@@ -8,6 +8,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -122,10 +123,10 @@ pub async fn observe(
     processes: &Client,
     directory: &str,
 ) -> Result<Value> {
-    #[cfg(windows)]
-    let absolute = crate::process::windows::absolute(&binding.executable);
-    #[cfg(not(windows))]
-    let absolute = binding.executable.starts_with('/');
+    let absolute = cfg_select! {
+        windows => crate::process::windows::absolute(&binding.executable),
+        _ => binding.executable.starts_with('/'),
+    };
     ensure!(
         absolute
             && binding.concurrency > 0

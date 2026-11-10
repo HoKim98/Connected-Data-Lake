@@ -23,7 +23,7 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{Parser, Subcommand};
 use wasm_direct_core::RuntimeBuilder;
 
-use crate::{
+use self::{
     compose::ComposeArgs,
     consts::{BUILD_ROOT, CARGO, POLYASM_TOOLCHAIN},
     inspect::InspectArgs,

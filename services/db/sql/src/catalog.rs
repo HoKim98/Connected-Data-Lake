@@ -1,10 +1,11 @@
 //! SQL catalog relations derived from stored objects.
 
-use crate::model::{Catalog, Column, Table, Value};
-use crate::syntax::{DataType, TableConstraint};
 use alloc::{
     collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec,
 };
+
+use crate::model::{Catalog, Column, Table, Value};
+use crate::syntax::{DataType, TableConstraint};
 
 pub fn query_catalog(
     catalog: &Catalog,
@@ -125,8 +126,8 @@ fn type_name(data_type: &DataType) -> &'static str {
 pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
     let name = name.strip_prefix("information_schema.")?;
     let db = || text(&catalog.name);
-    match name {
-        "schemata" => {
+    match View::of(name) {
+        Some(View::Schemata) => {
             let mut schemas = BTreeSet::from([
                 String::from("public"),
                 String::from("information_schema"),
@@ -148,7 +149,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
                     .collect(),
             ))
         }
-        "tables" => {
+        Some(View::Tables) => {
             let rows = catalog
                 .tables
                 .keys()
@@ -169,7 +170,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
                 rows,
             ))
         }
-        "columns" => {
+        Some(View::Columns) => {
             let mut rows = Vec::new();
             for (name, relation) in &catalog.tables {
                 let (schema, name) = object(name);
@@ -235,7 +236,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
             }
             Some(table(&names, rows))
         }
-        "views" => {
+        Some(View::Views) => {
             let rows = catalog
                 .views
                 .iter()
@@ -263,7 +264,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
                 rows,
             ))
         }
-        "table_constraints" => {
+        Some(View::TableConstraints) => {
             let mut rows = Vec::new();
             for (full_name, relation) in &catalog.tables {
                 let (schema, name) = object(full_name);
@@ -304,7 +305,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
                 rows,
             ))
         }
-        "key_column_usage" => {
+        Some(View::KeyColumnUsage) => {
             let mut rows = Vec::new();
             for (full_name, relation) in &catalog.tables {
                 let (schema, name) = object(full_name);
@@ -346,7 +347,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
             names[7].1 = DataType::Integer;
             Some(table(&names, rows))
         }
-        "referential_constraints" => {
+        Some(View::ReferentialConstraints) => {
             let mut rows = Vec::new();
             for (full_name, relation) in &catalog.tables {
                 let (schema, name) = object(full_name);
@@ -419,7 +420,7 @@ pub fn relation(catalog: &Catalog, name: &str) -> Option<Table> {
                 rows,
             ))
         }
-        _ => None,
+        None => None,
     }
 }
 
@@ -431,5 +432,33 @@ fn action(value: &crate::syntax::ReferentialAction) -> &'static str {
         Cascade => "CASCADE",
         SetNull => "SET NULL",
         SetDefault => "SET DEFAULT",
+    }
+}
+
+/// A view of `information_schema`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum View {
+    Schemata,
+    Tables,
+    Columns,
+    Views,
+    TableConstraints,
+    KeyColumnUsage,
+    ReferentialConstraints,
+}
+
+impl View {
+    /// The view `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "schemata" => Some(Self::Schemata),
+            "tables" => Some(Self::Tables),
+            "columns" => Some(Self::Columns),
+            "views" => Some(Self::Views),
+            "table_constraints" => Some(Self::TableConstraints),
+            "key_column_usage" => Some(Self::KeyColumnUsage),
+            "referential_constraints" => Some(Self::ReferentialConstraints),
+            _ => None,
+        }
     }
 }

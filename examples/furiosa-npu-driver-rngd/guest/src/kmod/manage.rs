@@ -73,14 +73,15 @@ use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
 
+use kernel::bindings;
+use kernel::ffi::{c_char, c_int, c_void};
+use kernel::prelude::*;
+
 use crate::consts::manage::{
     ABSENT, ABSENT_ANSWER, CLASS_NAME, ELEMENTS, FREQUENCY_OFFSETS, INVALID,
     MALFORMED, MAX_ERRNO, NAME_BYTES, NAME_FORMAT, NEWLINE, NO_MEMORY,
     OCCUPANCY_BYTES, PARAMETER_NAME, PRESENT, PRESENT_CLASS, UNIDENTIFIED,
 };
-use kernel::bindings;
-use kernel::ffi::{c_char, c_int, c_void};
-use kernel::prelude::*;
 
 extern "C" {
     fn rngd_manage_elements() -> i32;

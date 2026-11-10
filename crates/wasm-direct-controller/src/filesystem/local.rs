@@ -558,15 +558,15 @@ impl Access {
             &crate::accounts::Authentication,
         >,
     ) -> Result<()> {
-        #[cfg(not(windows))]
-        let mut connection = Client::accepted(fd);
-        #[cfg(windows)]
-        let mut connection = Client::accepted(fd).await?;
+        let mut connection = cfg_select! {
+            windows => Client::accepted(fd).await?,
+            _ => Client::accepted(fd),
+        };
         let answer = async {
             let (mut receiver, sender) = connection.split();
             let first = match select(
                 pin!(receiver.recv_limit(HANDSHAKE_BYTES)),
-                pin!(builtins::time::sleep(Duration::from_secs(
+                pin!(crate::time::delay(Duration::from_secs(
                     HANDSHAKE_SECONDS,
                 ))),
             )
@@ -671,14 +671,16 @@ impl Access {
         } else {
             let token = value["token"].as_str().unwrap_or_default();
             // 교시: "리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
-            #[cfg(feature = "accounts")]
-            let user = if let Some(authentication) = authentication {
-                authentication.authenticate(token).await?
-            } else {
-                auth::authenticate(&self.settings.config, token).await?
+            let user = cfg_select! {
+                feature = "accounts" => {
+                    if let Some(authentication) = authentication {
+                        authentication.authenticate(token).await?
+                    } else {
+                        auth::authenticate(&self.settings.config, token).await?
+                    }
+                }
+                _ => auth::authenticate(&self.settings.config, token).await?,
             };
-            #[cfg(not(feature = "accounts"))]
-            let user = auth::authenticate(&self.settings.config, token).await?;
             if value["role"] != "viewer" || user.sub != self.user.sub {
                 return Err(ErrorKind::PermissionDenied.into());
             }
@@ -702,14 +704,16 @@ async fn complete<T: Send + Unpin>(reply: Reply<T>, value: Result<T>) {
 // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
 // 하라."
 fn process() -> u32 {
-    #[cfg(windows)]
-    // SAFETY: the call reads this process's identifier.
-    let id =
-        unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() };
-    #[cfg(unix)]
-    // SAFETY: the call reads this process's identifier.
-    let id = unsafe { libc::getpid() }.cast_unsigned();
-    id
+    cfg_select! {
+        windows => {
+            // SAFETY: the call reads this process's identifier.
+            unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() }
+        }
+        unix => {
+            // SAFETY: the call reads this process's identifier.
+            unsafe { libc::getpid() }.cast_unsigned()
+        }
+    }
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -746,7 +750,7 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     let id = session.access.id.clone();
                     sessions.insert(id.clone(), session);
                     deadlines.push(Box::pin(async move {
-                        let _ = builtins::time::sleep(Duration::from_secs(
+                        let _ = crate::time::delay(Duration::from_secs(
                             ATTACH_SECONDS as u64,
                         ))
                         .await;

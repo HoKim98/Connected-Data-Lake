@@ -1,3 +1,5 @@
+use ::std::collections::BTreeSet;
+
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_backend_jit::JitBackend;
 use ::polytime_core::{
@@ -9,7 +11,6 @@ use ::polytime_core::{
 };
 use ::polytime_machine_polyasm::PolyasmMachine;
 use ::polytime_plugin_admission::AdmissionPlugin;
-use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::ErrorKind;
 
 #[test]

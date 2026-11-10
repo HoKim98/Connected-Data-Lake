@@ -5,6 +5,7 @@ use core::{
     alloc::Layout, cell::UnsafeCell, ffi::c_void, fmt, marker::PhantomData,
     mem, pin::Pin,
 };
+
 use pin_project::{pin_project, pinned_drop};
 use wasmer::{
     FromToNativeWasmType, Instance, Memory, MemoryType, Module, Pages, Store,
@@ -378,12 +379,7 @@ where
         self.state = match self.vtable.start.call(store, self.ptr) {
             Ok(state) => state.into(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to start a wasm work: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!("failed to start a wasm work: {error}");
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());
@@ -406,12 +402,7 @@ where
         self.state = match self.vtable.poll.call(store, self.ptr) {
             Ok(state) => state.into(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to poll a wasm work: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!("failed to poll a wasm work: {error}");
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());

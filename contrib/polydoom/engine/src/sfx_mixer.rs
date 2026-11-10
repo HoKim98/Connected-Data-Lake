@@ -12,13 +12,14 @@
 //! `right = sep * vol / 127` (each clamped to 0..=255, 255 meaning unity) and
 //! saturating addition when channels overlap.
 
+use alloc::rc::Rc;
+use core::ops::Range;
+
 pub use crate::consts::sfx_mixer::NUM_CHANNELS;
 use crate::consts::sfx_mixer::{
     CHUNK_FRAMES, DMX_TRIM, HEADER_LEN, MIN_LENGTH,
 };
 use crate::le::{le_u16, le_u32};
-use alloc::rc::Rc;
-use core::ops::Range;
 
 /// A parsed sound effect: the samples are `data[samples]`, kept in place in
 /// the (shared, cached) lump so starting a sound copies nothing.

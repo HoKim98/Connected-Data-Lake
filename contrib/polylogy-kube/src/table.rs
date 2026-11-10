@@ -561,7 +561,11 @@ pub fn definitions(resource: &Resource) -> Vec<Value> {
                 "priority": column.priority,
             }));
         }
-        if !resource.columns.iter().any(|column| column.name == "Age") {
+        if !resource
+            .columns
+            .iter()
+            .any(|column| column.name == AGE.name)
+        {
             columns.push(column_value(&AGE));
         }
         return columns;
@@ -597,7 +601,11 @@ pub fn cells(resource: &Resource, object: &Value, now: Instant) -> Vec<Value> {
                 _ => cell,
             });
         }
-        if !resource.columns.iter().any(|column| column.name == "Age") {
+        if !resource
+            .columns
+            .iter()
+            .any(|column| column.name == AGE.name)
+        {
             cells.push(age);
         }
         return cells;
@@ -888,20 +896,24 @@ pub fn cells(resource: &Resource, object: &Value, now: Instant) -> Vec<Value> {
                 json::int_at(object, &["spec", "completions"]).unwrap_or(1);
             let succeeded =
                 json::int_at(object, &["status", "succeeded"]).unwrap_or(0);
-            let status = if json::condition(object, "Complete")
-                .is_some_and(|c| json::text(c, &["status"]) == "True")
-            {
-                "Complete"
-            } else if json::condition(object, "Failed")
-                .is_some_and(|c| json::text(c, &["status"]) == "True")
-            {
-                "Failed"
-            } else if json::bool_at(object, &["spec", "suspend"]) == Some(true)
-            {
-                "Suspended"
-            } else {
-                "Running"
-            };
+            let status =
+                if json::condition(object, "Complete").is_some_and(|c| {
+                    json::text(c, &["status"])
+                        == json::ConditionStatus::True.name()
+                }) {
+                    "Complete"
+                } else if json::condition(object, "Failed").is_some_and(|c| {
+                    json::text(c, &["status"])
+                        == json::ConditionStatus::True.name()
+                }) {
+                    "Failed"
+                } else if json::bool_at(object, &["spec", "suspend"])
+                    == Some(true)
+                {
+                    "Suspended"
+                } else {
+                    "Running"
+                };
             let duration = match (
                 json::str_at(object, &["status", "startTime"])
                     .and_then(Instant::parse),
@@ -1175,7 +1187,10 @@ fn pod_cells(object: &Value, name: Value, age: Value) -> Vec<Value> {
             .iter()
             .filter(|gate| {
                 json::condition(object, json::text(gate, &["conditionType"]))
-                    .is_some_and(|c| json::text(c, &["status"]) == "True")
+                    .is_some_and(|c| {
+                        json::text(c, &["status"])
+                            == json::ConditionStatus::True.name()
+                    })
             })
             .count();
         format!("{met}/{}", gates.len())

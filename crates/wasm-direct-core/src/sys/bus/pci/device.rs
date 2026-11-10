@@ -5,7 +5,7 @@ use core::{ffi::c_void, fmt, mem};
 
 use crate::{
     buf::{Buf, BufMut, PagedBytesMut},
-    builtins,
+    builtins, consts,
     error::ErrorKind,
     fd::{self, AsRawFd},
     fs,
@@ -46,7 +46,7 @@ impl PciConfig {
         // Lock the file (execlusive lock)
         {
             let fd = file.fd.as_raw_fd();
-            let operation = ::libc::LOCK_EX | ::libc::LOCK_NB;
+            let operation = consts::LOCK_EX | consts::LOCK_NB;
             builtins::fs::flock(fd, operation).await?
         }
 

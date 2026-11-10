@@ -10,34 +10,6 @@ use core::fmt;
 
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
-/// Answers that a build owning no writer leaves the words unsaid.
-///
-/// The third branch of every message here is a configuration that reaches
-/// neither `tracing` nor `std`, and such a build holds nothing that can
-/// carry an [`fmt::Arguments`] anywhere. Naming that branch keeps the fact
-/// where the reader looks for it: the message is not dropped by accident at
-/// the call site, the configuration gives it zero printers, and the two
-/// branches above are the ones that do print. A `let _ =` in this place says
-/// neither, and said neither for every `bail!` in the tree.
-#[cfg(all(not(feature = "tracing"), not(feature = "std")))]
-#[inline(always)]
-fn unsaid(_msg: fmt::Arguments<'_>) {}
-
-/// Answers that a build owning no writer leaves the cause unsaid.
-///
-/// Every `From` impl here writes the source error through `tracing` and holds
-/// no second printer, so a build without that feature owns a value with
-/// nowhere to go. Taking it by name says which value ends where: the
-/// configuration gives it zero writers, and the branch above is the one that
-/// prints. The value drops at the end of this call, the same place the
-/// conversion drops it.
-///
-/// The guest runtimes under `dylib` answer their trap paths the same way, so
-/// they name their unwritten error here too.
-#[cfg(not(feature = "tracing"))]
-#[inline(always)]
-pub(crate) fn unsaid_error<E>(_error: E) {}
-
 macro_rules! define_error_kind {
     (
         builtins: { $(
@@ -95,6 +67,7 @@ macro_rules! define_error_kind {
                     Self::$kind => {
                         #[cfg(all(
                             feature = "sys",
+                            not(target_os = "macos"),
                             not(target_os = "none"),
                             not(target_os = "unknown"),
                             unix,
@@ -106,22 +79,34 @@ macro_rules! define_error_kind {
             }
         }
 
-        #[cfg(all(not(feature = "std"), feature = "sys", target_os = "linux"))]
+        #[cfg(all(feature = "sys", not(feature = "std"), target_os = "linux"))]
         impl Error {
             /// Converts Linux errno without linking the standard library.
             pub fn from_raw_os_error(code: i32) -> Self {
                 // Some semantic categories share an errno in the wire table.
                 // Prefer the category used by the operating-system API.
-                if code == ::libc::EINVAL {
+                if code == 22 {
+                    const {
+                        assert!(22 == ::libc::EINVAL);
+                    }
                     return ErrorKind::InvalidInput.into();
                 }
-                if code == ::libc::EACCES {
+                if code == 13 {
+                    const {
+                        assert!(13 == ::libc::EACCES);
+                    }
                     return ErrorKind::PermissionDenied.into();
                 }
-                if code == ::libc::EOPNOTSUPP {
+                if code == 95 {
+                    const {
+                        assert!(95 == ::libc::EOPNOTSUPP);
+                    }
                     return ErrorKind::Unsupported.into();
                 }
-                $(if code == ::libc::$libc {
+                $(if code == $value {
+                    const {
+                        assert!($value == ::libc::$libc);
+                    }
                     return ErrorKind::$kind.into();
                 })*
                 ErrorKind::Other.into()
@@ -149,19 +134,16 @@ macro_rules! define_error_kind {
             #[track_caller]
             pub fn $kind(msg: __core::fmt::Arguments<'_>) -> Self {
                 cfg_select! {
-                    feature = "tracing" => {
-                        ::tracing::warn!(
-                            "{msg}, raised at {}",
-                            __core::panic::Location::caller(),
-                        );
-                    },
-                    all(not(feature = "tracing"), feature = "std") => {
+                    all(feature = "std", not(feature = "tracing")) => {
                         std::eprintln!(
                             "{msg}, raised at {}",
                             __core::panic::Location::caller(),
                         );
                     },
-                    _ => unsaid(msg),
+                    _ => crate::tracing::warn!(
+                        "{msg}, raised at {}",
+                        __core::panic::Location::caller(),
+                    ),
                 }
 
                 Self::from_kind(ErrorKind::$kind)
@@ -430,7 +412,7 @@ impl fmt::Display for ErrorKind {
 
 impl ErrorKind {
     const fn as_str(&self) -> &'static str {
-        use ErrorKind::*;
+        use self::ErrorKind::*;
         match *self {
             // tidy-alphabetical-start
             AddrInUse => "address in use",
@@ -591,13 +573,10 @@ impl From<::core::ffi::FromBytesWithNulError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::core::ffi::FromBytesWithNulError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -607,13 +586,10 @@ impl From<::core::net::AddrParseError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::core::net::AddrParseError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -623,13 +599,10 @@ impl From<::core::str::Utf8Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::core::str::Utf8Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -639,13 +612,10 @@ impl From<::jiff::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::jiff::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -656,13 +626,10 @@ impl From<__alloc::ffi::NulError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: __alloc::ffi::NulError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -673,13 +640,10 @@ impl From<__alloc::string::FromUtf8Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: __alloc::string::FromUtf8Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidData)
     }
@@ -690,13 +654,10 @@ impl From<::anyhow::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::anyhow::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -707,13 +668,10 @@ impl From<::object::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::object::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -724,13 +682,10 @@ impl From<::regex::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::regex::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -763,13 +718,10 @@ impl From<::serde_urlencoded::de::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::serde_urlencoded::de::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidInput)
     }
@@ -780,13 +732,10 @@ impl From<::serde_urlencoded::ser::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::serde_urlencoded::ser::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::InvalidData)
     }
@@ -864,13 +813,10 @@ impl From<::wamr::RuntimeError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wamr::RuntimeError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -881,13 +827,10 @@ impl From<::wasmer::ExportError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmer::ExportError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -898,13 +841,10 @@ impl From<::wasmer::InstantiationError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmer::InstantiationError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -915,13 +855,10 @@ impl From<::wasmer::IoCompileError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmer::IoCompileError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -932,13 +869,10 @@ impl From<::wasmer::MemoryError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmer::MemoryError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -949,13 +883,10 @@ impl From<::wasmer::RuntimeError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmer::RuntimeError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -966,13 +897,10 @@ impl From<::wasmtime::Error> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::wasmtime::Error) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }
@@ -983,13 +911,10 @@ impl From<::tokio::task::JoinError> for Error {
     #[inline]
     #[track_caller]
     fn from(error: ::tokio::task::JoinError) -> Self {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!(
+        crate::tracing::warn!(
             "{error}, raised at {}",
             ::core::panic::Location::caller(),
         );
-        #[cfg(not(feature = "tracing"))]
-        unsaid_error(error);
 
         Self::from_kind(ErrorKind::Other)
     }

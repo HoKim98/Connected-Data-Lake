@@ -24,10 +24,6 @@ use alloc::{
 
 use serde_json::{Value, json};
 
-pub use self::{
-    events::record,
-    nodes::{node_ready, node_ready_at},
-};
 use crate::{
     api::{self, Ctx},
     clock::ALPHABET,
@@ -36,6 +32,11 @@ use crate::{
     registry::{Registry, Resource},
     status::{ApiError, ApiResult},
     store::{self, Store},
+};
+
+pub use self::{
+    events::record,
+    nodes::{node_ready, node_ready_at},
 };
 
 /// Runs every controller until the store settles; answers what the

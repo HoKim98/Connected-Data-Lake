@@ -179,12 +179,9 @@ impl PoolBuilder {
                         allow(clippy::map_identity)
                     )]
                     if let Err(error) = cpuset.apply() {
-                        #[cfg(feature = "tracing")]
-                        ::tracing::error!(
-                            "Failed to pin the local worker thread {name} into the CPU Affinity {cpuset:?}: {error}"
+                        crate::tracing::error!(
+                            "Failed to pin the local worker thread thread-{id} into the CPU Affinity {cpuset:?}: {error}"
                         );
-                        #[cfg(not(feature = "tracing"))]
-                        crate::error::unsaid_error(error);
                     }
                 }
 
@@ -210,10 +207,7 @@ impl PoolBuilder {
                 // Handle
                 let future = f(ThreadArgs { id, signal: rx });
                 if let Err(error) = rt.try_block_on(future) {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::error!("{error}");
-                    #[cfg(not(feature = "tracing"))]
-                    crate::error::unsaid_error(error);
+                    crate::tracing::error!("{error}");
                 };
 
                 // Destroy
@@ -282,7 +276,11 @@ impl<T> Drop for ThreadPool<T> {
     fn drop(&mut self) {
         // Join
         while let Some(worker) = self.workers.pop() {
-            let _ = worker.join_handle.join();
+            if let Err(error) = worker.join_handle.join() {
+                crate::tracing::error!(
+                    "failed to join a worker thread: {error:?}"
+                );
+            }
         }
     }
 }

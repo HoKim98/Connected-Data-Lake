@@ -38,7 +38,11 @@ pub(crate) fn modified(metadata: &FileMetadata) -> i64 {
 /// move removes the file.
 pub(crate) async fn publish(staged: &str, destination: &str) -> Result<()> {
     if let Err(error) = layout::relocate(staged, destination).await {
-        let _ = builtins::fs::unlink(&layout::path(staged)?).await;
+        if let Err(error) = builtins::fs::unlink(&layout::path(staged)?).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a staged file: {error}"
+            );
+        }
         return Err(error);
     }
     Ok(())

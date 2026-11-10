@@ -1,10 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(feature = "host"))]
-mod consts;
-
-#[cfg(feature = "host")]
-extern crate alloc;
+cfg_select! {
+    feature = "host" => {
+        extern crate alloc;
+    }
+    _ => {
+        mod consts;
+    }
+}
 
 #[cfg(feature = "host")]
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -129,28 +132,27 @@ fn default_state(environment: &platform::Environment) -> Result<PathBuf> {
     if let Some(package) = platform::package::Package::current()? {
         return Ok(PathBuf::from(package.state.to_string()));
     }
-    #[cfg(windows)]
-    let directory = environment.program_files.as_deref().map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let directory = environment
-        .home
-        .as_deref()
-        .map(|home| PathBuf::from(home).join(consts::STATE_MACOS));
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let directory = environment
-        .state_home
-        .as_deref()
-        .map(PathBuf::from)
-        .or_else(|| {
-            environment
-                .home
-                .as_deref()
-                .map(|home| PathBuf::from(home).join(consts::STATE_UNIX))
-        });
-    #[cfg(windows)]
-    let name = consts::STATE_WINDOWS;
-    #[cfg(not(windows))]
-    let name = consts::NAME;
+    let directory = cfg_select! {
+        windows => environment.program_files.as_deref().map(PathBuf::from),
+        target_os = "macos" => environment
+            .home
+            .as_deref()
+            .map(|home| PathBuf::from(home).join(consts::STATE_MACOS)),
+        _ => environment
+            .state_home
+            .as_deref()
+            .map(PathBuf::from)
+            .or_else(|| {
+                environment
+                    .home
+                    .as_deref()
+                    .map(|home| PathBuf::from(home).join(consts::STATE_UNIX))
+            }),
+    };
+    let name = cfg_select! {
+        windows => consts::STATE_WINDOWS,
+        _ => consts::NAME,
+    };
     Ok(directory.ok_or(ErrorKind::NotFound)?.join(name))
 }
 
@@ -218,31 +220,39 @@ async fn run(options: Options) -> Result<()> {
         }
         None => None,
     };
-    #[cfg(any(windows, target_os = "linux"))]
-    let active = resident && listener.is_none();
-    #[cfg(any(windows, target_os = "linux"))]
-    if active && !activate {
-        return Ok(());
+    cfg_select! {
+        any(windows, target_os = "linux") => {
+            let active = resident && listener.is_none();
+            if active && !activate {
+                return Ok(());
+            }
+        }
+        _ => {}
     }
-    #[cfg(all(windows, feature = "lifecycle"))]
-    if let Some(Command::PackageInstall {
-        path,
-        allow_unsigned,
-    }) = &options.command
-    {
-        return platform::package::install(path, *allow_unsigned).await;
-    }
-    #[cfg(all(unix, feature = "lifecycle"))]
-    if let Some(Command::PackageConfigure {
-        template,
-        destination,
-    }) = &options.command
-    {
-        return configuration::package::install(
-            &platform::native_path(template)?,
-            &platform::native_path(destination)?,
-        )
-        .await;
+    cfg_select! {
+        all(windows, feature = "lifecycle") => {
+            if let Some(Command::PackageInstall {
+                path,
+                allow_unsigned,
+            }) = &options.command
+            {
+                return platform::package::install(path, *allow_unsigned).await;
+            }
+        }
+        all(unix, feature = "lifecycle") => {
+            if let Some(Command::PackageConfigure {
+                template,
+                destination,
+            }) = &options.command
+            {
+                return configuration::package::install(
+                    &platform::native_path(template)?,
+                    &platform::native_path(destination)?,
+                )
+                .await;
+            }
+        }
+        _ => {}
     }
     #[cfg(feature = "modec")]
     if let Some(Command::Modec {
@@ -299,24 +309,24 @@ async fn run(options: Options) -> Result<()> {
     // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
     // The selected container listener owns its bind address. Local clients
     // and browser streams keep a routable loopback address for that port.
-    #[cfg(target_os = "linux")]
-    let listen = match options.listen {
-        core::net::SocketAddr::V4(mut address)
-            if address.ip().is_unspecified() =>
-        {
-            address.set_ip(core::net::Ipv4Addr::LOCALHOST);
-            address.into()
-        }
-        core::net::SocketAddr::V6(mut address)
-            if address.ip().is_unspecified() =>
-        {
-            address.set_ip(core::net::Ipv6Addr::LOCALHOST);
-            address.into()
-        }
-        address => address,
+    let listen = cfg_select! {
+        target_os = "linux" => match options.listen {
+            core::net::SocketAddr::V4(mut address)
+                if address.ip().is_unspecified() =>
+            {
+                address.set_ip(core::net::Ipv4Addr::LOCALHOST);
+                address.into()
+            }
+            core::net::SocketAddr::V6(mut address)
+                if address.ip().is_unspecified() =>
+            {
+                address.set_ip(core::net::Ipv6Addr::LOCALHOST);
+                address.into()
+            }
+            address => address,
+        },
+        _ => options.listen,
     };
-    #[cfg(not(target_os = "linux"))]
-    let listen = options.listen;
     let settings = Settings {
         #[cfg(all(
             windows,

@@ -20,13 +20,12 @@ use clap::{
 };
 use wasm_direct_core::RuntimeBuilder;
 use wasm_direct_dylib_polytime::PolytimeLaneBuilder;
-use wasm_direct_fs::store::Store;
-
 use wasm_direct_example_operators_guest::consts::{
     ELAPSED_BYTES, ELEMENT_BYTES, HEADER_BYTES, INPUTS,
 };
+use wasm_direct_fs::store::Store;
 
-use crate::consts::{
+use self::consts::{
     DEFAULT_CARGO, DEFAULT_ELEMENTS, DEFAULT_GUEST_BUILD,
     DEFAULT_GUEST_DIRECTORY, DEFAULT_OPERATION, DEFAULT_OUTPUT,
     DEFAULT_REPEATS, DEFAULT_SCALE, DEFAULT_STORE, DEFAULT_TOOLCHAIN,
@@ -194,7 +193,11 @@ fn run(args: &Arguments) -> io::Result<()> {
         ));
     }
     let store = Store::open(&args.store);
-    let _ = store.delete(STORE_RESULT);
+    if let Err(error) = store.delete(STORE_RESULT) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to delete the stored result: {error}"
+        );
+    }
     let a = (0..args.elements)
         .map(|i| (level(i % 251) - 125.0) / 32.0)
         .collect::<Vec<_>>();

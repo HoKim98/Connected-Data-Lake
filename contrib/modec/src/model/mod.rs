@@ -1,12 +1,13 @@
 //! Local model HTTP on the existing wasm-direct socket and timer operations.
 
 use alloc::{string::String, vec::Vec};
-use base64::Engine;
 use core::{
     future::Future,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::pin,
 };
+
+use base64::Engine;
 use serde_json::{Value, json};
 use wasm_direct_core::{
     builtins,
@@ -135,8 +136,10 @@ fn loopback(endpoint: &str) -> Result<(&str, &str, u16)> {
     } else {
         (authority, 80)
     };
-    if !matches!(host, "127.0.0.1" | "::1")
-        && !host.eq_ignore_ascii_case("localhost")
+    if !matches!(
+        host.parse(),
+        Ok(IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST))
+    ) && !host.eq_ignore_ascii_case("localhost")
     {
         bail!(InvalidInput, "model endpoint must use loopback HTTP");
     }
@@ -158,14 +161,16 @@ fn absolute_path(path: &str) -> Result<()> {
 
 fn target(endpoint: &str) -> Result<(&str, Vec<IpAddr>, u16)> {
     let (authority, host, port) = loopback(endpoint)?;
-    let addresses = match host {
-        "127.0.0.1" => alloc::vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-        "::1" => {
+    let addresses = match host.parse() {
+        Ok(IpAddr::V4(Ipv4Addr::LOCALHOST)) => {
+            alloc::vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        }
+        Ok(IpAddr::V6(Ipv6Addr::LOCALHOST)) => {
             // Do not call the core's unimplemented V6 conversion. Retain
             // the requested endpoint instead of silently changing its peer.
             return Err(ErrorKind::AddrNotAvailable.into());
         }
-        host if host.eq_ignore_ascii_case("localhost") => {
+        _ if host.eq_ignore_ascii_case("localhost") => {
             alloc::vec![IpAddr::V4(Ipv4Addr::LOCALHOST),]
         }
         _ => bail!(InvalidInput, "model endpoint must use loopback HTTP"),

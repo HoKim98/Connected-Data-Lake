@@ -7,6 +7,7 @@
 //! adds zero instructions to the body.
 
 use ::core::marker::{PhantomData, Tuple};
+
 use ::polytime_core::ir::{self, Attributes};
 
 use crate::{Always, Property};

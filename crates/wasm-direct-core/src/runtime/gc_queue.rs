@@ -1,8 +1,7 @@
 extern crate alloc;
 
-use core::fmt;
-
 use alloc::collections::VecDeque;
+use core::fmt;
 
 use super::work_id::WorkId;
 

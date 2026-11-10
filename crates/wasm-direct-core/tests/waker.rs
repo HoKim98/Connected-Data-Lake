@@ -7,7 +7,7 @@ use std::{future::poll_fn, task::Poll};
 fn test_waker_clone() {
     ::wasm_direct_core::block_on(async move {
         let future = poll_fn(|cx| {
-            let _ = cx.waker().clone();
+            drop(cx.waker().clone());
             Poll::Ready(())
         });
 

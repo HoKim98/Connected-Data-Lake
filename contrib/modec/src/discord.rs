@@ -3,18 +3,6 @@
 //! Resume advances after inbox durability. An uncertain POST is reconciled
 //! by its nonce and is never blindly repeated after a process restart.
 
-use crate::{
-    Journal, Outcome, Request,
-    channel::{
-        Capabilities, Channel, Content, File, Identity, Incoming, Outgoing,
-        Receipt,
-    },
-    journal::QueueStatus,
-    network,
-    request::digest,
-    storage,
-    sync::{Lock, Signal},
-};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -22,6 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{cell::Cell, future::Future, pin::pin, time::Duration};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -36,12 +25,25 @@ use wasm_direct_tls::{
     websocket::{Client, Sender},
 };
 
+use crate::{
+    Journal, Outcome, Request,
+    channel::{
+        Capabilities, Channel, Content, File, Identity, Incoming, Outgoing,
+        Receipt,
+    },
+    journal::QueueStatus,
+    network,
+    request::digest,
+    storage,
+    sync::{Lock, Signal},
+};
+
 const FILE_LIMIT: usize = 10 << 20;
 const RESPONSE_LIMIT: usize = 16 << 20;
 
 mod service;
 
-pub use service::{Bindings, Service, Status};
+pub use self::service::{Bindings, Service, Status};
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 struct Resume {
@@ -1055,8 +1057,8 @@ impl Discord {
                             .as_u64()
                             .ok_or(ErrorKind::InvalidData)?;
                         let data = &event["d"];
-                        match event["t"].as_str() {
-                            Some("READY") => {
+                        match event["t"].as_str().and_then(Event::of) {
+                            Some(Event::Ready) => {
                                 if data["user"]["id"] != self.identity.account {
                                     bail!(
                                         PermissionDenied,
@@ -1076,8 +1078,8 @@ impl Discord {
                                 resume.url = Some(url.into());
                                 ready = true;
                             }
-                            Some("RESUMED") if !probe => ready = true,
-                            Some("RESUMED") => bail!(
+                            Some(Event::Resumed) if !probe => ready = true,
+                            Some(Event::Resumed) => bail!(
                                 InvalidData,
                                 "Gateway resumed a fresh probe"
                             ),
@@ -1085,10 +1087,10 @@ impl Discord {
                                 InvalidData,
                                 "Discord dispatched before session identity"
                             ),
-                            Some("MESSAGE_CREATE") if !probe => {
+                            Some(Event::MessageCreate) if !probe => {
                                 self.message(data, &mut roles).await?
                             }
-                            Some("GUILD_MEMBER_UPDATE")
+                            Some(Event::GuildMemberUpdate)
                                 if data["user"]["id"]
                                     == self.identity.account =>
                             {
@@ -1537,5 +1539,27 @@ impl Channel for Discord {
             .await?;
         self.journal.dequeue(&message.request_id).await?;
         Ok(receipt)
+    }
+}
+
+/// A gateway dispatch the service acts on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Event {
+    Ready,
+    Resumed,
+    MessageCreate,
+    GuildMemberUpdate,
+}
+
+impl Event {
+    /// The dispatch an event type `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "READY" => Some(Self::Ready),
+            "RESUMED" => Some(Self::Resumed),
+            "MESSAGE_CREATE" => Some(Self::MessageCreate),
+            "GUILD_MEMBER_UPDATE" => Some(Self::GuildMemberUpdate),
+            _ => None,
+        }
     }
 }

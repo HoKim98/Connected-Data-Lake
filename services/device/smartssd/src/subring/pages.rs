@@ -5,18 +5,22 @@
 //! A control-channel detach acknowledgement ends the host's access before
 //! the guest releases its registration. Each arena retains its mapping owner.
 
-use super::Arena;
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::{cell::Cell, mem, ptr};
 use std::{fs::File, io, os::fd::AsRawFd, os::unix::fs::FileExt, rc::Rc};
+
 use wasm_direct_core::primitive::{U64Primitive, UnsignedPrimitive};
+
+use crate::consts;
+
+use super::Arena;
 
 fn geometry() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, "shared RAM page geometry")
 }
 
 fn page_size() -> io::Result<usize> {
-    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let size = unsafe { libc::sysconf(consts::_SC_PAGESIZE) };
     match usize::try_from(size) {
         Ok(size) if size.is_power_of_two() => Ok(size),
         _ => Err(geometry()),
@@ -75,12 +79,12 @@ impl Region {
                 ptr::null_mut(),
                 bytes,
                 protection,
-                libc::MAP_SHARED | libc::MAP_ANONYMOUS,
+                consts::MAP_SHARED | consts::MAP_ANONYMOUS,
                 -1,
                 0,
             )
         };
-        if pointer == libc::MAP_FAILED {
+        if pointer == consts::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         let region = Self {
@@ -88,7 +92,8 @@ impl Region {
             bytes,
         };
         // Keep each registration and its virtual mapping in the same process.
-        if unsafe { libc::madvise(pointer, bytes, libc::MADV_DONTFORK) } != 0 {
+        if unsafe { libc::madvise(pointer, bytes, consts::MADV_DONTFORK) } != 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(region)
@@ -124,7 +129,7 @@ impl PinnedPages {
             return Err(geometry());
         }
         let region =
-            Region::reserve(bytes, libc::PROT_READ | libc::PROT_WRITE)?;
+            Region::reserve(bytes, consts::PROT_READ | consts::PROT_WRITE)?;
         // SAFETY: The fresh writable interval has one owner. Populate pages
         // before pinning and obtain their physical offsets after registration.
         unsafe {
@@ -259,7 +264,7 @@ impl MappedPages {
                 return Err(geometry());
             }
         }
-        let region = Region::reserve(bytes, libc::PROT_NONE)?;
+        let region = Region::reserve(bytes, consts::PROT_NONE)?;
         for (index, &offset) in offsets.iter().enumerate() {
             // SAFETY: Replace one page of our own reserved interval. Region's
             // destructor also releases partially installed mappings on error.
@@ -268,19 +273,19 @@ impl MappedPages {
                 libc::mmap(
                     target.cast(),
                     page_bytes,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    libc::MAP_SHARED | libc::MAP_FIXED,
+                    consts::PROT_READ | consts::PROT_WRITE,
+                    consts::MAP_SHARED | consts::MAP_FIXED,
                     file.as_raw_fd(),
                     offset.to_signed(),
                 )
             };
-            if mapped == libc::MAP_FAILED {
+            if mapped == consts::MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
         }
         // MAP_FIXED creates VMAs with fresh flags; cover every installed page.
         if unsafe {
-            libc::madvise(region.pointer.cast(), bytes, libc::MADV_DONTFORK)
+            libc::madvise(region.pointer.cast(), bytes, consts::MADV_DONTFORK)
         } != 0
         {
             return Err(io::Error::last_os_error());

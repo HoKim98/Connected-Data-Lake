@@ -254,26 +254,31 @@ async fn operation(
     request: &Value,
     bytes: &[u8],
 ) -> Result<Reply> {
-    #[cfg(all(windows, feature = "lifecycle"))]
-    if let Some(generation) = settings.processes.generation().await? {
-        let request = crate::implementation::files::request(
-            settings,
-            user,
-            document,
-            location.map(String::from),
-            request.clone(),
-        )?;
-        let (native, work) =
-            crate::implementation::Native::open(settings.clone()).await?;
-        let answer = generation
-            .files(native.descriptor(), request, bytes.to_vec())
-            .await;
-        let closed = native.close().await;
-        let joined = work.busy_join().await;
-        let answer = answer?;
-        closed?;
-        joined?;
-        return crate::implementation::files::reply(answer);
+    cfg_select! {
+        all(windows, feature = "lifecycle") => {
+            if let Some(generation) = settings.processes.generation().await? {
+                let request = crate::implementation::files::request(
+                    settings,
+                    user,
+                    document,
+                    location.map(String::from),
+                    request.clone(),
+                )?;
+                let (native, work) =
+                    crate::implementation::Native::open(settings.clone())
+                        .await?;
+                let answer = generation
+                    .files(native.descriptor(), request, bytes.to_vec())
+                    .await;
+                let closed = native.close().await;
+                let joined = work.busy_join().await;
+                let answer = answer?;
+                closed?;
+                joined?;
+                return crate::implementation::files::reply(answer);
+            }
+        }
+        _ => {}
     }
     // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
     // The existing worker serializes browser operations; its Linux identity

@@ -1324,6 +1324,8 @@ pub(crate) mod p_saveg {
 }
 
 pub(crate) mod p_setup {
+    use alloc::vec::Vec;
+
     use crate::enum_array::EnumArray;
     use crate::m_bbox::BBox;
     use crate::m_fixed::Fixed;
@@ -1332,7 +1334,6 @@ pub(crate) mod p_setup {
         DegenMobj, Line, Sector, SlopeType, Thinker, ThinkerFn,
     };
     use crate::p_setup::VertexId;
-    use alloc::vec::Vec;
 
     pub const ZERO_LINE: Line = Line {
         v1: VertexId(0),

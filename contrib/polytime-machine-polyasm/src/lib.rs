@@ -12,6 +12,7 @@ extern crate alloc;
 
 use ::alloc::{borrow::ToOwned, vec::Vec};
 use ::core::mem::take;
+
 use ::polyasm_format::Bytecode;
 use ::polytime_core::{
     Result,

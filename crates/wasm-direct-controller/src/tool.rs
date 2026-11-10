@@ -72,48 +72,48 @@ pub fn default_dirs(value: Option<&str>) -> Vec<String> {
 }
 
 fn directories(value: &str) -> Vec<String> {
-    #[cfg(windows)]
-    {
-        let mut dirs = Vec::new();
-        let mut directory = Vec::new();
-        let mut quoted = false;
-        for character in value.encode_utf16() {
-            match character {
-                34 => quoted = !quoted,
-                59 if !quoted => {
-                    if let Ok(directory) = String::from_utf16(&directory) {
-                        dirs.push(directory);
+    cfg_select! {
+        windows => {
+            let mut dirs = Vec::new();
+            let mut directory = Vec::new();
+            let mut quoted = false;
+            for character in value.encode_utf16() {
+                match character {
+                    34 => quoted = !quoted,
+                    59 if !quoted => {
+                        if let Ok(directory) = String::from_utf16(&directory) {
+                            dirs.push(directory);
+                        }
+                        directory.clear();
                     }
-                    directory.clear();
+                    _ => directory.push(character),
                 }
-                _ => directory.push(character),
             }
+            if let Ok(directory) = String::from_utf16(&directory) {
+                dirs.push(directory);
+            }
+            dirs
         }
-        if let Ok(directory) = String::from_utf16(&directory) {
-            dirs.push(directory);
+        not(windows) => {
+            value.split(':').map(String::from).collect()
         }
-        dirs
-    }
-    #[cfg(not(windows))]
-    {
-        value.split(':').map(String::from).collect()
     }
 }
 
 fn absolute(value: &str) -> bool {
-    #[cfg(windows)]
-    {
-        let bytes = value.as_bytes();
-        (bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\'))
-            || value.starts_with("\\\\")
-            || value.starts_with("//")
-    }
-    #[cfg(not(windows))]
-    {
-        value.starts_with('/')
+    cfg_select! {
+        windows => {
+            let bytes = value.as_bytes();
+            (bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'/' | b'\\'))
+                || value.starts_with("\\\\")
+                || value.starts_with("//")
+        }
+        not(windows) => {
+            value.starts_with('/')
+        }
     }
 }
 
@@ -247,165 +247,168 @@ impl Tools {
             .unwrap_or_default()
     }
 
-    /// Runs every job, at most `concurrency` at a time, each within its
-    /// deadline; the exits come back in the order of the jobs.
-    #[cfg(windows)]
-    pub async fn run_all(
-        &self,
-        jobs: Vec<Job>,
-        concurrency: usize,
-        deadline: Duration,
-    ) -> Vec<Exit> {
-        use wasm_direct_controller_engine::process::{Batch, FAILED, Run};
+    cfg_select! {
+        windows => {
+            /// Runs every job, at most `concurrency` at a time, each within its
+            /// deadline; the exits come back in the order of the jobs.
+            pub async fn run_all(
+                &self,
+                jobs: Vec<Job>,
+                concurrency: usize,
+                deadline: Duration,
+            ) -> Vec<Exit> {
+                use wasm_direct_controller_engine::process::{Batch, FAILED, Run};
 
-        // 교시: "자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
-        // A batch retains its selected module through completion. The eDMA
-        // process table remains owned by the resident runtime.
-        let mut runs = Vec::with_capacity(jobs.len());
-        for job in &jobs {
-            runs.push(Run {
-                program: self.resolve(&job.tool).await,
-                job: job.clone(),
-            });
-        }
-        let batch = Batch {
-            jobs: runs,
-            directory: self.scratch.clone(),
-            concurrency,
-            deadline_ms: u64::try_from(deadline.as_millis())
-                .unwrap_or(u64::MAX),
-            poll_ms: self.poll_ms,
-        };
-        match self.processes.batch(batch).await {
-            Ok(exits) => exits,
-            Err(error) => jobs
-                .into_iter()
-                .map(|job| Exit {
-                    program: job.tool,
-                    args: job.args,
-                    code: FAILED,
-                    stderr: error.to_string(),
-                    ..Exit::default()
-                })
-                .collect(),
-        }
-    }
-
-    #[cfg(not(windows))]
-    pub async fn run_all(
-        &self,
-        jobs: Vec<Job>,
-        concurrency: usize,
-        deadline: Duration,
-    ) -> Vec<Exit> {
-        // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
-        // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
-        self.scratch_dir().await;
-        let limit = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
-        let poll = Duration::from_millis(self.poll_ms.max(1));
-        let mut exits: Vec<Option<Exit>> = jobs.iter().map(|_| None).collect();
-        // (job index, handle, stdout path, stderr path, start ms)
-        let mut running: Vec<(usize, u64, String, String, u64)> = Vec::new();
-        let mut next = 0usize;
-        let mut tag = 0u32;
-        let mut random = [0u8; 4];
-        let _ = builtins::clock::fill_random(&mut random).await;
-        let stem = format!(
-            "{:02x}{:02x}{:02x}{:02x}",
-            random[0], random[1], random[2], random[3]
-        );
-        while next < jobs.len() || !running.is_empty() {
-            while next < jobs.len() && running.len() < concurrency.max(1) {
-                let job = &jobs[next];
-                let args: Vec<&str> =
-                    job.args.iter().map(String::as_str).collect();
-                let Some(program) = self.resolve(&job.tool).await else {
-                    exits[next] = Some(Exit {
-                        program: job.tool.clone(),
-                        args: job.args.clone(),
-                        code: -3,
-                        stderr: format!(
-                            "tool {} resolves in none of {:?}",
-                            job.tool, self.dirs
-                        ),
-                        ..Exit::default()
+                // 교시: "자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
+                // A batch retains its selected module through completion. The eDMA
+                // process table remains owned by the resident runtime.
+                let mut runs = Vec::with_capacity(jobs.len());
+                for job in &jobs {
+                    runs.push(Run {
+                        program: self.resolve(&job.tool).await,
+                        job: job.clone(),
                     });
-                    next += 1;
-                    continue;
+                }
+                let batch = Batch {
+                    jobs: runs,
+                    directory: self.scratch.clone(),
+                    concurrency,
+                    deadline_ms: u64::try_from(deadline.as_millis())
+                        .unwrap_or(u64::MAX),
+                    poll_ms: self.poll_ms,
                 };
-                tag += 1;
-                let name = program.rsplit(['/', '\\']).next().unwrap_or("tool");
-                let stdout =
-                    format!("{}/{name}-{stem}-{tag}.out", self.scratch);
-                let stderr =
-                    format!("{}/{name}-{stem}-{tag}.err", self.scratch);
-                let start = now_ms().await;
-                match builtins::process::spawn(
-                    &program,
-                    &args,
-                    &self.scratch,
-                    &stdout,
-                    &stderr,
-                )
-                .await
-                {
-                    Ok(handle) => {
-                        running.push((next, handle, stdout, stderr, start))
-                    }
-                    Err(error) => {
-                        exits[next] = Some(Exit {
-                            program,
-                            args: job.args.clone(),
-                            code: -3,
-                            stderr: format!("spawn: {error}"),
+                match self.processes.batch(batch).await {
+                    Ok(exits) => exits,
+                    Err(error) => jobs
+                        .into_iter()
+                        .map(|job| Exit {
+                            program: job.tool,
+                            args: job.args,
+                            code: FAILED,
+                            stderr: error.to_string(),
                             ..Exit::default()
-                        });
-                    }
+                        })
+                        .collect(),
                 }
-                next += 1;
-            }
-            let mut index = 0;
-            let mut finished = false;
-            while index < running.len() {
-                let (job, handle, _, _, start) = running[index];
-                let mut code =
-                    builtins::process::status(handle).await.unwrap_or(-2);
-                if code == RUNNING
-                    && now_ms().await.saturating_sub(start) >= limit
-                {
-                    let _ = builtins::process::terminate(handle).await;
-                    code =
-                        builtins::process::status(handle).await.unwrap_or(-2);
-                    if code == RUNNING {
-                        code = -2;
-                    }
-                }
-                if code == RUNNING {
-                    index += 1;
-                    continue;
-                }
-                let _ = builtins::process::release(handle).await;
-                let (_, _, out, err, _) = running.swap_remove(index);
-                let millis = now_ms().await.saturating_sub(start);
-                let stdout = sysfs::read_bytes(&out).await.unwrap_or_default();
-                let stderr = sysfs::read_bytes(&err).await.unwrap_or_default();
-                unlink(&out).await;
-                unlink(&err).await;
-                exits[job] = Some(Exit {
-                    program: jobs[job].tool.clone(),
-                    args: jobs[job].args.clone(),
-                    code,
-                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    millis,
-                });
-                finished = true;
-            }
-            if !finished && !running.is_empty() {
-                let _ = builtins::time::sleep(poll).await;
             }
         }
-        exits.into_iter().map(Option::unwrap_or_default).collect()
+        _ => {
+            pub async fn run_all(
+                &self,
+                jobs: Vec<Job>,
+                concurrency: usize,
+                deadline: Duration,
+            ) -> Vec<Exit> {
+                // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+                // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+                self.scratch_dir().await;
+                let limit = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
+                let poll = Duration::from_millis(self.poll_ms.max(1));
+                let mut exits: Vec<Option<Exit>> = jobs.iter().map(|_| None).collect();
+                // (job index, handle, stdout path, stderr path, start ms)
+                let mut running: Vec<(usize, u64, String, String, u64)> = Vec::new();
+                let mut next = 0usize;
+                let mut tag = 0u32;
+                let mut random = [0u8; 4];
+                let _ = builtins::clock::fill_random(&mut random).await;
+                let stem = format!(
+                    "{:02x}{:02x}{:02x}{:02x}",
+                    random[0], random[1], random[2], random[3]
+                );
+                while next < jobs.len() || !running.is_empty() {
+                    while next < jobs.len() && running.len() < concurrency.max(1) {
+                        let job = &jobs[next];
+                        let args: Vec<&str> =
+                            job.args.iter().map(String::as_str).collect();
+                        let Some(program) = self.resolve(&job.tool).await else {
+                            exits[next] = Some(Exit {
+                                program: job.tool.clone(),
+                                args: job.args.clone(),
+                                code: -3,
+                                stderr: format!(
+                                    "tool {} resolves in none of {:?}",
+                                    job.tool, self.dirs
+                                ),
+                                ..Exit::default()
+                            });
+                            next += 1;
+                            continue;
+                        };
+                        tag += 1;
+                        let name = program.rsplit(['/', '\\']).next().unwrap_or("tool");
+                        let stdout =
+                            format!("{}/{name}-{stem}-{tag}.out", self.scratch);
+                        let stderr =
+                            format!("{}/{name}-{stem}-{tag}.err", self.scratch);
+                        let start = now_ms().await;
+                        match builtins::process::spawn(
+                            &program,
+                            &args,
+                            &self.scratch,
+                            &stdout,
+                            &stderr,
+                        )
+                        .await
+                        {
+                            Ok(handle) => {
+                                running.push((next, handle, stdout, stderr, start))
+                            }
+                            Err(error) => {
+                                exits[next] = Some(Exit {
+                                    program,
+                                    args: job.args.clone(),
+                                    code: -3,
+                                    stderr: format!("spawn: {error}"),
+                                    ..Exit::default()
+                                });
+                            }
+                        }
+                        next += 1;
+                    }
+                    let mut index = 0;
+                    let mut finished = false;
+                    while index < running.len() {
+                        let (job, handle, _, _, start) = running[index];
+                        let mut code =
+                            builtins::process::status(handle).await.unwrap_or(-2);
+                        if code == RUNNING
+                            && now_ms().await.saturating_sub(start) >= limit
+                        {
+                            let _ = builtins::process::terminate(handle).await;
+                            code =
+                                builtins::process::status(handle).await.unwrap_or(-2);
+                            if code == RUNNING {
+                                code = -2;
+                            }
+                        }
+                        if code == RUNNING {
+                            index += 1;
+                            continue;
+                        }
+                        let _ = builtins::process::release(handle).await;
+                        let (_, _, out, err, _) = running.swap_remove(index);
+                        let millis = now_ms().await.saturating_sub(start);
+                        let stdout = sysfs::read_bytes(&out).await.unwrap_or_default();
+                        let stderr = sysfs::read_bytes(&err).await.unwrap_or_default();
+                        unlink(&out).await;
+                        unlink(&err).await;
+                        exits[job] = Some(Exit {
+                            program: jobs[job].tool.clone(),
+                            args: jobs[job].args.clone(),
+                            code,
+                            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+                            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+                            millis,
+                        });
+                        finished = true;
+                    }
+                    if !finished && !running.is_empty() {
+                        let _ = crate::time::delay(poll).await;
+                    }
+                }
+                exits.into_iter().map(Option::unwrap_or_default).collect()
+            }
+        }
     }
 }
 

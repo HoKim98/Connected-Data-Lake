@@ -23,6 +23,7 @@ use ::core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
+
 use ::polyverse_render::{
     Draw, Engine, FragmentShader, Prepare, Renderer, wgpu,
 };
@@ -179,12 +180,13 @@ impl ApplicationHandler for Application {
                 width: self.view.width.get(),
                 height: self.view.height.get(),
             });
-        #[cfg(target_arch = "wasm32")]
-        let attributes = {
-            use ::winit::platform::web::WindowAttributesExtWebSys;
-            attributes.with_append(true)
-        };
-        let window = match event_loop.create_window(attributes) {
+        let window = match event_loop.create_window(cfg_select! {
+            target_arch = "wasm32" => {{
+                use ::winit::platform::web::WindowAttributesExtWebSys;
+                attributes.with_append(true)
+            }}
+            _ => attributes,
+        }) {
             Ok(window) => Arc::new(window),
             Err(error) => {
                 self.fail(event_loop, Error::Window(error.to_string()));

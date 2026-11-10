@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Per-vector completion aggregation with controller-owned virtual timers.
 
+use std::{ffi::c_void, ptr, sync::Mutex};
+
 use crate::{dispatch, ffi, INVALID_FIELD};
 use ffi::{NvmeCQueue, NvmeCtrl, NvmeRequest};
-use std::{ffi::c_void, ptr, sync::Mutex};
 
 extern "C" {
     fn nvme_irq_assert_native(n: *mut NvmeCtrl, cq: *mut NvmeCQueue);

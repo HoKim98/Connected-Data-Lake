@@ -12,8 +12,6 @@ use windows_sys::Win32::{
     System::Pipes::GetNamedPipeInfo,
 };
 
-use super::iocp::{Entry, Operation};
-
 use crate::{
     dylib::abi::CURRENT_GUEST,
     fd::RawFd,
@@ -21,6 +19,8 @@ use crate::{
     primitive::{ShortPrimitive, SignedPrimitive, U64Primitive},
     result::Result,
 };
+
+use super::iocp::{Entry, Operation};
 
 impl crate::builtins::pipe::Pipe for super::LocalIocp {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
@@ -155,6 +155,7 @@ impl crate::builtins::pipe::Pipe for super::LocalIocp {
     #[inline]
     async fn pipe2_raw(&self, size: i32) -> Result<Pipe2<RawFd, RawFd>> {
         use core::sync::atomic::{AtomicU64, Ordering};
+
         use windows_sys::Win32::{
             Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE},
             Storage::FileSystem::{

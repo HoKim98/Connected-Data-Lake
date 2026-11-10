@@ -86,6 +86,7 @@ std = [
     "wasmtime?/std",
     "zerocopy/std",
 ]
+hw = ["nvme", "pci"]
 standalone = [
     "atomic-cas",
     "builtins-full",
@@ -98,7 +99,6 @@ standalone = [
     "mmap",
     "runtime",
 ]
-hw = ["nvme", "pci"]
 
 # Atomic CAS
 atomic = []
@@ -159,13 +159,13 @@ debug-counter = ["builtins-clock", "builtins-pipe", "std"]
 # Dynamic Linking
 dylib-full = [
     "builtins-full", # TODO: To be removed!
-    "runtime",       # TODO: To be removed!
     # "dylib-hyperlight",
     "dylib-native",
     # "dylib-wasip2-wasmtime",
     # "dylib-wasm-wamr",
     "dylib-wasm-wasmer",
     "dylib-wasm-wasmtime",
+    "runtime",       # TODO: To be removed!
 ]
 dylib-hyperlight = ["hyperlight", "runtime", "std"]
 dylib-native = ["dep:libloading", "object?/read", "std"]
@@ -271,11 +271,11 @@ ring = ["dep:ring"]
 
 # Serde
 serde = [
-    "dep:byte-unit",
-    "dep:serde",
     "bitflags/serde",
     "byte-unit?/serde",
     "bytes?/serde",
+    "dep:byte-unit",
+    "dep:serde",
     "jiff/serde",
     "slab?/serde",
 ]
@@ -418,8 +418,8 @@ unwinding = { workspace = true, optional = true, features = [
     "dwarf-expr",
     # "fde-static",
     "hide-trace",
-    "personality",
     "panic",
+    "personality",
     "unwinder",
 ] }
 

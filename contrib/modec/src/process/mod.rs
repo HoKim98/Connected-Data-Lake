@@ -15,12 +15,13 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use anyhow::{Context, Result, ensure};
 use core::{
     cell::{Cell, RefCell},
     pin::pin,
     time::Duration,
 };
+
+use anyhow::{Context, Result, ensure};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -270,16 +271,20 @@ impl Manager {
         concurrency: usize,
         poll: Duration,
     ) -> Result<(Self, Client)> {
-        #[cfg(not(windows))]
-        ensure!(
-            scratch.starts_with('/') && !scratch.contains('\0'),
-            "Process scratch must be an absolute Unix path"
-        );
-        #[cfg(windows)]
-        ensure!(
-            windows::absolute(&scratch),
-            "Process scratch must be an absolute Windows path"
-        );
+        cfg_select! {
+            windows => {
+                ensure!(
+                    windows::absolute(&scratch),
+                    "Process scratch must be an absolute Windows path"
+                );
+            }
+            _ => {
+                ensure!(
+                    scratch.starts_with('/') && !scratch.contains('\0'),
+                    "Process scratch must be an absolute Unix path"
+                );
+            }
+        }
         ensure!(
             concurrency > 0 && !poll.is_zero(),
             "Process limits must be positive"
@@ -358,9 +363,10 @@ impl Manager {
                 };
                 // controller/filesystem.rs: native eDMA operations belong to
                 // their own core work, including cancellation and cleanup.
-                #[cfg(windows)]
-                let work = wasm_direct_core::future::spawn_local(work);
-                running.push(Box::pin(work));
+                running.push(Box::pin(cfg_select! {
+                    windows => wasm_direct_core::future::spawn_local(work),
+                    _ => work,
+                }));
             }
             if running.is_empty() {
                 if self.shared.closed.get() {
@@ -370,7 +376,7 @@ impl Manager {
             } else {
                 let changed = pin!(self.shared.signal.changed(generation));
                 let next = pin!(running.next());
-                let _ = select(next, changed).await;
+                select(next, changed).await;
             }
         }
         let errors = self.shared.cleanup_errors.borrow();
@@ -433,29 +439,37 @@ impl Scratch {
     async fn create(base: &str) -> Result<Self> {
         // Private parent and an unpredictable directory owned by this request.
         let parent = PathBuf::try_from(base)?;
-        #[cfg(windows)]
-        let create = match builtins::fs::statx(&parent).await {
-            Ok(metadata) => {
-                // A sandbox can expose its temporary directory without its
-                // ancestors. Reuse that existing directory through eDMA.
-                let directory = if metadata.is_symlink() {
-                    let file =
-                        File::open(&parent, FileOptions::default().read_only())
+        let create = cfg_select! {
+            windows => {
+                match builtins::fs::statx(&parent).await {
+                    Ok(metadata) => {
+                        // A sandbox can expose its temporary directory without
+                        // its ancestors. Reuse that existing directory through
+                        // eDMA.
+                        let directory = if metadata.is_symlink() {
+                            let file = File::open(
+                                &parent,
+                                FileOptions::default().read_only(),
+                            )
                             .await?;
-                    let directory = file.metadata.is_dir();
-                    file.close().await?;
-                    directory
-                } else {
-                    metadata.is_dir()
-                };
-                ensure!(directory, "Process scratch root is not a directory");
-                false
+                            let directory = file.metadata.is_dir();
+                            file.close().await?;
+                            directory
+                        } else {
+                            metadata.is_dir()
+                        };
+                        ensure!(
+                            directory,
+                            "Process scratch root is not a directory"
+                        );
+                        false
+                    }
+                    Err(error) if *error.kind() == ErrorKind::NotFound => true,
+                    Err(error) => return Err(error.into()),
+                }
             }
-            Err(error) if *error.kind() == ErrorKind::NotFound => true,
-            Err(error) => return Err(error.into()),
+            _ => true,
         };
-        #[cfg(not(windows))]
-        let create = true;
         if create {
             builtins::fs::mkdir(&parent, 0o700, true).await?;
         }
@@ -586,12 +600,14 @@ async fn execute(
     release(shared, handle).await?;
     let code = result?;
     let stdout = frame(&scratch.stdout).await?;
-    let stderr = frame(&scratch.stderr).await?;
-    #[cfg(windows)]
-    let stderr = if stderr.is_empty() && code != 0 {
-        frame(&scratch.file("setup.stderr")?).await?
-    } else {
-        stderr
+    let stderr = cfg_select! {
+        windows => match frame(&scratch.stderr).await? {
+            stderr if stderr.is_empty() && code != 0 => {
+                frame(&scratch.file("setup.stderr")?).await?
+            }
+            stderr => stderr,
+        },
+        _ => frame(&scratch.stderr).await?,
     };
     job.check().await?;
     Ok(Output {
@@ -601,10 +617,6 @@ async fn execute(
     })
 }
 
-#[cfg(windows)]
-use windows::spawn;
-
-#[cfg(not(windows))]
 async fn spawn(
     command: &Command,
     scratch: &Scratch,
@@ -612,33 +624,46 @@ async fn spawn(
     stderr: &wasm_direct_core::path::Path,
     _poll: Duration,
 ) -> Result<u64> {
-    // Process Spawn has null stdin. The fixed bridge only redirects its first
-    // argument and execs the remaining argv. Input/arguments are never code.
-    let mut arguments = vec![
-        "-c".to_string(),
-        "input=$1; shift; exec \"$@\" < \"$input\"".to_string(),
-        "modec-stdin".to_string(),
-        scratch.input.to_string(),
-        command.program.clone(),
-    ];
-    arguments.extend(command.arguments.iter().cloned());
-    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
-    // Preserve /bin/sh on hosts that provide it, including macOS. An /usr-only
-    // sandbox can omit /bin; resolve its shell inside the existing grant.
-    let shell = match builtins::fs::statx(&PathBuf::try_from("/bin/sh")?).await
-    {
-        Ok(_) => "/bin/sh",
-        Err(error) if *error.kind() == ErrorKind::NotFound => "/usr/bin/sh",
-        Err(error) => return Err(error.into()),
-    };
-    Ok(builtins::process::spawn(
-        shell,
-        &arguments,
-        &command.directory,
-        stdout,
-        stderr,
-    )
-    .await?)
+    cfg_select! {
+        windows => {
+            windows::spawn(command, scratch, stdout, stderr, _poll).await
+        }
+        _ => {
+            // Process Spawn has null stdin. The fixed bridge only redirects its
+            // first argument and execs the remaining argv. Input/arguments are
+            // never code.
+            let mut arguments = vec![
+                "-c".to_string(),
+                "input=$1; shift; exec \"$@\" < \"$input\"".to_string(),
+                "modec-stdin".to_string(),
+                scratch.input.to_string(),
+                command.program.clone(),
+            ];
+            arguments.extend(command.arguments.iter().cloned());
+            let arguments: Vec<_> =
+                arguments.iter().map(String::as_str).collect();
+            // Preserve /bin/sh on hosts that provide it, including macOS. An
+            // /usr-only sandbox can omit /bin; resolve its shell inside the
+            // existing grant.
+            let shell =
+                match builtins::fs::statx(&PathBuf::try_from("/bin/sh")?).await
+                {
+                    Ok(_) => "/bin/sh",
+                    Err(error) if *error.kind() == ErrorKind::NotFound => {
+                        "/usr/bin/sh"
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+            Ok(builtins::process::spawn(
+                shell,
+                &arguments,
+                &command.directory,
+                stdout,
+                stderr,
+            )
+            .await?)
+        }
+    }
 }
 
 async fn release(shared: &Shared, handle: u64) -> Result<()> {

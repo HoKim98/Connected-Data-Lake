@@ -7,7 +7,7 @@ mod consts;
 use wasm_direct_core::{export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
-use crate::consts::{BODY, CONTENT_TYPE};
+use self::consts::{BODY, CONTENT_TYPE};
 
 /// Answers every request with [`BODY`].
 #[offload(route = r"^/?$", method = "GET", arch = "CPU", protocol = "L7/http")]

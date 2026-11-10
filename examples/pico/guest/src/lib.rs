@@ -38,7 +38,7 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::{Filesystem, read_host, write_host};
 
-use crate::consts::{
+use self::consts::{
     ADDRESS_CHUNK, ASSETS, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS,
     CPUINFO, HEADER_CHUNK, HEADER_LIMIT, INDEX, LED_BRIGHTNESS,
     LED_MAX_BRIGHTNESS, LED_TRIGGER, LINK_SPEED, LINUX, MEMINFO, OSRELEASE,
@@ -298,19 +298,11 @@ async fn handle(
             .await;
         }
     }
-    let expected = match path {
-        "/" | "/health" | "/build.json" | "/cgi-bin/status"
-        | "/cgi-bin/linux" => "GET",
-        "/cgi-bin/blink" => "POST",
-        _ => {
-            return json(
-                fd,
-                404,
-                br#"{"ok":false,"error":"Unknown endpoint"}"#,
-            )
+    let Some(endpoint) = Endpoint::of(path) else {
+        return json(fd, 404, br#"{"ok":false,"error":"Unknown endpoint"}"#)
             .await;
-        }
     };
+    let expected = endpoint.method();
     if method != expected {
         return reply(
             fd,
@@ -321,8 +313,8 @@ async fn handle(
         )
         .await;
     }
-    let result = match path {
-        "/" => {
+    let result = match endpoint {
+        Endpoint::Page => {
             return reply(
                 fd,
                 200,
@@ -332,12 +324,12 @@ async fn handle(
             )
             .await;
         }
-        "/health" => {
+        Endpoint::Health => {
             return json(fd, 200, br#"{"ok":true,"server":"polyasm"}"#).await;
         }
-        "/build.json" => return json(fd, 200, &assets.build).await,
-        "/cgi-bin/linux" => Ok(linux().await),
-        "/cgi-bin/blink" => {
+        Endpoint::Build => return json(fd, 200, &assets.build).await,
+        Endpoint::Linux => Ok(linux().await),
+        Endpoint::Blink => {
             if LED_BUSY
                 .compare_exchange(
                     false,
@@ -353,7 +345,7 @@ async fn handle(
             let _lock = LedLock;
             blink().await
         }
-        _ => status(address).await,
+        Endpoint::Status => status(address).await,
     };
     match result {
         Ok(body) => json(fd, 200, body.as_bytes()).await,
@@ -460,17 +452,70 @@ pub async fn serve() -> Result<()> {
                 None => break,
             }
         } else if pending.len() == CONNECTIONS {
-            let _ = pending.next().await;
+            if let Some(Err(error)) = pending.next().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to serve a connection: {error}"
+                );
+            }
         } else {
             match select(accepted.try_next(), pending.next()).await {
                 Either::Left((fd, _)) => match fd? {
                     Some(fd) => pending.push(connection(fd, address, &assets)),
                     None => break,
                 },
-                Either::Right((_, _)) => (),
+                Either::Right((Some(Err(error)), _)) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to serve a connection: {error}"
+                    );
+                }
+                Either::Right(_) => (),
             }
         }
     }
-    while pending.next().await.is_some() {}
+    while let Some(served) = pending.next().await {
+        if let Err(error) = served {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to serve a connection: {error}"
+            );
+        }
+    }
     listener.close().await
+}
+
+/// An endpoint of the server.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Endpoint {
+    Page,
+    Health,
+    Build,
+    Status,
+    Linux,
+    Blink,
+}
+
+impl Endpoint {
+    /// The endpoint `path` names.
+    fn of(path: &str) -> Option<Self> {
+        match path {
+            "/" => Some(Self::Page),
+            "/health" => Some(Self::Health),
+            "/build.json" => Some(Self::Build),
+            "/cgi-bin/status" => Some(Self::Status),
+            "/cgi-bin/linux" => Some(Self::Linux),
+            "/cgi-bin/blink" => Some(Self::Blink),
+            _ => None,
+        }
+    }
+
+    /// The method the endpoint takes.
+    const fn method(self) -> &'static str {
+        match self {
+            Self::Page
+            | Self::Health
+            | Self::Build
+            | Self::Status
+            | Self::Linux => "GET",
+            Self::Blink => "POST",
+        }
+    }
 }

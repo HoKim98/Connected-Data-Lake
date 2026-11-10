@@ -34,6 +34,8 @@
 //! supplies as functions bind, so the kernel half is a shim that translates
 //! file operations into these calls.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 pub use crate::consts::node::{
     ADMITTED, ALLOCATION_STATUS_BYTES, CHANNELS, CLASS_CHANNEL,
     CLASS_MANAGEMENT, DIRECTORY, DMAR_SDK_REQUEST_BYTES, DRAM_BYTES,
@@ -43,7 +45,6 @@ pub use crate::consts::node::{
     REMOTE_IOCTL_TYPE, TABLE, UNSERVED,
 };
 use crate::consts::node::{FIXED, FIXED_NODES};
-use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Counts the aligned power-of-two groups [`element_nodes_table`] lays out.
 pub(crate) const fn element_nodes() -> usize {

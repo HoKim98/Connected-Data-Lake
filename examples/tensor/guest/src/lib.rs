@@ -26,7 +26,7 @@ use core::hint::black_box;
 use wasm_direct_core::{export, result::Result};
 
 #[cfg(feature = "works")]
-use crate::consts::{ELEMENTARY_ARGUMENT, SEED};
+use self::consts::{ELEMENTARY_ARGUMENT, SEED};
 
 /// `tensor/matmul`: the tiled matrix product total of the seed.
 #[cfg(feature = "works")]

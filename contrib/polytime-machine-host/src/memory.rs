@@ -1,21 +1,21 @@
 //! Linear memory of the host machine, one mapping whose bytes past the end of
 //! linear memory trap at every access, and the action of the faults of the
 //! process, which turns each fault of the native code of a run inside that
-//! mapping into the trap of the run.
+//! mapping or in the guard pages of the stack of the machine into the trap of
+//! the run: the exception of a trap, which the unwind tables of the native
+//! code carry out to the entry of the run.
 
 use ::core::{
-    cell::{Cell, SyncUnsafeCell},
+    cell::{Cell, SyncUnsafeCell, UnsafeCell},
     mem::{MaybeUninit, transmute, zeroed},
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     slice,
     sync::atomic::{AtomicU8, Ordering},
 };
-use ::libc::{
-    PROT_READ, PROT_WRITE, REG_RDI, REG_RIP, SA_SIGINFO, SIG_DFL, SIG_IGN,
-    SIGBUS, SIGSEGV, c_int, c_void, sigaction, siginfo_t, ucontext_t,
-};
-use ::polytime_core::{Result, consts::PAGE};
+
+use ::libc::{c_int, c_void, sigaction, siginfo_t, ucontext_t};
+use ::polytime_core::{Result, consts::PAGE, machine::Native};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{ShortPrimitive, U64Primitive},
@@ -23,12 +23,25 @@ use ::wasm_direct_core::{
 
 use crate::{
     Code, State,
-    consts::{GUARD, NATIVE, RESERVE},
+    consts::{
+        BELOW, CLASS, FENCE, GUARD, PROT_READ, PROT_WRITE, REG_RIP, REG_RSP,
+        RESERVE, ROOM, SA_ONSTACK, SA_SIGINFO, SIG_DFL, SIG_IGN, SIGBUS,
+        SIGSEGV,
+    },
 };
 
 /// The state of the native run of this thread, zero outside every run.
 #[thread_local]
 static RUN: Cell<usize> = Cell::new(0);
+
+/// The exception of a trap of this thread, which every unwind of a trap
+/// raises in place.
+#[thread_local]
+static TRAPPED: UnsafeCell<Exception> = UnsafeCell::new(Exception {
+    class: CLASS,
+    cleanup: 0,
+    private: [0; 2],
+});
 
 /// Whether the process holds the fault action of the machine: zero ahead of
 /// the hold, one during it and two past it.
@@ -39,9 +52,27 @@ static HELD: AtomicU8 = AtomicU8::new(0);
 static BEFORE: SyncUnsafeCell<[MaybeUninit<sigaction>; 2]> =
     SyncUnsafeCell::new([MaybeUninit::uninit(), MaybeUninit::uninit()]);
 
-/// Linear memory: the bytes from the address of one mapping on, which spans
-/// the capacity linear memory grows in and `GUARD` bytes past it, every byte
-/// past the end of linear memory open to zero accesses.
+/// The exception object of the unwinder of the System V ABI.
+#[repr(C, align(16))]
+struct Exception {
+    /// The class that names the raiser.
+    class: u64,
+    /// The address of the function that deletes the exception, zero here.
+    cleanup: usize,
+    /// The words the unwinder keeps.
+    private: [usize; 2],
+}
+
+unsafe extern "C-unwind" {
+    /// Unwinds the frames of the stack up to the first frame that catches
+    /// `exception`, and returns where zero frames catch it.
+    fn _Unwind_RaiseException(exception: *mut Exception) -> c_int;
+}
+
+/// Linear memory: the bytes of one mapping past its first `BELOW` bytes, which
+/// end in the [`Native`] words, the mapping spanning the capacity linear
+/// memory grows in and `GUARD` bytes past it, every byte past the end of
+/// linear memory open to zero accesses.
 #[derive(Debug, Default)]
 pub(crate) struct Linear {
     /// The mapping.
@@ -57,7 +88,7 @@ impl Linear {
     /// greater of `bytes` and `RESERVE`.
     pub(crate) fn map(bytes: usize) -> Result<Self> {
         let capacity = bytes.max(RESERVE);
-        let Some(length) = capacity.checked_add(GUARD) else {
+        let Some(length) = capacity.checked_add(GUARD + BELOW) else {
             bail!(OutOfMemory, "{bytes} bytes pass the memory of the host")
         };
         let mut linear = Self {
@@ -83,17 +114,48 @@ impl Linear {
     /// Answers the bytes of the mapping, past which every access stays
     /// outside linear memory.
     pub(crate) fn reach(&self) -> u64 {
-        self.mapping.as_ref().map_or(0, |each| each.length.to_u64())
+        let reach = self.mapping.as_ref().map(|each| each.length - BELOW);
+        reach.unwrap_or(0).to_u64()
+    }
+
+    /// Writes `native` into the words right below linear memory.
+    pub(crate) fn hold(&mut self, native: Native) {
+        if self.mapping.is_some() {
+            // SAFETY: the mapping opens the page below linear memory to reads
+            // and writes, the words aligned at its end.
+            unsafe { self.at().cast::<Native>().sub(1).write(native) };
+        }
+    }
+
+    /// Answers the bits of `count` globals right below the [`Native`] words,
+    /// eight bytes each in the order of the globals, where the page below
+    /// linear memory spans them.
+    pub(crate) fn bits(&mut self, count: usize) -> Option<&mut [u64]> {
+        let room = (BELOW - size_of::<Native>()) / 8;
+        if self.mapping.is_none() || count > room {
+            return None;
+        }
+        // SAFETY: the mapping opens the page below linear memory to reads and
+        // writes, the bits right below the words, and the borrow of the bits
+        // holds the borrow of linear memory.
+        unsafe {
+            let at = self.at().cast::<Native>().sub(1).cast::<u64>().sub(count);
+            Some(slice::from_raw_parts_mut(at, count))
+        }
     }
 
     /// Opens `extra` bytes past the end to reads and writes, inside the
-    /// capacity.
+    /// capacity, and the page below linear memory with the first bytes.
     fn open(&mut self, extra: usize) -> Option<()> {
         let total = self.length.checked_add(extra)?;
-        let at = self.mapping.as_ref()?.at + self.length;
+        let at = self.mapping.as_ref()?.at + BELOW + self.length;
         if total > self.capacity {
             return None;
         }
+        let (at, extra) = match self.length {
+            0 => (at - BELOW, extra + BELOW),
+            _ => (at, extra),
+        };
         let place = ptr::with_exposed_provenance_mut::<c_void>(at);
         let protection = PROT_READ | PROT_WRITE;
         // SAFETY: the mapping spans the capacity, the bytes past the end
@@ -105,7 +167,7 @@ impl Linear {
 
     /// Answers the address of the first byte.
     fn at(&self) -> *mut u8 {
-        let at = self.mapping.as_ref().map(|each| each.at);
+        let at = self.mapping.as_ref().map(|each| each.at + BELOW);
         at.map_or(NonNull::dangling().as_ptr(), |at| {
             ptr::with_exposed_provenance_mut(at)
         })
@@ -150,7 +212,7 @@ pub(crate) fn hold() {
         // SAFETY: a zeroed action names zero flags and an empty mask.
         let mut action: sigaction = unsafe { zeroed() };
         action.sa_sigaction = self::action();
-        action.sa_flags = SA_SIGINFO;
+        action.sa_flags = SA_ONSTACK | SA_SIGINFO;
         // SAFETY: the hold runs once, ahead of every reader of the fault
         // actions before it, and each pointer names one action.
         unsafe { ::libc::sigaction(signal, &raw const action, before.add(k)) };
@@ -166,9 +228,29 @@ pub(crate) fn within<T>(state: *mut State, run: impl FnOnce() -> T) -> T {
     answer
 }
 
-/// The fault action of the machine: a fault of the native code of the run of
-/// this thread inside linear memory leaves the run through its trap entry,
-/// and every other fault reaches the action ahead of this one.
+/// Answers the state of the native run of this thread, which each entry of
+/// native code serves.
+pub(crate) fn state<'s>() -> &'s mut State {
+    let state = ptr::with_exposed_provenance_mut::<State>(RUN.get());
+    // SAFETY: an entry of native code runs inside the run of this thread,
+    // which borrows the state whole.
+    unsafe { &mut *state }
+}
+
+/// The trap entry of native code, which raises the exception of a trap of
+/// this thread.
+pub(crate) extern "C-unwind" fn raise(_native: *mut Native) {
+    // SAFETY: the exception of this thread lies in place for every unwind,
+    // and the unwind tables of the native code span each frame of the run.
+    unsafe { _Unwind_RaiseException(TRAPPED.get()) };
+    ::wasm_direct_core::intrinsics::abort()
+}
+
+/// The fault action of the machine, on the alternate signal stack of the
+/// thread: a fault of the run of this thread in the guard pages of the stack
+/// of the machine opens them, a fault of its native code there or inside
+/// linear memory resumes the run at the fault entry as a call of the faulting
+/// instruction, and every other fault reaches the action ahead of this one.
 extern "C" fn fault(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
     let state = ptr::with_exposed_provenance_mut::<State>(RUN.get());
     // SAFETY: the run of this thread borrows the state, and the kernel hands
@@ -184,11 +266,21 @@ extern "C" fn fault(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
         let memory = state.native.memory;
         let reach = memory..memory + state.linear.reach().to_usize();
         let (start, end) = state.code;
-        if reach.contains(&address) && (start..end).contains(&at) {
-            let state = ptr::from_ref(state).expose_provenance();
-            gregs[rip] = (start + NATIVE.len()).to_u64().cast_signed();
-            gregs[REG_RDI.cast_unsigned().to_usize()] =
-                state.to_u64().cast_signed();
+        let native = (start..end).contains(&at);
+        let bottom = state.native.limit - ROOM;
+        let fenced = (bottom..bottom + FENCE).contains(&address);
+        if fenced && self::fence(bottom, PROT_READ | PROT_WRITE) && !native {
+            return;
+        }
+        if (reach.contains(&address) || fenced) && native {
+            let rsp = REG_RSP.cast_unsigned().to_usize();
+            let below = usize::try_from(gregs[rsp]).unwrap_or(0) - 8;
+            let below = ptr::with_exposed_provenance_mut::<usize>(below);
+            // SAFETY: the stack of the run spans the word below its pointer,
+            // which the frame of the faulting function leaves to its calls.
+            unsafe { below.write(at) };
+            gregs[rsp] = below.expose_provenance().to_u64().cast_signed();
+            gregs[rip] = self::entry().to_u64().cast_signed();
             return;
         }
     }
@@ -216,6 +308,14 @@ extern "C" fn fault(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
     }
 }
 
+/// Sets `protection` on the guard pages of the stack of the machine whose
+/// bottom is `bottom`, and answers whether they take it.
+pub(crate) fn fence(bottom: usize, protection: c_int) -> bool {
+    let at = ptr::with_exposed_provenance_mut::<c_void>(bottom);
+    // SAFETY: the stack of the machine spans its guard pages.
+    unsafe { ::libc::mprotect(at, FENCE, protection) == 0 }
+}
+
 /// Answers the address of the fault action.
 #[expect(
     clippy::as_conversions,
@@ -223,4 +323,41 @@ extern "C" fn fault(signal: c_int, info: *mut siginfo_t, context: *mut c_void) {
 )]
 fn action() -> usize {
     (self::fault as *const ()).expose_provenance()
+}
+
+/// Answers the address of the fault entry.
+#[expect(
+    clippy::as_conversions,
+    reason = "`as` takes the address of a function"
+)]
+fn entry() -> usize {
+    (self::faulted as *const ()).expose_provenance()
+}
+
+/// The fault entry, which a fault resumes its run at as a call of the faulting
+/// instruction and which raises the trap of the run over a stack aligned for a
+/// call. Its unwind table names it a signal frame, so the unwinder reads the
+/// frame of the faulting instruction at that instruction itself. A host of
+/// another architecture raises the trap of the run from the entry itself.
+#[cfg_attr(target_arch = "x86_64", unsafe(naked))]
+extern "C-unwind" fn faulted() {
+    cfg_select! {
+        target_arch = "x86_64" => {
+            ::core::arch::naked_asm!(
+                ".cfi_startproc",
+                ".cfi_signal_frame",
+                "push rbp",
+                ".cfi_def_cfa_offset 16",
+                ".cfi_offset rbp, -16",
+                "mov rbp, rsp",
+                ".cfi_def_cfa_register rbp",
+                "and rsp, -16",
+                "call {raise}",
+                "ud2",
+                ".cfi_endproc",
+                raise = sym self::raise,
+            )
+        }
+        _ => self::raise(ptr::null_mut()),
+    }
 }

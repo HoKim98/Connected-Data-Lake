@@ -23,6 +23,8 @@
 
 use super::decoder::Math;
 use super::elementary::{Portable, exponential, ln};
+use super::instruction as rows;
+pub use super::instruction::{Descriptor, Execute};
 
 /// Words one operand record spans.
 pub const OPERAND_WORDS: usize = 16;
@@ -400,9 +402,6 @@ impl Operand {
         words
     }
 }
-
-use super::instruction as rows;
-pub use super::instruction::{Descriptor, Execute};
 
 /// The descriptor of each row. A row's slots past its named operands hold
 /// the block scales its operands name.
@@ -997,7 +996,12 @@ unsafe fn encode_integer(view: &View, offset: isize, value: i64) {
                 put_nibble(base, offset, (value as u8) & 0x0f)
             }
             _ => {
-                let _ = encode(view, offset, value as f64);
+                if !encode(view, offset, value as f64) {
+                    crate::tracing::warn!(
+                        "failed to encode an element of code {}",
+                        view.code
+                    );
+                }
             }
         }
     }
@@ -3335,9 +3339,14 @@ unsafe fn scan_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                 let mut at = [0_usize; RANK];
                 broadcast(&index[..x.rank], &state, &mut at);
                 // SAFETY: the caller holds the state for writing.
-                let _ = unsafe {
+                if !unsafe {
                     encode(&state, state.offset(&at[..state.rank]), held)
-                };
+                } {
+                    crate::tracing::warn!(
+                        "failed to encode an element of code {}",
+                        state.code
+                    );
+                }
             }
         }
         index[axis] = 0;
@@ -3547,7 +3556,12 @@ unsafe fn gather_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
                     }
                 }
                 Reached::Zero => {
-                    let _ = encode(&y, out, 0.0);
+                    if !encode(&y, out, 0.0) {
+                        crate::tracing::warn!(
+                            "failed to encode an element of code {}",
+                            y.code
+                        );
+                    }
                 }
                 Reached::Fault => return status::INDEX,
             }

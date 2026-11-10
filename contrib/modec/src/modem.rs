@@ -6,8 +6,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Context, Result, ensure};
 use core::time::Duration;
+
+use anyhow::{Context, Result, ensure};
 use wasm_direct_core::{builtins, error::ErrorKind};
 
 use crate::{audio::Port, model::Budget};
@@ -222,8 +223,7 @@ impl<P: Port> Modem<P> {
             self.write(&[0x1a]).await?;
             let response = self
                 .collect(Duration::from_secs(60), |acc| {
-                    (acc.contains("+CMGS:")
-                        && acc.lines().any(|line| line.trim() == "OK"))
+                    (acc.contains("+CMGS:") && final_ok(acc))
                         || acc.contains("ERROR")
                 })
                 .await?;
@@ -237,7 +237,13 @@ impl<P: Port> Modem<P> {
         .await;
         // Restore the receive alphabet even after a rejected submission.
         if !ascii {
-            let _ = self.cmd("AT+CSCS=\"GSM\"", Duration::from_secs(5)).await;
+            if let Err(error) =
+                self.cmd("AT+CSCS=\"GSM\"", Duration::from_secs(5)).await
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to restore the GSM alphabet: {error}"
+                );
+            }
         }
         result
     }
@@ -351,8 +357,12 @@ fn quoted(value: &str) -> Result<()> {
 }
 
 pub fn ok(response: &str) -> bool {
+    final_ok(response) && !response.contains("ERROR")
+}
+
+/// Whether a line of `response` is the final result code `OK`.
+fn final_ok(response: &str) -> bool {
     response.lines().any(|line| line.trim() == "OK")
-        && !response.contains("ERROR")
 }
 
 pub fn rssi_dbm(response: &str) -> Option<i32> {

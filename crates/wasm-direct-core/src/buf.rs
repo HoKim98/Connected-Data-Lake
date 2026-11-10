@@ -1550,9 +1550,9 @@ where
 cfg_select! {
     all(feature = "mmap", unix) => {
         mod mmap {
-            use super::*;
-
             use crate::{mmap, primitive::UnsignedPrimitive};
+
+            use super::*;
 
             pub type MmapDMABuf<'a, U = usize> = DMABuf<'a, u8, mmap::Mmap, U>;
             pub type TypedMmapDMABuf<'a, T, U = usize> =

@@ -82,7 +82,7 @@ pub async fn bind(address: SocketAddr) -> Result<Option<Activation>> {
                     Err(error)
                         if *error.kind() == ErrorKind::ConnectionRefused =>
                     {
-                        builtins::time::sleep(Duration::from_millis(
+                        crate::time::delay(Duration::from_millis(
                             super::consts::ACTIVATION_POLL_MILLISECONDS,
                         ))
                         .await?;

@@ -14,7 +14,7 @@ use std::{
 use wasm_direct_core::primitive::{Primitive, U64Primitive};
 use wasm_direct_example_web_converged_nvme_websocket::protocol::*;
 
-use crate::consts::backend::FILE_BLOCK_SIZE;
+use crate::consts::backend::{self, FILE_BLOCK_SIZE};
 
 /// A namespace the bridge serves.
 pub struct Backend {
@@ -71,7 +71,7 @@ impl Backend {
             .read(true)
             .write(true)
             .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(backend::O_NOFOLLOW | backend::O_CLOEXEC)
             .mode(0o600)
             .open(path)?;
         file.set_len(capacity)?;
@@ -110,7 +110,7 @@ impl Backend {
             })?;
         let mut file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(backend::O_NOFOLLOW | backend::O_CLOEXEC)
             .open(path)?;
         let capacity = file.seek(SeekFrom::End(0))?;
         let block_size =
@@ -171,10 +171,10 @@ impl Backend {
                 .read(true)
                 .write(writable)
                 .custom_flags(
-                    libc::O_DIRECT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
+                    backend::O_DIRECT
+                        | backend::O_EXCL
+                        | backend::O_NOFOLLOW
+                        | backend::O_CLOEXEC,
                 )
                 .open(path)?;
             let metadata = file.metadata()?;

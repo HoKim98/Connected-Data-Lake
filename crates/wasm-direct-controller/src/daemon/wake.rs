@@ -40,7 +40,7 @@ impl Wake {
                                 if shutdown.stopped().await? {
                                     return Ok(());
                                 }
-                                builtins::time::sleep(consts::TICK).await?;
+                                crate::time::delay(consts::TICK).await?;
                             }
                             wake.notify().await?;
                         }

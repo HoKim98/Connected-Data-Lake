@@ -294,24 +294,30 @@ async fn run(
 // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는 wasm-direct-core 의
 // eDMA 체계를 따르라."
 pub(crate) fn shutdown(fd: RawFd) {
-    #[cfg(unix)]
-    // SAFETY: the caller retains this accepted socket through its handler.
-    unsafe {
-        libc::shutdown(fd, libc::SHUT_RDWR);
-    }
-    #[cfg(windows)]
-    // SAFETY: the caller retains this accepted socket through its handler.
-    unsafe {
-        windows_sys::Win32::Networking::WinSock::shutdown(
-            fd as usize,
-            windows_sys::Win32::Networking::WinSock::SD_BOTH,
-        );
-        // 교시: "모든 기능이 바로 수행되고"
-        // The owner retains the socket and receive storage until the
-        // submitted receive consumes its IOCP cancellation and joins.
-        windows_sys::Win32::System::IO::CancelIoEx(
-            fd as usize as _,
-            core::ptr::null(),
-        );
+    cfg_select! {
+        unix => {
+            // SAFETY: the caller retains this accepted socket through its
+            // handler.
+            unsafe {
+                libc::shutdown(fd, libc::SHUT_RDWR);
+            }
+        }
+        windows => {
+            // SAFETY: the caller retains this accepted socket through its
+            // handler.
+            unsafe {
+                windows_sys::Win32::Networking::WinSock::shutdown(
+                    fd as usize,
+                    windows_sys::Win32::Networking::WinSock::SD_BOTH,
+                );
+                // 교시: "모든 기능이 바로 수행되고"
+                // The owner retains the socket and receive storage until the
+                // submitted receive consumes its IOCP cancellation and joins.
+                windows_sys::Win32::System::IO::CancelIoEx(
+                    fd as usize as _,
+                    core::ptr::null(),
+                );
+            }
+        }
     }
 }

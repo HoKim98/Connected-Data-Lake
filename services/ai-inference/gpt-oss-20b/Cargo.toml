@@ -17,9 +17,9 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["export", "unwind"]
+std = ["wasm-direct-core/std"]
 # Publishes the HTTP record `serve!` registers and its route manifest.
 export = []
-std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]

@@ -32,6 +32,7 @@ mod circuit;
 mod consts;
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -46,7 +47,7 @@ use ::wasm_direct_core::{
     primitive::U64Primitive,
 };
 
-use crate::circuit::Circuit;
+use self::circuit::Circuit;
 
 /// The Machine of sigBPF; `Vec::<u8>::try_from(&machine)` answers the gates
 /// of the circuit of the entry.

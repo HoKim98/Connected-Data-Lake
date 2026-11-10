@@ -10,15 +10,16 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(windows, feature(windows_process_exit_code_from))]
 
-#[cfg(windows)]
-mod consts;
-#[cfg(windows)]
-mod windows;
+cfg_select! {
+    windows => {
+        mod consts;
+        mod windows;
 
-#[cfg(windows)]
-fn main() -> std::process::ExitCode {
-    windows::run()
+        fn main() -> std::process::ExitCode {
+            windows::run()
+        }
+    }
+    _ => {
+        fn main() {}
+    }
 }
-
-#[cfg(not(windows))]
-fn main() {}

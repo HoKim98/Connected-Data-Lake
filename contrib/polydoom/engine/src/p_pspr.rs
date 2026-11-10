@@ -1,3 +1,4 @@
+pub use crate::consts::p_pspr::DEH_BFG_CELLS_PER_SHOT;
 use crate::d_items::WEAPONINFO;
 use crate::d_mode::GameMode;
 use crate::d_player::PlayerId;
@@ -24,12 +25,10 @@ use crate::p_map::line_attack;
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
 use crate::p_mobj::MobjType;
+use crate::p_mobj::StateAction;
 use crate::p_mobj::set_mobj_state;
 use crate::p_mobj::spawn_mobj;
 use crate::p_mobj::spawn_player_missile;
-
-pub use crate::consts::p_pspr::DEH_BFG_CELLS_PER_SHOT;
-use crate::p_mobj::StateAction;
 use crate::p_mobj::{StateNum, statenum_from_raw};
 use crate::r_main::point_to_angle2;
 use crate::s_sound::SoundOrigin;

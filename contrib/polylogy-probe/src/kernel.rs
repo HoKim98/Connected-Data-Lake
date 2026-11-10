@@ -111,7 +111,11 @@ pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
         .into_raw_fd();
     let info =
         sysfs::proc_text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
-    let _ = builtins::pipe::close(fd).await;
+    if let Err(error) = builtins::pipe::close(fd).await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to close a descriptor: {error}"
+        );
+    }
     let info = sysfs::pairs(&info?.replace(":\t", "=").replace(": ", "="));
     let inode: u64 = info.get("ino")?.parse().ok()?;
     let mount: u64 = info.get("mnt_id")?.parse().ok()?;
@@ -267,7 +271,11 @@ pub async fn vfio_group(group: u32) -> VfioGroup {
     let options = FileOptions::default().read_write();
     match builtins::fs::open_file(&path, options).await {
         Ok(fd) => {
-            let _ = builtins::pipe::close(fd.into_raw_fd()).await;
+            if let Err(error) = builtins::pipe::close(fd.into_raw_fd()).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a descriptor: {error}"
+                );
+            }
             VfioGroup::Closed
         }
         Err(error) if *error.kind() == ErrorKind::ResourceBusy => {

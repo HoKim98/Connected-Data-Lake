@@ -44,7 +44,7 @@ fn test_futures_oneshot() {
         let data = "hello world";
         let send = async move {
             sleep(Duration::from_millis(200)).await.unwrap();
-            let _ = tx.send(data.to_owned()).unwrap();
+            tx.send(data.to_owned()).unwrap();
         };
         let recv = async move {
             let data = rx.map(|result| result.unwrap()).await;
@@ -65,7 +65,7 @@ fn test_futures_oneshot_spawned() {
         let data = "hello world";
         let send = spawn_local(async move {
             sleep(Duration::from_millis(200)).await.unwrap();
-            let _ = tx.send(data.to_owned()).unwrap();
+            tx.send(data.to_owned()).unwrap();
         });
         let recv = spawn_local(async move {
             let data = rx.map(|result| result.unwrap()).await;

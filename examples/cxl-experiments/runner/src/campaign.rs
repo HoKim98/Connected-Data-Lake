@@ -25,7 +25,7 @@ use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 use crate::{
     Arm, Fold,
     consts::{
-        CONFIDENCE, FOLDPIPE_BINARY, FOLDWINDOW_BINARY, GUEST_AOT,
+        self, CONFIDENCE, FOLDPIPE_BINARY, FOLDWINDOW_BINARY, GUEST_AOT,
         GUEST_MANIFEST, GUEST_MODULE, GUEST_TARGET, LANCZOS_COEFFICIENTS,
         MANIFEST, POLL_INTERVAL, READ_BYTES, RUNNER_BINARY, RUNNER_MANIFEST,
         SPLITMIX_INCREMENT, SPLITMIX_MIX_FIRST, SPLITMIX_MIX_SECOND,
@@ -451,7 +451,7 @@ fn end_group(child: &Child) {
         // SAFETY: `kill` takes plain integers; a vanished group answers
         // `ESRCH`.
         unsafe {
-            ::libc::kill(-group, ::libc::SIGKILL);
+            ::libc::kill(-group, consts::SIGKILL);
         }
     }
 }
@@ -459,7 +459,7 @@ fn end_group(child: &Child) {
 /// Clears close-on-exec on `descriptor`, so the next exec inherits it.
 fn inherit(descriptor: RawFd) -> io::Result<()> {
     // SAFETY: `fcntl` takes plain integers and reports a bad descriptor.
-    if unsafe { ::libc::fcntl(descriptor, ::libc::F_SETFD, 0) } == -1 {
+    if unsafe { ::libc::fcntl(descriptor, consts::F_SETFD, 0) } == -1 {
         Err(io::Error::last_os_error())
     } else {
         Ok(())

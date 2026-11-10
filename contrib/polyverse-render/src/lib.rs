@@ -8,6 +8,7 @@ use ::alloc::{
     borrow::Cow,
     string::{String, ToString},
 };
+
 pub use ::wgpu;
 
 /// A compiled fragment program: one WGSL module whose entry

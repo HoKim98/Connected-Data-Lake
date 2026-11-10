@@ -2,9 +2,9 @@
 //! One library is held for the whole request; members are decoded in memory.
 
 use alloc::{boxed::Box, collections::BTreeSet, format, string::ToString};
+
 use wasm_direct_core::{builtins, futures::StreamExt, path::PathBuf};
 
-use super::*;
 use crate::{
     archive::{
         Frame,
@@ -13,6 +13,8 @@ use crate::{
     commands::write,
     safe_tools,
 };
+
+use super::*;
 
 mod path;
 #[cfg(windows)]

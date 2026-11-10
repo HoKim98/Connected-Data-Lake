@@ -1,13 +1,15 @@
 //! One absolute stage deadline shared by every model call and retry.
 
-use crate::{config::Stage, network::now_ms};
 use core::{cell::Cell, future::Future, pin::pin, time::Duration};
+
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     futures::future::{Either, select},
     result::Result,
 };
+
+use crate::{config::Stage, network::now_ms};
 
 /// A stage budget. Copying it preserves the original deadline.
 #[derive(Copy, Clone)]

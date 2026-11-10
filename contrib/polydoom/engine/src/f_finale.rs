@@ -1,3 +1,5 @@
+use crate::consts::f_finale::{INITIAL_CASTORDER, INITIAL_TEXTSCREENS};
+pub use crate::consts::f_finale::{TEXTSPEED, TEXTWAIT};
 use crate::d_event::EvType;
 use crate::d_event::Event;
 use crate::d_event::GameAction;
@@ -14,13 +16,9 @@ use crate::hu_stuff::HU_FONTSTART;
 use crate::i_video::IVideoState;
 use crate::index::ToIndex;
 use crate::info::StateId;
-use crate::patch::Patch;
-use crate::v_video::Screen;
-use crate::v_video::cache_patch_name;
-
 use crate::p_mobj::MobjType;
 use crate::p_mobj::StateNum;
-
+use crate::patch::Patch;
 use crate::r_defs::SpriteImage;
 use crate::r_things::FF_FRAMEMASK;
 use crate::s_sound::SoundOrigin;
@@ -29,10 +27,9 @@ use crate::s_sound::s_start_sound;
 use crate::s_sound::start_music;
 use crate::sounds::MusicName;
 use crate::sounds::SfxName;
-
-use crate::consts::f_finale::{INITIAL_CASTORDER, INITIAL_TEXTSCREENS};
-pub use crate::consts::f_finale::{TEXTSPEED, TEXTWAIT};
+use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
+use crate::v_video::cache_patch_name;
 use crate::v_video::cache_patch_num;
 use crate::v_video::draw_patch;
 use crate::v_video::draw_patch_flipped;

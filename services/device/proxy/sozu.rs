@@ -1,4 +1,13 @@
 use std::{ffi::CString, io, os::fd::AsRawFd, sync::OnceLock};
+
+const RTLD_LOCAL: i32 = 0;
+const RTLD_NOW: i32 = 2;
+
+const _: () = const {
+    assert!(RTLD_LOCAL == ::libc::RTLD_LOCAL);
+    assert!(RTLD_NOW == ::libc::RTLD_NOW);
+};
+
 type Splice = unsafe extern "C" fn(i32, i32, usize, u32) -> isize;
 type Writev = unsafe extern "C" fn(i32, *const libc::iovec, i32) -> isize;
 struct Api { _owner: usize, splice: Splice, writev: Writev }
@@ -9,7 +18,7 @@ fn api() -> Option<&'static Api> {
         let path = std::env::var_os("SIGBPF_PROXY_LIBRARY")?;
         use std::os::unix::ffi::OsStrExt;
         let path = CString::new(path.as_bytes()).expect("library path");
-        let owner = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        let owner = unsafe { libc::dlopen(path.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
         assert!(!owner.is_null(), "sigBPF proxy library load");
         let splice = unsafe { libc::dlsym(owner, c"sigbpf_proxy_splice".as_ptr()) };
         let writev = unsafe { libc::dlsym(owner, c"sigbpf_proxy_writev".as_ptr()) };

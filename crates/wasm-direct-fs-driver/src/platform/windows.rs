@@ -688,13 +688,15 @@ pub async fn run(
         slot,
         requests: requests.tx.detach(),
     };
-    #[cfg(feature = "operation-trace")]
-    let params = winfsp::host::FileSystemParams::default_params_debug(
-        params,
-        winfsp::host::DebugMode::all(),
-    );
-    #[cfg(not(feature = "operation-trace"))]
-    let params = winfsp::host::FileSystemParams::default_params(params);
+    let params = cfg_select! {
+        feature = "operation-trace" => {
+            winfsp::host::FileSystemParams::default_params_debug(
+                params,
+                winfsp::host::DebugMode::all(),
+            )
+        }
+        _ => winfsp::host::FileSystemParams::default_params(params),
+    };
     let result = async {
         let mut host =
             FileSystemHost::<Host>::new_with_options(params, context)

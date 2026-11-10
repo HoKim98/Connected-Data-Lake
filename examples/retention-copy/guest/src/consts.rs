@@ -2,17 +2,30 @@
 
 /// Constants of the heterogeneous admission measurement.
 pub(crate) mod admission {
+    use crate::experiment::{Policy, Profile};
+
     /// Copying policies the admission measurement takes.
-    pub(crate) const POLICIES: [&str; 5] =
-        ["zero", "eager", "smallest", "group", "headroom"];
+    pub(crate) const POLICIES: [Policy; 5] = [
+        Policy::Zero,
+        Policy::Eager,
+        Policy::Smallest,
+        Policy::Group,
+        Policy::Headroom,
+    ];
 
     /// Orders of small and large second views across one batch.
-    pub(crate) const PROFILES: [&str; 4] =
-        ["ascending", "descending", "alternating", "shuffled"];
+    pub(crate) const PROFILES: [Profile; 4] = [
+        Profile::Ascending,
+        Profile::Descending,
+        Profile::Alternating,
+        Profile::Shuffled,
+    ];
 }
 
 /// Constants of the relational dataset measurement.
 pub(crate) mod dataset {
+    use crate::experiment::Policy;
+
     /// Copy reserve of the `ample` reserve mode.
     pub(crate) const AMPLE_RESERVE: usize = 8 * 1024 * 1024;
 
@@ -29,8 +42,8 @@ pub(crate) mod dataset {
     pub(crate) const MODES: [&str; 2] = ["exact", "ample"];
 
     /// Copying policies the dataset measurement takes.
-    pub(crate) const POLICIES: [&str; 4] =
-        ["zero", "eager", "group", "headroom"];
+    pub(crate) const POLICIES: [Policy; 4] =
+        [Policy::Zero, Policy::Eager, Policy::Group, Policy::Headroom];
 
     /// Bytes of one left-relation record.
     pub(crate) const ROW: usize = 26;
@@ -42,6 +55,8 @@ pub(crate) mod dataset {
 /// Constants of the batch-stream measurement and the pool every measurement
 /// shares.
 pub(crate) mod experiment {
+    use crate::experiment::Policy;
+
     /// Batches, in inputs, the stream measurements take.
     pub(crate) const BATCHES: [usize; 4] = [8, 16, 32, 64];
 
@@ -61,8 +76,8 @@ pub(crate) mod experiment {
     pub(crate) const PATTERN: usize = 251;
 
     /// Copying policies the batch-stream measurement takes.
-    pub(crate) const POLICIES: [&str; 4] =
-        ["zero", "eager", "smallest", "group"];
+    pub(crate) const POLICIES: [Policy; 4] =
+        [Policy::Zero, Policy::Eager, Policy::Smallest, Policy::Group];
 
     /// Ring slots of the ePipe buffer pool.
     pub(crate) const QUEUE_SLOTS: usize = 16;

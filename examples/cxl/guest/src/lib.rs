@@ -42,7 +42,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::{
+use self::consts::{
     DEFAULT_RING_SLOTS, DEFAULT_SLOT_BYTES, FLAG_SHUTDOWN, FNV_OFFSET,
     FNV_PRIME, HEADER_BYTES, MAGIC, RING_ALIGN, RING_HDR, ROLE_ECHO, ROLE_INIT,
     ROLE_PING, SLOT_HDR, SPIN_CAP, WINDOW_ALIGN,

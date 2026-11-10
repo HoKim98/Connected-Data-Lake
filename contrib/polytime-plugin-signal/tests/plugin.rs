@@ -1,3 +1,5 @@
+use ::std::collections::BTreeMap;
+
 use ::polytime_core::{
     ir::{
         Access, Attributes, Binary, Bytes, Compare, Convert, Instruction,
@@ -6,7 +8,6 @@ use ::polytime_core::{
     plugin::{Asked, Guard, Plugin},
 };
 use ::polytime_plugin_signal::SignalPlugin;
-use ::std::collections::BTreeMap;
 use ::wasm_direct_core::error::ErrorKind;
 
 /// One equation: its terms, each the word, the shift right and the mask, and

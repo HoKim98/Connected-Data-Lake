@@ -16,7 +16,7 @@ impl Api {
         let Self { handle } = self;
 
         // Sign in
-        let _ = ConnectedDataLake::login(&handle).await?;
+        ConnectedDataLake::login(&handle).await?;
 
         // Return
         let body = ObjectLockConfiguration { enabled: None };

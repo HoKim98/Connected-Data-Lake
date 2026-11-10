@@ -15,10 +15,7 @@
 //! WebAssembly calls it. A function whose attributes `polyasm-namespace` and
 //! `polyasm-name` name an extension function becomes the record of that
 //! function, its body the fallback, and the target direction writes such a
-//! record as a weak function with the same attributes. An operation over each
-//! lane of whole vectors of 128 bits reads as one call per vector of the
-//! record of its function of the vector set, which takes the lanes of each
-//! vector and answers the lanes of one, its body reading the lanes.
+//! record as a weak function with the same attributes.
 //!
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
@@ -44,7 +41,9 @@ mod read;
 mod write;
 
 use ::alloc::{vec, vec::Vec};
-use ::core::{cmp::Reverse, num::NonZero, ptr::null_mut};
+use ::core::{num::NonZero, ptr::null_mut};
+use ::std::thread::{available_parallelism, scope};
+
 use ::inkwell::{
     OptimizationLevel,
     context::Context,
@@ -63,7 +62,6 @@ use ::polytime_core::{
     ir::{Architecture, Instruction, Program, Register, Type},
     machine::Machine,
 };
-use ::std::thread::{available_parallelism, scope};
 use ::wasm_direct_core::error::{bail, error};
 
 use self::consts::PIPELINE;
@@ -159,8 +157,9 @@ fn module<'c>(context: &'c Context, source: &[u8]) -> Result<Module<'c>> {
 /// Answers the objects the code generation of LLVM writes for the processor
 /// running the process from the native spelling of `program`, where
 /// `extensions` holds whether the machine accelerates the extension function
-/// of each record: one object for each part of the records, the parts of
-/// alike counts of instructions, each compiled on a thread of its own.
+/// of each record: one object for each part of the records, the parts runs
+/// of consecutive records of alike counts of instructions, each compiled on a
+/// thread of its own, so the objects keep the records in their order.
 fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
     cfg_select! {
         feature = "hosted" => {}
@@ -173,13 +172,13 @@ fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
     }
     let threads = available_parallelism().map_or(1, NonZero::get);
     let mut parts = vec![(0, vec![false; program.records.len()]); threads];
-    let mut sizes: Vec<_> = (0..).zip(&program.records).collect();
-    sizes.sort_by_key(|(_, each)| Reverse(each.body.len()));
-    for (k, each) in sizes {
-        let lightest = parts.iter_mut().min_by_key(|(load, _)| *load);
-        if let Some((load, defines)) = lightest {
-            (*load, defines[k]) = (*load + each.body.len() + 1, true);
-        }
+    let sizes = program.records.iter().map(|each| each.body.len() + 1);
+    let share = sizes.sum::<usize>().div_ceil(threads);
+    let mut part = 0;
+    for (k, each) in program.records.iter().enumerate() {
+        part += usize::from(parts[part].0 >= share && part + 1 < threads);
+        let (load, defines) = &mut parts[part];
+        (*load, defines[k]) = (*load + each.body.len() + 1, true);
     }
     parts.retain(|(load, _)| *load > 0);
     scope(|scope| {

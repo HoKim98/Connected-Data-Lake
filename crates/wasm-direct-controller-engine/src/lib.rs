@@ -115,15 +115,15 @@ pub fn wasm_direct_controller_tray_open(console: &str) -> Completion<'_> {
 async fn native<F: Future>(future: F) -> F::Output {
     let mut future = core::pin::pin!(future);
     core::future::poll_fn(|_cx| {
-        #[cfg(feature = "guest")]
-        let mut context = core::task::Context::from_waker(
-            wasm_direct_core::runtime::current_waker(),
-        );
-        #[cfg(feature = "guest")]
-        let cx = &mut context;
-        #[cfg(not(feature = "guest"))]
-        let cx = _cx;
-        future.as_mut().poll(cx)
+        cfg_select! {
+            feature = "guest" => {
+                let mut context = core::task::Context::from_waker(
+                    wasm_direct_core::runtime::current_waker(),
+                );
+                future.as_mut().poll(&mut context)
+            }
+            _ => future.as_mut().poll(_cx),
+        }
     })
     .await
 }

@@ -25,21 +25,23 @@ use crate::{
 
 /// The reverse-domain prefix of a group's schema names.
 fn schema_prefix(group: &str, version: &str) -> String {
-    match group {
-        "" => format!("io.k8s.api.core.{version}"),
-        "apiextensions.k8s.io" => {
+    match Group::of(group) {
+        Some(Group::Core) => format!("io.k8s.api.core.{version}"),
+        Some(Group::ApiExtensions) => {
             format!(
                 "io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.{version}"
             )
         }
-        group if group.ends_with(".k8s.io") => {
+        None if group.ends_with(".k8s.io") => {
             let head = group.split('.').next().unwrap_or(group);
             format!("io.k8s.api.{head}.{version}")
         }
-        "apps" | "batch" | "policy" | "autoscaling" => {
+        Some(
+            Group::Apps | Group::Batch | Group::Policy | Group::Autoscaling,
+        ) => {
             format!("io.k8s.api.{group}.{version}")
         }
-        group => {
+        None => {
             let mut labels: Vec<&str> = group.split('.').collect();
             labels.reverse();
             format!("{}.{version}", labels.join("."))
@@ -299,14 +301,12 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
     }
 
     for sub in &resource.subresources {
-        if !matches!(sub.as_str(), "status" | "scale") {
-            continue;
-        }
-        let suffix = if sub == "status" { "Status" } else { "Scale" };
-        let schema = if sub == "status" {
-            kind.clone()
-        } else {
-            String::from("io.k8s.api.autoscaling.v1.Scale")
+        let (suffix, schema) = match Subresource::of(sub) {
+            Some(Subresource::Status) => ("Status", kind.clone()),
+            Some(Subresource::Scale) => {
+                ("Scale", String::from("io.k8s.api.autoscaling.v1.Scale"))
+            }
+            None => continue,
         };
         let mut entry = Map::new();
         entry.insert(
@@ -484,7 +484,7 @@ pub fn v3_document(
         );
         schemas.insert(kind, kind_schema(resource, refs));
     }
-    if group == "apps" || group.is_empty() {
+    if matches!(Group::of(group), Some(Group::Apps | Group::Core)) {
         schemas.insert(
             String::from("io.k8s.api.autoscaling.v1.Scale"),
             json!({
@@ -619,4 +619,48 @@ pub fn v2_protobuf(release: &str) -> Vec<u8> {
     field(&mut document, 1, b"2.0");
     field(&mut document, 2, &info);
     document
+}
+
+/// An API group whose schema names follow the Kubernetes API packages.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Group {
+    Core,
+    ApiExtensions,
+    Apps,
+    Batch,
+    Policy,
+    Autoscaling,
+}
+
+impl Group {
+    /// The group `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "" => Some(Self::Core),
+            "apiextensions.k8s.io" => Some(Self::ApiExtensions),
+            "apps" => Some(Self::Apps),
+            "batch" => Some(Self::Batch),
+            "policy" => Some(Self::Policy),
+            "autoscaling" => Some(Self::Autoscaling),
+            _ => None,
+        }
+    }
+}
+
+/// A subresource the document describes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Subresource {
+    Status,
+    Scale,
+}
+
+impl Subresource {
+    /// The subresource a path segment names.
+    fn of(sub: &str) -> Option<Self> {
+        match sub {
+            "status" => Some(Self::Status),
+            "scale" => Some(Self::Scale),
+            _ => None,
+        }
+    }
 }

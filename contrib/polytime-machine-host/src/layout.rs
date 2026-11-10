@@ -19,6 +19,7 @@
 
 use ::alloc::{collections::BinaryHeap, vec, vec::Vec};
 use ::core::{cmp::Reverse, ops::Range};
+
 use ::polytime_core::{
     consts::PAGE,
     ir::{Binary, Compare, Convert, Instruction, Label, Register, Type},

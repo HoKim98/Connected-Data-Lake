@@ -1,3 +1,5 @@
+use ::std::collections::BTreeSet;
+
 use ::polytime_core::{
     ir::{
         Access, Attributes, Bytes, Instruction, Program, Record, Register, Type,
@@ -6,7 +8,6 @@ use ::polytime_core::{
     plugin::{Asked, Guard, Plugin},
 };
 use ::polytime_plugin_admission::AdmissionPlugin;
-use ::std::collections::BTreeSet;
 
 #[test]
 fn test_admission_guard() {

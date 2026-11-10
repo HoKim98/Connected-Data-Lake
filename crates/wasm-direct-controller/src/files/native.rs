@@ -90,19 +90,21 @@ struct Directory {
 
 impl Directory {
     async fn open(path: &PathBuf) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = builtins::fs::open_file(
-                path,
-                FileOptions::default().read_only().directory(),
-            )
-            .await?;
-            let path =
-                PathBuf::try_from(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-            Ok(Self { path, fd })
+        cfg_select! {
+            target_os = "linux" => {
+                let fd = builtins::fs::open_file(
+                    path,
+                    FileOptions::default().read_only().directory(),
+                )
+                .await?;
+                let path = PathBuf::try_from(format!(
+                    "/proc/self/fd/{}",
+                    fd.as_raw_fd()
+                ))?;
+                Ok(Self { path, fd })
+            }
+            _ => Ok(Self { path: path.clone() }),
         }
-        #[cfg(not(target_os = "linux"))]
-        Ok(Self { path: path.clone() })
     }
 
     async fn close(self) -> Result<()> {

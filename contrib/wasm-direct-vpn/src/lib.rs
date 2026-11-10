@@ -17,6 +17,12 @@ use wasm_direct_core::result::Result;
 
 pub use stun::{Observation, observe};
 
+type Native = cfg_select! {
+    target_os = "linux" => linux::Interface,
+    windows => windows::Interface,
+    _ => (),
+};
+
 // 교시: "Wireguard 를 응용하되, 전 구간 암호화가 보장되어야 하며,
 // 암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
 #[derive(Copy, Clone)]
@@ -53,10 +59,7 @@ pub struct Network {
 // 교시: "이렇게 생성한 인터페이스는 Windows/Linux/맥에서 네트워크
 // 인터페이스로 인식될 수 있어야 하며"
 pub struct Tunnel {
-    #[cfg(target_os = "linux")]
-    native: linux::Interface,
-    #[cfg(windows)]
-    native: windows::Interface,
+    native: Native,
     pub public_key: [u8; KEY_BYTES],
     pub port: u16,
     pub address: Ipv4Addr,
@@ -71,70 +74,68 @@ impl Tunnel {
         options: Options,
         library: &str,
     ) -> Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = library;
-            let alias = alloc::format!(
-                "wd{}",
-                name.chars()
-                    .filter(|ch| *ch != '-')
-                    .take(12)
-                    .collect::<alloc::string::String>()
-            );
-            let (native, public_key, port) = linux::Interface::open(
-                &alias,
-                private_key,
-                port,
-                address,
-                options,
-            )
-            .await?;
-            Ok(Self {
-                native,
-                public_key,
-                port,
-                address,
-            })
-        }
-        #[cfg(windows)]
-        {
-            let (native, public_key, port) = windows::Interface::open(
-                name,
-                private_key,
-                port,
-                address,
-                options,
-                library,
-            )?;
-            Ok(Self {
-                native,
-                public_key,
-                port,
-                address,
-            })
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = (name, private_key, port, address, options, library);
-            Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+        cfg_select! {
+            target_os = "linux" => {
+                let _ = library;
+                let alias = alloc::format!(
+                    "wd{}",
+                    name.chars()
+                        .filter(|ch| *ch != '-')
+                        .take(12)
+                        .collect::<alloc::string::String>()
+                );
+                let (native, public_key, port) = linux::Interface::open(
+                    &alias,
+                    private_key,
+                    port,
+                    address,
+                    options,
+                )
+                .await?;
+                Ok(Self {
+                    native,
+                    public_key,
+                    port,
+                    address,
+                })
+            }
+            windows => {
+                let (native, public_key, port) = windows::Interface::open(
+                    name,
+                    private_key,
+                    port,
+                    address,
+                    options,
+                    library,
+                )?;
+                Ok(Self {
+                    native,
+                    public_key,
+                    port,
+                    address,
+                })
+            }
+            target_os = "macos" => {
+                let _ = (name, private_key, port, address, options, library);
+                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+            }
         }
     }
 
     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
     // 고성능 VPN 을 뚫어 사용하라고 했다. VPN 홀펀칭 외 목적의 중계란 없다."
     pub async fn connect(&self, peer: &Peer, options: Options) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.native.connect(peer, options).await
-        }
-        #[cfg(windows)]
-        {
-            self.native.connect(peer, options)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = (peer, options);
-            Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+        cfg_select! {
+            target_os = "linux" => {
+                self.native.connect(peer, options).await
+            }
+            windows => {
+                self.native.connect(peer, options)
+            }
+            target_os = "macos" => {
+                let _ = (peer, options);
+                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+            }
         }
     }
 
@@ -160,18 +161,17 @@ impl Tunnel {
 
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     pub async fn configure(&self, mtu: u32) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.native.configure(mtu).await
-        }
-        #[cfg(windows)]
-        {
-            self.native.configure(mtu)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = mtu;
-            Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+        cfg_select! {
+            target_os = "linux" => {
+                self.native.configure(mtu).await
+            }
+            windows => {
+                self.native.configure(mtu)
+            }
+            target_os = "macos" => {
+                let _ = mtu;
+                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+            }
         }
     }
 
@@ -183,18 +183,17 @@ impl Tunnel {
         public_key: &[u8; KEY_BYTES],
         options: Options,
     ) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.native.configure_peer(public_key, options).await
-        }
-        #[cfg(windows)]
-        {
-            self.native.configure_peer(public_key, options)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = (public_key, options);
-            Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+        cfg_select! {
+            target_os = "linux" => {
+                self.native.configure_peer(public_key, options).await
+            }
+            windows => {
+                self.native.configure_peer(public_key, options)
+            }
+            target_os = "macos" => {
+                let _ = (public_key, options);
+                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+            }
         }
     }
 
@@ -211,18 +210,17 @@ impl Tunnel {
     }
 
     pub async fn close(self) -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            self.native.close().await
-        }
-        #[cfg(windows)]
-        {
-            drop(self);
-            Ok(())
-        }
-        #[cfg(target_os = "macos")]
-        {
-            Ok(())
+        cfg_select! {
+            target_os = "linux" => {
+                self.native.close().await
+            }
+            windows => {
+                drop(self);
+                Ok(())
+            }
+            target_os = "macos" => {
+                Ok(())
+            }
         }
     }
 }

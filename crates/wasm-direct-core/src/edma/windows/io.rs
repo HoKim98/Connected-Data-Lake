@@ -3,12 +3,12 @@ use core::{
     task::{Context, Poll},
 };
 
-use super::iocp::Entry;
-
 use crate::{
     primitive::{ShortPrimitive, U64Primitive},
     result::Result,
 };
+
+use super::iocp::Entry;
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]

@@ -2,6 +2,15 @@
 //! transports and wasm-direct-fs journal. Stage decisions and transitions are
 //! copied from Desktop/modec/src/router.rs; each side effect is acknowledged.
 
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+
 use crate::{
     Journal, Outcome, Request,
     config::{Stage, Target},
@@ -15,13 +24,9 @@ use crate::{
     },
     template::render,
 };
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
-use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
+
+/// The type of an execution event that closes an item.
+const COMPLETED: &str = "item.completed";
 
 /// All transports and the process service are explicit. The caller drives the
 /// associated Manager::serve future alongside this router.
@@ -856,7 +861,7 @@ impl Trace for ExecutionTrace<'_> {
         journal
             .event(request, json!({"stage":index,"execution_event":event}))
             .await?;
-        if event["type"] == "item.completed"
+        if event["type"] == COMPLETED
             && event["item"]["type"] == "command_execution"
             && event["item"]["exit_code"] == 0
         {
@@ -868,7 +873,7 @@ impl Trace for ExecutionTrace<'_> {
                 }
             }
         }
-        if event["type"] == "item.completed"
+        if event["type"] == COMPLETED
             && event["item"]["type"] == "mcp_tool_call"
             && event["item"]["server"]
                 == stage.parameters["safe_tool_server"]["name"]

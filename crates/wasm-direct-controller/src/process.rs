@@ -107,38 +107,38 @@ impl Processes {
         stdout: &str,
         stderr: &str,
     ) -> Result<u64> {
-        #[cfg(windows)]
-        {
-            self.call(Request::Spawn {
-                program: program.to_string(),
-                arguments: arguments.iter().map(ToString::to_string).collect(),
-                directory: directory.to_string(),
-                stdout: stdout.to_string(),
-                stderr: stderr.to_string(),
-            })
-            .await
+        cfg_select! {
+            windows => {
+                self.call(Request::Spawn {
+                    program: program.to_string(),
+                    arguments: arguments.iter().map(ToString::to_string).collect(),
+                    directory: directory.to_string(),
+                    stdout: stdout.to_string(),
+                    stderr: stderr.to_string(),
+                })
+                .await
+            }
+            _ => builtins::process::spawn(program, arguments, directory, stdout, stderr)
+                .await,
         }
-        #[cfg(not(windows))]
-        builtins::process::spawn(program, arguments, directory, stdout, stderr)
-            .await
     }
 
     pub(crate) async fn status(&self, process: u64) -> Result<i32> {
-        #[cfg(windows)]
-        {
-            self.call(Request::Status(process)).await
+        cfg_select! {
+            windows => {
+                self.call(Request::Status(process)).await
+            }
+            _ => builtins::process::status(process).await,
         }
-        #[cfg(not(windows))]
-        builtins::process::status(process).await
     }
 
     pub(crate) async fn terminate(&self, process: u64) -> Result<()> {
-        #[cfg(windows)]
-        {
-            self.call(Request::Terminate(process)).await
+        cfg_select! {
+            windows => {
+                self.call(Request::Terminate(process)).await
+            }
+            _ => builtins::process::terminate(process).await,
         }
-        #[cfg(not(windows))]
-        builtins::process::terminate(process).await
     }
 
     // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
@@ -148,31 +148,31 @@ impl Processes {
     }
 
     pub(crate) async fn release(&self, process: u64) -> Result<()> {
-        #[cfg(windows)]
-        {
-            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-            let completion = self.completion(process).await?;
-            if completion.code != 0 {
-                if let Some(diagnostics) = &self.diagnostics {
-                    diagnostics
-                        .write(
-                            crate::platform::DiagnosticLevel::Error,
-                            format_args!(
-                                "process exits {}: {}",
-                                completion.code,
-                                String::from_utf8_lossy(&completion.error)
-                            ),
-                        )
-                        .await?;
+        cfg_select! {
+            windows => {
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                let completion = self.completion(process).await?;
+                if completion.code != 0 {
+                    if let Some(diagnostics) = &self.diagnostics {
+                        diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format_args!(
+                                    "process exits {}: {}",
+                                    completion.code,
+                                    String::from_utf8_lossy(&completion.error)
+                                ),
+                            )
+                            .await?;
+                    }
+                    return Err(
+                        wasm_direct_core::error::ErrorKind::ConnectionAborted
+                            .into(),
+                    );
                 }
-                return Err(
-                    wasm_direct_core::error::ErrorKind::ConnectionAborted
-                        .into(),
-                );
+                Ok(())
             }
-            Ok(())
+            _ => builtins::process::release(process).await,
         }
-        #[cfg(not(windows))]
-        builtins::process::release(process).await
     }
 }

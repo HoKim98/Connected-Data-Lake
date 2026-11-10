@@ -66,10 +66,14 @@ impl Sessions {
         // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
         // The desktop owner discovers installed encoders before serving
         // requests. Each click reads this owner's in-memory catalog.
-        #[cfg(windows)]
-        let capabilities = super::capture::capabilities(settings).await?;
-        #[cfg(not(windows))]
-        let _ = settings;
+        cfg_select! {
+            windows => {
+                let capabilities = super::capture::capabilities(settings).await?;
+            }
+            _ => {
+                let _ = settings;
+            }
+        }
         let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
         // 서브시스템이기도 하다."
@@ -97,15 +101,17 @@ impl Sessions {
     }
 
     pub async fn capabilities(&self, settings: &Settings) -> Result<Value> {
-        #[cfg(windows)]
-        {
-            super::gstreamer::check_desktop()?;
-            let mut capabilities = self.request(Command::Capabilities).await?;
-            capabilities.monitors = super::capture::monitors(settings).await?;
-            Ok(serde_json::to_value(capabilities)?)
+        cfg_select! {
+            windows => {
+                super::gstreamer::check_desktop()?;
+                let mut capabilities =
+                    self.request(Command::Capabilities).await?;
+                capabilities.monitors =
+                    super::capture::monitors(settings).await?;
+                Ok(serde_json::to_value(capabilities)?)
+            }
+            _ => super::capabilities(settings).await,
         }
-        #[cfg(not(windows))]
-        super::capabilities(settings).await
     }
 
     async fn request<T: Send + Unpin>(

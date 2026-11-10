@@ -21,7 +21,7 @@ pub const FILE_MODE: u32 = 0o0640;
 macro libc($field:ident = $value:expr) {
     const {
         let value = $value;
-        #[cfg(all(feature = "sys", unix))]
+        #[cfg(all(feature = "sys", not(target_os = "macos"), unix))]
         assert!(value == ::libc::$field, "invalid directory type");
         value
     }
@@ -257,7 +257,7 @@ pub struct FileMetadata {
     pub size: u64,
 }
 
-#[cfg(all(feature = "sys", unix))]
+#[cfg(all(feature = "sys", not(target_os = "macos"), unix))]
 impl From<::libc::stat64> for FileMetadata {
     #[inline]
     fn from(value: ::libc::stat64) -> Self {
@@ -278,7 +278,28 @@ impl From<::libc::stat64> for FileMetadata {
     }
 }
 
-#[cfg(all(feature = "sys", unix))]
+#[cfg(all(feature = "sys", target_os = "macos"))]
+impl From<&::libc::stat> for FileMetadata {
+    #[inline]
+    fn from(value: &::libc::stat) -> Self {
+        use crate::primitive::{Primitive, SignedPrimitive};
+
+        Self {
+            mode: value.st_mode.into(),
+            mtime: {
+                let secs = value.st_mtime;
+                // SAFETY: `st_mtime_nsec` is the sub-second part of a
+                // timestamp, which the kernel keeps below one second and an
+                // `i32` therefore holds whole.
+                let nsecs = unsafe { value.st_mtime_nsec.to_i32_unchecked() };
+                Duration::new_unchecked(secs, nsecs)
+            },
+            size: value.st_size.to_unsigned(),
+        }
+    }
+}
+
+#[cfg(all(feature = "sys", not(target_os = "macos"), unix))]
 impl From<&::libc::statx> for FileMetadata {
     #[inline]
     fn from(value: &::libc::statx) -> Self {

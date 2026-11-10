@@ -88,10 +88,10 @@ impl Active {
     // 제거되도록 하라."
     async fn close(self) -> Result<()> {
         let closed = self.tunnel.close().await;
-        #[cfg(windows)]
-        let removed = self.icon.close().await;
-        #[cfg(not(windows))]
-        let removed = Ok(());
+        let removed = cfg_select! {
+            windows => self.icon.close().await,
+            _ => Ok(()),
+        };
         closed.and(removed)
     }
 
@@ -148,25 +148,24 @@ async fn read_pair(
     settings: &Settings,
     id: &str,
 ) -> Result<Option<Pair>> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = settings;
-        return Ok(active.stored.pairs.get(id).cloned());
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = active;
-    #[cfg(not(target_os = "linux"))]
-    {
-        let id = id.to_string();
-        preferences(settings)?
-            .read(move |state| {
-                Ok(state
-                    .vpn
-                    .as_ref()
-                    .and_then(|vpn| vpn.pairs.get(&id))
-                    .cloned())
-            })
-            .await
+    cfg_select! {
+        target_os = "linux" => {
+            let _ = settings;
+            Ok(active.stored.pairs.get(id).cloned())
+        }
+        _ => {
+            let _ = active;
+            let id = id.to_string();
+            preferences(settings)?
+                .read(move |state| {
+                    Ok(state
+                        .vpn
+                        .as_ref()
+                        .and_then(|vpn| vpn.pairs.get(&id))
+                        .cloned())
+                })
+                .await
+        }
     }
 }
 
@@ -176,27 +175,26 @@ async fn write_pair(
     id: &str,
     pair: Pair,
 ) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = settings;
-        active.stored.pairs.insert(id.to_string(), pair);
-        return Ok(());
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = active;
-    #[cfg(not(target_os = "linux"))]
-    {
-        let id = id.to_string();
-        preferences(settings)?
-            .change(move |state| {
-                state
-                    .vpn
-                    .get_or_insert_with(Stored::default)
-                    .pairs
-                    .insert(id, pair);
-                Ok(())
-            })
-            .await
+    cfg_select! {
+        target_os = "linux" => {
+            let _ = settings;
+            active.stored.pairs.insert(id.to_string(), pair);
+            Ok(())
+        }
+        _ => {
+            let _ = active;
+            let id = id.to_string();
+            preferences(settings)?
+                .change(move |state| {
+                    state
+                        .vpn
+                        .get_or_insert_with(Stored::default)
+                        .pairs
+                        .insert(id, pair);
+                    Ok(())
+                })
+                .await
+        }
     }
 }
 
@@ -241,23 +239,22 @@ async fn write_preferences(
     settings: &Settings,
     value: Preferences,
 ) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = settings;
-        active.stored.preferences = Some(value);
-        return Ok(());
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = active;
-    #[cfg(not(target_os = "linux"))]
-    {
-        preferences(settings)?
-            .change(move |state| {
-                state.vpn.get_or_insert_with(Stored::default).preferences =
-                    Some(value);
-                Ok(())
-            })
-            .await
+    cfg_select! {
+        target_os = "linux" => {
+            let _ = settings;
+            active.stored.preferences = Some(value);
+            Ok(())
+        }
+        _ => {
+            let _ = active;
+            preferences(settings)?
+                .change(move |state| {
+                    state.vpn.get_or_insert_with(Stored::default).preferences =
+                        Some(value);
+                    Ok(())
+                })
+                .await
+        }
     }
 }
 
@@ -608,16 +605,15 @@ impl Sessions {
         let owner = node.id.clone();
         let machine = node.machine.clone();
         let id = &id;
-        let name = if cfg!(windows) {
-            format!("Wasm Direct {id}")
-        } else {
-            format!(
+        let name = cfg_select! {
+            windows => format!("Wasm Direct {id}"),
+            _ => format!(
                 "wd{}",
                 id.chars()
                     .filter(|ch| *ch != '-')
                     .take(INTERFACE_ID_CHARS)
                     .collect::<String>()
-            )
+            ),
         };
         let previous = document
             .graph
@@ -1018,12 +1014,12 @@ impl Owner {
         }
         // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
         // 재시작 시 휘발되도록 보장되어야 한다."
-        #[cfg(target_os = "linux")]
-        let stored = Stored::default();
-        #[cfg(not(target_os = "linux"))]
-        let stored = preferences(settings)?
-            .read(|state| Ok(state.vpn.clone().unwrap_or_default()))
-            .await?;
+        let stored = cfg_select! {
+            target_os = "linux" => Stored::default(),
+            _ => preferences(settings)?
+                .read(|state| Ok(state.vpn.clone().unwrap_or_default()))
+                .await?,
+        };
         if let Some(saved) = stored.preferences {
             config.mtu = saved.mtu;
             config.keepalive = saved.keepalive;
@@ -1033,13 +1029,13 @@ impl Owner {
         {
             bail!(InvalidInput, "invalid VPN parameters");
         }
-        #[cfg(windows)]
-        let library = crate::driver::ensure(settings, "wireguard")
-            .await?
-            .to_string_lossy()
-            .into_owned();
-        #[cfg(not(windows))]
-        let library = String::new();
+        let library = cfg_select! {
+            windows => crate::driver::ensure(settings, "wireguard")
+                .await?
+                .to_string_lossy()
+                .into_owned(),
+            _ => String::new(),
+        };
         let mut private_key = [0; KEY_BYTES];
         if !stored.key.is_empty() {
             private_key = key::decode(&stored.key)?;
@@ -1192,20 +1188,22 @@ impl Owner {
             })
         };
         let id = pair_id(&active.descriptor.id, &descriptor.id);
-        #[cfg(windows)]
-        let restored = {
-            active
-                .learned
-                .get(&id)
-                .filter(|value| {
-                    value.local_key == active.tunnel.public_key
-                        && value.remote_key == public_key
-                        && value.instance == descriptor.peer.instance
-                })
-                .and_then(|value| value.address.parse::<SocketAddrV4>().ok())
+        let restored = cfg_select! {
+            windows => {
+                active
+                    .learned
+                    .get(&id)
+                    .filter(|value| {
+                        value.local_key == active.tunnel.public_key
+                            && value.remote_key == public_key
+                            && value.instance == descriptor.peer.instance
+                    })
+                    .and_then(|value| {
+                        value.address.parse::<SocketAddrV4>().ok()
+                    })
+            }
+            _ => None,
         };
-        #[cfg(not(windows))]
-        let restored = None;
         let endpoint = endpoints()
             .find(|address| {
                 direct.is_some_and(|direct| direct.ip() == address.ip())

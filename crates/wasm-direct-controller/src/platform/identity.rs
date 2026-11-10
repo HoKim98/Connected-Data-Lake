@@ -8,49 +8,53 @@ use alloc::{
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
 pub async fn machine_id() -> String {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Registry::{
-            HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
-        };
-        let key: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography"
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let value: Vec<u16> =
-            "MachineGuid".encode_utf16().chain(Some(0)).collect();
-        let mut buffer = [0u16; 256];
-        let mut length = 512u32;
-        // Native OS identity bootstrap; buffers remain live for the registry
-        // read.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                key.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_SZ,
-                core::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut length,
-            )
-        };
-        if status == 0 {
-            let end = buffer
-                .iter()
-                .position(|unit| *unit == 0)
-                .unwrap_or(buffer.len());
-            if let Ok(value) = String::from_utf16(&buffer[..end])
-                && !value.is_empty()
-            {
-                return value;
+    cfg_select! {
+        windows => {
+            use windows_sys::Win32::System::Registry::{
+                HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+            };
+            let key: Vec<u16> = "SOFTWARE\\Microsoft\\Cryptography"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            let value: Vec<u16> =
+                "MachineGuid".encode_utf16().chain(Some(0)).collect();
+            let mut buffer = [0u16; 256];
+            let mut length = 512u32;
+            // Native OS identity bootstrap; buffers remain live for the registry
+            // read.
+            let status = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    key.as_ptr(),
+                    value.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    core::ptr::null_mut(),
+                    buffer.as_mut_ptr().cast(),
+                    &mut length,
+                )
+            };
+            if status == 0 {
+                let end = buffer
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(buffer.len());
+                if let Ok(value) = String::from_utf16(&buffer[..end])
+                    && !value.is_empty()
+                {
+                    return value;
+                }
             }
         }
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(identity) = polylogy_probe::sysfs::text("/etc/machine-id").await
-        && !identity.trim().is_empty()
-    {
-        return identity.trim().to_string();
+        target_os = "linux" => {
+            if let Some(identity) =
+                polylogy_probe::sysfs::text("/etc/machine-id").await
+                && !identity.trim().is_empty()
+            {
+                return identity.trim().to_string();
+            }
+        }
+        _ => {}
     }
     super::hostname()
         .await

@@ -37,24 +37,25 @@ pub(crate) fn from_slice<T>(input: &[u8]) -> Result<T, Error>
 where
     T: DeserializeOwned,
 {
-    #[cfg(feature = "std")]
-    {
-        ::quick_xml::de::from_reader(input).map_err(|error| match error {
-            ::quick_xml::DeError::UnexpectedEof => Error::unexpected_eof(error),
-            _ => Error::invalid(error),
-        })
-    }
-
-    #[cfg(not(feature = "std"))]
-    {
-        if input.len() > MAX_XML_DOCUMENT_BYTES {
-            return Err(Error::unsupported(
-                "XML document exceeds the HTTP body limit",
-            ));
+    cfg_select! {
+        feature = "std" => {
+            ::quick_xml::de::from_reader(input).map_err(|error| match error {
+                ::quick_xml::DeError::UnexpectedEof => {
+                    Error::unexpected_eof(error)
+                }
+                _ => Error::invalid(error),
+            })
         }
-        let input = decode_document(input);
-        let element = Parser::new(input.as_ref()).document()?;
-        T::deserialize(Value::Root(element))
+        _ => {
+            if input.len() > MAX_XML_DOCUMENT_BYTES {
+                return Err(Error::unsupported(
+                    "XML document exceeds the HTTP body limit",
+                ));
+            }
+            let input = decode_document(input);
+            let element = Parser::new(input.as_ref()).document()?;
+            T::deserialize(Value::Root(element))
+        }
     }
 }
 
@@ -554,12 +555,12 @@ fn decode_entities(input: &[u8], attribute: bool) -> Result<String, Error> {
             .ok_or_else(|| Error::invalid("unterminated XML entity"))?;
         let entity = &rest[..end];
         rest = &rest[end + 1..];
-        match entity {
-            "amp" => output.push('&'),
-            "lt" => output.push('<'),
-            "gt" => output.push('>'),
-            "quot" => output.push('"'),
-            "apos" => output.push('\''),
+        let value = match entity {
+            "amp" => '&',
+            "lt" => '<',
+            "gt" => '>',
+            "quot" => '"',
+            "apos" => '\'',
             _ => {
                 let number = if let Some(hex) = entity.strip_prefix("#x") {
                     u32::from_str_radix(hex, 16).ok()
@@ -568,13 +569,13 @@ fn decode_entities(input: &[u8], attribute: bool) -> Result<String, Error> {
                 } else {
                     None
                 };
-                let value = number
+                number
                     .and_then(char::from_u32)
                     .filter(|value| is_xml_char(*value))
-                    .ok_or_else(|| Error::invalid("unknown XML entity"))?;
-                output.push(value);
+                    .ok_or_else(|| Error::invalid("unknown XML entity"))?
             }
-        }
+        };
+        output.push(value);
     }
     output.push_str(rest);
     Ok(output)
@@ -2632,14 +2633,17 @@ impl<'de> de::Deserializer<'de> for Value {
     where
         V: Visitor<'de>,
     {
-        match self.into_text()?.as_str() {
-            "true" | "1" => visitor.visit_bool(true),
-            "false" | "0" => visitor.visit_bool(false),
-            value => Err(de::Error::invalid_value(
-                de::Unexpected::Str(value),
-                &"true, false, 1, or 0",
-            )),
-        }
+        let value = match self.into_text()?.as_str() {
+            "true" | "1" => true,
+            "false" | "0" => false,
+            value => {
+                return Err(de::Error::invalid_value(
+                    de::Unexpected::Str(value),
+                    &"true, false, 1, or 0",
+                ));
+            }
+        };
+        visitor.visit_bool(value)
     }
 
     fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -3010,7 +3014,7 @@ impl<'de> de::VariantAccess<'de> for XmlVariantAccess {
     fn unit_variant(self) -> Result<(), Self::Error> {
         match self.value {
             Some(value) => {
-                let _ = value.into_text()?;
+                value.into_text()?;
                 Ok(())
             }
             None => Ok(()),
@@ -3070,6 +3074,7 @@ mod tests {
         vec,
         vec::Vec,
     };
+    use std::{hint::black_box, time::Instant};
 
     use cdl_model_s3::{
         api::{
@@ -3097,7 +3102,6 @@ mod tests {
         Deserialize, Serialize, de::DeserializeOwned, ser::SerializeMap as _,
     };
 
-    use self::std::{hint::black_box, time::Instant};
     use crate::codec::ErrorKind;
 
     fn assert_encode<T>(value: &T)

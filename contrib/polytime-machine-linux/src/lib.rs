@@ -141,26 +141,18 @@ impl LinuxMachine {
     }
 }
 
-cfg_select! {
-    target_os = "linux" => {
-        use ::core::ffi::c_long;
-        use ::std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-
-        use crate::consts::{
-            ARRAY, ATTRIBUTE, LICENSE, MAP_CREATE, MAP_LOOKUP, MAP_UPDATE,
-            PACKET, PROG_LOAD, PROG_RUN, SOCKET_FILTER,
-        };
-
-        /// Loads the linked program into the kernel over its guest state and
-        /// steps it once, answering the first result the kernel reports in
-        /// `r0` and reading linear memory and the globals back from their
-        /// maps.
-        fn kernel(
-            code: &[u8],
-            memory: &mut [u8],
-            globals: &mut [u8],
-            packet: &[u8],
-        ) -> Result<u32> {
+/// Loads the linked program into the kernel over its guest state and steps it
+/// once, answering the first result the kernel reports in `r0` and reading
+/// linear memory and the globals back from their maps; the kernel of a Linux
+/// host alone steps the loaded program.
+fn kernel(
+    code: &[u8],
+    memory: &mut [u8],
+    globals: &mut [u8],
+    packet: &[u8],
+) -> Result<u32> {
+    cfg_select! {
+        target_os = "linux" => {
             let text = self::map(memory)?;
             let data = self::map(globals)?;
             let fds: [u32; 2] =
@@ -193,6 +185,23 @@ cfg_select! {
             self::back(data.as_raw_fd(), globals)?;
             Ok(self::r32(&attribute, 4))
         }
+        _ => {
+            let _ = (code, memory, globals, packet);
+            bail!(Unsupported, "the loaded program steps on a Linux host")
+        }
+    }
+}
+
+cfg_select! {
+    target_os = "linux" => {
+        use ::core::ffi::c_long;
+        use ::std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+        use self::consts::{
+            ARRAY, ATTRIBUTE, EACCES, EINVAL, EPERM, LICENSE, MAP_CREATE,
+            MAP_LOOKUP, MAP_UPDATE, PACKET, PROG_LOAD, PROG_RUN, SOCKET_FILTER,
+            SYS_BPF,
+        };
 
         /// Creates an array map of one element sized to `value` and writes
         /// `value` into it.
@@ -242,7 +251,7 @@ cfg_select! {
             // and every pointer it carries lives across the call.
             let result = unsafe {
                 ::libc::syscall(
-                    ::libc::SYS_bpf,
+                    SYS_BPF,
                     command,
                     attribute.as_mut_ptr(),
                     attribute.len(),
@@ -261,8 +270,8 @@ cfg_select! {
             // SAFETY: libc hands a live thread-local errno pointer.
             let errno = unsafe { *::libc::__errno_location() };
             let kind = match errno {
-                ::libc::EPERM | ::libc::EACCES => ErrorKind::PermissionDenied,
-                ::libc::EINVAL => ErrorKind::InvalidInput,
+                EPERM | EACCES => ErrorKind::PermissionDenied,
+                EINVAL => ErrorKind::InvalidInput,
                 _ => ErrorKind::Other,
             };
             Error::from_kind(kind)
@@ -291,17 +300,7 @@ cfg_select! {
             )
         }
     }
-    _ => {
-        /// The kernel of a Linux host steps the loaded program.
-        fn kernel(
-            _code: &[u8],
-            _memory: &mut [u8],
-            _globals: &mut [u8],
-            _packet: &[u8],
-        ) -> Result<u32> {
-            bail!(Unsupported, "the loaded program steps on a Linux host")
-        }
-    }
+    _ => {}
 }
 
 emits! {

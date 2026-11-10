@@ -178,13 +178,16 @@ async fn locations(
             },
         );
     }
-    #[cfg(any(target_os = "linux", windows))]
-    let mounted =
-        catalog::mounted(&document.resources, &document.mounts).await?;
-    #[cfg(any(target_os = "linux", windows))]
-    let resources = document.resources.values().chain(mounted.iter());
-    #[cfg(not(any(target_os = "linux", windows)))]
-    let resources = document.resources.values();
+    cfg_select! {
+        any(target_os = "linux", windows) => {
+            let mounted =
+                catalog::mounted(&document.resources, &document.mounts).await?;
+            let resources = document.resources.values().chain(mounted.iter());
+        }
+        _ => {
+            let resources = document.resources.values();
+        }
+    }
     for resource in resources {
         if scope.is_some_and(|scope| scope != resource.id) {
             continue;
@@ -201,13 +204,17 @@ async fn locations(
         // 언마운트가능한 상태로 하라."
         // Detach removes the drive before periodic owner collection. The
         // browsing root follows the current native mount table immediately.
-        #[cfg(windows)]
-        let mount = match mount {
-            Some(mount) if crate::mount::snapshot(&mount.target)? => {
-                Some(mount)
+        cfg_select! {
+            windows => {
+                let mount = match mount {
+                    Some(mount) if crate::mount::snapshot(&mount.target)? => {
+                        Some(mount)
+                    }
+                    _ => None,
+                };
             }
-            _ => None,
-        };
+            _ => {}
+        }
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다." Explicit mounts keep their own browsing root.
         if scope.is_none()
@@ -223,15 +230,6 @@ async fn locations(
         // 끊기지 않게 하는 것을 포함한다."
         // Browser I/O follows the mounted drive. Its WebSocket queue retains
         // the source root independently across implementation generations.
-        #[cfg(windows)]
-        let root = mount.map(|mount| mount.target.as_str()).or_else(|| {
-            if virtual_filesystem {
-                resource.details["root"].as_str()
-            } else {
-                resource.details["mountPoint"].as_str()
-            }
-        });
-        #[cfg(not(windows))]
         let root = mount.map(|mount| mount.target.as_str()).or_else(|| {
             if virtual_filesystem {
                 resource.details["root"].as_str()
@@ -243,10 +241,15 @@ async fn locations(
         // Windows mounts accept M:, while catalog roots use M:\ as an
         // absolute pathname rather than the drive's working directory.
         let root = root.map(|root| {
-            if cfg!(windows) && root.len() == 2 && root.ends_with(':') {
-                format!("{root}\\")
-            } else {
-                root.to_string()
+            cfg_select! {
+                windows => {
+                    if root.len() == 2 && root.ends_with(':') {
+                        format!("{root}\\")
+                    } else {
+                        root.to_string()
+                    }
+                }
+                _ => root.to_string(),
             }
         });
         let Some(root) =
@@ -417,24 +420,26 @@ async fn list(
             });
         }
     } else if let Some(directory) = &directory {
-        #[cfg(windows)]
-        {
-            entries = windows::list(directory).await?;
-        }
-        #[cfg(not(windows))]
-        {
-            entries = native::list(directory, sort.metadata()).await?;
+        cfg_select! {
+            windows => {
+                entries = windows::list(directory).await?;
+            }
+            _ => {
+                entries = native::list(directory, sort.metadata()).await?;
+            }
         }
     }
     let total = entries.len();
     let entries = sort.page(entries, offset, PAGE_ENTRIES);
-    #[cfg(not(windows))]
-    let entries = {
-        let mut entries = entries;
-        if let Some(directory) = directory.filter(|_| !sort.metadata()) {
-            native::complete(&directory, &mut entries).await?;
-        }
-        entries
+    let entries = cfg_select! {
+        windows => entries,
+        _ => {{
+            let mut entries = entries;
+            if let Some(directory) = directory.filter(|_| !sort.metadata()) {
+                native::complete(&directory, &mut entries).await?;
+            }
+            entries
+        }}
     };
     Ok(
         json!({"location":location.id,"path":path,"entries":entries,"order":sort.value(),"total":total,"next":if offset.saturating_add(PAGE_ENTRIES)<total {Some(offset+PAGE_ENTRIES)} else {None}}),
@@ -811,52 +816,57 @@ async fn extract(
             false
         };
         if !plain {
-            #[cfg(target_os = "linux")]
-            archive::extract(&native_path(&source)?, &native_path(&staging)?)
-                .await?;
-            #[cfg(not(target_os = "linux"))]
-            {
-                let tool = if settings.tools().resolve("bsdtar").await.is_some()
-                {
-                    "bsdtar"
-                } else {
-                    "tar"
-                };
-                let result = settings
-                    .tools()
-                    .run(
-                        Job::new(
-                            tool,
-                            &[
-                                "-xkf",
-                                &source.to_string_lossy(),
-                                "-C",
-                                &staging.to_string_lossy(),
-                                "--no-same-owner",
-                                "--no-same-permissions",
-                            ],
-                        ),
-                        ARCHIVE_TIMEOUT,
+            cfg_select! {
+                target_os = "linux" => {
+                    archive::extract(
+                        &native_path(&source)?,
+                        &native_path(&staging)?,
                     )
-                    .await;
-                if !result.ok() {
-                    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-                    if let Some(diagnostics) = &settings.diagnostics {
-                        diagnostics
-                            .write(
-                                crate::platform::DiagnosticLevel::Error,
-                                format!(
-                                    "Archive extraction: {}",
-                                    result.reason()
-                                ),
-                            )
-                            .await?;
+                    .await?;
+                }
+                _ => {
+                    let tool = if settings.tools().resolve("bsdtar").await.is_some()
+                    {
+                        "bsdtar"
+                    } else {
+                        "tar"
+                    };
+                    let result = settings
+                        .tools()
+                        .run(
+                            Job::new(
+                                tool,
+                                &[
+                                    "-xkf",
+                                    &source.to_string_lossy(),
+                                    "-C",
+                                    &staging.to_string_lossy(),
+                                    "--no-same-owner",
+                                    "--no-same-permissions",
+                                ],
+                            ),
+                            ARCHIVE_TIMEOUT,
+                        )
+                        .await;
+                    if !result.ok() {
+                        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                        if let Some(diagnostics) = &settings.diagnostics {
+                            diagnostics
+                                .write(
+                                    crate::platform::DiagnosticLevel::Error,
+                                    format!(
+                                        "Archive extraction: {}",
+                                        result.reason()
+                                    ),
+                                )
+                                .await?;
+                        }
+                        bail!(
+                            InvalidData,
+                            "archive extraction failed: {}",
+                            result.reason()
+                        );
                     }
-                    bail!(
-                        InvalidData,
-                        "archive extraction failed: {}",
-                        result.reason()
-                    );
                 }
             }
         }
@@ -937,17 +947,17 @@ struct Transfer {
 // 교시: "다운로드는 여전히 임시 디렉토리에서 해야 하고, 다운로드가 끝나면 임시
 // 디렉토리는 폐기되어야 함은 원칙이다."
 fn transfer_directory(settings: &Settings, id: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = settings
-            .environment
-            .temporary
-            .as_ref()
-            .ok_or(ErrorKind::NotFound)?;
-        Ok(PathBuf::from(root).join(format!("{TRANSFER_PREFIX}{id}")))
+    cfg_select! {
+        windows => {
+            let root = settings
+                .environment
+                .temporary
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?;
+            Ok(PathBuf::from(root).join(format!("{TRANSFER_PREFIX}{id}")))
+        }
+        _ => Ok(settings.state.join(TRANSFER_DIRECTORY).join(id)),
     }
-    #[cfg(not(windows))]
-    Ok(settings.state.join(TRANSFER_DIRECTORY).join(id))
 }
 
 // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에
@@ -956,21 +966,21 @@ pub(crate) fn clipboard_directory(
     settings: &Settings,
     account: &str,
 ) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        let root = settings
-            .environment
-            .temporary
-            .as_ref()
-            .ok_or(ErrorKind::NotFound)?;
-        Ok(PathBuf::from(root).join(format!("{CLIPBOARD_PREFIX}{account}")))
+    cfg_select! {
+        windows => {
+            let root = settings
+                .environment
+                .temporary
+                .as_ref()
+                .ok_or(ErrorKind::NotFound)?;
+            Ok(PathBuf::from(root).join(format!("{CLIPBOARD_PREFIX}{account}")))
+        }
+        _ => Ok(settings
+            .state
+            .join("runtime")
+            .join("clipboard")
+            .join(account)),
     }
-    #[cfg(not(windows))]
-    Ok(settings
-        .state
-        .join("runtime")
-        .join("clipboard")
-        .join(account))
 }
 
 fn input<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -1092,19 +1102,19 @@ pub(crate) async fn open_queue(
                 .unwrap_or(false);
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        let store = if source.virtual_filesystem {
-            Some(virtual_store(settings, &source).await?)
-        } else {
-            None
-        };
-        Queue::mounted(source, store, runtime).await
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = runtime;
-        location_queue(settings, source).await
+    cfg_select! {
+        target_os = "linux" => {
+            let store = if source.virtual_filesystem {
+                Some(virtual_store(settings, &source).await?)
+            } else {
+                None
+            };
+            Queue::mounted(source, store, runtime).await
+        }
+        _ => {
+            let _ = runtime;
+            location_queue(settings, source).await
+        }
     }
 }
 
@@ -1298,15 +1308,16 @@ async fn execute_inner(
         return Ok(json!({"location":location,"directory":directory}));
     }
     if operation == "roots" {
-        #[cfg(not(target_os = "linux"))]
-        let tools = settings.tools();
-        #[cfg(not(target_os = "linux"))]
-        let archive = match tools.resolve("bsdtar").await {
-            Some(path) => Some(path),
-            None => tools.resolve("tar").await,
+        let archive = cfg_select! {
+            target_os = "linux" => Some(()),
+            _ => {{
+                let tools = settings.tools();
+                match tools.resolve("bsdtar").await {
+                    Some(path) => Some(path),
+                    None => tools.resolve("tar").await,
+                }
+            }}
         };
-        #[cfg(target_os = "linux")]
-        let archive = Some(());
         let visible = catalog
             .iter()
             .filter(|location| {
@@ -1664,18 +1675,18 @@ async fn execute_inner(
             store = Some(native_path(&location.root)?.to_string());
             Some(stat.size)
         } else {
-            #[cfg(not(windows))]
-            let source = host_path(location, path, false).await?;
-            #[cfg(windows)]
-            let source = PathBuf::from(
-                &**crate::platform::path::within(
-                    &native_path(&location.root)?,
-                    path,
-                    false,
-                )
-                .await?
-                .target,
-            );
+            let source = cfg_select! {
+                windows => PathBuf::from(
+                    &**crate::platform::path::within(
+                        &native_path(&location.root)?,
+                        path,
+                        false,
+                    )
+                    .await?
+                    .target,
+                ),
+                _ => host_path(location, path, false).await?,
+            };
             let metadata = builtins::fs::statx(&native_path(&source)?).await?;
             if !matches!(metadata.ty(), FileType::File) {
                 bail!(InvalidInput, "download requires a regular file");
@@ -1791,14 +1802,14 @@ async fn execute_inner(
         } else {
             // 교시: "파일시스템과 파일 목록의 접근 실패를 해결하라."
             // Delete the Windows entry while retaining a junction's target.
-            #[cfg(windows)]
-            let source = native_path(&location.root)?.join(name(path)?);
-            #[cfg(not(windows))]
-            let source = native_path(&host_path(location, path, false).await?)?;
-            #[cfg(windows)]
-            let removed = windows::remove_link(&source).await?;
-            #[cfg(not(windows))]
-            let removed = false;
+            let source = cfg_select! {
+                windows => native_path(&location.root)?.join(name(path)?),
+                _ => native_path(&host_path(location, path, false).await?)?,
+            };
+            let removed = cfg_select! {
+                windows => windows::remove_link(&source).await?,
+                _ => false,
+            };
             if !removed {
                 let metadata = builtins::fs::statx(&source).await?;
                 if matches!(metadata.ty(), FileType::Directory) {
@@ -1836,48 +1847,53 @@ async fn execute_inner(
             };
             // 교시: "동일한 바이트코드가 wasm32/64 으로 변환해 실행해야 한다."
             let archive = scratch.join("archive.tar");
-            #[cfg(target_os = "linux")]
-            archive::create(&native_path(&source)?, &native_path(&archive)?)
-                .await?;
-            #[cfg(not(target_os = "linux"))]
-            {
-            let parent = source.parent().ok_or(ErrorKind::InvalidInput)?;
-            let entry = source
-                .file_name()
-                .ok_or(ErrorKind::InvalidInput)?
-                .to_string_lossy();
-            let result = settings
-                .tools()
-                .run(
-                    Job::new(
-                        "tar",
-                        &[
-                            "-cf",
-                            &archive.to_string_lossy(),
-                            "-C",
-                            &parent.to_string_lossy(),
-                            "--",
-                            &entry,
-                        ],
-                    ),
-                    ARCHIVE_TIMEOUT,
-                )
-                .await;
-            if !result.ok() {
-                // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
-                // 로그 파일은 하나 뿐이다."
-                if let Some(diagnostics) = &settings.diagnostics {
-                    diagnostics
-                        .write(
-                            crate::platform::DiagnosticLevel::Error,
-                            format!("Archive creation: {}", result.reason()),
-                        )
-                        .await?;
+            cfg_select! {
+                target_os = "linux" => {
+                    archive::create(
+                        &native_path(&source)?,
+                        &native_path(&archive)?,
+                    )
+                    .await?;
                 }
-                // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
-                // 부재/구현중 상태가 아니라면 사용할 수 없다."
-                bail!(InvalidData, "archive command failed: {}", result.reason());
-            }
+                _ => {
+                    let parent = source.parent().ok_or(ErrorKind::InvalidInput)?;
+                    let entry = source
+                        .file_name()
+                        .ok_or(ErrorKind::InvalidInput)?
+                        .to_string_lossy();
+                    let result = settings
+                        .tools()
+                        .run(
+                            Job::new(
+                                "tar",
+                                &[
+                                    "-cf",
+                                    &archive.to_string_lossy(),
+                                    "-C",
+                                    &parent.to_string_lossy(),
+                                    "--",
+                                    &entry,
+                                ],
+                            ),
+                            ARCHIVE_TIMEOUT,
+                        )
+                        .await;
+                    if !result.ok() {
+                        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+                        // 로그 파일은 하나 뿐이다."
+                        if let Some(diagnostics) = &settings.diagnostics {
+                            diagnostics
+                                .write(
+                                    crate::platform::DiagnosticLevel::Error,
+                                    format!("Archive creation: {}", result.reason()),
+                                )
+                                .await?;
+                        }
+                        // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
+                        // 부재/구현중 상태가 아니라면 사용할 수 없다."
+                        bail!(InvalidData, "archive command failed: {}", result.reason());
+                    }
+                }
             }
             let archive = if operation == "compress" {
                 let compressed = scratch.join("archive.tar.gz");

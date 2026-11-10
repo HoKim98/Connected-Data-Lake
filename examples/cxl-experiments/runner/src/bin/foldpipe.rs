@@ -33,7 +33,7 @@ use std::{
 
 use clap::{Parser, ValueEnum};
 use wasm_direct_example_cxl_experiments::{
-    Fold, die, emit, inherited_fd, run_tag,
+    Fold, consts, die, emit, inherited_fd, run_tag,
 };
 
 /// Failure of a transfer buffer request on its way to the OS interface.
@@ -117,11 +117,11 @@ fn deepen_pipe(
     let requested = buffer_request_or_die(chunk, buffer_chunks);
     // SAFETY: `fd` names an open descriptor of this process.
     let set_result = capture_syscall(unsafe {
-        ::libc::fcntl(fd, ::libc::F_SETPIPE_SZ, requested)
+        ::libc::fcntl(fd, consts::F_SETPIPE_SZ, requested)
     });
     // SAFETY: `fd` names an open descriptor of this process.
     let effective =
-        capture_syscall(unsafe { ::libc::fcntl(fd, ::libc::F_GETPIPE_SZ) })
+        capture_syscall(unsafe { ::libc::fcntl(fd, consts::F_GETPIPE_SZ) })
             .unwrap_or_else(|error| {
                 die(format_args!("read effective pipe capacity: {error}"))
             });
@@ -158,7 +158,7 @@ fn socket_buffer(
     capture_syscall(unsafe {
         ::libc::getsockopt(
             fd,
-            ::libc::SOL_SOCKET,
+            consts::SOL_SOCKET,
             option,
             (&raw mut value).cast(),
             &mut length,
@@ -175,14 +175,14 @@ fn deepen_socket(
     nodelay: bool,
 ) -> Vec<TransportBuffer> {
     let requested = buffer_request_or_die(chunk, buffer_chunks);
-    [("send", ::libc::SO_SNDBUF), ("receive", ::libc::SO_RCVBUF)]
+    [("send", consts::SO_SNDBUF), ("receive", consts::SO_RCVBUF)]
         .into_iter()
         .map(|(direction, option)| {
             // SAFETY: `requested` outlives the call and is one `c_int`.
             let set_result = capture_syscall(unsafe {
                 ::libc::setsockopt(
                     fd,
-                    ::libc::SOL_SOCKET,
+                    consts::SOL_SOCKET,
                     option,
                     (&raw const requested).cast(),
                     option_length(),
@@ -259,9 +259,9 @@ fn listener_from_inherited_fd(fd: RawFd) -> io::Result<TcpListener> {
     let listener = unsafe { TcpListener::from_raw_fd(fd) };
     // SAFETY: the listener owns an open descriptor.
     let status_flags = capture_syscall(unsafe {
-        ::libc::fcntl(listener.as_raw_fd(), ::libc::F_GETFL)
+        ::libc::fcntl(listener.as_raw_fd(), consts::F_GETFL)
     })?;
-    if status_flags & ::libc::O_ACCMODE == ::libc::O_WRONLY {
+    if status_flags & consts::O_ACCMODE == consts::O_WRONLY {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "inherited listener descriptor is write-only",

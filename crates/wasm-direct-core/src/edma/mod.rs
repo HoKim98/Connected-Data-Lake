@@ -44,10 +44,10 @@ use crate::{
 #[cfg(all(
     feature = "runtime",
     not(any(
-        all(feature = "edma-io-uring", target_os = "linux"),
-        feature = "edma-tokio",
         all(feature = "edma-blocking", unix),
+        all(feature = "edma-io-uring", target_os = "linux"),
         all(feature = "edma-windows", windows),
+        feature = "edma-tokio",
     )),
 ))]
 compile_error!(
@@ -93,7 +93,7 @@ impl TryDefault for EDMAKind {
     fn try_default() -> Result<Self> {
         // Ordered
         cfg_select! {
-            all(feature = "edma-io-uring", target_os = "linux", not(miri)) => {
+            all(feature = "edma-io-uring", not(miri), target_os = "linux") => {
                 Ok(Self::IoUring)
             }
             all(feature = "edma-windows", windows) => Ok(Self::Windows),

@@ -40,6 +40,7 @@ mod emit;
 mod run;
 
 use ::alloc::{collections::BTreeMap, vec, vec::Vec};
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -52,7 +53,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
 };
 
-use crate::{
+use self::{
     a64::{Op, Target},
     consts::{ABSENT, DEMANDS, REACH, SPELLS, STACK, TRAP},
     run::Run,

@@ -10,12 +10,14 @@ cfg_select! {
 }
 
 mod linker;
+
 use core::{fmt, marker::PhantomData};
 
 use wasmer::Engine;
 
-pub use self::linker::WasmLinker;
 use crate::{result::Result, runtime};
+
+pub use self::linker::WasmLinker;
 
 /// An enumeration for supported [`WasmerEngine`] backends.
 pub enum WasmerBackend {

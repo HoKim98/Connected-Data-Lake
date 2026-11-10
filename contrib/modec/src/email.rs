@@ -2,6 +2,7 @@
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::{cell::Cell, pin::pin, time::Duration};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -23,15 +24,17 @@ use crate::{
     storage,
     sync::{Lock, Signal},
 };
-use receive::Receiving;
-use wire::{Client, Creation, field, list};
 
 pub mod authentication;
 mod receive;
 mod service;
 pub mod wire;
 
-pub use service::{Bindings, Service, Status};
+pub use self::service::{Bindings, Service, Status};
+use self::{
+    receive::Receiving,
+    wire::{Client, Creation, Kind, field, list},
+};
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +104,6 @@ impl Email {
         let client = Client::open(binding.mail.clone(), credential).await?;
         Self::open_at(fs, subject, binding, client).await
     }
-
 
     async fn open_at(
         fs: Filesystem,
@@ -414,7 +416,7 @@ impl Email {
     }
 
     async fn verify_draft(&self, id: &str, dispatch: &Dispatch) -> Result<()> {
-        let draft = self.client.get("Email", id).await?;
+        let draft = self.client.get(Kind::Email, id).await?;
         let from = list(&draft, "from")?;
         let to = list(&draft, "to")?;
         let parts = list(&draft, "textBody")?;
@@ -601,7 +603,7 @@ impl Channel for Email {
                     let ids = self
                         .client
                         .query(
-                            "Email",
+                            Kind::Email,
                             json!({
                                 "header":["Message-ID",dispatch.message_id],
                             }),
@@ -623,7 +625,7 @@ impl Channel for Email {
                     storage::write(self.fs, &path, &dispatch, key.as_deref())
                         .await?;
                     key = storage::read::<Dispatch>(self.fs, &path).await?.1;
-                    match self.client.create("Email", draft).await? {
+                    match self.client.create(Kind::Email, draft).await? {
                         Creation::Created(id) => dispatch.draft = Some(id),
                         Creation::Rejected(cause) => {
                             dispatch.draft_attempted = false;
@@ -645,7 +647,7 @@ impl Channel for Email {
             let draft =
                 dispatch.draft.as_deref().ok_or(ErrorKind::InvalidData)?;
             let submission = if dispatch.submission_attempted {
-                let ids = self.client.query("EmailSubmission", json!({
+                let ids = self.client.query(Kind::EmailSubmission, json!({
                     "emailIds":[draft],"identityIds":[self.client.identity],
                 }), 0, 2).await?;
                 if ids.len() != 1 {
@@ -654,7 +656,8 @@ impl Channel for Email {
                         "mail submission has no unique confirmation"
                     );
                 }
-                let value = self.client.get("EmailSubmission", &ids[0]).await?;
+                let value =
+                    self.client.get(Kind::EmailSubmission, &ids[0]).await?;
                 if value["emailId"] != draft
                     || value["identityId"] != self.client.identity
                     || value["undoStatus"] == "canceled"
@@ -673,7 +676,7 @@ impl Channel for Email {
                 match self
                     .client
                     .create(
-                        "EmailSubmission",
+                        Kind::EmailSubmission,
                         json!({
                         "emailId":draft,"identityId":self.client.identity,
                         }),

@@ -221,7 +221,11 @@ async fn drain_console(mailbox: &mut Mailbox) {
     if mailbox.console_len == 0 {
         return;
     }
-    let _ = STDOUT.write(mailbox.console_text()).await;
+    if let Err(error) = STDOUT.write(mailbox.console_text()).await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to write the console text: {error}"
+        );
+    }
     mailbox.console_len = 0;
 }
 

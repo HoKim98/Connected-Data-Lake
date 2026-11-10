@@ -131,7 +131,11 @@ impl State {
             match read {
                 Ok(_) => head,
                 Err(error) => {
-                    let _ = file.close().await;
+                    if let Err(error) = file.close().await {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to close a file: {error}"
+                        );
+                    }
                     return Err(error);
                 }
             }
@@ -335,7 +339,11 @@ pub fn log_stream(log: crate::api::Log) -> impl Stream<Item = Result<Vec<u8>>> {
                     continue;
                 };
                 let read = io::read_from(&file, state.offsets[index]).await;
-                let _ = file.close().await;
+                if let Err(error) = file.close().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close a file: {error}"
+                    );
+                }
                 if let Ok(bytes) = read {
                     state.offsets[index] +=
                         u64::try_from(bytes.len()).unwrap_or(0);
@@ -380,7 +388,11 @@ async fn pod_gone(log: &crate::api::Log) -> bool {
     match crate::store::Store::open(&settings, false).await {
         Ok(store) => {
             let gone = store.get(&log.pod_key).is_none();
-            let _ = store.release().await;
+            if let Err(error) = store.release().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to release the store: {error}"
+                );
+            }
             gone
         }
         Err(_) => true,

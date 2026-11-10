@@ -49,8 +49,8 @@ mod slots;
 
 use cranelift_codegen::ir::Function;
 
-pub use crate::slots::{SlotOptions, SlotReport, promote_slots};
-use crate::{live::Liveness, plan::Plan};
+pub use self::slots::{SlotOptions, SlotReport, promote_slots};
+use self::{live::Liveness, plan::Plan};
 
 /// What becomes of a cell whose value is live across a call.
 ///

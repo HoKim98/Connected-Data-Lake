@@ -1,5 +1,9 @@
+use alloc::string::String;
+
 use crate::am_map::am_drawer;
 use crate::console::{doom_print, doom_println};
+use crate::consts::d_main::PACKS;
+pub use crate::consts::d_main::{D_DEVSTR, PACKAGE_STRING};
 use crate::d_event::GameAction;
 use crate::d_event::GameScreenState;
 use crate::d_event::pop_event;
@@ -74,15 +78,11 @@ use crate::st_stuff::st_drawer;
 use crate::st_stuff::st_init;
 use crate::v_video::Screen;
 use crate::v_video::cache_patch_name;
-use crate::w_wad::WWadState;
-use alloc::string::String;
-
-use crate::consts::d_main::PACKS;
-pub use crate::consts::d_main::{D_DEVSTR, PACKAGE_STRING};
 use crate::v_video::draw_mouse_speed_box;
 use crate::v_video::draw_patch;
 use crate::v_video::draw_patch_direct;
 use crate::w_main::parse_command_line;
+use crate::w_wad::WWadState;
 use crate::w_wad::check_correct_iwad;
 use crate::w_wad::generate_lump_buckets;
 use crate::w_wad::w_add_file;

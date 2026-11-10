@@ -2,13 +2,15 @@
 //! Verified bytes remain in wasm-direct-fs; native loaders receive its view.
 
 use alloc::{collections::BTreeSet, format, string::String, vec::Vec};
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wasm_direct_fs::Filesystem;
 
-use super::path;
 use crate::files::Binding;
+
+use super::path;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

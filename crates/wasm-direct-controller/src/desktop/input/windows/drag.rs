@@ -6,7 +6,6 @@ use super::consts::{
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_void, mem, ptr, time::Duration};
 use wasm_direct_core::{
-    builtins,
     error::{ErrorKind, bail},
     result::Result,
 };
@@ -136,8 +135,7 @@ impl Transfer {
             if running == 0 {
                 return Ok(());
             }
-            builtins::time::sleep(Duration::from_millis(TRANSFER_POLL_MS))
-                .await?;
+            crate::time::delay(Duration::from_millis(TRANSFER_POLL_MS)).await?;
         }
     }
 }

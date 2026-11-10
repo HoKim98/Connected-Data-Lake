@@ -75,9 +75,15 @@ pub fn run(
                 continue;
             }
             let finalizers = json::finalizers(owner_object);
-            if finalizers.iter().any(|f| f == "orphan") {
+            if finalizers
+                .iter()
+                .any(|f| f == json::Finalizer::Orphan.name())
+            {
                 orphaned.push(String::from(uid));
-            } else if finalizers.iter().any(|f| f == "foregroundDeletion") {
+            } else if finalizers
+                .iter()
+                .any(|f| f == json::Finalizer::ForegroundDeletion.name())
+            {
                 foreground = true;
             }
         }
@@ -136,13 +142,20 @@ pub fn run(
                     .collect()
             })
             .unwrap_or_default();
-        if finalizers.iter().any(|f| f == "orphan") && remaining.is_empty() {
-            finalizers.retain(|f| f != "orphan");
+        if finalizers
+            .iter()
+            .any(|f| f == json::Finalizer::Orphan.name())
+            && remaining.is_empty()
+        {
+            finalizers.retain(|f| f != json::Finalizer::Orphan.name());
         }
-        if finalizers.iter().any(|f| f == "foregroundDeletion")
+        if finalizers
+            .iter()
+            .any(|f| f == json::Finalizer::ForegroundDeletion.name())
             && !remaining.iter().any(|(_, blocks)| *blocks)
         {
-            finalizers.retain(|f| f != "foregroundDeletion");
+            finalizers
+                .retain(|f| f != json::Finalizer::ForegroundDeletion.name());
         }
         if finalizers.len() != before {
             let mut next = object.clone();

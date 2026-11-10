@@ -13,14 +13,15 @@ use core::sync::atomic::{
     AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering, fence,
 };
 
+use kernel::bindings;
+use kernel::prelude::*;
+
 use crate::consts::pe::{
     BUSY, CQ_BYTES, CQ_ENTRIES, DEVICE, INVALID, IO, IO_URING_QUEUED,
     LOCK_SPINS, MAX_REPLY_BYTES, PE_BYTES, PE_MAP_BYTES,
     PE_WINDOW_DISPLACEMENT, PENDING_SLOTS, PES, PROFILE_BASE, PROFILE_BYTES,
     SQ_ENTRIES, TIMEOUT, WAIT_MS, WAIT_NS,
 };
-use kernel::bindings;
-use kernel::prelude::*;
 
 #[repr(transparent)]
 struct RequestTimeout(UnsafeCell<u32>);

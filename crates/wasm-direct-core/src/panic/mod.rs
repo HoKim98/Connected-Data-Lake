@@ -1,20 +1,23 @@
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 use core::range::Range;
 
 #[cfg(any(
-    feature = "std",
     all(
         feature = "unwind",
         not(feature = "foreign-lang-items"),
         not(target_os = "none"),
         not(target_os = "unknown"),
     ),
+    feature = "std",
 ))]
 mod print;
 
 cfg_select! {
     feature = "std" => {
         mod imp_unwind_std;
-        pub use imp_unwind_std::*;
+        pub use self::imp_unwind_std::*;
     }
     all(
         feature = "unwind",
@@ -23,7 +26,7 @@ cfg_select! {
         not(target_os = "unknown"),
     ) => {
         mod imp_unwind_no_std;
-        pub use imp_unwind_no_std::*;
+        pub use self::imp_unwind_no_std::*;
 
         cfg_select! {
             feature = "atomic" => {
@@ -40,15 +43,12 @@ cfg_select! {
     }
 }
 
-cfg_select! {
+type Error = cfg_select! {
     feature = "alloc" => {
-        extern crate alloc;
-        type Error = alloc::boxed::Box<dyn ::core::any::Any + Send>;
+        alloc::boxed::Box<dyn ::core::any::Any + Send>
     }
-    _ => {
-        type Error = !;
-    }
-}
+    _ => { ! }
+};
 
 #[derive(Copy, Debug)]
 #[derive_const(Clone)]
@@ -173,13 +173,13 @@ where
 {
     cfg_select! {
         any(
-            feature = "std",
             all(
                 feature = "unwind",
                 not(feature = "foreign-lang-items"),
                 not(target_os = "none"),
                 not(target_os = "unknown"),
             ),
+            feature = "std",
         ) => match catch_unwind(f) {
             Ok(ret) => Some(ret),
             Err(_error) => None,

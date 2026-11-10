@@ -1,15 +1,12 @@
 //! One Windows eDMA task owns a WebSocket's outgoing records.
 
-use super::{Protection, Writer, record};
-use crate::consts::websocket::{
-    COMPLETION_END_BYTES, KEY_UPDATE, NO_RENEGOTIATION, REPLIES, REQUESTS,
-};
 use alloc::{rc::Rc, vec::Vec};
 use core::{
     cell::Cell,
     future::poll_fn,
     task::{Poll, Waker},
 };
+
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -18,6 +15,12 @@ use wasm_direct_core::{
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
+
+use crate::consts::websocket::{
+    COMPLETION_END_BYTES, KEY_UPDATE, NO_RENEGOTIATION, REPLIES, REQUESTS,
+};
+
+use super::{Protection, Writer, record};
 
 type Reply = TypedTx<Result<()>>;
 
@@ -99,8 +102,16 @@ impl Output {
             match commands {
                 Ok(commands) => {
                     if let Err(error) = sent.and(closed) {
-                        let _ = commands.rx.close().await;
-                        let _ = commands.tx.close().await;
+                        if let Err(error) = commands.rx.close().await {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to close a command channel: {error}"
+                            );
+                        }
+                        if let Err(error) = commands.tx.close().await {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to close a command channel: {error}"
+                            );
+                        }
                         return Err(error);
                     }
                     run(writer, commands).await
@@ -205,8 +216,16 @@ async fn run(mut writer: Writer, commands: TypedPipe2<Command>) -> Result<()> {
                 }
                 Command::Close(reply) => (reply, Ok(()), true),
             };
-            let _ = reply.send(result).await;
-            let _ = reply.close().await;
+            if let Err(error) = reply.send(result).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to send a reply: {error}"
+                );
+            }
+            if let Err(error) = reply.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a reply channel: {error}"
+                );
+            }
             if close {
                 break Ok(());
             }

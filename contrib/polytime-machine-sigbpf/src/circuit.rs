@@ -16,6 +16,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::iter::repeat_n;
+
 use ::polytime_core::{
     Result,
     ir::{

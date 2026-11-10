@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 use alloc::vec;
-use super::attach;
-use crate::subring::{Event, Frame, Instrument};
 use std::{
     collections::VecDeque,
     io,
     os::fd::{AsFd, OwnedFd},
     sync::{Arc, Mutex},
 };
+
+use crate::subring::{Event, Frame, Instrument};
+
+use super::attach;
 
 #[derive(Copy, Clone, Debug)]
 pub struct Sample {
@@ -41,18 +43,43 @@ impl Observer {
         capacity: usize,
     ) -> io::Result<(Self, Arc<Mutex<Trace>>)> {
         let mut log = vec![0; 65536];
-        let descriptor = attach::attach_circuit(&device, image, circuit, member, channel, declarations, &mut log)?;
+        let descriptor = attach::attach_circuit(
+            &device,
+            image,
+            circuit,
+            member,
+            channel,
+            declarations,
+            &mut log,
+        )?;
         let trace = Arc::new(Mutex::new(Trace::default()));
-        Ok((Self { device, descriptor, member, channel, capacity, trace: trace.clone() }, trace))
+        Ok((
+            Self {
+                device,
+                descriptor,
+                member,
+                channel,
+                capacity,
+                trace: trace.clone(),
+            },
+            trace,
+        ))
     }
 }
 
 impl Instrument for Observer {
-    fn observe(&mut self, event: Event, request: u64, frame: &Frame) -> io::Result<()> {
+    fn observe(
+        &mut self,
+        event: Event,
+        request: u64,
+        frame: &Frame,
+    ) -> io::Result<()> {
         let command = frame.command();
         let (phase, result) = match event {
             Event::Submission => (0, 0),
-            Event::Completion { status, result } => (1 | (u64::from(status as u32) << 32), result),
+            Event::Completion { status, result } => {
+                (1 | (u64::from(status as u32) << 32), result)
+            }
         };
         let arguments = [
             request,
@@ -61,8 +88,12 @@ impl Instrument for Observer {
             frame.payload().len() as u64,
             result,
         ];
-        let output = attach::invoke(&self.device, self.member, self.channel, arguments)?;
-        let mut trace = self.trace.lock().map_err(|_| io::Error::other("instrument owner"))?;
+        let output =
+            attach::invoke(&self.device, self.member, self.channel, arguments)?;
+        let mut trace = self
+            .trace
+            .lock()
+            .map_err(|_| io::Error::other("instrument owner"))?;
         trace.calls += 1;
         if self.capacity != 0 {
             if trace.samples.len() == self.capacity {
@@ -76,6 +107,10 @@ impl Instrument for Observer {
 
 impl Drop for Observer {
     fn drop(&mut self) {
-        let _ = attach::detach(self.descriptor.as_fd());
+        if let Err(error) = attach::detach(self.descriptor.as_fd()) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to detach an observer: {error}"
+            );
+        }
     }
 }

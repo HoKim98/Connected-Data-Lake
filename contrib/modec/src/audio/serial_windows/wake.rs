@@ -5,6 +5,7 @@ use core::{
     net::SocketAddr,
     sync::atomic::{AtomicBool, Ordering},
 };
+
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -12,10 +13,36 @@ use wasm_direct_core::{
     result::Result,
 };
 
-#[cfg(windows)]
-type Socket = usize;
 #[cfg(not(windows))]
-type Socket = i32;
+const AF_INET: i32 = 2;
+#[cfg(not(windows))]
+const FD_CLOEXEC: i32 = 1;
+#[cfg(not(windows))]
+const F_SETFD: i32 = 2;
+#[cfg(not(windows))]
+const F_SETFL: i32 = 4;
+#[cfg(not(windows))]
+const O_NONBLOCK: i32 = cfg_select! {
+    target_os = "macos" => 4,
+    _ => 2048,
+};
+#[cfg(not(windows))]
+const SOCK_DGRAM: i32 = 2;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const _: () = const {
+    assert!(AF_INET == ::AF_INET);
+    assert!(FD_CLOEXEC == ::FD_CLOEXEC);
+    assert!(F_SETFD == ::F_SETFD);
+    assert!(F_SETFL == ::F_SETFL);
+    assert!(O_NONBLOCK == ::O_NONBLOCK);
+    assert!(SOCK_DGRAM == ::SOCK_DGRAM);
+};
+
+type Socket = cfg_select! {
+    windows => usize,
+    _ => i32,
+};
 
 #[repr(C, align(4))]
 struct Address([u8; 16]);
@@ -29,51 +56,59 @@ impl Notify {
     fn new(port: u16) -> Result<Self> {
         let mut storage = Address([0u8; 16]);
         let address = &mut storage.0;
-        #[cfg(target_os = "macos")]
-        {
-            address[0] = 16;
-            address[1] = 2;
+        cfg_select! {
+            target_os = "macos" => {
+                address[0] = 16;
+                address[1] = 2;
+            }
+            _ => {
+                address[..2].copy_from_slice(&2u16.to_ne_bytes());
+            }
         }
-        #[cfg(not(target_os = "macos"))]
-        address[..2].copy_from_slice(&2u16.to_ne_bytes());
         address[2..4].copy_from_slice(&port.to_be_bytes());
         address[4..8].copy_from_slice(&[127, 0, 0, 1]);
-        #[cfg(not(windows))]
-        unsafe {
-            let socket = libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0);
-            if socket < 0 {
-                bail!(Other, "serial completion notification socket failed");
-            }
-            let result = Self {
-                socket,
-                notified: AtomicBool::new(false),
-            };
-            if libc::fcntl(socket, libc::F_SETFL, libc::O_NONBLOCK) != 0
-                || libc::fcntl(socket, libc::F_SETFD, libc::FD_CLOEXEC) != 0
-                || libc::connect(socket, address.as_ptr().cast(), 16) != 0
-            {
-                bail!(Other, "serial completion notification setup failed");
-            }
-            Ok(result)
-        }
-        #[cfg(windows)]
-        unsafe {
-            use windows_sys::Win32::Networking::WinSock::*;
-            let socket = socket(AF_INET.into(), SOCK_DGRAM, IPPROTO_UDP);
-            if socket == INVALID_SOCKET {
-                bail!(Other, "serial completion notification socket failed");
-            }
-            let result = Self {
-                socket,
-                notified: AtomicBool::new(false),
-            };
-            let mut nonblock = 1;
-            if ioctlsocket(socket, FIONBIO, &mut nonblock) != 0
-                || connect(socket, address.as_ptr().cast(), 16) != 0
-            {
-                bail!(Other, "serial completion notification setup failed");
-            }
-            Ok(result)
+        cfg_select! {
+            windows => unsafe {
+                use windows_sys::Win32::Networking::WinSock::*;
+                let socket = socket(AF_INET.into(), SOCK_DGRAM, IPPROTO_UDP);
+                if socket == INVALID_SOCKET {
+                    bail!(
+                        Other,
+                        "serial completion notification socket failed"
+                    );
+                }
+                let result = Self {
+                    socket,
+                    notified: AtomicBool::new(false),
+                };
+                let mut nonblock = 1;
+                if ioctlsocket(socket, FIONBIO, &mut nonblock) != 0
+                    || connect(socket, address.as_ptr().cast(), 16) != 0
+                {
+                    bail!(Other, "serial completion notification setup failed");
+                }
+                Ok(result)
+            },
+            _ => unsafe {
+                let socket = libc::socket(AF_INET, SOCK_DGRAM, 0);
+                if socket < 0 {
+                    bail!(
+                        Other,
+                        "serial completion notification socket failed"
+                    );
+                }
+                let result = Self {
+                    socket,
+                    notified: AtomicBool::new(false),
+                };
+                if libc::fcntl(socket, F_SETFL, O_NONBLOCK) != 0
+                    || libc::fcntl(socket, F_SETFD, FD_CLOEXEC) != 0
+                    || libc::connect(socket, address.as_ptr().cast(), 16) != 0
+                {
+                    bail!(Other, "serial completion notification setup failed");
+                }
+                Ok(result)
+            },
         }
     }
 
@@ -83,31 +118,33 @@ impl Notify {
         }
         // One coalesced byte, on a nonblocking loopback datagram socket. No
         // user data or runtime Waker crosses the native callback boundary.
-        #[cfg(not(windows))]
-        unsafe {
-            libc::send(self.socket, b"x".as_ptr().cast(), 1, 0);
-        }
-        #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::Networking::WinSock::send(
-                self.socket,
-                b"x".as_ptr(),
-                1,
-                0,
-            );
+        cfg_select! {
+            windows => unsafe {
+                windows_sys::Win32::Networking::WinSock::send(
+                    self.socket,
+                    b"x".as_ptr(),
+                    1,
+                    0,
+                );
+            },
+            _ => unsafe {
+                libc::send(self.socket, b"x".as_ptr().cast(), 1, 0);
+            },
         }
     }
 }
 
 impl Drop for Notify {
     fn drop(&mut self) {
-        #[cfg(not(windows))]
-        unsafe {
-            libc::close(self.socket);
-        }
-        #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::Networking::WinSock::closesocket(self.socket);
+        cfg_select! {
+            windows => unsafe {
+                windows_sys::Win32::Networking::WinSock::closesocket(
+                    self.socket,
+                );
+            },
+            _ => unsafe {
+                libc::close(self.socket);
+            },
         }
     }
 }

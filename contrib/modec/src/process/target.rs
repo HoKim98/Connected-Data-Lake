@@ -1,13 +1,16 @@
 //! Desktop/modec/src/router.rs::safe_process and process_target, retaining the
 //! original bwrap mounts, environment, typed arguments and output contracts.
 
-use super::{Client, Command};
-use crate::{Request, config::Target, model::Budget, policy::Policy, template};
 use alloc::string::{String, ToString};
 #[cfg(not(windows))]
 use alloc::vec::Vec;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+
+use crate::{Request, config::Target, model::Budget, policy::Policy, template};
+
+use super::{Client, Command};
 
 impl Client {
     pub async fn safe_process(
@@ -102,112 +105,126 @@ impl Client {
                 ),
             };
         };
-        #[cfg(not(windows))]
-        ensure!(
-            program.starts_with('/')
-                && (!read_only.is_empty() || !read_write.is_empty())
-                && read_only
-                    .iter()
-                    .chain(read_write.iter())
-                    .all(|path| path != "/" && path.starts_with('/')),
-            "Safe route requires a scoped explicit sandbox"
-        );
-        #[cfg(windows)]
-        ensure!(
-            crate::policy::path::scoped(program)
-                && (!read_only.is_empty() || !read_write.is_empty())
-                && read_only
-                    .iter()
-                    .chain(read_write.iter())
-                    .all(|path| crate::policy::path::scoped(path)),
-            "Safe route requires a scoped explicit sandbox"
-        );
+        cfg_select! {
+            windows => {
+                ensure!(
+                    crate::policy::windows::scoped(program)
+                        && (!read_only.is_empty() || !read_write.is_empty())
+                        && read_only
+                            .iter()
+                            .chain(read_write.iter())
+                            .all(|path| crate::policy::windows::scoped(path)),
+                    "Safe route requires a scoped explicit sandbox"
+                );
+            }
+            _ => {
+                ensure!(
+                    program.starts_with('/')
+                        && (!read_only.is_empty() || !read_write.is_empty())
+                        && read_only
+                            .iter()
+                            .chain(read_write.iter())
+                            .all(|path| path != "/" && path.starts_with('/')),
+                    "Safe route requires a scoped explicit sandbox"
+                );
+            }
+        }
         let data = context
             .get("arguments")
             .context("Typed tool arguments are missing")?;
         crate::schema::validator_for(input_schema)?
             .validate(data)
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        #[cfg(not(windows))]
-        let result = {
-            ensure!(
-                !program.rsplit('/').next().unwrap_or("").ends_with(".exe"),
-                "Windows console tools cannot run directly in WSL"
-            );
-            let mut argv: Vec<String> = [
-                "-i",
-                "LANG=C.UTF-8",
-                "/usr/bin/bwrap",
-                "--die-with-parent",
-                "--new-session",
-                "--unshare-all",
-                "--cap-drop",
-                "ALL",
-            ]
-            .map(String::from)
-            .into();
-            if *network {
-                argv.push("--share-net".into());
-            }
-            argv.extend(
-                ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
-                    .map(String::from),
-            );
-            for mount in read_only {
-                argv.extend(["--ro-bind".into(), mount.clone(), mount.clone()]);
-            }
-            for mount in read_write {
-                argv.extend(["--bind".into(), mount.clone(), mount.clone()]);
-            }
-            argv.extend([
-                "--chdir".into(),
-                "/tmp".into(),
-                "--".into(),
-                program.clone(),
-            ]);
-            for argument in arguments {
-                argv.push(template::render(argument, context)?);
-            }
-            let input = template::render(input, context)?.into_bytes();
-            let result = self
-                .submit(
-                    Command {
-                        program: "/usr/bin/env".into(),
-                        arguments: argv,
-                        directory: "/".into(),
-                        input,
-                    },
+        let result = cfg_select! {
+            windows => {
+                self.request(
+                    super::Plan::Sandbox(
+                        Command {
+                            program: program.clone(),
+                            arguments: arguments
+                                .iter()
+                                .map(|value| template::render(value, context))
+                                .collect::<core::result::Result<_, _>>()?,
+                            directory: String::new(),
+                            input: template::render(input, context)?
+                                .into_bytes(),
+                        },
+                        super::windows::sandbox::Scope {
+                            read_only: read_only.clone(),
+                            read_write: read_write.clone(),
+                            network: *network,
+                        },
+                    ),
                     budget,
                     authorization,
+                    None,
+                    &mut super::stream::Ignore,
                 )
-                .await?;
-            result
+                .await?
+            }
+            _ => {{
+                ensure!(
+                    !program.rsplit('/').next().unwrap_or("").ends_with(".exe"),
+                    "Windows console tools cannot run directly in WSL"
+                );
+                let mut argv: Vec<String> = [
+                    "-i",
+                    "LANG=C.UTF-8",
+                    "/usr/bin/bwrap",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--unshare-all",
+                    "--cap-drop",
+                    "ALL",
+                ]
+                .map(String::from)
+                .into();
+                if *network {
+                    argv.push("--share-net".into());
+                }
+                argv.extend(
+                    ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+                        .map(String::from),
+                );
+                for mount in read_only {
+                    argv.extend([
+                        "--ro-bind".into(),
+                        mount.clone(),
+                        mount.clone(),
+                    ]);
+                }
+                for mount in read_write {
+                    argv.extend([
+                        "--bind".into(),
+                        mount.clone(),
+                        mount.clone(),
+                    ]);
+                }
+                argv.extend([
+                    "--chdir".into(),
+                    "/tmp".into(),
+                    "--".into(),
+                    program.clone(),
+                ]);
+                for argument in arguments {
+                    argv.push(template::render(argument, context)?);
+                }
+                let input = template::render(input, context)?.into_bytes();
+                let result = self
+                    .submit(
+                        Command {
+                            program: "/usr/bin/env".into(),
+                            arguments: argv,
+                            directory: "/".into(),
+                            input,
+                        },
+                        budget,
+                        authorization,
+                    )
+                    .await?;
+                result
+            }}
         };
-        #[cfg(windows)]
-        let result = self
-            .request(
-                super::Plan::Sandbox(
-                    Command {
-                        program: program.clone(),
-                        arguments: arguments
-                            .iter()
-                            .map(|value| template::render(value, context))
-                            .collect::<core::result::Result<_, _>>()?,
-                        directory: String::new(),
-                        input: template::render(input, context)?.into_bytes(),
-                    },
-                    super::windows::sandbox::Scope {
-                        read_only: read_only.clone(),
-                        read_write: read_write.clone(),
-                        network: *network,
-                    },
-                ),
-                budget,
-                authorization,
-                None,
-                &mut super::stream::Ignore,
-            )
-            .await?;
         let accepted = result.code == 0
             || result.code >= 0
                 && output_schema["x-process-exit-codes"]

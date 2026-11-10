@@ -6,12 +6,12 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use serde_json::{Value, json};
 use wasm_direct_core::futures::channel::oneshot;
 
-use super::{Client, Control, Sms};
 use crate::{
     Journal, Outcome, Request,
     audio::{self, Calls, Playback, Sender, Utterance},
@@ -26,6 +26,8 @@ use crate::{
     settings::Settings,
     storage,
 };
+
+use super::{Client, Control, Sms};
 
 pub struct Handler {
     subject: String,

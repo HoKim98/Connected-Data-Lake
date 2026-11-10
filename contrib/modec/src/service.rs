@@ -1,20 +1,21 @@
 //! Desktop/modec/src/service.rs modem actor and provider response parsing.
 
 use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
+
 use serde::{Deserialize, Serialize};
 
 use crate::Request;
 
 mod device;
-pub use device::{Client, Device};
+pub use self::device::{Client, Device};
 mod sms;
-pub use sms::Sms;
+pub use self::sms::Sms;
 mod response;
-pub use response::{Handler, acknowledge};
+pub use self::response::{Handler, acknowledge};
 mod runtime;
-pub use runtime::{Bindings, Service};
+pub use self::runtime::{Bindings, Service};
 mod host;
-pub use host::{Host, SerialBindings, Status};
+pub use self::host::{Host, SerialBindings, Status};
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]

@@ -1,4 +1,8 @@
 use crate::console::doom_eprintln;
+pub use crate::consts::p_map::{
+    DEFAULT_SPECHIT_MAGIC, DEH_SPECIES_INFIGHTING, MAXSPECIALCROSS_ORIGINAL,
+    USERANGE,
+};
 use crate::d_player::PlayerId;
 use crate::game_state::GameState;
 use crate::i_system::error;
@@ -30,12 +34,9 @@ use crate::p_maputl::set_thing_position;
 use crate::p_maputl::unset_thing_position;
 use crate::p_mobj::LineFlags;
 use crate::p_mobj::MobjFlags;
-use crate::p_mobj::PMobjState;
-use crate::p_setup::PSetupState;
-use crate::platform::DoomPlatform;
-
 use crate::p_mobj::MobjId;
 use crate::p_mobj::MobjType;
+use crate::p_mobj::PMobjState;
 use crate::p_mobj::SlopeType;
 use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;
@@ -45,17 +46,14 @@ use crate::p_mobj::spawn_mobj;
 use crate::p_mobj::spawn_puff;
 use crate::p_mobj::subst_null_mobj;
 use crate::p_setup::LineId;
+use crate::p_setup::PSetupState;
 use crate::p_setup::SectorId;
 use crate::p_setup::SubsectorId;
 use crate::p_sight::check_sight;
 use crate::p_spec::cross_special_line;
 use crate::p_spec::shoot_special_line;
-
-pub use crate::consts::p_map::{
-    DEFAULT_SPECHIT_MAGIC, DEH_SPECIES_INFIGHTING, MAXSPECIALCROSS_ORIGINAL,
-    USERANGE,
-};
 use crate::p_switch::use_special_line;
+use crate::platform::DoomPlatform;
 use crate::r_main::point_in_subsector;
 use crate::r_main::point_to_angle2;
 use crate::s_sound::SoundOrigin;

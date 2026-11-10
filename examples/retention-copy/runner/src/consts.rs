@@ -2,6 +2,8 @@
 
 /// Constants of the heterogeneous admission measurement.
 pub mod admission {
+    use crate::admission::Profile;
+
     /// Batches, in inputs, the admission measurement takes.
     pub const BATCHES: [usize; 2] = [32, 64];
 
@@ -10,8 +12,12 @@ pub mod admission {
     pub const POLICIES: &str = "zero,eager,smallest,group,headroom";
 
     /// Orders of small and large second views across one batch.
-    pub const PROFILES: [&str; 4] =
-        ["ascending", "descending", "alternating", "shuffled"];
+    pub const PROFILES: [Profile; 4] = [
+        Profile::Ascending,
+        Profile::Descending,
+        Profile::Alternating,
+        Profile::Shuffled,
+    ];
 
     /// Repetitions of every measurement unless `--repetitions` names another
     /// count.

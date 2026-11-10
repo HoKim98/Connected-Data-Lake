@@ -1,21 +1,22 @@
 //! NVMe Computational Programs command set. Namespace state owns program
 //! metadata; execution borrows the endpoint's existing memory ranges.
 
-use crate::{
-    Memory,
-    wire::{Command, Completion, Status, Window, u32_at, u64_at},
-};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::{
     ops::Range as ByteRange,
     sync::atomic::{AtomicU32, Ordering},
 };
+
 use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
 pub use crate::consts::compute::{
     CSI, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE, SIGBPF_PROGRAM_TYPE,
+};
+use crate::{
+    Memory,
+    wire::{Command, Completion, Status, Window, u32_at, u64_at},
 };
 
 #[derive(Copy, Clone, Debug)]

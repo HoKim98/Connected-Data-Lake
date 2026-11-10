@@ -7,10 +7,11 @@
 //! it. The directory spans one PCI segment's function space (256 buses, 32
 //! devices, 8 functions), so a host binds every function it carries.
 
-use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGE, PAGES, SPAN};
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
+
+use crate::consts::table::{NO_DEVICE, NO_MEMORY, PAGE, PAGES, SPAN};
 
 unsafe extern "C" {
     fn furiosa_table_page(bytes: usize) -> *mut c_void;

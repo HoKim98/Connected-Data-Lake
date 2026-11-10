@@ -142,10 +142,10 @@ impl Accounts {
                 .clone()
                 .ok_or(ErrorKind::NotConnected)?,
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
-            #[cfg(target_os = "linux")]
-            controller: crate::platform::machine_uuid().await,
-            #[cfg(not(target_os = "linux"))]
-            controller: crate::platform::machine_id().await,
+            controller: cfg_select! {
+                target_os = "linux" => crate::platform::machine_uuid().await,
+                _ => crate::platform::machine_id().await,
+            },
             origin: settings.config.anonymous_link_origin.clone(),
             keys: BTreeMap::new(),
             sessions: BTreeMap::new(),
@@ -596,18 +596,20 @@ async fn run(
         loop {
             match commands.rx.next().await? {
                 Command::Authenticate(token, reply) => {
-                    #[cfg(all(windows, feature = "lifecycle"))]
-                    let result = implementation::invoke(
-                        &mut owner,
-                        &_processes,
-                        implementation::Operation::Authenticate(token),
-                    )
-                    .await
-                    .and_then(|value| {
-                        serde_json::from_value(value).map_err(Into::into)
-                    });
-                    #[cfg(not(all(windows, feature = "lifecycle")))]
-                    let result = owner.authenticate(&token).await;
+                    let result = cfg_select! {
+                        all(windows, feature = "lifecycle") => {
+                            implementation::invoke(
+                                &mut owner,
+                                &_processes,
+                                implementation::Operation::Authenticate(token),
+                            )
+                            .await
+                            .and_then(|value| {
+                                serde_json::from_value(value).map_err(Into::into)
+                            })
+                        }
+                        _ => owner.authenticate(&token).await,
+                    };
                     answer(reply, result).await
                 }
                 Command::Request {
@@ -618,22 +620,25 @@ async fn run(
                     body,
                     reply,
                 } => {
-                    #[cfg(all(windows, feature = "lifecycle"))]
-                    let result = implementation::invoke(
-                        &mut owner,
-                        &_processes,
-                        implementation::Operation::Request {
-                            local,
-                            user,
-                            path,
-                            method,
-                            body,
-                        },
-                    )
-                    .await;
-                    #[cfg(not(all(windows, feature = "lifecycle")))]
-                    let result =
-                        owner.request(local, user, &path, &method, &body).await;
+                    let result = cfg_select! {
+                        all(windows, feature = "lifecycle") => {
+                            implementation::invoke(
+                                &mut owner,
+                                &_processes,
+                                implementation::Operation::Request {
+                                    local,
+                                    user,
+                                    path,
+                                    method,
+                                    body,
+                                },
+                            )
+                            .await
+                        }
+                        _ => {
+                            owner.request(local, user, &path, &method, &body).await
+                        }
+                    };
                     answer(reply, result).await;
                 }
                 Command::Close(reply) => {

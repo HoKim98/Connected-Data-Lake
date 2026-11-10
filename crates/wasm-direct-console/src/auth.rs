@@ -129,37 +129,39 @@ pub fn signed_claims(token: &str, keys: &[Key]) -> Result<Value> {
     let exponent = decode(&key.e)?;
     let signature = decode(parts[2])?;
     let message = format!("{}.{}", parts[0], parts[1]);
-    #[cfg(not(target_abi = "polyasm"))]
-    ring::signature::RsaPublicKeyComponents {
-        n: &modulus,
-        e: &exponent,
-    }
-    .verify(
-        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-        message.as_bytes(),
-        &signature,
-    )
-    .map_err(|_| ErrorKind::PermissionDenied)?;
-    #[cfg(target_abi = "polyasm")]
-    {
-        use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
-        use sha2::Digest;
-        if !(256..=1024).contains(&modulus.len()) {
-            return Err(ErrorKind::PermissionDenied.into());
+    cfg_select! {
+        target_abi = "polyasm" => {
+            use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+            use sha2::Digest;
+            if !(256..=1024).contains(&modulus.len()) {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            let public = RsaPublicKey::new_with_max_size(
+                BigUint::from_bytes_be(&modulus),
+                BigUint::from_bytes_be(&exponent),
+                8192,
+            )
+            .map_err(|_| ErrorKind::PermissionDenied)?;
+            public
+                .verify(
+                    Pkcs1v15Sign::new::<sha2::Sha256>(),
+                    &sha2::Sha256::digest(message.as_bytes()),
+                    &signature,
+                )
+                .map_err(|_| ErrorKind::PermissionDenied)?;
         }
-        let public = RsaPublicKey::new_with_max_size(
-            BigUint::from_bytes_be(&modulus),
-            BigUint::from_bytes_be(&exponent),
-            8192,
-        )
-        .map_err(|_| ErrorKind::PermissionDenied)?;
-        public
+        _ => {
+            ring::signature::RsaPublicKeyComponents {
+                n: &modulus,
+                e: &exponent,
+            }
             .verify(
-                Pkcs1v15Sign::new::<sha2::Sha256>(),
-                &sha2::Sha256::digest(message.as_bytes()),
+                &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                message.as_bytes(),
                 &signature,
             )
             .map_err(|_| ErrorKind::PermissionDenied)?;
+        }
     }
     Ok(claims)
 }

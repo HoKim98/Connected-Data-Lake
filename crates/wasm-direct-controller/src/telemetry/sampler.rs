@@ -139,7 +139,7 @@ async fn sample(
         });
         // CPU and byte rates require two readings. Keep the first interval
         // on the existing eDMA timer while other controller works run.
-        builtins::time::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await?;
+        crate::time::delay(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await?;
     }
     let counters = counters.as_mut().ok_or(ErrorKind::InvalidData)?;
     let now = native::now().ok_or(ErrorKind::InvalidData)?;
@@ -228,16 +228,16 @@ pub(crate) async fn volumes(
 }
 
 pub(crate) async fn disks(settings: &Settings) -> Result<Vec<Disk>> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(volumes(settings)
-            .await?
-            .into_iter()
-            .map(|volume| volume.disk)
-            .collect())
+    cfg_select! {
+        target_os = "linux" => {
+            Ok(volumes(settings)
+                .await?
+                .into_iter()
+                .map(|volume| volume.disk)
+                .collect())
+        }
+        _ => observations(settings).await,
     }
-    #[cfg(not(target_os = "linux"))]
-    observations(settings).await
 }
 
 async fn observations<T: serde::de::DeserializeOwned>(

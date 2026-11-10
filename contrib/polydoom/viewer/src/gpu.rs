@@ -324,7 +324,11 @@ impl Readback {
         let slice = self.buffer.slice(..);
         let (sender, receiver) = mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
+            if sender.send(result).is_err() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to hand a mapped buffer to the viewer"
+                );
+            }
         });
         device
             .poll(wgpu::PollType::wait_indefinitely())

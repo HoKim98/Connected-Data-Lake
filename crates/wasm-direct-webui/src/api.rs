@@ -245,7 +245,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         return super::downloads::respond(handle, config, &path, method == "HEAD").await;
     }
     let answer = async {
-        if method == "GET" && path == "/healthz" { return Ok(serde_json::to_vec(&json!({"ok":true,"guest":if cfg!(target_abi="polyasm") {"polyasm32"} else {"native-validation"}}))?); }
+        if method == "GET" && path == "/healthz" { return Ok(serde_json::to_vec(&json!({"ok":true,"guest":cfg_select! { target_abi = "polyasm" => { "polyasm32" } _ => { "native-validation" } }}))?); }
         if method == "GET" && path == "/api/config" {
             return Ok(serde_json::to_vec(&public_config(config))?);
         }
@@ -268,44 +268,44 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         }
         let body = handle.body().await?;
         if body.len() as u64 > limit { bail!(InvalidInput, "request exceeds 8 MiB"); }
-        #[cfg(feature = "accounts")]
-        {
-            if let Some(answer) =
-                super::accounts::dispatch(config, &path, &method, &body)
-                    .await?
-            {
-                return Ok(answer);
+        cfg_select! {
+            feature = "accounts" => {
+                if let Some(answer) =
+                    super::accounts::dispatch(config, &path, &method, &body)
+                        .await?
+                {
+                    return Ok(answer);
+                }
+                // 교시: "콘솔은 stateless frontend 일 뿐이다."
+                if method == "GET" && path == "/api/drivers" {
+                    return Ok(serde_json::to_vec(&config.drivers)?);
+                }
+                Err(ErrorKind::NotFound.into())
             }
-            // 교시: "콘솔은 stateless frontend 일 뿐이다."
-            if method == "GET" && path == "/api/drivers" {
-                return Ok(serde_json::to_vec(&config.drivers)?);
+            _ => {
+                if method == "POST" && path.starts_with("/api/agents/") {
+                    return Ok(serde_json::to_vec(
+                        &super::controllers::agent(config, &path, &bearer, &body)
+                            .await?,
+                    )?);
+                }
+                if method == "GET"
+                    && path.starts_with("/api/controllers/")
+                    && path.ends_with("/result")
+                {
+                    let user =
+                        auth::authenticate(config, auth::bearer(Some(&bearer))?)
+                            .await?;
+                    return super::controllers::completion(config, &user, &path)
+                        .await;
+                }
+                if method == "POST" && path == "/api/auth/token" {
+                    return Ok(serde_json::to_vec(&token(config, &body).await?)?);
+                }
+                dispatch(
+                    config, &path, &method, auth::bearer(Some(&bearer))?, &body,
+                ).await
             }
-            Err(ErrorKind::NotFound.into())
-        }
-        #[cfg(not(feature = "accounts"))]
-        {
-            if method == "POST" && path.starts_with("/api/agents/") {
-                return Ok(serde_json::to_vec(
-                    &super::controllers::agent(config, &path, &bearer, &body)
-                        .await?,
-                )?);
-            }
-            if method == "GET"
-                && path.starts_with("/api/controllers/")
-                && path.ends_with("/result")
-            {
-                let user =
-                    auth::authenticate(config, auth::bearer(Some(&bearer))?)
-                        .await?;
-                return super::controllers::completion(config, &user, &path)
-                    .await;
-            }
-            if method == "POST" && path == "/api/auth/token" {
-                return Ok(serde_json::to_vec(&token(config, &body).await?)?);
-            }
-            dispatch(
-                config, &path, &method, auth::bearer(Some(&bearer))?, &body,
-            ).await
         }
     }.await;
     let (status, value) = match answer {

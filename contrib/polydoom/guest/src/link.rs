@@ -139,6 +139,10 @@ impl Link {
 
     /// Closes the socket; the other end reads the end of the stream.
     pub async fn close(self) {
-        let _ = builtins::pipe::close(self.fd).await;
+        if let Err(error) = builtins::pipe::close(self.fd).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close the link socket: {error}"
+            );
+        }
     }
 }

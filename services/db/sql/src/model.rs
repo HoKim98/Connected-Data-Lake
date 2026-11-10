@@ -2,6 +2,7 @@
 
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::syntax::{DataType, Expr, Query, TableConstraint};

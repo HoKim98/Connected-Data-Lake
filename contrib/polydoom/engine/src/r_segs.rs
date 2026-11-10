@@ -1,3 +1,9 @@
+use core::ops::{Add, AddAssign, Neg, Sub};
+
+pub use crate::consts::r_segs::{
+    HEIGHTBITS, HEIGHTUNIT, MAXDRAWSEGS, SHRT_MAX, SIL_BOTH, SIL_BOTTOM,
+    SIL_TOP,
+};
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
@@ -22,18 +28,12 @@ use crate::r_main::point_to_dist;
 use crate::r_main::scale_from_global_angle;
 use crate::r_plane::check_plane;
 use crate::r_things::draw_masked_column;
-
-pub use crate::consts::r_segs::{
-    HEIGHTBITS, HEIGHTUNIT, MAXDRAWSEGS, SHRT_MAX, SIL_BOTH, SIL_BOTTOM,
-    SIL_TOP,
-};
 use crate::tables::ANG90;
 use crate::tables::ANG180;
 use crate::tables::Angle;
 use crate::tables::FINETANGENT_LEN;
 use crate::tables::fine_sine;
 use crate::tables::fine_tangent;
-use core::ops::{Add, AddAssign, Neg, Sub};
 
 pub struct RSegsState {
     pub segtextured: bool,

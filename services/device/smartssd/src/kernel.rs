@@ -10,13 +10,6 @@
 //! stride in its low and high words. Each row has five input words and one
 //! output.
 
-use crate::{
-    Memory,
-    compute::{
-        Access, Runtime, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE, SIGBPF_PROGRAM_TYPE,
-    },
-    wire::Status,
-};
 use alloc::{
     boxed::Box,
     string::{String, ToString},
@@ -24,13 +17,27 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::{ptr, sync::atomic::{AtomicPtr, Ordering}};
+use core::{
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 use std::{
     io,
     os::fd::{AsFd, OwnedFd},
     path::Path,
 };
+
 use wasm_direct_core::primitive::{Primitive, SplitPrimitive};
+
+use crate::consts;
+use crate::{
+    Memory,
+    compute::{
+        Access, Runtime, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE,
+        SIGBPF_PROGRAM_TYPE,
+    },
+    wire::Status,
+};
 
 pub mod attach;
 pub mod events;
@@ -64,7 +71,9 @@ pub struct KernelProgram {
 // Forward-only admitted images visit each instruction at most once. Calls
 // and backward edges retain the worker path, including bounded loop images.
 fn forward_work(image: &[u8]) -> Option<u64> {
-    if image.is_empty() || image.len() % 8 != 0 { return None; }
+    if image.is_empty() || image.len() % 8 != 0 {
+        return None;
+    }
     let instructions = image.len() / 8;
     let mut remaining = vec![0_u64; instructions + 1];
     for pc in (0..instructions).rev() {
@@ -76,17 +85,28 @@ fn forward_work(image: &[u8]) -> Option<u64> {
         }
         let mut next = remaining[pc + 1];
         if code & 7 == 5 || code & 7 == 6 {
-            if code & 0xf0 == 0x80 { return None; }
+            if code & 0xf0 == 0x80 {
+                return None;
+            }
             if code == 0x95 {
                 remaining[pc] = 1;
                 continue;
             }
             let displacement = if code == 0x06 {
                 i32::from_le_bytes(instruction[4..8].try_into().ok()?)
-            } else { i32::from(i16::from_le_bytes(instruction[2..4].try_into().ok()?)) };
-            let destination = (pc + 1).checked_add(usize::try_from(displacement).ok()?)?;
+            } else {
+                i32::from(i16::from_le_bytes(
+                    instruction[2..4].try_into().ok()?,
+                ))
+            };
+            let destination =
+                (pc + 1).checked_add(usize::try_from(displacement).ok()?)?;
             let taken = *remaining.get(destination)?;
-            next = if code & 0xf0 == 0 { taken } else { next.max(taken) };
+            next = if code & 0xf0 == 0 {
+                taken
+            } else {
+                next.max(taken)
+            };
         }
         remaining[pc] = next.checked_add(1)?;
     }
@@ -95,14 +115,23 @@ fn forward_work(image: &[u8]) -> Option<u64> {
 
 enum Registration {
     Fixed(OwnedFd),
-    Generated { _image: attach::Image },
-    Frame { image: attach::FrameImage, layout: frame::Layout },
+    Generated {
+        _image: attach::Image,
+    },
+    Frame {
+        image: attach::FrameImage,
+        layout: frame::Layout,
+    },
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Registration::Fixed(descriptor) = self {
-            let _ = attach::detach(descriptor.as_fd());
+            if let Err(error) = attach::detach(descriptor.as_fd()) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to detach a registration: {error}"
+                );
+            }
         }
     }
 }
@@ -117,21 +146,37 @@ struct FrameRequest<'a> {
 impl FrameRequests {
     fn acquire(&self) -> FrameRequest<'_> {
         let pointer = self.0.swap(ptr::null_mut(), Ordering::Acquire);
-        let words = if pointer.is_null() { Box::new(vec![0; 2050]) } else {
+        let words = if pointer.is_null() {
+            Box::new(vec![0; 2050])
+        } else {
             // The exchange transfers the sole owner of this initialized span.
             unsafe { Box::from_raw(pointer) }
         };
-        FrameRequest { owner: self, words: Some(words) }
+        FrameRequest {
+            owner: self,
+            words: Some(words),
+        }
     }
 }
 
 impl Drop for FrameRequest<'_> {
     fn drop(&mut self) {
         let pointer = Box::into_raw(self.words.take().unwrap());
-        if self.owner.0.compare_exchange(ptr::null_mut(), pointer,
-            Ordering::Release, Ordering::Relaxed).is_err() {
+        if self
+            .owner
+            .0
+            .compare_exchange(
+                ptr::null_mut(),
+                pointer,
+                Ordering::Release,
+                Ordering::Relaxed,
+            )
+            .is_err()
+        {
             // A concurrent owner already filled the reusable slot.
-            unsafe { drop(Box::from_raw(pointer)); }
+            unsafe {
+                drop(Box::from_raw(pointer));
+            }
         }
     }
 }
@@ -141,7 +186,9 @@ impl Drop for FrameRequests {
         let pointer = *self.0.get_mut();
         if !pointer.is_null() {
             // The final owner retains the slot and every borrow has ended.
-            unsafe { drop(Box::from_raw(pointer)); }
+            unsafe {
+                drop(Box::from_raw(pointer));
+            }
         }
     }
 }
@@ -190,25 +237,59 @@ impl Kernel {
         &self.diagnostic
     }
 
-    fn activate_frame(&mut self, bytes: &[u8]) -> Result<KernelProgram, Status> {
-        let program = frame::Program::decode(bytes).map_err(|_| Status::PROGRAM_DATA)?;
+    fn activate_frame(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<KernelProgram, Status> {
+        let program =
+            frame::Program::decode(bytes).map_err(|_| Status::PROGRAM_DATA)?;
         let mut log = vec![0; 4 << 20];
         for _ in 0..65535 {
             let channel = self.next_channel;
             self.next_channel = if channel == 65535 { 1 } else { channel + 1 };
             log.fill(0);
-            match attach::attach_frame(&self.device, program.image, program.meaning,
-                channel, program.layout.words, &program.ordering, &mut log) {
-                Ok(image) => return Ok(KernelProgram {
-                    _registration: Registration::Frame { image, layout: program.layout },
-                    channel, member: 0, memory: true, work_limit: forward_work(program.image),
-                }),
-                Err(error) if matches!(error.raw_os_error(), Some(libc::EBUSY | libc::EEXIST)) => continue,
+            match attach::attach_frame(
+                &self.device,
+                program.image,
+                program.meaning,
+                channel,
+                program.layout.words,
+                &program.ordering,
+                &mut log,
+            ) {
+                Ok(image) => {
+                    return Ok(KernelProgram {
+                        _registration: Registration::Frame {
+                            image,
+                            layout: program.layout,
+                        },
+                        channel,
+                        member: 0,
+                        memory: true,
+                        work_limit: forward_work(program.image),
+                    });
+                }
+                Err(error)
+                    if matches!(
+                        error.raw_os_error(),
+                        Some(consts::EBUSY | consts::EEXIST)
+                    ) =>
+                {
+                    continue;
+                }
                 Err(error) => {
-                    let length = log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
-                    self.diagnostic = alloc::format!("{error}: {}", String::from_utf8_lossy(&log[..length]));
+                    let length = log
+                        .iter()
+                        .position(|byte| *byte == 0)
+                        .unwrap_or(log.len());
+                    self.diagnostic = alloc::format!(
+                        "{error}: {}",
+                        String::from_utf8_lossy(&log[..length])
+                    );
                     return Err(match error.raw_os_error() {
-                        Some(libc::EINVAL | libc::EACCES | libc::E2BIG) => Status::PROGRAM_DATA,
+                        Some(
+                            consts::EINVAL | consts::EACCES | consts::E2BIG,
+                        ) => Status::PROGRAM_DATA,
                         _ => Status::INTERNAL,
                     });
                 }
@@ -254,7 +335,9 @@ impl Runtime for Kernel {
         bytes: &[u8],
     ) -> Result<KernelProgram, Status> {
         self.diagnostic.clear();
-        if kind == SIGBPF_FRAME_PROGRAM_TYPE || kind == 0 && bytes.starts_with(b"SIGF") {
+        if kind == SIGBPF_FRAME_PROGRAM_TYPE
+            || kind == 0 && bytes.starts_with(b"SIGF")
+        {
             return self.activate_frame(bytes);
         }
         let memory = kind == SIGBPF_MEMORY_PROGRAM_TYPE
@@ -276,8 +359,11 @@ impl Runtime for Kernel {
         }
         let (image, declarations) = if member == 2 {
             let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
-            let instructions = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
-            if !(1..=64).contains(&count) || !(1..=65536).contains(&instructions) {
+            let instructions =
+                u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+            if !(1..=64).contains(&count)
+                || !(1..=65536).contains(&instructions)
+            {
                 return Err(Status::PROGRAM_DATA);
             }
             let start = 16 + count as usize * 176;
@@ -294,24 +380,30 @@ impl Runtime for Kernel {
             self.next_channel = if channel == 65535 { 1 } else { channel + 1 };
             log.fill(0);
             let admitted = if let Some(declarations) = declarations {
-                attach::attach_generated(&self.device, image, channel, declarations, &mut log)
-                    .map(|image| Registration::Generated { _image: image })
+                attach::attach_generated(
+                    &self.device,
+                    image,
+                    channel,
+                    declarations,
+                    &mut log,
+                )
+                .map(|image| Registration::Generated { _image: image })
             } else {
-                attach::attach(image, member, channel, &mut log).map(Registration::Fixed)
+                attach::attach(image, member, channel, &mut log)
+                    .map(Registration::Fixed)
             };
-            let error =
-                match admitted {
-                    Ok(registration) => {
-                        return Ok(KernelProgram {
-                            _registration: registration,
-                            channel,
-                            member,
-                            memory,
-                            work_limit: forward_work(image),
-                        });
-                    }
-                    Err(error) => error.raw_os_error().unwrap_or(22),
-                };
+            let error = match admitted {
+                Ok(registration) => {
+                    return Ok(KernelProgram {
+                        _registration: registration,
+                        channel,
+                        member,
+                        memory,
+                        work_limit: forward_work(image),
+                    });
+                }
+                Err(error) => error.raw_os_error().unwrap_or(22),
+            };
             if error == 16 || error == 17 {
                 continue;
             }
@@ -325,7 +417,7 @@ impl Runtime for Kernel {
                 // Activation reserves kernel execution resources. The 8Ah
                 // command-specific status belongs to Load Program; resource
                 // failures here use the common Internal Error status.
-                libc::EINVAL | libc::EACCES | libc::E2BIG => {
+                consts::EINVAL | consts::EACCES | consts::E2BIG => {
                     Status::PROGRAM_DATA
                 }
                 _ => Status::INTERNAL,
@@ -340,14 +432,26 @@ impl Runtime for Kernel {
         parameters: [u64; 2],
     ) -> Option<u64> {
         if matches!(program._registration, Registration::Frame { .. })
-            && parameters[1].high_half() & frame::STREAM != 0 { return None; }
+            && parameters[1].high_half() & frame::STREAM != 0
+        {
+            return None;
+        }
         let rows = if program.memory {
             let count = parameters[1].low_half();
             let span = match &program._registration {
-                Registration::Frame { layout, .. } => layout.span(count, parameters[1].high_half())?,
+                Registration::Frame { layout, .. } => {
+                    layout.span(count, parameters[1].high_half())?
+                }
                 _ => memory_span(count, parameters[1].high_half())?,
             };
-            let maximum_span = if matches!(program._registration, Registration::Frame { .. }) { 16384 } else { 4096 };
+            let maximum_span = if matches!(
+                program._registration,
+                Registration::Frame { .. }
+            ) {
+                16384
+            } else {
+                4096
+            };
             if span > maximum_span {
                 return None;
             }
@@ -365,32 +469,66 @@ impl Runtime for Kernel {
         memory: &mut Access<'_, M>,
     ) -> Result<u64, Status> {
         if let Registration::Frame { image, layout } = &program._registration {
-            if memory.length(0) != Some(0) || parameters[0].low_half() == 0
-                || parameters[0] >> 32 & 7 != 0 {
+            if memory.length(0) != Some(0)
+                || parameters[0].low_half() == 0
+                || parameters[0] >> 32 & 7 != 0
+            {
                 return Err(Status::FIELD);
             }
             let count = parameters[1].low_half();
             let stride = parameters[1].high_half();
             let stream = stride & frame::STREAM != 0;
-            let length = if stream { layout.stream_span(count, stride) }
-                else { layout.span(count, stride) }.ok_or(Status::FIELD)?;
-            let rows = memory.bytes(parameters[0].low_half(), parameters[0] >> 32, length)
+            let length = if stream {
+                layout.stream_span(count, stride)
+            } else {
+                layout.span(count, stride)
+            }
+            .ok_or(Status::FIELD)?;
+            let rows = memory
+                .bytes(parameters[0].low_half(), parameters[0] >> 32, length)
                 .map_err(|_| Status::FIELD)?;
             let result = if stream {
                 use std::sync::atomic::AtomicU64;
-                if rows.as_ptr().addr() % core::mem::align_of::<AtomicU64>() != 0 { return Err(Status::FIELD); }
+                if rows.as_ptr().addr() % core::mem::align_of::<AtomicU64>()
+                    != 0
+                {
+                    return Err(Status::FIELD);
+                }
                 // The shared control extent uses atomic words in both owners.
                 // Each request keeps its inputs fixed through its completion.
-                let cells = unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<AtomicU64>(), rows.len() / 8) };
-                if cells[3].load(std::sync::atomic::Ordering::Acquire) == shared::HOST_QUEUES {
-                    shared::serve(image, cells, count, stride & !frame::STREAM, *layout)
+                let cells = unsafe {
+                    core::slice::from_raw_parts(
+                        rows.as_ptr().cast::<AtomicU64>(),
+                        rows.len() / 8,
+                    )
+                };
+                if cells[3].load(std::sync::atomic::Ordering::Acquire)
+                    == shared::HOST_QUEUES
+                {
+                    shared::serve(
+                        image,
+                        cells,
+                        count,
+                        stride & !frame::STREAM,
+                        *layout,
+                    )
                 } else {
-                    image.serve_stream(cells, count, stride & !frame::STREAM, layout.carried)
+                    image.serve_stream(
+                        cells,
+                        count,
+                        stride & !frame::STREAM,
+                        layout.carried,
+                    )
                 }
             } else {
                 let mut request = self.frames.acquire();
-                image.invoke_memory_buffered(rows, count, stride, layout.carried,
-                    request.words.as_mut().unwrap().as_mut_slice())
+                image.invoke_memory_buffered(
+                    rows,
+                    count,
+                    stride,
+                    layout.carried,
+                    request.words.as_mut().unwrap().as_mut_slice(),
+                )
             };
             return result.map_err(|error| {
                 self.diagnostic = error.to_string();

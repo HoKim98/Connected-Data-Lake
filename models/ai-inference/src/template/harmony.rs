@@ -18,13 +18,14 @@ use wasm_direct_core::math::{
     op::{self, View},
 };
 
-use super::{Grammar, Reader, Template, Visible};
 use crate::{
     consts::template::*,
     error::Rejection,
     request::{Chat, Role},
     tokenizer::{Tokenizer, Utf8},
 };
+
+use super::{Grammar, Reader, Template, Visible};
 
 /// The Harmony template.
 #[derive(Copy, Clone, Debug, Default)]

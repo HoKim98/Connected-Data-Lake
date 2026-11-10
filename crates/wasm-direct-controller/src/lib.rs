@@ -126,14 +126,14 @@ impl Settings {
             // 로그 파일밖에 없어야 한다."
             // Windows child output uses eDMA pipes. Its working directory
             // is the existing application data store.
-            #[cfg(windows)]
-            scratch: self.state.to_string_lossy().into_owned(),
-            #[cfg(not(windows))]
-            scratch: self
-                .state
-                .join(consts::PROC)
-                .to_string_lossy()
-                .into_owned(),
+            scratch: cfg_select! {
+                windows => self.state.to_string_lossy().into_owned(),
+                _ => self
+                    .state
+                    .join(consts::PROC)
+                    .to_string_lossy()
+                    .into_owned(),
+            },
             poll_ms: consts::TOOL_POLL_MILLISECONDS,
         }
     }
@@ -228,10 +228,15 @@ pub async fn serve(
         } else {
             (None, None)
         };
-        #[cfg(all(windows, feature = "lifecycle"))]
-        settings.processes.follow(updates.clone());
-        #[cfg(unix)]
-        platform::install_stop_handler(&settings)?;
+        cfg_select! {
+            all(windows, feature = "lifecycle") => {
+                settings.processes.follow(updates.clone());
+            }
+            unix => {
+                platform::install_stop_handler(&settings)?;
+            }
+            _ => {}
+        }
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
         // 서브시스템이기도 하다."
         #[cfg(any(
@@ -260,39 +265,44 @@ pub async fn serve(
         let answer = async {
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
             // 환경에서는 트레이 아이콘을 가져야 한다."
-            #[cfg(all(windows, feature = "lifecycle"))]
-            let tray = {
-                let owned = settings.clone();
-                let stopped = shutdown.clone();
-                let updates = updates.clone();
-                let runtime = runtime.clone();
-                task::run(async move {
-                    let result =
-                        platform::tray::run(owned, runtime, updates).await;
-                    let closed = stopped.request().await.map(|_| ());
-                    result.and(closed)
-                })
-            };
-            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
-            // 환경에서는 트레이 아이콘을 가져야 한다."
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
-            let tray = {
-                let owned = settings.clone();
-                let runtime = runtime.clone();
-                task::run(async move {
-                    if !owned.subsystems.desktop()
-                        || (owned.environment.display.is_none()
-                            && owned.environment.wayland_display.is_none())
-                    {
-                        return Ok(());
-                    }
-                    let stopped = owned.shutdown.clone();
-                    let result =
-                        platform::tray_linux::run(owned, runtime).await;
-                    let closed = stopped.request().await.map(|_| ());
-                    result.and(closed)
-                })
-            };
+            cfg_select! {
+                all(windows, feature = "lifecycle") => {
+                    let tray = {
+                        let owned = settings.clone();
+                        let stopped = shutdown.clone();
+                        let updates = updates.clone();
+                        let runtime = runtime.clone();
+                        task::run(async move {
+                            let result =
+                                platform::tray::run(owned, runtime, updates).await;
+                            let closed = stopped.request().await.map(|_| ());
+                            result.and(closed)
+                        })
+                    };
+                }
+                all(target_os = "linux", feature = "desktop") => {
+                    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+                    // 환경에서는 트레이 아이콘을 가져야 한다."
+                    let tray = {
+                        let owned = settings.clone();
+                        let runtime = runtime.clone();
+                        task::run(async move {
+                            if !owned.subsystems.desktop()
+                                || (owned.environment.display.is_none()
+                                    && owned.environment.wayland_display.is_none())
+                            {
+                                return Ok(());
+                            }
+                            let stopped = owned.shutdown.clone();
+                            let result =
+                                platform::tray_linux::run(owned, runtime).await;
+                            let closed = stopped.request().await.map(|_| ());
+                            result.and(closed)
+                        })
+                    };
+                }
+                _ => {}
+            }
             let owned = settings.clone();
             let service_shutdown = shutdown.clone();
             let startup_diagnostics = diagnostics.clone();
@@ -326,20 +336,17 @@ pub async fn serve(
                 let signaled = service_shutdown.request().await.map(|_| ());
                 result.and(signaled)
             });
-            #[cfg(any(
-                all(windows, feature = "lifecycle"),
-                all(target_os = "linux", feature = "desktop")
-            ))]
-            let result = {
-                let (controller, tray) =
-                    wasm_direct_core::futures::join!(task, tray);
-                controller.and(tray)
+            let result = cfg_select! {
+                any(
+                    all(windows, feature = "lifecycle"),
+                    all(target_os = "linux", feature = "desktop")
+                ) => {{
+                    let (controller, tray) =
+                        wasm_direct_core::futures::join!(task, tray);
+                    controller.and(tray)
+                }}
+                _ => task.await,
             };
-            #[cfg(not(any(
-                all(windows, feature = "lifecycle"),
-                all(target_os = "linux", feature = "desktop")
-            )))]
-            let result = task.await;
             result
         };
         // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"

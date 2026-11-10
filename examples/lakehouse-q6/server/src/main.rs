@@ -32,6 +32,13 @@ use self::consts::{WORK_NAME, WORK_NAMESPACE};
 /// The guest pointer width this server addresses one guest through.
 type Arch = u32;
 
+/// The settings of the engine: the PolyASM lane the guest container opens
+/// on, or Wasmtime.
+type EngineOptions = cfg_select! {
+    feature = "polyasm" => PolytimeLaneBuilder,
+    feature = "wasmtime" => WasmtimeEngineBuilder,
+};
+
 /// The route table this server registers its single Q6 route in.
 type Router = StaticHttpRouter<()>;
 
@@ -49,9 +56,6 @@ cfg_select! {
         use wasm_direct_core::dylib::Symbol;
         use wasm_direct_dylib_polytime::{PolytimeLaneBuilder, PolytimeWork};
 
-        /// The settings of the PolyASM lane the guest container opens on.
-        type EngineOptions = PolytimeLaneBuilder;
-
         impl GuestHttpWork for PolytimeWork {
             fn alloc_http(
                 &mut self,
@@ -65,15 +69,35 @@ cfg_select! {
                 Ok((address, pointer))
             }
         }
+    }
+    feature = "wasmtime" => {
+        use wasm_direct_core::dylib::wasmtime::{
+            WasmWork, WasmtimeEngineBuilder,
+        };
 
-        /// Serves the Q6 route of the container at `module` on the declared
-        /// PolyASM lane.
-        async fn serve(
-            engine: EngineOptions,
-            module: &Path,
-            server_builder: HttpServerPoolBuilder,
-            observer: Arc<EndpointObserver>,
-        ) -> Result<()> {
+        impl GuestHttpWork for WasmWork<Arch> {
+            fn alloc_http(
+                &mut self,
+            ) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
+                self.alloc_uninit()
+            }
+        }
+    }
+    _ => {
+        compile_error!("select a Q6 server engine: `polyasm` or `wasmtime`");
+    }
+}
+
+/// Serves the Q6 route of the container at `module` on the declared PolyASM
+/// lane, or of the module at `module` through Wasmtime.
+async fn serve(
+    engine: EngineOptions,
+    module: &Path,
+    server_builder: HttpServerPoolBuilder,
+    observer: Arc<EndpointObserver>,
+) -> Result<()> {
+    cfg_select! {
+        feature = "polyasm" => {
             let lane = engine.build()?;
             let symbol = Symbol {
                 namespace: WORK_NAMESPACE.into(),
@@ -87,30 +111,7 @@ cfg_select! {
             )
             .await
         }
-    }
-    feature = "wasmtime" => {
-        use wasm_direct_core::dylib::wasmtime::{
-            WasmWork, WasmtimeEngineBuilder,
-        };
-
-        /// The settings of the Wasmtime engine.
-        type EngineOptions = WasmtimeEngineBuilder;
-
-        impl GuestHttpWork for WasmWork<Arch> {
-            fn alloc_http(
-                &mut self,
-            ) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
-                self.alloc_uninit()
-            }
-        }
-
-        /// Serves the Q6 route of the module at `module` through Wasmtime.
-        async fn serve(
-            engine: EngineOptions,
-            module: &Path,
-            server_builder: HttpServerPoolBuilder,
-            observer: Arc<EndpointObserver>,
-        ) -> Result<()> {
+        feature = "wasmtime" => {
             let engine = engine.build()?;
             let module = engine.load::<Arch>(module)?;
             let template =
@@ -122,9 +123,6 @@ cfg_select! {
             )
             .await
         }
-    }
-    _ => {
-        compile_error!("select a Q6 server engine: `polyasm` or `wasmtime`");
     }
 }
 
@@ -520,11 +518,16 @@ fn start_endpoint_observer(
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        let _ = handle_observer_control(
+                        if let Err(error) = handle_observer_control(
                             stream,
                             &control_observer,
                             result_return_port,
-                        );
+                        ) {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer an observer control \
+                                 request: {error}"
+                            );
+                        }
                     }
                     Err(_) => break,
                 }

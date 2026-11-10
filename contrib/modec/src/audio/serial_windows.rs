@@ -3,13 +3,14 @@
 //! the existing service owns scheduling, deadlines and cancellation.
 
 use alloc::{sync::Arc, vec, vec::Vec};
-use anyhow::{Result, ensure};
 use core::{
     cell::UnsafeCell,
     ffi::c_void,
     ptr,
     sync::atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
+
+use anyhow::{Result, ensure};
 use wasm_direct_core::{
     error::{Error, ErrorKind},
     fd::OwnedFd,
@@ -37,12 +38,11 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{Binding, Port};
 use crate::sync::Lock;
 
-#[path = "serial_windows/wake.rs"]
-mod wake;
+use super::{Binding, Port};
 
+mod wake;
 
 // process::windows::Handle ownership, including cancellation while creating
 // the eDMA completion sockets before a Device has been published.
@@ -80,7 +80,11 @@ impl Device {
 
 impl Drop for Device {
     fn drop(&mut self) {
-        let _ = self.close();
+        if let Err(error) = self.close() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close a serial device: {error}"
+            );
+        }
         // Every outstanding completion owns a Device reference. No operation
         // can still be submitted; Windows releases the final callback itself.
         unsafe { CloseThreadpoolIo(self.io) };
@@ -112,11 +116,18 @@ impl Entry {
     unsafe fn complete(&self, error: u32, count: usize) {
         let bytes = unsafe { core::mem::take(&mut *self.bytes.get()) };
         let reply = unsafe { (*self.reply.get()).take().unwrap() };
-        let _ = reply.send(Completion {
-            bytes,
-            count,
-            error,
-        });
+        if reply
+            .send(Completion {
+                bytes,
+                count,
+                error,
+            })
+            .is_err()
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to hand a serial completion to its waiter"
+            );
+        }
         self.device.pending.fetch_sub(1, Ordering::AcqRel);
         self.device.drained.wake(false);
         self.notify.wake(false);

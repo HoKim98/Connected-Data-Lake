@@ -11,106 +11,105 @@ use wasm_direct_core::{
     result::Result,
 };
 pub async fn monitors(settings: &Settings) -> Result<Vec<Monitor>> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::{
-            Foundation::{LPARAM, RECT},
-            Graphics::Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-                MONITORINFO,
-            },
-        };
-        unsafe extern "system" fn collect(
-            display: HMONITOR,
-            _dc: HDC,
-            _rect: *mut RECT,
-            data: LPARAM,
-        ) -> i32 {
-            let list = unsafe { &mut *(data as *mut Vec<Monitor>) };
-            let mut info: MONITORINFO = unsafe { core::mem::zeroed() };
-            info.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
-            if unsafe { GetMonitorInfoW(display, &mut info) } != 0 {
-                let r = info.rcMonitor;
-                list.push(Monitor {
-                    id: list.len().to_string(),
-                    name: format!("디스플레이 {}", list.len() + 1),
-                    x: r.left,
-                    y: r.top,
-                    width: u32::try_from(r.right - r.left).unwrap_or(0),
-                    height: u32::try_from(r.bottom - r.top).unwrap_or(0),
-                    primary: info.dwFlags & 1 != 0,
-                });
+    cfg_select! {
+        windows => {
+            use windows_sys::Win32::{
+                Foundation::{LPARAM, RECT},
+                Graphics::Gdi::{
+                    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+                    MONITORINFO,
+                },
+            };
+            unsafe extern "system" fn collect(
+                display: HMONITOR,
+                _dc: HDC,
+                _rect: *mut RECT,
+                data: LPARAM,
+            ) -> i32 {
+                let list = unsafe { &mut *(data as *mut Vec<Monitor>) };
+                let mut info: MONITORINFO = unsafe { core::mem::zeroed() };
+                info.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
+                if unsafe { GetMonitorInfoW(display, &mut info) } != 0 {
+                    let r = info.rcMonitor;
+                    list.push(Monitor {
+                        id: list.len().to_string(),
+                        name: format!("디스플레이 {}", list.len() + 1),
+                        x: r.left,
+                        y: r.top,
+                        width: u32::try_from(r.right - r.left).unwrap_or(0),
+                        height: u32::try_from(r.bottom - r.top).unwrap_or(0),
+                        primary: info.dwFlags & 1 != 0,
+                    });
+                }
+                1
             }
-            1
-        }
-        let _ = settings;
-        let mut list = Vec::<Monitor>::new();
-        // SAFETY: callback is synchronous; data points to the live output
-        // vector.
-        unsafe {
-            EnumDisplayMonitors(
-                core::ptr::null_mut(),
-                core::ptr::null(),
-                Some(collect),
-                core::ptr::from_mut(&mut list) as LPARAM,
-            );
-        }
-        return Ok(list);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        #[repr(C)]
-        struct Point {
-            x: f64,
-            y: f64,
-        }
-        #[repr(C)]
-        struct Size {
-            width: f64,
-            height: f64,
-        }
-        #[repr(C)]
-        struct Rect {
-            origin: Point,
-            size: Size,
-        }
-        #[link(name = "CoreGraphics", kind = "framework")]
-        unsafe extern "C" {
-            fn CGGetActiveDisplayList(
-                count: u32,
-                displays: *mut u32,
-                total: *mut u32,
-            ) -> i32;
-            fn CGDisplayBounds(display: u32) -> Rect;
-            fn CGMainDisplayID() -> u32;
-        }
-        let _ = settings;
-        let mut ids = [0u32; 64];
-        let mut total = 0;
-        unsafe {
-            if CGGetActiveDisplayList(64, ids.as_mut_ptr(), &mut total) != 0 {
-                return Err(ErrorKind::Other.into());
+            let _ = settings;
+            let mut list = Vec::<Monitor>::new();
+            // SAFETY: callback is synchronous; data points to the live output
+            // vector.
+            unsafe {
+                EnumDisplayMonitors(
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
+                    Some(collect),
+                    core::ptr::from_mut(&mut list) as LPARAM,
+                );
             }
-            return Ok(ids[..usize::try_from(total).unwrap_or(0).min(64)]
-                .iter()
-                .enumerate()
-                .map(|(index, &id)| {
-                    let r = CGDisplayBounds(id);
-                    Monitor {
-                        id: index.to_string(),
-                        name: format!("디스플레이 {}", index + 1),
-                        x: r.origin.x as i32,
-                        y: r.origin.y as i32,
-                        width: r.size.width as u32,
-                        height: r.size.height as u32,
-                        primary: id == CGMainDisplayID(),
-                    }
-                })
-                .collect());
+            Ok(list)
         }
+        target_os = "macos" => {
+            #[repr(C)]
+            struct Point {
+                x: f64,
+                y: f64,
+            }
+            #[repr(C)]
+            struct Size {
+                width: f64,
+                height: f64,
+            }
+            #[repr(C)]
+            struct Rect {
+                origin: Point,
+                size: Size,
+            }
+            #[link(name = "CoreGraphics", kind = "framework")]
+            unsafe extern "C" {
+                fn CGGetActiveDisplayList(
+                    count: u32,
+                    displays: *mut u32,
+                    total: *mut u32,
+                ) -> i32;
+                fn CGDisplayBounds(display: u32) -> Rect;
+                fn CGMainDisplayID() -> u32;
+            }
+            let _ = settings;
+            let mut ids = [0u32; 64];
+            let mut total = 0;
+            unsafe {
+                if CGGetActiveDisplayList(64, ids.as_mut_ptr(), &mut total) != 0 {
+                    return Err(ErrorKind::Other.into());
+                }
+                Ok(ids[..usize::try_from(total).unwrap_or(0).min(64)]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &id)| {
+                        let r = CGDisplayBounds(id);
+                        Monitor {
+                            id: index.to_string(),
+                            name: format!("디스플레이 {}", index + 1),
+                            x: r.origin.x as i32,
+                            y: r.origin.y as i32,
+                            width: r.size.width as u32,
+                            height: r.size.height as u32,
+                            primary: id == CGMainDisplayID(),
+                        }
+                    })
+                    .collect())
+            }
+        }
+        target_os = "linux" => super::linux::monitors(settings).await,
     }
-    #[cfg(target_os = "linux")]
-    super::linux::monitors(settings).await
 }
 pub fn bounds(monitors: &[Monitor], selected: &str) -> Result<Monitor> {
     let list = monitors

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Subsystem-owned persistent events and immutable host reporting contexts.
 
-use crate::{dispatch, ffi, INVALID_FIELD};
-use ffi::{NvmeCtrl, NvmeRequest};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -14,6 +12,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD};
+use ffi::{NvmeCtrl, NvmeRequest};
 
 const MAX_LOG: usize = 80 * 65536;
 const DAY: i64 = 86_400_000_000_000;

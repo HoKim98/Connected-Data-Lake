@@ -16,11 +16,12 @@
 //! the device, 1 to the host), device address, length and payload bytes,
 //! followed by the payload.
 
-use crate::consts::capture::{HEADER, INVALID, MAGIC, NO_MEMORY};
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::consts::capture::{HEADER, INVALID, MAGIC, NO_MEMORY};
 
 unsafe extern "C" {
     fn furiosa_capture_alloc(bytes: usize) -> *mut c_void;

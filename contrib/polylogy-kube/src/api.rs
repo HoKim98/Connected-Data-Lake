@@ -1356,7 +1356,7 @@ fn finish_update(
 /// on a node waits for its node agent as well).
 fn finalizable(resource: &Resource, object: &Value) -> bool {
     !(resource.group.is_empty()
-        && resource.kind == "Pod"
+        && resource.kind == json::Kind::Pod.name()
         && !json::text(object, &["spec", "nodeName"]).is_empty()
         && json::int_at(object, &["metadata", "deletionGracePeriodSeconds"])
             .unwrap_or(0)
@@ -1533,9 +1533,12 @@ pub fn delete(
             &name,
         ));
     }
-    let is_pod = resource.group.is_empty() && resource.kind == "Pod";
+    let is_pod =
+        resource.group.is_empty() && resource.kind == json::Kind::Pod.name();
     let mut finalizers = json::finalizers(&current);
-    if resource.group.is_empty() && resource.kind == "Namespace" {
+    if resource.group.is_empty()
+        && resource.kind == json::Kind::Namespace.name()
+    {
         let mut next = current;
         if !json::deleting(&next) {
             json::object_mut(&mut next, &["metadata"])
@@ -1547,14 +1550,14 @@ pub fn delete(
         return Ok(store.put(key, next));
     }
     let propagation = match options.propagation.as_str() {
-        "Foreground" => Some("foregroundDeletion"),
-        "Orphan" => Some("orphan"),
+        "Foreground" => Some(json::Finalizer::ForegroundDeletion),
+        "Orphan" => Some(json::Finalizer::Orphan),
         _ => None,
     };
     if let Some(finalizer) = propagation
-        && !finalizers.iter().any(|f| f == finalizer)
+        && !finalizers.iter().any(|f| f == finalizer.name())
     {
-        finalizers.push(String::from(finalizer));
+        finalizers.push(String::from(finalizer.name()));
     }
     let node = json::text(&current, &["spec", "nodeName"]).to_owned();
     let terminal = matches!(

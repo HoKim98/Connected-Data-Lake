@@ -1,8 +1,7 @@
 extern crate alloc;
 
-use core::marker::Tuple;
-
 use alloc::{collections::BTreeMap, string::String};
+use core::marker::Tuple;
 
 use crate::result::Result;
 

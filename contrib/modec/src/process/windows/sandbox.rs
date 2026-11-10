@@ -2,7 +2,6 @@
 //! eDMA process lifecycle. The Host owns the kill-on-close job before Spawn;
 //! the helper joins it before the OS creates the sandboxed child.
 
-use super::*;
 use flatbuffers::FlatBufferBuilder;
 use wasm_direct_core::fd::AsRawFd;
 use wasm_direct_core::futures::TryStreamExt;
@@ -22,6 +21,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+use super::*;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,10 +139,10 @@ async fn recover_request(scratch: &Scratch) -> Result<()> {
     let mut owned = false;
     let mut published = false;
     while let Some(entry) = listing.try_next().await? {
-        match entry.name()?.to_str()? {
-            ".modec-owner" => owned = entry.is_file(),
-            ".modec-ready" => published = entry.is_file(),
-            _ => {}
+        match Marker::of(entry.name()?.to_str()?) {
+            Some(Marker::Owner) => owned = entry.is_file(),
+            Some(Marker::Ready) => published = entry.is_file(),
+            None => {}
         }
     }
     drop(listing);
@@ -332,7 +333,7 @@ pub(super) fn spawn(
             .read_only
             .iter()
             .chain(&scope.read_write)
-            .all(|path| crate::policy::path::scoped(path)),
+            .all(|path| crate::policy::windows::scoped(path)),
         "Sandbox scope must contain absolute paths"
     );
     let module = unsafe {
@@ -438,7 +439,7 @@ pub(in crate::process) async fn cleanup(scratch: &Scratch) -> Result<()> {
 /// Called by the windowless Host helper after its sandbox process job closes.
 pub async fn remove(root: &str) -> Result<i32> {
     ensure!(
-        crate::policy::path::scoped(root)
+        crate::policy::windows::scoped(root)
             && root
                 .rsplit(['/', '\\'])
                 .next()
@@ -566,4 +567,22 @@ pub async fn remove(root: &str) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// A marker file of a sandbox directory.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Marker {
+    Owner,
+    Ready,
+}
+
+impl Marker {
+    /// The marker a file `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            ".modec-owner" => Some(Self::Owner),
+            ".modec-ready" => Some(Self::Ready),
+            _ => None,
+        }
+    }
 }

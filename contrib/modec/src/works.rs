@@ -32,7 +32,6 @@ struct DiscordService {
     poll_ms: u64,
 }
 
-
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum ServiceControl {
@@ -91,4 +90,3 @@ pub async fn discord_service() -> Result<()> {
     };
     result.map_err(|error| wasm_direct_core::error::error!(Other, "{error}"))
 }
-

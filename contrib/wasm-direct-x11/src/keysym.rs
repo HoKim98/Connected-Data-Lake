@@ -7,6 +7,8 @@
 
 extern crate alloc;
 
+use alloc::vec::Vec;
+
 pub use crate::consts::keysym::{
     ALT_L, ALT_R, BACKSPACE, CAPS_LOCK, CONTROL_L, CONTROL_R, DELETE, DOWN,
     END, ESCAPE, F1, F12, HOME, INSERT, ISO_LEFT_TAB, ISO_LEVEL3_SHIFT, KP_0,
@@ -16,7 +18,6 @@ pub use crate::consts::keysym::{
     NO_SYMBOL, NUM_LOCK, PAGE_DOWN, PAGE_UP, PAUSE, PRINT, RETURN, RIGHT,
     SCROLL_LOCK, SHIFT_L, SHIFT_R, SUPER_L, SUPER_R, TAB, UP,
 };
-use alloc::vec::Vec;
 
 /// Answers the function key number (`1..=12`) of `keysym`.
 #[inline]

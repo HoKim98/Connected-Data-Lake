@@ -1,12 +1,14 @@
-use crate::transport::RdmaConfiguration;
 use alloc::{format, string::String, vec::Vec};
+use std::io;
+
 use polylogy_graph::{
     edge::EdgeBody,
     graph::{Graph, View},
     vertex::{Body, MemoryTier, Vertex},
 };
 use serde::Serialize;
-use std::io;
+
+use crate::transport::RdmaConfiguration;
 
 fn fault(message: impl core::fmt::Display) -> io::Error {
     io::Error::other(format!("{message}"))

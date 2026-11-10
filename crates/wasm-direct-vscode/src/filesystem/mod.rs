@@ -26,10 +26,14 @@ use wasm_direct_core::{future::LocalJoinHandle, futures::future::FusedFuture};
 #[cfg(unix)]
 use wasm_direct_fs_driver::remote::Remote;
 use wasm_direct_fs_driver::{filesystem::WriteOptions, remote::Filesystem};
-#[cfg(windows)]
-use wasm_direct_fs_websocket::host::Session;
-#[cfg(unix)]
-use wasm_direct_fs_websocket::host::local::Session;
+cfg_select! {
+    windows => {
+        use wasm_direct_fs_websocket::host::Session;
+    }
+    unix => {
+        use wasm_direct_fs_websocket::host::local::Session;
+    }
+}
 use wasm_direct_fs_websocket::{Parameters, host::Connection};
 
 // 교시: "파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서
@@ -302,14 +306,13 @@ impl Request {
     }
 }
 
-#[cfg(windows)]
-type Owned = Session;
-
 // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이 없으면
 // 스케줄러가 CPU를 할당하지 않고"
 // The native session's sockets progress on this runtime in their own task.
-#[cfg(unix)]
-type Owned = Driven;
+type Owned = cfg_select! {
+    windows => Session,
+    unix => Driven,
+};
 
 #[cfg(unix)]
 struct Driven {

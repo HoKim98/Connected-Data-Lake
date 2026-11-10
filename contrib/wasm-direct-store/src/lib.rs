@@ -26,7 +26,7 @@ use alloc::string::String;
 use wasm_direct_core::{error::bail, result::Result};
 pub use wasm_direct_fs::{ContentKey, Filesystem, hex};
 
-pub use crate::{lock::Lock, store::Store, volume::Volume};
+pub use self::{lock::Lock, store::Store, volume::Volume};
 
 /// Returns the SHA-256 of the exact bytes as lowercase hex.
 pub fn sha256(bytes: &[u8]) -> String {

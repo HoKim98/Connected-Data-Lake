@@ -228,7 +228,7 @@ pub fn fnv1a32(bytes: &[u8]) -> u32 {
 pub fn inherited_fd(text: &str) -> Result<RawFd, String> {
     canonical_u64(text)
         .and_then(|fd| RawFd::try_from(fd).ok())
-        .filter(|fd| *fd > ::libc::STDERR_FILENO)
+        .filter(|fd| *fd > consts::STDERR_FILENO)
         .ok_or_else(|| "takes a canonical inherited FD greater than 2".into())
 }
 

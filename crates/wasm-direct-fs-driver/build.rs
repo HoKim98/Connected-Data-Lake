@@ -22,31 +22,34 @@ struct Options {
 }
 
 // 교시: "패키지 생성 스크립트 같은 네이티브 필수 구현은 그대로 쓰라고"
-#[cfg(feature = "platform")]
-fn main() {
-    let options = Options::parse();
-    println!("cargo:rerun-if-env-changed={}", consts::ENV_WINDOWS_ICON);
-    if options.target_os == consts::WINDOWS {
-        winfsp::build::winfsp_link_delayload();
-        if options.target_env == consts::MSVC {
-            let icon = options.windows_icon.expect(consts::ICON_REQUIRED);
-            println!("cargo:rerun-if-changed={icon}");
-            println!("cargo:rerun-if-changed={}", consts::MANIFEST);
-            for binary in consts::BINARIES {
-                println!("cargo:rustc-link-arg-bin={binary}={icon}");
-                println!(
-                    "cargo:rustc-link-arg-bin={binary}={}",
-                    consts::EMBED_MANIFEST
-                );
-                println!(
-                    "cargo:rustc-link-arg-bin={binary}=/MANIFESTINPUT:{}/{}",
-                    options.manifest_dir,
-                    consts::MANIFEST,
-                );
+cfg_select! {
+    feature = "platform" => {
+        fn main() {
+            let options = Options::parse();
+            println!("cargo:rerun-if-env-changed={}", consts::ENV_WINDOWS_ICON);
+            if options.target_os == consts::WINDOWS {
+                winfsp::build::winfsp_link_delayload();
+                if options.target_env == consts::MSVC {
+                    let icon = options.windows_icon.expect(consts::ICON_REQUIRED);
+                    println!("cargo:rerun-if-changed={icon}");
+                    println!("cargo:rerun-if-changed={}", consts::MANIFEST);
+                    for binary in consts::BINARIES {
+                        println!("cargo:rustc-link-arg-bin={binary}={icon}");
+                        println!(
+                            "cargo:rustc-link-arg-bin={binary}={}",
+                            consts::EMBED_MANIFEST
+                        );
+                        println!(
+                            "cargo:rustc-link-arg-bin={binary}=/MANIFESTINPUT:{}/{}",
+                            options.manifest_dir,
+                            consts::MANIFEST,
+                        );
+                    }
+                }
             }
         }
     }
+    _ => {
+        fn main() {}
+    }
 }
-
-#[cfg(not(feature = "platform"))]
-fn main() {}

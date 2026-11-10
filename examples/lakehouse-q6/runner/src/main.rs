@@ -28,6 +28,21 @@ use self::consts::{
     INPUT_FILE, MEDIAN, TAIL, WORK_DIR_ATTEMPTS, WORK_NAME, WORK_NAMESPACE,
 };
 
+/// The settings of the engine: the PolyASM lane the guest container opens
+/// on, or Wasmtime.
+type EngineOptions = cfg_select! {
+    feature = "polyasm" => PolytimeLaneBuilder,
+    feature = "wasmtime" => WasmtimeEngineBuilder,
+};
+
+/// One fresh Q6 work of the engine.
+type Work = cfg_select! {
+    feature = "polyasm" => PolytimeWork,
+    feature = "wasmtime" => {
+        WasmWork<u32>
+    }
+};
+
 /// Command-line arguments of the lakehouse Q6 runner.
 #[derive(Debug, Parser)]
 struct Args {
@@ -89,20 +104,36 @@ cfg_select! {
         use wasm_direct_dylib_polytime::{
             PolytimeLane, PolytimeLaneBuilder, PolytimeTemplate, PolytimeWork,
         };
+    }
+    feature = "wasmtime" => {
+        use wasm_direct_core::dylib::wasmtime::{
+            WasmWork, WasmWorkTemplate, WasmtimeEngineBuilder,
+        };
+    }
+    _ => {
+        compile_error!("select a Q6 engine: `polyasm` or `wasmtime`");
+    }
+}
 
-        /// The settings of the PolyASM lane the guest container opens on.
-        type EngineOptions = PolytimeLaneBuilder;
-
-        /// The Q6 work, opened on the declared PolyASM lane.
-        struct WorkTemplate {
-            /// The lane the container opened on, held for the whole run.
-            _lane: PolytimeLane,
-            template: PolytimeTemplate,
+/// The Q6 work, opened on the declared PolyASM lane or loaded through
+/// Wasmtime.
+struct WorkTemplate {
+    /// The lane the container opened on, held for the whole run.
+    #[cfg(feature = "polyasm")]
+    _lane: PolytimeLane,
+    template: cfg_select! {
+        feature = "polyasm" => PolytimeTemplate,
+        feature = "wasmtime" => {
+            WasmWorkTemplate<u32>
         }
+    },
+}
 
-        impl WorkTemplate {
-            /// Opens the Q6 work of the container at `module`.
-            fn load(engine: &EngineOptions, module: &Path) -> Result<Self> {
+impl WorkTemplate {
+    /// Opens the Q6 work of the container or module at `module`.
+    fn load(engine: &EngineOptions, module: &Path) -> Result<Self> {
+        cfg_select! {
+            feature = "polyasm" => {
                 let lane = engine.build()?;
                 let symbol = Symbol {
                     namespace: WORK_NAMESPACE.into(),
@@ -114,61 +145,30 @@ cfg_select! {
                     template,
                 })
             }
-
-            /// One fresh Q6 work, the guest address of its input buffer and
-            /// the host view of that buffer.
-            fn instantiate(&self) -> Result<(PolytimeWork, u32, *mut u8)> {
-                let mut work = self.template.instantiate()?;
-                let (address, pointer) =
-                    work.alloc_uninit::<[u8; INPUT_CAPACITY]>()?;
-                let address = u32::try_from(address).map_err(|_| {
-                    Error::InvalidData(format_args!(
-                        "guest address exceeds u32"
-                    ))
-                })?;
-                Ok((work, address, pointer.cast()))
-            }
-        }
-    }
-    feature = "wasmtime" => {
-        use wasm_direct_core::dylib::wasmtime::{
-            WasmWork, WasmWorkTemplate, WasmtimeEngineBuilder,
-        };
-
-        /// The settings of the Wasmtime engine.
-        type EngineOptions = WasmtimeEngineBuilder;
-
-        /// The Q6 work, loaded through Wasmtime.
-        struct WorkTemplate {
-            template: WasmWorkTemplate<u32>,
-        }
-
-        impl WorkTemplate {
-            /// Loads the Q6 work of the module at `module`.
-            fn load(engine: &EngineOptions, module: &Path) -> Result<Self> {
+            feature = "wasmtime" => {
                 let module = engine.build()?.load::<u32>(module)?;
                 Ok(Self {
                     template: module
                         .get(WORK_NAMESPACE.into(), WORK_NAME.into())?,
                 })
             }
-
-            /// One fresh Q6 work, the guest address of its input buffer and
-            /// the host view of that buffer.
-            fn instantiate(&self) -> Result<(WasmWork<u32>, u32, *mut u8)> {
-                let mut work = self.template.instantiate()?;
-                let (address, pointer) =
-                    work.alloc_uninit::<[u8; INPUT_CAPACITY]>()?;
-                Ok((work, address, pointer.cast()))
-            }
         }
     }
-    _ => {
-        compile_error!("select a Q6 engine: `polyasm` or `wasmtime`");
-    }
-}
 
-impl WorkTemplate {
+    /// One fresh Q6 work, the guest address of its input buffer and the host
+    /// view of that buffer.
+    fn instantiate(&self) -> Result<(Work, u32, *mut u8)> {
+        let mut work = self.template.instantiate()?;
+        let (address, pointer) = work.alloc_uninit::<[u8; INPUT_CAPACITY]>()?;
+        let address = cfg_select! {
+            feature = "polyasm" => u32::try_from(address).map_err(|_| {
+                Error::InvalidData(format_args!("guest address exceeds u32"))
+            })?,
+            feature = "wasmtime" => address,
+        };
+        Ok((work, address, pointer.cast()))
+    }
+
     /// Runs one fresh Q6 work over `input`.
     async fn invoke(&self, input: &str, depth: u32) -> Result<i64> {
         let (work, address, buffer) = self.instantiate()?;

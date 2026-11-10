@@ -43,7 +43,7 @@ use wasm_direct_core::{
 use wasm_direct_http::{HttpHandle, HttpResponse, HttpResponseBuilder};
 use wasm_direct_s3v4::{Auth, login};
 
-use crate::consts::{PREFIX, TABLE_BUCKETS, TABLE_KMS, TABLE_OBJECTS};
+use self::consts::{PREFIX, TABLE_BUCKETS, TABLE_KMS, TABLE_OBJECTS};
 
 extern crate alloc;
 
@@ -109,7 +109,9 @@ async fn get_bucket_info(path: &Path) -> Result<BucketInfo<Uuid>> {
     let value = file.read_to_json().await;
 
     // Close
-    let _ = file.close().await;
+    if let Err(error) = file.close().await {
+        ::wasm_direct_core::tracing::warn!("failed to close a file: {error}");
+    }
 
     // Complete
     value
@@ -216,7 +218,11 @@ impl<'a> ConnectedDataLake<'a> {
                 let file = File::create(&path, mkdir).await?;
                 let result =
                     file.write_all(&bytes).and_then(|_| file.flush()).await;
-                let _ = file.close().await;
+                if let Err(error) = file.close().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close a file: {error}"
+                    );
+                }
 
                 // Complete
                 result?;

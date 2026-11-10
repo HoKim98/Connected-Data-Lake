@@ -1,5 +1,7 @@
 use anyhow::{Result, ensure};
 
+use super::consts;
+
 // IOKit/serial/ioss.h: _IOW('T', 2, speed_t). The payload has the native
 // speed_t width, including the 64-bit IOSerial interface on Apple silicon.
 const IOSSIOSPEED: libc::c_ulong = 0x8000_0000
@@ -14,22 +16,22 @@ pub(super) fn configure(fd: libc::c_int, baud: u32) -> Result<()> {
         "Serial settings could not be read"
     );
     let mut settings = unsafe { settings.assume_init() };
-    settings.c_iflag = libc::IGNPAR;
+    settings.c_iflag = consts::IGNPAR;
     settings.c_oflag = 0;
     settings.c_lflag = 0;
-    settings.c_cflag = (settings.c_cflag & libc::HUPCL)
-        | libc::CS8
-        | libc::CREAD
-        | libc::CLOCAL;
-    settings.c_cc[libc::VMIN] = 1;
-    settings.c_cc[libc::VTIME] = 0;
+    settings.c_cflag = (settings.c_cflag & consts::HUPCL)
+        | consts::CS8
+        | consts::CREAD
+        | consts::CLOCAL;
+    settings.c_cc[consts::VMIN] = 1;
+    settings.c_cc[consts::VTIME] = 0;
 
     // tcsetattr accepts a standard speed; IOSSIOSPEED applies the requested
     // device rate afterwards, as in the original serialport adapter.
-    settings.c_ispeed = libc::B9600;
-    settings.c_ospeed = libc::B9600;
+    settings.c_ispeed = consts::B9600;
+    settings.c_ospeed = consts::B9600;
     ensure!(
-        unsafe { libc::tcsetattr(fd, libc::TCSANOW, &settings) } == 0,
+        unsafe { libc::tcsetattr(fd, consts::TCSANOW, &settings) } == 0,
         "Serial settings could not be applied"
     );
     let mut actual = core::mem::MaybeUninit::<libc::termios>::uninit();
@@ -43,8 +45,8 @@ pub(super) fn configure(fd: libc::c_int, baud: u32) -> Result<()> {
             && actual.c_oflag == settings.c_oflag
             && actual.c_lflag == settings.c_lflag
             && actual.c_cflag == settings.c_cflag
-            && actual.c_cc[libc::VMIN] == 1
-            && actual.c_cc[libc::VTIME] == 0,
+            && actual.c_cc[consts::VMIN] == 1
+            && actual.c_cc[consts::VTIME] == 0,
         "Serial settings were not applied"
     );
     let speed = baud as libc::speed_t;

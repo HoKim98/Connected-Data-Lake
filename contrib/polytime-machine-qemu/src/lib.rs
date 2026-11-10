@@ -26,6 +26,14 @@
 
 mod consts;
 
+use ::std::{
+    collections::BTreeMap,
+    fs::File,
+    io,
+    os::{fd::AsRawFd, unix::fs::FileExt},
+    process::Command,
+};
+
 use ::nix::sys::memfd::{MFdFlags, memfd_create};
 use ::polytime_core::{
     Result,
@@ -36,19 +44,12 @@ use ::polytime_core::{
     machine::{Capabilities, Emitter, Environment, Machine},
 };
 use ::polytime_machine_dpu::DpuMachine;
-use ::std::{
-    collections::BTreeMap,
-    fs::File,
-    io,
-    os::{fd::AsRawFd, unix::fs::FileExt},
-    process::Command,
-};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
 };
 
-use crate::consts::{
+use self::consts::{
     BACKEND, BOOT, CODE, CPACR, EMULATOR, FLAGS, GRAIN, IMAGE, MAIR, NORMAL,
     OFF, RAM, SCTLR, STACK, START, TABLE, TCR, VECTOR,
 };

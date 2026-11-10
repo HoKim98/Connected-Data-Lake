@@ -278,8 +278,8 @@ fn serve(args: Args) -> Result<()> {
         if unsafe {
             libc::setsockopt(
                 listener.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_RCVBUF,
+                consts::connection::SOL_SOCKET,
+                consts::connection::SO_RCVBUF,
                 (&raw const receive_bytes).cast(),
                 libc::socklen_t::from_usize_or_max(std::mem::size_of_val(
                     &receive_bytes,
@@ -427,7 +427,11 @@ fn serve(args: Args) -> Result<()> {
     while conn <= args.connections {
         let (stream, address) = listener.accept()?;
         if args.peer.is_some_and(|peer| peer != address.ip()) {
-            let _ = stream.shutdown(Shutdown::Both);
+            if let Err(error) = stream.shutdown(Shutdown::Both) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to shut a connection down: {error}"
+                );
+            }
             continue;
         }
         if args.socket_pacing_bytes > 0 {
@@ -435,8 +439,8 @@ fn serve(args: Args) -> Result<()> {
             let result = unsafe {
                 libc::setsockopt(
                     stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_MAX_PACING_RATE,
+                    consts::connection::SOL_SOCKET,
+                    consts::connection::SO_MAX_PACING_RATE,
                     (&raw const rate).cast(),
                     libc::socklen_t::from_usize_or_max(std::mem::size_of_val(
                         &rate,
@@ -468,8 +472,8 @@ fn serve(args: Args) -> Result<()> {
             let result = unsafe {
                 libc::getsockopt(
                     stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_INCOMING_CPU,
+                    consts::connection::SOL_SOCKET,
+                    consts::connection::SO_INCOMING_CPU,
                     (&raw mut receive_cpu).cast(),
                     &raw mut size,
                 )
@@ -608,8 +612,8 @@ fn connection_worker(
             stream.set_nodelay(true)?;
             #[cfg(target_os = "linux")]
             for (option, requested) in [
-                (libc::SO_SNDBUF, socket_bytes),
-                (libc::SO_RCVBUF, if receive_socket_bytes > 0 {
+                (consts::connection::SO_SNDBUF, socket_bytes),
+                (consts::connection::SO_RCVBUF, if receive_socket_bytes > 0 {
                     receive_socket_bytes
                 } else {
                     socket_bytes
@@ -621,7 +625,7 @@ fn connection_worker(
                     if unsafe {
                         libc::setsockopt(
                             stream.as_raw_fd(),
-                            libc::SOL_SOCKET,
+                            consts::connection::SOL_SOCKET,
                             option,
                             core::ptr::from_ref(&bytes).cast(),
                             4,
@@ -651,7 +655,7 @@ fn connection_worker(
                 if guest_huge_pages {
                     cfg_select! {
                         target_os = "linux" => {
-                            use crate::consts::connection::HUGE;
+                            use self::consts::connection::HUGE;
                             let bytes = request_depth * (1024 * 1024 + 4096);
                             let length = bytes.div_ceil(HUGE) * HUGE;
                             let mut guest: TypedGuestWork<
@@ -671,9 +675,9 @@ fn connection_worker(
                             // submits socket or device I/O. Its virtual
                             // address stays fixed throughout the connection.
                             for advice in [
-                                libc::MADV_HUGEPAGE,
-                                libc::MADV_POPULATE_WRITE,
-                                libc::MADV_COLLAPSE,
+                                consts::connection::MADV_HUGEPAGE,
+                                consts::connection::MADV_POPULATE_WRITE,
+                                consts::connection::MADV_COLLAPSE,
                             ] {
                                 if unsafe {
                                     libc::madvise(
@@ -712,8 +716,16 @@ fn connection_worker(
                 guest(stream.as_raw_fd(), guest_side.as_raw_fd(), conn).await
             }
             .await;
-            let _ = guest_side.shutdown(Shutdown::Both);
-            let _ = stream.shutdown(Shutdown::Both);
+            if let Err(error) = guest_side.shutdown(Shutdown::Both) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to shut the guest socket down: {error}"
+                );
+            }
+            if let Err(error) = stream.shutdown(Shutdown::Both) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to shut a connection down: {error}"
+                );
+            }
             drop((guest_side, stream));
             let backend_outcome = worker.map(|worker| worker.join());
             ::wasm_direct_core::tracing::info!(
@@ -728,7 +740,11 @@ fn connection_worker(
                             ::wasm_direct_core::tracing::warn!(%error, "connection ended");
                         }
                         active_connection.set(active_connection.get() - 1);
-                        let _ = ready_connection.send(worker_index);
+                        if ready_connection.send(worker_index).is_err() {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to report a free worker"
+                            );
+                        }
                         parent.wake();
                     });
                     wake = Some(Box::pin(notification(&notified)));

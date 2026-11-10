@@ -4,8 +4,9 @@
 use alloc::{format, string::String};
 use core::fmt::Write;
 
-pub(crate) use crate::consts::clock::ALPHABET;
 use wasm_direct_core::{builtins, result::Result};
+
+pub(crate) use crate::consts::clock::ALPHABET;
 
 /// One instant in Unix milliseconds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,7 +133,11 @@ pub async fn uid() -> Result<String> {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        let _ = write!(text, "{byte:02x}");
+        if let Err(error) = write!(text, "{byte:02x}") {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a byte: {error}"
+            );
+        }
     }
     Ok(text)
 }

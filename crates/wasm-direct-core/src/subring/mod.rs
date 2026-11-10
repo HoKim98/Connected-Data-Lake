@@ -2,21 +2,24 @@
 
 extern crate alloc;
 
+mod lease;
+
+use alloc::rc::Rc;
+use core::{alloc::Layout, any::Any, fmt, mem, ptr::NonNull};
+
+use portable_atomic::{AtomicU64, Ordering};
+
 use crate::{
     alloc::get_capacity_for_slab_alloc,
     buf::{Buf, BufDyn, BufMut, DMABuf},
     epipe::{EPipeBuf, EPipeBufMut, EPipeBufQueue, RawEPipeBufQueue},
 };
-use alloc::rc::Rc;
-use core::{alloc::Layout, any::Any, fmt, mem, ptr::NonNull};
-use portable_atomic::{AtomicU64, Ordering};
 
 const FORMAT: u64 = 0x3151_4244_5242_5553;
 const ALIGN: usize = 64;
 pub const PADDING: u64 = 6;
 
-mod lease;
-pub use lease::{Lease, LeaseTransfer};
+pub use self::lease::{Lease, LeaseTransfer};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RingError {
@@ -137,13 +140,11 @@ fn bytes(capacity: usize) -> Result<usize, RingError> {
 }
 
 unsafe fn typed<T>(address: *mut u8) -> *mut T {
-    #[cfg(target_abi = "polyasm")]
-    {
-        unsafe { core::polyasm::little_endian_pointer_mut::<u8, T>(address) }
-    }
-    #[cfg(not(target_abi = "polyasm"))]
-    {
-        address.cast::<T>()
+    cfg_select! {
+        target_abi = "polyasm" => unsafe {
+            core::polyasm::little_endian_pointer_mut::<u8, T>(address)
+        },
+        _ => address.cast::<T>(),
     }
 }
 
@@ -611,12 +612,16 @@ impl SubmissionInterval {
 impl Drop for SubmissionInterval {
     fn drop(&mut self) {
         while self.remaining > 0 {
-            let _ = self.push(Entry {
+            if let Err(entry) = self.push(Entry {
                 request: 0,
                 device: 0,
                 command: PADDING,
                 arguments: [0; 4],
-            });
+            }) {
+                crate::tracing::warn!(
+                    "failed to pad a submission interval: {entry:?}"
+                );
+            }
         }
     }
 }

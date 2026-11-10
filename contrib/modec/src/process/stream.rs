@@ -4,10 +4,11 @@
 //! anchors let these opens complete before dedicated readers assume ownership
 //! of EOF. The process service explicitly closes every descriptor.
 
-use super::*;
 #[cfg(not(windows))]
 use wasm_direct_core::fd::IntoRawFd;
 use wasm_direct_core::fd::RawFd;
+
+use super::*;
 
 const CHUNK: u64 = 65_536;
 
@@ -184,26 +185,37 @@ pub(super) async fn execute(
         #[cfg(not(windows))]
         pipes.open(shared, job, scratch, poll).await?;
         job.check().await?;
-        #[cfg(not(windows))]
-        let handle =
-            spawn(command, scratch, &scratch.stdout, &scratch.stderr, poll)
-                .await?;
-        #[cfg(windows)]
-        let handle = spawn(
-            command,
-            scratch,
-            &windows::pipe(scratch, "stdout")?,
-            &windows::pipe(scratch, "stderr")?,
-            poll,
-        )
-        .await?;
+        let handle = cfg_select! {
+            windows => {
+                spawn(
+                    command,
+                    scratch,
+                    &windows::pipe(scratch, "stdout")?,
+                    &windows::pipe(scratch, "stderr")?,
+                    poll,
+                )
+                .await?
+            }
+            _ => {
+                spawn(command, scratch, &scratch.stdout, &scratch.stderr, poll)
+                    .await?
+            }
+        };
         child = Some(handle);
-        #[cfg(not(windows))]
-        pipes.readers(scratch).await?;
-        #[cfg(windows)]
-        for (index, name) in ["stdout", "stderr"].into_iter().enumerate() {
-            pipes.readers[index] =
-                Some(windows::reader(scratch, name, job, handle, poll).await?);
+        cfg_select! {
+            windows => {
+                for (index, name) in
+                    ["stdout", "stderr"].into_iter().enumerate()
+                {
+                    pipes.readers[index] = Some(
+                        windows::reader(scratch, name, job, handle, poll)
+                            .await?,
+                    );
+                }
+            }
+            _ => {
+                pipes.readers(scratch).await?;
+            }
         }
         // The child's duplicated writers now own EOF. Close operations are
         // never raced against cancellation, so each descriptor closes once.

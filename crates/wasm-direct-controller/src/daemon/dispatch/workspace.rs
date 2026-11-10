@@ -43,15 +43,17 @@ fn credential(
     user: &User,
     token: String,
 ) -> String {
-    #[cfg(feature = "relay")]
-    let token = state
-        .accounts
-        .get(&user.sub)
-        .filter(|account| !account.relay.is_empty())
-        .map_or(token, |account| account.relay.clone());
-    #[cfg(not(feature = "relay"))]
-    let _ = (state, user);
-    token
+    cfg_select! {
+        feature = "relay" => state
+            .accounts
+            .get(&user.sub)
+            .filter(|account| !account.relay.is_empty())
+            .map_or(token, |account| account.relay.clone()),
+        _ => {
+            let _ = (state, user);
+            token
+        }
+    }
 }
 
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각

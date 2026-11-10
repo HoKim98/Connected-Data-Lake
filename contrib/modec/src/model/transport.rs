@@ -2,15 +2,17 @@
 //! and direct local HTTP paths behind the same response-model interface.
 
 use alloc::{format, string::String, vec::Vec};
+
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-use super::{Budget, Request, absolute_path, loopback};
 use crate::{
     config::Stage,
     process::{Client, Command},
     response::Model,
 };
+
+use super::{Budget, Request, absolute_path, loopback};
 
 pub struct Transport<'a> {
     pub processes: &'a Client,

@@ -2,9 +2,9 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
-use serde_json::Value;
 
 pub use jsonschema::{ValidationError, Validator, validator_for};
+use serde_json::Value;
 
 #[derive(Debug)]
 pub enum Error {

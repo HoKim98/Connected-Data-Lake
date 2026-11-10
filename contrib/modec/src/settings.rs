@@ -9,7 +9,9 @@ use wasm_direct_fs::Filesystem;
 
 use crate::{
     channel::Identity,
-    config::{Config, Contact, Directory, Pattern, SafeTool, Stage, Target},
+    config::{
+        ALL, Config, Contact, Directory, Pattern, SafeTool, Stage, Target,
+    },
     storage,
 };
 
@@ -95,7 +97,7 @@ impl Settings {
                     contact
                         .permissions
                         .iter()
-                        .any(|permission| permission == "*")
+                        .any(|permission| permission == ALL)
                 })
                 .ok_or(ErrorKind::NotFound)?;
             let identities =

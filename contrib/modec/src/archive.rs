@@ -2,6 +2,7 @@
 //! Headers describe raw following bytes; filenames and payloads stay lossless.
 
 use alloc::{string::String, vec, vec::Vec};
+
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -10,10 +11,10 @@ use crate::{
     process::{Client, Command, Receiver},
 };
 
-#[cfg(all(feature = "archive-host", any(unix, windows)))]
+#[cfg(all(any(unix, windows), feature = "archive-host"))]
 pub(crate) mod native;
-#[cfg(all(feature = "archive-host", any(unix, windows)))]
-pub use native::serve;
+#[cfg(all(any(unix, windows), feature = "archive-host"))]
+pub use self::native::serve;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]

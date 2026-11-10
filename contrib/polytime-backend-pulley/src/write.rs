@@ -12,6 +12,7 @@
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::core::{fmt::Debug, iter::once, mem::take};
+
 use ::polytime_core::{
     Result,
     ir::{

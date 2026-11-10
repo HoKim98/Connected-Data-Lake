@@ -8,6 +8,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+
 use serde_json::{Value, json};
 use wasm_direct_core::{
     builtins,
@@ -138,12 +139,13 @@ impl State {
         data: Vec<u8>,
         at: i64,
     ) -> Result<Reply> {
-        let operation = text(request, "operation")?;
+        let operation = Operation::of(text(request, "operation")?)
+            .ok_or(ErrorKind::InvalidInput)?;
         let name = request["name"].as_str().unwrap_or_default();
         let mut contents = Vec::new();
         let value = match operation {
-            "read" | "object" => {
-                let entry = if operation == "read" {
+            Operation::Read | Operation::Object => {
+                let entry = if operation == Operation::Read {
                     self.entries.get(name)
                 } else {
                     let key = text(request, "key")?;
@@ -157,7 +159,7 @@ impl State {
                 ));
                 entry.metadata(name)
             }
-            "write" => {
+            Operation::Write => {
                 if request["conditional"] == true
                     && self.entries.get(name).map(|entry| entry.object.as_str())
                         != request["expected"].as_str()
@@ -167,7 +169,7 @@ impl State {
                     self.write(name, data, at)
                 }
             }
-            "batch" => {
+            Operation::Batch => {
                 let entries = request["entries"]
                     .as_array()
                     .ok_or(ErrorKind::InvalidData)?;
@@ -189,12 +191,12 @@ impl State {
                 }
                 Value::Array(rows)
             }
-            "mkdir" => {
+            Operation::Mkdir => {
                 self.mkdir(name);
                 Value::Null
             }
-            "directory" => self.directories.contains(name).into(),
-            "list" => {
+            Operation::Directory => self.directories.contains(name).into(),
+            Operation::List => {
                 if !self.directories.contains(name) {
                     return Err(ErrorKind::NotFound.into());
                 }
@@ -225,7 +227,7 @@ impl State {
                 }
                 serde_json::to_value(entries.into_iter().collect::<Vec<_>>())?
             }
-            "rename" => {
+            Operation::Rename => {
                 let destination = text(request, "destination")?;
                 if let Some(entry) = self.entries.remove(name) {
                     self.mkdir(layout::parent(destination));
@@ -270,7 +272,7 @@ impl State {
                 }
                 Value::Null
             }
-            "delete" => {
+            Operation::Delete => {
                 if let Some(expected) = request["expected"].as_str() {
                     let entry =
                         self.entries.get(name).ok_or(ErrorKind::NotFound)?;
@@ -289,11 +291,10 @@ impl State {
                 }
                 Value::Null
             }
-            "collect" => json!({"objects":0,"bytes":0,
+            Operation::Collect => json!({"objects":0,"bytes":0,
                 "referenced":self.entries.values()
                     .map(|entry| &entry.object).collect::<BTreeSet<_>>().len()}),
-            "close" => Value::Null,
-            _ => return Err(ErrorKind::InvalidInput.into()),
+            Operation::Close => Value::Null,
         };
         Ok(Reply {
             value,
@@ -332,7 +333,7 @@ async fn run(requests: TypedPipe2<Request>) -> Result<()> {
             let request = requests.rx.next().await?;
             let operation =
                 serde_json::from_slice::<Value>(&request.operation)?;
-            let close = operation["operation"] == "close";
+            let close = operation["operation"] == Operation::Close.name();
             let result = state
                 .execute(
                     &operation,
@@ -345,8 +346,16 @@ async fn run(requests: TypedPipe2<Request>) -> Result<()> {
                         data: reply.data,
                     })
                 });
-            let _ = request.complete.send(result).await;
-            let _ = request.complete.close().await;
+            if let Err(error) = request.complete.send(result).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to send a completion: {error}"
+                );
+            }
+            if let Err(error) = request.complete.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a completion channel: {error}"
+                );
+            }
             if close {
                 return Ok(());
             }
@@ -482,4 +491,57 @@ pub(crate) async fn export(
         }
     }
     Ok(json!({"files":files,"bytes":bytes}))
+}
+
+/// An operation of the resident.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Operation {
+    Read,
+    Object,
+    Write,
+    Batch,
+    Mkdir,
+    Directory,
+    List,
+    Rename,
+    Delete,
+    Collect,
+    Close,
+}
+
+impl Operation {
+    /// The text of the operation.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Object => "object",
+            Self::Write => "write",
+            Self::Batch => "batch",
+            Self::Mkdir => "mkdir",
+            Self::Directory => "directory",
+            Self::List => "list",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+            Self::Collect => "collect",
+            Self::Close => "close",
+        }
+    }
+
+    /// The operation `text` names.
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "read" => Some(Self::Read),
+            "object" => Some(Self::Object),
+            "write" => Some(Self::Write),
+            "batch" => Some(Self::Batch),
+            "mkdir" => Some(Self::Mkdir),
+            "directory" => Some(Self::Directory),
+            "list" => Some(Self::List),
+            "rename" => Some(Self::Rename),
+            "delete" => Some(Self::Delete),
+            "collect" => Some(Self::Collect),
+            "close" => Some(Self::Close),
+            _ => None,
+        }
+    }
 }

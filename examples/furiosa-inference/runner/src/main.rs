@@ -161,14 +161,13 @@ fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
                     .is_some_and(|n| n.to_string_lossy().starts_with("params-"))
             {
                 for tensor in directories(&path)? {
-                    if tensor.extension().is_some_and(|e| e == "safetensors") {
+                    if Part::of(&tensor) == Part::Parameters {
                         parameters.insert(tensor.canonicalize()?);
                     }
                 }
-            } else if path.extension().is_some_and(|e| e == "safetensors") {
+            } else if Part::of(&path) == Part::Parameters {
                 parameters.insert(path.canonicalize()?);
-            } else if path.extension().is_some_and(|e| e == "fxb")
-                || path.file_name().is_some_and(|n| n == "artifact.json")
+            } else if matches!(Part::of(&path), Part::Program | Part::Manifest)
             {
                 artifacts.push(path);
             }
@@ -180,7 +179,7 @@ fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
             })?;
         let mut current_sdk = name.contains("2026.4");
         for artifact in &artifacts {
-            if artifact.extension().is_none_or(|e| e != "fxb") {
+            if Part::of(artifact) != Part::Program {
                 continue;
             }
             let output = Command::new("unzip")
@@ -889,6 +888,32 @@ fn main() -> ExitCode {
         Err(error) => {
             ::wasm_direct_core::tracing::error!("{error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// A file of a model directory.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Part {
+    Parameters,
+    Program,
+    Manifest,
+    Other,
+}
+
+impl Part {
+    /// The part `path` holds.
+    fn of(path: &Path) -> Self {
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("safetensors") => Self::Parameters,
+            Some("fxb") => Self::Program,
+            _ if path
+                .file_name()
+                .is_some_and(|name| name == "artifact.json") =>
+            {
+                Self::Manifest
+            }
+            _ => Self::Other,
         }
     }
 }

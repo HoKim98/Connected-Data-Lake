@@ -258,7 +258,11 @@ fn preprocess(
             .await?;
             Ok((bytes, instance_ns, start, start.elapsed().as_nanos()))
         });
-        let _ = guest_side.shutdown(Shutdown::Both);
+        if let Err(error) = guest_side.shutdown(Shutdown::Both) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to shut the guest socket down: {error}"
+            );
+        }
         let transferred = transfer.join();
         let (bytes, instance_ns, execution_start, guest_ns) =
             outcome.map_err(io::Error::other)?;

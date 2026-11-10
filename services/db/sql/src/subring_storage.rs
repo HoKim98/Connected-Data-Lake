@@ -1,15 +1,9 @@
-use crate::{
-    subring::{DeviceBuffer, Entry},
-    subring_device::{FILE_ALIGN, FILE_DEVICE, FILE_READ, FileEndpoint},
-};
 use alloc::{
     collections::{BTreeMap, VecDeque},
     format,
     string::String,
     vec::Vec,
 };
-use io_uring::{IoUring, opcode, types};
-use polylogy_graph::graph::Graph;
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -19,8 +13,17 @@ use std::{
     },
     path::Path,
 };
+
+use io_uring::{IoUring, opcode, types};
+use polylogy_graph::graph::Graph;
 use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, SplitPrimitive, U64Primitive,
+};
+
+use crate::consts;
+use crate::{
+    subring::{DeviceBuffer, Entry},
+    subring_device::{FILE_ALIGN, FILE_DEVICE, FILE_READ, FileEndpoint},
 };
 
 fn fault(message: impl core::fmt::Display) -> io::Error {
@@ -77,7 +80,7 @@ impl Storage {
             }
             let file = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_DIRECT | libc::O_CLOEXEC)
+                .custom_flags(consts::O_DIRECT | consts::O_CLOEXEC)
                 .open(configuration.path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() {
@@ -189,7 +192,9 @@ impl Storage {
         self.ready.push_back(Self::completion(
             entry,
             0,
-            u64::from(error.raw_os_error().unwrap_or(libc::EIO).unsigned_abs()),
+            u64::from(
+                error.raw_os_error().unwrap_or(consts::EIO).unsigned_abs(),
+            ),
         ));
     }
 

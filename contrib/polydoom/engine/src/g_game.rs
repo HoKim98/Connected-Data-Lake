@@ -1,7 +1,17 @@
+use alloc::string::String;
+use alloc::string::ToString;
+use alloc::vec::Vec;
+
 use crate::am_map::am_responder;
 use crate::am_map::am_stop;
 use crate::am_map::am_ticker;
 use crate::console::doom_println;
+use crate::consts::g_game::NEW_PLAYER;
+pub use crate::consts::g_game::{
+    BODYQUESIZE, DEH_INITIAL_BULLETS, DEH_INITIAL_HEALTH, DEMOMARKER,
+    DOOM_191_VERSION, MAX_JOY_BUTTONS, MAX_MOUSE_BUTTONS, NUMKEYS,
+    SAVEGAMESIZE, SLOWTURNTICS, TURBOTHRESHOLD,
+};
 use crate::d_event::EvType;
 use crate::d_event::Event;
 use crate::d_event::GameAction;
@@ -50,23 +60,17 @@ use crate::m_menu::start_control_panel;
 use crate::m_random::clear_random;
 use crate::m_random::p_random;
 use crate::options::Options;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::PMobjState;
-use crate::w_wad::WWadState;
-use alloc::string::String;
-use alloc::string::ToString;
-use alloc::vec::Vec;
-
 use crate::p_inter::MAXAMMO;
 use crate::p_map::check_position;
 use crate::p_mobj::MapThing;
+use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
 use crate::p_mobj::MobjType;
+use crate::p_mobj::PMobjState;
 use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;
 use crate::p_mobj::spawn_mobj;
 use crate::p_mobj::spawn_player;
-
 use crate::p_saveg::archive_players;
 use crate::p_saveg::archive_specials;
 use crate::p_saveg::archive_thinkers;
@@ -83,7 +87,6 @@ use crate::p_saveg::un_archive_world;
 use crate::p_saveg::write_save_game_eof;
 use crate::p_saveg::write_save_game_header;
 use crate::p_setup::setup_level;
-
 use crate::p_tick::p_ticker;
 use crate::r_data::flat_num_for_name;
 use crate::r_data::texture_num_for_name;
@@ -97,18 +100,12 @@ use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 use crate::st_stuff::st_responder;
 use crate::st_stuff::st_ticker;
-
-use crate::consts::g_game::NEW_PLAYER;
-pub use crate::consts::g_game::{
-    BODYQUESIZE, DEH_INITIAL_BULLETS, DEH_INITIAL_HEALTH, DEMOMARKER,
-    DOOM_191_VERSION, MAX_JOY_BUTTONS, MAX_MOUSE_BUTTONS, NUMKEYS,
-    SAVEGAMESIZE, SLOWTURNTICS, TURBOTHRESHOLD,
-};
 use crate::tables::ANG45;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
 use crate::tables::fine_tangent;
 use crate::v_video::v_screen_shot;
+use crate::w_wad::WWadState;
 use crate::w_wad::{
     check_num_for_name, get_num_for_name, lump_bytes, lump_length,
     release_lump_name,

@@ -3,12 +3,18 @@ use alloc::{
     string::String,
     vec::Vec,
 };
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
+
+/// The permission that grants every tool.
+pub const ALL: &str = "*";
+/// The role of the account owner.
+pub const OWNER: &str = "owner";
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -393,10 +399,10 @@ impl Config {
         sender: &str,
     ) -> bool {
         self.contact(transport, account)
-            .is_some_and(|contact| contact.role == "owner")
+            .is_some_and(|contact| contact.role == OWNER)
             && self
                 .contact(transport, sender)
-                .is_none_or(|contact| contact.role != "owner")
+                .is_none_or(|contact| contact.role != OWNER)
     }
 }
 

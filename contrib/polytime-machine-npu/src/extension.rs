@@ -8,6 +8,7 @@
 
 use ::alloc::{vec, vec::Vec};
 use ::core::mem::size_of;
+
 use ::polyasm_plugin_math as math;
 use ::polyasm_plugin_matrix::{self as matrix, Shape};
 use ::polytime_core::{

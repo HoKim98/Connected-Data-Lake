@@ -3,7 +3,6 @@
 
 use alloc::{format, string::String};
 
-pub(crate) use crate::consts::layout::{BUCKETS, SUFFIX};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -11,6 +10,8 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
+
+pub(crate) use crate::consts::layout::{BUCKETS, SUFFIX};
 
 /// Accepts a relative `a/b/c` name whose segments are plain file names.
 pub(crate) fn file(name: &str) -> Result<&str> {

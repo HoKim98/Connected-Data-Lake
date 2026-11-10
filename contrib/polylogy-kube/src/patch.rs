@@ -40,6 +40,30 @@ impl PatchType {
     }
 }
 
+/// An RFC 6902 operation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Operation {
+    Add,
+    Remove,
+    Replace,
+    Move,
+    Copy,
+}
+
+impl Operation {
+    /// The operation of an `op` member.
+    fn of(op: &str) -> Option<Self> {
+        match op {
+            "add" => Some(Self::Add),
+            "remove" => Some(Self::Remove),
+            "replace" => Some(Self::Replace),
+            "move" => Some(Self::Move),
+            "copy" => Some(Self::Copy),
+            _ => None,
+        }
+    }
+}
+
 /// Applies a patch to an object of `group`/`kind`.
 pub fn apply(
     kind: PatchType,
@@ -248,21 +272,26 @@ pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         )?;
+        let Some(op) = Operation::of(op) else {
+            return Err(format!(
+                "the operation {op:?} lies outside add, remove, replace, move and copy"
+            ));
+        };
         match op {
-            "add" => {
+            Operation::Add => {
                 let value =
                     operation.get("value").cloned().unwrap_or(Value::Null);
                 put(&mut work, &path, value, false)?;
             }
-            "remove" => {
+            Operation::Remove => {
                 take(&mut work, &path)?;
             }
-            "replace" => {
+            Operation::Replace => {
                 let value =
                     operation.get("value").cloned().unwrap_or(Value::Null);
                 put(&mut work, &path, value, true)?;
             }
-            "move" => {
+            Operation::Move => {
                 let from = pointer(
                     operation
                         .get("from")
@@ -272,7 +301,7 @@ pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
                 let value = take(&mut work, &from)?;
                 put(&mut work, &path, value, false)?;
             }
-            "copy" => {
+            Operation::Copy => {
                 let from = pointer(
                     operation
                         .get("from")
@@ -281,11 +310,6 @@ pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
                 )?;
                 let value = lookup(&work, &from)?.clone();
                 put(&mut work, &path, value, false)?;
-            }
-            other => {
-                return Err(format!(
-                    "the operation {other:?} lies outside add, remove, replace, move and copy"
-                ));
             }
         }
     }

@@ -129,11 +129,13 @@ pub fn wasm_direct_controller_files(
             // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
             // Workspace records use the same retained native I/O owner and its
             // selected DLL. The original workspace queue keeps no new requests.
-            #[cfg(feature = "filesystem")]
-            let workspace =
-                request.operation["operation"] == crate::workspace::OPERATION;
-            #[cfg(not(feature = "filesystem"))]
-            let workspace = false;
+            let workspace = cfg_select! {
+                feature = "filesystem" => {
+                    request.operation["operation"]
+                        == crate::workspace::OPERATION
+                }
+                _ => false,
+            };
             let reply = if workspace {
                 #[derive(Deserialize)]
                 struct Workspace {

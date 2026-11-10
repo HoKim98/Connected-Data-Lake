@@ -3,11 +3,12 @@
 #![feature(portable_simd)]
 
 use ::core::{array, fmt::Debug};
+use ::std::simd::{MaskElement, SimdElement, StdFloat, prelude::*};
+
 use ::polyasm_plugin_vector::{
     __i8x16_shuffle, __i8x16_swizzle, __v128_bitselect, Binary, I8x16, Name,
     Unary, consts::NAMESPACE,
 };
-use ::std::simd::{MaskElement, SimdElement, StdFloat, prelude::*};
 
 /// The count of sample vectors of each lane type.
 const SEEDS: usize = 24;

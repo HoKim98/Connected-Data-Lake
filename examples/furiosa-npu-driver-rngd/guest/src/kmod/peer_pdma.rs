@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 //! PE-triggered linear DMA owns its channel and peer IOVAs across CQ polls.
 
-use crate::consts::peer_pdma::{BUSY, DMA_WAIT_NS, TIMEOUT};
 use kernel::prelude::*;
+
+use crate::consts::peer_pdma::{BUSY, DMA_WAIT_NS, TIMEOUT};
 
 unsafe extern "C" {
     fn ktime_get_mono_fast_ns() -> u64;

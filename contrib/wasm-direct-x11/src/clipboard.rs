@@ -1,6 +1,10 @@
 //! ICCCM clipboard data and incremental transfers on one eDMA connection.
 extern crate alloc;
 
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
 use crate::{
     consts::{clipboard::*, session::ATOM_ATOM},
     desktop::{atom, connect, property},
@@ -8,8 +12,6 @@ use crate::{
     observe::events,
     wire::{Conn, Setup, u32_at},
 };
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use wasm_direct_core::{error::ErrorKind, result::Result};
 
 struct Transfer {
     window: u32,

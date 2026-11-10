@@ -3,8 +3,9 @@ use core::{
     task::{RawWaker, RawWakerVTable, Waker},
 };
 
-use super::work_id::RawWorkId;
 use crate::primitive::{ShortPrimitive, SplitPrimitive, U64Primitive};
+
+use super::work_id::RawWorkId;
 
 /// Carries a work id into the data word a [`RawWaker`] holds.
 ///

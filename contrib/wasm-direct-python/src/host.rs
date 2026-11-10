@@ -17,7 +17,7 @@
 //!   a local work of the host.
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use core::{cell::RefCell, future::poll_fn, pin::Pin, time::Duration};
+use core::{cell::RefCell, fmt, future::poll_fn, pin::Pin, time::Duration};
 
 use rustpython_std::{
     host::{Host, PollFd, SockAddr, SocketKind, Stat},
@@ -232,6 +232,26 @@ enum Step {
     Wait,
 }
 
+/// One part of a path between two separators.
+enum Part<'a> {
+    /// An empty part or `.`, which names the directory it stands in.
+    Current,
+    /// `..`, which names the parent directory.
+    Parent,
+    Name(&'a str),
+}
+
+impl<'a> Part<'a> {
+    /// The part `text` names.
+    fn of(text: &'a str) -> Self {
+        match text {
+            "" | "." => Self::Current,
+            ".." => Self::Parent,
+            name => Self::Name(name),
+        }
+    }
+}
+
 /// Where the bytes of a send go.
 enum Route {
     /// The host socket, and whether the send waits for room.
@@ -310,12 +330,12 @@ impl Guest {
             parts.extend(state.cwd.split('/').filter(|part| !part.is_empty()));
         }
         for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
+            match Part::of(part) {
+                Part::Current => {}
+                Part::Parent => {
                     parts.pop();
                 }
-                part => parts.push(part),
+                Part::Name(name) => parts.push(name),
             }
         }
         Ok(parts.join("/"))
@@ -548,6 +568,10 @@ impl Host for Guest {
     fn exit(&self, code: i32) -> ! {
         let finished = self.finish();
         panic!("python exits with status {code} ({finished:?})")
+    }
+
+    fn warn(&self, message: fmt::Arguments<'_>) {
+        ::wasm_direct_core::tracing::warn!("{message}");
     }
 
     fn open(&self, path: &[u8], flags: i32, _mode: u32) -> io::Result<RawFd> {

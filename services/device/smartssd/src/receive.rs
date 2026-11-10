@@ -1,5 +1,6 @@
 use alloc::{collections::BTreeMap, rc::Rc};
 use core::slice;
+
 use wasm_direct_core::subring::{
     Arena, DeviceBuffer, Entry, RingError, SubRing,
 };
@@ -276,6 +277,10 @@ impl Drop for Held {
         // once, so outstanding fragments plus unconsumed returns
         // fit in the SQ. A broken peer protocol retains the kernel
         // reference until teardown.
-        let _ = self.shared.ring.submit(self.entry);
+        if self.shared.ring.submit(self.entry).is_err() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to submit a receive entry"
+            );
+        }
     }
 }

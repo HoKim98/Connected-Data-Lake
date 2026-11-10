@@ -985,7 +985,11 @@ impl Session {
     /// server then destroys the window and every other resource of the
     /// client. Answers the final counters.
     pub async fn close(mut self) -> Stats {
-        let _ = self.conn.flush().await; // ignore errors
+        if let Err(error) = self.conn.flush().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to flush the connection: {error}"
+            );
+        } // ignore errors
         let stats = self.stats();
         self.conn.close().await;
         stats

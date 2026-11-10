@@ -1,77 +1,72 @@
-use crate::console::doom_eprintln;
-use crate::d_player::CheatFlags;
-use crate::d_player::PowerType;
-use crate::index::ToIndex;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::MobjType;
-use crate::p_setup::PSetupState;
-use crate::r_data::RDataState;
-use crate::w_wad::WWadState;
-
-use crate::fixed_cstr::FixedCStr;
-use crate::g_game::exit_level;
-use crate::i_system::error;
-use crate::line_effects::walk_rule;
-use crate::m_fixed::Fixed;
-use crate::m_misc::str_to_int;
-use crate::m_random::p_random;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::p_ceilng::CeilingE;
-use crate::p_doors::VldoorE;
-use crate::p_doors::do_door;
-use crate::p_doors::spawn_door_close_in30;
-use crate::p_doors::spawn_door_raise_in5_mins;
-use crate::p_floor::FloorE;
-use crate::p_floor::do_floor;
-use crate::p_inter::damage_mobj;
-use crate::p_lights::spawn_fire_flicker;
-use crate::p_lights::spawn_glowing_light;
-use crate::p_lights::spawn_light_flash;
-use crate::p_lights::spawn_strobe_flash;
-
-use crate::p_mobj::SectorSpecial;
-use crate::p_mobj::Thinker;
-use crate::p_mobj::ThinkerFn;
-use crate::p_plats::PlatE;
-use crate::p_plats::PlattypeE;
-use crate::p_plats::do_plat;
-use crate::p_setup::LineId;
-use crate::p_setup::SectorId;
-use crate::p_setup::SideId;
-use crate::p_switch::BWhere;
-use crate::p_switch::change_switch_texture;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
-use crate::p_tick::add_thinker;
-use crate::r_data::check_texture_num_for_name;
-use crate::r_data::flat_num_for_name;
-use crate::r_data::texture_num_for_name;
-
-use crate::s_sound::SoundOrigin;
-use crate::s_sound::s_start_sound;
-use crate::sounds::SfxName;
-
-use crate::w_wad::check_num_for_name;
-
+use crate::console::doom_eprintln;
 pub use crate::consts::p_spec::{
     DONUT_FLOORHEIGHT_DEFAULT, DONUT_FLOORPIC_DEFAULT, FASTDARK,
     MAX_ADJOINING_SECTORS, MAXLINEANIMS,
 };
+use crate::d_player::CheatFlags;
 use crate::d_player::PlayerId;
+use crate::d_player::PowerType;
 use crate::doomdef::TICRATE;
+use crate::fixed_cstr::FixedCStr;
+use crate::g_game::exit_level;
 use crate::game_state::GameState;
+use crate::i_system::error;
+use crate::index::ToIndex;
+use crate::line_effects::walk_rule;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
+use crate::m_misc::str_to_int;
+use crate::m_random::p_random;
+use crate::p_ceilng::CeilingE;
 use crate::p_ceilng::MAXCEILINGS;
+use crate::p_doors::VldoorE;
+use crate::p_doors::do_door;
+use crate::p_doors::spawn_door_close_in30;
+use crate::p_doors::spawn_door_raise_in5_mins;
 use crate::p_floor::FLOORSPEED;
+use crate::p_floor::FloorE;
+use crate::p_floor::do_floor;
 use crate::p_floor::move_floor;
+use crate::p_inter::damage_mobj;
 use crate::p_lights::SLOWDARK;
+use crate::p_lights::spawn_fire_flicker;
+use crate::p_lights::spawn_glowing_light;
+use crate::p_lights::spawn_light_flash;
+use crate::p_lights::spawn_strobe_flash;
+use crate::p_mobj::LineFlags;
 use crate::p_mobj::MobjId;
+use crate::p_mobj::MobjType;
+use crate::p_mobj::SectorSpecial;
+use crate::p_mobj::Thinker;
+use crate::p_mobj::ThinkerFn;
 use crate::p_plats::MAXPLATS;
+use crate::p_plats::PlatE;
+use crate::p_plats::PlattypeE;
+use crate::p_plats::do_plat;
+use crate::p_setup::LineId;
+use crate::p_setup::PSetupState;
+use crate::p_setup::SectorId;
+use crate::p_setup::SideId;
+use crate::p_switch::BWhere;
 use crate::p_switch::EMPTY_BUTTON;
 use crate::p_switch::MAXBUTTONS;
+use crate::p_switch::change_switch_texture;
+use crate::p_tick::ThinkerKind;
+use crate::p_tick::ThinkerPayload;
+use crate::p_tick::add_thinker;
+use crate::r_data::RDataState;
+use crate::r_data::check_texture_num_for_name;
+use crate::r_data::flat_num_for_name;
+use crate::r_data::texture_num_for_name;
+use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
+use crate::sounds::SfxName;
+use crate::w_wad::WWadState;
+use crate::w_wad::check_num_for_name;
 
 // Generation-checked handle into PSpecState's floor arena -- mirrors DoorId.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

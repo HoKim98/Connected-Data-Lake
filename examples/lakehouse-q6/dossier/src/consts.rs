@@ -2,6 +2,12 @@
 
 use crate::shared::Campaign;
 
+/// The C library directory descriptor of the working directory.
+pub const AT_FDCWD: ::libc::c_int = cfg_select! {
+    target_os = "macos" => -2,
+    _ => -100,
+};
+
 /// The thirty-row campaign: serial against batch eDMA beside the serial
 /// practical path.
 pub const BATCH_CAMPAIGN: Campaign = Campaign {
@@ -56,6 +62,9 @@ pub const BATCH_PRACTICAL_PATHS: [&str; 18] = [
     "C-wasm-batch",
 ];
 
+/// The phase of a bound Kubernetes volume or volume claim.
+pub const BOUND: &str = "Bound";
+
 /// Every registered capture campaign.
 pub const CAMPAIGNS: [Campaign; 2] = [BATCH_CAMPAIGN, OFFLOAD_CAMPAIGN];
 
@@ -94,8 +103,20 @@ pub const CAPTURE_ROUND_PHASES: [&str; 6] = [
 pub const CAPTURE_ROUNDS_TEMPLATE_SCHEMA: &str =
     "lakehouse.capture-rounds-template.v1";
 
+/// The packet source every capture reads its counters from.
+pub const CAPTURE_SOURCE: &str = "linux-af-packet-sock-raw-eth0";
+
 /// The schema of the observation one analytical client run prints.
 pub const CLIENT_OBSERVATION_SCHEMA: &str = "lakehouse.client-observation.v2";
+
+/// The C library identifier of the monotonic clock.
+pub const CLOCK_MONOTONIC: ::libc::clockid_t = cfg_select! {
+    target_os = "macos" => 6,
+    _ => 1,
+};
+
+/// The value of a ledger status that closes a round.
+pub const CLOSED: &str = "closed";
 
 /// The time-ledger labels of a capture round's coding charge, each one the
 /// spelling of one ledger template.
@@ -105,6 +126,9 @@ pub const CODING_CHARGE_LABELS: [&str; 4] = [
     "- Coding charged:",
     "- Coding-dominant interval charged:",
 ];
+
+/// The network interface whose counters every capture reads.
+pub const COUNTER_INTERFACE: &str = "eth0";
 
 /// The kube context a run takes when its configuration names none.
 pub const DEFAULT_KUBE_CONTEXT: &str = "default";
@@ -128,6 +152,15 @@ pub const FLOW_GUARD_SCHEMA: &str = "lakehouse.flow-guard.v4";
 /// The schema of one invocation round.
 pub const INVOCATION_ROUND_SCHEMA: &str = "lakehouse.invocation-round.v1";
 
+/// The C library operation of an exclusive file lock.
+pub const LOCK_EX: ::libc::c_int = 2;
+
+/// The C library flag of a file lock that answers at once.
+pub const LOCK_NB: ::libc::c_int = 4;
+
+/// The C library operation that releases a file lock.
+pub const LOCK_UN: ::libc::c_int = 8;
+
 /// The host master link speed, in bits per second.
 pub const MASTER_LINK_SPEED_BPS: u64 = 100_000_000_000;
 
@@ -139,6 +172,9 @@ pub const MAX_SAMPLE_GAP_NS: u64 = 250_000_000;
 
 /// Nanoseconds in one second.
 pub const NSEC_PER_SEC: u64 = 1_000_000_000;
+
+/// The scope of a peer observation that covers the timed active flow.
+pub const OBSERVATION_SCOPE: &str = "timed-active-flow";
 
 /// The twelve-row offload campaign: compute-pulls-data against Wasm+eDMA.
 /// Its namespace also runs the three- and fifteen-row bandwidth-sweep
@@ -157,6 +193,19 @@ pub const OFFLOAD_CAMPAIGN: Campaign = Campaign {
 
 /// The schema of the opening gate and its dossier.
 pub const OPENING_GATE_SCHEMA: &str = "lakehouse.opening-gate.v1";
+
+/// The C library open flag that closes the descriptor on exec.
+pub const O_CLOEXEC: ::libc::c_int = cfg_select! {
+    target_os = "macos" => 0x100_0000,
+    _ => 0x8_0000,
+};
+
+/// The C library open flag that stops on a symbolic link.
+pub const O_NOFOLLOW: ::libc::c_int = cfg_select! {
+    target_os = "macos" => 256,
+    all(target_arch = "aarch64", target_os = "linux") => 0x8000,
+    _ => 0x2_0000,
+};
 
 /// The registered path schedule of six paired cycles: compute-pulls-data
 /// and Wasm+eDMA alternating, each cycle mirroring the order of the one
@@ -232,6 +281,10 @@ pub const RECORD_ADMISSION_CHECKS: [&str; 22] = [
     "round_ledger_opened",
 ];
 
+/// The C library rename flag that stops on an existing destination.
+#[cfg(target_os = "linux")]
+pub const RENAME_NOREPLACE: ::libc::c_uint = 1;
+
 /// The capacity the experiment volume claim requests, in bytes.
 pub const REQUESTED_CAPACITY_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 
@@ -256,9 +309,27 @@ pub const SAMPLE_TARGET_PERIOD_NS: u64 = 100_000_000;
 /// new work.
 pub const STOP_NEW_WORK_MARGIN_SECONDS: f64 = 120.0;
 
+/// The transport name of a TCP flow.
+pub const TCP: &str = "tcp";
+
 /// The directory of the out-of-band Result Return trace artifacts the
 /// client and the server register when their command lines name none.
 pub const TRACE_ROOT: &str = "/tmp/lakehouse-trace";
 
 /// The schema of one warm-up.
 pub const WARMUP_SCHEMA: &str = "lakehouse.warmup.v3";
+
+const _: () = const {
+    assert!(AT_FDCWD == ::libc::AT_FDCWD);
+    assert!(CLOCK_MONOTONIC == ::libc::CLOCK_MONOTONIC);
+    assert!(LOCK_EX == ::libc::LOCK_EX);
+    assert!(LOCK_NB == ::libc::LOCK_NB);
+    assert!(LOCK_UN == ::libc::LOCK_UN);
+    assert!(O_CLOEXEC == ::libc::O_CLOEXEC);
+    assert!(O_NOFOLLOW == ::libc::O_NOFOLLOW);
+};
+
+#[cfg(target_os = "linux")]
+const _: () = const {
+    assert!(RENAME_NOREPLACE == ::libc::RENAME_NOREPLACE);
+};

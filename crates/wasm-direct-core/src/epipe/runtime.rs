@@ -11,14 +11,6 @@ use futures::future::FusedFuture;
 use pin_project::pin_project;
 use serde_json::Value;
 
-use super::{
-    buf::{EPipeBuf, EPipeBufQueue},
-    element::{
-        DynElement, EPipeHandler, Element, ElementBuilder, ElementFeedResult,
-        ElementList, ElementResult, ElementState, NopHandler,
-    },
-    graph::{AsGraph, ElementGraph, ElementNode, ElementSink, ElementSrc},
-};
 use crate::{
     default::TryDefault,
     error::{bail, error},
@@ -28,6 +20,15 @@ use crate::{
         FIFOWorkQueue, LocalWorkTable, LocalWorkTableContext, WorkQueue,
         WorkTable,
     },
+};
+
+use super::{
+    buf::{EPipeBuf, EPipeBufQueue},
+    element::{
+        DynElement, EPipeHandler, Element, ElementBuilder, ElementFeedResult,
+        ElementList, ElementResult, ElementState, NopHandler,
+    },
+    graph::{AsGraph, ElementGraph, ElementNode, ElementSink, ElementSrc},
 };
 
 /// An owned dynamic `ePipe` instance.
@@ -884,7 +885,7 @@ impl<U> EPipeInterpreter<U> {
     }
 }
 
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(all(feature = "runtime", test))]
 pub(super) mod tests {
     extern crate alloc;
 
@@ -896,17 +897,18 @@ pub(super) mod tests {
 
     use serde_json::Value;
 
+    use crate::{
+        buf::{Buf, BufDyn},
+        error::ErrorKind,
+        primitive::Primitive,
+    };
+
     use super::{
         super::{
             buf::{EPipeBuf, EPipeBufQueue},
             element::ElementContext,
         },
         *,
-    };
-    use crate::{
-        buf::{Buf, BufDyn},
-        error::ErrorKind,
-        primitive::Primitive,
     };
 
     pub(crate) struct OnceBuilder {

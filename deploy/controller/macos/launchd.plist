@@ -38,5 +38,16 @@
         <key>SuccessfulExit</key>
         <false/>
     </dict>
+    <!-- 교시: "컨트롤러가 무제한의 모든 권한을 가지고 있다." -->
+    <!-- Every owner task holds its pipe2 queues; the kernel lowers this
+         descriptor count to kern.maxfilesperproc. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key><integer>524288</integer>
+    </dict>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key><integer>524288</integer>
+    </dict>
 </dict>
 </plist>

@@ -424,14 +424,26 @@ pub async fn start(
         let deadline = Duration::from_secs(config.ready_secs);
         let code = process::wait(config, spawned.handle, deadline).await?;
         let stderr = attr::read(&spawned.stderr).await.unwrap_or_default();
-        let _ = attr::unlink(&spawned.stdout).await;
-        let _ = attr::unlink(&spawned.stderr).await;
+        if let Err(error) = attr::unlink(&spawned.stdout).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove the standard output file: {error}"
+            );
+        }
+        if let Err(error) = attr::unlink(&spawned.stderr).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove the standard error file: {error}"
+            );
+        }
         (code, String::from_utf8_lossy(&stderr).into_owned())
     };
     match exit {
         (Some(0), _) => {}
         (code, stderr) => {
-            let _ = cgroup::remove(config, &group).await;
+            if let Err(error) = cgroup::remove(config, &group).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove a control group: {error}"
+                );
+            }
             bail!(
                 Other,
                 "qemu for lease {id} exits {code:?}: {}",
@@ -483,7 +495,11 @@ pub async fn stop(config: &Config, id: &str) -> Result<usize> {
     };
     let files = VmFiles::of(config, id);
     for path in [&files.pidfile, &files.qmp] {
-        let _ = attr::unlink(path).await;
+        if let Err(error) = attr::unlink(path).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a VM file: {error}"
+            );
+        }
     }
     Ok(killed)
 }

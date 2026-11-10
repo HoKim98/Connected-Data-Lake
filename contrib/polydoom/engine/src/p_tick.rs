@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::d_player::PlayerId;
 use crate::doomdef::MAXPLAYERS;
 use crate::game_state::GameState;
@@ -13,7 +15,6 @@ use crate::p_plats::PlatId;
 use crate::p_spec::FloorId;
 use crate::p_spec::update_specials;
 use crate::p_user::player_think;
-use alloc::vec::Vec;
 
 // A handle into PTickState's own node table -- constructed inside this
 // module alone, handed out by head()/next() and walked by callers.

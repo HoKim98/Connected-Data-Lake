@@ -1,5 +1,6 @@
-use super::*;
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
+
+use super::*;
 
 pub(super) fn contains(expr: &Expr) -> bool {
     let mut found = false;
@@ -26,13 +27,19 @@ pub(super) fn bind(
     };
     let name = name.to_ascii_uppercase();
     let count = args.len();
-    let arity = match name.as_str() {
-        "ROW_NUMBER" | "RANK" | "DENSE_RANK" | "PERCENT_RANK" | "CUME_DIST" => {
-            count == 0
+    let arity = match Function::of(&name) {
+        Some(
+            Function::RowNumber
+            | Function::Rank
+            | Function::DenseRank
+            | Function::PercentRank
+            | Function::CumeDist,
+        ) => count == 0,
+        Some(Function::Ntile | Function::FirstValue | Function::LastValue) => {
+            count == 1
         }
-        "NTILE" | "FIRST_VALUE" | "LAST_VALUE" => count == 1,
-        "NTH_VALUE" => count == 2,
-        "LAG" | "LEAD" => (1..=3).contains(&count),
+        Some(Function::NthValue) => count == 2,
+        Some(Function::Lag | Function::Lead) => (1..=3).contains(&count),
         _ if aggregate_name(&name) => {
             function_arity(&name, count)?;
             true
@@ -72,7 +79,7 @@ pub(super) fn bind(
                 "Window inputs require a separate query scope for another window",
             ));
         }
-        if matches!(expr, Expr::Wildcard) && name == "COUNT" {
+        if matches!(expr, Expr::Wildcard) && name == Function::Count.name() {
             continue;
         }
         super::bind(expr, executor, fields, true, false)?;
@@ -310,21 +317,21 @@ fn compute(
             let integer = |value: usize| -> SqlResult<Value> {
                 i64::try_from(value).map(Value::Int).map_err(|_| overflow())
             };
-            let value = match name.as_str() {
-                "ROW_NUMBER" => integer(position + 1)?,
-                "RANK" => integer(peer_start[position] + 1)?,
-                "DENSE_RANK" => integer(dense[position])?,
-                "PERCENT_RANK" => Value::Real(if count <= 1 {
+            let value = match Function::of(&name) {
+                Some(Function::RowNumber) => integer(position + 1)?,
+                Some(Function::Rank) => integer(peer_start[position] + 1)?,
+                Some(Function::DenseRank) => integer(dense[position])?,
+                Some(Function::PercentRank) => Value::Real(if count <= 1 {
                     0.0
                 } else {
                     peer_start[position].to_f64_rounded()
                         / (count - 1).to_f64_rounded()
                 }),
-                "CUME_DIST" => Value::Real(
+                Some(Function::CumeDist) => Value::Real(
                     peer_end[position].to_f64_rounded()
                         / count.to_f64_rounded(),
                 ),
-                "NTILE" => {
+                Some(Function::Ntile) => {
                     if values[position][0].is_null() {
                         output[positions[position]] = Value::Null;
                         continue;
@@ -346,7 +353,7 @@ fn compute(
                         remainder + (position - larger) / base + 1
                     })?
                 }
-                "LAG" | "LEAD" => {
+                Some(Function::Lag | Function::Lead) => {
                     let offset = match values[position].get(1) {
                         Some(Value::Null) => {
                             output[positions[position]] = Value::Null;
@@ -356,7 +363,7 @@ fn compute(
                         None => 1,
                     };
                     let target = i128::from(position.to_u64())
-                        + if name == "LEAD" {
+                        + if name == Function::Lead.name() {
                             i128::from(offset)
                         } else {
                             -i128::from(offset)
@@ -367,21 +374,21 @@ fn compute(
                         values[position].get(2).cloned().unwrap_or(Value::Null)
                     }
                 }
-                "FIRST_VALUE" => {
+                Some(Function::FirstValue) => {
                     if start < end {
                         values[start][0].clone()
                     } else {
                         Value::Null
                     }
                 }
-                "LAST_VALUE" => {
+                Some(Function::LastValue) => {
                     if start < end {
                         values[end - 1][0].clone()
                     } else {
                         Value::Null
                     }
                 }
-                "NTH_VALUE" => {
+                Some(Function::NthValue) => {
                     if values[position][1].is_null() {
                         output[positions[position]] = Value::Null;
                         continue;
@@ -509,25 +516,30 @@ impl Running {
             return Ok(());
         }
         self.count += 1;
-        if name == "COUNT" {
+        if name == Function::Count.name() {
             return Ok(());
         }
         self.value = Some(match &self.value {
-            None if name == "AVG" && matches!(value, Value::Int(_)) => {
+            None if name == Function::Avg.name()
+                && matches!(value, Value::Int(_)) =>
+            {
                 Value::Decimal {
                     coefficient: i128::from(super::integer(value)?),
                     scale: 0,
                 }
             }
             None => value.clone(),
-            Some(total) if name == "SUM" || name == "AVG" => {
+            Some(total)
+                if name == Function::Sum.name()
+                    || name == Function::Avg.name() =>
+            {
                 arithmetic(total, value, '+')?
             }
             Some(chosen) => {
                 let compared =
                     compare_values(value, chosen)?.unwrap_or(Ordering::Equal);
-                if (name == "MIN" && compared.is_lt())
-                    || (name == "MAX" && compared.is_gt())
+                if (name == Function::Min.name() && compared.is_lt())
+                    || (name == Function::Max.name() && compared.is_gt())
                 {
                     value.clone()
                 } else {
@@ -535,7 +547,7 @@ impl Running {
                 }
             }
         });
-        if (name == "SUM" || name == "AVG")
+        if (name == Function::Sum.name() || name == Function::Avg.name())
             && !numeric(self.value.as_ref().expect("running value"))
         {
             return Err(err(
@@ -547,7 +559,7 @@ impl Running {
     }
 
     pub(super) fn answer(&self, name: &str) -> SqlResult<Value> {
-        if name == "COUNT" {
+        if name == Function::Count.name() {
             return i64::try_from(self.count)
                 .map(Value::Int)
                 .map_err(|_| overflow());
@@ -555,7 +567,7 @@ impl Running {
         let Some(value) = &self.value else {
             return Ok(Value::Null);
         };
-        if name != "AVG" {
+        if name != Function::Avg.name() {
             return Ok(value.clone());
         }
         match value {

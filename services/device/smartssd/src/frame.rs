@@ -1,9 +1,11 @@
-use crate::consts::subring::HEADER;
 use core::slice;
+
 use wasm_direct_core::{
     primitive::{SplitPrimitive, U64Primitive, UnsignedPrimitive},
     subring::{Arena, DeviceBuffer, Entry, RingError, SubRing},
 };
+
+use crate::consts::subring::HEADER;
 
 /// One exclusively owned command and payload allocation.
 pub struct Frame {

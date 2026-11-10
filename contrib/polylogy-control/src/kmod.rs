@@ -39,7 +39,7 @@ fn autoprobe_path(config: &Config) -> String {
 
 /// Reads PCI automatic probing.
 pub async fn autoprobe(config: &Config) -> Result<bool> {
-    Ok(attr::text(&autoprobe_path(config)).await? != "0")
+    attr::flag(&autoprobe_path(config)).await
 }
 
 /// Sets PCI automatic probing and reads it back.

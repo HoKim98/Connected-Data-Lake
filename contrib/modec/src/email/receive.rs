@@ -1,8 +1,10 @@
 //! Receive pages kept until their requests enter the durable inbox.
 
-use super::*;
 use alloc::collections::VecDeque;
+
 use wasm_direct_core::error::Error;
+
+use super::*;
 
 #[derive(Default)]
 pub(super) struct Receiving {
@@ -67,7 +69,7 @@ impl Email {
                 let page = self
                     .client
                     .query_page(
-                        "Email",
+                        Kind::Email,
                         json!({
                             "inMailbox":self.client.inbox,
                             "after":self.binding.received_after,
@@ -115,7 +117,7 @@ impl Email {
                 receiving.ids.pop_front();
                 continue;
             }
-            let email = match self.client.get("Email", id).await {
+            let email = match self.client.get(Kind::Email, id).await {
                 Ok(email) => email,
                 // A message can be removed after the query completes.
                 Err(cause) if *cause.kind() == ErrorKind::NotFound => {

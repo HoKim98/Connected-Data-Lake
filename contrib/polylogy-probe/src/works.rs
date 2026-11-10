@@ -158,7 +158,7 @@ pub async fn discover() -> Result<()> {
 /// `observe`: the raw observation the fragment comes from.
 #[export(namespace = "polylogy-probe", name = "observe")]
 pub async fn observe() -> Result<()> {
-    let _ = request().await?;
+    request().await?;
     write_stdout(&discover::observe().await?).await
 }
 

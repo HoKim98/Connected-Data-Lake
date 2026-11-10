@@ -2,13 +2,15 @@
 //! A resident Host retains the workers after its initiating request returns.
 
 use alloc::{rc::Rc, string::String};
-use anyhow::{Context, Result, ensure};
 use core::cell::{Cell, RefCell};
+
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Bindings, Control, Handler, Service};
 use crate::{audio::Port, channel::Identity, model, process};
+
+use super::{Bindings, Control, Handler, Service};
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -95,12 +97,12 @@ impl<P: Port, Q: Port> Host<P, Q> {
 }
 
 #[cfg(any(
-    windows,
-    target_os = "macos",
     all(
-        target_os = "linux",
-        not(any(target_arch = "powerpc", target_arch = "powerpc64"))
-    )
+        not(any(target_arch = "powerpc", target_arch = "powerpc64")),
+        target_os = "linux"
+    ),
+    target_os = "macos",
+    windows
 ))]
 impl Host<crate::audio::Serial, crate::audio::Serial> {
     pub async fn open(
@@ -128,7 +130,11 @@ impl Host<crate::audio::Serial, crate::audio::Serial> {
         let pcm = match Serial::open(&prepared.audio).await {
             Ok(pcm) => pcm,
             Err(error) => {
-                let _ = at.close().await;
+                if let Err(error) = at.close().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close the AT port: {error}"
+                    );
+                }
                 return Err(error);
             }
         };

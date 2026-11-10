@@ -18,7 +18,7 @@ use wasm_direct_example_web_block_websocket_guest::{
     BLOCK, MAX_MESSAGE, Storage, execute,
 };
 
-use crate::consts::IMAGE_BYTES;
+use self::consts::IMAGE_BYTES;
 
 mod consts;
 
@@ -148,7 +148,7 @@ fn main() -> ::core::result::Result<(), Box<dyn std::error::Error>> {
     let disk = OpenOptions::new()
         .read(true)
         .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(consts::O_NOFOLLOW)
         .open(file)?;
     let block = u64::try_from(BLOCK)?;
     let meta = disk.metadata()?;

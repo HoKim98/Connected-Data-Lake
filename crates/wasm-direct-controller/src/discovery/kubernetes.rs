@@ -65,45 +65,43 @@ fn home(settings: &Settings) -> Result<Option<PathBuf>> {
     if let Some(home) = settings.environment.home.as_deref() {
         return PathBuf::try_from(home.replace('\\', "/")).map(Some);
     }
-    #[cfg(windows)]
-    {
-        use core::ptr;
-        use windows_sys::Win32::{
-            System::Com::CoTaskMemFree,
-            UI::Shell::{
-                FOLDERID_Profile, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-            },
-        };
-        let mut value = ptr::null_mut();
-        // SAFETY: Windows owns the terminated profile path until freed here.
-        let status = unsafe {
-            SHGetKnownFolderPath(
-                &FOLDERID_Profile,
-                KF_FLAG_DEFAULT as u32,
-                ptr::null_mut(),
-                &mut value,
-            )
-        };
-        if status < 0 {
-            return Err(wasm_direct_core::error::Error::from_raw_os_error(
-                status,
-            ));
-        }
-        let path = unsafe {
-            let mut length = 0;
-            while *value.add(length) != 0 {
-                length += 1;
+    cfg_select! {
+        windows => {
+            use core::ptr;
+            use windows_sys::Win32::{
+                System::Com::CoTaskMemFree,
+                UI::Shell::{
+                    FOLDERID_Profile, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+                },
+            };
+            let mut value = ptr::null_mut();
+            // SAFETY: Windows owns the terminated profile path until freed here.
+            let status = unsafe {
+                SHGetKnownFolderPath(
+                    &FOLDERID_Profile,
+                    KF_FLAG_DEFAULT as u32,
+                    ptr::null_mut(),
+                    &mut value,
+                )
+            };
+            if status < 0 {
+                return Err(wasm_direct_core::error::Error::from_raw_os_error(
+                    status,
+                ));
             }
-            let path =
-                String::from_utf16(core::slice::from_raw_parts(value, length));
-            CoTaskMemFree(value.cast());
-            path.map_err(|_| ErrorKind::InvalidData)?
-        };
-        PathBuf::try_from(path.replace('\\', "/")).map(Some)
-    }
-    #[cfg(not(windows))]
-    {
-        Ok(None)
+            let path = unsafe {
+                let mut length = 0;
+                while *value.add(length) != 0 {
+                    length += 1;
+                }
+                let path =
+                    String::from_utf16(core::slice::from_raw_parts(value, length));
+                CoTaskMemFree(value.cast());
+                path.map_err(|_| ErrorKind::InvalidData)?
+            };
+            PathBuf::try_from(path.replace('\\', "/")).map(Some)
+        }
+        _ => Ok(None),
     }
 }
 

@@ -19,6 +19,12 @@
 mod consts;
 mod write;
 
+use ::std::{
+    cell::RefCell,
+    io::Write,
+    process::{Command, Stdio},
+};
+
 use ::polytime_core::{
     Result,
     backend::{Backend, Compile},
@@ -26,11 +32,6 @@ use ::polytime_core::{
     ir::{Instruction, Program},
 };
 use ::polytime_frontend_llvm::LlvmFrontend;
-use ::std::{
-    cell::RefCell,
-    io::Write,
-    process::{Command, Stdio},
-};
 use ::wasm_direct_core::error::bail;
 
 use self::consts::{CLANG, FLAGS};

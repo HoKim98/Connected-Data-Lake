@@ -14,11 +14,10 @@ use core::{
     cell::UnsafeCell,
     fmt,
     pin::Pin,
+    ptr,
     task::{Context, Poll},
 };
 
-use self::iocp::{Entry, Operation};
-use core::ptr;
 use futures::Stream;
 use slab::Slab;
 use windows_sys::Win32::{
@@ -42,6 +41,8 @@ use crate::{
     result::Result,
     runtime::{WorkHandle, WorkId, WorkModule},
 };
+
+use self::iocp::{Entry, Operation};
 
 #[thread_local]
 static ID: UnsafeCell<WorkId> = Default::default();
@@ -392,6 +393,7 @@ impl LocalSubmissionQueue {
     }
 
     fn wait(&mut self, want: usize) {
+        let running = self.num_running;
         while let Some(&(deadline, key)) = self.timers.first() {
             if deadline > iocp::now() {
                 break;
@@ -431,7 +433,12 @@ impl LocalSubmissionQueue {
         } else {
             self.rt
         };
-        let timeout = if self.is_empty() { 0 } else { timeout };
+        // A completion inside this wait has woken its task, which runs first.
+        let timeout = if self.is_empty() || self.num_running < running {
+            0
+        } else {
+            timeout
+        };
         self.poll_port(port, timeout, native);
         drop(direct);
         while let Some(&(deadline, key)) = self.timers.first() {
@@ -465,7 +472,7 @@ impl LocalSubmissionQueue {
             };
             if ret == 0 {
                 if unsafe { GetLastError() } != WAIT_TIMEOUT {
-                    crate::error::unsaid_error(iocp::last_error());
+                    crate::tracing::warn!("{}", iocp::last_error());
                 }
                 break;
             }
@@ -538,7 +545,7 @@ impl LocalSubmissionQueue {
                     continue;
                 }
                 if unsafe { GetLastError() } != WAIT_TIMEOUT {
-                    crate::error::unsaid_error(iocp::last_error());
+                    crate::tracing::warn!("{}", iocp::last_error());
                 }
                 break;
             }

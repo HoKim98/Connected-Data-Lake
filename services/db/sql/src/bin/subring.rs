@@ -2,6 +2,7 @@ use std::{
     io::{self, BufRead, Write},
     path::Path,
 };
+
 use wasm_direct_service_db_sql::transport::{Client, serve};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,76 +30,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .transpose()?
                 .unwrap_or(256);
             let mut client = if args[0] == "host-rdma" {
-                #[cfg(feature = "subring-rdma")]
-                {
-                    let config = wasm_direct_service_db_sql::transport::RdmaConfiguration {
-                        device: args.get(3).ok_or("RDMA requires a device name")?,
-                        port: args.get(4).ok_or("RDMA requires a port")?.parse()?,
-                        gid: args.get(5).ok_or("RDMA requires a GID index")?.parse()?,
-                    };
-                    let nodes = args
-                        .iter()
-                        .find_map(|value| value.strip_prefix("--numa="))
-                        .map(|value| {
-                            value
-                                .split(',')
-                                .map(str::parse::<u16>)
-                                .collect::<Result<Vec<_>, _>>()
-                        })
-                        .transpose()?
-                        .unwrap_or_default();
-                    let mut configurations = vec![config];
-                    for value in args
-                        .iter()
-                        .filter_map(|value| value.strip_prefix("--rdma="))
-                    {
-                        let fields = value.split(':').collect::<Vec<_>>();
-                        if fields.len() != 3 {
-                            return Err(
-                                "RDMA endpoint requires DEVICE:PORT:GID".into(),
-                            );
+                cfg_select! {
+                    feature = "subring-rdma" => {
+                        let config = wasm_direct_service_db_sql::transport::RdmaConfiguration {
+                            device: args.get(3).ok_or("RDMA requires a device name")?,
+                            port: args.get(4).ok_or("RDMA requires a port")?.parse()?,
+                            gid: args.get(5).ok_or("RDMA requires a GID index")?.parse()?,
+                        };
+                        let nodes = args
+                            .iter()
+                            .find_map(|value| value.strip_prefix("--numa="))
+                            .map(|value| {
+                                value
+                                    .split(',')
+                                    .map(str::parse::<u16>)
+                                    .collect::<Result<Vec<_>, _>>()
+                            })
+                            .transpose()?
+                            .unwrap_or_default();
+                        let mut configurations = vec![config];
+                        for value in args
+                            .iter()
+                            .filter_map(|value| value.strip_prefix("--rdma="))
+                        {
+                            let fields = value.split(':').collect::<Vec<_>>();
+                            if fields.len() != 3 {
+                                return Err(
+                                    "RDMA endpoint requires DEVICE:PORT:GID"
+                                        .into(),
+                                );
+                            }
+                            configurations.push(wasm_direct_service_db_sql::transport::RdmaConfiguration {
+                                device: fields[0], port: fields[1].parse()?, gid: fields[2].parse()?,
+                            });
                         }
-                        configurations.push(wasm_direct_service_db_sql::transport::RdmaConfiguration {
-                            device: fields[0], port: fields[1].parse()?, gid: fields[2].parse()?,
-                        });
+                        let mut files = Vec::new();
+                        for value in args
+                            .iter()
+                            .filter_map(|value| value.strip_prefix("--file="))
+                        {
+                            let (name, pathname) = value
+                                .split_once(':')
+                                .ok_or("File endpoint requires NAME:PATH")?;
+                            files.push(wasm_direct_service_db_sql::transport::FileConfiguration { name, path: Path::new(pathname) });
+                        }
+                        let graph = if let Some(pathname) = args
+                            .iter()
+                            .find_map(|value| value.strip_prefix("--polylogy="))
+                        {
+                            let value = serde_json::from_slice(
+                                &std::fs::read(pathname)?,
+                            )?;
+                            Some(serde_json::from_value(value)?)
+                        } else {
+                            None
+                        };
+                        unsafe {
+                            Client::create_rdma_devices(
+                                path,
+                                length,
+                                capacity,
+                                &configurations,
+                                &nodes,
+                                &files,
+                                graph.as_ref(),
+                            )
+                        }?
                     }
-                    let mut files = Vec::new();
-                    for value in args
-                        .iter()
-                        .filter_map(|value| value.strip_prefix("--file="))
-                    {
-                        let (name, pathname) = value
-                            .split_once(':')
-                            .ok_or("File endpoint requires NAME:PATH")?;
-                        files.push(wasm_direct_service_db_sql::transport::FileConfiguration { name, path: Path::new(pathname) });
+                    _ => {
+                        return Err(
+                            "RDMA serving requires the subring-rdma feature"
+                                .into(),
+                        );
                     }
-                    let graph = if let Some(pathname) = args
-                        .iter()
-                        .find_map(|value| value.strip_prefix("--polylogy="))
-                    {
-                        let value =
-                            serde_json::from_slice(&std::fs::read(pathname)?)?;
-                        Some(serde_json::from_value(value)?)
-                    } else {
-                        None
-                    };
-                    unsafe {
-                        Client::create_rdma_devices(
-                            path,
-                            length,
-                            capacity,
-                            &configurations,
-                            &nodes,
-                            &files,
-                            graph.as_ref(),
-                        )
-                    }?
-                }
-                #[cfg(not(feature = "subring-rdma"))]
-                {
-                    return Err(
-                        "RDMA serving requires the subring-rdma feature".into(),
-                    );
                 }
             } else {
                 unsafe { Client::create(path, length, capacity) }?
@@ -180,18 +184,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     output.flush()?;
                     continue;
                 }
-                #[cfg(feature = "subring-rdma")]
-                if profile {
-                    let mut value = serde_json::from_slice::<serde_json::Value>(
-                        response.bytes(),
-                    )?;
-                    value["native_execution"] = client.native_execution();
-                    serde_json::to_writer(&mut output, &value)?;
-                } else {
-                    output.write_all(response.bytes())?;
+                cfg_select! {
+                    feature = "subring-rdma" => {
+                        if profile {
+                            let mut value =
+                                serde_json::from_slice::<serde_json::Value>(
+                                    response.bytes(),
+                                )?;
+                            value["native_execution"] =
+                                client.native_execution();
+                            serde_json::to_writer(&mut output, &value)?;
+                        } else {
+                            output.write_all(response.bytes())?;
+                        }
+                    }
+                    _ => {
+                        output.write_all(response.bytes())?;
+                    }
                 }
-                #[cfg(not(feature = "subring-rdma"))]
-                output.write_all(response.bytes())?;
                 output.write_all(b"\n")?;
                 output.flush()?;
             }

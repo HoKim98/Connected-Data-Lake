@@ -168,7 +168,7 @@ impl<T> BuddyAlloc<T> {
         }
     }
 }
-#[cfg(all(test, feature = "mmap"))]
+#[cfg(all(feature = "mmap", test))]
 mod tests {
     extern crate alloc;
 
@@ -201,7 +201,7 @@ mod tests {
     )]
     #[test]
     fn block_order_refuses_a_non_power_of_two() {
-        let _ = block_order(3);
+        block_order(3);
     }
 
     #[test]

@@ -22,29 +22,14 @@ pub fn milli(text: &str) -> Option<i64> {
         .map_or(text.len(), |(index, _)| index);
     let (number, suffix) = text.split_at(split);
     let (mantissa, mut scale) = decimal(number)?;
-    let mut binary: i64 = 1;
-    match suffix {
-        "" => {}
-        "n" => scale -= 9,
-        "u" => scale -= 6,
-        "m" => scale -= 3,
-        "k" => scale += 3,
-        "M" => scale += 6,
-        "G" => scale += 9,
-        "T" => scale += 12,
-        "P" => scale += 15,
-        "E" => scale += 18,
-        "Ki" => binary = 1 << 10,
-        "Mi" => binary = 1 << 20,
-        "Gi" => binary = 1 << 30,
-        "Ti" => binary = 1 << 40,
-        "Pi" => binary = 1 << 50,
-        "Ei" => binary = 1 << 60,
-        exponent if exponent.starts_with(['e', 'E']) => {
-            scale += exponent[1..].parse::<i32>().ok()?;
+    let (shift, binary) = match Suffix::parse(suffix) {
+        Some(suffix) => suffix.scale(),
+        None if suffix.starts_with(['e', 'E']) => {
+            (suffix[1..].parse::<i32>().ok()?, 1)
         }
-        _ => return None,
-    }
+        None => return None,
+    };
+    scale += shift;
     // thousandths
     scale += 3;
     let mut value = mantissa.checked_mul(binary)?;
@@ -116,4 +101,72 @@ fn decimal(number: &str) -> Option<(i64, i32)> {
     }
     let scale = -i32::try_from(fraction.len()).ok()?;
     Some((if negative { -mantissa } else { mantissa }, scale))
+}
+
+/// The suffix of a quantity: none, an SI prefix or a binary prefix.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Suffix {
+    None,
+    Nano,
+    Micro,
+    Milli,
+    Kilo,
+    Mega,
+    Giga,
+    Tera,
+    Peta,
+    Exa,
+    Kibi,
+    Mebi,
+    Gibi,
+    Tebi,
+    Pebi,
+    Exbi,
+}
+
+impl Suffix {
+    /// The suffix `text` spells.
+    fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "" => Self::None,
+            "n" => Self::Nano,
+            "u" => Self::Micro,
+            "m" => Self::Milli,
+            "k" => Self::Kilo,
+            "M" => Self::Mega,
+            "G" => Self::Giga,
+            "T" => Self::Tera,
+            "P" => Self::Peta,
+            "E" => Self::Exa,
+            "Ki" => Self::Kibi,
+            "Mi" => Self::Mebi,
+            "Gi" => Self::Gibi,
+            "Ti" => Self::Tebi,
+            "Pi" => Self::Pebi,
+            "Ei" => Self::Exbi,
+            _ => return None,
+        })
+    }
+
+    /// The power of ten and the binary factor the suffix scales by.
+    const fn scale(self) -> (i32, i64) {
+        match self {
+            Self::None => (0, 1),
+            Self::Nano => (-9, 1),
+            Self::Micro => (-6, 1),
+            Self::Milli => (-3, 1),
+            Self::Kilo => (3, 1),
+            Self::Mega => (6, 1),
+            Self::Giga => (9, 1),
+            Self::Tera => (12, 1),
+            Self::Peta => (15, 1),
+            Self::Exa => (18, 1),
+            Self::Kibi => (0, 1 << 10),
+            Self::Mebi => (0, 1 << 20),
+            Self::Gibi => (0, 1 << 30),
+            Self::Tebi => (0, 1 << 40),
+            Self::Pebi => (0, 1 << 50),
+            Self::Exbi => (0, 1 << 60),
+        }
+    }
 }

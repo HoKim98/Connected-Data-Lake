@@ -4,6 +4,7 @@ use core::{
     ffi::{c_char, c_void},
     mem, ptr,
 };
+
 use windows_sys::Win32::Networking::WinSock::*;
 
 use crate::{
@@ -54,7 +55,9 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
                 unsafe { WSAGetLastError() }.cast_unsigned(),
             );
             // Close
-            let _ = self.close(socket).await;
+            if let Err(error) = self.close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -89,7 +92,9 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
                 unsafe { WSAGetLastError() }.cast_unsigned(),
             );
             // Close
-            let _ = self.close(socket).await;
+            if let Err(error) = self.close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -144,7 +149,9 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
                 unsafe { WSAGetLastError() }.cast_unsigned(),
             );
             // Close
-            let _ = self.close(socket).await;
+            if let Err(error) = self.close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -187,7 +194,9 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
                 unsafe { WSAGetLastError() }.cast_unsigned(),
             );
             // Close
-            let _ = self.close(socket).await;
+            if let Err(error) = self.close(socket).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 

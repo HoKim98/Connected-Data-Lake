@@ -26,8 +26,16 @@ pub struct NvmeDemo {
 
 impl Drop for NvmeDemo {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Err(error) = self.child.kill() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to kill the demo process: {error}"
+            );
+        }
+        if let Err(error) = self.child.wait() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to wait for the demo process: {error}"
+            );
+        }
     }
 }
 

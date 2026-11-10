@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::string::ToString;
+
 pub use crate::consts::hu_stuff::{
     HU_BROADCAST, HU_FONTSIZE, HU_FONTSTART, HU_INPUTX, HU_MSGHEIGHT,
     HU_MSGTIMEOUT, HU_MSGX, HU_MSGY, HU_TITLEX, HUSTR_1, HUSTR_2, HUSTR_3,
@@ -53,8 +56,6 @@ use crate::v_video::cache_loaded_patch;
 use crate::w_wad::LumpNum;
 use crate::w_wad::WWadState;
 use crate::w_wad::{get_num_for_name, lump_bytes};
-use alloc::string::String;
-use alloc::string::ToString;
 
 pub struct HuStuffState {
     pub plr: PlayerId,

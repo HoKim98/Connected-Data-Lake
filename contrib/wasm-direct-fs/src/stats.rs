@@ -251,5 +251,9 @@ pub(crate) async fn record(
         state.flushed = now;
         state.take()
     };
-    let _ = hand_out(root, batch).await;
+    if let Err(error) = hand_out(root, batch).await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to hand out a statistics batch: {error}"
+        );
+    }
 }

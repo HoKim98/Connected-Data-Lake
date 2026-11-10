@@ -79,6 +79,7 @@ pub(crate) mod capture {
 
 pub(crate) mod identity {
     use core::ptr;
+
     use kernel::bindings;
     use kernel::ffi::c_int;
 

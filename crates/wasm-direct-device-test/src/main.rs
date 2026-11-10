@@ -24,7 +24,7 @@ use wasm_direct_core::{
     },
 };
 
-use crate::consts::{
+use self::consts::{
     BATCH_SIZES, DEFAULT_DURATION_SEC, DEFAULT_NSID, DEFAULT_QUEUE_SIZE,
     GREETING,
 };

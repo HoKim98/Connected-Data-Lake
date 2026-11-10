@@ -7,7 +7,6 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::net::SocketAddr;
 
-pub use crate::consts::wire::{ERROR, GENERIC_EVENT, REPLY};
 use wasm_direct_core::{
     builtins,
     error::{bail, error},
@@ -16,6 +15,8 @@ use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
+
+pub use crate::consts::wire::{ERROR, GENERIC_EVENT, REPLY};
 
 /// One X11 visual of the chosen screen.
 #[derive(Copy, Clone, Debug)]
@@ -529,7 +530,9 @@ fn parse_setup(body: &[u8], screen: u32) -> Result<Setup> {
 /// Closes an X11 socket descriptor through the host call.
 #[inline]
 pub async fn close_socket(fd: RawFd) {
-    let _ = builtins::pipe::close(fd).await; // ignore errors
+    if let Err(error) = builtins::pipe::close(fd).await {
+        ::wasm_direct_core::tracing::warn!("failed to close a socket: {error}");
+    } // ignore errors
 }
 
 /// Answers one console line for an X11 error packet.

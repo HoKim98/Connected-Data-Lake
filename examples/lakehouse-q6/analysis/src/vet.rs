@@ -881,12 +881,12 @@ fn vet_capture_typed_scalars(
     dossier_root: &Path,
 ) -> Result<()> {
     let expected_paths = if capture_campaign(rows.len())? == BATCH_CAMPAIGN {
-        ["A-compute-pulls-data", "B-wasm-serial", "C-wasm-batch"].as_slice()
+        [Lane::ComputePullsData, Lane::WasmSerial, Lane::WasmBatch].as_slice()
     } else {
-        ["A-compute-pulls-data", "C-wasm-edma"].as_slice()
+        [Lane::ComputePullsData, Lane::WasmEdma].as_slice()
     }
     .iter()
-    .map(|path| (*path).to_owned())
+    .map(|lane| lane.name().to_owned())
     .collect::<BTreeSet<_>>();
     let mut all_scalar: Option<i64> = None;
     let mut practical = ::std::collections::BTreeMap::<
@@ -953,7 +953,7 @@ pub fn capture_round_coverage(
     let declared = capture
         .rounds
         .iter()
-        .filter(|(_, round)| round.phase == "measurement")
+        .filter(|(_, round)| round.phase == Phase::Measurement.name())
         .map(|(id, _)| id.clone())
         .collect::<BTreeSet<_>>();
     ensure!(
@@ -1129,7 +1129,7 @@ fn invocation_round_filenames(capture: &CaptureInfo) -> BTreeSet<String> {
     capture
         .rounds
         .iter()
-        .filter(|(_, round)| round.phase == "measurement")
+        .filter(|(_, round)| round.phase == Phase::Measurement.name())
         .map(|(id, _)| format!("{id}.json"))
         .collect()
 }
@@ -1280,7 +1280,7 @@ fn raw_identity(
         "raw round reference"
     );
     ensure!(
-        capture_round.phase == "measurement",
+        capture_round.phase == Phase::Measurement.name(),
         "raw record references a non-measurement capture round"
     );
     let runtime = req_f64(raw, "/round/experiment_runtime_seconds")?;
@@ -1403,11 +1403,12 @@ fn placement_and_network(
             && endpoint_host(result)? == storage_ip,
         "endpoint is the direct storage PodIP"
     );
-    let expected_active = if req_str(raw, "/path")? == "A-compute-pulls-data" {
-        s3
-    } else {
-        result
-    };
+    let expected_active =
+        if req_str(raw, "/path")? == Lane::ComputePullsData.name() {
+            s3
+        } else {
+            result
+        };
     eq_str(raw, "/network/active_endpoint", expected_active)?;
     eq_str(raw, "/network/client_socket_peer_ip", storage_ip)?;
     eq_str(raw, "/network/server_observed_peer_ip", client_ip)?;
@@ -1605,8 +1606,8 @@ fn plan_and_operation(
     } else {
         *fixed_common_operation = Some(common_operation);
     }
-    match row.path.as_str() {
-        "A-compute-pulls-data" => {
+    match Lane::of(&row.path) {
+        Some(Lane::ComputePullsData) => {
             ensure!(
                 value_at(raw, "/operation/max_in_flight_depth")?.is_null(),
                 "A depth must be null"
@@ -1630,8 +1631,8 @@ fn plan_and_operation(
                 );
             }
         }
-        "B-wasm-serial" | "C-wasm-batch" | "C-wasm-edma" => {
-            let depth = if row.path == "B-wasm-serial" { 1 } else { 8 };
+        Some(lane @ (Lane::WasmSerial | Lane::WasmBatch | Lane::WasmEdma)) => {
+            let depth = if lane == Lane::WasmSerial { 1 } else { 8 };
             ensure!(
                 req_u64(raw, "/operation/max_in_flight_depth")? == depth,
                 "B/C depth"
@@ -1668,7 +1669,7 @@ fn plan_and_operation(
                 *fixed_bc_operation = Some(operation);
             }
         }
-        _ => bail!("unknown path"),
+        None => bail!("unknown path"),
     }
     ensure!(
         !req_str(raw, "/observation/process_instance_id")?.is_empty(),
@@ -1792,7 +1793,7 @@ fn warmup_matches(
             && measurement_end < completed,
         "warm-up measurement/process ordering"
     );
-    if row.path == "A-compute-pulls-data" {
+    if row.path == Lane::ComputePullsData.name() {
         for pointer in [
             "/result_return_scalar_only",
             "/trace_collected_after_boundary",
@@ -1861,7 +1862,7 @@ fn vet_flow_dossier(
     let result_return =
         endpoint_socket(req_str(raw, "/network/result_return_endpoint")?)
             .context("flow endpoint takes a literal IP:port")?;
-    let expected = if row.path == "A-compute-pulls-data" {
+    let expected = if row.path == Lane::ComputePullsData.name() {
         vec![("s3", s3)]
     } else {
         vec![("s3-planning", s3), ("result-return", result_return)]
@@ -2372,4 +2373,51 @@ fn empty_array(value: &Value, pointer: &str) -> Result<()> {
         "{pointer} takes an empty value"
     );
     Ok(())
+}
+
+/// A measured path of the analysis.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Lane {
+    ComputePullsData,
+    WasmSerial,
+    WasmBatch,
+    WasmEdma,
+}
+
+impl Lane {
+    /// The path `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "A-compute-pulls-data" => Some(Self::ComputePullsData),
+            "B-wasm-serial" => Some(Self::WasmSerial),
+            "C-wasm-batch" => Some(Self::WasmBatch),
+            "C-wasm-edma" => Some(Self::WasmEdma),
+            _ => None,
+        }
+    }
+
+    /// The name of the path.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::ComputePullsData => "A-compute-pulls-data",
+            Self::WasmSerial => "B-wasm-serial",
+            Self::WasmBatch => "C-wasm-batch",
+            Self::WasmEdma => "C-wasm-edma",
+        }
+    }
+}
+
+/// The phase of a capture round the analysis reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Phase {
+    Measurement,
+}
+
+impl Phase {
+    /// The text of the phase.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Measurement => "measurement",
+        }
+    }
 }

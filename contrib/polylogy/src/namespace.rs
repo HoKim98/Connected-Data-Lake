@@ -704,7 +704,11 @@ impl Namespace {
                 },
             )),
             Err(failure) => {
-                let _ = pod.delete(config).await;
+                if let Err(error) = pod.delete(config).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to delete a pod: {error}"
+                    );
+                }
                 Err(failure)
             }
         }
@@ -1061,35 +1065,35 @@ cfg_select! {
                 }
             }
         }
-
-        /// Returns at once: a runtime build releases every dropped claim
-        /// before its `drop` ends.
-        pub async fn return_dropped() {}
     }
     _ => {
         /// The releases of the claims dropped since the last
         /// [`return_dropped`], in the order they were dropped.
         static DROPPED: ::spin::Mutex<Vec<(Owner, String)>> =
             ::spin::Mutex::new(Vec::new());
+    }
+}
 
-        /// Returns the devices of every claim dropped since the last call,
-        /// in the order they were dropped, on the runtime that awaits it.
-        ///
-        /// A `drop` holds no runtime: an eDMA completes an operation when
-        /// the runtime driving the work turns, so the release a `drop` hands
-        /// over waits here for the work to await it, and every work awaits
-        /// this before it answers.
-        pub async fn return_dropped() {
-            loop {
-                let next = {
-                    let mut dropped = DROPPED.lock();
-                    (!dropped.is_empty()).then(|| dropped.remove(0))
-                };
-                let Some((owner, lease)) = next else {
-                    return;
-                };
-                release_reported(owner, lease).await;
-            }
-        }
+/// Returns the devices of every claim dropped since the last call, in the
+/// order they were dropped, on the runtime that awaits it.
+///
+/// A `drop` holds no runtime: an eDMA completes an operation when the runtime
+/// driving the work turns, so the release a `drop` hands over waits here for
+/// the work to await it, and every work awaits this before it answers. A
+/// runtime build releases every dropped claim before its `drop` ends, so this
+/// returns at once.
+pub async fn return_dropped() {
+    cfg_select! {
+        feature = "runtime" => {}
+        _ => loop {
+            let next = {
+                let mut dropped = DROPPED.lock();
+                (!dropped.is_empty()).then(|| dropped.remove(0))
+            };
+            let Some((owner, lease)) = next else {
+                return;
+            };
+            release_reported(owner, lease).await;
+        },
     }
 }

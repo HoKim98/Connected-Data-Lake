@@ -64,6 +64,7 @@ use ::core::{
     mem::take,
     sync::atomic::{AtomicBool, Ordering},
 };
+
 use ::pollster::block_on;
 use ::polytime_core::{
     Result,
@@ -85,7 +86,10 @@ use ::wgpu::{
     util::{BufferInitDescriptor, DeviceExt},
 };
 
-use crate::consts::{DEMANDS, PRELUDE, SPELLS, STORAGE, VERTEX};
+use self::consts::{DEMANDS, PRELUDE, SPELLS, STORAGE, VERTEX};
+
+/// The tags of the parameters and of the results of a function.
+type Signature = (Vec<Tag>, Vec<Tag>);
 
 /// The Machine of WGSL; `Vec::<u8>::from(&machine)` answers the module it
 /// writes.
@@ -108,24 +112,46 @@ pub struct ShaderMachine {
     globals: Vec<Value>,
 }
 
-/// The WGSL function of one record. A tag names the WGSL type of a value:
-/// `i` a `u32`, `l` a `vec2<u32>` and `f` an `f32`.
+/// The WGSL function of one record.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Function {
     /// The tags of the parameters and of the results.
-    signature: (String, String),
+    signature: Signature,
     /// The register of each parameter.
     parameters: Vec<String>,
     /// The registers the body names, each by its tag and number.
-    registers: BTreeSet<(char, u32)>,
+    registers: BTreeSet<(Tag, u32)>,
     /// The label of the first case.
     entry: u32,
     /// The statements of the cases, the head of the first case aside.
     body: String,
     /// The signature of each record the body calls, by ordinal.
-    calls: BTreeMap<u32, (String, String)>,
+    calls: BTreeMap<u32, Signature>,
     /// The signatures the body calls through a register.
-    indirect: BTreeSet<(String, String)>,
+    indirect: BTreeSet<Signature>,
+}
+
+/// The WGSL type of a value, which the names of the module spell as one
+/// letter.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Tag {
+    /// An `f32`, spelled `f`.
+    F32,
+    /// A `u32`, spelled `i`.
+    I32,
+    /// A `vec2<u32>` of the low and high words, spelled `l`.
+    I64,
+}
+
+impl Tag {
+    /// Answers the letter that spells the tag.
+    const fn letter(self) -> char {
+        match self {
+            Self::F32 => 'f',
+            Self::I32 => 'i',
+            Self::I64 => 'l',
+        }
+    }
 }
 
 /// Answers the WGSL module of every function the machine closes.
@@ -151,17 +177,17 @@ impl TryFrom<&ShaderMachine> for String {
         };
         let mut coordinates = ["p.uv.x", "p.uv.y"].into_iter();
         let passed: Vec<_> = parameters
-            .chars()
+            .iter()
             .map(|tag| match tag {
-                'f' => coordinates.next().unwrap_or("0.0"),
-                'l' => "vec2(0u)",
-                _ => "0u",
+                Tag::F32 => coordinates.next().unwrap_or("0.0"),
+                Tag::I32 => "0u",
+                Tag::I64 => "vec2(0u)",
             })
             .collect();
         let call = format!("r{record}({})", passed.join(", "));
-        let (call, color) = match results.as_str() {
-            "f" => (format!("let t = {call};"), "vec4(vec3(t.v0), 1.0)"),
-            "" => (
+        let (call, color) = match results.as_slice() {
+            [Tag::F32] => (format!("let t = {call};"), "vec4(vec3(t.v0), 1.0)"),
+            [] => (
                 format!("{call};"),
                 "bitcast<vec4<f32>>(vec4(state[0], state[1], state[2], state[3]))",
             ),
@@ -325,7 +351,7 @@ impl ShaderMachine {
     fn reg(&mut self, register: Register) -> Result<String> {
         let tag = self::tag(register.ty)?;
         self.text.registers.insert((tag, register.index));
-        Ok(format!("v{tag}{}", register.index))
+        Ok(format!("v{}{}", tag.letter(), register.index))
     }
 
     /// Answers the words of the state where the globals and the exchange
@@ -388,8 +414,12 @@ impl ShaderMachine {
         }
         for signature in indirect {
             let (parameters, results) = signature;
-            let head = self::head(&format!("i{parameters}"), results);
-            text += &format!("fn d{parameters}_{results}{head} {{\n");
+            let selector: Vec<_> =
+                once(Tag::I32).chain(parameters.iter().copied()).collect();
+            let head = self::head(&selector, results);
+            let (passes, spelled) =
+                (self::spell(parameters), self::spell(results));
+            text += &format!("fn d{passes}_{spelled}{head} {{\n");
             text += "  switch p0 {\n";
             let passed: Vec<String> =
                 (1..=parameters.len()).map(|k| format!("p{k}")).collect();
@@ -417,9 +447,9 @@ impl ShaderMachine {
             let (parameters, results) = &function.signature;
             let at = |k: usize| format!("EXCHANGE + {}u", 2 + 2 * k);
             let passed: Vec<String> = parameters
-                .chars()
+                .iter()
                 .enumerate()
-                .map(|(k, tag)| self::words(tag, &at(k)))
+                .map(|(k, &tag)| self::words(tag, &at(k)))
                 .collect();
             let call = format!("r{record}({})", passed.join(", "));
             text += &format!("    case {record}u: {{\n");
@@ -427,7 +457,7 @@ impl ShaderMachine {
                 text += &format!("      {call};\n");
             } else {
                 text += &format!("      let t = {call};\n");
-                for (k, tag) in results.chars().enumerate() {
+                for (k, &tag) in results.iter().enumerate() {
                     let value = format!("t.v{k}");
                     let line = self::write_words(tag, &at(k), &value);
                     text += &format!("      {line}\n");
@@ -439,11 +469,11 @@ impl ShaderMachine {
         text += "  state[EXCHANGE] = select(0u, 1u, stopped);\n}\n";
         for results in answers.into_iter().filter(|each| !each.is_empty()) {
             let members: Vec<String> = results
-                .chars()
+                .iter()
                 .enumerate()
-                .map(|(k, tag)| format!("v{k}: {}", self::spelled(tag)))
+                .map(|(k, &tag)| format!("v{k}: {}", self::spelled(tag)))
                 .collect();
-            let members = members.join(", ");
+            let (members, results) = (members.join(", "), self::spell(results));
             text += &format!("struct S{results} {{ {members} }}\n");
         }
         text
@@ -458,8 +488,8 @@ fn function(record: u32, function: &Function) -> String {
     let head = self::head(parameters, results);
     let mut text = format!("fn r{record}{head} {{\n");
     for &(tag, index) in &function.registers {
-        let ty = self::spelled(tag);
-        text += &format!("  var v{tag}{index}: {ty};\n");
+        let (letter, ty) = (tag.letter(), self::spelled(tag));
+        text += &format!("  var v{letter}{index}: {ty};\n");
     }
     let (entry, body) = (function.entry, &function.body);
     text += &format!("  var b = {entry}u;\n");
@@ -486,80 +516,86 @@ fn function(record: u32, function: &Function) -> String {
 
 /// Answers the head of a function after its name: the parameters `p0`,
 /// `p1` and on of the tags `parameters`, and the structure of `results`.
-fn head(parameters: &str, results: &str) -> String {
+fn head(parameters: &[Tag], results: &[Tag]) -> String {
     let parameters: Vec<String> = parameters
-        .chars()
+        .iter()
         .enumerate()
-        .map(|(k, tag)| format!("p{k}: {}", self::spelled(tag)))
+        .map(|(k, &tag)| format!("p{k}: {}", self::spelled(tag)))
         .collect();
     let parameters = parameters.join(", ");
     if results.is_empty() {
         format!("({parameters})")
     } else {
-        format!("({parameters}) -> S{results}")
+        format!("({parameters}) -> S{}", self::spell(results))
     }
 }
 
 /// Answers the text after `return` where a function answering `results`
 /// stops: the zero structure of its results, or the empty text for zero
 /// results.
-fn zeros(results: &str) -> String {
+fn zeros(results: &[Tag]) -> String {
     if results.is_empty() {
         String::new()
     } else {
-        format!(" S{results}()")
+        format!(" S{}()", self::spell(results))
     }
 }
 
 /// Answers the tag of `ty`.
-fn tag(ty: Type) -> Result<char> {
+fn tag(ty: Type) -> Result<Tag> {
     match ty {
-        Type::I32 => Ok('i'),
-        Type::I64 => Ok('l'),
-        Type::F32 => Ok('f'),
+        Type::I32 => Ok(Tag::I32),
+        Type::I64 => Ok(Tag::I64),
+        Type::F32 => Ok(Tag::F32),
         Type::F64 => bail!(Unsupported, "64-bit floats lie outside WGSL"),
     }
 }
 
 /// Answers the tags of `types`.
-fn tags(types: impl IntoIterator<Item = Type>) -> Result<String> {
+fn tags(types: impl IntoIterator<Item = Type>) -> Result<Vec<Tag>> {
     types.into_iter().map(self::tag).collect()
 }
 
+/// Answers the letters of `tags`, which name the dispatch and the structure
+/// of a signature.
+fn spell(tags: &[Tag]) -> String {
+    tags.iter().map(|tag| tag.letter()).collect()
+}
+
 /// Answers the tags of the parameters and of the results of `record`.
-fn signature(record: &Record) -> Result<(String, String)> {
+fn signature(record: &Record) -> Result<Signature> {
     let parameters = record.parameters.iter().map(|each| each.ty);
     let results = record.results.iter().copied();
     Ok((self::tags(parameters)?, self::tags(results)?))
 }
 
 /// Answers the WGSL type of `tag`.
-fn spelled(tag: char) -> &'static str {
+fn spelled(tag: Tag) -> &'static str {
     match tag {
-        'l' => "vec2<u32>",
-        'f' => "f32",
-        _ => "u32",
+        Tag::F32 => "f32",
+        Tag::I32 => "u32",
+        Tag::I64 => "vec2<u32>",
     }
 }
 
 /// Answers the value of `tag` the words of the state from `at` hold.
-fn words(tag: char, at: &str) -> String {
+fn words(tag: Tag, at: &str) -> String {
     match tag {
-        'l' => format!("vec2(state[{at}], state[{at} + 1u])"),
-        'f' => format!("bitcast<f32>(state[{at}])"),
-        _ => format!("state[{at}]"),
+        Tag::F32 => format!("bitcast<f32>(state[{at}])"),
+        Tag::I32 => format!("state[{at}]"),
+        Tag::I64 => format!("vec2(state[{at}], state[{at} + 1u])"),
     }
 }
 
 /// Answers the statement writing `value` of `tag` into the words of the
 /// state from `at`.
-fn write_words(tag: char, at: &str, value: &str) -> String {
+fn write_words(tag: Tag, at: &str, value: &str) -> String {
     match tag {
-        'l' => {
+        Tag::F32 => format!("state[{at}] = bitcast<u32>({value});"),
+        Tag::I32 => format!("state[{at}] = {value};"),
+        Tag::I64 => {
             format!("state[{at}] = {value}.x; state[{at} + 1u] = {value}.y;")
         }
-        'f' => format!("state[{at}] = bitcast<u32>({value});"),
-        _ => format!("state[{at}] = {value};"),
     }
 }
 

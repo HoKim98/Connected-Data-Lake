@@ -21,10 +21,14 @@ pub(super) const REGISTRY_PATH_UNITS: usize = 32768;
 pub(super) const RUNTIME_KEYS: [&str; 2] =
     [r"SOFTWARE\WOW6432Node\WinFsp", r"SOFTWARE\WinFsp"];
 pub(super) const RUNTIME_DIRECTORY: &str = "InstallDir";
-#[cfg(target_arch = "aarch64")]
-pub(super) const RUNTIME_LIBRARY: &str = r"\bin\winfsp-a64.dll";
-#[cfg(not(target_arch = "aarch64"))]
-pub(super) const RUNTIME_LIBRARY: &str = r"\bin\winfsp-x64.dll";
+cfg_select! {
+    target_arch = "aarch64" => {
+        pub(super) const RUNTIME_LIBRARY: &str = r"\bin\winfsp-a64.dll";
+    }
+    _ => {
+        pub(super) const RUNTIME_LIBRARY: &str = r"\bin\winfsp-x64.dll";
+    }
+}
 pub(super) const FILESYSTEM_NAME: &str = "wasm-direct-fs";
 pub(super) const CONTROL_INTERVAL: Duration = Duration::from_secs(1);
 

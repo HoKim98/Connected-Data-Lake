@@ -40,8 +40,9 @@ pub fn node_ready_at(
     let Some(node) = store.find("nodes", "", name) else {
         return false;
     };
-    let ready = json::condition(node, "Ready")
-        .is_some_and(|c| json::text(c, &["status"]) == "True");
+    let ready = json::condition(node, "Ready").is_some_and(|c| {
+        json::text(c, &["status"]) == json::ConditionStatus::True.name()
+    });
     ready
         && heartbeat(store, node)
             .is_some_and(|beat| beat.secs_until(now) <= grace_secs)
@@ -52,7 +53,9 @@ pub fn node_ready(store: &Store, name: &str) -> bool {
     store
         .find("nodes", "", name)
         .and_then(|node| json::condition(node, "Ready"))
-        .is_some_and(|c| json::text(c, &["status"]) == "True")
+        .is_some_and(|c| {
+            json::text(c, &["status"]) == json::ConditionStatus::True.name()
+        })
 }
 
 fn taint(key: &str, effect: &str, now: &str) -> Value {

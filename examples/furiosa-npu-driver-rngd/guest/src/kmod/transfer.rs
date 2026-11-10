@@ -20,15 +20,16 @@ use core::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
 
+use kernel::alloc::KVVec;
+use kernel::bindings;
+use kernel::prelude::*;
+
 use crate::consts::transfer::{
     CONTROL_REGISTER, DIRECT_DMA_CHUNK, DIRECT_DMA_MINIMUM,
     DIRECT_DOWNLOAD_MINIMUM, DMA_CHUNK, DMA_TIMEOUT_MS, DMA_TIMEOUT_NS,
     REGION_REUSE_BYTES, REGION_SLOTS, STATUS_REGISTER, USER_BOUNCE_CHUNK,
     VECTORS,
 };
-use kernel::alloc::KVVec;
-use kernel::bindings;
-use kernel::prelude::*;
 
 unsafe extern "C" {
     fn dma_alloc_attrs(

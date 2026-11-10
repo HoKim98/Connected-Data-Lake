@@ -8,13 +8,14 @@ use alloc::{
 };
 use core::{cmp::Ordering, fmt};
 
+use serde::{Deserialize, Serialize};
+use wasm_direct_core::{error::bail, result::Result};
+
 pub use crate::consts::snmp::ber::{
     COUNTER32, COUNTER64, END_OF_MIB_VIEW, GAUGE32, INTEGER, IP_ADDRESS,
     NO_SUCH_INSTANCE, NO_SUCH_OBJECT, NULL, OBJECT_IDENTIFIER, OCTET_STRING,
     OPAQUE, SEQUENCE, TIMETICKS,
 };
-use serde::{Deserialize, Serialize};
-use wasm_direct_core::{error::bail, result::Result};
 
 /// An object identifier.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

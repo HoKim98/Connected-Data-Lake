@@ -17,9 +17,10 @@
 //! the record, and the polylogy class names the attributes a lease
 //! snapshots.
 
-use crate::consts::record::{BUSY, INVALID, SLOT_BYTES};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::consts::record::{BUSY, INVALID, SLOT_BYTES};
 
 /// One line of `key=value` words rendered into a sysfs page.
 pub(crate) struct Text<'a> {
@@ -194,7 +195,9 @@ pub(crate) fn store_firmware_slots(
 /// Forgets a function's record when its management device leaves.
 pub(crate) fn forget(chip: u32) {
     if let Some(slots) = SLOTS.get(chip) {
-        let _ = slots.with(|(_, length)| *length = 0);
+        if let Err(code) = slots.with(|(_, length)| *length = 0) {
+            kernel::pr_warn!("record: npu{chip} kept its record: {code}\n");
+        }
     }
 }
 

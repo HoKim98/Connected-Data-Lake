@@ -1,26 +1,25 @@
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+pub use crate::consts::p_ceilng::{CEILSPEED, MAXCEILINGS};
 use crate::game_state::GameState;
 use crate::m_fixed::FRACUNIT;
 use crate::p_floor::ResultE;
 use crate::p_floor::move_plane;
-use crate::p_setup::PSetupState;
-use crate::p_spec::{Direction, Plane};
-use crate::p_tick::PTickState;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
 use crate::p_mobj::SectorSpecial;
 use crate::p_mobj::ThinkerFn;
 use crate::p_setup::LineId;
+use crate::p_setup::PSetupState;
 use crate::p_spec::Ceiling;
 use crate::p_spec::find_highest_ceiling_surrounding;
 use crate::p_spec::sectors_with_line_tag;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
-
-pub use crate::consts::p_ceilng::{CEILSPEED, MAXCEILINGS};
+use crate::p_spec::{Direction, Plane};
+use crate::p_tick::PTickState;
 use crate::p_tick::ThinkerId;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
+use crate::p_tick::add_thinker;
+use crate::p_tick::remove_thinker;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;

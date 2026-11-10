@@ -3,8 +3,163 @@
 /// The lowercase hexadecimal digits, indexed by nibble.
 pub(crate) const HEX: &[u8; 16] = b"0123456789abcdef";
 
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const _SC_PAGESIZE: i32 = cfg_select! {
+    target_os = "macos" => 29,
+    _ => 30,
+};
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const EINVAL: i32 = 22;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const EIO: i32 = 5;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const ENOTCONN: i32 = cfg_select! {
+    target_os = "macos" => 57,
+    _ => 107,
+};
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const ETIMEDOUT: i32 = cfg_select! {
+    target_os = "macos" => 60,
+    _ => 110,
+};
+#[cfg(any(
+    all(feature = "subring-native", target_os = "linux"),
+    all(feature = "subring-rdma", target_os = "linux")
+))]
+pub(crate) const MAP_ANONYMOUS: i32 = cfg_select! {
+    target_os = "macos" => 0x1000,
+    _ => 32,
+};
+#[cfg(any(
+    all(feature = "subring-native", target_os = "linux"),
+    all(feature = "subring-rdma", target_os = "linux")
+))]
+pub(crate) const MAP_FAILED: *mut ::libc::c_void =
+    ::core::ptr::without_provenance_mut(usize::MAX);
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub(crate) const MAP_FIXED: i32 = 16;
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub(crate) const MAP_NORESERVE: i32 = cfg_select! {
+    target_os = "macos" => 64,
+    _ => 0x4000,
+};
+#[cfg(any(
+    all(feature = "subring-native", target_os = "linux"),
+    all(feature = "subring-rdma", target_os = "linux")
+))]
+pub(crate) const MAP_PRIVATE: i32 = 2;
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub(crate) const MAP_SHARED: i32 = 1;
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const O_CLOEXEC: i32 = cfg_select! {
+    target_os = "macos" => 0x100_0000,
+    _ => 0x8_0000,
+};
+#[cfg(all(
+    feature = "subring-rdma",
+    not(target_os = "macos"),
+    target_os = "linux"
+))]
+pub(crate) const O_DIRECT: i32 = cfg_select! {
+    target_arch = "aarch64" => 0x1_0000,
+    _ => 0x4000,
+};
+#[cfg(all(feature = "subring-rdma", target_os = "linux"))]
+pub(crate) const PROT_EXEC: i32 = 4;
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub(crate) const PROT_NONE: i32 = 0;
+#[cfg(any(
+    all(feature = "subring-native", target_os = "linux"),
+    all(feature = "subring-rdma", target_os = "linux")
+))]
+pub(crate) const PROT_READ: i32 = 1;
+#[cfg(any(
+    all(feature = "subring-native", target_os = "linux"),
+    all(feature = "subring-rdma", target_os = "linux")
+))]
+pub(crate) const PROT_WRITE: i32 = 2;
+#[cfg(all(feature = "subring-polytime", target_os = "linux"))]
+pub(crate) const RTLD_LOCAL: i32 = cfg_select! {
+    target_os = "macos" => 4,
+    _ => 0,
+};
+#[cfg(all(feature = "subring-polytime", target_os = "linux"))]
+pub(crate) const RTLD_NOW: i32 = 2;
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+pub(crate) const SYS_MBIND: ::libc::c_long = cfg_select! {
+    any(target_arch = "aarch64", target_arch = "riscv64") => 235,
+    _ => 237,
+};
+
+#[cfg(all(feature = "subring-native", target_os = "linux"))]
+const _: () = const {
+    assert!(MAP_FIXED == ::libc::MAP_FIXED);
+    assert!(MAP_NORESERVE == ::libc::MAP_NORESERVE);
+    assert!(MAP_SHARED == ::libc::MAP_SHARED);
+    assert!(PROT_NONE == ::libc::PROT_NONE);
+    assert!(SYS_MBIND == ::libc::SYS_mbind);
+};
+
+#[cfg(all(
+    feature = "subring-native",
+    feature = "subring-polytime",
+    target_os = "linux"
+))]
+const _: () = const {
+    assert!(RTLD_LOCAL == ::libc::RTLD_LOCAL);
+    assert!(RTLD_NOW == ::libc::RTLD_NOW);
+};
+
+#[cfg(all(
+    feature = "subring-native",
+    feature = "subring-rdma",
+    not(target_os = "macos"),
+    target_os = "linux"
+))]
+const _: () = const {
+    assert!(O_DIRECT == ::libc::O_DIRECT);
+};
+
+#[cfg(all(
+    feature = "subring-native",
+    feature = "subring-rdma",
+    target_os = "linux"
+))]
+const _: () = const {
+    assert!(_SC_PAGESIZE == ::libc::_SC_PAGESIZE);
+    assert!(EINVAL == ::libc::EINVAL);
+    assert!(EIO == ::libc::EIO);
+    assert!(ENOTCONN == ::libc::ENOTCONN);
+    assert!(ETIMEDOUT == ::libc::ETIMEDOUT);
+    assert!(O_CLOEXEC == ::libc::O_CLOEXEC);
+    assert!(PROT_EXEC == ::libc::PROT_EXEC);
+};
+
+#[cfg(all(
+    any(
+        all(feature = "subring-native", target_os = "linux"),
+        all(feature = "subring-rdma", target_os = "linux")
+    ),
+    feature = "subring-native"
+))]
+const _: () = const {
+    assert!(MAP_ANONYMOUS == ::libc::MAP_ANONYMOUS);
+    assert!(
+        unsafe {
+            ::core::mem::transmute::<*mut ::libc::c_void, usize>(MAP_FAILED)
+        } == unsafe {
+            ::core::mem::transmute::<*mut ::libc::c_void, usize>(
+                ::libc::MAP_FAILED,
+            )
+        }
+    );
+    assert!(MAP_PRIVATE == ::libc::MAP_PRIVATE);
+    assert!(PROT_READ == ::libc::PROT_READ);
+    assert!(PROT_WRITE == ::libc::PROT_WRITE);
+};
+
 /// Constants of [`crate::execution`].
-#[cfg(all(feature = "guest", feature = "distributed"))]
+#[cfg(all(feature = "distributed", feature = "guest"))]
 pub(crate) mod execution {
     pub const SETTINGS_PATH: &str =
         "/etc/connected-data-lake/db-execution.json";

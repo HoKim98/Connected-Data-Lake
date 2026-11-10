@@ -110,7 +110,7 @@ impl<R: Row, const N: usize, const A: usize> Execute for Descriptor<R, N, A> {
     }
 }
 
-#[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
 impl<R: Instruction, const N: usize, const A: usize> Execute
     for Descriptor<R, N, A>
 {
@@ -158,7 +158,7 @@ macro_rules! rows {
             const TAG: u16 = row::$tag;
         }
 
-        #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+        #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
         impl ::polyasm_plugin_operator::Portable for $marker {
             unsafe fn portable(descriptor: *const u64) -> u64 {
                 // SAFETY: forwarded from the instruction's caller.
@@ -166,7 +166,7 @@ macro_rules! rows {
             }
         }
 
-        #[cfg(all(target_abi = "polyasm", not(feature = "polyasm-portable-math")))]
+        #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
         impl Instruction for $marker {
             unsafe fn issue(descriptor: *const u64) -> u64 {
                 // SAFETY: forwarded from the caller.

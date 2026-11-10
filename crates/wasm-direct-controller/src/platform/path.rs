@@ -5,18 +5,18 @@ use alloc::string::String;
 use wasm_direct_core::error::bail;
 use wasm_direct_core::{error::ErrorKind, path::PathBuf, result::Result};
 
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
-#[cfg(unix)]
-pub(crate) use unix::publish;
-#[cfg(unix)]
-use unix::resolve;
-#[cfg(windows)]
-use windows::resolve;
-#[cfg(windows)]
-pub(crate) use windows::{publish, reparse};
+cfg_select! {
+    unix => {
+        mod unix;
+        pub(crate) use unix::publish;
+        use unix::resolve;
+    }
+    windows => {
+        mod windows;
+        use windows::resolve;
+        pub(crate) use windows::{publish, reparse};
+    }
+}
 
 struct Resolved {
     name: String,
@@ -27,7 +27,7 @@ struct Resolved {
 #[cfg(unix)]
 fn components(value: &str) -> impl Iterator<Item = &str> {
     value
-        .split(|ch| ch == '/' || cfg!(windows) && ch == '\\')
+        .split(|ch| ch == '/' || cfg_select! { windows => ch == '\\', _ => false })
         .filter(|part| !part.is_empty())
 }
 
@@ -64,14 +64,14 @@ pub(crate) async fn within(
             target: root_path,
         });
     }
-    #[cfg(unix)]
-    let entry = root_path.join(relative);
-    #[cfg(windows)]
-    let entry = PathBuf::try_from(alloc::format!(
-        "{}\\{}",
-        root_path.trim_end_matches(['/', '\\']),
-        relative.replace('/', "\\"),
-    ))?;
+    let entry = cfg_select! {
+        unix => root_path.join(relative),
+        windows => PathBuf::try_from(alloc::format!(
+            "{}\\{}",
+            root_path.trim_end_matches(['/', '\\']),
+            relative.replace('/', "\\"),
+        ))?,
+    };
     let target = resolve(&entry, create).await?;
     // 교시: "컨트롤러는 무제한의 권한을 가지고 있어야 하므로"
     // Windows follows the host's junctions and links across volume roots.

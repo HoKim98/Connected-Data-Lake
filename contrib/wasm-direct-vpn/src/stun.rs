@@ -41,76 +41,76 @@ pub async fn observe(server: SocketAddrV4) -> Result<Observation> {
     request[..2].copy_from_slice(&STUN_BINDING_REQUEST);
     request[4..8].copy_from_slice(&STUN_COOKIE);
     builtins::clock::fill_random(&mut request[8..]).await?;
-    #[cfg(windows)]
-    {
-        exchange(socket, request, local_port).await
-    }
-    #[cfg(unix)]
-    {
-        let result = async {
-            let mut response = Vec::with_capacity(STUN_RESPONSE_BYTES);
-            for delay in STUN_RETRY_MS {
-                builtins::socket::send_exact(
-                    request.as_slice(),
-                    socket.as_raw_fd(),
-                )
-                .await?;
-                // 교시: "항상 io-uring 엔진을 사용하라." "VPN 명세를 준수하라."
-                // Core's single-completion receive still awaits one datagram.
-                // Its eDMA timer owns the retransmission deadline
-                // independently.
-                let received = async {
-                    loop {
-                        response.clear();
-                        match builtins::socket::recv(
-                            socket.as_raw_fd(),
-                            &mut response,
-                            STUN_RESPONSE_BYTES as u64,
-                            true,
-                        )
-                        .await
-                        {
-                            Ok(_)
-                                if response.len() >= STUN_HEADER_BYTES
-                                    && response[8..STUN_HEADER_BYTES]
-                                        == request[8..STUN_HEADER_BYTES] =>
-                            {
-                                return decode(&response);
-                            }
-                            Ok(_) => (),
-                            Err(error)
-                                if matches!(
-                                    error.kind(),
-                                    ErrorKind::WouldBlock
-                                        | ErrorKind::Interrupted
-                                ) =>
-                            {
-                                builtins::time::sleep(Duration::from_millis(
-                                    STUN_RECEIVE_INTERVAL_MS,
-                                ))
-                                .await?;
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                };
-                let elapsed =
-                    builtins::time::sleep(Duration::from_millis(delay));
-                match select(pin!(received), pin!(elapsed)).await {
-                    Either::Left((endpoint, _)) => {
-                        return endpoint.map(|endpoint| Observation {
-                            local_port,
-                            endpoint,
-                        });
-                    }
-                    Either::Right((elapsed, _)) => elapsed?,
-                }
-            }
-            Err(ErrorKind::TimedOut.into())
+    cfg_select! {
+        windows => {
+            exchange(socket, request, local_port).await
         }
-        .await;
-        socket.close().await?;
-        result
+        unix => {
+            let result = async {
+                let mut response = Vec::with_capacity(STUN_RESPONSE_BYTES);
+                for delay in STUN_RETRY_MS {
+                    builtins::socket::send_exact(
+                        request.as_slice(),
+                        socket.as_raw_fd(),
+                    )
+                    .await?;
+                    // 교시: "항상 io-uring 엔진을 사용하라." "VPN 명세를 준수하라."
+                    // Core's single-completion receive still awaits one datagram.
+                    // Its eDMA timer owns the retransmission deadline
+                    // independently.
+                    let received = async {
+                        loop {
+                            response.clear();
+                            match builtins::socket::recv(
+                                socket.as_raw_fd(),
+                                &mut response,
+                                STUN_RESPONSE_BYTES as u64,
+                                true,
+                            )
+                            .await
+                            {
+                                Ok(_)
+                                    if response.len() >= STUN_HEADER_BYTES
+                                        && response[8..STUN_HEADER_BYTES]
+                                            == request[8..STUN_HEADER_BYTES] =>
+                                {
+                                    return decode(&response);
+                                }
+                                Ok(_) => (),
+                                Err(error)
+                                    if matches!(
+                                        error.kind(),
+                                        ErrorKind::WouldBlock
+                                            | ErrorKind::Interrupted
+                                    ) =>
+                                {
+                                    builtins::time::sleep(Duration::from_millis(
+                                        STUN_RECEIVE_INTERVAL_MS,
+                                    ))
+                                    .await?;
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                    };
+                    let elapsed =
+                        builtins::time::sleep(Duration::from_millis(delay));
+                    match select(pin!(received), pin!(elapsed)).await {
+                        Either::Left((endpoint, _)) => {
+                            return endpoint.map(|endpoint| Observation {
+                                local_port,
+                                endpoint,
+                            });
+                        }
+                        Either::Right((elapsed, _)) => elapsed?,
+                    }
+                }
+                Err(ErrorKind::TimedOut.into())
+            }
+            .await;
+            socket.close().await?;
+            result
+        }
     }
 }
 
@@ -288,33 +288,33 @@ fn decode(packet: &[u8]) -> Result<SocketAddrV4> {
 }
 
 fn port(fd: RawFd) -> Result<u16> {
-    #[cfg(unix)]
-    {
-        let mut address: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-        let mut size = core::mem::size_of_val(&address) as libc::socklen_t;
-        // SAFETY: The live socket and writable address have the native ABI.
-        if unsafe {
-            libc::getsockname(fd, (&raw mut address).cast(), &mut size)
-        } != 0
-        {
-            return Err(ErrorKind::AddrNotAvailable.into());
+    cfg_select! {
+        unix => {
+            let mut address: libc::sockaddr_in = unsafe { core::mem::zeroed() };
+            let mut size = core::mem::size_of_val(&address) as libc::socklen_t;
+            // SAFETY: The live socket and writable address have the native ABI.
+            if unsafe {
+                libc::getsockname(fd, (&raw mut address).cast(), &mut size)
+            } != 0
+            {
+                return Err(ErrorKind::AddrNotAvailable.into());
+            }
+            Ok(u16::from_be(address.sin_port))
         }
-        Ok(u16::from_be(address.sin_port))
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Networking::WinSock::{
-            SOCKADDR_IN, getsockname,
-        };
-        let mut address: SOCKADDR_IN = unsafe { core::mem::zeroed() };
-        let mut size = core::mem::size_of_val(&address) as i32;
-        // SAFETY: The live socket and writable address have the native ABI.
-        if unsafe {
-            getsockname(fd as usize, (&raw mut address).cast(), &mut size)
-        } != 0
-        {
-            return Err(ErrorKind::AddrNotAvailable.into());
+        windows => {
+            use windows_sys::Win32::Networking::WinSock::{
+                SOCKADDR_IN, getsockname,
+            };
+            let mut address: SOCKADDR_IN = unsafe { core::mem::zeroed() };
+            let mut size = core::mem::size_of_val(&address) as i32;
+            // SAFETY: The live socket and writable address have the native ABI.
+            if unsafe {
+                getsockname(fd as usize, (&raw mut address).cast(), &mut size)
+            } != 0
+            {
+                return Err(ErrorKind::AddrNotAvailable.into());
+            }
+            Ok(u16::from_be(address.sin_port))
         }
-        Ok(u16::from_be(address.sin_port))
     }
 }

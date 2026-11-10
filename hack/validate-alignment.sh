@@ -86,6 +86,14 @@ set -o nounset -o pipefail
 # - `mod-order`, `use-order`: consecutive `mod` items sort inside brace
 #   macros, and consecutive `use` items inside brace macros other than
 #   `cfg_select!` (rustfmt orders those).
+# - `use-group`: each run of `use` items reads `alloc`, `core` and `std`
+#   first, then external crates, then `crate::`, then `super::` and each
+#   `super::super::` upward, then `self::` and the modules and names of the
+#   file last; each group sorts, and a blank line separates two groups; a
+#   path into a module or name of the file starts with `self::`, and a crate
+#   root reaches its own modules through `self::` as well; a `mod`
+#   item and a private `use` item stand in separate blocks of lines; a
+#   private `use` item of the file level stands above the items of the file.
 # - `consts-order`: each module of a `consts.rs` lists use items, then
 #   constants, then nested modules sorted by name.
 # - `md-table`: Markdown table pipes stand at one display column per
@@ -257,6 +265,17 @@ set -o nounset -o pipefail
 # - `unsaid`: the tracing facade of wasm-direct-core holds the one helper
 #   for tracing-only values; the `unsaid` and `quiet` helpers of other
 #   crates stay out.
+# - `error-drop`: an error reaches `crate::tracing::warn!` (or `error!`,
+#   `debug!`) through the facade in place of a `let _ =` (a binding on the
+#   next line and a typed `let _: T =` included) or a `_ =` statement; the
+#   print, panic and error modules of wasm-direct-core write directly.
+# - `libc-value`: a C library value reaches code as the crate's own literal
+#   const in its `consts.rs`, compared with the libc value at compile time
+#   where libc is a dependency; libc functions, types and those compile-time
+#   comparisons (an `assert!` line with `==`, or a line of a
+#   `const _: () = const { .. };` block) read libc, and a file that names its
+#   own module `libc` (`.. as libc;`) reads its own literal consts; a `use`
+#   item that imports a libc value names it as well.
 # - `print`: output goes through the same facade (`print!`, `println!`,
 #   `eprint!`, `eprintln!`, `dbg!` and `stdout()` or `stderr()` handles);
 #   build scripts, tracing subscriber and layer impls, and the print, panic
@@ -267,6 +286,21 @@ set -o nounset -o pipefail
 # - `cfg-macro`, `cfg-pair`: `cfg_select!` chooses between configurations,
 #   in place of `cfg!` and of paired `#[cfg(P)]` and `#[cfg(not(P))]`
 #   items, statements and match arms.
+# - `cfg-define`: a name an item, a single `use` or a `let` binds under two
+#   `#[cfg]` predicates of one block takes one definition over `cfg_select!`.
+# - `cfg-arm-define`: a name the items or single `use` lines of two arms of
+#   an item-level `cfg_select!` define takes one definition whose differing
+#   part is the `cfg_select!`; arms that import one name from one path
+#   define it once.
+# - `cfg-order`: the entries of every `all(..)` and `any(..)` of a cfg
+#   predicate (`cfg(..)`, `cfg!(..)`, the predicate of `cfg_attr(..)` and the
+#   `cfg_select!` arm conditions) sort alphabetically, digit runs by value.
+# - `enum-string`: a choice an enum carries reaches code as an enum: a block
+#   whose two or more string-literal match arms run code, and an `==` or
+#   `!=` against a string that keys two or more choices of its file (arm
+#   patterns and comparisons), take an enum whose conversion reads the text
+#   once; arms that map a string to a variant or a value are that
+#   conversion.
 # - `macro-rules`: a declarative macro is a `pub macro` item (decl_macro),
 #   in place of `macro_rules!`.
 # - `exposure`: exposure goes through `#[export]` or `#[offload]`;
@@ -1333,6 +1367,11 @@ AWK
 ###########################################################
 
 read -r -d '' awk_rust <<'AWK'
+# The string-literal arms of the previous file report under its own path.
+FNR == 1 {
+    enum_flush()
+}
+
 FNR == 1 {
     rel = relpath(FILENAME)
     base = rel
@@ -1348,11 +1387,64 @@ FNR == 1 {
     feature_prev = ""
     plain_features = 0
     run_reset()
+    block_items = 0
+    block_mod = 0
+    block_use = 0
     scopes = 0
     scope_depth[0] = 0
     scope_cat[0] = 0
     scope_mod[0] = ""
     use_text = ""
+    group_text = ""
+    group_prev = -1
+    group_blank = 0
+    # A crate root reaches its own modules through self::, outside its
+    # inline modules.
+    use_root = FILENAME ~ /(^|\/)(src\/(lib|main)\.rs|src\/bin\/[^\/]+\.rs|build\.rs|(tests|benches|examples)\/[^\/]+\.rs)$/
+    use_inline = 0
+    split("", group_local)
+    split("", group_inner)
+    split("", group_bound)
+    split("", enum_key)
+    # The names of an inline `mod x { .. }` reach the use items inside it,
+    # keyed by the line that opens it; the names of the file reach the rest.
+    group_no = group_depth = group_start = 0
+    while ((getline group_read < FILENAME) > 0) {
+        group_no++
+        enum_keys(group_read)
+        group_code = group_read
+        gsub(/"([^"\\]|\\.)*"|'([^'\\]|\\.)'|\/\/.*/, "", group_code)
+        if (match(group_read, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?(mod|enum|struct|trait|union|type)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+            group_read = substr(group_read, RSTART, RLENGTH)
+            sub(/.*[ \t]/, "", group_read)
+            group_local[group_read] = 1
+            if (group_start) {
+                group_inner[group_start, group_read] = 1
+            }
+        }
+        if (!group_start && group_code ~ /^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\{/) {
+            group_start = group_no
+            group_open = group_depth + 1
+        }
+        group_depth += gsub(/\{/, "{", group_code) - gsub(/\}/, "}", group_code)
+        if (group_start && group_depth < group_open) {
+            group_start = 0
+        }
+    }
+    close(FILENAME)
+    # The `extern crate X as Y` aliases of the crate root reach every module
+    # through the extern prelude.
+    group_root = FILENAME
+    if (sub(/\/src\/.*$/, "/src/lib.rs", group_root)) {
+        while ((getline group_read < group_root) > 0) {
+            if (match(group_read, /^[ \t]*(pub[ \t]+)?extern[ \t]+crate[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+                group_read = substr(group_read, RSTART, RLENGTH)
+                sub(/.*extern[ \t]+crate[ \t]+/, "", group_read)
+                group_bound[substr(group_read, match(group_read, /[A-Za-z0-9_]*$/))] = use_group(substr(group_read, 1, index(group_read, " ") - 1))
+            }
+        }
+        close(group_root)
+    }
 
     # Homes of the practices, and their state.
     core = (rel ~ /^crates\/wasm-direct-core\//)
@@ -1612,6 +1704,112 @@ function use_cmp(a, b,    sa, sb, na, nb, k, ra, rb, c) {
     return na == nb ? 0 : (na < nb ? -1 : 1)
 }
 
+# The group of a use path: 0 `alloc`, `core` and `std`, 1 an external crate,
+# 2 `crate`, 3 `self` and the modules and names of the file, 4 `super` and
+# one more for each further `super`.
+function use_group(path,    root, n) {
+    sub(/^::/, "", path)
+    if (path ~ /^self::(alloc|core|std)(::|$)/) {
+        sub(/^self::/, "", path)
+    }
+    root = path
+    sub(/(::|[{ ]).*/, "", root)
+    if (root == "alloc" || root == "core" || root == "std") {
+        return 0
+    }
+    if (root == "crate") {
+        return 2
+    }
+    if (root == "self" || root in group_local) {
+        return 50
+    }
+    if (root == "super") {
+        n = 3
+        while (path ~ /^super(::|$)/) {
+            n++
+            sub(/^super(::)?/, "", path)
+        }
+        return n
+    }
+    if (root in group_bound) {
+        return group_bound[root]
+    }
+    return 1
+}
+
+# Reports a use item that breaks the group order of its run, and binds the
+# names it imports to its group.
+function use_grouped(text, line,    path, spaced, group, n, items, k, name, root, names) {
+    path = text
+    sub(/^(pub(\([^)]*\))?[ \t]+)?use[ \t]+/, "", path)
+    sub(/;.*$/, "", path)
+    spaced = path
+    gsub(/[ \t]+/, " ", spaced)
+    gsub(/ as [A-Za-z_][A-Za-z0-9_]*/, "", path)
+    gsub(/[ \t]/, "", path)
+    group = use_group(path)
+    root = path
+    sub(/(::|[{ ]).*/, "", root)
+    if (path !~ /^::/ && (use_inline ? ((use_inline_start, root) in group_inner) : (root in group_local))) {
+        report(line, "use-group", sprintf("use %s reaches an item of the file through self::", path))
+    }
+    if (use_root && !use_inline && path ~ /^crate::/) {
+        name = path
+        sub(/^crate::\{?/, "", name)
+        sub(/(::|[{},]).*/, "", name)
+        if (name in group_local) {
+            report(line, "use-group", sprintf("use %s reaches a module of the crate root, which reads self::", path))
+        }
+    }
+    if (text !~ /^pub/ && block_items && depth == 0) {
+        report(line, "use-group", sprintf("use %s stands below the items of the file", path))
+    }
+    if (text !~ /^pub/) {
+        block_use = 1
+        if (block_mod) {
+            report(line, "use-group", sprintf("use %s shares one block of lines with a mod item", path))
+        }
+    }
+    if (text ~ /libc::/ && match(text, /libc::\{[^}]*\}|libc::[A-Z_][A-Z0-9_]*/)) {
+        names = substr(text, RSTART + 6, RLENGTH - 6)
+        gsub(/[{} \t]/, "", names)
+        n = split(names, items, ",")
+        for (k = 1; k <= n; k++) {
+            if (items[k] ~ /^[A-Z_][A-Z0-9_]*$/) {
+                report(line, "libc-value", sprintf("use of libc::%s reaches code as the crate's own const, compared with libc at compile time", items[k]))
+            }
+        }
+    }
+    if (group_prev >= 0) {
+        if (group < group_prev) {
+            report(line, "use-group", sprintf("use %s belongs before the group of use %s", path, group_path))
+        } else if (group > group_prev && !group_blank) {
+            report(line, "use-group", sprintf("a blank line separates use %s from the group of use %s", path, group_path))
+        } else if (group == group_prev && use_cmp(path, group_path) < 0) {
+            report(line, "use-group", sprintf("use %s belongs before use %s", path, group_path))
+        }
+    }
+    group_prev = group
+    group_path = path
+    group_blank = 0
+    if (match(spaced, /\{[^{}]*\}[ ]*$/)) {
+        n = split(substr(spaced, RSTART + 1, RLENGTH - 2), items, ",")
+    } else {
+        n = 1
+        items[1] = spaced
+    }
+    for (k = 1; k <= n; k++) {
+        name = items[k]
+        sub(/^[ ]+/, "", name)
+        sub(/[ ]+$/, "", name)
+        sub(/.* as /, "", name)
+        sub(/.*::/, "", name)
+        if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && name != "self") {
+            group_bound[name] = group
+        }
+    }
+}
+
 function use_item(text, line,    path, list, n, items, k, prev, cur) {
     path = text
     sub(/^(pub(\([^)]*\))?[ \t]+)?use[ \t]+/, "", path)
@@ -1689,6 +1887,51 @@ function consts_item(text, line, opens,    cat, name, kind) {
     inside = (macros > 0)
     inside_use = inside && !macro_select[macros]
 
+    # The use groups of each run of use items; blank lines, comments and
+    # attributes keep a run, every other line ends it.
+    if (group_text != "") {
+        group_text = group_text " " text
+        if (index(text, ";")) {
+            use_grouped(group_text, group_line)
+            group_text = ""
+        }
+    } else if (text ~ /^(pub(\([^)]*\))?[ \t]+)?use[ \t]/) {
+        group_line = FNR
+        if (index(text, ";")) {
+            use_grouped(text, FNR)
+        } else {
+            group_text = text
+        }
+    } else if ($0 ~ /^[ \t]*$/) {
+        group_blank = 1
+        block_mod = 0
+        block_use = 0
+    } else if (text != "" && text !~ /^#\[/ && attr == "") {
+        if (text ~ /^(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*;/) {
+            if (block_use) {
+                report(FNR, "use-group", "a mod item shares one block of lines with a use item")
+            }
+            block_mod = 1
+        } else if (text !~ /^\/\//) {
+            block_mod = 0
+            block_use = 0
+        }
+        if (depth == 0 && $0 ~ /^(pub(\([^)]*\))?[ \t]+)?((const|unsafe|async|extern)[ \t]+)*(fn|struct|enum|impl|trait|const|static|type|union|macro_rules!)[ \t<!]/) {
+            block_items = 1
+        }
+        if (match(text, /^(pub(\([^)]*\))?[ \t]+)?extern[ \t]+crate[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+            name = substr(text, RSTART, RLENGTH)
+            sub(/.*extern[ \t]+crate[ \t]+/, "", name)
+            group_bound[substr(name, match(name, /[A-Za-z0-9_]*$/))] = use_group(substr(name, 1, index(name, " ") - 1))
+        }
+        if (match(text, /^(pub(\([^)]*\))?[ \t]+)?(mod|enum|struct|trait|union|type)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+            name = substr(text, RSTART, RLENGTH)
+            sub(/.*[ \t]/, "", name)
+            group_local[name] = 1
+        }
+        group_prev = -1
+    }
+
     # Attributes, collected across lines until their brackets close.
     if (attr != "" || text ~ /^#!?\[/) {
         if (attr == "") {
@@ -1763,7 +2006,23 @@ function consts_item(text, line, opens,    cat, name, kind) {
         macro_select[macros] = (text ~ /(^|[^A-Za-z0-9_])cfg_select![ \t]*\{$/)
         run_reset()
     }
+
+    # Choices an enum carries: string-literal arms that run code, and
+    # comparisons against a string that keys a choice twice or more.
+    if (enum_n && depth < enum_depth) {
+        enum_flush()
+    }
+    if (index(clean, "\"\"") && index(clean, "=")) {
+        enum_line(clean, FNR)
+    }
+    if (!use_inline && text ~ /^(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\{/) {
+        use_inline = depth + 1
+        use_inline_start = FNR
+    }
     depth += opens - closes
+    if (use_inline && depth < use_inline) {
+        use_inline = 0
+    }
     while (macros > 0 && depth <= macro_depth[macros]) {
         macros--
         run_reset()
@@ -1854,6 +2113,46 @@ function clap_env(s,    rest, args, copy) {
     return 0
 }
 
+# Reports each `all(..)` or `any(..)` of a cfg predicate whose entries stand
+# out of alphabetical order; quotes leave the compared text.
+function cfg_order(text, line,    rest, depth, i, c, n, parts, k, prev, cur) {
+    rest = text
+    while (match(rest, /(^|[^A-Za-z0-9_.])(all|any)[ \t]*\(/)) {
+        rest = substr(rest, RSTART + RLENGTH)
+        depth = 1
+        n = 1
+        parts[1] = ""
+        for (i = 1; i <= length(rest); i++) {
+            c = substr(rest, i, 1)
+            if (c == "(") {
+                depth++
+            } else if (c == ")" && --depth == 0) {
+                break
+            } else if (c == "," && depth == 1) {
+                parts[++n] = ""
+                continue
+            }
+            parts[n] = parts[n] c
+        }
+        prev = ""
+        for (k = 1; k <= n; k++) {
+            cur = parts[k]
+            gsub(/"/, "", cur)
+            gsub(/[ \t]*=[ \t]*/, "=", cur)
+            gsub(/[ \t]+/, " ", cur)
+            sub(/^ /, "", cur)
+            sub(/ $/, "", cur)
+            if (cur == "") {
+                continue
+            }
+            if (prev != "" && vcmp(prev, cur) > 0) {
+                report(line, "cfg-order", sprintf("%s sorts before %s", cur, prev))
+            }
+            prev = cur
+        }
+    }
+}
+
 # Whether column `at` of the line lies inside a string literal of the code.
 function in_literal(s, at,    before) {
     if (!at || index(clean, "\"") == 0) {
@@ -1861,6 +2160,103 @@ function in_literal(s, at,    before) {
     }
     before = substr(s, 1, at - 1)
     return gsub(/"/, "", before) % 2 == 1
+}
+
+# Counts the string literals of a source line that key a choice: the
+# patterns of a match arm and the operands of `==` and `!=`.
+function enum_keys(s,    lit, plain) {
+    if (s ~ /^[ \t]*\/\//) {
+        return
+    }
+    if (s ~ /^[ \t]*(Some\(|Ok\()?"([^"\\]|\\.)*"([ \t]*\|[ \t]*"([^"\\]|\\.)*")*\)?[ \t]*(if[ \t].*)?=>/) {
+        sub(/=>.*/, "", s)
+        while (match(s, /"([^"\\]|\\.)*"/)) {
+            enum_key[substr(s, RSTART, RLENGTH)]++
+            s = substr(s, RSTART + RLENGTH)
+        }
+        return
+    }
+    plain = enum_plain(s)
+    while (match(plain, /[=!]=[ \t]*"([^"\\]|\\.)*"|(^|[^A-Za-z0-9_"])"([^"\\]|\\.)*"[ \t]*[=!]=[^>]/)) {
+        lit = substr(s, RSTART, RLENGTH)
+        s = substr(s, RSTART + RLENGTH)
+        plain = substr(plain, RSTART + RLENGTH)
+        sub(/^[^"]*/, "", lit)
+        sub(/"[^"]*$/, "\"", lit)
+        if (lit != "\"\"") {
+            enum_key[lit]++
+        }
+    }
+}
+
+# The line with each `=` and `!` inside its string literals spelled `_`, so a
+# comparison operator stands outside every literal; every other character
+# keeps its column.
+function enum_plain(s,    r, i, c, q) {
+    r = ""
+    q = 0
+    for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q && c == "\\") {
+            r = r c substr(s, i + 1, 1)
+            i++
+            continue
+        }
+        if (!q && c == "'" && substr(s, i + 1, 2) == "\"'") {
+            r = r "'\"'"
+            i += 2
+            continue
+        }
+        if (c == "\"") {
+            q = !q
+        } else if (q && (c == "=" || c == "!")) {
+            c = "_"
+        }
+        r = r c
+    }
+    return r
+}
+
+# A string-literal arm with a code body joins the arms of its block, and a
+# comparison reports when its string keys two or more choices of the file.
+function enum_line(s, line,    raw, lit, plain) {
+    if (s ~ /^[ \t]*(Some\(|Ok\()?""([ \t]*\|[ \t]*"")*\)?[ \t]*(if[ \t].*)?=>/) {
+        raw = s
+        sub(/^[^=]*=>[ \t]*/, "", raw)
+        if (raw !~ /^((Ok|Some|Err)\([ \t]*)*&?(mut[ \t]+)?("|b"|-?[0-9]|true([^A-Za-z0-9_]|$)|false([^A-Za-z0-9_]|$)|'|None([^A-Za-z0-9_]|$)|(format|vec|json)![ \t]*[(\[]|String::from\(|\([ \t]*(-?[0-9]|"|b"|[A-Z&]|self([^A-Za-z0-9_]|$))|[A-Za-z_][A-Za-z0-9_]*((::|\.)[A-Za-z_][A-Za-z0-9_]*)*(::[A-Z][A-Za-z0-9_]*[ \t]*[({]|[ \t]*[,)]|[ \t]*$))/) {
+            if (enum_n && depth != enum_depth) {
+                enum_flush()
+            }
+            enum_depth = depth
+            enum_at[++enum_n] = line
+        }
+        return
+    }
+    if (s ~ /assert(_eq|_ne)?!/) {
+        return
+    }
+    raw = $0
+    plain = enum_plain(raw)
+    while (match(plain, /[=!]=[ \t]*"([^"\\]|\\.)*"|(^|[^A-Za-z0-9_"])"([^"\\]|\\.)*"[ \t]*[=!]=[^>]/)) {
+        lit = substr(raw, RSTART, RLENGTH)
+        raw = substr(raw, RSTART + RLENGTH)
+        plain = substr(plain, RSTART + RLENGTH)
+        sub(/^[^"]*/, "", lit)
+        sub(/"[^"]*$/, "\"", lit)
+        if (lit != "\"\"" && enum_key[lit] >= 2) {
+            report(line, "enum-string", sprintf("the string %s keys %d choices of the file; an enum carries the choice", lit, enum_key[lit]))
+        }
+    }
+}
+
+# Reports the string-literal arms of one block when two or more run code.
+function enum_flush(    k) {
+    if (enum_n >= 2) {
+        for (k = 1; k <= enum_n; k++) {
+            report(enum_at[k], "enum-string", "a string-literal match arm runs code; an enum carries the choice")
+        }
+    }
+    enum_n = 0
 }
 
 {
@@ -1946,6 +2342,102 @@ function in_literal(s, at,    before) {
         report(FNR, "cfg-macro", "cfg_select! chooses between configurations")
     }
 
+    # Sorted cfg predicates, gathered until their parentheses close.
+    if (cfg_file != FILENAME) {
+        cfg_file = FILENAME
+        cfg_text = ""
+    }
+    if (cfg_text != "" || clean ~ /(^|[^A-Za-z0-9_])cfg(_attr)?!?[ \t]*\(|^[ \t]*(all|any|not)[ \t]*\(/) {
+        if (cfg_text == "") {
+            cfg_line = FNR
+        }
+        # The predicates sort with their values, which `clean` blanks.
+        cfg_raw = $0
+        sub(/\/\/.*/, "", cfg_raw)
+        cfg_text = cfg_text " " cfg_raw
+        copy = cfg_text
+        if (gsub(/\)/, "", copy) >= gsub(/\(/, "", copy)) {
+            cfg_order(cfg_text, cfg_line)
+            cfg_text = ""
+        }
+    }
+
+    # C library values through the crate's own consts; a file that names its
+    # own module `libc` reads its own literal consts, and the lines of a
+    # `const _: () = const { .. };` block compare them with libc.
+    if (clean ~ /[ \t]as[ \t]+libc[ \t]*;/) {
+        libc_own = FILENAME
+    }
+    if (clean ~ /^[ \t]*const _: \(\) = const \{/) {
+        libc_check = FILENAME
+    } else if (clean ~ /^[ \t]*\};/) {
+        libc_check = ""
+    }
+    if (index(clean, "libc::") && libc_own != FILENAME && libc_check != FILENAME && clean !~ /assert!\(.*==|abs_diff\(/) {
+        copy = clean
+        at = 0
+        while (match(copy, /(^|[^A-Za-z0-9_])(::)?libc::[A-Za-z_][A-Za-z0-9_]*/)) {
+            name = substr(copy, RSTART, RLENGTH)
+            at += RSTART + RLENGTH - 1
+            copy = substr(copy, RSTART + RLENGTH)
+            sub(/.*libc::/, "", name)
+            # A value spells its whole name in capitals; a function or a
+            # type of libc (`__errno_location`, `Ioctl`) reads libc.
+            if (name ~ /^(SYS_[A-Za-z0-9_]+|[A-Z_][A-Z0-9_]*)$/ && copy !~ /^[ \t]*\(/ && name !~ /^(DIR|FILE)$/ && !in_literal(clean, at)) {
+                report(FNR, "libc-value", sprintf("libc::%s reaches code as the crate's own const, compared with libc at compile time", name))
+            }
+        }
+    }
+
+    # Errors through the facade.
+    if (!print_home && (clean ~ /^[ \t]*let _ = / || clean ~ /^[ \t]*let _ =[ \t]*$/ || clean ~ /^[ \t]*let _[ \t]*:[^=]*=[ \t]/ || (clean ~ /^[ \t]*_ = / && clean !~ /=>/)) && clean !~/^[ \t]*let _ = (&|\(|[A-Za-z_][A-Za-z0-9_.]*;)|ManuallyDrop|Box::from_raw|::into_raw\(|\.load\(|(\?|\.unwrap\(\));[ \t]*$/ && rel !~ /\/tracing\.rs$/) {
+        report(FNR, "error-drop", "an error reaches crate::tracing::warn! through the facade")
+    }
+
+    # One definition per name across the arms of an item-level cfg_select!.
+    if (arm_file != FILENAME) {
+        arm_file = FILENAME
+        arm_indent = -1
+    }
+    if (clean ~ /^[ \t]*cfg_select![ \t]*\{[ \t]*$/) {
+        match(clean, /^[ \t]*/)
+        arm_indent = RLENGTH
+        arm_id = FNR
+        arm_n = 0
+    } else if (arm_indent >= 0) {
+        match(clean, /^[ \t]*/)
+        ind = RLENGTH
+        if (ind <= arm_indent && clean ~ /^[ \t]*\}/) {
+            arm_indent = -1
+        } else if (ind == arm_indent + 4 && clean ~ /=>[ \t]*\{[ \t]*$/) {
+            arm_n++
+        } else if (ind == arm_indent + 8 && arm_n > 0) {
+            name = ""
+            what = "item"
+            if (match(clean, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?((const|unsafe|async|extern)[ \t]+)*(fn|struct|enum|union|trait|type|const|static|mod|macro)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+                name = substr(clean, RSTART, RLENGTH)
+                sub(/.*[ \t]/, "", name)
+            } else if (match(clean, /^[ \t]*(pub(\([^)]*\))?[ \t]+)?use[ \t]+[^{};]*;/)) {
+                what = substr(clean, RSTART, RLENGTH)
+                sub(/^[ \t]*(pub(\([^)]*\))?[ \t]+)?use[ \t]+/, "", what)
+                sub(/;$/, "", what)
+                name = what
+                if (name ~ / as /) {
+                    sub(/.* as /, "", name)
+                } else {
+                    sub(/.*::/, "", name)
+                }
+            }
+            if (name != "" && name != "_" && name != "self" && name != "*") {
+                if ((arm_id, name) in arm_seen && arm_seen[arm_id, name] != arm_n && (what == "item" || arm_what[arm_id, name] != what)) {
+                    report(FNR, "cfg-arm-define", sprintf("%s takes one definition whose differing part is the cfg_select!", name))
+                }
+                arm_seen[arm_id, name] = arm_n
+                arm_what[arm_id, name] = what
+            }
+        }
+    }
+
     # pub macro over macro_rules!.
     if (index(item, "macro_rules!") && item ~ /^macro_rules![ \t]*[A-Za-z_]/) {
         report(FNR, "macro-rules", "a declarative macro is a pub macro item (decl_macro)")
@@ -1991,6 +2483,10 @@ function in_literal(s, at,    before) {
 
 !/^[ \t]*\/\/[\/!]/ {
     dfence = 0
+}
+
+END {
+    enum_flush()
 }
 AWK
 
@@ -7650,6 +8146,7 @@ FNR == 1 {
     pair_paren = 0
     delete pair_last
     delete pair_seen
+    delete define_pred
     delete pair_block
     delete pair_field
     delete pair_base
@@ -7981,6 +8478,28 @@ function cfg_negation(pred) {
     return "not(" pred ")"
 }
 
+# Name a definition line binds: an item, the leaf of a single use or a let.
+function define_name(line,    name) {
+    sub(/^(pub(\([^)]*\))?[ \t]+)?((unsafe|async|const|default|extern([ \t]+"[^"]*")?)[ \t]+)*/, "", line)
+    if (match(line, /^(fn|struct|enum|union|trait|type|const|static|mod|macro)[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        name = substr(line, 1, RLENGTH)
+        sub(/^[a-z]+[ \t]+/, "", name)
+        return "item " name
+    }
+    if (line ~ /^use[ \t]/ && line !~ /[{*]/ && match(line, /[A-Za-z_][A-Za-z0-9_]*[ \t]*;[ \t]*$/)) {
+        name = substr(line, RSTART, RLENGTH)
+        sub(/[ \t]*;.*/, "", name)
+        return "item " name
+    }
+    if (match(line, /^let[ \t]+(mut[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*[:=;]/)) {
+        name = substr(line, 1, RLENGTH - 1)
+        sub(/^let[ \t]+(mut[ \t]+)?/, "", name)
+        gsub(/[ \t]/, "", name)
+        return name == "_" ? "" : "let " name
+    }
+    return ""
+}
+
 # Keyword and name of an item or statement line.
 function item_key(line,    key) {
     sub(/^(pub(\([^)]*\))?[ \t]+)?((unsafe|async|const|default|extern([ \t]+"[^"]*")?)[ \t]+)*/, "", line)
@@ -8115,13 +8634,19 @@ function item_key(line,    key) {
             field = pair_field[start_depth] || (text ~ /^(pub(\([^)]*\))?[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*:([^:]|$)/ && !index(text, "=>"))
             if (!field) {
                 block = pair_block[start_depth]
+                name = define_name(text)
                 if (pair_pred != "" && pair_last[start_depth] != "" && pair_last[start_depth] == cfg_negation(pair_pred)) {
                     breach(pair_line, "cfg-pair", sprintf("cfg(%s) beside cfg(%s); cfg_select! chooses between them", pair_pred, pair_last[start_depth]))
                 } else if (pair_pred != "" && key != "" && (block, key, cfg_negation(pair_pred)) in pair_seen) {
                     breach(pair_line, "cfg-pair", sprintf("%s under cfg(%s) and cfg(%s); cfg_select! chooses between them", key, pair_pred, cfg_negation(pair_pred)))
+                } else if (pair_pred != "" && name != "" && (block, name) in define_pred && define_pred[block, name] != pair_pred) {
+                    breach(pair_line, "cfg-define", sprintf("%s under cfg(%s) and cfg(%s); one cfg_select! defines it", name, define_pred[block, name], pair_pred))
                 }
                 if (pair_pred != "" && key != "") {
                     pair_seen[block, key, pair_pred] = 1
+                }
+                if (pair_pred != "" && name != "") {
+                    define_pred[block, name] = pair_pred
                 }
             }
             pair_last[start_depth] = field ? "" : pair_pred

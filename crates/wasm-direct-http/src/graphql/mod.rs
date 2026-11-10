@@ -17,6 +17,8 @@ pub use serde_json::{Map, Value};
 const MAX_DEPTH: usize = 64;
 const MAX_FIELDS: usize = 4096;
 const MAX_QUERY_BYTES: usize = 1 << 20;
+const TYPENAME: &str = "__typename";
+const TYPE_CONDITION: &str = "on";
 
 /// A GraphQL request carried by an HTTP JSON body.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -537,8 +539,7 @@ fn project(
         Value::Object(object) => {
             let mut output = Map::new();
             for field in fields {
-                if let Some(name) =
-                    object.get("__typename").and_then(Value::as_str)
+                if let Some(name) = object.get(TYPENAME).and_then(Value::as_str)
                 {
                     if field.type_conditions.iter().any(|kind| kind != name) {
                         continue;
@@ -596,6 +597,30 @@ struct Variable {
     default_input: Option<InputValue>,
 }
 
+/// A built-in scalar type a variable value coerces to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Scalar {
+    Int,
+    Float,
+    Boolean,
+    String,
+    Id,
+}
+
+impl Scalar {
+    /// The built-in scalar `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "Int" => Some(Self::Int),
+            "Float" => Some(Self::Float),
+            "Boolean" => Some(Self::Boolean),
+            "String" => Some(Self::String),
+            "ID" => Some(Self::Id),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct TypeRef {
     name: String,
@@ -623,15 +648,18 @@ impl TypeRef {
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Array);
         }
-        let valid = match self.name.as_str() {
-            "Int" => value
+        let scalar = Scalar::of(&self.name);
+        let valid = match scalar {
+            Some(Scalar::Int) => value
                 .as_i64()
                 .is_some_and(|value| i32::try_from(value).is_ok()),
-            "Float" => value.is_number(),
-            "Boolean" => value.is_boolean(),
-            "String" => value.is_string(),
-            "ID" => value.is_string() || value.is_i64() || value.is_u64(),
-            _ => true,
+            Some(Scalar::Float) => value.is_number(),
+            Some(Scalar::Boolean) => value.is_boolean(),
+            Some(Scalar::String) => value.is_string(),
+            Some(Scalar::Id) => {
+                value.is_string() || value.is_i64() || value.is_u64()
+            }
+            None => true,
         };
         if !valid {
             return Err(Error::new(format!(
@@ -639,7 +667,7 @@ impl TypeRef {
                 self.name
             )));
         }
-        if self.name == "ID" && !value.is_string() {
+        if scalar == Some(Scalar::Id) && !value.is_string() {
             return Ok(Value::String(value.to_string()));
         }
         Ok(value)
@@ -662,9 +690,16 @@ struct RawField {
     selection: Vec<Selection>,
 }
 
+/// An executable directive.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DirectiveKind {
+    Skip,
+    Include,
+}
+
 #[derive(Clone, Debug)]
 struct Directive {
-    name: String,
+    kind: DirectiveKind,
     condition: InputValue,
 }
 
@@ -679,8 +714,8 @@ fn included(
             .as_ref()
             .and_then(Value::as_bool)
             .ok_or_else(|| Error::new("Directive 'if' must be Boolean!"))?;
-        if (directive.name == "skip" && condition)
-            || (directive.name == "include" && !condition)
+        if (directive.kind == DirectiveKind::Skip && condition)
+            || (directive.kind == DirectiveKind::Include && !condition)
         {
             include = false;
         }
@@ -907,13 +942,14 @@ impl<'a> Parser<'a> {
     fn directives(&mut self) -> Result<Vec<Directive>, Error> {
         let mut directives = Vec::new();
         while self.eat(b'@')? {
-            let name = self.name()?;
-            if name != "skip" && name != "include" {
-                return Err(self.error("Unknown executable directive"));
-            }
+            let kind = match self.name()?.as_str() {
+                "skip" => DirectiveKind::Skip,
+                "include" => DirectiveKind::Include,
+                _ => return Err(self.error("Unknown executable directive")),
+            };
             if directives
                 .iter()
-                .any(|directive: &Directive| directive.name == name)
+                .any(|directive: &Directive| directive.kind == kind)
             {
                 return Err(self.error("Duplicate directive"));
             }
@@ -924,7 +960,7 @@ impl<'a> Parser<'a> {
                 );
             }
             directives.push(Directive {
-                name,
+                kind,
                 condition: arguments.remove("if").unwrap(),
             });
         }
@@ -947,7 +983,7 @@ impl<'a> Parser<'a> {
             let keyword = self.name()?;
             if keyword == "fragment" {
                 let name = self.name()?;
-                if name == "on" || self.name()? != "on" {
+                if name == TYPE_CONDITION || self.name()? != TYPE_CONDITION {
                     return Err(
                         self.error("A fragment requires a type condition")
                     );
@@ -1099,7 +1135,7 @@ impl<'a> Parser<'a> {
                 } else {
                     None
                 };
-                if name.as_deref() == Some("on") || name.is_none() {
+                if name.as_deref() == Some(TYPE_CONDITION) || name.is_none() {
                     let condition = if name.is_some() {
                         Some(self.name()?)
                     } else {

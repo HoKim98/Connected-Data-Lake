@@ -15,14 +15,15 @@ use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence};
 
+use kernel::bindings;
+use kernel::prelude::*;
+
 use crate::consts::admin::{
     BUSY, COMPLETION_NS, COMPLETION_SPINS, CQ_HEAD, CQ_TAIL, CQE,
     ELEMENT_MEMORY_BASE, FIRMWARE_RESERVATION, HBM_MIB_WORD, HW_ERROR, INVALID,
     IO, MEMORY, NO_DEVICE, PAYLOAD, SQ_HEAD, SQ_TAIL, SQE, TIMEOUT, TIMEOUT_MS,
     WORDS,
 };
-use kernel::bindings;
-use kernel::prelude::*;
 
 unsafe extern "C" {
     /// Exported Linux scheduler sleep; all callers run in process context.

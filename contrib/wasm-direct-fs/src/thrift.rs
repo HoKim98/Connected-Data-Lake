@@ -2,13 +2,14 @@
 
 use alloc::vec::Vec;
 
-pub(crate) use crate::consts::thrift::{BINARY, I32, I64, LIST, STRUCT};
-use crate::consts::thrift::{
-    BYTE, DEPTH, DOUBLE, FALSE, I16, LONG_LIST, MAP, SET, TRUE,
-};
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
+};
+
+pub(crate) use crate::consts::thrift::{BINARY, I32, I64, LIST, STRUCT};
+use crate::consts::thrift::{
+    BYTE, DEPTH, DOUBLE, FALSE, I16, LONG_LIST, MAP, SET, TRUE,
 };
 
 /// The zigzag form of `value`: small magnitudes take small varints.

@@ -273,3 +273,113 @@ pub fn scalar(value: &Value) -> String {
 pub fn bytes(value: &Value) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_default()
 }
+
+/// The `status` of a condition.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ConditionStatus {
+    True,
+    False,
+}
+
+impl ConditionStatus {
+    /// The text of the status.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::True => "True",
+            Self::False => "False",
+        }
+    }
+}
+
+/// A finalizer the garbage collector acts on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Finalizer {
+    Orphan,
+    ForegroundDeletion,
+}
+
+impl Finalizer {
+    /// The text of the finalizer.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Orphan => "orphan",
+            Self::ForegroundDeletion => "foregroundDeletion",
+        }
+    }
+}
+
+/// A kind of the core group the API serves with its own rules.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Namespace,
+    Pod,
+}
+
+impl Kind {
+    /// The text of the kind.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Namespace => "Namespace",
+            Self::Pod => "Pod",
+        }
+    }
+}
+
+/// The `phase` of a volume, a claim or a lease.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Pending,
+    Bound,
+    Released,
+}
+
+impl Phase {
+    /// The text of the phase.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Bound => "Bound",
+            Self::Released => "Released",
+        }
+    }
+}
+
+/// The `phase` of a pod.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PodPhase {
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl PodPhase {
+    /// The text of the phase.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Running => "Running",
+            Self::Succeeded => "Succeeded",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+/// The `restartPolicy` of a pod; an empty or unknown text reads `Always`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RestartPolicy {
+    Always,
+    OnFailure,
+    Never,
+}
+
+impl RestartPolicy {
+    /// The policy of a `restartPolicy` text.
+    pub fn of(text: &str) -> Self {
+        match text {
+            "OnFailure" => Self::OnFailure,
+            "Never" => Self::Never,
+            _ => Self::Always,
+        }
+    }
+}

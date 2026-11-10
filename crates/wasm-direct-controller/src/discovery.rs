@@ -40,15 +40,18 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     #[cfg(feature = "inventory-trace")]
     let mut trace = trace::Trace::new()?;
     let machine = machine_id().await;
-    #[cfg(windows)]
-    let snapshot = windows::read(settings).await?;
-    #[cfg(windows)]
-    let machine_uuid = snapshot.machine_uuid.clone();
-    #[cfg(not(windows))]
-    let machine_uuid =
-        polylogy_probe::sysfs::text("/sys/class/dmi/id/product_uuid")
-            .await
-            .and_then(|value| uuid::native(&value));
+    cfg_select! {
+        windows => {
+            let snapshot = windows::read(settings).await?;
+            let machine_uuid = snapshot.machine_uuid.clone();
+        }
+        _ => {
+            let machine_uuid =
+                polylogy_probe::sysfs::text("/sys/class/dmi/id/product_uuid")
+                    .await
+                    .and_then(|value| uuid::native(&value));
+        }
+    }
     let machine_uuid = machine_uuid
         .or_else(|| uuid::native(&machine))
         .unwrap_or_else(|| uuid::hardware("machine", &[&machine]));
@@ -58,33 +61,37 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     #[cfg(feature = "inventory-trace")]
     trace.mark("identity");
     let mut graph = Graph::default();
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(observation) = polylogy_probe::observe().await {
-            graph = polylogy_probe::fragment::build(&observation);
+    cfg_select! {
+        target_os = "linux" => {
+            if let Ok(observation) = polylogy_probe::observe().await {
+                graph = polylogy_probe::fragment::build(&observation);
+            }
         }
+        _ => {}
     }
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
-    #[cfg(target_os = "linux")]
-    let system = crate::telemetry::linux::System::read().await?;
-    #[cfg(target_os = "linux")]
-    let (cpu_count, total_memory, available_memory) = (
-        system.cpu_count,
-        system.total_memory,
-        system.available_memory,
-    );
-    #[cfg(not(target_os = "linux"))]
-    let system = sysinfo::System::new_with_specifics(
-        sysinfo::RefreshKind::nothing()
-            .with_cpu(sysinfo::CpuRefreshKind::nothing())
-            .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
-    );
-    #[cfg(not(target_os = "linux"))]
-    let (cpu_count, total_memory, available_memory) = (
-        u32::try_from(system.cpus().len()).unwrap_or(u32::MAX),
-        system.total_memory(),
-        system.available_memory(),
-    );
+    cfg_select! {
+        target_os = "linux" => {
+            let system = crate::telemetry::linux::System::read().await?;
+            let (cpu_count, total_memory, available_memory) = (
+                system.cpu_count,
+                system.total_memory,
+                system.available_memory,
+            );
+        }
+        _ => {
+            let system = sysinfo::System::new_with_specifics(
+                sysinfo::RefreshKind::nothing()
+                    .with_cpu(sysinfo::CpuRefreshKind::nothing())
+                    .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+            );
+            let (cpu_count, total_memory, available_memory) = (
+                u32::try_from(system.cpus().len()).unwrap_or(u32::MAX),
+                system.total_memory(),
+                system.available_memory(),
+            );
+        }
+    }
     #[cfg(feature = "inventory-trace")]
     trace.mark("system");
     let id = id::machine(&machine);
@@ -94,10 +101,10 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         .find(|v| matches!(v.body, Body::Machine(_)))
         .map_or(id.clone(), |v| v.id.clone());
     if graph.vertices.is_empty() {
-        #[cfg(target_os = "linux")]
-        let kernel = crate::telemetry::linux::kernel().await?;
-        #[cfg(not(target_os = "linux"))]
-        let kernel = sysinfo::System::kernel_version().unwrap_or_default();
+        let kernel = cfg_select! {
+            target_os = "linux" => crate::telemetry::linux::kernel().await?,
+            _ => sysinfo::System::kernel_version().unwrap_or_default(),
+        };
         graph.upsert(Vertex::new(
             identity.clone(),
             Body::Machine(Machine {
@@ -127,51 +134,52 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }];
     #[cfg(feature = "inventory-trace")]
     trace.mark("node");
-    #[cfg(target_os = "linux")]
-    let networks = crate::telemetry::linux::interfaces(settings).await?;
-    #[cfg(target_os = "linux")]
-    let network_identities =
-        identity::networks(&machine_uuid, &networks).await?;
-    #[cfg(target_os = "linux")]
-    let networks = networks
-        .into_iter()
-        .map(|network| {
-            (
-                network.name,
-                network.mac,
-                network.addresses,
-                network.received,
-                network.transmitted,
-            )
-        })
-        .collect::<Vec<_>>();
-    #[cfg(not(target_os = "linux"))]
-    let networks = sysinfo::Networks::new_with_refreshed_list()
-        .iter()
-        .map(|(name, network)| {
-            (
-                name.clone(),
-                network.mac_address().to_string(),
-                network
-                    .ip_networks()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>(),
-                network.total_received(),
-                network.total_transmitted(),
-            )
-        })
-        .collect::<Vec<_>>();
+    cfg_select! {
+        target_os = "linux" => {
+            let networks = crate::telemetry::linux::interfaces(settings).await?;
+            let network_identities =
+                identity::networks(&machine_uuid, &networks).await?;
+            let networks = networks
+                .into_iter()
+                .map(|network| {
+                    (
+                        network.name,
+                        network.mac,
+                        network.addresses,
+                        network.received,
+                        network.transmitted,
+                    )
+                })
+                .collect::<Vec<_>>();
+        }
+        _ => {
+            let networks = sysinfo::Networks::new_with_refreshed_list()
+                .iter()
+                .map(|(name, network)| {
+                    (
+                        name.clone(),
+                        network.mac_address().to_string(),
+                        network
+                            .ip_networks()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>(),
+                        network.total_received(),
+                        network.total_transmitted(),
+                    )
+                })
+                .collect::<Vec<_>>();
+        }
+    }
     for (name, mac, addresses, received, transmitted) in &networks {
         let id = id::net_interface(&machine, name);
-        #[cfg(windows)]
-        let interface_uuid = snapshot.topology["interfaces"][name]
-            .as_str()
-            .and_then(uuid::native);
-        #[cfg(target_os = "linux")]
-        let interface_uuid = network_identities.get(name).cloned();
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let interface_uuid = None;
+        let interface_uuid = cfg_select! {
+            windows => snapshot.topology["interfaces"][name]
+                .as_str()
+                .and_then(uuid::native),
+            target_os = "linux" => network_identities.get(name).cloned(),
+            _ => None,
+        };
         let interface_uuid = interface_uuid.unwrap_or_else(|| {
             // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
             // Loopback and native tunnels have no hardware MAC. Their
@@ -256,12 +264,11 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }
     #[cfg(feature = "inventory-trace")]
     trace.mark("interfaces");
-    #[cfg(windows)]
-    let disks = snapshot.volumes;
-    #[cfg(target_os = "linux")]
-    let disks = crate::telemetry::volumes(settings).await?;
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let disks = crate::telemetry::disks(settings).await?;
+    let disks = cfg_select! {
+        windows => snapshot.volumes,
+        target_os = "linux" => crate::telemetry::volumes(settings).await?,
+        _ => crate::telemetry::disks(settings).await?,
+    };
     #[cfg(feature = "inventory-trace")]
     trace.mark("storage");
     let mut volumes = BTreeMap::new();
@@ -279,20 +286,19 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼
         // 구성해야 한다." Nested runtime overlays and file bind mounts
         // remain inventory entries; their contents belong to the parent tree.
-        #[cfg(windows)]
-        let filesystem_root = true;
-        #[cfg(target_os = "linux")]
-        let filesystem_root = directory
-            && (disk.filesystem != "overlay"
-                || matches!(disk.mount_point.as_str(), "/" | "/host"));
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let filesystem_root = {
-            let path = wasm_direct_core::path::PathBuf::try_from(
-                disk.mount_point.as_str(),
-            )?;
-            wasm_direct_core::builtins::fs::statx(&path).await?.is_dir()
+        let filesystem_root = cfg_select! {
+            windows => true,
+            target_os = "linux" => directory
                 && (disk.filesystem != "overlay"
-                    || matches!(disk.mount_point.as_str(), "/" | "/host"))
+                    || matches!(disk.mount_point.as_str(), "/" | "/host")),
+            _ => {{
+                let path = wasm_direct_core::path::PathBuf::try_from(
+                    disk.mount_point.as_str(),
+                )?;
+                wasm_direct_core::builtins::fs::statx(&path).await?.is_dir()
+                    && (disk.filesystem != "overlay"
+                        || matches!(disk.mount_point.as_str(), "/" | "/host"))
+            }}
         };
         resources.push(Resource {
             id: identity, kind: ResourceKind::BlockDevice,
@@ -307,75 +313,71 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }
     // Route and neighbour tables carry observed local network topology on each
     // OS.
-    #[cfg(windows)]
-    let topology = snapshot.topology;
-    #[cfg(target_os = "linux")]
-    let topology = {
-        // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
-        // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
-        // 않는다."
-        let network = polylogy_probe::net::discover().await;
-        Value::Array(
-            network
-                .routes
-                .into_iter()
-                .map(|route| {
-                    json!({"dev": route.interface,
-                "dst": format!("{}/{}", route.destination, route.prefix),
-                "gateway": route.gateway.map(|address| address.to_string())})
-                })
-                .collect(),
-        )
-    };
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let topology = {
-        let reading = settings
-            .tools()
-            .run(
-                Job::new("ip", &["-j", "route", "show"]),
-                Duration::from_secs(10),
+    let topology = cfg_select! {
+        windows => snapshot.topology,
+        target_os = "linux" => {{
+            // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
+            // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
+            // 않는다."
+            let network = polylogy_probe::net::discover().await;
+            Value::Array(
+                network
+                    .routes
+                    .into_iter()
+                    .map(|route| {
+                        json!({"dev": route.interface,
+                    "dst": format!("{}/{}", route.destination, route.prefix),
+                    "gateway": route.gateway.map(|address| address.to_string())})
+                    })
+                    .collect(),
             )
-            .await;
-        if reading.ok() {
-            serde_json::from_str(&reading.stdout).unwrap_or(Value::Null)
-        } else {
-            Value::Null
-        }
-    };
-    if !topology.is_null() {
-        routes(&mut graph, &machine, &topology);
-        resources[0].details["topology"] = topology;
-    }
-    #[cfg(windows)]
-    let blocks = Value::Array(snapshot.blocks);
-    #[cfg(target_os = "linux")]
-    let blocks = crate::telemetry::linux::blocks::read().await?;
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let blocks =
-        {
-            let reading = settings.tools().run(Job::new(
-            "lsblk",
-            &[
-                "-J",
-                "-b",
-                "-o",
-                concat!(
-                    "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINTS,RO,MODEL,",
-                    "SERIAL,UUID,PARTUUID,PTUUID,WWN,LOG-SEC,PHY-SEC",
-                ),
-            ],
-        ), Duration::from_secs(10)).await;
+        }}
+        _ => {{
+            let reading = settings
+                .tools()
+                .run(
+                    Job::new("ip", &["-j", "route", "show"]),
+                    Duration::from_secs(10),
+                )
+                .await;
             if reading.ok() {
                 serde_json::from_str(&reading.stdout).unwrap_or(Value::Null)
             } else {
                 Value::Null
             }
-        };
+        }}
+    };
+    if !topology.is_null() {
+        routes(&mut graph, &machine, &topology);
+        resources[0].details["topology"] = topology;
+    }
+    let blocks = cfg_select! {
+        windows => Value::Array(snapshot.blocks),
+        target_os = "linux" => crate::telemetry::linux::blocks::read().await?,
+        _ => {{
+            let reading = settings.tools().run(Job::new(
+                "lsblk",
+                &[
+                    "-J",
+                    "-b",
+                    "-o",
+                    concat!(
+                        "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINTS,RO,MODEL,",
+                        "SERIAL,UUID,PARTUUID,PTUUID,WWN,LOG-SEC,PHY-SEC",
+                    ),
+                ],
+            ), Duration::from_secs(10)).await;
+            if reading.ok() {
+                serde_json::from_str(&reading.stdout).unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            }
+        }}
+    };
     if !blocks.is_null() {
-        let items = if cfg!(windows) {
-            &blocks
-        } else {
-            &blocks["blockdevices"]
+        let items = cfg_select! {
+            windows => &blocks,
+            _ => &blocks["blockdevices"],
         };
         let mut entries = items.as_array().cloned().unwrap_or_else(|| {
             if items.is_object() {
@@ -394,27 +396,27 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
                 .unwrap_or_else(|| format!("PhysicalDrive{}", block["Number"]));
             let identity = format!("block:{machine}/{name}");
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
-            #[cfg(target_os = "linux")]
-            let block_uuid = identity::block(&machine_uuid, &block).await?;
-            #[cfg(not(target_os = "linux"))]
-            let block_uuid = block["uuid"]
-                .as_str()
-                .and_then(uuid::native)
-                .or_else(|| block["partuuid"].as_str().and_then(uuid::native))
-                .or_else(|| block["ptuuid"].as_str().and_then(uuid::native))
-                .unwrap_or_else(|| {
-                    uuid::hardware(
-                        "block",
-                        &[
-                            &machine_uuid,
-                            block["wwn"].as_str().unwrap_or_default(),
-                            block["SerialNumber"]
-                                .as_str()
-                                .or_else(|| block["serial"].as_str())
-                                .unwrap_or_default(),
-                        ],
-                    )
-                });
+            let block_uuid = cfg_select! {
+                target_os = "linux" => identity::block(&machine_uuid, &block).await?,
+                _ => block["uuid"]
+                    .as_str()
+                    .and_then(uuid::native)
+                    .or_else(|| block["partuuid"].as_str().and_then(uuid::native))
+                    .or_else(|| block["ptuuid"].as_str().and_then(uuid::native))
+                    .unwrap_or_else(|| {
+                        uuid::hardware(
+                            "block",
+                            &[
+                                &machine_uuid,
+                                block["wwn"].as_str().unwrap_or_default(),
+                                block["SerialNumber"]
+                                    .as_str()
+                                    .or_else(|| block["serial"].as_str())
+                                    .unwrap_or_default(),
+                            ],
+                        )
+                    }),
+            };
             for volume in &mut resources {
                 if block["mountpoints"].as_array().is_some_and(|mounts| {
                     mounts.iter().any(|mount| {
@@ -427,10 +429,9 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
                 }
             }
             // 교시: "디스크 0 같은 소리하네?"
-            let name = if cfg!(windows) {
-                String::from("저장장치")
-            } else {
-                name
+            let name = cfg_select! {
+                windows => String::from("저장장치"),
+                _ => name,
             };
             append_block(
                 &mut resources,
@@ -1159,11 +1160,11 @@ impl NativeObservation {
         // native frontend must not become another independent physical
         // resource.
         let same_path = |path: &str, target: &str| {
-            if cfg!(windows) {
-                path.trim_end_matches(['\\', '/'])
-                    .eq_ignore_ascii_case(target.trim_end_matches(['\\', '/']))
-            } else {
-                path == target
+            cfg_select! {
+                windows => path
+                    .trim_end_matches(['\\', '/'])
+                    .eq_ignore_ascii_case(target.trim_end_matches(['\\', '/'])),
+                _ => path == target,
             }
         };
         let mut projections = Vec::new();

@@ -5,6 +5,8 @@ use core::{
     mem::MaybeUninit,
     ptr::NonNull,
 };
+use std::{io, time::Instant};
+
 use cranelift_codegen::{
     Context,
     ir::{
@@ -16,10 +18,11 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use serde::Serialize;
-use std::{io, time::Instant};
 use wasm_direct_core::primitive::{
     Primitive, ShortPrimitive, U64Primitive, UnsignedPrimitive,
 };
+
+use crate::consts;
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -327,7 +330,7 @@ impl Program {
             ));
         }
         let code = compiled.code_buffer();
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = unsafe { libc::sysconf(consts::_SC_PAGESIZE) };
         if page <= 0 {
             return Err(fault("Executable memory requires its page extent"));
         }
@@ -339,13 +342,13 @@ impl Program {
             libc::mmap(
                 core::ptr::null_mut(),
                 mapped,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                consts::PROT_READ | consts::PROT_WRITE,
+                consts::MAP_PRIVATE | consts::MAP_ANONYMOUS,
                 -1,
                 0,
             )
         };
-        if address == libc::MAP_FAILED {
+        if address == consts::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         unsafe {
@@ -355,7 +358,11 @@ impl Program {
             cdl_rdma_code_ready(address, code.len());
         }
         if unsafe {
-            libc::mprotect(address, mapped, libc::PROT_READ | libc::PROT_EXEC)
+            libc::mprotect(
+                address,
+                mapped,
+                consts::PROT_READ | consts::PROT_EXEC,
+            )
         } != 0
         {
             let error = io::Error::last_os_error();
@@ -413,8 +420,9 @@ impl Program {
     }
 
     fn compile_graph(session: *mut c_void, wide: bool) -> io::Result<Self> {
-        use crate::rdma::Submission;
         use core::mem::{offset_of, size_of};
+
+        use crate::rdma::Submission;
         let mut graph = GraphShape {
             shape: Shape {
                 base: 0,

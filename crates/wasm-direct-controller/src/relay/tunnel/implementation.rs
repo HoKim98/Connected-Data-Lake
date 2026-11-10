@@ -11,7 +11,6 @@ use core::{future::Future, pin::Pin, time::Duration};
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::User;
 use wasm_direct_core::{
-    builtins,
     error::ErrorKind,
     futures::{
         self, FutureExt,
@@ -166,7 +165,7 @@ pub(super) async fn resident(
                 Ok(Outcome::Retry) => (),
                 Err(error) => super::trace(&settings, error.kind()).await,
             }
-            let retry = builtins::time::sleep(Duration::from_millis(
+            let retry = crate::time::delay(Duration::from_millis(
                 consts::RETRY_MILLISECONDS,
             ));
             futures::pin_mut!(retry);
@@ -301,7 +300,7 @@ pub fn wasm_direct_controller_relay<'a>(
                 // 교시: "이 정보는 로컬 컨트롤러에 있다."
                 // A reconnect retains the admitted context, including an opaque
                 // stored credential. Credential changes arrive as a new call.
-                let retry = builtins::time::sleep(Duration::from_millis(
+                let retry = crate::time::delay(Duration::from_millis(
                     consts::RETRY_MILLISECONDS,
                 ));
                 futures::pin_mut!(retry);

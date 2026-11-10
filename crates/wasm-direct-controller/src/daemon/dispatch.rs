@@ -82,20 +82,22 @@ impl Host for Local<'_> {
             let state = self.0;
             let value = match serde_json::from_slice(&request)? {
                 Call::Info => {
-                    #[cfg(feature = "desktop")]
-                    let drag = match &state.exports {
-                        Some(exports) => {
-                            crate::task::observe(
-                                state.settings.diagnostics.as_ref(),
-                                "desktop export owner",
-                                exports.available(),
-                            )
-                            .await?
+                    let drag = cfg_select! {
+                        feature = "desktop" => {
+                            match &state.exports {
+                                Some(exports) => {
+                                    crate::task::observe(
+                                        state.settings.diagnostics.as_ref(),
+                                        "desktop export owner",
+                                        exports.available(),
+                                    )
+                                    .await?
+                                }
+                                None => false,
+                            }
                         }
-                        None => false,
+                        _ => false,
                     };
-                    #[cfg(not(feature = "desktop"))]
-                    let drag = false;
                     let release = match &state.updates {
                         Some(updates) => {
                             let release = crate::task::observe(
@@ -378,14 +380,20 @@ pub fn wasm_direct_controller_dispatch(
         // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
         // Preserve the already serialized workspace across this module.
         if request.method == consts::GET && request.path == consts::WORKSPACE {
-            #[cfg(feature = "filesystem")]
-            let controller = request.controller.clone();
+            cfg_select! {
+                feature = "filesystem" => {
+                    let controller = request.controller.clone();
+                }
+                _ => {}
+            }
             let response = workspace::response(host, request, user).await?;
-            #[cfg(feature = "filesystem")]
-            return crate::files::catalog::workspace(response, &controller)
-                .await;
-            #[cfg(not(feature = "filesystem"))]
-            return Ok(response);
+            return cfg_select! {
+                feature = "filesystem" => {
+                    crate::files::catalog::workspace(response, &controller)
+                        .await
+                }
+                _ => Ok(response),
+            };
         }
         let value = route(host, request, user).await?;
         Ok(serde_json::to_vec(&value)?)

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Controller diagnostics with background media reads and durable NVMe results.
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
-use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
     ffi::{c_void, CStr},
     fs::{self, File, OpenOptions},
@@ -12,6 +10,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
+use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 const CHUNK: usize = 1 << 20;
 const SHORT_BYTES: i64 = 16 << 20;

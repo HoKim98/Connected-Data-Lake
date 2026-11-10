@@ -13,7 +13,7 @@
 | A07 | Filesystem root page uses the ordinary directory presentation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A08 | Background process launch | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A09 | One Windows resident and the ordered English native tray | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| A10 | Immediate controller shutdown | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A10 | Immediate controller shutdown | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A11 | Existing Windows local HTTP service and two native display streams | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A12 | Immediate Windows pointer, keyboard, native windows, and desktop actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -39,7 +39,7 @@
 | A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현중 | controller_worker | 2026-11-10T12:15:23Z |
 | B02     | Installation introduction                                                | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:43:35Z     |
 | B03     | OS detection and symbols                                                 | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:44:35Z     |
 | B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -47,13 +47,13 @@
 | B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B07 | Clap environment and CLI configuration | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B08 | Crate and subsystem constants | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B09 | Source formatting and teaching comments | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B09 | Source formatting and teaching comments | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B10 | Controller implementation and packaging toolchain | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B11 | Native package installation and update entrypoints | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B12     | PolyASM crate and image mapping                                          | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:40:03Z     |
 | B13 | Named package downloads and redirects | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B14 | JSON configuration and retention settings | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
-| B15 | Diagnostic log lifecycle and rotation | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B14 | JSON configuration and retention settings | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B15 | Diagnostic log lifecycle and rotation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B16     | Update DLL and temporary-file lifecycle                                  | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T22:32:37Z     |
 | B17 | Windows tray icon and menu actions | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B18 | Background desktop, mount and update operations | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
@@ -63,7 +63,7 @@
 | B22 | Windows VPN connectivity | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B23 | Connection-preserving DLL handoff | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B24 | Connection-preserving resident rollout | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| B25 | Release discovery and update polling | ☐ 구현중 | ☑ 실행가능 | ☐ 부재 | controller_worker | - |
+| B25 | Release discovery and update polling | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B26     | Windows WinGet installation                                              | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-11-02T04:39:14Z     |
 | B27 | Windows package removal | ☑ 실행가능 | 관계없음 | 관계없음 | - | 2026-11-08T14:00:52Z |
 | B28     | Linux distribution packages                                              | 관계없음   | ☑ 실행가능 | 관계없음   | -                     | 2026-11-02T05:54:18Z     |

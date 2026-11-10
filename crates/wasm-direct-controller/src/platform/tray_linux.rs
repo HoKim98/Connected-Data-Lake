@@ -147,7 +147,7 @@ pub(crate) async fn run(
                 }
                 Action::None => (),
             }
-            builtins::time::sleep(Duration::from_millis(
+            crate::time::delay(Duration::from_millis(
                 consts::POLL_MILLISECONDS,
             ))
             .await?;

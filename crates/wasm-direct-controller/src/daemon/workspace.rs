@@ -92,14 +92,16 @@ impl Workspace {
         subject: &str,
         token: &str,
     ) -> Result<Option<String>> {
-        #[cfg(feature = "accounts")]
-        let credential = wasm_direct_console::oidc::account_hint(token)
-            .is_ok_and(|account| account == subject)
-            .then(|| token.into());
-        #[cfg(not(feature = "accounts"))]
-        let credential = {
-            let _ = token;
-            None
+        let credential = cfg_select! {
+            feature = "accounts" => {
+                wasm_direct_console::oidc::account_hint(token)
+                    .is_ok_and(|account| account == subject)
+                    .then(|| token.into())
+            }
+            _ => {{
+                let _ = token;
+                None
+            }}
         };
         self.request(|reply| {
             Command::Credential(subject.into(), credential, reply)

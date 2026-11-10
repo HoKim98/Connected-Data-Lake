@@ -24,7 +24,7 @@ use clap::{Parser, builder::PossibleValuesParser};
 use wasm_direct_core::{RuntimeBuilder, result::Result};
 use wasm_direct_example_tensor_guest::consts::WORKS;
 
-use crate::{
+use self::{
     bench::{Bench, Launcher},
     consts::{
         DEFAULT_ARTIFACTS, DEFAULT_AVAILABLE, DEFAULT_CARGO,

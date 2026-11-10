@@ -8,11 +8,12 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Result, ensure};
 use core::{
     cell::{Cell, RefCell},
     pin::pin,
 };
+
+use anyhow::{Result, ensure};
 use serde_json::Value;
 use wasm_direct_core::{
     error::ErrorKind,
@@ -20,8 +21,9 @@ use wasm_direct_core::{
     futures::{StreamExt, future::select, stream::FuturesUnordered},
 };
 
-use super::{Budget, Request, Transport};
 use crate::{config::Stage, process, response::Model, sync::Signal};
+
+use super::{Budget, Request, Transport};
 
 struct Job {
     endpoint: String,
@@ -173,7 +175,7 @@ impl Manager {
             } else {
                 let changed = pin!(self.0.signal.changed(generation));
                 let next = pin!(running.next());
-                let _ = select(next, changed).await;
+                select(next, changed).await;
             }
         }
         let errors = self.0.cleanup_errors.borrow();

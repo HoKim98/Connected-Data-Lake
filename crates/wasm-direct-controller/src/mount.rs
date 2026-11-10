@@ -54,36 +54,35 @@ pub struct Request {
 // 우선 사용하되 없으면 /run (root) 혹은 /run/user/<uid> (user) 등에서
 // 적절한 하위 디렉토리 구성을 하여 마운트하라."
 pub async fn locations() -> Result<Vec<String>> {
-    #[cfg(windows)]
-    return windows::locations();
-    #[cfg(target_os = "linux")]
-    return Ok(vec![linux::directory().await?]);
-    #[cfg(target_os = "macos")]
-    return Ok(vec!["/Volumes".to_string()]);
+    cfg_select! {
+        windows => windows::locations(),
+        target_os = "linux" => Ok(vec![linux::directory().await?]),
+        target_os = "macos" => Ok(vec!["/Volumes".to_string()]),
+    }
 }
 
 pub async fn destination(resource: &Resource, path: &str) -> Result<String> {
     let locations = locations().await?;
     let base = locations.first().ok_or(ErrorKind::AlreadyExists)?;
-    #[cfg(windows)]
-    return Ok(base.clone());
-    #[cfg(not(windows))]
-    {
-        // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야
-        // 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
-        // 구분하라."
-        #[cfg(target_os = "linux")]
-        let uuid = if path.is_empty() {
-            resource.uuid.clone()
-        } else {
-            wasm_direct_console::identity::hardware(
-                consts::DIRECTORY_IDENTITY,
-                &[&resource.uuid, path],
-            )
-        };
-        #[cfg(not(target_os = "linux"))]
-        let uuid = resource.uuid.clone();
-        Ok(format!("{base}/{uuid}"))
+    cfg_select! {
+        windows => Ok(base.clone()),
+        _ => {{
+            // 교시: "이 UUID 는 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야
+            // 하는 모든 곳에 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
+            // 구분하라."
+            let uuid = cfg_select! {
+                target_os = "linux" => if path.is_empty() {
+                    resource.uuid.clone()
+                } else {
+                    wasm_direct_console::identity::hardware(
+                        consts::DIRECTORY_IDENTITY,
+                        &[&resource.uuid, path],
+                    )
+                },
+                _ => resource.uuid.clone(),
+            };
+            Ok(format!("{base}/{uuid}"))
+        }}
     }
 }
 
@@ -111,22 +110,23 @@ pub fn validate_target(target: &str) -> Result<()> {
     // 교시: "std crate 는 그 어떤 경우에도 절대 사용할 수 없다."
     if target.contains('\0')
         || target
-            .split(|ch| ch == '/' || cfg!(windows) && ch == '\\')
+            .split(|ch| ch == '/' || cfg_select! { windows => ch == '\\', _ => false })
             .any(|part| part == "..")
     {
         bail!(InvalidInput, "invalid mount target");
     }
-    let absolute = if cfg!(windows) {
-        let bytes = target.as_bytes();
-        (bytes.len() >= consts::DRIVE_LENGTH
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes.len() == consts::DRIVE_LENGTH
-                || matches!(bytes[2], b'/' | b'\\')))
-            || target.starts_with("\\\\")
-            || target.starts_with("//")
-    } else {
-        target.starts_with('/')
+    let absolute = cfg_select! {
+        windows => {{
+            let bytes = target.as_bytes();
+            (bytes.len() >= consts::DRIVE_LENGTH
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes.len() == consts::DRIVE_LENGTH
+                    || matches!(bytes[2], b'/' | b'\\')))
+                || target.starts_with("\\\\")
+                || target.starts_with("//")
+        }}
+        _ => target.starts_with('/'),
     };
     if !absolute {
         bail!(
@@ -204,27 +204,31 @@ async fn start_with(
             &request.target,
         ],
     );
-    #[cfg(windows)]
-    let cache = directory(settings, &id)?;
-    #[cfg(not(windows))]
-    let cache = native_path(&settings.state.join("runtime/mounts").join(&id))?;
+    let cache = cfg_select! {
+        windows => directory(settings, &id)?,
+        _ => native_path(&settings.state.join("runtime/mounts").join(&id))?,
+    };
     builtins::fs::mkdir(&cache, consts::CACHE_PERMISSIONS, true).await?;
-    #[cfg(not(windows))]
-    builtins::fs::mkdir(
-        &native_path(&settings.state.join("proc"))?,
-        consts::DIRECTORY_PERMISSIONS,
-        true,
-    )
-    .await?;
-    #[cfg(windows)]
-    let control = cache.join(consts::STOP_FILE).to_string();
-    #[cfg(not(windows))]
-    let control = settings
-        .state
-        .join("proc")
-        .join(format!("mount-{id}.stop"))
-        .to_string_lossy()
-        .into_owned();
+    cfg_select! {
+        windows => {}
+        _ => {
+            builtins::fs::mkdir(
+                &native_path(&settings.state.join("proc"))?,
+                consts::DIRECTORY_PERMISSIONS,
+                true,
+            )
+            .await?;
+        }
+    }
+    let control = cfg_select! {
+        windows => cache.join(consts::STOP_FILE).to_string(),
+        _ => settings
+            .state
+            .join("proc")
+            .join(format!("mount-{id}.stop"))
+            .to_string_lossy()
+            .into_owned(),
+    };
     let control_path = PathBuf::try_from(control.as_str())?;
     match builtins::fs::unlink(&control_path).await {
         Ok(()) => (),
@@ -282,16 +286,21 @@ async fn start_with(
     }
     // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서 로그
     // 파일은 하나 뿐이다."
-    #[cfg(target_os = "linux")]
-    if block {
-        args.push(format!("--controller={}", settings.listen));
+    cfg_select! {
+        target_os = "linux" => {
+            if block {
+                args.push(format!("--controller={}", settings.listen));
+            }
+        }
+        // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
+        // 제거되도록 하라."
+        windows => {
+            args.push(format!("--owner={}", unsafe {
+                windows_sys::Win32::System::Threading::GetCurrentProcessId()
+            }));
+        }
+        _ => {}
     }
-    // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
-    // 제거되도록 하라."
-    #[cfg(windows)]
-    args.push(format!("--owner={}", unsafe {
-        windows_sys::Win32::System::Threading::GetCurrentProcessId()
-    }));
     let argv: Vec<_> = args.iter().map(String::as_str).collect();
     // WinFsp creates its own directory junction. Its mountpoint must be
     // absent; rmdir accepts only the empty directory checked above and
@@ -352,7 +361,7 @@ async fn start_with(
                     "filesystem driver exited before mounting: {exit}"
                 );
             }
-            builtins::time::sleep(consts::INTERVAL).await?;
+            crate::time::delay(consts::INTERVAL).await?;
         }
         bail!(TimedOut, "filesystem did not appear in the OS mount table")
     }
@@ -390,40 +399,39 @@ async fn start_with(
 }
 
 pub async fn mounted(settings: &Settings, target: &str) -> Result<bool> {
-    #[cfg(windows)]
-    {
-        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
-        // 환경에서는 트레이 아이콘을 가져야 한다."
-        let _ = settings;
-        return windows::snapshot(target);
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = settings;
-        let path = alloc::ffi::CString::new(target)?;
-        let mut info = core::mem::MaybeUninit::<libc::statfs>::uninit();
-        // statfs reports the canonical mounted-on path, without localized
-        // diskutil output or parsing escaped mount(8) text.
-        if unsafe { libc::statfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
-            return Ok(false);
+    cfg_select! {
+        windows => {
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+            // 환경에서는 트레이 아이콘을 가져야 한다."
+            let _ = settings;
+            windows::snapshot(target)
         }
-        let info = unsafe { info.assume_init() };
-        let mounted =
-            unsafe { core::ffi::CStr::from_ptr(info.f_mntonname.as_ptr()) };
-        let path = crate::platform::path::within(
-            &PathBuf::try_from(target)?,
-            "",
-            false,
-        )
-        .await;
-        return Ok(path
-            .ok()
-            .is_some_and(|path| path.target.as_bytes() == mounted.to_bytes()));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = settings;
-        linux::mounted(target).await
+        target_os = "macos" => {
+            let _ = settings;
+            let path = alloc::ffi::CString::new(target)?;
+            let mut info = core::mem::MaybeUninit::<libc::statfs>::uninit();
+            // statfs reports the canonical mounted-on path, without localized
+            // diskutil output or parsing escaped mount(8) text.
+            if unsafe { libc::statfs(path.as_ptr(), info.as_mut_ptr()) } != 0 {
+                return Ok(false);
+            }
+            let info = unsafe { info.assume_init() };
+            let mounted =
+                unsafe { core::ffi::CStr::from_ptr(info.f_mntonname.as_ptr()) };
+            let path = crate::platform::path::within(
+                &PathBuf::try_from(target)?,
+                "",
+                false,
+            )
+            .await;
+            Ok(path
+                .ok()
+                .is_some_and(|path| path.target.as_bytes() == mounted.to_bytes()))
+        }
+        target_os = "linux" => {
+            let _ = settings;
+            linux::mounted(target).await
+        }
     }
 }
 
@@ -437,25 +445,33 @@ pub async fn stop(
     // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
     // 허용하고, 예외는 없다."
     let _ = kind;
-    #[cfg(target_os = "linux")]
-    let job: Option<Job> = if live.record.block {
-        wasm_direct_console::io::write(&live.control, consts::STOP).await?;
-        None
-    } else {
-        settings
-            .tools()
-            .probe(crate::tool::Probe::Unmount(target.clone()))
-            .await?;
-        None
-    };
-    #[cfg(not(target_os = "linux"))]
-    let job = if cfg!(windows) || live.record.block {
-        wasm_direct_console::io::write(&live.control, consts::STOP).await?;
-        None
-    } else if cfg!(target_os = "macos") {
-        Some(Job::new("diskutil", &["unmount", target]))
-    } else {
-        None
+    let job: Option<Job> = cfg_select! {
+        target_os = "linux" => if live.record.block {
+            wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+            None
+        } else {
+            settings
+                .tools()
+                .probe(crate::tool::Probe::Unmount(target.clone()))
+                .await?;
+            None
+        },
+        windows => {{
+            wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+            None
+        }}
+        target_os = "macos" => if live.record.block {
+            wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+            None
+        } else {
+            Some(Job::new("diskutil", &["unmount", target]))
+        },
+        _ => if live.record.block {
+            wasm_direct_console::io::write(&live.control, consts::STOP).await?;
+            None
+        } else {
+            None
+        },
     };
     if let Some(job) = job {
         let exit = settings.tools().run(job, consts::UNMOUNT_TIMEOUT).await;
@@ -471,12 +487,12 @@ pub async fn stop(
             if let Some(process) = live.process {
                 if settings.processes.status(process).await? == consts::RUNNING
                 {
-                    builtins::time::sleep(consts::INTERVAL).await?;
+                    crate::time::delay(consts::INTERVAL).await?;
                     continue;
                 }
                 release(settings, live, process).await?;
             } else if !released(settings, live).await? {
-                builtins::time::sleep(consts::INTERVAL).await?;
+                crate::time::delay(consts::INTERVAL).await?;
                 continue;
             }
             if cfg!(windows) && target.len() != consts::DRIVE_LENGTH {
@@ -491,7 +507,7 @@ pub async fn stop(
             live.record.error = None;
             return Ok(());
         }
-        builtins::time::sleep(consts::INTERVAL).await?;
+        crate::time::delay(consts::INTERVAL).await?;
     }
     bail!(TimedOut, "mount removal has not finished")
 }
@@ -508,21 +524,23 @@ pub async fn release(
 ) -> Result<()> {
     let released = settings.processes.release(process).await;
     live.process = None;
-    #[cfg(windows)]
-    {
-        let removed =
-            crate::files::remove_tree(directory(settings, &live.record.id)?)
-                .await;
-        released?;
-        return removed;
-    }
-    #[cfg(not(windows))]
-    released?;
-    #[cfg(not(windows))]
-    match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?).await
-    {
-        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
-        result => result,
+    cfg_select! {
+        windows => {{
+            let removed =
+                crate::files::remove_tree(directory(settings, &live.record.id)?)
+                    .await;
+            released?;
+            removed
+        }}
+        _ => {{
+            released?;
+            match builtins::fs::unlink(&PathBuf::try_from(live.control.as_str())?)
+                .await
+            {
+                Err(error) if *error.kind() == ErrorKind::NotFound => Ok(()),
+                result => result,
+            }
+        }}
     }
 }
 
@@ -534,21 +552,21 @@ pub async fn release(
 // once that exited driver releases it.
 #[cfg(any(feature = "filesystem", feature = "desktop"))]
 pub async fn released(settings: &Settings, live: &Live) -> Result<bool> {
-    #[cfg(windows)]
-    return match crate::files::remove_tree(directory(
-        settings,
-        &live.record.id,
-    )?)
-    .await
-    {
-        Ok(()) => Ok(true),
-        Err(error) if *error.kind() == ErrorKind::NotFound => Ok(true),
-        Err(_) => Ok(false),
-    };
-    #[cfg(not(windows))]
-    {
-        let _ = (settings, live);
-        Ok(true)
+    cfg_select! {
+        windows => match crate::files::remove_tree(directory(
+            settings,
+            &live.record.id,
+        )?)
+        .await
+        {
+            Ok(()) => Ok(true),
+            Err(error) if *error.kind() == ErrorKind::NotFound => Ok(true),
+            Err(_) => Ok(false),
+        },
+        _ => {{
+            let _ = (settings, live);
+            Ok(true)
+        }}
     }
 }
 
@@ -572,7 +590,7 @@ pub async fn stop_volume(settings: &Settings, target: &str) -> Result<()> {
         if !mounted(settings, target).await? {
             return Ok(());
         }
-        builtins::time::sleep(consts::INTERVAL).await?;
+        crate::time::delay(consts::INTERVAL).await?;
     }
     bail!(TimedOut, "volume removal has not finished")
 }

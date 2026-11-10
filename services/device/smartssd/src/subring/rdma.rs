@@ -1,6 +1,5 @@
 //! Reliable connected SEND/RECV queues retaining the shared arena's pages.
 
-use super::Arena;
 use alloc::{boxed::Box, rc::Rc};
 use core::{mem, ptr};
 use std::{
@@ -8,6 +7,10 @@ use std::{
     fs::File,
     io::{self, Read},
 };
+
+use crate::consts;
+
+use super::Arena;
 
 #[allow(
     non_camel_case_types,
@@ -105,14 +108,32 @@ impl Registration {
         self.0.as_ref().unwrap()
     }
 
-    fn open(arena: Arena, device: &str, port: u8, gid_index: u8) -> io::Result<Rc<Self>> {
-        let (base, length) = arena.region().ok_or(io::ErrorKind::InvalidInput)?;
-        if port == 0 || length == 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+    fn open(
+        arena: Arena,
+        device: &str,
+        port: u8,
+        gid_index: u8,
+    ) -> io::Result<Rc<Self>> {
+        let (base, length) =
+            arena.region().ok_or(io::ErrorKind::InvalidInput)?;
+        if port == 0 || length == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let name = CString::new(device)?;
         let mut owner = Self(Some(Box::new(Registered {
-            context: ptr::null_mut(), domain: ptr::null_mut(), memory: ptr::null_mut(), arena,
-            address: Address { gid: [0; 16], queue: 0, sequence: 0, mtu: 0, lid: 0 },
-            port, gid_index,
+            context: ptr::null_mut(),
+            domain: ptr::null_mut(),
+            memory: ptr::null_mut(),
+            arena,
+            address: Address {
+                gid: [0; 16],
+                queue: 0,
+                sequence: 0,
+                mtu: 0,
+                lid: 0,
+            },
+            port,
+            gid_index,
         })));
         let state = owner.0.as_mut().unwrap();
         // SAFETY: The registration retains the arena and every acquired verbs
@@ -122,27 +143,45 @@ impl Registration {
             let devices = present(abi::ibv_get_device_list(&mut count))?;
             for index in 0..count {
                 let device = *devices.add(index as usize);
-                if CStr::from_ptr(abi::ibv_get_device_name(device)) == name.as_c_str() {
+                if CStr::from_ptr(abi::ibv_get_device_name(device))
+                    == name.as_c_str()
+                {
                     state.context = abi::ibv_open_device(device);
                     break;
                 }
             }
             abi::ibv_free_device_list(devices);
-            if state.context.is_null() { return Err(io::ErrorKind::NotFound.into()); }
+            if state.context.is_null() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
             let mut attributes: abi::ibv_port_attr = mem::zeroed();
-            result(abi::ibv_query_port(state.context, port,
-                (&mut attributes as *mut abi::ibv_port_attr).cast()))?;
-            if attributes.state != abi::IBV_PORT_ACTIVE || i32::from(gid_index) >= attributes.gid_tbl_len {
+            result(abi::ibv_query_port(
+                state.context,
+                port,
+                (&mut attributes as *mut abi::ibv_port_attr).cast(),
+            ))?;
+            if attributes.state != abi::IBV_PORT_ACTIVE
+                || i32::from(gid_index) >= attributes.gid_tbl_len
+            {
                 return Err(io::ErrorKind::NotConnected.into());
             }
             let mut gid: abi::ibv_gid = mem::zeroed();
-            result(abi::ibv_query_gid(state.context, port, i32::from(gid_index), &mut gid))?;
+            result(abi::ibv_query_gid(
+                state.context,
+                port,
+                i32::from(gid_index),
+                &mut gid,
+            ))?;
             state.address.gid = gid.raw;
             state.address.mtu = attributes.active_mtu;
             state.address.lid = attributes.lid;
             state.domain = present(abi::ibv_alloc_pd(state.context))?;
-            state.memory = present(abi::ibv_reg_mr(state.domain, base.cast(), length,
-                abi::IBV_ACCESS_LOCAL_WRITE as i32))?;
+            state.memory = present(abi::ibv_reg_mr(
+                state.domain,
+                base.cast(),
+                length,
+                abi::IBV_ACCESS_LOCAL_WRITE as i32,
+            ))?;
         }
         Ok(Rc::new(owner))
     }
@@ -161,14 +200,23 @@ impl Drop for Registration {
 
 impl State {
     fn drain_events(&mut self) -> io::Result<()> {
-        if self.channel.is_null() { return Ok(()); }
+        if self.channel.is_null() {
+            return Ok(());
+        }
         loop {
             let mut queue = ptr::null_mut();
             let mut context = ptr::null_mut();
             // SAFETY: This private nonblocking channel belongs to this CQ.
-            if unsafe { abi::ibv_get_cq_event(self.channel, &mut queue, &mut context) } == 0 {
-                unsafe { abi::ibv_ack_cq_events(queue, 1); }
-                if queue != self.completion { return Err(io::ErrorKind::InvalidData.into()); }
+            if unsafe {
+                abi::ibv_get_cq_event(self.channel, &mut queue, &mut context)
+            } == 0
+            {
+                unsafe {
+                    abi::ibv_ack_cq_events(queue, 1);
+                }
+                if queue != self.completion {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
                 continue;
             }
             let error = io::Error::last_os_error();
@@ -216,15 +264,24 @@ impl Queue {
         gid_index: u8,
         capacity: u32,
     ) -> io::Result<Self> {
-        Self::from_registration(Registration::open(arena, device, port, gid_index)?, capacity)
+        Self::from_registration(
+            Registration::open(arena, device, port, gid_index)?,
+            capacity,
+        )
     }
 
     /// Creates an independent SQ/CQ over the same retained arena registration.
     pub fn sibling(&self, capacity: u32) -> io::Result<Self> {
-        Self::from_registration(self.state.as_ref().unwrap().registered.clone(), capacity)
+        Self::from_registration(
+            self.state.as_ref().unwrap().registered.clone(),
+            capacity,
+        )
     }
 
-    fn from_registration(registered: Rc<Registration>, capacity: u32) -> io::Result<Self> {
+    fn from_registration(
+        registered: Rc<Registration>,
+        capacity: u32,
+    ) -> io::Result<Self> {
         let entries = capacity
             .checked_mul(2)
             .filter(|value| *value <= i32::MAX as u32)
@@ -260,8 +317,14 @@ impl Queue {
             let domain = state.registered.get().domain;
             state.channel = present(abi::ibv_create_comp_channel(context))?;
             let descriptor = (*state.channel).fd;
-            let flags = libc::fcntl(descriptor, libc::F_GETFL);
-            if flags < 0 || libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            let flags = libc::fcntl(descriptor, consts::F_GETFL);
+            if flags < 0
+                || libc::fcntl(
+                    descriptor,
+                    consts::F_SETFL,
+                    flags | consts::O_NONBLOCK,
+                ) < 0
+            {
                 return Err(io::Error::last_os_error());
             }
             state.completion = present(abi::ibv_create_cq(
@@ -445,7 +508,9 @@ impl Queue {
         state.drain_events()?;
         // Arm before the caller polls again, closing the completion/wait race.
         unsafe {
-            let arm = (*state.registered.get().context).ops.req_notify_cq
+            let arm = (*state.registered.get().context)
+                .ops
+                .req_notify_cq
                 .ok_or(io::ErrorKind::Unsupported)?;
             result(arm(state.completion, 0))?;
             Ok((*state.channel).fd)

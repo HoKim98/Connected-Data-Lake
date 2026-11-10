@@ -34,6 +34,7 @@ mod emit;
 
 use ::alloc::{collections::BTreeMap, vec, vec::Vec};
 use ::core::mem::take;
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -47,7 +48,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, U64Primitive},
 };
 
-use crate::consts::{DEMANDS, SLOTS, SPELLS};
+use self::consts::{DEMANDS, SLOTS, SPELLS};
 
 /// The Machine of eBPF; `Vec::<u8>::try_from(&machine)` answers the program
 /// it links.

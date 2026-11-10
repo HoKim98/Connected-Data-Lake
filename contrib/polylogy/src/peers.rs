@@ -76,7 +76,11 @@ impl Peer {
             Ok::<_, Fault>((status, body))
         }
         .await;
-        let _ = client.close().await;
+        if let Err(error) = client.close().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close a client: {error}"
+            );
+        }
         let (status, body) = answer?;
         self.decode(path, status, &body)
     }

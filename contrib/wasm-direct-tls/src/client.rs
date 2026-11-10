@@ -17,7 +17,6 @@ use wasm_direct_core::{
 pub use wasm_direct_http::wire::HttpResponse as Response;
 use wasm_direct_http::wire::{HttpRequest, ResponseDecoder, encode};
 
-use self::meter::Meter;
 use crate::{
     consts::client::{
         DOWNLOAD_METHODS, HALT_SLICE, LOCATION, PLAIN_PORT, PLAIN_READ, PORT,
@@ -26,6 +25,8 @@ use crate::{
     handshake::{self, Session},
     record,
 };
+
+use self::meter::Meter;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -140,16 +141,16 @@ async fn settle<'a, T>(
             // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
             // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
             // Keep the native receive and its eDMA slot alive through CQ.
-            #[cfg(target_os = "linux")]
-            {
-                linux::interrupt(socket);
-                let _ = work.await;
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = socket;
-                // Other targets retain their existing host-owned lifetime.
-                core::mem::forget(work);
+            cfg_select! {
+                target_os = "linux" => {
+                    linux::interrupt(socket);
+                    let _ = work.await;
+                }
+                _ => {
+                    let _ = socket;
+                    // Other targets retain their existing host-owned lifetime.
+                    core::mem::forget(work);
+                }
             }
             None
         }
@@ -227,12 +228,14 @@ async fn connect_halting(
             // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
             // 통해서만 가능하고, 예외는 없다."
             // The connect owner consumes both connect and close completions.
-            #[cfg(target_os = "linux")]
-            if let Ok(socket) = connect.await {
-                socket.close().await?;
+            cfg_select! {
+                target_os = "linux" => {
+                    if let Ok(socket) = connect.await {
+                        socket.close().await?;
+                    }
+                }
+                _ => core::mem::forget(connect),
             }
-            #[cfg(not(target_os = "linux"))]
-            core::mem::forget(connect);
             Ok(None)
         }
     }
@@ -251,7 +254,13 @@ async fn post_handshake(
     if session.server.is_tls12() {
         while pending.len() >= 4 {
             if pending[..4] != [0, 0, 0, 0] {
-                let _ = session.client.send(fd, record::ALERT, &[2, 10]).await;
+                if let Err(error) =
+                    session.client.send(fd, record::ALERT, &[2, 10]).await
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to send an alert: {error}"
+                    );
+                }
                 bail!(
                     InvalidData,
                     "the TLS 1.2 peer sent an unexpected handshake message"
@@ -386,9 +395,12 @@ async fn read_response(
             Err(error) => {
                 if session.server.is_tls12()
                     && *error.kind() == ErrorKind::PermissionDenied
+                    && let Err(alert) =
+                        session.client.send(fd, record::ALERT, &[2, 20]).await
                 {
-                    let _ =
-                        session.client.send(fd, record::ALERT, &[2, 20]).await;
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to send an alert: {alert}"
+                    );
                 }
                 return Err(error);
             }

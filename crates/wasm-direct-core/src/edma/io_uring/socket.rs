@@ -8,6 +8,7 @@ use io_uring::{opcode, types};
 use crate::{
     builtins::pipe::Pipe,
     dylib::abi::CURRENT_GUEST,
+    edma::blocking::consts,
     edma::blocking::socket::{
         SocketAddr, address_family, setsockopts, socket_len, unix_sockaddr,
     },
@@ -38,9 +39,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_INET;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_STREAM;
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -68,7 +69,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -85,9 +88,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_DGRAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_INET;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_DGRAM;
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -103,7 +106,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -121,9 +126,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         path_len: u64,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_UNIX;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
-        let protocol = ::libc::IPPROTO_IP;
+        let domain = consts::AF_UNIX;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_STREAM;
+        let protocol = consts::IPPROTO_IP;
 
         // Create a new socket
         let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
@@ -137,7 +142,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -154,9 +161,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_INET;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_STREAM;
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -172,7 +179,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -189,9 +198,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         addr: net::RawSocketAddr,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_INET;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_DGRAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_INET;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_DGRAM;
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let family = address_family(domain)?;
@@ -207,7 +216,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -225,9 +236,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         path_len: u64,
     ) -> Result<fd::RawFd> {
         // Define a protocol
-        let domain = ::libc::AF_UNIX;
-        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
-        let protocol = ::libc::PROT_NONE;
+        let domain = consts::AF_UNIX;
+        let socket_type = consts::SOCK_CLOEXEC | consts::SOCK_STREAM;
+        let protocol = consts::PROT_NONE;
 
         // Create a new socket
         let (address, addrlen) = unix_sockaddr(path_ptr, path_len)?;
@@ -241,7 +252,9 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         };
         if let Err(error) = super::try_block_on(entry).await {
             // Close
-            let _ = self.close(fd.0).await;
+            if let Err(error) = self.close(fd.0).await {
+                crate::tracing::warn!("failed to close a descriptor: {error}");
+            }
             return Err(error);
         }
 
@@ -338,7 +351,7 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
         let handle = move |state: &super::io::AsyncPipeState| {
             let buf = unsafe { src.byte_add(state.done()).cast::<u8>() };
             let len = state.remaining().try_into().unwrap_or(u32::MAX);
-            let flags = ::libc::MSG_NOSIGNAL;
+            let flags = consts::MSG_NOSIGNAL;
             opcode::Send::new(fd, buf, len).flags(flags).build()
         };
         super::io::AsyncPipeBuilder::default()

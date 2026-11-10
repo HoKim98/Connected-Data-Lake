@@ -1,6 +1,7 @@
 //! Unix process paths, using the existing eDMA File Status and Link Read.
 
 use alloc::{collections::VecDeque, ffi::CString, vec, vec::Vec};
+
 use wasm_direct_core::{builtins, error::ErrorKind, result::Result};
 
 pub(super) fn components(

@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 use crate::consts::{
-    BATCH_CORE_PATHS, BATCH_PRACTICAL_PATHS, CAMPAIGNS, MAX_BRACKET_WIDTH_NS,
-    NSEC_PER_SEC, PAIRED_PATHS,
+    self, BATCH_CORE_PATHS, BATCH_PRACTICAL_PATHS, CAMPAIGNS, CLOSED,
+    MAX_BRACKET_WIDTH_NS, NSEC_PER_SEC, PAIRED_PATHS,
 };
 
 /// One row of a capture's run sheet.
@@ -352,6 +352,25 @@ pub struct PrefreezeOracle {
     pub plan: Plan,
 }
 
+/// The phase of a capture round or a capture record.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Oracle,
+    Measurement,
+    FinalCaptureClosure,
+}
+
+impl Phase {
+    /// The text of the phase.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Oracle => "oracle",
+            Self::Measurement => "measurement",
+            Self::FinalCaptureClosure => "final-capture-closure",
+        }
+    }
+}
+
 /// One registered capture campaign, the single table the collector and the
 /// analysis both read.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -598,7 +617,11 @@ pub fn write_partial(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         .with_context(|| format!("create {}", partial.display()))?;
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         drop(file);
-        let _ = fs::remove_file(&partial);
+        if let Err(error) = fs::remove_file(&partial) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a partial file: {error}"
+            );
+        }
         return Err(error)
             .with_context(|| format!("write {}", partial.display()));
     }
@@ -616,11 +639,11 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     // and RENAME_NOREPLACE turns an existing destination into an error.
     let result = unsafe {
         ::libc::renameat2(
-            ::libc::AT_FDCWD,
+            consts::AT_FDCWD,
             source_name.as_ptr(),
-            ::libc::AT_FDCWD,
+            consts::AT_FDCWD,
             destination_name.as_ptr(),
-            ::libc::RENAME_NOREPLACE,
+            consts::RENAME_NOREPLACE,
         )
     };
     if result != 0 {
@@ -660,7 +683,11 @@ pub fn publish_new_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     let publish =
         rename_noreplace(&partial, path).and_then(|()| sync_parent(path));
     if publish.is_err() {
-        let _ = fs::remove_file(&partial);
+        if let Err(error) = fs::remove_file(&partial) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a partial file: {error}"
+            );
+        }
     }
     publish
 }
@@ -800,7 +827,7 @@ pub fn clock_ns(clock: ::libc::clockid_t) -> io::Result<u64> {
 
 /// The nanoseconds the monotonic clock reads.
 pub fn monotonic_ns() -> io::Result<u64> {
-    clock_ns(::libc::CLOCK_MONOTONIC)
+    clock_ns(consts::CLOCK_MONOTONIC)
 }
 
 /// The nanoseconds of the positive monotonic reading `value`, in seconds.
@@ -908,7 +935,7 @@ pub fn ledger_yes(text: &str, label: &str) -> Result<bool> {
 /// Whether a ledger status names a closed round: `closed`, or
 /// `Round <number> closed` with an optional `;` remark.
 pub fn ledger_status_is_closed(value: &str) -> bool {
-    if value == "closed" {
+    if value == CLOSED {
         return true;
     }
     let Some(rest) = value.strip_prefix("Round ") else {
@@ -920,7 +947,7 @@ pub fn ledger_status_is_closed(value: &str) -> bool {
     if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
         return false;
     }
-    closure == "closed" || closure.starts_with("closed;")
+    closure == CLOSED || closure.starts_with("closed;")
 }
 
 /// The instant of the RFC 3339 UTC stamp `value`, which ends in `Z`.

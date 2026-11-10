@@ -167,7 +167,7 @@ const fn monsters_walk(
 /// The rule for a line special that is triggered by walking over the line (the
 /// `W1` and `WR` lines of the Doom specials list), if it is one.
 pub const fn walk_rule(special: i16) -> Option<WalkRule> {
-    use LineEffect::*;
+    use self::LineEffect::*;
     match special {
         2 => walk(&[Door(VldoorE::Open)], true),
         3 => walk(&[Door(VldoorE::Close)], true),
@@ -275,7 +275,7 @@ const fn repeatable(effect: LineEffect) -> Option<UseRule> {
 /// The rule for a line special that a player triggers by using the line (the
 /// `S1`, `SR`, `D1` and `DR` lines of the Doom specials list), if it is one.
 pub const fn use_rule(special: i16) -> Option<UseRule> {
-    use LineEffect::*;
+    use self::LineEffect::*;
     match special {
         1 | 26 | 27 | 28 | 31 | 32 | 33 | 34 | 117 | 118 => once(ManualDoor),
         7 => once(Stairs(StairE::Build8)),

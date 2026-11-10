@@ -3,8 +3,6 @@
 
 use alloc::{format, vec::Vec};
 
-use crate::consts::io::CHUNK;
-pub use crate::consts::io::{LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -13,6 +11,9 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
+
+use crate::consts::io::CHUNK;
+pub use crate::consts::io::{LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
 
 fn path(text: &str) -> Result<PathBuf> {
     PathBuf::try_from(text)
@@ -188,7 +189,11 @@ impl Lock {
         if let Err(error) =
             builtins::fs::flock(file.as_raw_fd(), mode | LOCK_NB).await
         {
-            let _ = file.close().await;
+            if let Err(error) = file.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a file: {error}"
+                );
+            }
             return Err(error);
         }
         Ok(Self { file })

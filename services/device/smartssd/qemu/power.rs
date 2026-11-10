@@ -2,8 +2,6 @@
 //! NVMe power-state transitions and I/O admission in the virtual
 //! controller.
 
-use crate::{dispatch, ffi, INVALID_FIELD};
-use ffi::{BlockAIOCB, NvmeCtrl, NvmeRequest};
 use std::{
     collections::VecDeque,
     ffi::c_void,
@@ -13,6 +11,9 @@ use std::{
         Mutex,
     },
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD};
+use ffi::{BlockAIOCB, NvmeCtrl, NvmeRequest};
 
 #[repr(C)]
 struct TransitionIo {

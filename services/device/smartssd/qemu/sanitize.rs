@@ -6,8 +6,6 @@
 //! An operator-selected state directory retains command state across process
 //! restarts; an interrupted operation starts again before data is accessible.
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
-use ffi::{NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
     ffi::{c_void, CStr},
     fs::{self, File, OpenOptions},
@@ -17,6 +15,9 @@ use std::{
     ptr,
     sync::{Mutex, OnceLock},
 };
+
+use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
+use ffi::{NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 const INTERNAL: u16 = 6;
 const IN_PROGRESS: u16 = 0x1d;

@@ -6,8 +6,9 @@ use alloc::{
     string::{String, ToString},
     sync::Arc,
 };
-use anyhow::{Context, Result, ensure};
 use core::{pin::pin, sync::atomic::AtomicBool, time::Duration};
+
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -20,7 +21,6 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::Filesystem;
 
-use super::{Device, Handler};
 use crate::{
     Journal,
     audio::{self, Calls, Playback, Port, Receiver, Sender, Utterance},
@@ -29,6 +29,8 @@ use crate::{
     process::{self, Manager},
     settings::Settings,
 };
+
+use super::{Device, Handler};
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -132,7 +134,14 @@ impl<P: Port, Q: Port> Service<P, Q> {
         let prepared = match prepare(fs, subject, &bindings).await {
             Ok(prepared) => prepared,
             Err(error) => {
-                let _ = join(at.close(), pcm.close()).await;
+                let closed = join(at.close(), pcm.close()).await;
+                for error in
+                    [closed.0.err(), closed.1.err()].into_iter().flatten()
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close a port: {error}"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -166,7 +175,17 @@ impl<P: Port, Q: Port> Service<P, Q> {
         let handler = match Handler::new(subject, client) {
             Ok(handler) => Rc::new(handler),
             Err(error) => {
-                let _ = join(device.close(), pcm.close()).await;
+                let (device, pcm) = join(device.close(), pcm.close()).await;
+                if let Err(error) = device {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close the device: {error}"
+                    );
+                }
+                if let Err(error) = pcm {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close the PCM port: {error}"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -267,7 +286,11 @@ impl<P: Port, Q: Port> Service<P, Q> {
                 };
             if let Err(error) = started {
                 client.stop();
-                let _ = device.close().await;
+                if let Err(error) = device.close().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close the device: {error}"
+                    );
+                }
                 return Err(error);
             }
             // The original 30-second AT deadline begins after PCM startup.

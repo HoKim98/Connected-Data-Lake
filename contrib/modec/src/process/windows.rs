@@ -3,8 +3,8 @@
 //! handle owns the windowless helper; its job terminates every descendant.
 //! Reads, stream delivery, cancellation and timers remain core operations.
 
-use super::*;
 use core::{mem::size_of_val, ptr};
+
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     fd::{IntoRawFd, RawFd},
@@ -44,6 +44,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+use super::*;
 
 pub(super) mod sandbox;
 

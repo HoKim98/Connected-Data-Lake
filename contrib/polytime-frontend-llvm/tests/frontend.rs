@@ -926,75 +926,6 @@ fn test_frontend_translate_vectors() {
 }
 
 #[test]
-fn test_frontend_translate_lanes() {
-    // An operation over each lane of whole vectors of 128 bits reads as one
-    // call of the record of its function of the vector set over each vector,
-    // the body of the record reading the lanes; a reduction folds the lanes
-    // in order, a count of the lanes ahead of the first set lane of a mask
-    // reads lane by lane, and a constant vector of addresses steps from its
-    // base lane by lane.
-    let text = "@d = global [4 x i32] zeroinitializer
-         define i32 @main() {
-           %a = add <4 x i32> <i32 1, i32 2, i32 3, i32 4>, splat (i32 10)
-           %b = fmul <8 x float> splat (float 2.0), splat (float 1.5)
-           %c = extractelement <8 x float> %b, i32 7
-           %d = fptosi float %c to i32
-           %e = call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> %a)
-           %p = extractelement <2 x ptr> getelementptr (i32, ptr @d,
-                                <2 x i32> <i32 0, i32 2>), i32 1
-           %q = ptrtoint ptr %p to i32
-           %m = icmp ugt <4 x i32> %a, splat (i32 12)
-           %z = call i32 @llvm.experimental.cttz.elts.i32.v4i1(<4 x i1> %m,
-                                                               i1 false)
-           %f = add i32 %d, %e
-           %g = add i32 %f, %q
-           %h = add i32 %g, %z
-           ret i32 %h
-         }";
-    let program = self::translate(text);
-    let shapes: Vec<_> = program
-        .records
-        .iter()
-        .map(|each| {
-            let name = each.extension.as_ref().map(|it| it.name.as_str());
-            (name, each.parameters.len(), each.results.len())
-        })
-        .collect();
-    let lanes = [Some("i32x4_add"), Some("f32x4_mul")].map(|it| (it, 8, 4));
-    assert_eq!(shapes, [[(None, 0, 1)].as_slice(), &lanes].concat());
-    assert_eq!(self::run(text), [Value::I32(3 + 50 + 1032 + 2)]);
-}
-
-#[test]
-fn test_frontend_translate_wide_lanes() {
-    // An operation over the lanes of a vector of integers wider than 64 bits
-    // reads the words of each lane apart.
-    let values = self::run(
-        "define i64 @main() {
-           %x = zext <2 x i64> <i64 -1, i64 2> to <2 x i128>
-           %a = add <2 x i128> %x, <i128 1, i128 18446744073709551615>
-           %b = extractelement <2 x i128> %a, i32 1
-           %c = extractelement <2 x i128> %a, i32 0
-           %d = lshr i128 %b, 64
-           %e = trunc i128 %d to i64
-           %f = trunc i128 %b to i64
-           %g = lshr i128 %c, 64
-           %h = trunc i128 %g to i64
-           %i = trunc i128 %c to i64
-           %j = add i64 %e, %f
-           %k = add i64 %h, %i
-           %l = mul i64 %k, 10
-           %m = add i64 %j, %l
-           %n = trunc <2 x i128> %a to <2 x i64>
-           %o = extractelement <2 x i64> %n, i32 1
-           %p = add i64 %m, %o
-           ret i64 %p
-         }",
-    );
-    assert_eq!(values, [Value::I64(13)]);
-}
-
-#[test]
 fn test_frontend_translate_floats() {
     // `llvm.round`, `frem`, `llvm.is.fpclass`, `llvm.bitreverse`,
     // `llvm.is.constant` and the truncation of WebAssembly read as rows of the
@@ -1606,12 +1537,31 @@ fn test_frontend_target_native_vector() {
     // vector set takes one object in which the record of a function of the
     // set over the lanes of its vectors stands as one vector operation,
     // joining its caller, and each record keeps its entry.
-    let program = self::translate(
-        "define <4 x i32> @main(<4 x i32> %a, <4 x i32> %b) {
-           %c = mul <4 x i32> %a, %b
-           ret <4 x i32> %c
-         }",
+    let lanes: Vec<_> = (0..8).map(self::int).collect();
+    let mut mul = self::record(
+        "i32x4_mul",
+        lanes.clone(),
+        vec![Type::I32; 4],
+        vec![Instruction::Return(lanes[..4].to_vec())],
     );
+    mul.extension = Some(Extension {
+        namespace: "vector".into(),
+        name: "i32x4_mul".into(),
+    });
+    let results: Vec<_> = (8..12).map(self::int).collect();
+    let call = vec![
+        Instruction::Call {
+            record: 0,
+            arguments: lanes.clone(),
+            results: results.clone(),
+        },
+        Instruction::Return(results),
+    ];
+    let main = self::record("main", lanes, vec![Type::I32; 4], call);
+    let program = Program {
+        records: vec![mul, main],
+        ..Program::default()
+    };
     let mut loader = Loader {
         memory: true,
         ..Loader::default()

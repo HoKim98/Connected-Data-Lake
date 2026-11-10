@@ -1,7 +1,8 @@
 //! Deterministic selection policies for decoder outputs.
 
-use super::consts::*;
 use core::cmp::Ordering;
+
+use super::consts::*;
 
 /// Index of the greatest comparable value, retaining the first index on ties.
 /// Empty inputs and unordered values (including floating NaNs) return `None`.

@@ -6,26 +6,28 @@ use crate::{
         admission::{POLICIES, PROFILES},
         experiment::{BATCHES, BLOCK, FANOUT, VIEW_WIDTHS},
     },
-    experiment::{E, Files, Request, Stream, bad, stream},
+    experiment::{E, Files, Policy, Profile, Request, Stream, bad, stream},
 };
 
 /// Answers whether input `i` of a batch carries a small second view under
 /// `profile`.
-fn small(profile: &str, i: usize, batch: usize) -> bool {
+fn small(profile: Profile, i: usize, batch: usize) -> bool {
     match profile {
-        "ascending" => i < batch / 2,
-        "descending" => i >= batch / 2,
-        "alternating" => i.is_multiple_of(2),
-        _ => (i * 17 + 11) % batch < batch / 2,
+        Profile::Ascending => i < batch / 2,
+        Profile::Descending => i >= batch / 2,
+        Profile::Alternating => i.is_multiple_of(2),
+        Profile::Shuffled => (i * 17 + 11) % batch < batch / 2,
     }
 }
 
 /// Measures one batch stream with second views ordered by the request's
 /// `profile` and answers `result.csv`.
 pub(crate) fn execute(request: &Request, _input: &[u8]) -> Result<Files, E> {
-    let policy = request.get("policy")?;
+    let policy = Policy::of(request.get("policy")?)
+        .ok_or_else(|| bad("protocol input"))?;
     let batch: usize = request.parse("batch")?;
-    let profile = request.get("profile")?;
+    let profile = Profile::of(request.get("profile")?)
+        .ok_or_else(|| bad("protocol input"))?;
     let frames: usize = request.parse("frames")?;
     let reserve: usize = request.parse("reserve")?;
     if !POLICIES.contains(&policy)

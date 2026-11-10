@@ -19,6 +19,13 @@
 #![feature(decl_macro)]
 
 use ::core::{fmt::Display, iter::once};
+use ::std::{
+    collections::BTreeSet,
+    io::{self, Write},
+    process::{Command, Output, Stdio},
+    thread,
+};
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -26,12 +33,6 @@ use ::polytime_core::{
         Record, Register, Type, Unary, Value,
     },
     machine::{Capabilities, Emitter, Environment, Machine},
-};
-use ::std::{
-    collections::BTreeSet,
-    io::{self, Write},
-    process::{Command, Output, Stdio},
-    thread,
 };
 use ::wasm_direct_core::error::{bail, error};
 

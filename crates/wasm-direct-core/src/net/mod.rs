@@ -3,6 +3,8 @@ mod tcp;
 #[cfg(feature = "builtins-socket")]
 mod udp;
 
+use core::mem;
+
 #[derive(Copy, Debug)]
 #[derive_const(Clone, PartialEq, Eq)]
 #[repr(u8)]
@@ -110,8 +112,6 @@ pub enum Shutdown {
     Write,
     Both,
 }
-
-use core::mem;
 
 #[cfg(feature = "builtins-socket")]
 pub use self::tcp::{TcpListener, TcpStream};

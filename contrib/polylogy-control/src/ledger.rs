@@ -369,8 +369,18 @@ impl<'a> Ledger<'a> {
             }
         };
         if let Err(error) = brought {
-            let _ = self.restore_devices(&lease, &class, &mut outcomes).await;
-            let _ = self.forget(&lease.id).await;
+            if let Err(error) =
+                self.restore_devices(&lease, &class, &mut outcomes).await
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to restore the devices of a lease: {error}"
+                );
+            }
+            if let Err(error) = self.forget(&lease.id).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to forget a lease: {error}"
+                );
+            }
             lock::release_all(external).await;
             return Err(error);
         }

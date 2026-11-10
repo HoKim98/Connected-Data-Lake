@@ -1,6 +1,10 @@
 //! Native keyboard and pointer requests use the existing eDMA X11 transport.
 extern crate alloc;
 
+use alloc::vec::Vec;
+
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
 use crate::{
     consts::input::*,
     desktop::connect,
@@ -9,8 +13,6 @@ use crate::{
     session::load_keymap,
     wire::{Conn, Setup, pad4},
 };
-use alloc::vec::Vec;
-use wasm_direct_core::{error::ErrorKind, result::Result};
 
 pub struct Input {
     conn: Conn,
@@ -249,7 +251,11 @@ impl Input {
         for (code, symbols) in core::mem::take(&mut self.mappings) {
             self.mapping(code, &symbols);
         }
-        let _ = self.sync().await;
+        if let Err(error) = self.sync().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to sync the input state: {error}"
+            );
+        }
         self.conn.close().await;
     }
 }

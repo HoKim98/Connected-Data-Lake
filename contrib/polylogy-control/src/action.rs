@@ -329,11 +329,11 @@ async fn enable(
     enabled: bool,
 ) -> Result<(String, String, bool)> {
     let path = format!("{}/enable", config.device(function));
-    let before = attr::text(&path).await? != "0";
+    let before = attr::flag(&path).await?;
     if before != enabled {
         attr::write(&path, if enabled { b"1" } else { b"0" }).await?;
     }
-    let after = attr::text(&path).await? != "0";
+    let after = attr::flag(&path).await?;
     Ok((format!("{before}"), format!("{after}"), before != after))
 }
 

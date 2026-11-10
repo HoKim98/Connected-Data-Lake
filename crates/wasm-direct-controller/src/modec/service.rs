@@ -105,17 +105,16 @@ impl Service {
     }
 
     pub(super) fn providers() -> &'static [&'static str] {
-        if cfg!(any(
-            windows,
-            target_os = "macos",
-            all(
-                target_os = "linux",
-                not(any(target_arch = "powerpc", target_arch = "powerpc64"))
-            )
-        )) {
-            &["discord", "email", "modem"]
-        } else {
-            &["discord", "email"]
+        cfg_select! {
+            any(
+                windows,
+                target_os = "macos",
+                all(
+                    target_os = "linux",
+                    not(any(target_arch = "powerpc", target_arch = "powerpc64"))
+                )
+            ) => &["discord", "email", "modem"],
+            _ => &["discord", "email"],
         }
     }
 
@@ -136,38 +135,30 @@ impl Service {
                     .map(Self::Email)
             }
             Bindings::Serial(binding) => {
-                #[cfg(any(
-                    windows,
-                    target_os = "macos",
-                    all(
-                        target_os = "linux",
-                        not(any(
-                            target_arch = "powerpc",
-                            target_arch = "powerpc64"
-                        ))
-                    )
-                ))]
-                return ::modec::service::Host::open(fs, subject, binding)
-                    .await
-                    .map(Self::Serial)
-                    .map_err(|cause| error!(Other, "{cause:#}"));
-                #[cfg(not(any(
-                    windows,
-                    target_os = "macos",
-                    all(
-                        target_os = "linux",
-                        not(any(
-                            target_arch = "powerpc",
-                            target_arch = "powerpc64"
-                        ))
-                    )
-                )))]
-                {
-                    let _ = binding;
-                    bail!(
-                        Unsupported,
-                        "native serial service requires a serial Host adapter"
-                    );
+                cfg_select! {
+                    any(
+                        windows,
+                        target_os = "macos",
+                        all(
+                            target_os = "linux",
+                            not(any(
+                                target_arch = "powerpc",
+                                target_arch = "powerpc64"
+                            ))
+                        )
+                    ) => {
+                        ::modec::service::Host::open(fs, subject, binding)
+                            .await
+                            .map(Self::Serial)
+                            .map_err(|cause| error!(Other, "{cause:#}"))
+                    }
+                    _ => {{
+                        let _ = binding;
+                        bail!(
+                            Unsupported,
+                            "native serial service requires a serial Host adapter"
+                        )
+                    }}
                 }
             }
         }

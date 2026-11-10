@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Format NVM key retirement for an exclusively owned LUKS namespace.
 
-use crate::{dispatch, ffi, INVALID_FIELD};
-use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 use std::{
     ffi::{c_char, c_void, CStr, OsStr},
     fs::{self, File, OpenOptions},
@@ -16,6 +14,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD};
+use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 // Generate the private block-driver layout from the same QEMU translation
 // unit that implements it. The Rust device never guesses its field offsets.

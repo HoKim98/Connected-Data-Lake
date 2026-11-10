@@ -14,10 +14,14 @@ use command::Request;
 pub(crate) use wasm_direct_controller_engine::Host;
 
 pub(crate) use wasm_direct_controller_engine::Answer;
-#[cfg(windows)]
-type Entry = for<'a> fn(&'a mut dyn Host, Vec<u8>) -> Answer<'a>;
-#[cfg(not(windows))]
-type Entry = for<'a> fn(&'a mut dyn Host, Request) -> Answer<'a>;
+cfg_select! {
+    windows => {
+        type Entry = for<'a> fn(&'a mut dyn Host, Vec<u8>) -> Answer<'a>;
+    }
+    _ => {
+        type Entry = for<'a> fn(&'a mut dyn Host, Request) -> Answer<'a>;
+    }
+}
 #[cfg(windows)]
 type DispatchEntry = for<'a> fn(&'a mut dyn Host, Vec<u8>) -> Answer<'a>;
 #[cfg(windows)]
@@ -78,10 +82,10 @@ impl Generation {
             relay: crate::relay::tunnel::implementation::wasm_direct_controller_relay,
             #[cfg(all(windows, any(feature = "filesystem", feature = "desktop")))]
             files: crate::implementation::files::wasm_direct_controller_files,
-            #[cfg(windows)]
-            entry: wasm_direct_controller_execute,
-            #[cfg(not(windows))]
-            entry: wasm_direct_controller_engine::wasm_direct_controller_command,
+            entry: cfg_select! {
+                windows => wasm_direct_controller_execute,
+                _ => wasm_direct_controller_engine::wasm_direct_controller_command,
+            },
             #[cfg(windows)]
             package:
                 wasm_direct_controller_engine::wasm_direct_controller_package,

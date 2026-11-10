@@ -91,8 +91,9 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::FIFOWorkQueue;
     use crate::error::ErrorKind;
+
+    use super::FIFOWorkQueue;
 
     #[test]
     fn huge_capacity_is_a_typed_error() {

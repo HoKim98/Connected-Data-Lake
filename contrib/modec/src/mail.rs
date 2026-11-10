@@ -7,9 +7,10 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::time::Duration;
+
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
-use core::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -230,10 +231,10 @@ pub async fn submit(
         binding.timeout_seconds.to_string(),
     ];
     if let Some(path) = &binding.credential {
-        #[cfg(windows)]
-        let absolute = crate::process::windows::absolute(path);
-        #[cfg(not(windows))]
-        let absolute = path.starts_with('/');
+        let absolute = cfg_select! {
+            windows => crate::process::windows::absolute(path),
+            _ => path.starts_with('/'),
+        };
         ensure!(absolute, "SMTP credential is not connected");
         let metadata =
             builtins::fs::statx(&PathBuf::try_from(path.as_str())?).await?;

@@ -25,6 +25,7 @@ mod assert;
 pub mod property;
 
 use ::core::marker::Destruct;
+
 use ::polytime_core::ir::Attributes;
 
 /// One property of a body, named by the attributes a Plugin establishes of

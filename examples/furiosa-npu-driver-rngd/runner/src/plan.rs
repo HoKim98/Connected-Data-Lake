@@ -207,8 +207,16 @@ fn compile(
         "request_seconds": arguments.load_seconds, "port": arguments.port});
     let deadline = Instant::now() + Duration::from_secs(arguments.load_seconds);
     let sent = ready_gateway(&mut server, &log, &plan, deadline);
-    let _ = server.kill();
-    let _ = server.wait();
+    if let Err(error) = server.kill() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to kill the server: {error}"
+        );
+    }
+    if let Err(error) = server.wait() {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to wait for the server: {error}"
+        );
+    }
     ::wasm_direct_core::tracing::info!(
         requests = sent?.len(),
         log = %log.display(),

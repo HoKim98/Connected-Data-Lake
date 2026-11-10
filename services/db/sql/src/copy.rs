@@ -1,5 +1,6 @@
-use crate::{SqlError, SqlResult, Value};
 use alloc::{string::String, vec::Vec};
+
+use crate::{SqlError, SqlResult, Value};
 
 pub(crate) struct Decoder<'a> {
     delimiter: char,

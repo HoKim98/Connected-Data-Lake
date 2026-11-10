@@ -3,6 +3,7 @@
 //! the run.
 
 use ::core::cmp::Ordering;
+
 use ::polytime_core::{
     Result,
     ir::{Bytes, Type},

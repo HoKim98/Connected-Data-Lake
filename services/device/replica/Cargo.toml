@@ -18,4 +18,4 @@ libc = { workspace = true }
 polyasm-format = { workspace = true }
 polytime = { workspace = true, features = ["backend-aot", "frontend-polyasm", "machine-host"] }
 wasm-direct-core = { workspace = true, features = ["std"] }
-wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["rdma", "kernel"] }
+wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["kernel", "rdma"] }

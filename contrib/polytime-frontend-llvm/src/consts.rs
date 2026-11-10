@@ -1,6 +1,7 @@
 //! Every constant of this crate.
 
 use ::core::ffi::CStr;
+
 use ::polytime_core::ir::{Architecture, Register, Type};
 
 /// The architectures a hint names, by ordinal.
@@ -61,12 +62,15 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 
 /// The metadata of the native spelling: the empty node of the invariant
 /// loads, then the access tags of the [`Native`] words and the globals, `!3`,
-/// and of linear memory, `!5`, which name two types apart.
+/// and of linear memory, `!5`, which name two types apart, and the loop of
+/// the short haystacks of `find_substring`, `!6`, which stays scalar.
 ///
 /// [`Native`]: ::polytime_core::machine::Native
 pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
     !2 = !{!\"state\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n\
-    !4 = !{!\"memory\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n";
+    !4 = !{!\"memory\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n\
+    !6 = distinct !{!6, !7}\n\
+    !7 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n";
 
 /// The attribute that holds the name of an extension function.
 pub(crate) const NAME: &str = "polyasm-name";
@@ -77,9 +81,13 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// The attributes of every function of the native spelling: each record
 /// stays one function, and the pipeline forms zero calls of the C library
 /// from its loops, and each record of the memory set the native spelling
-/// writes as vector code and of the math set joins every caller.
-pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind \
-    \"no-builtins\" }\nattributes #1 = { alwaysinline nounwind }\n";
+/// writes as vector code and of the math set joins every caller; each frame
+/// touches its pages in order, so a frame past the stack of the run reaches
+/// the guard pages of the machine first; the unwind table of each function
+/// carries a trap of the run out to its entry.
+pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
+    \"no-builtins\" \"probe-stack\"=\"inline-asm\" }\nattributes #1 = { \
+    alwaysinline nounwind uwtable \"probe-stack\"=\"inline-asm\" }\n";
 
 /// The register of an instruction that answers zero values.
 pub(crate) const NOWHERE: Register = Register {
@@ -94,6 +102,11 @@ pub(crate) const PIPELINE: &CStr = c"default<O2>";
 /// The bytes the 32-bit address and the 32-bit offset of one access reach
 /// together.
 pub(crate) const REACH: u64 = 1 << 33;
+
+/// The first parameter of each function of the native spelling: linear
+/// memory as the self parameter of the Swift calling convention, which holds
+/// it in one register every call keeps.
+pub(crate) const SELF: &str = "ptr swiftself %m";
 
 /// The bits of the series `ln(2)^k / k!` from `k = 0` the native spelling of
 /// the binary32 exponential sums for `2^r`, `|r| <= 1/2`, in binary64.

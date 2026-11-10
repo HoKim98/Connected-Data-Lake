@@ -16,6 +16,7 @@ use std::{
     os::fd::{AsRawFd, OwnedFd},
     os::unix::fs::FileTypeExt,
 };
+
 use wasm_direct_core::primitive::{
     SignedPrimitive, SplitPrimitive, U64Primitive,
 };
@@ -24,19 +25,19 @@ pub use wasm_direct_core::subring::{
     Arena, Lease, LeaseTransfer, RingError, SubRing, Transfer,
 };
 
+use crate::consts;
+use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
+use crate::frame::receive;
+pub use crate::frame::{Client, Frame, Reply};
+
 pub mod pages;
-pub mod snapshot;
 #[cfg(feature = "rdma")]
 pub mod rdma;
+pub mod snapshot;
 pub mod tcp;
-
-use crate::consts::subring::{CANCEL, HEADER, REPORT_USAGE, USAGE_COPIED};
 
 type IoRing =
     io_uring::IoUring<io_uring::squeue::Entry128, io_uring::cqueue::Entry32>;
-
-use crate::frame::receive;
-pub use crate::frame::{Client, Frame, Reply};
 
 struct Pending {
     entry: Entry,
@@ -219,13 +220,13 @@ impl Driver {
         for (id, target) in devices {
             if let Target::DirectFile(file) = &target {
                 let flags =
-                    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+                    unsafe { libc::fcntl(file.as_raw_fd(), consts::F_GETFL) };
                 if flags < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 let kind = file.metadata()?.file_type();
-                if flags & libc::O_DIRECT == 0
-                    || flags & libc::O_APPEND != 0
+                if flags & consts::O_DIRECT == 0
+                    || flags & consts::O_APPEND != 0
                     || !(kind.is_file() || kind.is_block_device())
                 {
                     return Err(io::ErrorKind::InvalidInput.into());
@@ -342,7 +343,7 @@ impl Driver {
                 let pending = self.pending.remove(&id).unwrap();
                 self.ready.push_back(Ready {
                     pending,
-                    status: -libc::ECANCELED,
+                    status: -consts::ECANCELED,
                     result: 0,
                     observed: false,
                 });
@@ -367,8 +368,8 @@ impl Driver {
             if unsafe {
                 libc::getsockopt(
                     socket.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_PROTOCOL,
+                    consts::SOL_SOCKET,
+                    consts::SO_PROTOCOL,
                     (&mut protocol as *mut libc::c_int).cast(),
                     &mut size,
                 )
@@ -376,9 +377,9 @@ impl Driver {
             {
                 return Err(io::Error::last_os_error());
             }
-            if protocol == libc::IPPROTO_TCP {
+            if protocol == consts::IPPROTO_TCP {
                 let address = libc::sockaddr {
-                    sa_family: libc::AF_UNSPEC as libc::sa_family_t,
+                    sa_family: consts::AF_UNSPEC as libc::sa_family_t,
                     sa_data: [0; 14],
                 };
                 // Cancellation ends an io_uring request, while TCP may still
@@ -472,7 +473,11 @@ impl Driver {
         Ok(retired)
     }
 
-    fn command(&self, frame: &mut Frame, entry: Entry) -> Result<Submission, i32> {
+    fn command(
+        &self,
+        frame: &mut Frame,
+        entry: Entry,
+    ) -> Result<Submission, i32> {
         let words = frame.command();
         if words[0] & 0xffff_ff00 != 0
             || words[6..10].iter().any(|word| *word != 0)
@@ -588,7 +593,7 @@ impl Driver {
                                 (self.pinned_bytes != 0 && length != 0)
                                     .then_some(0),
                             )
-                            .flags(libc::MSG_NOSIGNAL | libc::MSG_WAITALL)
+                            .flags(consts::MSG_NOSIGNAL | consts::MSG_WAITALL)
                             .zc_flags(REPORT_USAGE)
                             .build(),
                         Completion::Send {
@@ -599,7 +604,7 @@ impl Driver {
                     ),
                     2 => (
                         io_uring::opcode::Recv::new(fd, address, length)
-                            .flags(libc::MSG_WAITALL)
+                            .flags(consts::MSG_WAITALL)
                             .build(),
                         Completion::Receive,
                     ),
@@ -613,7 +618,8 @@ impl Driver {
                 ));
             }
         };
-        let dma_length = frame.dma_length(entry.arguments[2]).map_err(|_| -22)?;
+        let dma_length =
+            frame.dma_length(entry.arguments[2]).map_err(|_| -22)?;
         let (data, metadata) = frame.parts().map_err(|_| -22)?;
         if operation == 0x4e82 && !metadata.is_empty() {
             return Err(-22);
@@ -623,10 +629,11 @@ impl Driver {
             // logical data ends before this private, metadata-free DMA tail.
             // dma_length bounds the tail within that retained reservation.
             unsafe {
-                frame.buffer.pointer().add(HEADER + data.len()).write_bytes(
-                    0,
-                    dma_length - data.len(),
-                );
+                frame
+                    .buffer
+                    .pointer()
+                    .add(HEADER + data.len())
+                    .write_bytes(0, dma_length - data.len());
             }
         }
         let mut bytes = [0u8; 80];
@@ -659,9 +666,7 @@ impl Driver {
                 (3 << 30) | (72 << 16) | operation,
             )
             .cmd(bytes)
-            .buf_index(
-                (self.pinned_bytes != 0 && dma_length != 0).then_some(0),
-            )
+            .buf_index((self.pinned_bytes != 0 && dma_length != 0).then_some(0))
             .build()
             .user_data(self.sequence),
             Completion::Nvme,
@@ -720,7 +725,7 @@ impl Driver {
                 continue;
             };
             let pending = self.pending.remove(&id).unwrap();
-            self.activity.cancelled += u64::from(status == -libc::ECANCELED);
+            self.activity.cancelled += u64::from(status == -consts::ECANCELED);
             self.ready.push_back(Ready {
                 pending,
                 status,
@@ -762,7 +767,7 @@ impl Driver {
                     (0, bytes)
                 } else {
                     (
-                        -libc::EIO,
+                        -consts::EIO,
                         (u64::from(cqe.status) << 32) | u64::from(cqe.vendor),
                     )
                 };
@@ -831,25 +836,47 @@ impl Driver {
 
     /// Sleep until a native CQ becomes ready, with a bound for control changes.
     pub fn wait_ready(&mut self, milliseconds: i32) -> io::Result<()> {
-        if milliseconds < 0 { return Err(io::ErrorKind::InvalidInput.into()); }
+        if milliseconds < 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let before = self.activity.completed;
         let mut descriptors = Vec::with_capacity(self.devices.len() + 1);
-        descriptors.push(libc::pollfd { fd: self.io.as_raw_fd(), events: libc::POLLIN, revents: 0 });
+        descriptors.push(libc::pollfd {
+            fd: self.io.as_raw_fd(),
+            events: consts::POLLIN,
+            revents: 0,
+        });
         #[cfg(feature = "rdma")]
         for target in self.devices.values_mut() {
             if let Target::Rdma(queue) = target {
-                descriptors.push(libc::pollfd { fd: queue.notification()?, events: libc::POLLIN, revents: 0 });
+                descriptors.push(libc::pollfd {
+                    fd: queue.notification()?,
+                    events: consts::POLLIN,
+                    revents: 0,
+                });
             }
         }
         self.progress(false)?;
-        if self.activity.completed != before || !self.ready.is_empty() { return Ok(()); }
+        if self.activity.completed != before || !self.ready.is_empty() {
+            return Ok(());
+        }
         // Every fd stays owned by this driver throughout the bounded wait.
-        let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as libc::nfds_t, milliseconds) };
+        let ready = unsafe {
+            libc::poll(
+                descriptors.as_mut_ptr(),
+                descriptors.len() as libc::nfds_t,
+                milliseconds,
+            )
+        };
         if ready < 0 {
             let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted { return Err(error); }
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
         }
-        if descriptors.iter().any(|descriptor| descriptor.revents & (libc::POLLERR | libc::POLLNVAL) != 0) {
+        if descriptors.iter().any(|descriptor| {
+            descriptor.revents & (consts::POLLERR | consts::POLLNVAL) != 0
+        }) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         self.progress(false)?;
@@ -925,7 +952,7 @@ impl Driver {
                                     },
                                     status: -error
                                         .raw_os_error()
-                                        .unwrap_or(libc::EIO),
+                                        .unwrap_or(consts::EIO),
                                     result: 0,
                                     observed: false,
                                 });
@@ -972,9 +999,13 @@ impl Driver {
                 });
             let enter = {
                 let queue = self.io.submission();
-                wait || !queue.is_empty() || queue.cq_overflow() || queue.taskrun()
+                wait || !queue.is_empty()
+                    || queue.cq_overflow()
+                    || queue.taskrun()
             };
-            if enter { self.io.submit_and_wait(usize::from(wait))?; }
+            if enter {
+                self.io.submit_and_wait(usize::from(wait))?;
+            }
             self.collect();
             #[cfg(feature = "rdma")]
             self.collect_rdma()?;

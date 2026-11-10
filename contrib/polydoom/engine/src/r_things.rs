@@ -1,3 +1,8 @@
+use alloc::vec::Vec;
+
+pub use crate::consts::r_things::{
+    BASEYCENTER, FF_FRAMEMASK, FF_FULLBRIGHT, MAXVISSPRITES, MINZ,
+};
 use crate::d_player::NUMPSPRITES;
 use crate::d_player::PowerType;
 use crate::doomdef::SCREENWIDTH;
@@ -30,15 +35,9 @@ use crate::r_main::point_to_angle;
 use crate::r_segs::SIL_BOTTOM;
 use crate::r_segs::SIL_TOP;
 use crate::r_segs::render_masked_seg_range;
-use crate::v_video::cache_patch_num;
-use alloc::vec::Vec;
-
 use crate::tables::ANG45;
 use crate::tables::Angle;
-
-pub use crate::consts::r_things::{
-    BASEYCENTER, FF_FRAMEMASK, FF_FULLBRIGHT, MAXVISSPRITES, MINZ,
-};
+use crate::v_video::cache_patch_num;
 use crate::w_wad::LumpNum;
 use crate::w_wad::get_num_for_name;
 

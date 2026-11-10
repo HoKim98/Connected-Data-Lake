@@ -5,6 +5,8 @@
 //! channel state, hands notes to the chip's nine voices, and turns notes and
 //! volumes into register writes.
 
+use oplon::Opl2;
+
 use crate::consts::opl_music::{
     ATTENUATION, KEY_ON, MAX_POSITION, MUSIC_GAIN, NUM_CHANNELS, NUM_VOICES,
     OPERATOR_OFFSETS, PITCH_TABLE, REG_ATTACK, REG_FEEDBACK, REG_FREQ_LOW,
@@ -16,7 +18,6 @@ use crate::index::ToIndex;
 use crate::mus::{
     Event, PERCUSSION_CHANNEL, Sequencer, Song, TICKS_PER_SECOND,
 };
-use oplon::Opl2;
 
 /// F-number and block (octave) for a pitch given in 1/64 semitones from MIDI
 /// note 0.

@@ -9,7 +9,6 @@ use alloc::{
 use core::{
     cell::Cell, future::Future, net::SocketAddrV4, pin::Pin, time::Duration,
 };
-use wasm_direct_core::primitive::{Primitive, SignedPrimitive, U64Primitive};
 
 use polylogy_control::{
     Config, Launch, Runtime,
@@ -18,6 +17,7 @@ use polylogy_control::{
 };
 use polylogy_graph::{Body, Graph, Path as GraphPath, View};
 use serde::{Deserialize, Serialize};
+use wasm_direct_core::primitive::{Primitive, SignedPrimitive, U64Primitive};
 use wasm_direct_core::{
     builtins,
     fd::{AsRawFd, IntoRawFd, OwnedFd},
@@ -26,12 +26,11 @@ use wasm_direct_core::{
 };
 use wasm_direct_tls::{Credentials, Halt, Request as TlsRequest};
 
-use crate::{Catalog, ResultSet, SqlError, SqlResult, Value, syntax::Query};
-
 use crate::consts::execution::{CHUNK, GRAPH_EDGES, GRAPH_VERTICES};
 pub use crate::consts::execution::{
     SETTINGS_PATH, WORKER_PATH, WORKER_REQUEST_BYTES,
 };
+use crate::{Catalog, ResultSet, SqlError, SqlResult, Value, syntax::Query};
 
 fn request_bytes() -> u64 {
     WORKER_REQUEST_BYTES.to_u64()
@@ -815,7 +814,11 @@ async fn worker_lock(
     match builtins::fs::flock(fd.as_raw_fd(), 2 | 4).await {
         Ok(()) => Ok(fd),
         Err(error) => {
-            let _ = builtins::pipe::close(fd.into_raw_fd()).await;
+            if let Err(error) = builtins::pipe::close(fd.into_raw_fd()).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a descriptor: {error}"
+                );
+            }
             if matches!(
                 *error.kind(),
                 wasm_direct_core::error::ErrorKind::ResourceBusy
@@ -929,7 +932,11 @@ async fn local_locked(
     if let Err(error) =
         write_file(&format!("{directory}/request.json"), bytes).await
     {
-        let _ = clean_directory(&directory, None, None).await;
+        if let Err(error) = clean_directory(&directory, None, None).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to clean a work directory: {error}"
+            );
+        }
         return Err(error);
     }
     let mut control = settings.control.clone();
@@ -946,7 +953,11 @@ async fn local_locked(
         / 65_536
         * 65_536;
     if guest_bytes < 65_536 {
-        let _ = clean_directory(&directory, None, None).await;
+        if let Err(error) = clean_directory(&directory, None, None).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to clean a work directory: {error}"
+            );
+        }
         return Err(SqlError::new(
             "53000",
             "Worker memory requires runtime reserve and at least one guest page",
@@ -977,8 +988,16 @@ async fn local_locked(
     let started = match launch::start(&control, &launch).await {
         Ok(started) => started,
         Err(error) => {
-            let _ = cgroup::remove(&control, &group).await;
-            let _ = clean_directory(&directory, None, None).await;
+            if let Err(error) = cgroup::remove(&control, &group).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove a control group: {error}"
+                );
+            }
+            if let Err(error) = clean_directory(&directory, None, None).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to clean a work directory: {error}"
+                );
+            }
             return Err(io_error(error));
         }
     };
@@ -1017,8 +1036,19 @@ async fn local_locked(
     let stopped = launch::stop(&control, &started.group)
         .await
         .map_err(io_error);
-    let _ = builtins::process::terminate(started.spawned.handle).await;
-    let _ = builtins::process::release(started.spawned.handle).await;
+    if let Err(error) =
+        builtins::process::terminate(started.spawned.handle).await
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to terminate a process: {error}"
+        );
+    }
+    if let Err(error) = builtins::process::release(started.spawned.handle).await
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to release a process: {error}"
+        );
+    }
     let cleaned = clean_directory(
         &directory,
         Some(&started.spawned.stdout),
@@ -1052,10 +1082,15 @@ impl Halt for Deadline {
             };
             let remaining = self.end_ms.saturating_sub(now);
             if remaining > 0 {
-                let _ = builtins::time::sleep(Duration::from_millis(
-                    remaining.to_unsigned(),
-                ))
-                .await;
+                if let Err(error) = builtins::time::sleep(
+                    Duration::from_millis(remaining.to_unsigned()),
+                )
+                .await
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to sleep until the deadline: {error}"
+                    );
+                }
             }
             self.ended.set(true);
         })

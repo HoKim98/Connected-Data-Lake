@@ -225,22 +225,37 @@ mod owned {
                 all(feature = "edma-blocking", unix) => {
                     let fd = self.as_raw_fd();
                     crate::future::block_on(async move {
-                        // ignore errors
-                        let _ = crate::edma::blocking::pipe::close(fd).await;
+                        if let Err(error) =
+                            crate::edma::blocking::pipe::close(fd).await
+                        {
+                            crate::tracing::warn!(
+                                "failed to close a descriptor: {error}"
+                            );
+                        }
                     });
                 }
                 feature = "runtime" => {
                     let fd = self.as_raw_fd();
                     crate::runtime::spawn_local(async move {
-                        // ignore errors
-                        let _ = crate::builtins::pipe::close(fd).await;
+                        if let Err(error) =
+                            crate::builtins::pipe::close(fd).await
+                        {
+                            crate::tracing::warn!(
+                                "failed to close a descriptor: {error}"
+                            );
+                        }
                     });
                 }
                 _ => {
                     let fd = self.as_raw_fd();
                     crate::future::block_on(async move {
-                        // ignore errors
-                        let _ = crate::builtins::pipe::close(fd).await;
+                        if let Err(error) =
+                            crate::builtins::pipe::close(fd).await
+                        {
+                            crate::tracing::warn!(
+                                "failed to close a descriptor: {error}"
+                            );
+                        }
                     });
                 } // _ => panic!("must call `OwnedFd::close`"),
             }
@@ -310,13 +325,22 @@ mod owned {
             cfg_select! {
                 all(feature = "sys", unix) => {
                     let fd = self.as_raw_fd();
-                    let _ = unsafe { ::libc::close(fd) };
+                    if unsafe { ::libc::close(fd) } != 0 {
+                        crate::tracing::warn!(
+                            "failed to close the descriptor {fd}"
+                        );
+                    }
                 }
                 feature = "runtime" => {
                     let fd = self.as_raw_fd();
                     crate::runtime::spawn_local(async move {
-                        // ignore errors
-                        let _ = crate::builtins::pipe::close(fd).await;
+                        if let Err(error) =
+                            crate::builtins::pipe::close(fd).await
+                        {
+                            crate::tracing::warn!(
+                                "failed to close a descriptor: {error}"
+                            );
+                        }
                     });
                 }
                 _ => panic!("must call `CowFd::close`"),
@@ -328,10 +352,10 @@ mod owned {
 pub use self::owned::{CowFd, OwnedFd};
 
 #[cfg(all(
-    test,
     feature = "builtins-pipe",
     feature = "runtime",
-    not(feature = "sys")
+    not(feature = "sys"),
+    test
 ))]
 mod tests {
     use core::{
@@ -342,7 +366,6 @@ mod tests {
         task::{Context, Poll},
     };
 
-    use super::{CowFd, Fd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
     use crate::{
         builtins::pipe::{self, Pipe, PipeModule},
         default::TryDefault,
@@ -352,6 +375,8 @@ mod tests {
         result::Result,
         runtime::{LocalRuntime, WorkHandle, WorkId, WorkModule},
     };
+
+    use super::{CowFd, Fd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 
     static CLOSE_COUNT: AtomicUsize = AtomicUsize::new(0);
     static LAST_CLOSED: AtomicI32 = AtomicI32::new(-1);

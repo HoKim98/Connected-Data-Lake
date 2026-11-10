@@ -55,16 +55,18 @@ pub struct WriteResult {
 impl Filesystem {
     pub fn new(root: &str, read_only: bool) -> Result<Self> {
         // 교시: "std crate 는 그 어떤 경우에도 절대 사용할 수 없다."
-        #[cfg(unix)]
-        let absolute = root.starts_with('/');
-        #[cfg(windows)]
-        let absolute = root.starts_with("\\\\")
-            || root.starts_with("//")
-            || matches!(
-                root.as_bytes(),
-                [drive, b':', b'/' | b'\\', ..]
-                    if drive.is_ascii_alphabetic()
-            );
+        let absolute = cfg_select! {
+            unix => root.starts_with('/'),
+            windows => {
+                root.starts_with("\\\\")
+                    || root.starts_with("//")
+                    || matches!(
+                        root.as_bytes(),
+                        [drive, b':', b'/' | b'\\', ..]
+                            if drive.is_ascii_alphabetic()
+                    )
+            }
+        };
         if !absolute {
             bail!(InvalidInput, "filesystem root requires an absolute path");
         }
@@ -90,44 +92,44 @@ impl Filesystem {
         if let Some(remote) = &self.remote {
             return remote.capacity().await;
         }
-        #[cfg(unix)]
-        {
-            use wasm_direct_core::primitive::U64Primitive;
+        cfg_select! {
+            unix => {
+                use wasm_direct_core::primitive::U64Primitive;
 
-            let root = alloc::ffi::CString::new(self.store.root())?;
-            let mut stat = core::mem::MaybeUninit::<libc::statvfs>::uninit();
-            // SAFETY: root is terminated and the kernel initializes the stat.
-            if unsafe { libc::statvfs(root.as_ptr(), stat.as_mut_ptr()) } != 0 {
-                return Err(wasm_direct_core::error::Error::last_os_error());
+                let root = alloc::ffi::CString::new(self.store.root())?;
+                let mut stat = core::mem::MaybeUninit::<libc::statvfs>::uninit();
+                // SAFETY: root is terminated and the kernel initializes the stat.
+                if unsafe { libc::statvfs(root.as_ptr(), stat.as_mut_ptr()) } != 0 {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
+                let stat = unsafe { stat.assume_init() };
+                Ok((
+                    stat.f_blocks
+                        .to_u64()
+                        .saturating_mul(stat.f_frsize.to_u64()),
+                    stat.f_bavail
+                        .to_u64()
+                        .saturating_mul(stat.f_frsize.to_u64()),
+                ))
             }
-            let stat = unsafe { stat.assume_init() };
-            Ok((
-                stat.f_blocks
-                    .to_u64()
-                    .saturating_mul(stat.f_frsize.to_u64()),
-                stat.f_bavail
-                    .to_u64()
-                    .saturating_mul(stat.f_frsize.to_u64()),
-            ))
-        }
-        #[cfg(windows)]
-        {
-            let path: Vec<u16> =
-                self.store.root().encode_utf16().chain(Some(0)).collect();
-            let (mut available, mut total, mut free) = (0, 0, 0);
-            // SAFETY: owned UTF-16 input and writable integer outputs.
-            if unsafe {
-                windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                    path.as_ptr(),
-                    &mut available,
-                    &mut total,
-                    &mut free,
-                )
-            } == 0
-            {
-                return Err(wasm_direct_core::error::Error::last_os_error());
+            windows => {
+                let path: Vec<u16> =
+                    self.store.root().encode_utf16().chain(Some(0)).collect();
+                let (mut available, mut total, mut free) = (0, 0, 0);
+                // SAFETY: owned UTF-16 input and writable integer outputs.
+                if unsafe {
+                    windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                        path.as_ptr(),
+                        &mut available,
+                        &mut total,
+                        &mut free,
+                    )
+                } == 0
+                {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
+                Ok((total, available))
             }
-            Ok((total, available))
         }
     }
 
@@ -468,142 +470,142 @@ impl Filesystem {
 }
 
 mod mapping {
-    #[cfg(windows)]
-    use wasm_direct_core::error::Error;
     use wasm_direct_core::result::Result;
 
-    #[cfg(unix)]
-    pub struct Mapping {
-        region: wasm_direct_core::mmap::Mmap,
-        _file: wasm_direct_core::fs::File,
-        length: usize,
-    }
-
-    #[cfg(unix)]
-    impl Mapping {
-        pub async fn open(path: &str, length: usize) -> Result<Self> {
-            use wasm_direct_core::{
-                fd::AsRawFd,
-                fs::{File, FileOptions},
-                mmap::Mmap,
-                path::PathBuf,
-            };
-            let file = File::open(
-                &PathBuf::try_from(path)?,
-                FileOptions::default().read_only(),
-            )
-            .await?;
-            let region = Mmap::open(PathBuf::try_from(path)?)
-                .fd(file.as_raw_fd())
-                .capacity(length)
-                .read_only()
-                .shared()
-                .exact_capacity()
-                .build()?;
-            Ok(Self {
-                region,
-                _file: file,
-                length,
-            })
-        }
-
-        pub fn bytes(&self) -> &[u8] {
-            use wasm_direct_core::buf::Buf;
-            // SAFETY: the immutable object was materialized before mapping. Its
-            // published size bounds the initialized bytes and the mapping stays
-            // live.
-            unsafe {
-                core::slice::from_raw_parts(
-                    self.region.as_ptr().cast::<u8>(),
-                    self.length,
-                )
+    cfg_select! {
+        unix => {
+            pub struct Mapping {
+                region: wasm_direct_core::mmap::Mmap,
+                _file: wasm_direct_core::fs::File,
+                length: usize,
             }
-        }
-    }
 
-    #[cfg(windows)]
-    pub struct Mapping {
-        view: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
-        mapping: windows_sys::Win32::Foundation::HANDLE,
-        _file: wasm_direct_core::fs::File,
-        length: usize,
-    }
-
-    #[cfg(windows)]
-    impl Mapping {
-        pub async fn open(path: &str, length: usize) -> Result<Self> {
-            use wasm_direct_core::{
-                fd::AsRawFd,
-                fs::{File, FileOptions},
-                path::PathBuf,
-            };
-            use windows_sys::Win32::{
-                Foundation::CloseHandle,
-                System::Memory::{
-                    CreateFileMappingW, FILE_MAP_READ, MapViewOfFile,
-                    PAGE_READONLY,
-                },
-            };
-            // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는
-            // wasm-direct-core 의 eDMA 체계를 따르라."
-            let file = File::open(
-                &PathBuf::try_from(path)?,
-                FileOptions::default().read_only(),
-            )
-            .await?;
-            // Core's Windows descriptor stores the native handle address.
-            let handle = core::ptr::without_provenance_mut(
-                file.as_raw_fd().cast_unsigned() as usize,
-            );
-            // SAFETY: the handle and read-only mapping are retained by this
-            // object. Zero maximum size maps the immutable published file
-            // whole.
-            unsafe {
-                let mapping = CreateFileMappingW(
-                    handle,
-                    core::ptr::null(),
-                    PAGE_READONLY,
-                    0,
-                    0,
-                    core::ptr::null(),
-                );
-                if mapping.is_null() {
-                    return Err(Error::last_os_error());
+            impl Mapping {
+                pub async fn open(path: &str, length: usize) -> Result<Self> {
+                    use wasm_direct_core::{
+                        fd::AsRawFd,
+                        fs::{File, FileOptions},
+                        mmap::Mmap,
+                        path::PathBuf,
+                    };
+                    let file = File::open(
+                        &PathBuf::try_from(path)?,
+                        FileOptions::default().read_only(),
+                    )
+                    .await?;
+                    let region = Mmap::open(PathBuf::try_from(path)?)
+                        .fd(file.as_raw_fd())
+                        .capacity(length)
+                        .read_only()
+                        .shared()
+                        .exact_capacity()
+                        .build()?;
+                    Ok(Self {
+                        region,
+                        _file: file,
+                        length,
+                    })
                 }
-                let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
-                if view.Value.is_null() {
-                    let error = Error::last_os_error();
-                    CloseHandle(mapping);
-                    return Err(error);
+
+                pub fn bytes(&self) -> &[u8] {
+                    use wasm_direct_core::buf::Buf;
+                    // SAFETY: the immutable object was materialized before mapping. Its
+                    // published size bounds the initialized bytes and the mapping stays
+                    // live.
+                    unsafe {
+                        core::slice::from_raw_parts(
+                            self.region.as_ptr().cast::<u8>(),
+                            self.length,
+                        )
+                    }
                 }
-                Ok(Self {
-                    view,
-                    mapping,
-                    _file: file,
-                    length,
-                })
             }
         }
+        windows => {
+            use wasm_direct_core::error::Error;
 
-        pub fn bytes(&self) -> &[u8] {
-            // SAFETY: the mapped file and view are owned for this entire
-            // borrow.
-            unsafe {
-                core::slice::from_raw_parts(
-                    self.view.Value.cast::<u8>(),
-                    self.length,
-                )
+            pub struct Mapping {
+                view: windows_sys::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS,
+                mapping: windows_sys::Win32::Foundation::HANDLE,
+                _file: wasm_direct_core::fs::File,
+                length: usize,
             }
-        }
-    }
 
-    #[cfg(windows)]
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            // SAFETY: each view and mapping handle came from this object alone.
-            unsafe {
-                windows_sys::Win32::System::Memory::UnmapViewOfFile(self.view);
-                windows_sys::Win32::Foundation::CloseHandle(self.mapping);
+            impl Mapping {
+                pub async fn open(path: &str, length: usize) -> Result<Self> {
+                    use wasm_direct_core::{
+                        fd::AsRawFd,
+                        fs::{File, FileOptions},
+                        path::PathBuf,
+                    };
+                    use windows_sys::Win32::{
+                        Foundation::CloseHandle,
+                        System::Memory::{
+                            CreateFileMappingW, FILE_MAP_READ, MapViewOfFile,
+                            PAGE_READONLY,
+                        },
+                    };
+                    // 교시: "비동기 엔진, 문법 체계, 정렬 체계, 코딩 체계는
+                    // wasm-direct-core 의 eDMA 체계를 따르라."
+                    let file = File::open(
+                        &PathBuf::try_from(path)?,
+                        FileOptions::default().read_only(),
+                    )
+                    .await?;
+                    // Core's Windows descriptor stores the native handle address.
+                    let handle = core::ptr::without_provenance_mut(
+                        file.as_raw_fd().cast_unsigned() as usize,
+                    );
+                    // SAFETY: the handle and read-only mapping are retained by this
+                    // object. Zero maximum size maps the immutable published file
+                    // whole.
+                    unsafe {
+                        let mapping = CreateFileMappingW(
+                            handle,
+                            core::ptr::null(),
+                            PAGE_READONLY,
+                            0,
+                            0,
+                            core::ptr::null(),
+                        );
+                        if mapping.is_null() {
+                            return Err(Error::last_os_error());
+                        }
+                        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, length);
+                        if view.Value.is_null() {
+                            let error = Error::last_os_error();
+                            CloseHandle(mapping);
+                            return Err(error);
+                        }
+                        Ok(Self {
+                            view,
+                            mapping,
+                            _file: file,
+                            length,
+                        })
+                    }
+                }
+
+                pub fn bytes(&self) -> &[u8] {
+                    // SAFETY: the mapped file and view are owned for this entire
+                    // borrow.
+                    unsafe {
+                        core::slice::from_raw_parts(
+                            self.view.Value.cast::<u8>(),
+                            self.length,
+                        )
+                    }
+                }
+            }
+
+            impl Drop for Mapping {
+                fn drop(&mut self) {
+                    // SAFETY: each view and mapping handle came from this object alone.
+                    unsafe {
+                        windows_sys::Win32::System::Memory::UnmapViewOfFile(self.view);
+                        windows_sys::Win32::Foundation::CloseHandle(self.mapping);
+                    }
+                }
             }
         }
     }

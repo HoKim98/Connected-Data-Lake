@@ -2,6 +2,7 @@
 //! Original service::handle receipts and pending records remain durable.
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasm_direct_core::{
@@ -9,7 +10,6 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use super::Client;
 use crate::{
     Journal, Outcome, Request,
     channel::{
@@ -20,6 +20,8 @@ use crate::{
     storage,
     sync::Lock,
 };
+
+use super::Client;
 
 #[derive(Deserialize, Serialize)]
 struct Acknowledged {

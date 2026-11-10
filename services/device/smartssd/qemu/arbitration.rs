@@ -2,9 +2,10 @@
 //! Controller-wide submission arbitration in QEMU's serialized device
 //! context.
 
+use std::{ffi::c_void, ptr, sync::Mutex};
+
 use crate::{INVALID_FIELD, dispatch, ffi};
 use ffi::{NvmeAtomic, NvmeCmd, NvmeCtrl, NvmeRequest, NvmeSQueue};
-use std::{ffi::c_void, ptr, sync::Mutex};
 
 extern "C" {
     #[allow(dead_code)]

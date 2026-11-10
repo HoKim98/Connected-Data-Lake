@@ -242,59 +242,59 @@ async fn process(
     if stopping(settings, stop).await? {
         return Ok(None);
     }
-    #[cfg(windows)]
-    {
-        // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
-        // 로그 파일은 하나 뿐이다."
-        // A named capture selects the eDMA memory output owner.
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        let process = settings
-            .processes
-            .spawn(
-                program,
-                &args,
-                &settings.state.to_string_lossy(),
-                name,
-                name,
+    cfg_select! {
+        windows => {
+            // 교시: "컨트롤러 파생을 포함해 모든 컨트롤러 생애주기에서
+            // 로그 파일은 하나 뿐이다."
+            // A named capture selects the eDMA memory output owner.
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            let process = settings
+                .processes
+                .spawn(
+                    program,
+                    &args,
+                    &settings.state.to_string_lossy(),
+                    name,
+                    name,
+                )
+                .await?;
+            // 교시: "모든 기능이 바로 수행되고"
+            // The independent stop task owns termination during encoder startup.
+            if stop.attach(process).await? {
+                return Ok(Some(process));
+            }
+            stop.detach(process).await?;
+            settings.processes.release(process).await?;
+            return Ok(None);
+        }
+        not(windows) => {
+            builtins::fs::mkdir(
+                &crate::platform::native_path(&settings.state.join("proc"))?,
+                0o700,
+                true,
             )
             .await?;
-        // 교시: "모든 기능이 바로 수행되고"
-        // The independent stop task owns termination during encoder startup.
-        if stop.attach(process).await? {
-            return Ok(Some(process));
+            let out = settings
+                .state
+                .join("proc")
+                .join(format!("desktop-{name}.out"));
+            let err = out.with_extension("err");
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
+            // 없도록 하라."
+            // eDMA owns the windowless child directly through its final exit.
+            settings
+                .processes
+                .spawn(
+                    program,
+                    &args,
+                    &settings.state.to_string_lossy(),
+                    &out.to_string_lossy(),
+                    &err.to_string_lossy(),
+                )
+                .await
+                .map(Some)
         }
-        stop.detach(process).await?;
-        settings.processes.release(process).await?;
-        return Ok(None);
-    }
-    #[cfg(not(windows))]
-    {
-        builtins::fs::mkdir(
-            &crate::platform::native_path(&settings.state.join("proc"))?,
-            0o700,
-            true,
-        )
-        .await?;
-        let out = settings
-            .state
-            .join("proc")
-            .join(format!("desktop-{name}.out"));
-        let err = out.with_extension("err");
-        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-        // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
-        // 없도록 하라."
-        // eDMA owns the windowless child directly through its final exit.
-        settings
-            .processes
-            .spawn(
-                program,
-                &args,
-                &settings.state.to_string_lossy(),
-                &out.to_string_lossy(),
-                &err.to_string_lossy(),
-            )
-            .await
-            .map(Some)
     }
 }
 async fn send_json(
@@ -404,7 +404,7 @@ async fn start_video(
                 {
                     return Err(ErrorKind::TimedOut.into());
                 }
-                builtins::time::sleep(Duration::from_millis(
+                crate::time::delay(Duration::from_millis(
                     consts::WATCH_TICK_MS,
                 ))
                 .await?;
@@ -447,28 +447,31 @@ async fn start_video(
             }
             Err(error) => {
                 let _ = settings.processes.terminate(process).await;
-                #[cfg(windows)]
-                let _ = stop.detach(process).await;
-                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-                #[cfg(windows)]
-                let error = match settings.processes.completion(process).await {
-                    Ok(completion) if !completion.error.is_empty() => {
-                        wasm_direct_core::error::error!(
-                            ConnectionAborted,
-                            "{error}; capture output: {}",
-                            String::from_utf8_lossy(&completion.error)
-                        )
+                cfg_select! {
+                    windows => {
+                        let _ = stop.detach(process).await;
+                        // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                        let error = match settings.processes.completion(process).await {
+                            Ok(completion) if !completion.error.is_empty() => {
+                                wasm_direct_core::error::error!(
+                                    ConnectionAborted,
+                                    "{error}; capture output: {}",
+                                    String::from_utf8_lossy(&completion.error)
+                                )
+                            }
+                            Ok(_) => error,
+                            Err(completion) => completion,
+                        };
                     }
-                    Ok(_) => error,
-                    Err(completion) => completion,
-                };
-                #[cfg(not(windows))]
-                let error = settings
-                    .processes
-                    .release(process)
-                    .await
-                    .err()
-                    .unwrap_or(error);
+                    _ => {
+                        let error = settings
+                            .processes
+                            .release(process)
+                            .await
+                            .err()
+                            .unwrap_or(error);
+                    }
+                }
                 if let Some(diagnostics) = &settings.diagnostics {
                     let _ = diagnostics
                         .write(
@@ -581,19 +584,27 @@ async fn stream(
     #[cfg(feature = "desktop-trace")]
     let (timing, timing_work) = trace::Trace::open().await?;
     let result = async {
-    #[cfg(windows)]
-    gstreamer::check_desktop()?;
     // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
     // Windows capture uses the catalog already owned by the desktop task.
-    #[cfg(not(windows))]
-    let cap = capture::capabilities(&settings).await;
+    cfg_select! {
+        windows => {
+            gstreamer::check_desktop()?;
+        }
+        _ => {
+            let cap = capture::capabilities(&settings).await;
+        }
+    }
     // A probe retains its process and eDMA completions until it finishes.
     // A closed session then exits before another probe or capture starts.
     if stopping(settings, &stop).await? {
         return Ok(());
     }
-    #[cfg(not(windows))]
-    let cap = cap?;
+    cfg_select! {
+        windows => {}
+        _ => {
+            let cap = cap?;
+        }
+    }
     *stage = "encoder";
     let encoder =
         capture::select_encoder(&settings, &cap, &start.options).await;
@@ -894,7 +905,7 @@ async fn stream(
                     if let Some(audio) = &audio_process {
                         audio.check().await?;
                     }
-                    builtins::time::sleep(Duration::from_millis(consts::WATCH_TICK_MS)).await?;
+                    crate::time::delay(Duration::from_millis(consts::WATCH_TICK_MS)).await?;
                 }
             }.fuse();
             futures::pin_mut!(video, audio, input, clipboard_work, watch);

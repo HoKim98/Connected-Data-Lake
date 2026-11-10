@@ -1,3 +1,9 @@
+use core::cmp::Ordering;
+
+pub use crate::consts::p_maputl::{
+    MAPBLOCKSIZE, MAPBLOCKUNITS, MAPBTOFRAC, MAXINTERCEPTS_ORIGINAL,
+    PT_ADDLINES, PT_ADDTHINGS, PT_EARLYOUT,
+};
 use crate::game_state::GameState;
 use crate::index::ToIndex;
 use crate::m_bbox::BBox;
@@ -9,17 +15,11 @@ use crate::m_fixed::INT_MAX;
 use crate::m_fixed::fixed_div;
 use crate::m_fixed::fixed_mul;
 use crate::p_mobj::MobjFlags;
+use crate::p_mobj::MobjId;
 use crate::p_mobj::PMobjState;
 use crate::p_pspr::PPsprState;
-use crate::p_setup::PSetupState;
-use core::cmp::Ordering;
-
-pub use crate::consts::p_maputl::{
-    MAPBLOCKSIZE, MAPBLOCKUNITS, MAPBTOFRAC, MAXINTERCEPTS_ORIGINAL,
-    PT_ADDLINES, PT_ADDTHINGS, PT_EARLYOUT,
-};
-use crate::p_mobj::MobjId;
 use crate::p_setup::LineId;
+use crate::p_setup::PSetupState;
 use crate::r_main::point_in_subsector;
 
 pub struct PMaputlState {

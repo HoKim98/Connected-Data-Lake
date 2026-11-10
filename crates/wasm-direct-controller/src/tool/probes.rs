@@ -80,14 +80,13 @@ async fn observe(probe: Probe) -> Result<Exit> {
             #[cfg(target_os = "linux")]
             tools,
         } => {
-            #[cfg(target_os = "linux")]
-            let disks = crate::telemetry::linux::disks(&tools).await?;
-            #[cfg(target_os = "linux")]
-            let answer = serde_json::to_string(&disks)?;
-            #[cfg(not(target_os = "linux"))]
-            let answer =
-                serde_json::to_string(&crate::telemetry::disk_snapshot())?;
-            answer
+            cfg_select! {
+                target_os = "linux" => {{
+                    let disks = crate::telemetry::linux::disks(&tools).await?;
+                    serde_json::to_string(&disks)?
+                }},
+                _ => serde_json::to_string(&crate::telemetry::disk_snapshot())?,
+            }
         }
         #[cfg(all(windows, feature = "inventory"))]
         Probe::Inventory => {

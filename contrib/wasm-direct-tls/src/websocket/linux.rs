@@ -1,11 +1,8 @@
 //! One Linux eDMA task owns outgoing WebSocket records and their completion.
 
-use super::{Protection, Writer, record};
-use crate::consts::websocket::{
-    COMPLETION_END_BYTES, KEY_UPDATE, NO_RENEGOTIATION, REPLIES, REQUESTS,
-};
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell, RefCell};
+
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -14,6 +11,12 @@ use wasm_direct_core::{
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
+
+use crate::consts::websocket::{
+    COMPLETION_END_BYTES, KEY_UPDATE, NO_RENEGOTIATION, REPLIES, REQUESTS,
+};
+
+use super::{Protection, Writer, record};
 
 type Reply = TypedTx<Result<()>>;
 
@@ -63,8 +66,14 @@ async fn receive<T: Send + Unpin>(reply: &TypedRx<T>) -> Result<T> {
 }
 
 async fn complete(reply: Reply, result: Result<()>) {
-    let _ = reply.send(result).await;
-    let _ = reply.close().await;
+    if let Err(error) = reply.send(result).await {
+        ::wasm_direct_core::tracing::warn!("failed to send a reply: {error}");
+    }
+    if let Err(error) = reply.close().await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to close a reply channel: {error}"
+        );
+    }
 }
 
 impl Output {

@@ -16,14 +16,19 @@ pub const TRAY_CLASS: windows_sys::core::PCWSTR =
 // 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요
 // 아키텍처를 반드시 지원한다." The block-device runtime ships with the
 // x86_64 package.
-#[cfg(all(not(feature = "controller-inactive"), not(target_arch = "aarch64")))]
-pub const DRIVERS: [&str; 2] = ["winfsp.msi", "winspd.msi"];
-#[cfg(all(not(feature = "controller-inactive"), target_arch = "aarch64"))]
-pub const DRIVERS: [&str; 1] = ["winfsp.msi"];
 // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
 // 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
-#[cfg(feature = "controller-inactive")]
-pub const DRIVERS: [&str; 0] = [];
+cfg_select! {
+    feature = "controller-inactive" => {
+        pub const DRIVERS: [&str; 0] = [];
+    }
+    target_arch = "aarch64" => {
+        pub const DRIVERS: [&str; 1] = ["winfsp.msi"];
+    }
+    _ => {
+        pub const DRIVERS: [&str; 2] = ["winfsp.msi", "winspd.msi"];
+    }
+}
 // 교시: "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이 없어야
 // 한다."
 // Windows Installer receives the package and properties without a command
@@ -33,10 +38,14 @@ pub const REBOOT_REQUIRED: u32 = 3010;
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
 // 트레이 아이콘을 가져야 한다." The elevated logon start runs the resident
 // with these arguments.
-#[cfg(not(feature = "controller-inactive"))]
-pub const TASK_ARGUMENTS: &str =
-    "--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay,routing daemon";
 // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
 // 아무것도 하지 않고 무한히 대기만 하는 상태가 된다."
-#[cfg(feature = "controller-inactive")]
-pub const TASK_ARGUMENTS: &str = "";
+cfg_select! {
+    feature = "controller-inactive" => {
+        pub const TASK_ARGUMENTS: &str = "";
+    }
+    _ => {
+        pub const TASK_ARGUMENTS: &str =
+            "--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay,routing daemon";
+    }
+}

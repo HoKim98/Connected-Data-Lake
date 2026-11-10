@@ -17,6 +17,8 @@
 
 extern crate alloc;
 
+use ::alloc::vec::Vec;
+
 #[cfg(feature = "backend-aot")]
 pub use ::polytime_backend_aot as backend_aot;
 #[cfg(feature = "backend-interpret")]
@@ -24,6 +26,14 @@ pub use ::polytime_backend_interpret as backend_interpret;
 #[cfg(feature = "backend-jit")]
 pub use ::polytime_backend_jit as backend_jit;
 pub use ::polytime_core as core;
+use ::polytime_core::{
+    Result,
+    backend::{Backend, Compile},
+    frontend::Frontend,
+    machine::Machine,
+    placement::Placement,
+    plugin::Plugin,
+};
 #[cfg(feature = "frontend-c")]
 pub use ::polytime_frontend_c as frontend_c;
 #[cfg(feature = "frontend-cranelift")]
@@ -72,16 +82,6 @@ pub use ::polytime_plugin_fuel as plugin_fuel;
 pub use ::polytime_plugin_loops as plugin_loops;
 #[cfg(feature = "plugin-signal")]
 pub use ::polytime_plugin_signal as plugin_signal;
-
-use ::alloc::vec::Vec;
-use ::polytime_core::{
-    Result,
-    backend::{Backend, Compile},
-    frontend::Frontend,
-    machine::Machine,
-    placement::Placement,
-    plugin::Plugin,
-};
 
 /// One composition of the four roles, each component a type of the Runtime.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

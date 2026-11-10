@@ -27,13 +27,14 @@
 //! Furiosa `rngd_fp8_dq_linear`, preserving its FP32 block products,
 //! activation and weight scales, reduction and final BF16 cast.
 
-use crate::{
-    layer::{Linear as Dense, parameter},
-    model::Tensors,
-};
 use wasm_direct_core::math::{
     kernel::{code, fold},
     op::{self, Tensor, View},
+};
+
+use crate::{
+    layer::{Linear as Dense, parameter},
+    model::Tensors,
 };
 
 /// Dense BF16 or Furiosa dynamic FP8 projection, selected by its weights.

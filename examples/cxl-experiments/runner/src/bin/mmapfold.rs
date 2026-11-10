@@ -9,7 +9,7 @@ use std::{
 };
 
 use clap::Parser;
-use wasm_direct_example_cxl_experiments::{Fold, emit, execute};
+use wasm_direct_example_cxl_experiments::{Fold, consts, emit, execute};
 
 /// Folds one file through a private read-only mapping.
 #[derive(Parser)]
@@ -45,13 +45,13 @@ fn main() -> ExitCode {
             ::libc::mmap(
                 ptr::null_mut(),
                 len,
-                ::libc::PROT_READ,
-                ::libc::MAP_PRIVATE,
+                consts::PROT_READ,
+                consts::MAP_PRIVATE,
                 file.as_raw_fd(),
                 0,
             )
         };
-        if base == ::libc::MAP_FAILED {
+        if base == consts::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the mapping spans `len` readable bytes until the unmap.

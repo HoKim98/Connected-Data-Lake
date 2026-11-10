@@ -4,6 +4,7 @@ use io_uring::{opcode, types};
 
 use crate::{
     dylib::abi::CURRENT_GUEST,
+    edma::blocking::consts,
     fd::RawFd,
     pipe::Pipe2,
     primitive::{SignedPrimitive, U64Primitive},
@@ -289,9 +290,9 @@ impl crate::builtins::pipe::Pipe for super::LocalIoUring {
         }
 
         // Parse the flags
-        let mut flags = ::libc::SPLICE_F_MOVE | ::libc::SPLICE_F_MORE;
+        let mut flags = consts::SPLICE_F_MOVE | consts::SPLICE_F_MORE;
         if nonblock {
-            flags |= ::libc::SPLICE_F_NONBLOCK;
+            flags |= consts::SPLICE_F_NONBLOCK;
         }
 
         let fd_in = types::Fd(crate::fd::validate(src)?);

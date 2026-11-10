@@ -1,6 +1,8 @@
-use super::*;
 use alloc::borrow::Cow;
+
 use wasm_direct_core::primitive::SignedPrimitive;
+
+use super::*;
 
 pub(super) trait Input {
     fn cell(&self, column: usize) -> Option<&Value>;

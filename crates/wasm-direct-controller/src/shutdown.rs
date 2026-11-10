@@ -202,11 +202,9 @@ impl Deadline {
                     let expired = {
                         let expired = async {
                             watch.wait().await?;
-                            builtins::time::sleep(
-                                core::time::Duration::from_secs(
-                                    crate::consts::STOP_SECONDS,
-                                ),
-                            )
+                            crate::time::delay(core::time::Duration::from_secs(
+                                crate::consts::STOP_SECONDS,
+                            ))
                             .await
                         }
                         .fuse();

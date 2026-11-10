@@ -11,7 +11,6 @@ use core::{
 use libloading::os::unix::Library;
 use wasm_direct_console::desktop::Monitor;
 use wasm_direct_core::{
-    builtins,
     error::{ErrorKind, bail},
     result::Result,
 };
@@ -311,7 +310,7 @@ pub(super) async fn audio_sources() -> Result<Vec<String>> {
                 if state >= consts::PULSE_CONTEXT_FAILED {
                     return Ok(());
                 }
-                builtins::time::sleep(Duration::from_millis(
+                crate::time::delay(Duration::from_millis(
                     consts::PULSE_POLL_MILLISECONDS,
                 ))
                 .await?;
@@ -328,7 +327,7 @@ pub(super) async fn audio_sources() -> Result<Vec<String>> {
                 {
                     return Err(ErrorKind::ConnectionAborted.into());
                 }
-                builtins::time::sleep(Duration::from_millis(
+                crate::time::delay(Duration::from_millis(
                     consts::PULSE_POLL_MILLISECONDS,
                 ))
                 .await?;

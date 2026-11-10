@@ -16,30 +16,32 @@ use clap::{Args, Parser, Subcommand};
 use lakehouse_q6_dossier::{
     FrozenEnvironmentIdentities, PodArgs, SiteArgs,
     consts::{
-        BATCH_CAMPAIGN, CAPTURE_ADMISSION_FILE, CAPTURE_ADMISSION_SCHEMA,
-        CAPTURE_CLIENT_IMAGE_ID_KEY, CAPTURE_CLIENT_IMAGE_KEY,
-        CAPTURE_ROUND_PHASES, CAPTURE_ROUNDS_TEMPLATE_SCHEMA,
-        CLIENT_OBSERVATION_SCHEMA, CODING_CHARGE_LABELS, DEFAULT_KUBE_CONTEXT,
-        DOSSIER_CONFIG_SCHEMA, ENVIRONMENT_FINAL_FILE,
+        self, BATCH_CAMPAIGN, BOUND, CAPTURE_ADMISSION_FILE,
+        CAPTURE_ADMISSION_SCHEMA, CAPTURE_CLIENT_IMAGE_ID_KEY,
+        CAPTURE_CLIENT_IMAGE_KEY, CAPTURE_ROUND_PHASES,
+        CAPTURE_ROUNDS_TEMPLATE_SCHEMA, CAPTURE_SOURCE,
+        CLIENT_OBSERVATION_SCHEMA, CODING_CHARGE_LABELS, COUNTER_INTERFACE,
+        DEFAULT_KUBE_CONTEXT, DOSSIER_CONFIG_SCHEMA, ENVIRONMENT_FINAL_FILE,
         ENVIRONMENT_FINAL_OBSERVATION_SCHEMA, ENVIRONMENT_FINAL_SCHEMA,
         FLOW_GUARD_SCHEMA, INVOCATION_ROUND_SCHEMA, MASTER_LINK_SPEED_BPS,
-        MAX_SAMPLE_GAP_NS, NSEC_PER_SEC, OFFLOAD_CAMPAIGN, OPENING_GATE_SCHEMA,
-        PREFREEZE_ORACLE_SCHEMA, PUBLISHED_ENVIRONMENT_IDENTITY_COUNT,
-        Q6_AGGREGATE, Q6_OPERATION_ID, Q6_PROJECTION, Q6_RESULT_TYPE,
-        Q6_SCAN_COLUMNS, RAW_RECORD_SCHEMA, RECORD_ADMISSION_CHECKS,
-        REQUESTED_CAPACITY_BYTES, RESOURCE_FINAL_FILE,
+        MAX_SAMPLE_GAP_NS, NSEC_PER_SEC, OBSERVATION_SCOPE, OFFLOAD_CAMPAIGN,
+        OPENING_GATE_SCHEMA, PREFREEZE_ORACLE_SCHEMA,
+        PUBLISHED_ENVIRONMENT_IDENTITY_COUNT, Q6_AGGREGATE, Q6_OPERATION_ID,
+        Q6_PROJECTION, Q6_RESULT_TYPE, Q6_SCAN_COLUMNS, RAW_RECORD_SCHEMA,
+        RECORD_ADMISSION_CHECKS, REQUESTED_CAPACITY_BYTES, RESOURCE_FINAL_FILE,
         RESOURCE_FINAL_OBSERVATION_SCHEMA, RESOURCE_FINAL_SCHEMA,
         ROUND_SECONDS, SAMPLE_TARGET_PERIOD_NS, STOP_NEW_WORK_MARGIN_SECONDS,
-        WARMUP_SCHEMA,
+        TCP, WARMUP_SCHEMA,
     },
     shared::{
         AllowedPeer, Campaign, FlowGuard, ObservedFlow, PacketCountBreakdown,
-        Plan, PrefreezeOracle, RangeEntry, RunRow, Sample, atomic_publish_new,
-        capture_admission_check_names, direct_confined_dossier_file,
-        endpoint_socket, is_lower_hex_sha256, is_placeholder, json_filenames,
-        ledger_number, ledger_number_any, ledger_status_is_closed, ledger_text,
-        ledger_yes, monotonic_ns, paired_run_rows, parse_utc_z, partial_path,
-        q6_query_parameters, read_json, read_run_sheet, rename_noreplace,
+        Phase, Plan, PrefreezeOracle, RangeEntry, RunRow, Sample,
+        atomic_publish_new, capture_admission_check_names,
+        direct_confined_dossier_file, endpoint_socket, is_lower_hex_sha256,
+        is_placeholder, json_filenames, ledger_number, ledger_number_any,
+        ledger_status_is_closed, ledger_text, ledger_yes, monotonic_ns,
+        paired_run_rows, parse_utc_z, partial_path, q6_query_parameters,
+        read_json, read_run_sheet, rename_noreplace,
         require_direct_regular_file, serialized_json_line, sha256_hex,
         sync_parent, sync_run_rows, vet_batch_run_sheet,
         vet_exempt_experiment_timing, vet_experiment_invocation_start,
@@ -1013,8 +1015,10 @@ struct RunnerLock {
 
 impl Drop for RunnerLock {
     fn drop(&mut self) {
-        let _ =
-            unsafe { ::libc::flock(self.file.as_raw_fd(), ::libc::LOCK_UN) };
+        if unsafe { ::libc::flock(self.file.as_raw_fd(), consts::LOCK_UN) } != 0
+        {
+            ::wasm_direct_core::tracing::warn!("failed to unlock the runner");
+        }
     }
 }
 
@@ -1025,13 +1029,13 @@ fn acquire_runner_lock(dossier_dir: &Path) -> Result<RunnerLock> {
         .write(true)
         .create(true)
         .mode(0o600)
-        .custom_flags(::libc::O_NOFOLLOW | ::libc::O_CLOEXEC)
+        .custom_flags(consts::O_NOFOLLOW | consts::O_CLOEXEC)
         .open(&path)
         .with_context(|| {
             format!("open dossier runner lock {}", path.display())
         })?;
     let result = unsafe {
-        ::libc::flock(file.as_raw_fd(), ::libc::LOCK_EX | ::libc::LOCK_NB)
+        ::libc::flock(file.as_raw_fd(), consts::LOCK_EX | consts::LOCK_NB)
     };
     if result != 0 {
         return Err(io::Error::last_os_error())
@@ -1210,7 +1214,7 @@ fn vet_config(config: &FrozenConfig, site: &Site) -> Result<()> {
     }
     vet_direct_endpoint(&config.network.s3_endpoint, storage_ip)?;
     vet_direct_endpoint(&config.network.result_return_endpoint, storage_ip)?;
-    if config.network.counter_interface != "eth0"
+    if config.network.counter_interface != COUNTER_INTERFACE
         || config.network.counter_ifindex == 0
     {
         bail!("frozen client-pod counter identity is invalid");
@@ -1440,7 +1444,7 @@ fn vet_bound_prefreeze_oracle(
         || !oracle.admitted
         || !oracle.admission_failures.is_empty()
         || oracle.record_id != config.prefreeze_oracle.record_id
-        || oracle.phase != "oracle"
+        || oracle.phase != Phase::Oracle.name()
         || oracle.started_monotonic_ns
             != config.prefreeze_oracle.started_monotonic_ns
         || oracle.completed_monotonic_ns
@@ -1520,7 +1524,7 @@ fn vet_bound_prefreeze_oracle(
         if !flow.admitted
             || !flow.admission_failures.is_empty()
             || flow.record_id != oracle.record_id
-            || flow.phase != "oracle"
+            || flow.phase != Phase::Oracle.name()
             || flow.interface != config.network.counter_interface
             || flow.ifindex != config.network.counter_ifindex
             || flow.start_monotonic_ns < oracle.started_monotonic_ns
@@ -2524,7 +2528,7 @@ fn observed_flows_are_exact(
         && candidate.observed_flows.len() == expected.len()
         && observed_flow_breakdown_is_sorted_unique(&candidate.observed_flows)
         && candidate.observed_flows.iter().all(|flow| {
-            flow.transport == "tcp"
+            flow.transport == TCP
                 && flow.packet_count > 0
                 && flow
                     .peer_ip
@@ -2573,8 +2577,8 @@ fn finalize_flow_guard(
         ),
         (
             "interface".to_owned(),
-            candidate.interface == "eth0"
-                && observation.interface == "eth0"
+            candidate.interface == COUNTER_INTERFACE
+                && observation.interface == COUNTER_INTERFACE
                 && candidate.ifindex > 0
                 && Some(candidate.ifindex) == observation.counter_ifindex
                 && candidate.interface == config.network.counter_interface
@@ -2583,7 +2587,7 @@ fn finalize_flow_guard(
         (
             "capture".to_owned(),
             capture_accounting_is_valid(candidate)
-                && candidate.capture_source == "linux-af-packet-sock-raw-eth0",
+                && candidate.capture_source == CAPTURE_SOURCE,
         ),
         (
             "allowed_peers".to_owned(),
@@ -2626,10 +2630,10 @@ fn vet_flow_guard(value: &FlowGuard) -> Result<()> {
         bail!("flow-guard admitted/failure invariant is invalid");
     }
     if value.admitted
-        && (value.interface != "eth0"
+        && (value.interface != COUNTER_INTERFACE
             || value.ifindex == 0
             || value.start_monotonic_ns >= value.end_monotonic_ns
-            || value.capture_source != "linux-af-packet-sock-raw-eth0"
+            || value.capture_source != CAPTURE_SOURCE
             || !capture_accounting_is_valid(value)
             || !value.no_unrelated_flow
             || !allowed_peer_shape_is_valid(&value.allowed_peers)
@@ -2745,11 +2749,11 @@ fn build_raw(
     let server_peer_valid = server_peer.parse::<IpAddr>().ok() == client_ip;
     let active_peer_provenance =
         observation.client_socket_peer_observation_scope.as_deref()
-            == Some("timed-active-flow")
+            == Some(OBSERVATION_SCOPE)
             && observation
                 .server_observed_peer_observation_scope
                 .as_deref()
-                == Some("timed-active-flow");
+                == Some(OBSERVATION_SCOPE);
     let unrelated_flow_dossier = flow_guard.admitted
         && reject_placeholder("unrelated-flow dossier", flow_dossier_file)
             .is_ok();
@@ -2793,7 +2797,7 @@ fn build_raw(
         ),
         (
             "eth0_counter".to_owned(),
-            observation.interface == "eth0" && ifindex > 0,
+            observation.interface == COUNTER_INTERFACE && ifindex > 0,
         ),
         (
             "route_to_100g_master".to_owned(),
@@ -3310,9 +3314,9 @@ fn vet_raw_object(
         bail!("raw scalar boundary/equality is invalid");
     }
     if value.observation.client_socket_peer_observation_scope
-        != "timed-active-flow"
+        != OBSERVATION_SCOPE
         || value.observation.server_observed_peer_observation_scope
-            != "timed-active-flow"
+            != OBSERVATION_SCOPE
         || !value.observation.no_unrelated_flow
         || reject_placeholder(
             "raw unrelated-flow dossier",
@@ -3936,7 +3940,7 @@ fn controller_observations_from_snapshots(
             "/spec/resources/requests/storage",
             "PVC requested capacity",
         )?)? != isolation.requested_capacity_bytes
-        || json_string(pvc, "/status/phase", "PVC phase")? != "Bound"
+        || json_string(pvc, "/status/phase", "PVC phase")? != BOUND
     {
         bail!("PVC differs from frozen resource isolation");
     }
@@ -3970,7 +3974,7 @@ fn controller_observations_from_snapshots(
             != isolation.persistent_volume_claim
         || json_string(snapshots.pv, "/spec/claimRef/uid", "PV claim UID")?
             != isolation.pvc_uid
-        || json_string(snapshots.pv, "/status/phase", "PV phase")? != "Bound"
+        || json_string(snapshots.pv, "/status/phase", "PV phase")? != BOUND
     {
         bail!("PV differs from frozen resource isolation");
     }
@@ -4736,21 +4740,21 @@ fn capture_rounds_from_template(
         }
         previous_end = Some(round.end_monotonic_seconds);
         previous_end_utc = Some(round_end_utc);
-        if round.phase == "final-capture-closure" {
+        if round.phase == Phase::FinalCaptureClosure.name() {
             closure_started = true;
         } else if closure_started {
             bail!("a non-closure round follows final capture closure");
         }
-        if round.phase == "measurement" {
+        if round.phase == Phase::Measurement.name() {
             observed_measurement_rounds
                 .insert(round.round_id.clone(), round.ledger_path.clone());
         }
         result.push(round);
     }
     if !closure_started
-        || result
-            .last()
-            .is_none_or(|round| round.phase != "final-capture-closure")
+        || result.last().is_none_or(|round| {
+            round.phase != Phase::FinalCaptureClosure.name()
+        })
         || &observed_measurement_rounds != measurement_rounds
     {
         bail!(
@@ -4767,7 +4771,7 @@ fn vet_record_runtimes_against_capture_rounds(
 ) -> Result<()> {
     let measurement_rounds = rounds
         .iter()
-        .filter(|round| round.phase == "measurement")
+        .filter(|round| round.phase == Phase::Measurement.name())
         .map(|round| (round.round_id.as_str(), round))
         .collect::<BTreeMap<_, _>>();
     let mut runtime_sums = BTreeMap::<&str, f64>::new();
@@ -5183,7 +5187,7 @@ fn vet_opening_gate_template(
             "opening-gate direct endpoint URLs and ports match the registration"
         );
     }
-    if template.network.counter_interface != "eth0"
+    if template.network.counter_interface != COUNTER_INTERFACE
         || template.network.counter_ifindex == 0
         || template.network.host_master_link_speed_bps != MASTER_LINK_SPEED_BPS
         || template.network.service_used
@@ -5428,7 +5432,7 @@ fn publish_opening_gate(
     let observation = OpeningGateObservation {
         client_pod_ip: args.observed_client_pod_ip.clone(),
         storage_pod_ip: args.observed_storage_pod_ip.clone(),
-        counter_ifindex: current_interface_index("eth0")?,
+        counter_ifindex: current_interface_index(COUNTER_INTERFACE)?,
         host_route_output_interface: args
             .observed_host_route_output_interface
             .clone(),
@@ -5455,7 +5459,9 @@ fn publish_opening_gate(
         site.pod.pod_uid.as_deref(),
         site,
     )?;
-    if current_interface_index("eth0")? != observation.counter_ifindex {
+    if current_interface_index(COUNTER_INTERFACE)?
+        != observation.counter_ifindex
+    {
         bail!("counter interface identity changed during opening probes");
     }
     vet_opening_gate_observation(&template, &observation, site)?;

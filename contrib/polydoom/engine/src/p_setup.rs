@@ -1,4 +1,11 @@
+use alloc::vec::Vec;
+
 use crate::console::doom_eprintln;
+use crate::consts::p_setup::{
+    MAPLINEDEF_SIZE, MAPNODE_SIZE, MAPSECTOR_SIZE, MAPSEG_SIZE,
+    MAPSIDEDEF_SIZE, MAPSUBSECTOR_SIZE, MAPTHING_SIZE, MAPVERTEX_SIZE,
+};
+pub use crate::consts::p_setup::{ZERO_LINE, ZERO_SECTOR};
 use crate::d_mode::GameMode;
 use crate::d_player::PlayerId;
 use crate::doomdef::MAXPLAYERS;
@@ -25,17 +32,9 @@ use crate::p_mobj::{
 };
 use crate::p_spec::init_pic_anims;
 use crate::p_spec::spawn_specials;
-use crate::platform::DoomPlatform;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-
-use crate::consts::p_setup::{
-    MAPLINEDEF_SIZE, MAPNODE_SIZE, MAPSECTOR_SIZE, MAPSEG_SIZE,
-    MAPSIDEDEF_SIZE, MAPSUBSECTOR_SIZE, MAPTHING_SIZE, MAPVERTEX_SIZE,
-};
-pub use crate::consts::p_setup::{ZERO_LINE, ZERO_SECTOR};
 use crate::p_switch::init_switch_list;
 use crate::p_tick::init_thinkers;
+use crate::platform::DoomPlatform;
 use crate::r_data::flat_num_for_name;
 use crate::r_data::precache_level;
 use crate::r_data::texture_num_for_name;
@@ -43,12 +42,13 @@ use crate::r_defs::{Node, Seg, Side};
 use crate::r_things::init_sprites;
 use crate::s_sound::s_start;
 use crate::tables::Angle;
+use crate::w_wad::LumpNum;
+use crate::w_wad::WWadState;
 use crate::w_wad::get_num_for_name;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_length;
 use crate::w_wad::read_lump;
 use crate::w_wad::release_lump_num;
-use alloc::vec::Vec;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SectorId(pub u32);

@@ -5,9 +5,10 @@
 //! commands queue behind that borrow. BQL serializes submission, cancellation,
 //! completion, and the pending-command list; block workers access raw RAM only.
 
+use std::{ffi::c_void, mem, ptr, sync::Mutex};
+
 use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
-use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
 const DNR: u16 = 1 << 14;
 const INCOMPATIBLE: u16 = 0x185 | DNR;

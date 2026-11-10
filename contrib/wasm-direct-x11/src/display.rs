@@ -8,8 +8,6 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddrV4};
 
-pub use crate::consts::display::COOKIE_NAME;
-use crate::consts::display::{FAMILY_INTERNET, FAMILY_LOCAL};
 use wasm_direct_core::{
     builtins,
     error::bail,
@@ -19,6 +17,9 @@ use wasm_direct_core::{
     primitive::{SplitPrimitive, U64Primitive},
     result::Result,
 };
+
+pub use crate::consts::display::COOKIE_NAME;
+use crate::consts::display::{FAMILY_INTERNET, FAMILY_LOCAL, UNIX};
 
 /// Reads a whole file through `pread` until end of file and closes it
 /// explicitly.
@@ -45,7 +46,9 @@ pub async fn read_all(path: &str) -> Option<Vec<u8>> {
     }
 
     // Close
-    let _ = file.close().await; // ignore errors
+    if let Err(error) = file.close().await {
+        ::wasm_direct_core::tracing::warn!("failed to close a file: {error}");
+    } // ignore errors
     Some(data)
 }
 
@@ -83,7 +86,7 @@ impl DisplayName {
         !self.text.starts_with("tcp/")
             && !self.text.starts_with("inet/")
             && (self.host.is_empty()
-                || self.host == "unix"
+                || self.host == UNIX
                 || self.host.starts_with('/')
                 || self.host.starts_with("unix/"))
     }
@@ -95,7 +98,7 @@ impl DisplayName {
             return None;
         }
         match self.host.strip_prefix("unix/").unwrap_or(&self.host) {
-            "" | "unix" => Some(format!("/tmp/.X11-unix/X{}", self.number)),
+            "" | UNIX => Some(format!("/tmp/.X11-unix/X{}", self.number)),
             path => Some(String::from(path)),
         }
     }

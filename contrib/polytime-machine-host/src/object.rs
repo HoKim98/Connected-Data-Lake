@@ -4,6 +4,7 @@
 //! of the System V ABI.
 
 use ::alloc::{collections::BTreeMap, vec, vec::Vec};
+
 use ::polytime_core::Result;
 use ::wasm_direct_core::{
     error::{Error, bail, error},
@@ -13,8 +14,8 @@ use ::wasm_direct_core::{
 use crate::{
     Code,
     consts::{
-        ABSOLUTE, COUNT, EMPTY, GLOBAL, HEADERS, RELOCATION, RELOCATIONS,
-        SECTION, STUB, SYMBOL, SYMBOLS, TAKEN,
+        ABSOLUTE, COUNT, EMPTY, ENDING, GLOBAL, HEADERS, RELOCATION,
+        RELOCATIONS, SECTION, STUB, SYMBOL, SYMBOLS, TAKEN, UNWIND,
     },
 };
 
@@ -83,19 +84,19 @@ struct Symbol<'o> {
     global: bool,
 }
 
-/// Lays `head`, then each section of `objects` the process takes, in one
-/// mapping, links every relocation of those sections, each symbol an object
-/// leaves undefined taking the global symbol of that name, maps the mapping
-/// executable, and answers it and the address of the function `e<k>` of each
-/// of the first `records` ordinals, zero where the objects hold none. Each
-/// function of the C library the objects call enters through a stub past the
-/// sections.
+/// Lays each section of `objects` the process takes in one mapping, the
+/// unwind tables of each object ending in a zero length, links every
+/// relocation of those sections, each symbol an object leaves undefined
+/// taking the global symbol of that name, maps the mapping executable, and
+/// answers it, the addresses of the functions `e<k>` and `r<k>` of each of the
+/// first `records` ordinals, zero where the objects hold none, and the address
+/// of the unwind tables of each object. Each function of the C library the
+/// objects call enters through a stub past the sections.
 pub(crate) fn link(
-    head: &[u8],
     objects: &[Vec<u8>],
     records: usize,
-) -> Result<(Code, Vec<usize>)> {
-    let mut length = head.len();
+) -> Result<(Code, Vec<[usize; 2]>, Vec<usize>)> {
+    let mut length = 0;
     let units = objects.iter().map(|each| Unit::lay(each, &mut length));
     let units = units.collect::<Result<Vec<_>>>()?;
     let symbols = units.iter().map(|each| each.symbols.len()).sum::<usize>();
@@ -103,10 +104,12 @@ pub(crate) fn link(
     let code = crate::fresh(stub + symbols * 16)?;
     let base = code.at.to_u64();
     let mut image = vec![0; code.length];
-    image[..head.len()].copy_from_slice(head);
-    let mut defined = BTreeMap::new();
+    let (mut defined, mut frames) = (BTreeMap::new(), Vec::new());
     for unit in &units {
         unit.copy(&mut image);
+        let tables = unit.sections.iter().zip(&unit.places);
+        let tables = tables.filter(|(each, _)| each.kind == UNWIND);
+        frames.extend(tables.filter_map(|(_, &at)| Some(code.at + at?)));
         for each in unit.symbols.iter().filter(|each| each.global) {
             if let Some(address) = unit.address(each, base) {
                 defined.insert(each.name, address);
@@ -132,14 +135,16 @@ pub(crate) fn link(
         }
         unit.relocate(&mut image, &addresses, base)?;
     }
-    let mut entries = vec![0; records];
+    let mut entries = vec![[0; 2]; records];
     for (name, &address) in &defined {
-        let ordinal = name.strip_prefix(b"e").and_then(self::ordinal);
-        if let Some(entry) = ordinal.and_then(|k| entries.get_mut(k)) {
-            *entry = address.to_usize();
+        for (side, prefix) in [b"e", b"r"].into_iter().enumerate() {
+            let ordinal = name.strip_prefix(prefix).and_then(self::ordinal);
+            if let Some(entry) = ordinal.and_then(|k| entries.get_mut(k)) {
+                entry[side] = address.to_usize();
+            }
         }
     }
-    Ok((crate::fill(code, &image)?, entries))
+    Ok((crate::fill(code, &image)?, entries, frames))
 }
 
 impl<'o> Unit<'o> {
@@ -156,7 +161,8 @@ impl<'o> Unit<'o> {
             let align = each.align.max(1);
             let place = taken.then(|| length.next_multiple_of(align));
             if let Some(place) = place {
-                *length = place + each.size;
+                let ending = if each.kind == UNWIND { ENDING } else { 0 };
+                *length = place + each.size + ending;
             }
             places.push(place);
         }

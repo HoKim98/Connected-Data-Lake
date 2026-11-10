@@ -11,6 +11,13 @@
 //! entry record in a Polyverse window: the `Entered` placement keeps the entry
 //! on the shader machine, and its render module paints each pixel.
 
+#[cfg(feature = "polyverse")]
+use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
 use clap::{Args, ValueEnum};
 #[cfg(feature = "polyverse")]
 use polylogy_graph::placement::Entered;
@@ -44,12 +51,6 @@ use polytime::{
 use polyverse::{
     render::FragmentShader,
     window::{Status, View},
-};
-#[cfg(feature = "polyverse")]
-use std::num::{NonZeroU32, NonZeroU64};
-use std::{
-    path::{Path, PathBuf},
-    str::FromStr,
 };
 use wasm_direct_core::{
     error::{Error, ErrorKind, bail},

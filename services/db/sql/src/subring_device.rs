@@ -1,10 +1,6 @@
-use crate::{
-    SqlError, SqlResult,
-    subring::{Arena, DeviceBuffer, Entry, SubRing},
-    subring_carrier::{Carrier, Pool, Remote},
-};
 use alloc::{collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, RefCell};
+
 use serde::Serialize;
 use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
@@ -15,6 +11,11 @@ pub(crate) use crate::consts::subring_device::{
 pub(crate) use crate::consts::subring_device::{
     DEVICE, FILE_ALIGN, FILE_DEVICE, FILE_READ, INDEX, KIND, LEASED_COMPARE,
     LENGTH, OFFSET, POOL_STATS, PUBLISH, RING, WIDE_COMPARE,
+};
+use crate::{
+    SqlError, SqlResult,
+    subring::{Arena, DeviceBuffer, Entry, SubRing},
+    subring_carrier::{Carrier, Pool, Remote},
 };
 
 fn allocation(error: impl core::fmt::Display) -> SqlError {
@@ -931,7 +932,11 @@ impl PendingComparison<'_> {
 impl Drop for PendingComparison<'_> {
     fn drop(&mut self) {
         if self.active {
-            let _ = self.device.publish();
+            if let Err(error) = self.device.publish() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to publish the device: {error}"
+                );
+            }
             self.device.waiting.borrow_mut().remove(&self.request);
         }
     }

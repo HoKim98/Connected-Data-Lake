@@ -29,6 +29,7 @@ use ::core::{
     ptr::{self, NonNull},
     slice,
 };
+
 use ::polytime_core::{
     Result,
     backend::{Backend, Compile},

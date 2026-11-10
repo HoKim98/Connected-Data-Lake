@@ -8,14 +8,16 @@ pub use self::guest::GuestWorkQueue;
 
 #[cfg(feature = "alloc")]
 mod local;
+
 use core::pin::Pin;
+
+use crate::primitive::Primitive;
 
 #[cfg(feature = "alloc")]
 pub use self::local::{
     LocalWorkQueue, LocalWorkTable, LocalWorkTableContext,
     get_local_work_table_size,
 };
-use crate::primitive::Primitive;
 
 /// A generic work queue entry.
 pub const trait WorkQueueEntry<U> {

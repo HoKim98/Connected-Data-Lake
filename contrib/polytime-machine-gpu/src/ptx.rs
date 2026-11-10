@@ -8,6 +8,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::fmt::{self, Debug, Display, Formatter};
+
 use ::polytime_core::ir::{Register, Type};
 use ::wasm_direct_core::primitive::SplitPrimitive;
 

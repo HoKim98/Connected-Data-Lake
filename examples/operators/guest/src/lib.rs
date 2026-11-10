@@ -17,7 +17,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::{
+use self::consts::{
     ELAPSED_BYTES, ELEMENT_BYTES, HEADER_BYTES, INPUTS, READ_BYTES, WORD_BYTES,
 };
 

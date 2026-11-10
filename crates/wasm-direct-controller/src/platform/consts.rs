@@ -1,22 +1,16 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-pub const OS: &str = if cfg!(target_os = "windows") {
-    "windows"
-} else if cfg!(target_os = "macos") {
-    "macos"
-} else {
-    "linux"
+pub const OS: &str = cfg_select! {
+    target_os = "windows" => "windows",
+    target_os = "macos" => "macos",
+    _ => "linux",
 };
 
-pub const ARCH: &str = if cfg!(target_arch = "x86_64") {
-    "x86_64"
-} else if cfg!(target_arch = "aarch64") {
-    "aarch64"
-} else if cfg!(target_arch = "x86") {
-    "x86"
-} else if cfg!(target_arch = "arm") {
-    "arm"
-} else {
-    "unknown"
+pub const ARCH: &str = cfg_select! {
+    target_arch = "x86_64" => "x86_64",
+    target_arch = "aarch64" => "aarch64",
+    target_arch = "x86" => "x86",
+    target_arch = "arm" => "arm",
+    _ => "unknown",
 };
 
 #[cfg(unix)]

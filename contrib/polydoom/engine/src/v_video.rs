@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 pub use crate::consts::v_video::{
     MOUSE_SPEED_BOX_HEIGHT, MOUSE_SPEED_BOX_WIDTH,
 };
@@ -18,7 +20,6 @@ use crate::w_wad::LumpNum;
 use crate::w_wad::WWadState;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_bytes_name;
-use alloc::vec::Vec;
 
 /// Which framebuffer a drawing call targets.
 #[derive(Copy, Clone, PartialEq, Eq)]

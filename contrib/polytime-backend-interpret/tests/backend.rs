@@ -1,3 +1,5 @@
+use ::std::collections::BTreeSet;
+
 use ::polytime_backend_interpret::InterpretBackend;
 use ::polytime_core::{
     Result,
@@ -12,7 +14,6 @@ use ::polytime_core::{
 use ::polytime_machine_polyasm::PolyasmMachine;
 use ::polytime_plugin_admission::AdmissionPlugin;
 use ::polytime_plugin_cost::CostPlugin;
-use ::std::collections::BTreeSet;
 use ::wasm_direct_core::error::ErrorKind;
 
 #[test]

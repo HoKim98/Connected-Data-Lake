@@ -83,32 +83,64 @@ impl Options {
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(default)
             };
-            match token.to_ascii_lowercase().as_str() {
-                "-polydoom-link" => {
-                    options.link = tokens.next().map(String::from);
-                }
-                "-polydoom-store" => {
+            let Some(flag) = Flag::of(&token.to_ascii_lowercase()) else {
+                continue;
+            };
+            match flag {
+                Flag::Link => options.link = tokens.next().map(String::from),
+                Flag::Store => {
                     if let Some(root) = tokens.next() {
                         options.store = String::from(root);
                     }
                 }
-                "-display" => options.display = tokens.next().map(String::from),
-                "-xauth" => options.xauth = tokens.next().map(String::from),
-                "-polydoom-scale" => {
+                Flag::Display => {
+                    options.display = tokens.next().map(String::from);
+                }
+                Flag::Xauth => options.xauth = tokens.next().map(String::from),
+                Flag::Scale => {
                     options.scale = number(tokens.next(), 2).clamp(1, 8);
                 }
-                "-polydoom-aspect" => options.aspect = true,
-                "-polydoom-fps" => {
+                Flag::Aspect => options.aspect = true,
+                Flag::Fps => {
                     options.fps = number(tokens.next(), 35).clamp(1, 1000);
                 }
-                "-polydoom-mouse" => options.mouse = true,
-                "-polydoom-watch" => {
-                    options.watch = tokens.next().map(String::from)
-                }
-                _ => {}
+                Flag::Mouse => options.mouse = true,
+                Flag::Watch => options.watch = tokens.next().map(String::from),
             }
         }
         options
+    }
+}
+
+/// An option of the guest argument text.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Flag {
+    Link,
+    Store,
+    Display,
+    Xauth,
+    Scale,
+    Aspect,
+    Fps,
+    Mouse,
+    Watch,
+}
+
+impl Flag {
+    /// The option a lowercase token names.
+    fn of(token: &str) -> Option<Self> {
+        match token {
+            "-polydoom-link" => Some(Self::Link),
+            "-polydoom-store" => Some(Self::Store),
+            "-display" => Some(Self::Display),
+            "-xauth" => Some(Self::Xauth),
+            "-polydoom-scale" => Some(Self::Scale),
+            "-polydoom-aspect" => Some(Self::Aspect),
+            "-polydoom-fps" => Some(Self::Fps),
+            "-polydoom-mouse" => Some(Self::Mouse),
+            "-polydoom-watch" => Some(Self::Watch),
+            _ => None,
+        }
     }
 }
 

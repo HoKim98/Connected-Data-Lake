@@ -94,7 +94,11 @@ fn bind(
 ) {
     let mut volume = volume.clone();
     json::set(&mut volume, &["spec", "claimRef"], claim_ref(claim));
-    json::set(&mut volume, &["status", "phase"], json!("Bound"));
+    json::set(
+        &mut volume,
+        &["status", "phase"],
+        json!(json::Phase::Bound.name()),
+    );
     json::annotate(&mut volume, "pv.kubernetes.io/bound-by-controller", "yes");
     let volume = store.put(volume_key, volume);
     let mut claim = claim.clone();
@@ -105,7 +109,11 @@ fn bind(
     );
     json::annotate(&mut claim, "pv.kubernetes.io/bind-completed", "yes");
     json::annotate(&mut claim, "pv.kubernetes.io/bound-by-controller", "yes");
-    json::set(&mut claim, &["status", "phase"], json!("Bound"));
+    json::set(
+        &mut claim,
+        &["status", "phase"],
+        json!(json::Phase::Bound.name()),
+    );
     json::set(
         &mut claim,
         &["status", "accessModes"],
@@ -128,7 +136,8 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
         .range("persistentvolumeclaims", None)
         .filter(|(_, claim)| {
             !json::deleting(claim)
-                && json::text(claim, &["status", "phase"]) != "Bound"
+                && json::text(claim, &["status", "phase"])
+                    != json::Phase::Bound.name()
         })
         .map(|(key, claim)| (key.clone(), claim.clone()))
         .collect();
@@ -251,9 +260,15 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             .find("persistentvolumeclaims", namespace, name)
             .is_some_and(|claim| uid.is_empty() || json::uid(claim) == uid);
         if present {
-            if json::text(&volume, &["status", "phase"]) != "Bound" {
+            if json::text(&volume, &["status", "phase"])
+                != json::Phase::Bound.name()
+            {
                 let mut next = volume.clone();
-                json::set(&mut next, &["status", "phase"], json!("Bound"));
+                json::set(
+                    &mut next,
+                    &["status", "phase"],
+                    json!(json::Phase::Bound.name()),
+                );
                 store.put(&key, next);
             }
             continue;

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 use crate::console::doom_println;
 use crate::d_event::DEventState;
 use crate::doomdef::Pixel;
@@ -13,7 +15,6 @@ use crate::m_fixed::INT_MAX;
 use crate::options::Options;
 use crate::platform::DoomPlatform;
 use crate::tables::GAMMATABLE;
-use alloc::vec::Vec;
 
 pub struct IVideoState {
     pub s_fb: FBScreenInfo,

@@ -1,7 +1,7 @@
 use zerocopy::{Immutable, KnownLayout};
 
 #[cfg(feature = "sys")]
-use crate::fd;
+use crate::{consts, fd};
 
 /// Whether a [`SignalFd`] is alive.
 #[cfg(feature = "sys")]
@@ -89,9 +89,9 @@ impl SignalFd {
                     Ok(())
                 }
             };
-            add_signum(::libc::SIGINT)?;
-            add_signum(::libc::SIGQUIT)?;
-            add_signum(::libc::SIGTERM)?;
+            add_signum(consts::SIGINT)?;
+            add_signum(consts::SIGQUIT)?;
+            add_signum(consts::SIGTERM)?;
             mask.assume_init()
         };
 
@@ -100,7 +100,7 @@ impl SignalFd {
         let fd = unsafe {
             // Catch signals in blocking mode
             {
-                let how = ::libc::SIG_BLOCK;
+                let how = consts::SIG_BLOCK;
                 let set = &mask;
                 let oldset = ptr::null_mut();
                 if ::libc::sigprocmask(how, set, oldset) != 0 {
@@ -111,7 +111,7 @@ impl SignalFd {
 
             let fd = -1;
             let mask = &mask;
-            let flags = ::libc::SFD_CLOEXEC | ::libc::SFD_NONBLOCK;
+            let flags = consts::SFD_CLOEXEC | consts::SFD_NONBLOCK;
             let fd = ::libc::signalfd(fd, mask, flags);
             if fd == -1 {
                 bail!(InvalidData, "Failed to create a signalfd")
@@ -179,7 +179,7 @@ fn release(mask: &mut ::libc::sigset_t) {
     // Unblock
     // SAFETY: It's still a unique SIGINT handler.
     unsafe {
-        let how = ::libc::SIG_UNBLOCK;
+        let how = consts::SIG_UNBLOCK;
         let set = (&raw mut *mask).cast_const();
         let oldset = ptr::null_mut();
         ::libc::sigprocmask(how, set, oldset); // ignore errors

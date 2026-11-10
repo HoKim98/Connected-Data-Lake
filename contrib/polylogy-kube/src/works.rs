@@ -132,15 +132,25 @@ pub async fn summary() -> Result<()> {
     let mut text =
         format!("store {} sequence {}\n", settings.store_dir(), store.seq);
     for (storage, count) in &counts {
-        let _ = writeln!(text, "  {storage}: {count}");
+        if let Err(error) = writeln!(text, "  {storage}: {count}") {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a report line: {error}"
+            );
+        }
     }
     for (_, node) in store.range("nodes", None) {
         let ready = json::condition(node, "Ready")
             .map_or("", |c| json::text(c, &["status"]));
-        let _ = writeln!(text, "node {} ready={ready}", json::name(node));
+        if let Err(error) =
+            writeln!(text, "node {} ready={ready}", json::name(node))
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a report line: {error}"
+            );
+        }
     }
     for (_, pod) in store.range("pods", None) {
-        let _ = writeln!(
+        if let Err(error) = writeln!(
             text,
             "pod {}/{} phase={} node={} grants={}",
             json::namespace(pod),
@@ -148,20 +158,28 @@ pub async fn summary() -> Result<()> {
             json::text(pod, &["status", "phase"]),
             json::text(pod, &["spec", "nodeName"]),
             json::annotation(pod, "polylogy.io/grants").unwrap_or_default(),
-        );
+        ) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a report line: {error}"
+            );
+        }
     }
     for (_, claim) in store.range("persistentvolumeclaims", None) {
-        let _ = writeln!(
+        if let Err(error) = writeln!(
             text,
             "claim {}/{} phase={} volume={}",
             json::namespace(claim),
             json::name(claim),
             json::text(claim, &["status", "phase"]),
             json::text(claim, &["spec", "volumeName"]),
-        );
+        ) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a report line: {error}"
+            );
+        }
     }
     for (_, lease) in store.range("deviceleases.polylogy.io", None) {
-        let _ = writeln!(
+        if let Err(error) = writeln!(
             text,
             "devicelease {}/{} node={} count={} phase={}",
             json::namespace(lease),
@@ -169,7 +187,11 @@ pub async fn summary() -> Result<()> {
             json::text(lease, &["spec", "nodeName"]),
             json::int_at(lease, &["spec", "count"]).unwrap_or(0),
             json::text(lease, &["status", "phase"]),
-        );
+        ) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a report line: {error}"
+            );
+        }
     }
     let written = io::write_stdout(text.as_bytes()).await;
     store.release().await?;

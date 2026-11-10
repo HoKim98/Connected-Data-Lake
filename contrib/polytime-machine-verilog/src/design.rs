@@ -7,6 +7,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::fmt::{self, Display, Formatter};
+
 use ::polytime_core::{
     Result,
     ir::{Type, Value},

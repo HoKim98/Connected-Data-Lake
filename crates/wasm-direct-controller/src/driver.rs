@@ -269,11 +269,17 @@ pub async fn program(settings: &Settings, kind: &str) -> Result<String> {
     }
     if let Ok(executable) = crate::platform::executable().await
         && let Some((directory, _)) = executable.rsplit_once(|character| {
-            character == '/' || cfg!(windows) && character == '\\'
+            character == '/'
+                || cfg_select! {
+                    windows => character == '\\',
+                    _ => false,
+                }
         })
     {
-        let filename =
-            format!("{kind}{}", if cfg!(windows) { ".exe" } else { "" });
+        let filename = format!(
+            "{kind}{}",
+            cfg_select! { windows => ".exe", _ => "" },
+        );
         let candidate = format!("{directory}/{filename}");
         if crate::tool::file(&candidate).await {
             return Ok(candidate);

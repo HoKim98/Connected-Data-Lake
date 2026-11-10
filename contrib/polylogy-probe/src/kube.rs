@@ -486,9 +486,11 @@ impl Halt for Deadline {
     fn halting(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
         Box::pin(async move {
             let rest = self.at.saturating_sub(now_ms().await);
-            if rest > 0 {
-                let _ =
-                    builtins::time::sleep(Duration::from_millis(rest)).await;
+            if rest > 0
+                && let Err(error) =
+                    builtins::time::sleep(Duration::from_millis(rest)).await
+            {
+                ::wasm_direct_core::tracing::warn!("failed to sleep: {error}");
             }
             self.passed.set(true);
         })

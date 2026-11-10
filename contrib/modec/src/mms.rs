@@ -5,8 +5,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Context, Result, ensure};
 use core::time::Duration;
+
+use anyhow::{Context, Result, ensure};
 use wasm_direct_core::builtins;
 
 use crate::{

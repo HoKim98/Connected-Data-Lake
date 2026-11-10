@@ -24,51 +24,53 @@ impl Capture {
         name: &str,
         stop: &super::control::Signal,
     ) -> Result<Option<Self>> {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = (settings, source, name);
-            let stopped = super::stopping(settings, stop).await?;
-            Ok(super::macos_audio::Capture::new(launch, port, || stopped)
-                .await?
-                .map(|native| Self { native }))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let args = super::gstreamer::audio_args(source, port);
-            Ok(super::process(settings, launch, &args, name, stop)
-                .await?
-                .map(|process| Self {
-                    process,
-                    processes: settings.processes.clone(),
-                    #[cfg(windows)]
-                    stop: stop.clone(),
-                }))
+        cfg_select! {
+            target_os = "macos" => {
+                let _ = (settings, source, name);
+                let stopped = super::stopping(settings, stop).await?;
+                Ok(super::macos_audio::Capture::new(launch, port, || stopped)
+                    .await?
+                    .map(|native| Self { native }))
+            }
+            not(target_os = "macos") => {
+                let args = super::gstreamer::audio_args(source, port);
+                Ok(super::process(settings, launch, &args, name, stop)
+                    .await?
+                    .map(|process| Self {
+                        process,
+                        processes: settings.processes.clone(),
+                        #[cfg(windows)]
+                        stop: stop.clone(),
+                    }))
+            }
         }
     }
 
     pub(super) async fn check(&self) -> Result<()> {
-        #[cfg(target_os = "macos")]
-        {
-            self.native.check()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            if self.processes.status(self.process).await? != -1 {
-                bail!(
-                    Other,
-                    "audio capture stopped; inspect the capture permission and audio device logs"
-                );
+        cfg_select! {
+            target_os = "macos" => {
+                self.native.check()
             }
-            Ok(())
+            not(target_os = "macos") => {
+                if self.processes.status(self.process).await? != -1 {
+                    bail!(
+                        Other,
+                        "audio capture stopped; inspect the capture permission and audio device logs"
+                    );
+                }
+                Ok(())
+            }
         }
     }
 
     pub(super) async fn stop(&self) {
-        #[cfg(target_os = "macos")]
-        self.native.stop();
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = self.processes.terminate(self.process).await;
+        cfg_select! {
+            target_os = "macos" => {
+                self.native.stop();
+            }
+            not(target_os = "macos") => {
+                let _ = self.processes.terminate(self.process).await;
+            }
         }
     }
 

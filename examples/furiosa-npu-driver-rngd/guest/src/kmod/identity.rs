@@ -35,14 +35,15 @@ use core::mem::MaybeUninit;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use kernel::bindings;
+use kernel::ffi::{c_char, c_int, c_void};
+use kernel::prelude::*;
+
 use crate::consts::identity::{
     ATTRIBUTES, CHANNELS, CLASS_MASK, EINVAL, EIO, EMPTY_ATTRIBUTE,
     EMPTY_GROUP, EMPTY_ID, ENODATA, ENODEV, ENOSPC, MODULE_NAME, NAME_BYTES,
     PAGE, READ_ONLY, TEMPERATURES,
 };
-use kernel::bindings;
-use kernel::ffi::{c_char, c_int, c_void};
-use kernel::prelude::*;
 
 extern "C" {
     fn rngd_identity_vendor() -> i32;

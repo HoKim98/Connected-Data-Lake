@@ -45,6 +45,14 @@ extern crate rustc_target;
 
 mod consts;
 
+use ::std::{
+    any::Any,
+    collections::BTreeMap,
+    fs,
+    mem::take,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
 use ::polyasm_format::decode;
 use ::polytime::{
     Runtime,
@@ -91,13 +99,6 @@ use ::rustc_session::{
 };
 use ::rustc_span::{Span, Symbol, def_id::DefId, sym};
 use ::rustc_target::spec::{CfgAbi, MergeFunctions, Target, TargetTuple};
-use ::std::{
-    any::Any,
-    collections::BTreeMap,
-    fs,
-    mem::take,
-    sync::{Mutex, MutexGuard, PoisonError},
-};
 
 use self::consts::{ABI, IMAGES, KEPT, LANG_ITEMS, MARKERS, SUFFIX, TARGETS};
 

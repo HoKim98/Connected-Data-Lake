@@ -110,7 +110,11 @@ where
         match plan(root, entries).await {
             Ok(planned) => Ok((locks, planned)),
             Err(error) => {
-                let _ = release(locks).await;
+                if let Err(error) = release(locks).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to release the group locks: {error}"
+                    );
+                }
                 Err(error)
             }
         }
@@ -127,7 +131,11 @@ where
     });
     if let Some(error) = failure {
         discard(objects, staged).await;
-        let _ = release(locks).await;
+        if let Err(error) = release(locks).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to release the group locks: {error}"
+            );
+        }
         return Err(error);
     }
     let result = publish(root, token, objects, staged, entries, planned).await;
@@ -145,7 +153,11 @@ async fn lock(directories: &BTreeSet<String>) -> Result<Vec<Lock>> {
         match Lock::directory(directory).await {
             Ok(lock) => locks.push(lock),
             Err(error) => {
-                let _ = release(locks).await;
+                if let Err(error) = release(locks).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to release the group locks: {error}"
+                    );
+                }
                 return Err(error);
             }
         }

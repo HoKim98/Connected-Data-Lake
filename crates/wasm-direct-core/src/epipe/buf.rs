@@ -580,17 +580,19 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
 }
 
 #[cfg(all(
-    test,
     feature = "std",
     feature = "sys",
+    not(miri),
     target_os = "linux",
-    not(miri)
+    test
 ))]
 mod shared_mapping_tests {
     extern crate std;
 
     use core::ffi::c_void;
     use std::os::fd::AsRawFd;
+
+    use crate::consts;
 
     use super::*;
 
@@ -609,13 +611,13 @@ mod shared_mapping_tests {
                 ::libc::mmap(
                     ptr::with_exposed_provenance_mut::<c_void>(addr),
                     len,
-                    ::libc::PROT_READ | ::libc::PROT_WRITE,
-                    ::libc::MAP_SHARED | ::libc::MAP_FIXED_NOREPLACE,
+                    consts::PROT_READ | consts::PROT_WRITE,
+                    consts::MAP_SHARED | consts::MAP_FIXED_NOREPLACE,
                     fd,
                     0,
                 )
             };
-            assert_ne!(ptr, ::libc::MAP_FAILED);
+            assert_ne!(ptr, consts::MAP_FAILED);
             assert_eq!(ptr.addr(), addr);
             Self {
                 ptr: ptr.cast(),

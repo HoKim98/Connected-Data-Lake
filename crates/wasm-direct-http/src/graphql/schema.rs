@@ -36,6 +36,60 @@ pub struct Schema {
     enums: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// A declaration of the schema language.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Declaration {
+    Scalar,
+    Enum,
+    Input,
+    Type,
+}
+
+impl Declaration {
+    /// The declaration `keyword` opens.
+    fn of(keyword: &str) -> Option<Self> {
+        match keyword {
+            "scalar" => Some(Self::Scalar),
+            "enum" => Some(Self::Enum),
+            "input" => Some(Self::Input),
+            "type" => Some(Self::Type),
+            _ => None,
+        }
+    }
+}
+
+/// A punctuator of the schema language.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Punctuator {
+    Bang,
+    CloseBrace,
+    CloseBracket,
+    CloseParen,
+    Colon,
+    Equals,
+    OpenBrace,
+    OpenBracket,
+    OpenParen,
+}
+
+impl Punctuator {
+    /// Returns a [`str`].
+    #[inline]
+    const fn as_str(&self) -> &str {
+        match self {
+            Self::Bang => "!",
+            Self::CloseBrace => "}",
+            Self::CloseBracket => "]",
+            Self::CloseParen => ")",
+            Self::Colon => ":",
+            Self::Equals => "=",
+            Self::OpenBrace => "{",
+            Self::OpenBracket => "[",
+            Self::OpenParen => "(",
+        }
+    }
+}
+
 struct Tokens<'a> {
     source: &'a str,
     position: usize,
@@ -101,8 +155,9 @@ impl<'a> Tokens<'a> {
         Ok(token)
     }
 
-    fn expect(&mut self, token: &str) -> Result<()> {
+    fn expect(&mut self, punctuator: Punctuator) -> Result<()> {
         let actual = self.next()?;
+        let token = punctuator.as_str();
         if actual == token {
             Ok(())
         } else {
@@ -115,19 +170,19 @@ impl<'a> Tokens<'a> {
             return Err("Schema default is too deep".into());
         }
         match self.next()? {
-            "[" => {
+            token if token == Punctuator::OpenBracket.as_str() => {
                 let mut values = Vec::new();
-                while self.peek()? != "]" {
+                while self.peek()? != Punctuator::CloseBracket.as_str() {
                     values.push(self.value(depth + 1)?);
                 }
                 self.next()?;
                 Ok(Value::Array(values))
             }
-            "{" => {
+            token if token == Punctuator::OpenBrace.as_str() => {
                 let mut values = Map::new();
-                while self.peek()? != "}" {
+                while self.peek()? != Punctuator::CloseBrace.as_str() {
                     let name = self.next()?.to_string();
-                    self.expect(":")?;
+                    self.expect(Punctuator::Colon)?;
                     if values.insert(name, self.value(depth + 1)?).is_some() {
                         return Err("Duplicate default field".into());
                     }
@@ -151,9 +206,9 @@ impl<'a> Tokens<'a> {
     }
 
     fn argument(&mut self) -> Result<Argument> {
-        self.expect(":")?;
+        self.expect(Punctuator::Colon)?;
         let kind = self.kind(0)?;
-        let default = if self.peek()? == "=" {
+        let default = if self.peek()? == Punctuator::Equals.as_str() {
             self.next()?;
             Some(self.value(0)?)
         } else {
@@ -167,9 +222,9 @@ impl<'a> Tokens<'a> {
             return Err("Schema type is too deep".into());
         }
         let token = self.next()?;
-        let (name, list) = if token == "[" {
+        let (name, list) = if token == Punctuator::OpenBracket.as_str() {
             let item = self.kind(depth + 1)?;
-            self.expect("]")?;
+            self.expect(Punctuator::CloseBracket)?;
             (String::new(), Some(Box::new(item)))
         } else {
             if token.is_empty()
@@ -181,7 +236,7 @@ impl<'a> Tokens<'a> {
             }
             (token.into(), None)
         };
-        let required = self.peek()? == "!";
+        let required = self.peek()? == Punctuator::Bang.as_str();
         if required {
             self.next()?;
         }
@@ -209,19 +264,22 @@ impl Schema {
                 .map(String::from)
                 .collect();
         loop {
-            match tokens.next()? {
-                "" => break,
-                "scalar" => {
+            let keyword = tokens.next()?;
+            if keyword.is_empty() {
+                break;
+            }
+            match Declaration::of(keyword) {
+                Some(Declaration::Scalar) => {
                     let name = tokens.next()?;
                     if name.is_empty() || !scalars.insert(name.into()) {
                         return Err("Invalid or duplicate scalar".into());
                     }
                 }
-                "enum" => {
+                Some(Declaration::Enum) => {
                     let name = tokens.next()?.to_string();
-                    tokens.expect("{")?;
+                    tokens.expect(Punctuator::OpenBrace)?;
                     let mut values = BTreeSet::new();
-                    while tokens.peek()? != "}" {
+                    while tokens.peek()? != Punctuator::CloseBrace.as_str() {
                         let value = tokens.next()?;
                         if value.is_empty() || !values.insert(value.into()) {
                             return Err(
@@ -235,11 +293,11 @@ impl Schema {
                         return Err("Invalid or duplicate enum".into());
                     }
                 }
-                "input" => {
+                Some(Declaration::Input) => {
                     let name = tokens.next()?.to_string();
-                    tokens.expect("{")?;
+                    tokens.expect(Punctuator::OpenBrace)?;
                     let mut fields = BTreeMap::new();
-                    while tokens.peek()? != "}" {
+                    while tokens.peek()? != Punctuator::CloseBrace.as_str() {
                         let field = tokens.next()?.to_string();
                         if field.is_empty()
                             || fields
@@ -256,19 +314,21 @@ impl Schema {
                         return Err("Duplicate input type".into());
                     }
                 }
-                "type" => {
+                Some(Declaration::Type) => {
                     let name = tokens.next()?.to_string();
-                    tokens.expect("{")?;
+                    tokens.expect(Punctuator::OpenBrace)?;
                     let mut fields = BTreeMap::new();
-                    while tokens.peek()? != "}" {
+                    while tokens.peek()? != Punctuator::CloseBrace.as_str() {
                         let name = tokens.next()?.to_string();
                         if name.is_empty() {
                             return Err("Incomplete schema type".into());
                         }
                         let mut arguments = BTreeMap::new();
-                        if tokens.peek()? == "(" {
+                        if tokens.peek()? == Punctuator::OpenParen.as_str() {
                             tokens.next()?;
-                            while tokens.peek()? != ")" {
+                            while tokens.peek()?
+                                != Punctuator::CloseParen.as_str()
+                            {
                                 let argument = tokens.next()?.to_string();
                                 let argument_type = tokens.argument()?;
                                 if arguments
@@ -282,7 +342,7 @@ impl Schema {
                             }
                             tokens.next()?;
                         }
-                        tokens.expect(":")?;
+                        tokens.expect(Punctuator::Colon)?;
                         if fields
                             .insert(
                                 name,
@@ -301,8 +361,8 @@ impl Schema {
                         return Err("Duplicate schema type".into());
                     }
                 }
-                other => {
-                    return Err(format!("Unknown schema definition {other}"));
+                None => {
+                    return Err(format!("Unknown schema definition {keyword}"));
                 }
             }
         }
@@ -567,7 +627,7 @@ impl Schema {
             }
             match selected {
                 Selection::Field(field) => {
-                    if field.name == "__typename" {
+                    if field.name == super::TYPENAME {
                         if !field.arguments.is_empty()
                             || !field.selection.is_empty()
                         {
@@ -782,7 +842,7 @@ impl Schema {
             {
                 return Err(format!("Fragment cannot apply to {parent}"));
             }
-            if field.name == "__typename" {
+            if field.name == super::TYPENAME {
                 if !field.selection.is_empty() || !field.arguments.is_empty() {
                     return Err(
                         "__typename accepts no arguments or selection".into()
@@ -837,7 +897,7 @@ impl Schema {
 
     /// Returns whether a failed field invalidates its parent object.
     pub fn required(&self, parent: &str, field: &Field) -> bool {
-        field.name == "__typename"
+        field.name == super::TYPENAME
             || self
                 .types
                 .get(parent)
@@ -852,7 +912,7 @@ impl Schema {
         field: &Field,
         value: &Value,
     ) -> Result<Value> {
-        if field.name == "__typename" {
+        if field.name == super::TYPENAME {
             return Ok(Value::String(parent.into()));
         }
         let definition = self
@@ -886,7 +946,7 @@ impl Schema {
         path: &mut Vec<Value>,
         errors: &mut Vec<Value>,
     ) -> core::result::Result<Value, ()> {
-        if field.name == "__typename" {
+        if field.name == super::TYPENAME {
             return Ok(Value::String(parent.into()));
         }
         let Some(definition) = self

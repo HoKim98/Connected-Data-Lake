@@ -97,114 +97,113 @@ pub(crate) async fn link(
 }
 
 pub(crate) async fn absolute_path(path: &str) -> Result<PathBuf> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-        if path.contains('\0') {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let path = path.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-        let mut output = [0; 32768];
-        // SAFETY: the path and output remain owned through lexical expansion.
-        let count = unsafe {
-            GetFullPathNameW(
-                path.as_ptr(),
-                output.len() as u32,
-                output.as_mut_ptr(),
-                core::ptr::null_mut(),
-            )
-        } as usize;
-        if count == 0 || count >= output.len() {
-            return Err(ErrorKind::InvalidInput.into());
-        }
-        let value = String::from_utf16(&output[..count])
-            .map_err(|_| ErrorKind::InvalidData)?;
-        PathBuf::try_from(value)
-    }
-    #[cfg(unix)]
-    {
-        // An absolute path names its own location from any working
-        // directory.
-        if path.starts_with('/') {
-            return PathBuf::try_from(path);
-        }
-        #[cfg(target_os = "linux")]
-        let directory = link(&PathBuf::try_from("/proc/self/cwd")?).await?;
-        #[cfg(not(target_os = "linux"))]
-        let directory: String = {
-            let mut bytes = alloc::vec![0; 256];
-            loop {
-                // SAFETY: the output buffer has the declared capacity.
-                if !unsafe {
-                    libc::getcwd(bytes.as_mut_ptr().cast(), bytes.len())
-                }
-                .is_null()
-                {
-                    let value = core::ffi::CStr::from_bytes_until_nul(&bytes)
-                        .map_err(|_| ErrorKind::InvalidData)?;
-                    break value
-                        .to_str()
-                        .map_err(|_| ErrorKind::InvalidData)?
-                        .into();
-                }
-                let code = unsafe { *libc::__error() };
-                if code != libc::ERANGE {
-                    let kind = match code {
-                        libc::EACCES | libc::EPERM => {
-                            ErrorKind::PermissionDenied
-                        }
-                        libc::ENOENT => ErrorKind::NotFound,
-                        libc::ENOMEM => ErrorKind::OutOfMemory,
-                        libc::ENAMETOOLONG => ErrorKind::InvalidFilename,
-                        _ => ErrorKind::Other,
-                    };
-                    return Err(kind.into());
-                }
-                let length =
-                    bytes.len().checked_mul(2).ok_or(ErrorKind::OutOfMemory)?;
-                bytes.resize(length, 0);
+    cfg_select! {
+        windows => {
+            use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
+            if path.contains('\0') {
+                return Err(ErrorKind::InvalidInput.into());
             }
+            let path = path.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+            let mut output = [0; 32768];
+            // SAFETY: the path and output remain owned through lexical expansion.
+            let count = unsafe {
+                GetFullPathNameW(
+                    path.as_ptr(),
+                    output.len() as u32,
+                    output.as_mut_ptr(),
+                    core::ptr::null_mut(),
+                )
+            } as usize;
+            if count == 0 || count >= output.len() {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let value = String::from_utf16(&output[..count])
+                .map_err(|_| ErrorKind::InvalidData)?;
+            PathBuf::try_from(value)
+        }
+        unix => {
+            // An absolute path names its own location from any working
+            // directory.
+            if path.starts_with('/') {
+                return PathBuf::try_from(path);
+            }
+            let directory: String = cfg_select! {
+                target_os = "linux" => link(&PathBuf::try_from("/proc/self/cwd")?).await?,
+                _ => {{
+                let mut bytes = alloc::vec![0; 256];
+                loop {
+                    // SAFETY: the output buffer has the declared capacity.
+                    if !unsafe {
+                        libc::getcwd(bytes.as_mut_ptr().cast(), bytes.len())
+                    }
+                    .is_null()
+                    {
+                        let value = core::ffi::CStr::from_bytes_until_nul(&bytes)
+                            .map_err(|_| ErrorKind::InvalidData)?;
+                        break value
+                            .to_str()
+                            .map_err(|_| ErrorKind::InvalidData)?
+                            .into();
+                    }
+                    let code = unsafe { *libc::__error() };
+                    if code != libc::ERANGE {
+                        let kind = match code {
+                            libc::EACCES | libc::EPERM => {
+                                ErrorKind::PermissionDenied
+                            }
+                            libc::ENOENT => ErrorKind::NotFound,
+                            libc::ENOMEM => ErrorKind::OutOfMemory,
+                            libc::ENAMETOOLONG => ErrorKind::InvalidFilename,
+                            _ => ErrorKind::Other,
+                        };
+                        return Err(kind.into());
+                    }
+                    let length =
+                        bytes.len().checked_mul(2).ok_or(ErrorKind::OutOfMemory)?;
+                    bytes.resize(length, 0);
+                }
+            }},
         };
-        Ok(PathBuf::try_from(directory)?.join(path))
+            Ok(PathBuf::try_from(directory)?.join(path))
+        }
     }
 }
 
 pub async fn hostname() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        polylogy_probe::sysfs::proc_text("/proc/sys/kernel/hostname").await
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::SystemInformation::{
-            ComputerNameDnsHostname, GetComputerNameExW,
-        };
-        let mut name = [0u16; 256];
-        let mut length = name.len() as u32;
-        // SAFETY: the output buffer has the declared capacity.
-        let result = unsafe {
-            GetComputerNameExW(
-                ComputerNameDnsHostname,
-                name.as_mut_ptr(),
-                &mut length,
-            )
-        };
-        if result == 0 || length as usize > name.len() {
-            return None;
+    cfg_select! {
+        target_os = "linux" => {
+            polylogy_probe::sysfs::proc_text("/proc/sys/kernel/hostname").await
         }
-        String::from_utf16(&name[..length as usize]).ok()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut name = [0u8; 256];
-        // SAFETY: the output buffer has the declared capacity.
-        if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) }
-            != 0
-        {
-            return None;
+        windows => {
+            use windows_sys::Win32::System::SystemInformation::{
+                ComputerNameDnsHostname, GetComputerNameExW,
+            };
+            let mut name = [0u16; 256];
+            let mut length = name.len() as u32;
+            // SAFETY: the output buffer has the declared capacity.
+            let result = unsafe {
+                GetComputerNameExW(
+                    ComputerNameDnsHostname,
+                    name.as_mut_ptr(),
+                    &mut length,
+                )
+            };
+            if result == 0 || length as usize > name.len() {
+                return None;
+            }
+            String::from_utf16(&name[..length as usize]).ok()
         }
-        let name = core::ffi::CStr::from_bytes_until_nul(&name).ok()?;
-        name.to_str().ok().map(String::from)
+        target_os = "macos" => {
+            let mut name = [0u8; 256];
+            // SAFETY: the output buffer has the declared capacity.
+            if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) }
+                != 0
+            {
+                return None;
+            }
+            let name = core::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+            name.to_str().ok().map(String::from)
+        }
     }
 }
 
@@ -268,11 +267,9 @@ pub async fn open(settings: &Settings, url: &str) -> Result<()> {
     #[cfg(windows)]
     {
         while process::status(handle).await? == consts::PROCESS_RUNNING {
-            wasm_direct_core::builtins::time::sleep(
-                core::time::Duration::from_millis(
-                    consts::OPEN_POLL_MILLISECONDS,
-                ),
-            )
+            crate::time::delay(core::time::Duration::from_millis(
+                consts::OPEN_POLL_MILLISECONDS,
+            ))
             .await?;
         }
         // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을

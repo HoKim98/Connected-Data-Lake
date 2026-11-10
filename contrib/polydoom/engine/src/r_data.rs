@@ -1,3 +1,6 @@
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 use crate::console::{doom_print, doom_println};
 use crate::filesystem::DoomFileSystem;
 use crate::fixed_cstr::FixedCStr;
@@ -7,14 +10,11 @@ use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::le::{le_i16, le_i32};
 use crate::m_fixed::Fixed;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
 use crate::p_tick::mobj_thinker_ids;
 use crate::r_defs::LightTable;
 use crate::r_draw::ColumnSource;
+use crate::w_wad::LumpNum;
+use crate::w_wad::WWadState;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_length;
 use crate::w_wad::lump_name_key;

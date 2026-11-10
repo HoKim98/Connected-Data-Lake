@@ -51,9 +51,6 @@ use serde_json::{Map, Value, json};
 use wasm_direct_core::{builtins, error::ErrorKind};
 use wasm_direct_http::HttpClient;
 
-pub use self::sync::{
-    Applied, ObjectRef, StatusWrite, Sync, View, apply, view,
-};
 use crate::consts::agent::{LAUNCH_SCHEME, VM_SCHEME};
 pub use crate::consts::agent::{VFIO_RUNTIME, VM_ANNOTATION, WORK_RUNTIME};
 use crate::{
@@ -61,6 +58,10 @@ use crate::{
     api::PREFIX,
     node::{Local, Node, VmRequest},
     peers::Peer,
+};
+
+pub use self::sync::{
+    Applied, ObjectRef, StatusWrite, Sync, View, apply, view,
 };
 
 /// Where the store lives.
@@ -75,6 +76,34 @@ enum Api {
 struct Exit {
     code: i64,
     reason: &'static str,
+}
+
+/// A field of the pod a downward API path names.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Field {
+    Name,
+    Namespace,
+    Uid,
+    NodeName,
+    ServiceAccountName,
+    HostIp,
+    PodIp,
+}
+
+impl Field {
+    /// The field `path` names.
+    fn of(path: &str) -> Option<Self> {
+        match path {
+            "metadata.name" => Some(Self::Name),
+            "metadata.namespace" => Some(Self::Namespace),
+            "metadata.uid" => Some(Self::Uid),
+            "spec.nodeName" => Some(Self::NodeName),
+            "spec.serviceAccountName" => Some(Self::ServiceAccountName),
+            "status.hostIP" => Some(Self::HostIp),
+            "status.podIP" => Some(Self::PodIp),
+            _ => None,
+        }
+    }
 }
 
 /// The node agent.
@@ -138,11 +167,8 @@ fn mount_source(mount: &Value, host: &str) -> String {
     }
 }
 
-fn restart_policy(pod: &Value) -> &str {
-    match json::text(pod, &["spec", "restartPolicy"]) {
-        "" => "Always",
-        policy => policy,
-    }
+fn restart_policy(pod: &Value) -> json::RestartPolicy {
+    json::RestartPolicy::of(json::text(pod, &["spec", "restartPolicy"]))
 }
 
 fn terminated(status: &Value) -> Option<i64> {
@@ -357,7 +383,10 @@ impl Agent {
         let mut running = 0usize;
         for pod in &view.pods {
             match self.pod(pod, &view, heartbeat, &mut report).await {
-                Ok(phase) => running += usize::from(phase == "Running"),
+                Ok(phase) => {
+                    running +=
+                        usize::from(phase == json::PodPhase::Running.name())
+                }
                 Err(failure) => {
                     let mut wrapper = status_wrapper(pod);
                     let now = Instant::now().await?.time();
@@ -542,11 +571,17 @@ impl Agent {
     /// Renews the lease of every bound DeviceLease whose pod still runs.
     async fn renew(&self, view: &View) {
         for device_lease in &view.device_leases {
-            if json::text(device_lease, &["status", "phase"]) != "Bound" {
+            if json::text(device_lease, &["status", "phase"])
+                != json::Phase::Bound.name()
+            {
                 continue;
             }
             if let Some(id) = json::str_at(device_lease, &["status", "lease"]) {
-                let _ = self.node.renew(id, None).await;
+                if let Err(error) = self.node.renew(id, None).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to renew a device lease: {error}"
+                    );
+                }
             }
         }
     }
@@ -572,7 +607,10 @@ impl Agent {
             return Ok(String::from("Terminating"));
         }
         let phase = json::text(pod, &["status", "phase"]).to_owned();
-        if matches!(phase.as_str(), "Succeeded" | "Failed") {
+        if [json::PodPhase::Succeeded, json::PodPhase::Failed]
+            .iter()
+            .any(|done| phase == done.name())
+        {
             self.release(&leases, report).await;
             return Ok(phase);
         }
@@ -604,7 +642,11 @@ impl Agent {
         let (volumes, granted) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
-                json::set(&mut wrapper, &["status", "phase"], json!("Pending"));
+                json::set(
+                    &mut wrapper,
+                    &["status", "phase"],
+                    json!(json::PodPhase::Pending.name()),
+                );
                 for kind in ["Initialized", "Ready"] {
                     json::set_condition(
                         &mut wrapper,
@@ -618,7 +660,7 @@ impl Agent {
                 report
                     .pods
                     .push(StatusWrite::of(pod, unwrap_status(wrapper)));
-                return Ok(String::from("Pending"));
+                return Ok(String::from(json::PodPhase::Pending.name()));
             }
         };
 
@@ -662,7 +704,7 @@ impl Agent {
                 phase_of(pod, &wrapper, initialized)
             };
         json::set(&mut wrapper, &["status", "phase"], json!(phase));
-        let ready = phase == "Running"
+        let ready = phase == json::PodPhase::Running.name()
             && json::list(&wrapper, &["status", "containerStatuses"])
                 .iter()
                 .all(|status| json::bool_at(status, &["ready"]) == Some(true));
@@ -670,7 +712,10 @@ impl Agent {
         for kind in ["ContainersReady", "Ready"] {
             json::set_condition(&mut wrapper, kind, ready_text, "", "", &stamp);
         }
-        if matches!(phase.as_str(), "Succeeded" | "Failed") {
+        if [json::PodPhase::Succeeded, json::PodPhase::Failed]
+            .iter()
+            .any(|done| phase == done.name())
+        {
             self.stop_containers(pod).await;
             self.release(&leases, report).await;
         }
@@ -817,7 +862,8 @@ impl Agent {
     ) -> Result<Vec<Lease>> {
         let mut granted = Vec::new();
         for device_lease in leases {
-            if json::text(device_lease, &["status", "phase"]) == "Bound"
+            if json::text(device_lease, &["status", "phase"])
+                == json::Phase::Bound.name()
                 && let Some(id) =
                     json::str_at(device_lease, &["status", "lease"])
             {
@@ -896,7 +942,7 @@ impl Agent {
                     report.device_leases.push(StatusWrite::of(
                         device_lease,
                         json!({
-                            "phase": "Pending",
+                            "phase": json::Phase::Pending.name(),
                             "message": failure.message(),
                             "observedAt": now,
                         }),
@@ -922,7 +968,9 @@ impl Agent {
     /// Returns the cards of every bound DeviceLease of a pod.
     async fn release(&self, leases: &[&Value], report: &mut Sync) {
         for device_lease in leases {
-            if json::text(device_lease, &["status", "phase"]) != "Bound" {
+            if json::text(device_lease, &["status", "phase"])
+                != json::Phase::Bound.name()
+            {
                 continue;
             }
             let Some(id) = json::str_at(device_lease, &["status", "lease"])
@@ -957,7 +1005,13 @@ impl Agent {
     /// Stops the cgroup of one container launch.
     async fn stop_launch(&self, name: &str) {
         let control = &self.node.settings.control;
-        let _ = launch::stop(control, &Group::named(control, name)).await;
+        if let Err(error) =
+            launch::stop(control, &Group::named(control, name)).await
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to stop a launch: {error}"
+            );
+        }
     }
 
     /// Stops the cgroup of every container of a pod.
@@ -1066,22 +1120,22 @@ impl Agent {
                 .trim_end_matches("']")
                 .to_owned()
         };
-        match path {
-            "metadata.name" => json::name(pod).to_owned(),
-            "metadata.namespace" => json::namespace(pod).to_owned(),
-            "metadata.uid" => json::uid(pod).to_owned(),
-            "spec.nodeName" => self.name.clone(),
-            "spec.serviceAccountName" => {
+        match Field::of(path) {
+            Some(Field::Name) => json::name(pod).to_owned(),
+            Some(Field::Namespace) => json::namespace(pod).to_owned(),
+            Some(Field::Uid) => json::uid(pod).to_owned(),
+            Some(Field::NodeName) => self.name.clone(),
+            Some(Field::ServiceAccountName) => {
                 json::text(pod, &["spec", "serviceAccountName"]).to_owned()
             }
-            "status.hostIP" | "status.podIP" => self.host_ip.clone(),
-            other => {
-                if let Some(rest) = other.strip_prefix("metadata.labels") {
+            Some(Field::HostIp | Field::PodIp) => self.host_ip.clone(),
+            None => {
+                if let Some(rest) = path.strip_prefix("metadata.labels") {
                     json::label(pod, &quoted(rest))
                         .unwrap_or_default()
                         .to_owned()
                 } else if let Some(rest) =
-                    other.strip_prefix("metadata.annotations")
+                    path.strip_prefix("metadata.annotations")
                 {
                     json::annotation(pod, &quoted(rest))
                         .unwrap_or_default()
@@ -1259,7 +1313,13 @@ impl Agent {
         let spec = self
             .launch_of(pod, container, view, volumes, granted)
             .await?;
-        let _ = launch::stop(&self.node.settings.control, &spec.group).await;
+        if let Err(error) =
+            launch::stop(&self.node.settings.control, &spec.group).await
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to stop a launch: {error}"
+            );
+        }
         let started = launch::start(&self.node.settings.control, &spec).await?;
         self.handles
             .insert(started.spawned.id.clone(), started.spawned.handle);
@@ -1366,16 +1426,28 @@ impl Agent {
                 let request = client.get(path).send().await?;
                 let response = request.response().await?;
                 let status = response.status();
-                let _ = response.body().await;
+                if let Err(error) = response.body().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to read a response body: {error}"
+                    );
+                }
                 Ok::<_, Fault>(status)
             }
             .await;
-            let _ = client.close().await;
+            if let Err(error) = client.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close a client: {error}"
+                );
+            }
             return answer.is_ok_and(|status| (200..400).contains(&status));
         }
         match builtins::socket::connect_tcp(addr).await {
             Ok(fd) => {
-                let _ = fd.close().await;
+                if let Err(error) = fd.close().await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to close a probe socket: {error}"
+                    );
+                }
                 true
             }
             Err(_) => false,
@@ -1467,9 +1539,11 @@ impl Agent {
                         let restarts = json::int_at(&status, &["restartCount"])
                             .unwrap_or(0);
                         let again = match policy {
-                            "Never" => false,
-                            "OnFailure" => exit.code != 0,
-                            _ => !init || exit.code != 0,
+                            json::RestartPolicy::Never => false,
+                            json::RestartPolicy::OnFailure => exit.code != 0,
+                            json::RestartPolicy::Always => {
+                                !init || exit.code != 0
+                            }
                         };
                         if again {
                             self.start(
@@ -1580,7 +1654,14 @@ impl Agent {
             Value::Array(statuses),
         );
         json::set_condition(wrapper, "Initialized", "True", "", "", stamp);
-        Ok(String::from(if alive { "Running" } else { "Succeeded" }))
+        Ok(String::from(
+            if alive {
+                json::PodPhase::Running
+            } else {
+                json::PodPhase::Succeeded
+            }
+            .name(),
+        ))
     }
 }
 
@@ -1604,23 +1685,30 @@ fn phase_of(pod: &Value, wrapper: &Value, initialized: bool) -> String {
     if init
         .iter()
         .any(|status| terminated(status).is_some_and(|code| code != 0))
-        && restart_policy(pod) == "Never"
+        && restart_policy(pod) == json::RestartPolicy::Never
     {
-        return String::from("Failed");
+        return String::from(json::PodPhase::Failed.name());
     }
     if !initialized || statuses.is_empty() {
-        return String::from("Pending");
+        return String::from(json::PodPhase::Pending.name());
     }
     if statuses.iter().any(running) {
-        return String::from("Running");
+        return String::from(json::PodPhase::Running.name());
     }
     if statuses.iter().all(|status| terminated(status).is_some()) {
         let failed = statuses
             .iter()
             .any(|status| terminated(status).is_some_and(|code| code != 0));
-        return String::from(if failed { "Failed" } else { "Succeeded" });
+        return String::from(
+            if failed {
+                json::PodPhase::Failed
+            } else {
+                json::PodPhase::Succeeded
+            }
+            .name(),
+        );
     }
-    String::from("Pending")
+    String::from(json::PodPhase::Pending.name())
 }
 
 /// The status of a pod inside a `{"status": …}` wrapper, the shape the

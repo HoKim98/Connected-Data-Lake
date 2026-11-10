@@ -95,7 +95,11 @@ pub(crate) async fn now_ms() -> u64 {
 
 async fn unlink(path: &str) {
     if let Ok(path) = PathBuf::try_from(path) {
-        let _ = builtins::fs::unlink(&path).await;
+        if let Err(error) = builtins::fs::unlink(&path).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to remove a scratch file: {error}"
+            );
+        }
     }
 }
 
@@ -116,7 +120,11 @@ impl Tools {
 
     async fn scratch_dir(&self) {
         if let Ok(path) = PathBuf::try_from(self.scratch.as_str()) {
-            let _ = builtins::fs::mkdir(&path, 0o755, true).await;
+            if let Err(error) = builtins::fs::mkdir(&path, 0o755, true).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to create the scratch directory: {error}"
+                );
+            }
         }
     }
 
@@ -145,7 +153,11 @@ impl Tools {
         let mut next = 0usize;
         let mut tag = 0u32;
         let mut random = [0u8; 4];
-        let _ = builtins::clock::fill_random(&mut random).await;
+        if let Err(error) = builtins::clock::fill_random(&mut random).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to draw a random tag: {error}"
+            );
+        }
         let stem = format!(
             "{:02x}{:02x}{:02x}{:02x}",
             random[0], random[1], random[2], random[3]
@@ -205,7 +217,13 @@ impl Tools {
                 if code == RUNNING
                     && now_ms().await.saturating_sub(start) >= limit
                 {
-                    let _ = builtins::process::terminate(handle).await;
+                    if let Err(error) =
+                        builtins::process::terminate(handle).await
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to terminate a tool process: {error}"
+                        );
+                    }
                     code =
                         builtins::process::status(handle).await.unwrap_or(-2);
                     if code == RUNNING {
@@ -216,7 +234,11 @@ impl Tools {
                     index += 1;
                     continue;
                 }
-                let _ = builtins::process::release(handle).await;
+                if let Err(error) = builtins::process::release(handle).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to release a tool process: {error}"
+                    );
+                }
                 let (_, _, out, err, _) = running.swap_remove(index);
                 let millis = now_ms().await.saturating_sub(start);
                 let stdout = sysfs::read_bytes(&out).await.unwrap_or_default();
@@ -234,7 +256,11 @@ impl Tools {
                 finished = true;
             }
             if !finished && !running.is_empty() {
-                let _ = builtins::time::sleep(poll).await;
+                if let Err(error) = builtins::time::sleep(poll).await {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to sleep between polls: {error}"
+                    );
+                }
             }
         }
         exits.into_iter().map(Option::unwrap_or_default).collect()

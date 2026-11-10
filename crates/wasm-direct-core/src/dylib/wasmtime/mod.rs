@@ -14,6 +14,7 @@ cfg_select! {
 }
 
 mod linker;
+
 #[cfg(feature = "clap")]
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -27,8 +28,9 @@ use wasmtime::{
     RRConfig,
 };
 
-pub use self::linker::WasmLinker;
 use crate::{default::TryDefault, result::Result, runtime};
+
+pub use self::linker::WasmLinker;
 
 /// A global Wasmtime work engine builder.
 #[derive(Clone, Debug)]

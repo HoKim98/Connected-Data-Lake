@@ -163,20 +163,20 @@ async fn run(
                 // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
                 // The stop owner interrupts the transport and producers.
                 // Capture joins retain every pending eDMA buffer and handle.
-                #[cfg(windows)]
-                let result = {
-                    if let Some(socket) = socket {
-                        crate::http::shutdown(socket);
-                    }
-                    let mut result = Ok(());
-                    for process in &children {
-                        result =
-                            result.and(processes.terminate(*process).await);
-                    }
-                    result
+                let result = cfg_select! {
+                    windows => {{
+                        if let Some(socket) = socket {
+                            crate::http::shutdown(socket);
+                        }
+                        let mut result = Ok(());
+                        for process in &children {
+                            result =
+                                result.and(processes.terminate(*process).await);
+                        }
+                        result
+                    }},
+                    _ => Ok(()),
                 };
-                #[cfg(not(windows))]
-                let result = Ok(());
                 retiring.push(async move {
                     complete(reply, result).await;
                     Ok(())

@@ -53,7 +53,7 @@ use wasm_direct_core::{
     },
 };
 
-use crate::consts::{MAX_IODEPTH, NSID_DISPLACEMENT};
+use self::consts::{MAX_IODEPTH, NSID_DISPLACEMENT};
 
 /// The options this engine reads from a `fio` job.
 ///

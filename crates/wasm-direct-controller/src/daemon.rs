@@ -124,29 +124,27 @@ struct State {
 impl State {
     // 교시: "명시적으로 특정 서브시스템만 활성화하는 방식"
     async fn reporting(&self) -> Result<Value> {
-        #[cfg(feature = "relay")]
-        match &self.reporting {
-            Some(reporting) => {
-                Ok(serde_json::to_value(reporting.snapshot().await?)?)
-            }
-            None => Ok(Value::Null),
-        }
-        #[cfg(not(feature = "relay"))]
-        {
-            Ok(Value::Null)
+        cfg_select! {
+            feature = "relay" => match &self.reporting {
+                Some(reporting) => {
+                    Ok(serde_json::to_value(reporting.snapshot().await?)?)
+                }
+                None => Ok(Value::Null),
+            },
+            _ => Ok(Value::Null),
         }
     }
 
     #[cfg(feature = "inventory")]
     async fn sample(&self) -> Result<wasm_direct_console::telemetry::Sample> {
         // 교시: "wasm-direct-core task spawn + pipe2 로"
-        #[cfg(feature = "desktop")]
-        let desktop_sessions = match &self.desktops {
-            Some(sessions) => sessions.count().await?,
-            None => 0,
+        let desktop_sessions = cfg_select! {
+            feature = "desktop" => match &self.desktops {
+                Some(sessions) => sessions.count().await?,
+                None => 0,
+            },
+            _ => 0,
         };
-        #[cfg(not(feature = "desktop"))]
-        let desktop_sessions = 0;
         self.telemetry
             .as_ref()
             .ok_or(ErrorKind::NotFound)?
@@ -360,16 +358,16 @@ impl State {
         body: &[u8],
         local: bool,
     ) -> Result<Vec<u8>> {
-        #[cfg(all(windows, feature = "lifecycle"))]
-        {
-            dispatch::execute_bytes(self, path, method, token, body, local)
-                .await
-        }
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        {
-            Ok(serde_json::to_vec(
-                &self.dispatch(path, method, token, body, local).await?,
-            )?)
+        cfg_select! {
+            all(windows, feature = "lifecycle") => {
+                dispatch::execute_bytes(self, path, method, token, body, local)
+                    .await
+            }
+            _ => {
+                Ok(serde_json::to_vec(
+                    &self.dispatch(path, method, token, body, local).await?,
+                )?)
+            }
         }
     }
 
@@ -1437,7 +1435,7 @@ async fn command_interval(
         {
             break;
         }
-        builtins::time::sleep(consts::TICK).await?;
+        crate::time::delay(consts::TICK).await?;
     }
     Ok(())
 }
@@ -1451,13 +1449,13 @@ async fn publish_report(
 ) -> Result<wasm_direct_console::control::Reply> {
     let reporting = state.reporting.as_ref().ok_or(ErrorKind::NotConnected)?;
     reporting.stage("identity").await?;
-    #[cfg(feature = "inventory")]
-    let telemetry = match &state.telemetry {
-        Some(_) => state.sample().await?,
-        None => wasm_direct_console::telemetry::Sample::default(),
+    let telemetry = cfg_select! {
+        feature = "inventory" => match &state.telemetry {
+            Some(_) => state.sample().await?,
+            None => wasm_direct_console::telemetry::Sample::default(),
+        },
+        _ => wasm_direct_console::telemetry::Sample::default(),
     };
-    #[cfg(not(feature = "inventory"))]
-    let telemetry = wasm_direct_console::telemetry::Sample::default();
     let reply = relay::report(
         &state.settings,
         &state.identity,
@@ -1992,37 +1990,33 @@ async fn handle_request(
     } else if method == "GET"
         && matches!(path.as_str(), "/healthz" | "/v1/info")
     {
-        #[cfg(all(windows, feature = "lifecycle"))]
-        {
+        cfg_select! {
+            all(windows, feature = "lifecycle") => {
             (
                 200,
                 state.dispatch_bytes(&path, &method, "", &[], local).await?,
             )
-        }
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        {
-            #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-            let native_file_drag = match &state.exports {
-                Some(exports) => exports.available().await?,
-                None => false,
+            }
+            _ => {{
+            let native_file_drag = cfg_select! {
+                all(feature = "desktop", any(target_os = "linux", windows)) => match &state.exports {
+                    Some(exports) => exports.available().await?,
+                    None => false,
+                },
+                _ => false,
             };
-            #[cfg(not(all(
-                feature = "desktop",
-                any(target_os = "linux", windows)
-            )))]
-            let native_file_drag = false;
             // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-            #[cfg(feature = "lifecycle")]
-            let request_handoff = handoff::info();
-            #[cfg(not(feature = "lifecycle"))]
-            let request_handoff = Value::Null;
-            #[cfg(feature = "lifecycle")]
-            let release = match &state.updates {
-                Some(updates) => serde_json::to_value(updates.read().await?)?,
-                None => Value::Null,
+            let request_handoff = cfg_select! {
+                feature = "lifecycle" => handoff::info(),
+                _ => Value::Null,
             };
-            #[cfg(not(feature = "lifecycle"))]
-            let release = Value::Null;
+            let release = cfg_select! {
+                feature = "lifecycle" => match &state.updates {
+                    Some(updates) => serde_json::to_value(updates.read().await?)?,
+                    None => Value::Null,
+                },
+                _ => Value::Null,
+            };
             (
                 200,
                 serde_json::to_vec(
@@ -2036,6 +2030,7 @@ async fn handle_request(
             "capabilities":state.settings.subsystems.capabilities()}),
                 )?,
             )
+            }}
         }
     } else {
         let result = async {
@@ -2153,7 +2148,7 @@ async fn supervise(state: Rc<State>) -> Result<()> {
 
         wasm_direct_core::future::yield_now().await;
 
-        match builtins::time::sleep(Duration::from_millis(100)).await {
+        match crate::time::delay(Duration::from_millis(100)).await {
             Ok(()) => (),
             Err(error)
                 if *error.kind() == ErrorKind::Interrupted
@@ -2182,7 +2177,7 @@ async fn supervise(state: Rc<State>) -> Result<()> {
         }
 
         #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-        if (cfg!(windows) || elapsed % 10 == 0)
+        if (cfg_select! { windows => true, _ => elapsed % 10 == 0 })
             && let Some(exports) = &state.exports
         {
             exports.available().await?;
@@ -2253,14 +2248,21 @@ async fn serve_owned(
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
     // 파일밖에 없어야 한다."
-    #[cfg(windows)]
-    let memory_work = {
-        let (filesystem, work) = wasm_direct_fs::Filesystem::memory().await?;
-        settings.filesystem = filesystem;
-        work
-    };
-    #[cfg(unix)]
-    crate::platform::owner_permissions(&settings, &settings.state).await?;
+    cfg_select! {
+        windows => {
+            let memory_work = {
+                let (filesystem, work) =
+                    wasm_direct_fs::Filesystem::memory().await?;
+                settings.filesystem = filesystem;
+                work
+            };
+        }
+        unix => {
+            crate::platform::owner_permissions(&settings, &settings.state)
+                .await?;
+        }
+        _ => {}
+    }
     let preferences = settings
         .preferences
         .as_ref()
@@ -2448,16 +2450,16 @@ async fn serve_owned(
                     .relay_bindings
                     .keys()
                     .filter(|subject| {
-                        #[cfg(feature = "accounts")]
-                        {
-                            linked
-                                .as_ref()
-                                .is_none_or(|linked| linked.contains(subject))
-                        }
-                        #[cfg(not(feature = "accounts"))]
-                        {
-                            let _ = subject;
-                            true
+                        cfg_select! {
+                            feature = "accounts" => {
+                                linked
+                                    .as_ref()
+                                    .is_none_or(|linked| linked.contains(subject))
+                            }
+                            _ => {{
+                                let _ = subject;
+                                true
+                            }}
                         }
                     })
                     .map(|subject| wasm_direct_console::User {
@@ -2577,8 +2579,12 @@ async fn serve_owned(
             }
         })
     });
-    #[cfg(all(windows, feature = "lifecycle", not(feature = "filesystem")))]
-    let _ = adoption;
+    cfg_select! {
+        all(windows, feature = "lifecycle", not(feature = "filesystem")) => {
+            let _ = adoption;
+        }
+        _ => {}
+    }
     let request_work = request_commands.start(state.clone()).await?;
     let enrollment_work = enrollment_commands.start(state.clone()).await?;
     let workspace_work = workspace_commands.start(state.clone()).await?;
@@ -2629,8 +2635,7 @@ async fn serve_owned(
                         "channel restore: {error}"
                     ));
                 }
-                if builtins::time::sleep(Duration::from_secs(1)).await.is_err()
-                {
+                if crate::time::delay(Duration::from_secs(1)).await.is_err() {
                     break;
                 }
             }
@@ -2644,19 +2649,19 @@ async fn serve_owned(
     // The dedicated HTTP task creates and consumes its multishot accept CQ.
     let handlers = state.clone();
     let server = async move {
-        #[cfg(any(windows, target_os = "linux"))]
-        let mut server = HttpServer::from_bound_socket(
-            listener,
-            crate::consts::LISTEN_BACKLOG,
-            StaticHttpRouter::default(),
-        )
-        .await?;
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let mut server: HttpServer<StaticHttpRouter> = HttpServer::bind(
-            handlers.settings.listen,
-            crate::consts::LISTEN_BACKLOG,
-        )
-        .await?;
+        let mut server: HttpServer<StaticHttpRouter> = cfg_select! {
+            any(windows, target_os = "linux") => HttpServer::from_bound_socket(
+                listener,
+                crate::consts::LISTEN_BACKLOG,
+                StaticHttpRouter::default(),
+            )
+            .await?,
+            _ => HttpServer::bind(
+                handlers.settings.listen,
+                crate::consts::LISTEN_BACKLOG,
+            )
+            .await?,
+        };
         server.register(
             0,
             HttpRoutePattern::from_static(r"^/(v1/[^?]*|healthz)$"),
@@ -2669,29 +2674,25 @@ async fn serve_owned(
         );
         Ok(server)
     };
-    #[cfg(feature = "relay")]
-    let reports = if state.settings.subsystems.relay() {
-        futures::future::Either::Left(crate::task::run(bridge(state.clone())))
-    } else {
-        futures::future::Either::Right(core::future::pending::<Result<()>>())
+    let reports = cfg_select! {
+        feature = "relay" => if state.settings.subsystems.relay() {
+            futures::future::Either::Left(crate::task::run(bridge(state.clone())))
+        } else {
+            futures::future::Either::Right(core::future::pending::<Result<()>>())
+        },
+        _ => core::future::pending::<Result<()>>(),
     };
-    #[cfg(not(feature = "relay"))]
-    let reports = core::future::pending::<Result<()>>();
     let supervision = crate::task::run(supervise(state.clone()));
-    let collection = {
-        #[cfg(feature = "desktop")]
-        if state.settings.subsystems.desktop() {
+    let collection = cfg_select! {
+        feature = "desktop" => if state.settings.subsystems.desktop() {
             let collecting = state.clone();
             futures::future::Either::Left(crate::task::run(async move {
                 crate::clipboard::maintain(&collecting.settings).await
             }))
         } else {
             futures::future::Either::Right(core::future::pending::<Result<()>>())
-        }
-        #[cfg(not(feature = "desktop"))]
-        {
-            core::future::pending::<Result<()>>()
-        }
+        },
+        _ => core::future::pending::<Result<()>>(),
     };
     let reports = reports.fuse();
     let supervision = supervision.fuse();
@@ -2817,21 +2818,24 @@ async fn serve_owned(
         // A release that changes the resident executable names its
         // successor; this stop then hands the mounts over in place of
         // removing them.
-        #[cfg(all(windows, feature = "lifecycle"))]
-        let successor = match &state.updates {
-            Some(updates) => updates
-                .read()
-                .await
-                .ok()
-                .and_then(|release| release.successor),
-            None => None,
-        };
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        let successor: Option<String> = None;
-        #[cfg(all(windows, feature = "lifecycle"))]
-        if let Some(program) = &successor {
-            phase!("successor");
-            owners_closed = owners_closed.and(state.succeed(program).await);
+        cfg_select! {
+            all(windows, feature = "lifecycle") => {
+                let successor = match &state.updates {
+                    Some(updates) => updates
+                        .read()
+                        .await
+                        .ok()
+                        .and_then(|release| release.successor),
+                    None => None,
+                };
+                if let Some(program) = &successor {
+                    phase!("successor");
+                    owners_closed = owners_closed.and(state.succeed(program).await);
+                }
+            }
+            _ => {
+                let successor: Option<String> = None;
+            }
         }
         #[cfg(feature = "filesystem")]
         if let (Some(mounts), Some(work)) = (&state.mounts, mount_work) {
@@ -2995,11 +2999,13 @@ async fn serve_owned(
         phase!("ledger");
         owners_closed = owners_closed.and(state.ledger.close().await);
         owners_closed = owners_closed.and(ledger_work.busy_join().await);
-        #[cfg(windows)]
-        {
-            owners_closed = owners_closed
-                .and(state.settings.filesystem.close_memory().await);
-            owners_closed = owners_closed.and(memory_work.busy_join().await);
+        cfg_select! {
+            windows => {
+                owners_closed = owners_closed
+                    .and(state.settings.filesystem.close_memory().await);
+                owners_closed = owners_closed.and(memory_work.busy_join().await);
+            }
+            _ => {}
         }
         phase!("complete");
         if stopped {

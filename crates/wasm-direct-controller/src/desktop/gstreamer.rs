@@ -74,27 +74,27 @@ pub(super) fn check_desktop() -> Result<()> {
 /// Apply process policy before starting runtime threads or native libraries.
 pub fn configure_environment() -> Result<()> {
     for (name, value) in GST_ENVIRONMENT {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
-            let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-            let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-            // SAFETY: both terminated buffers remain live during the call.
-            if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) }
-                == 0
-            {
-                return Err(wasm_direct_core::error::Error::last_os_error());
+        cfg_select! {
+            windows => {
+                use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
+                let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                // SAFETY: both terminated buffers remain live during the call.
+                if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) }
+                    == 0
+                {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
             }
-        }
-        #[cfg(unix)]
-        {
-            let name = alloc::ffi::CString::new(name)
-                .map_err(|_| ErrorKind::InvalidInput)?;
-            let value = alloc::ffi::CString::new(value)
-                .map_err(|_| ErrorKind::InvalidInput)?;
-            // SAFETY: startup calls this before runtime threads are created.
-            if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) } != 0 {
-                return Err(wasm_direct_core::error::Error::last_os_error());
+            unix => {
+                let name = alloc::ffi::CString::new(name)
+                    .map_err(|_| ErrorKind::InvalidInput)?;
+                let value = alloc::ffi::CString::new(value)
+                    .map_err(|_| ErrorKind::InvalidInput)?;
+                // SAFETY: startup calls this before runtime threads are created.
+                if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) } != 0 {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
             }
         }
     }
@@ -112,26 +112,29 @@ pub(super) async fn plugins(program: &str) -> Result<Vec<String>> {
         format!("{directory}/../lib/gstreamer-1.0"),
         format!("{directory}/../lib64/gstreamer-1.0"),
     ];
-    #[cfg(target_os = "linux")]
-    {
-        directories
-            .insert(0, String::from("/opt/wasm-direct/lib/gstreamer-1.0"));
-        directories.extend([
-            String::from("/usr/lib/gstreamer-1.0"),
-            String::from("/usr/lib64/gstreamer-1.0"),
-        ]);
-        for entry in sysfs::list("/usr/lib").await? {
-            if entry.kind == EntryKind::Directory
-                && (entry.name.ends_with("-linux-gnu")
-                    || entry.name.ends_with("-linux-gnueabihf"))
-            {
-                directories
-                    .push(format!("/usr/lib/{}/gstreamer-1.0", entry.name));
+    cfg_select! {
+        target_os = "linux" => {
+            directories
+                .insert(0, String::from("/opt/wasm-direct/lib/gstreamer-1.0"));
+            directories.extend([
+                String::from("/usr/lib/gstreamer-1.0"),
+                String::from("/usr/lib64/gstreamer-1.0"),
+            ]);
+            for entry in sysfs::list("/usr/lib").await? {
+                if entry.kind == EntryKind::Directory
+                    && (entry.name.ends_with("-linux-gnu")
+                        || entry.name.ends_with("-linux-gnueabihf"))
+                {
+                    directories
+                        .push(format!("/usr/lib/{}/gstreamer-1.0", entry.name));
+                }
             }
         }
+        target_os = "macos" => {
+            directories.push(String::from("/Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0"));
+        }
+        _ => {}
     }
-    #[cfg(target_os = "macos")]
-    directories.push(String::from("/Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0"));
     let mut names = BTreeSet::new();
     let mut plugins = Vec::new();
     for directory in directories {
@@ -228,10 +231,9 @@ pub async fn program(settings: &Settings, name: &str) -> Result<String> {
     ];
     #[cfg(windows)]
     {
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            crate::platform::ARCH
+        let arch = cfg_select! {
+            target_arch = "aarch64" => "arm64",
+            _ => crate::platform::ARCH,
         };
         // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다."
         for (root, relative) in
@@ -263,40 +265,40 @@ pub async fn program(settings: &Settings, name: &str) -> Result<String> {
 
 pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     let monitors = capture::monitors(settings).await?;
-    #[cfg(target_os = "linux")]
-    let available = super::linux::elements(settings).await?;
-    #[cfg(not(target_os = "linux"))]
-    let available = {
-        let inspect = program(settings, "gst-inspect-1.0").await?;
-        let listing = settings
-            .tools()
-            .run(
-                job(&inspect, &[]).await?,
-                Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
-            )
-            .await;
-        if !listing.ok() {
-            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-            if let Some(diagnostics) = &settings.diagnostics {
-                diagnostics
-                    .write(
-                        crate::platform::DiagnosticLevel::Error,
-                        format!("GStreamer discovery: {}", listing.reason()),
-                    )
-                    .await?;
+    let available = cfg_select! {
+        target_os = "linux" => super::linux::elements(settings).await?,
+        _ => {{
+            let inspect = program(settings, "gst-inspect-1.0").await?;
+            let listing = settings
+                .tools()
+                .run(
+                    job(&inspect, &[]).await?,
+                    Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
+                )
+                .await;
+            if !listing.ok() {
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                if let Some(diagnostics) = &settings.diagnostics {
+                    diagnostics
+                        .write(
+                            crate::platform::DiagnosticLevel::Error,
+                            format!("GStreamer discovery: {}", listing.reason()),
+                        )
+                        .await?;
+                }
+                bail!(
+                    Other,
+                    "cannot query GStreamer elements: {}",
+                    listing.reason()
+                );
             }
-            bail!(
-                Other,
-                "cannot query GStreamer elements: {}",
-                listing.reason()
-            );
-        }
-        listing
-            .stdout
-            .lines()
-            .filter_map(|line| line.split(':').nth(1))
-            .map(|name| name.trim().to_string())
-            .collect::<Vec<_>>()
+            listing
+                .stdout
+                .lines()
+                .filter_map(|line| line.split(':').nth(1))
+                .map(|name| name.trim().to_string())
+                .collect::<Vec<_>>()
+        }}
     };
     let available = available.iter().map(String::as_str).collect::<Vec<_>>();
     let mut encoders = Vec::new();
@@ -340,24 +342,22 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    let audio_sources = super::linux::audio_sources().await?;
-    #[cfg(not(target_os = "linux"))]
-    let audio_sources = if cfg!(windows) {
-        if available.contains(&"wasapi2src") {
-            // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
-            // WASAPI loopback produces buffers when sound is playing.
-            // Discover the installed source without waiting for audio frames.
-            vec![
-                String::from("system-audio"),
-                String::from("system-loopback"),
-            ]
-        } else {
-            Vec::new()
+    let audio_sources = cfg_select! {
+        target_os = "linux" => super::linux::audio_sources().await?,
+        windows => {
+            if available.contains(&"wasapi2src") {
+                // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+                // WASAPI loopback produces buffers when sound is playing.
+                // Discover the installed source without waiting for audio frames.
+                vec![
+                    String::from("system-audio"),
+                    String::from("system-loopback"),
+                ]
+            } else {
+                Vec::new()
+            }
         }
-    } else if cfg!(target_os = "macos") {
-        #[cfg(target_os = "macos")]
-        {
+        target_os = "macos" => {
             if available.contains(&"osxaudiosrc")
                 && super::macos_audio::available()
             {
@@ -366,12 +366,7 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
                 Vec::new()
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
+        _ => Vec::new(),
     };
     // 교시: "권한 제어나 접근 제한 기능이 존재하면 안 된다."
     // Capture runs in the active desktop worker. Its parent's desktop is
@@ -618,56 +613,55 @@ async fn source(
     options: &Options,
     gpu: bool,
 ) -> Result<Vec<String>> {
-    #[cfg(windows)]
-    let mut args = {
-        use windows_sys::Win32::{
-            Foundation::RECT,
-            Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect},
-        };
-        check_desktop()?;
-        let rect = RECT {
-            left: monitor.x,
-            top: monitor.y,
-            right: monitor.x.saturating_add(monitor.width as i32),
-            bottom: monitor.y.saturating_add(monitor.height as i32),
-        };
-        // SAFETY: the rectangle comes from the active monitor enumeration.
-        let handle = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
-        if handle.is_null() {
-            bail!(NotFound, "selected monitor is no longer connected");
-        }
-        // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
-        // The selected monitor feeds the actual encoder directly.
-        vec![
-            "d3d11screencapturesrc".into(),
-            format!("monitor-handle={}", handle as usize),
-            "capture-api=dxgi".into(),
-            "show-cursor=true".into(),
-        ]
+    let mut args = cfg_select! {
+        windows => {{
+            use windows_sys::Win32::{
+                Foundation::RECT,
+                Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect},
+            };
+            check_desktop()?;
+            let rect = RECT {
+                left: monitor.x,
+                top: monitor.y,
+                right: monitor.x.saturating_add(monitor.width as i32),
+                bottom: monitor.y.saturating_add(monitor.height as i32),
+            };
+            // SAFETY: the rectangle comes from the active monitor enumeration.
+            let handle = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+            if handle.is_null() {
+                bail!(NotFound, "selected monitor is no longer connected");
+            }
+            // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+            // The selected monitor feeds the actual encoder directly.
+            vec![
+                "d3d11screencapturesrc".into(),
+                format!("monitor-handle={}", handle as usize),
+                "capture-api=dxgi".into(),
+                "show-cursor=true".into(),
+            ]
+        }}
+        target_os = "macos" => vec![
+            "avfvideosrc".into(),
+            "capture-screen=true".into(),
+            "capture-screen-cursor=true".into(),
+            format!("device-index={}", monitor.id),
+        ],
+        _ => vec![
+            "ximagesrc".into(),
+            "use-damage=false".into(),
+            "show-pointer=true".into(),
+            format!("startx={}", monitor.x),
+            format!("starty={}", monitor.y),
+            format!(
+                "endx={}",
+                i64::from(monitor.x) + i64::from(monitor.width) - 1
+            ),
+            format!(
+                "endy={}",
+                i64::from(monitor.y) + i64::from(monitor.height) - 1
+            ),
+        ],
     };
-    #[cfg(target_os = "macos")]
-    let mut args = vec![
-        "avfvideosrc".into(),
-        "capture-screen=true".into(),
-        "capture-screen-cursor=true".into(),
-        format!("device-index={}", monitor.id),
-    ];
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let mut args = vec![
-        "ximagesrc".into(),
-        "use-damage=false".into(),
-        "show-pointer=true".into(),
-        format!("startx={}", monitor.x),
-        format!("starty={}", monitor.y),
-        format!(
-            "endx={}",
-            i64::from(monitor.x) + i64::from(monitor.width) - 1
-        ),
-        format!(
-            "endy={}",
-            i64::from(monitor.y) + i64::from(monitor.height) - 1
-        ),
-    ];
     args.extend([
         "!".into(),
         format!(
@@ -780,37 +774,40 @@ fn system_audio_source() -> Vec<String> {
 
 pub fn audio_args(source: &str, port: u16) -> Vec<String> {
     let mut args = vec!["-q".into()];
-    if cfg!(windows) {
-        #[cfg(windows)]
-        if source == "system-audio" {
-            args.extend(system_audio_source());
-        } else {
-            args.extend(
-                ["wasapi2src", "loopback=true", "low-latency=true"]
-                    .map(String::from),
-            );
+    cfg_select! {
+        windows => {
+            if source == "system-audio" {
+                args.extend(system_audio_source());
+            } else {
+                args.extend(
+                    ["wasapi2src", "loopback=true", "low-latency=true"]
+                        .map(String::from),
+                );
+            }
         }
-    } else if cfg!(target_os = "macos") {
-        // The private aggregate is created and read inside the same process.
-        let device = source
-            .strip_prefix("coreaudio:")
-            .and_then(|value| value.parse::<u32>().ok())
-            .expect("owned CoreAudio capture device");
-        args.extend([
-            "osxaudiosrc".into(),
-            format!("device={device}"),
-            "buffer-time=20000".into(),
-            "latency-time=10000".into(),
-        ]);
-    } else {
-        // Keep unread samples across several capture callbacks. The 10 ms
-        // read period controls delivery; ring capacity must not lose audio.
-        args.extend([
-            "pulsesrc".into(),
-            format!("device={source}"),
-            "buffer-time=60000".into(),
-            "latency-time=10000".into(),
-        ]);
+        target_os = "macos" => {
+            // The private aggregate is created and read inside the same process.
+            let device = source
+                .strip_prefix("coreaudio:")
+                .and_then(|value| value.parse::<u32>().ok())
+                .expect("owned CoreAudio capture device");
+            args.extend([
+                "osxaudiosrc".into(),
+                format!("device={device}"),
+                "buffer-time=20000".into(),
+                "latency-time=10000".into(),
+            ]);
+        }
+        _ => {
+            // Keep unread samples across several capture callbacks. The 10 ms
+            // read period controls delivery; ring capacity must not lose audio.
+            args.extend([
+                "pulsesrc".into(),
+                format!("device={source}"),
+                "buffer-time=60000".into(),
+                "latency-time=10000".into(),
+            ]);
+        }
     }
     args.extend(
         [

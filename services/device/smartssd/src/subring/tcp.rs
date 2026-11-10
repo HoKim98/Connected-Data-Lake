@@ -1,4 +1,3 @@
-use crate::receive::{Area, Client, Fragment};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
@@ -9,13 +8,17 @@ use core::{
     mem, ptr,
     sync::atomic::{AtomicU32, Ordering},
 };
-use io_uring::{cqueue, opcode, types};
 use std::{
     fs::File,
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
 };
+
+use io_uring::{cqueue, opcode, types};
 use wasm_direct_core::subring::{Arena, DeviceBuffer, Entry, SubRing};
+
+use crate::consts;
+use crate::receive::{Area, Client, Fragment};
 
 type Ring = io_uring::IoUring<io_uring::squeue::Entry, cqueue::Entry32>;
 const REGISTER_IFQ: u32 = 32;
@@ -38,20 +41,20 @@ struct Mapping {
 impl Mapping {
     fn new(length: usize, file: Option<&File>) -> io::Result<Self> {
         let (flags, fd) = match file {
-            Some(file) => (libc::MAP_SHARED, file.as_raw_fd()),
-            None => (libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1),
+            Some(file) => (consts::MAP_SHARED, file.as_raw_fd()),
+            None => (consts::MAP_PRIVATE | consts::MAP_ANONYMOUS, -1),
         };
         let pointer = unsafe {
             libc::mmap(
                 ptr::null_mut(),
                 length,
-                libc::PROT_READ | libc::PROT_WRITE,
+                consts::PROT_READ | consts::PROT_WRITE,
                 flags,
                 fd,
                 0,
             )
         };
-        if pointer == libc::MAP_FAILED {
+        if pointer == consts::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
@@ -146,7 +149,7 @@ impl Receiver {
         binding: Binding,
         entries: u32,
     ) -> io::Result<Self> {
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = unsafe { libc::sysconf(consts::_SC_PAGESIZE) };
         if page <= 0
             || entries < 2
             || !entries.is_power_of_two()
@@ -165,7 +168,7 @@ impl Receiver {
         let fd = unsafe {
             libc::memfd_create(
                 c"sigbpf-tcp-rx".as_ptr(),
-                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+                consts::MFD_CLOEXEC | consts::MFD_ALLOW_SEALING,
             )
         };
         if fd < 0 {
@@ -176,8 +179,10 @@ impl Receiver {
         if unsafe {
             libc::fcntl(
                 fd,
-                libc::F_ADD_SEALS,
-                libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
+                consts::F_ADD_SEALS,
+                consts::F_SEAL_GROW
+                    | consts::F_SEAL_SHRINK
+                    | consts::F_SEAL_SEAL,
             )
         } < 0
         {
@@ -388,8 +393,8 @@ impl Receiver {
         if unsafe {
             libc::getsockopt(
                 socket.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PROTOCOL,
+                consts::SOL_SOCKET,
+                consts::SO_PROTOCOL,
                 (&mut kind as *mut libc::c_int).cast(),
                 &mut length,
             )
@@ -397,7 +402,7 @@ impl Receiver {
         {
             return Err(io::Error::last_os_error());
         }
-        if kind != libc::IPPROTO_TCP {
+        if kind != consts::IPPROTO_TCP {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let command = opcode::RecvZc::new(types::Fd(socket.as_raw_fd()), 0)
@@ -526,7 +531,7 @@ impl Receiver {
             }
             if cqe.result() <= 0 {
                 if !self.stopping
-                    && [-libc::ENOMEM, -libc::ENOBUFS, -libc::ENOSPC]
+                    && [-consts::ENOMEM, -consts::ENOBUFS, -consts::ENOSPC]
                         .contains(&cqe.result())
                 {
                     socket.retry = true;
@@ -606,7 +611,7 @@ impl Receiver {
         for socket in self.sockets.values_mut() {
             socket.retry = false;
             unsafe {
-                libc::shutdown(socket.fd.as_raw_fd(), libc::SHUT_RD);
+                libc::shutdown(socket.fd.as_raw_fd(), consts::SHUT_RD);
             }
         }
         let io = self.io.as_mut().unwrap();
@@ -616,7 +621,9 @@ impl Receiver {
             .register_sync_cancel(None, types::CancelBuilder::any())
         {
             Ok(()) => Ok(()),
-            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(consts::ENOENT) => {
+                Ok(())
+            }
             Err(error) => Err(error),
         }
     }
@@ -624,7 +631,11 @@ impl Receiver {
 
 impl Drop for Receiver {
     fn drop(&mut self) {
-        let _ = self.stop();
+        if let Err(error) = self.stop() {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to stop a receiver: {error}"
+            );
+        }
         drop(self.io.take());
     }
 }
@@ -739,13 +750,13 @@ impl Storage {
             }
             StorageTarget::DirectFile => {
                 let flags =
-                    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+                    unsafe { libc::fcntl(file.as_raw_fd(), consts::F_GETFL) };
                 if flags < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if flags & libc::O_DIRECT == 0
-                    || flags & libc::O_APPEND != 0
-                    || flags & libc::O_ACCMODE == libc::O_RDONLY
+                if flags & consts::O_DIRECT == 0
+                    || flags & consts::O_APPEND != 0
+                    || flags & consts::O_ACCMODE == consts::O_RDONLY
                 {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
@@ -984,7 +995,7 @@ fn register<T>(
 ) -> io::Result<()> {
     let result = unsafe {
         libc::syscall(
-            libc::SYS_io_uring_register,
+            consts::SYS_IO_URING_REGISTER,
             fd,
             operation,
             argument as *mut T,

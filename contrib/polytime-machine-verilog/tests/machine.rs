@@ -1,3 +1,5 @@
+use ::std::mem::take;
+
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
     Result,
@@ -10,7 +12,6 @@ use ::polytime_core::{
     machine::{Capabilities, Emitter, Environment, Machine},
 };
 use ::polytime_machine_verilog::VerilogMachine;
-use ::std::mem::take;
 use ::wasm_direct_core::{error::ErrorKind, primitive::SplitPrimitive};
 
 /// An operation on two values and its spelling in Rust over `T`.

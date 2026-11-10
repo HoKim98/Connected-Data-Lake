@@ -115,7 +115,9 @@ impl CpuSet {
     #[inline]
     pub fn contains(&self, cpu: usize) -> bool {
         cfg_select! {
-            windows => cpu < MAX_CPUS && self.0 & (1usize << cpu) != 0,
+            any(target_os = "macos", windows) => {
+                cpu < MAX_CPUS && self.0 & (1usize << cpu) != 0
+            }
             _ => {
                 // SAFETY: Valid cpuset
                 unsafe { ::libc::CPU_ISSET(cpu, &self.0) }
@@ -143,6 +145,12 @@ impl CpuSet {
                     _ => Ok(Self(unsafe { cpuset.assume_init() }.Mask)),
                 }
             }
+            target_os = "macos" => {
+                // Darwin binds no thread to a CPU, so the thread runs on
+                // every CPU the process holds.
+                let count = ::std::thread::available_parallelism()?.get();
+                Ok((0..count.min(MAX_CPUS)).collect())
+            }
             _ => {
                 let pid = 0; // current PID
                 let mut cpuset = Self::default();
@@ -165,7 +173,7 @@ impl CpuSet {
     #[inline]
     pub fn insert(&mut self, cpu: usize) {
         cfg_select! {
-            windows => {
+            any(target_os = "macos", windows) => {
                 assert!(cpu < MAX_CPUS);
                 self.0 |= 1usize << cpu
             }
@@ -180,7 +188,7 @@ impl CpuSet {
     #[inline]
     pub fn is_empty(&self) -> bool {
         cfg_select! {
-            windows => self.0 == Self::ZERO.0,
+            any(target_os = "macos", windows) => self.0 == Self::ZERO.0,
             _ => {
                 // SAFETY: Valid cpuset
                 unsafe { ::libc::CPU_EQUAL(&self.0, &Self::ZERO.0) }
@@ -198,7 +206,7 @@ impl CpuSet {
     #[inline]
     pub fn len(&self) -> usize {
         cfg_select! {
-            windows => self.0.count_ones().to_usize(),
+            any(target_os = "macos", windows) => self.0.count_ones().to_usize(),
             _ => {
                 // SAFETY: Valid cpuset
                 unsafe { ::libc::CPU_COUNT(&self.0).to_usize() }

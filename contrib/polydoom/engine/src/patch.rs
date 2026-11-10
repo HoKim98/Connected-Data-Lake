@@ -3,8 +3,9 @@
 //! offsets, then the columns themselves as runs of "posts"
 //! (`topdelta, length, pad, pixels[length], pad`) terminated by `topdelta ==
 //! 0xff`.
-use crate::index::ToIndex;
 use alloc::rc::Rc;
+
+use crate::index::ToIndex;
 
 #[derive(Clone)]
 pub struct Patch {

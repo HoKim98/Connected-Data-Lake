@@ -6,16 +6,17 @@ use core::{mem, pin::Pin};
 use itertools::Itertools;
 pub use serde_json::{Value, from_value, to_value};
 
-use super::{
-    buf::{EPipeBuf, EPipeBufQueue},
-    graph::{AsGraph, ElementSink, ElementSrc},
-    runtime::EPipeState,
-};
 use crate::{
     buf::BufMut,
     error::bail,
     primitive::{BigPrimitive, Primitive, ShortPrimitive},
     result::Result,
+};
+
+use super::{
+    buf::{EPipeBuf, EPipeBufQueue},
+    graph::{AsGraph, ElementSink, ElementSrc},
+    runtime::EPipeState,
 };
 
 /// An enumeration of submittable `ePipe` result.

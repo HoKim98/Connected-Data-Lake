@@ -18,7 +18,6 @@ use alloc::{
     vec::Vec,
 };
 
-use crate::consts::sysfs::CHUNK;
 use wasm_direct_core::{
     builtins,
     fd::{IntoRawFd, RawFd},
@@ -28,6 +27,8 @@ use wasm_direct_core::{
     primitive::{Primitive, U64Primitive},
     result::Result,
 };
+
+use crate::consts::sysfs::CHUNK;
 
 /// The kind of one directory entry.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

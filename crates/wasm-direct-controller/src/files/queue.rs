@@ -289,26 +289,26 @@ impl Owner {
         let metadata = match command {
             Command::Stat { path } => {
                 let path = self.path(&path)?;
-                #[cfg(windows)]
-                let metadata = super::windows::metadata(&path).await?;
-                #[cfg(not(windows))]
-                let metadata = {
-                    let stat = builtins::fs::statx(&path).await?;
-                    if !matches!(
-                        stat.ty(),
-                        FileType::File | FileType::Directory
-                    ) {
-                        bail!(
-                            PermissionDenied,
-                            "the exported entry is not a file or directory"
-                        );
-                    }
-                    Metadata {
-                        directory: matches!(stat.ty(), FileType::Directory),
-                        size: stat.size,
-                        created_ms: 0,
-                        modified_ms: stat.last_modified()?.as_millisecond(),
-                    }
+                let metadata = cfg_select! {
+                    windows => super::windows::metadata(&path).await?,
+                    _ => {{
+                        let stat = builtins::fs::statx(&path).await?;
+                        if !matches!(
+                            stat.ty(),
+                            FileType::File | FileType::Directory
+                        ) {
+                            bail!(
+                                PermissionDenied,
+                                "the exported entry is not a file or directory"
+                            );
+                        }
+                        Metadata {
+                            directory: matches!(stat.ty(), FileType::Directory),
+                            size: stat.size,
+                            created_ms: 0,
+                            modified_ms: stat.last_modified()?.as_millisecond(),
+                        }
+                    }}
                 };
                 serde_json::to_value(metadata)?
             }
@@ -327,24 +327,24 @@ impl Owner {
                 // enumeration carries the metadata needed by
                 // the mounted directory; no second
                 // open is required per entry.
-                #[cfg(windows)]
-                let mut entries = super::windows::entries(&path).await?;
-                #[cfg(not(windows))]
-                let mut entries = super::native::list(&path, true)
-                    .await?
-                    .into_iter()
-                    .map(|entry| {
-                        (
-                            entry.name,
-                            Metadata {
-                                directory: entry.directory,
-                                size: entry.size.unwrap_or(0),
-                                created_ms: 0,
-                                modified_ms: entry.modified.unwrap_or(0),
-                            },
-                        )
-                    })
-                    .collect::<Vec<_>>();
+                let mut entries = cfg_select! {
+                    windows => super::windows::entries(&path).await?,
+                    _ => super::native::list(&path, true)
+                        .await?
+                        .into_iter()
+                        .map(|entry| {
+                            (
+                                entry.name,
+                                Metadata {
+                                    directory: entry.directory,
+                                    size: entry.size.unwrap_or(0),
+                                    created_ms: 0,
+                                    modified_ms: entry.modified.unwrap_or(0),
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                };
                 entries.sort_by(|left, right| left.0.cmp(&right.0));
                 let total = entries.len();
                 let entries = entries
@@ -545,30 +545,30 @@ async fn trace(request: &Value, result: &Result<Reply>, started: Option<u64>) {
 // Set the native EOF without replacing the inode that applications hold open.
 fn resize(fd: RawFd, length: u64) -> Result<()> {
     let length = i64::try_from(length).map_err(|_| ErrorKind::InvalidInput)?;
-    #[cfg(unix)]
-    {
-        // SAFETY: the caller retains the open file through this operation.
-        if unsafe { libc::ftruncate(fd, length) } != 0 {
-            return Err(Error::last_os_error());
-        }
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Storage::FileSystem::*;
-        let handle =
-            core::ptr::without_provenance_mut(fd.cast_unsigned() as usize);
-        // SAFETY: core owns this native handle. Set EOF on that same locked
-        // file without reopening the pathname or transferring ownership.
-        unsafe {
-            let eof = FILE_END_OF_FILE_INFO { EndOfFile: length };
-            let result = SetFileInformationByHandle(
-                handle,
-                FileEndOfFileInfo,
-                (&eof as *const FILE_END_OF_FILE_INFO).cast(),
-                size_of::<FILE_END_OF_FILE_INFO>() as u32,
-            );
-            if result == 0 {
+    cfg_select! {
+        unix => {
+            // SAFETY: the caller retains the open file through this operation.
+            if unsafe { libc::ftruncate(fd, length) } != 0 {
                 return Err(Error::last_os_error());
+            }
+        }
+        windows => {
+            use windows_sys::Win32::Storage::FileSystem::*;
+            let handle =
+                core::ptr::without_provenance_mut(fd.cast_unsigned() as usize);
+            // SAFETY: core owns this native handle. Set EOF on that same locked
+            // file without reopening the pathname or transferring ownership.
+            unsafe {
+                let eof = FILE_END_OF_FILE_INFO { EndOfFile: length };
+                let result = SetFileInformationByHandle(
+                    handle,
+                    FileEndOfFileInfo,
+                    (&eof as *const FILE_END_OF_FILE_INFO).cast(),
+                    size_of::<FILE_END_OF_FILE_INFO>() as u32,
+                );
+                if result == 0 {
+                    return Err(Error::last_os_error());
+                }
             }
         }
     }

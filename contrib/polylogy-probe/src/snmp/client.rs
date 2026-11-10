@@ -17,7 +17,6 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use super::ber::{self, Oid, Value};
 pub use crate::consts::snmp::client::{
     GET, GET_BULK, GET_NEXT, REPORT, RESPONSE,
 };
@@ -25,6 +24,8 @@ use crate::{
     consts::snmp::client::{DATAGRAM, TOO_BIG},
     sysfs,
 };
+
+use super::ber::{self, Oid, Value};
 
 /// Request timing and size.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,7 +142,11 @@ impl Session {
     ) -> Result<Self> {
         let fd = builtins::socket::connect_udp(agent).await?.into_raw_fd();
         let mut seed = [0u8; 4];
-        let _ = builtins::clock::fill_random(&mut seed).await;
+        if let Err(error) = builtins::clock::fill_random(&mut seed).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to draw a random seed: {error}"
+            );
+        }
         Ok(Self {
             fd,
             agent,

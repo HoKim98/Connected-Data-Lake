@@ -45,44 +45,30 @@ pub(crate) macro dispatch(
     }
 }
 
-cfg_select! {
-    feature = "dylib-polytime" => {
-        /// Opens one native module that this process enters.
-        ///
-        /// A build that links the PolyASM engine asks it, because an object
-        /// that reaches guest memory is an image that engine emitted and a
-        /// guest of one is entered through its lane alone. What is asked is
-        /// what the object imports, and the loader's own error comes back with
-        /// every name behind it.
-        ///
-        /// # Safety
-        ///
-        /// The obligation is
-        /// [`dylib::native::NativeWorkModule::new`]'s: opening a library runs
-        /// its initialization routines, which is conceptually a call of an
-        /// unknown foreign function, and unloading it runs its termination
-        /// routines.
-        pub(crate) unsafe fn open_native(
-            object: &Path,
-        ) -> Result<dylib::native::NativeWorkModule> {
+/// Opens one native module that this process enters.
+///
+/// A build that links the PolyASM engine asks it, because an object that
+/// reaches guest memory is an image that engine emitted and a guest of one is
+/// entered through its lane alone. What is asked is what the object imports,
+/// and the loader's own error comes back with every name behind it. A build
+/// that links none emits no image to mistake for one, and the loader stays
+/// the only answer.
+///
+/// # Safety
+///
+/// The obligation is [`dylib::native::NativeWorkModule::new`]'s: opening a
+/// library runs its initialization routines, which is conceptually a call of
+/// an unknown foreign function, and unloading it runs its termination
+/// routines.
+pub(crate) unsafe fn open_native(
+    object: &Path,
+) -> Result<dylib::native::NativeWorkModule> {
+    cfg_select! {
+        feature = "dylib-polytime" => {
             // SAFETY: the obligation is forwarded whole to this caller.
             unsafe { ::wasm_direct_dylib_polytime::open_native(object) }
         }
-    }
-    _ => {
-        /// Opens one native module, because this build emits no image to
-        /// mistake for one.
-        ///
-        /// The question above is asked through the PolyASM engine, which is
-        /// what reads what an object addresses and what it imports. A build
-        /// that links none leaves the loader as the only answer.
-        ///
-        /// # Safety
-        ///
-        /// The obligation is the other arm's.
-        pub(crate) unsafe fn open_native(
-            object: &Path,
-        ) -> Result<dylib::native::NativeWorkModule> {
+        _ => {
             let path: ::wasm_direct_core::path::PathBuf =
                 object.to_path_buf().try_into()?;
             // SAFETY: the obligation is forwarded whole to this caller.

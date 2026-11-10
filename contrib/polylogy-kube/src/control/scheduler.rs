@@ -29,7 +29,6 @@ use polylogy_graph::{
 };
 use serde_json::{Map, Value, json};
 
-use super::volumes::SELECTED_NODE;
 pub use crate::consts::control::scheduler::{
     COUNTS, FOOTPRINT, GRANTS, TRANSLATED, VFIO_RUNTIME, WORKLOAD,
 };
@@ -40,6 +39,8 @@ use crate::{
     status::ApiResult,
     store::{self, Store},
 };
+
+use super::volumes::SELECTED_NODE;
 
 /// One accelerator class object.
 struct Class {
@@ -245,7 +246,8 @@ fn leased(store: &Store, node: &str) -> (Vec<String>, BTreeMap<String, u32>) {
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
     for (_, lease) in store.range("deviceleases.polylogy.io", None) {
         if json::text(lease, &["spec", "nodeName"]) != node
-            || json::text(lease, &["status", "phase"]) == "Released"
+            || json::text(lease, &["status", "phase"])
+                == json::Phase::Released.name()
         {
             continue;
         }
@@ -443,7 +445,7 @@ fn evaluate(
             ));
         };
         let volume_name = json::text(claim, &["spec", "volumeName"]);
-        if json::text(claim, &["status", "phase"]) == "Bound"
+        if json::text(claim, &["status", "phase"]) == json::Phase::Bound.name()
             && !volume_name.is_empty()
         {
             if let Some(bound) =
@@ -741,7 +743,8 @@ async fn unschedulable(
     message: &str,
 ) -> ApiResult<()> {
     let same = json::condition(pod, "PodScheduled").is_some_and(|condition| {
-        json::text(condition, &["status"]) == "False"
+        json::text(condition, &["status"])
+            == json::ConditionStatus::False.name()
             && json::text(condition, &["message"]) == message
     });
     if same {
@@ -850,7 +853,11 @@ async fn bind(
             ctx.now,
         )
         .await?;
-        json::set(&mut lease, &["status"], json!({ "phase": "Pending" }));
+        json::set(
+            &mut lease,
+            &["status"],
+            json!({ "phase": json::Phase::Pending.name() }),
+        );
         let stored = store.put(&lease_key, lease);
         let message = format!(
             "granted {} {} of request {} limit {} on {}{}",
@@ -883,7 +890,8 @@ async fn bind(
         let claim_key =
             store::key("persistentvolumeclaims", &namespace, claim_name);
         if let Some(mut claim) = store.get(&claim_key).cloned()
-            && json::text(&claim, &["status", "phase"]) != "Bound"
+            && json::text(&claim, &["status", "phase"])
+                != json::Phase::Bound.name()
             && json::annotation(&claim, SELECTED_NODE).is_none()
         {
             json::annotate(&mut claim, SELECTED_NODE, &choice.node);

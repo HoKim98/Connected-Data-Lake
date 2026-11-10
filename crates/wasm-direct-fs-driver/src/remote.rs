@@ -12,10 +12,14 @@ use wasm_direct_core::{
 use wasm_direct_fs_websocket::{Reply, wire::MAX_DATA};
 
 // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-#[cfg(windows)]
-pub use wasm_direct_fs_websocket::host::Remote;
-#[cfg(unix)]
-pub use wasm_direct_fs_websocket::host::local::Remote;
+cfg_select! {
+    windows => {
+        pub use wasm_direct_fs_websocket::host::Remote;
+    }
+    unix => {
+        pub use wasm_direct_fs_websocket::host::local::Remote;
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "kebab-case", deny_unknown_fields)]

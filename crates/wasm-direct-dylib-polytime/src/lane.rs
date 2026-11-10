@@ -33,8 +33,6 @@ use core::{
     ptr,
     sync::atomic::{AtomicU32, Ordering},
 };
-#[cfg(feature = "runtime-llvm")]
-use polytime::frontend_llvm::LlvmFrontend;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -45,6 +43,8 @@ use polylogy_graph::{
     Availability, Calibration, Graph, Kind, Vertex,
     placement::{Fleet, Instance},
 };
+#[cfg(feature = "runtime-llvm")]
+use polytime::frontend_llvm::LlvmFrontend;
 use polytime::{
     Runtime,
     backend_aot::AotBackend,
@@ -76,12 +76,13 @@ use wasm_direct_core::{
 
 use crate::consts::{ALLOC, DEALLOC, HOME};
 
-cfg_select! {
-    feature = "runtime-llvm" => {
-        /// Answers the host machine that holds the native code of the program
-        /// of `inner`: the PolyASM frontend reads the container, and the LLVM
-        /// frontend carries every record to native code of the host processor.
-        fn native(inner: &PolytimeModuleInner) -> Option<HostMachine> {
+/// Answers the host machine that holds the native code of the program of
+/// `inner`: the PolyASM frontend reads the container, and the LLVM frontend
+/// carries every record to native code of the host processor. A lane without
+/// the LLVM frontend answers zero host machines of native code.
+fn native(inner: &PolytimeModuleInner) -> Option<HostMachine> {
+    cfg_select! {
+        feature = "runtime-llvm" => {
             let mut machine = HostMachine::try_from(&inner.program).ok()?;
             let runtime = Runtime {
                 frontend: (PolyasmFrontend, LlvmFrontend),
@@ -92,11 +93,8 @@ cfg_select! {
             runtime.run(&inner.source, &mut [&mut machine]).ok()?;
             Some(machine)
         }
-    }
-    _ => {
-        /// Answers zero host machines of native code, which a lane of the
-        /// LLVM frontend alone writes.
-        fn native(_inner: &PolytimeModuleInner) -> Option<HostMachine> {
+        _ => {
+            let _ = inner;
             None
         }
     }
@@ -414,7 +412,7 @@ impl PolytimeTemplate {
             ),
             ret: ptr::null(),
             vtable,
-            future: Value::I64(0),
+            future: [Value::I64(0)],
             passed: Vec::new(),
             answers: Vec::new(),
         };
@@ -432,8 +430,10 @@ impl PolytimeTemplate {
         // Allocate
         let alloc = get_symbol(namespace, name, "alloc");
         work.ptr = work.call(&alloc, &[layout_ptr])?;
-        work.future =
-            self::value([Type::I32, Type::I64][usize::from(wide)], work.ptr);
+        work.future = [self::value(
+            [Type::I32, Type::I64][usize::from(wide)],
+            work.ptr,
+        )];
         let layout = work.ptr_from(layout_ptr);
         // SAFETY: the guest writes its layout at the address it allocated.
         work.layout = unsafe {
@@ -489,7 +489,7 @@ pub struct PolytimeWork {
     ret: *const c_void,
     vtable: PolytimeVTable,
     /// The value of the future of the work, which every poll passes.
-    future: Value,
+    future: [Value; 1],
     /// The values the last entry passed.
     passed: Vec<Value>,
     /// The values the last entry answered.
@@ -563,10 +563,12 @@ impl PolytimeWork {
         let Some(record) = record else {
             bail!(NotFound, "the image publishes zero records of this work")
         };
-        let future = [self.future];
-        let mut answer = [Value::I64(0)];
-        match self.machine.enter(record, &future, &mut answer) {
-            Ok(()) => Ok(self::bits(answer[0])),
+        let mut poll = [Value::I64(0)];
+        match self.machine.enter(record, &self.future, &mut poll) {
+            Ok(()) => Ok(match poll {
+                [Value::I32(bits)] => u64::from(bits),
+                [value] => self::bits(value),
+            }),
             Err(error) => self.again(record, error),
         }
     }
@@ -580,9 +582,9 @@ impl PolytimeWork {
             return Err(error);
         }
         self.lower(record)?;
-        let (future, mut answer) = ([self.future], [Value::I64(0)]);
-        self.machine.enter(record, &future, &mut answer)?;
-        Ok(self::bits(answer[0]))
+        let mut poll = [Value::I64(0)];
+        self.machine.enter(record, &self.future, &mut poll)?;
+        Ok(self::bits(poll[0]))
     }
 
     /// Lowers every record `record` reaches that the machine holds unlowered.
@@ -683,7 +685,7 @@ impl GuestWorkHandle for PolytimeWork {
         self.ret
     }
 
-    #[inline]
+    #[inline(always)]
     fn start(&mut self) -> GuestPoll {
         self.state = self.poll_with(self.vtable.start);
         self.state
@@ -863,6 +865,7 @@ fn value(ty: Type, bits: u64) -> Value {
 }
 
 /// Answers the bits of `value`.
+#[inline(never)]
 fn bits(value: Value) -> u64 {
     match value {
         Value::I32(bits) | Value::F32(bits) => u64::from(bits),

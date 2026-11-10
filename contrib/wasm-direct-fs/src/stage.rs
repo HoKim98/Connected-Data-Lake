@@ -145,9 +145,17 @@ impl Staged {
 
     /// Closes and removes the staged file.
     pub(crate) async fn discard(mut self) {
-        let _ = self.close().await;
+        if let Err(error) = self.close().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close a staged file: {error}"
+            );
+        }
         if let Ok(path) = layout::path(&self.path) {
-            let _ = builtins::fs::unlink(&path).await;
+            if let Err(error) = builtins::fs::unlink(&path).await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove a staged file: {error}"
+                );
+            }
         }
     }
 

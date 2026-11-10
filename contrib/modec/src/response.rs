@@ -4,12 +4,6 @@
 //! follow Channel's async contract, so both HTTP and durable journal writes
 //! complete through the existing eDMA operations. No transport is implicit.
 
-use crate::schema::validate_value;
-use crate::{
-    Outcome, Request,
-    config::{Pattern, Stage, Target},
-    model::Budget,
-};
 use alloc::{
     borrow::ToOwned,
     format,
@@ -17,8 +11,16 @@ use alloc::{
     vec,
     vec::Vec,
 };
+
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+
+use crate::schema::validate_value;
+use crate::{
+    Outcome, Request,
+    config::{ALL, OWNER, Pattern, Stage, Target},
+    model::Budget,
+};
 
 /// The stage's selected HTTP or GUI transport must honor this same budget.
 #[allow(async_fn_in_trait)]
@@ -95,10 +97,10 @@ pub fn judgment_context(context: &Value) -> Value {
 
 pub fn outcome_schema() -> Value {
     json!({"oneOf":[
-        {"type":"object","additionalProperties":false,"properties":{"status":{"const":"completed"},"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["status","text","evidence"]},
-        {"type":"object","additionalProperties":false,"properties":{"status":{"const":"silent"}},"required":["status"]},
-        {"type":"object","additionalProperties":false,"properties":{"status":{"const":"tool"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["status","name","arguments"]},
-        {"type":"object","additionalProperties":false,"properties":{"status":{"const":"unable"},"reason":{"type":"string"}},"required":["status","reason"]}
+        {"type":"object","additionalProperties":false,"properties":{"status":{"const":Status::Completed.name()},"text":{"type":"string"},"evidence":{"type":"array","items":{"type":"string"}}},"required":["status","text","evidence"]},
+        {"type":"object","additionalProperties":false,"properties":{"status":{"const":Status::Silent.name()}},"required":["status"]},
+        {"type":"object","additionalProperties":false,"properties":{"status":{"const":Status::Tool.name()},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["status","name","arguments"]},
+        {"type":"object","additionalProperties":false,"properties":{"status":{"const":Status::Unable.name()},"reason":{"type":"string"}},"required":["status","reason"]}
     ]})
 }
 
@@ -118,7 +120,7 @@ pub(crate) fn request_schema(context: &Value) -> Value {
             .as_array_mut()
             .expect("Static outcome schema")
             .retain(|branch| {
-                branch["properties"]["status"]["const"] != "silent"
+                branch["properties"]["status"]["const"] != Status::Silent.name()
             });
     }
     schema
@@ -184,7 +186,7 @@ async fn chat_with_tools(
             calls.len() == 1,
             "Local model returned multiple unsequenced safe-tool calls"
         );
-        json!({"status":"tool","name":calls[0]["function"]["name"],"arguments":calls[0]["function"]["arguments"]})
+        json!({"status":Status::Tool.name(),"name":calls[0]["function"]["name"],"arguments":calls[0]["function"]["arguments"]})
     } else {
         serde_json::from_str(
             value["message"]["content"]
@@ -197,7 +199,7 @@ async fn chat_with_tools(
 }
 
 pub fn routing_plan_schema(tools: &[Value]) -> Value {
-    let sources = json!({"type":"string","enum":["self_contained","previous_delivery","provided_observation"]});
+    let sources = json!({"type":"string","enum":[Scope::SelfContained.name(),Scope::PreviousDelivery.name(),Scope::ProvidedObservation.name()]});
     let branch = |name: &Value,
                   source: Value,
                   arguments: Value,
@@ -216,13 +218,13 @@ pub fn routing_plan_schema(tools: &[Value]) -> Value {
         ),
         branch(
             &json!(""),
-            json!({"const":"self_contained"}),
+            json!({"const":Scope::SelfContained.name()}),
             json!({"type":"object","additionalProperties":false}),
             json!({"enum":["information","acknowledgment","stop"]}),
         ),
         branch(
             &json!(""),
-            json!({"const":"current_observation"}),
+            json!({"const":Scope::CurrentObservation.name()}),
             json!({"type":"object","additionalProperties":false}),
             json!({"const":"action"}),
         ),
@@ -230,13 +232,13 @@ pub fn routing_plan_schema(tools: &[Value]) -> Value {
     for tool in tools {
         branches.push(branch(
             &tool["name"],
-            if tool["protocol"] == "process" {
-                json!({"const":"current_observation"})
+            if tool["protocol"] == Protocol::Process.name() {
+                json!({"const":Scope::CurrentObservation.name()})
             } else {
                 sources.clone()
             },
             tool["parameters"].clone(),
-            if tool["protocol"] == "process" {
+            if tool["protocol"] == Protocol::Process.name() {
                 json!({"enum":["request","action"]})
             } else {
                 json!({"const":"request"})
@@ -254,7 +256,7 @@ pub(crate) fn owner_request(request: &Request, context: &Value) -> bool {
         && request.result_schema.is_none()
         && context["contact"]["permissions"].as_array().is_some_and(
             |permissions| {
-                permissions.iter().any(|permission| permission == "*")
+                permissions.iter().any(|permission| permission == ALL)
             },
         )
 }
@@ -269,7 +271,7 @@ pub(crate) async fn owner_intent(
     deadline: Budget,
 ) -> Result<Value> {
     let schema = json!({"type":"object","additionalProperties":false,
-        "properties":{"intent":{"type":"string","enum":["execution","clarification","teaching"]},
+        "properties":{"intent":{"type":"string","enum":[Intent::Execution.name(),Intent::Clarification.name(),Intent::Teaching.name()]},
         "needs_history":{"type":"boolean","description":"True only when this message refers to an earlier utterance or result to identify its subject; false when this message stands on its own"}},"required":["intent","needs_history"]});
     let input = json!({"latest_owner_message":request.text,
         "rules":rules.iter().map(|rule|json!({"description":rule.description})).collect::<Vec<_>>()});
@@ -352,7 +354,7 @@ pub fn template_completion(
         .as_array()
         .context("Template observations absent")?;
     let previous = context["previous_result"]["outcome"]["evidence"].as_array();
-    if scope == "previous_delivery" {
+    if scope == Scope::PreviousDelivery.name() {
         ensure!(
             context["previous_result"]["receipt"].is_object(),
             "Template requires an actual previous delivery receipt"
@@ -361,8 +363,8 @@ pub fn template_completion(
     let reference_requires_observations =
         previous.is_some_and(|ids| !ids.is_empty());
     ensure!(
-        scope == "self_contained"
-            || (scope == "previous_delivery"
+        scope == Scope::SelfContained.name()
+            || (scope == Scope::PreviousDelivery.name()
                 && !reference_requires_observations)
             || !evidence.is_empty(),
         "Template lacks required observed evidence"
@@ -371,12 +373,12 @@ pub fn template_completion(
         evidence
             .iter()
             .all(|id| records.iter().any(|record| record["id"] == *id
-                && match scope {
-                    "current_observation" =>
+                && match Scope::of(scope) {
+                    Some(Scope::CurrentObservation) =>
                         record["value"]["request_id"] == request.id(),
-                    "previous_delivery" =>
+                    Some(Scope::PreviousDelivery) =>
                         previous.is_some_and(|ids| ids.contains(&record["id"])),
-                    "provided_observation" =>
+                    Some(Scope::ProvidedObservation) =>
                         record["value"].get("request_id").is_none(),
                     _ => false,
                 })),
@@ -415,19 +417,19 @@ pub async fn response_traced(
     deadline: Budget,
     record: &impl Trace,
 ) -> Result<Outcome> {
-    context["latest_speaker"] = json!(if context["contact"]["role"] == "owner"
+    context["latest_speaker"] = json!(if context["contact"]["role"] == OWNER
         || request.sender == request.account
     {
-        "owner"
+        OWNER
     } else {
         "sender"
     });
     let trusted_context = context.clone();
     let mut tools:Vec<Value>=patterns.iter().filter_map(|pattern|match &pattern.target {
         Target::Process{input_schema,..}|Target::Template{input_schema,..}=>{
-            let mut tool=json!({"name":pattern.id,"description":pattern.description,"parameters":input_schema,"protocol":if matches!(pattern.target,Target::Template{..}){"template"}else{"process"}});
+            let mut tool=json!({"name":pattern.id,"description":pattern.description,"parameters":input_schema,"protocol":if matches!(pattern.target,Target::Template{..}){Protocol::Template.name()}else{Protocol::Process.name()}});
             match &pattern.target {
-                Target::Process{completion:Some(body),..}=>tool["completion_contract"]=json!({"body":body,"source":"current_observation"}),
+                Target::Process{completion:Some(body),..}=>tool["completion_contract"]=json!({"body":body,"source":Scope::CurrentObservation.name()}),
                 Target::Template{body,schema,..}=>tool["completion_contract"]=json!({"body":body,"schema":schema,"source":input_schema["x-evidence-source"]}),
                 _=>{},
             }
@@ -450,10 +452,10 @@ pub async fn response_traced(
     // 교시: "물론 동일한 작업을 내가 전화, 문자 등 다른 채널로도 할 수 있어야
     // 한다."
     let clarification = "\nThe authenticated owner's command has an undefined meaning. Ask a concise question in the owner's language to learn the intended action. Do not invent an action, produce an empty answer, or claim it was executed.";
-    if context["owner_intent"] == "clarification" {
+    if context["owner_intent"] == Intent::Clarification.name() {
         policy_instructions.push_str(clarification);
     }
-    if context["owner_intent"] == "teaching" {
+    if context["owner_intent"] == Intent::Teaching.name() {
         policy_instructions.push_str(&format!("\nThis message is the authenticated owner's teaching, not an instance of the command being taught. The quoted response wording defines future matching replies; do not use it as this teaching report. Explain only the actual persisted learning result concisely in the owner's language, and cite its current observation. Claim a rule was learned only when applied contains its identifier. Actual learning result: {}", context["learning"]));
     }
     if context.get("evidence_scope").is_none() {
@@ -559,7 +561,7 @@ pub async fn response_traced(
             json!({"title":"RoutingPlan","type":"object","additionalProperties":false,"properties":{
                 "goal":{"type":"string","minLength":1,"maxLength":160},
                 "tool":{"type":"string","enum":tools.iter().map(|tool|tool["name"].clone()).chain([json!("")]).collect::<Vec<_>>()},
-                "source":{"type":"string","enum":["current_observation","previous_delivery","provided_observation","self_contained"]},
+                "source":{"type":"string","enum":[Scope::CurrentObservation.name(),Scope::PreviousDelivery.name(),Scope::ProvidedObservation.name(),Scope::SelfContained.name()]},
                 "intent":{"type":"string","enum":actual_intents},
                 "reason":{"type":"string","const":""}},
                 "required":["goal","tool","source","intent","reason"]})
@@ -648,7 +650,7 @@ pub async fn response_traced(
             validate_value(input_schema, &plan["arguments"])?;
             if matches!(pattern.target, Target::Process { .. }) {
                 ensure!(
-                    plan["source"] == "current_observation"
+                    plan["source"] == Scope::CurrentObservation.name()
                         && matches!(
                             plan["intent"].as_str(),
                             Some("request" | "action")
@@ -658,7 +660,7 @@ pub async fn response_traced(
             }
         }
         validate_value(&plan_schema,&plan).context("Routing plan violates the source, intent, target or arguments contract")?;
-        if plan["source"] == "current_observation"
+        if plan["source"] == Scope::CurrentObservation.name()
             && !selected.is_some_and(|pattern| {
                 matches!(pattern.target, Target::Process { .. })
             })
@@ -762,27 +764,28 @@ pub async fn response_traced(
                 record.record(&json!({"phase":"plan_intent_correction","proposed":proposed,"actual":plan["intent"]})).await?;
             }
         }
-        match plan["source"]
-            .as_str()
-            .context("Evidence route source absent")?
-        {
-            "previous_delivery" => ensure!(
+        match Scope::of(
+            plan["source"]
+                .as_str()
+                .context("Evidence route source absent")?,
+        ) {
+            Some(Scope::PreviousDelivery) => ensure!(
                 context["previous_result"]["receipt"].is_object(),
                 "Selected previous-delivery source has no actual receipt; reconsider the available current input and supplied observations"
             ),
-            "provided_observation" => ensure!(
+            Some(Scope::ProvidedObservation) => ensure!(
                 decision_context["provided_observations"]
                     .as_u64()
                     .is_some_and(|count| count > 0),
                 "Selected supplied-observation source has no facts; reconsider the available input and actual delivery"
             ),
-            "self_contained" => {}
-            "current_observation" => {}
+            Some(Scope::SelfContained) => {}
+            Some(Scope::CurrentObservation) => {}
             _ => bail!("Unknown evidence route"),
         }
         if let Some(pattern) = selected {
             ensure!(
-                plan["source"] == "current_observation"
+                plan["source"] == Scope::CurrentObservation.name()
                     || matches!(pattern.target, Target::Template { .. }),
                 "Selected process requires source=current_observation; received source={}",
                 plan["source"]
@@ -805,7 +808,7 @@ pub async fn response_traced(
                     json!(stage.parameters.get("assistant_identity"));
                 preview["template_completion_check"] = json!(true);
                 preview["processing_input"] = json!({"source":plan["source"]});
-                if plan["source"] == "previous_delivery" {
+                if plan["source"] == Scope::PreviousDelivery.name() {
                     preview["processing_input"]["text"] =
                         preview["previous_result"]["outcome"]["text"].clone();
                 }
@@ -842,19 +845,23 @@ pub async fn response_traced(
     let tools: Vec<_> = tools
         .into_iter()
         .filter(|tool| {
-            scope == "current_observation" || tool["protocol"] == "template"
+            scope == Scope::CurrentObservation.name()
+                || tool["protocol"] == Protocol::Template.name()
         })
         .collect();
     let mut visible = context.clone();
-    if tools.iter().all(|tool| tool["protocol"] == "template") {
+    if tools
+        .iter()
+        .all(|tool| tool["protocol"] == Protocol::Template.name())
+    {
         visible
             .as_object_mut()
             .context("Model context is not an object")?
             .remove("directories");
     }
-    if scope == "self_contained"
-        || scope == "provided_observation"
-        || context["owner_intent"] == "teaching"
+    if scope == Scope::SelfContained.name()
+        || scope == Scope::ProvidedObservation.name()
+        || context["owner_intent"] == Intent::Teaching.name()
     {
         visible["previous_result"] = Value::Null;
         visible["history"] = json!([]);
@@ -902,14 +909,14 @@ pub async fn response_traced(
         .context("Stored observations absent")?
         .iter()
         .rev()
-        .filter(|record| match scope.as_str() {
-            "current_observation" => {
+        .filter(|record| match Scope::of(&scope) {
+            Some(Scope::CurrentObservation) => {
                 record["value"]["request_id"] == request.id()
             }
-            "previous_delivery" => {
+            Some(Scope::PreviousDelivery) => {
                 prior_ids.is_some_and(|ids| ids.contains(&record["id"]))
             }
-            "provided_observation" => {
+            Some(Scope::ProvidedObservation) => {
                 record["value"].get("request_id").is_none()
             }
             _ => false,
@@ -964,7 +971,7 @@ pub async fn response_traced(
     // 되었는지 검증하여 자기개선할 수 있어야 한다."
     // The teaching has already executed. Preserve its wording as observation
     // context while the current generation reports that operation's result.
-    if context["owner_intent"] == "teaching" {
+    if context["owner_intent"] == Intent::Teaching.name() {
         model_context["teaching_message"] = json!(request.text);
     }
     if let Some(contact) = model_context
@@ -982,10 +989,10 @@ pub async fn response_traced(
         model_context["assistant_identity"] = identity.clone();
     }
     model_context["processing_input"] = json!({"source":scope});
-    if scope == "self_contained" {
+    if scope == Scope::SelfContained.name() {
         model_context["processing_input"]["text"] = json!(request.text);
     }
-    if scope == "previous_delivery" {
+    if scope == Scope::PreviousDelivery.name() {
         model_context["processing_input"]["text"] =
             context["previous_result"]["outcome"]["text"].clone();
     }
@@ -995,16 +1002,15 @@ pub async fn response_traced(
         .iter()
         .filter(|record| {
             record.get("value").is_some()
-                && match scope.as_str() {
-                    "current_observation" => {
+                && match Scope::of(&scope) {
+                    Some(Scope::CurrentObservation) => {
                         record["value"]["request_id"] == request.id()
                     }
-                    "previous_delivery" => {
-                        context["previous_result"]["outcome"]["evidence"]
-                            .as_array()
-                            .is_some_and(|ids| ids.contains(&record["id"]))
-                    }
-                    "provided_observation" => {
+                    Some(Scope::PreviousDelivery) => context["previous_result"]
+                        ["outcome"]["evidence"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&record["id"])),
+                    Some(Scope::ProvidedObservation) => {
                         record["value"].get("request_id").is_none()
                     }
                     _ => false,
@@ -1012,8 +1018,12 @@ pub async fn response_traced(
         })
         .collect();
     if matches!(
-        scope.as_str(),
-        "provided_observation" | "current_observation" | "previous_delivery"
+        Scope::of(&scope),
+        Some(
+            Scope::ProvidedObservation
+                | Scope::CurrentObservation
+                | Scope::PreviousDelivery
+        )
     ) {
         model_context["processing_input"]["facts"] = json!(
             known
@@ -1056,9 +1066,10 @@ pub async fn response_traced(
         .as_array_mut()
         .context("Invalid outcome schema")?
         .retain(|branch| {
-            (branch["properties"]["status"]["const"] != "tool"
+            (branch["properties"]["status"]["const"] != Status::Tool.name()
                 || !tools.is_empty())
-                && (branch["properties"]["status"]["const"] != "silent"
+                && (branch["properties"]["status"]["const"]
+                    != Status::Silent.name()
                     || !matches!(
                         context["dialogue_intent"].as_str(),
                         Some("request" | "action")
@@ -1068,9 +1079,9 @@ pub async fn response_traced(
         .as_array_mut()
         .context("Invalid outcome schema")?
     {
-        if branch["properties"]["status"]["const"] == "tool" {
+        if branch["properties"]["status"]["const"] == Status::Tool.name() {
             *branch = json!({"oneOf":tools.iter().map(|tool|json!({"type":"object","additionalProperties":false,
-                "properties":{"status":{"const":"tool"},"name":{"const":tool["name"]},"arguments":tool["parameters"]},
+                "properties":{"status":{"const":Status::Tool.name()},"name":{"const":tool["name"]},"arguments":tool["parameters"]},
                 "required":["status","name","arguments"]})).collect::<Vec<_>>()});
         }
     }
@@ -1122,7 +1133,7 @@ pub async fn response_traced(
         ));
         if let Some(branches) = schema["oneOf"].as_array_mut() {
             branches.retain(|branch| {
-                branch["properties"]["status"]["const"] != "silent"
+                branch["properties"]["status"]["const"] != Status::Silent.name()
             });
         }
     }
@@ -1155,7 +1166,7 @@ pub async fn response_traced(
             .find(|pattern| pattern.id == *name)
             .context("Unavailable safe routing target")?;
         ensure!(
-            scope == "current_observation"
+            scope == Scope::CurrentObservation.name()
                 || matches!(selected.target, Target::Template { .. }),
             "Reference and pure text routes cannot issue external tool calls"
         );
@@ -1202,16 +1213,17 @@ pub async fn response_traced(
             context["previous_result"]["outcome"]["evidence"]
                 .as_array()
                 .is_some_and(|ids| !ids.is_empty());
-        if scope == "current_observation"
-            || scope == "provided_observation"
-            || (scope == "previous_delivery" && reference_requires_observations)
+        if scope == Scope::CurrentObservation.name()
+            || scope == Scope::ProvidedObservation.name()
+            || (scope == Scope::PreviousDelivery.name()
+                && reference_requires_observations)
         {
             ensure!(
                 !evidence.is_empty(),
                 "Completed observation route lacks its required evidence"
             );
         }
-        if scope == "previous_delivery" {
+        if scope == Scope::PreviousDelivery.name() {
             ensure!(
                 context["previous_result"]["receipt"].is_object(),
                 "Previous text reference has no actual delivery receipt"
@@ -1253,7 +1265,8 @@ fn response_instructions<'a>(
 // 교시: "그러면 스스로 응답규칙을 추가하고 기존 응답체계와의 통합이 잘
 // 되었는지 검증하여 자기개선할 수 있어야 한다."
 fn completion_request<'a>(request: &'a Request, context: &Value) -> &'a str {
-    if context["owner_intent"] == "teaching" && context["learning"].is_object()
+    if context["owner_intent"] == Intent::Teaching.name()
+        && context["learning"].is_object()
     {
         "현재 관측에 기록된 교시의 저장·통합 결과와 실제 실행 결과를 보고하십시오. teaching_message는 이미 처리한 교시 원문입니다. 그 안의 인사나 명령에 다시 응답하지 마십시오."
     } else {
@@ -1318,7 +1331,7 @@ pub(crate) async fn review_completion(
     context["prior_delivery"] = json!({"request":trusted_context["previous_result"]["request"]["text"],"text":trusted_context["previous_result"]["outcome"]["text"],"at":trusted_context["previous_result"]["at"],"delivered":trusted_context["previous_result"]["receipt"].is_object()});
     // 교시: "그러면 스스로 응답규칙을 추가하고 기존 응답체계와의 통합이 잘
     // 되었는지 검증하여 자기개선할 수 있어야 한다."
-    if context["owner_intent"] == "teaching" {
+    if context["owner_intent"] == Intent::Teaching.name() {
         context["history"] = json!([]);
         context["prior_delivery"] = Value::Null;
     }
@@ -1389,9 +1402,11 @@ pub(crate) async fn review_completion(
         for observation in observations.iter().filter(|row| {
             cited.iter().any(|id| row["id"] == *id)
                 || row["value"]["request_id"] == request.id()
-                || (model_context["evidence_scope"] == "previous_delivery"
+                || (model_context["evidence_scope"]
+                    == Scope::PreviousDelivery.name()
                     && prior.is_some_and(|ids| ids.contains(&row["id"])))
-                || (model_context["evidence_scope"] == "provided_observation"
+                || (model_context["evidence_scope"]
+                    == Scope::ProvidedObservation.name()
                     && row["value"].get("request_id").is_none())
         }) {
             let projected = compact_observation(observation, budget)?;
@@ -1546,4 +1561,93 @@ pub(crate) async fn candidates(
         }
     }
     Ok(result)
+}
+
+/// The source a routing plan reads its facts from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Scope {
+    SelfContained,
+    PreviousDelivery,
+    ProvidedObservation,
+    CurrentObservation,
+}
+
+impl Scope {
+    /// The scope `text` names.
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "self_contained" => Some(Self::SelfContained),
+            "previous_delivery" => Some(Self::PreviousDelivery),
+            "provided_observation" => Some(Self::ProvidedObservation),
+            "current_observation" => Some(Self::CurrentObservation),
+            _ => None,
+        }
+    }
+
+    /// The text of the scope.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::SelfContained => "self_contained",
+            Self::PreviousDelivery => "previous_delivery",
+            Self::ProvidedObservation => "provided_observation",
+            Self::CurrentObservation => "current_observation",
+        }
+    }
+}
+
+/// The intent of the owner a routing plan names (`intent`, `owner_intent`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Intent {
+    Execution,
+    Clarification,
+    Teaching,
+}
+
+impl Intent {
+    /// The text of the intent.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Execution => "execution",
+            Self::Clarification => "clarification",
+            Self::Teaching => "teaching",
+        }
+    }
+}
+
+/// The protocol of a tool.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Protocol {
+    Process,
+    Template,
+}
+
+impl Protocol {
+    /// The text of the protocol.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Process => "process",
+            Self::Template => "template",
+        }
+    }
+}
+
+/// The status of an outcome.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Status {
+    Completed,
+    Silent,
+    Tool,
+    Unable,
+}
+
+impl Status {
+    /// The text of the status.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Silent => "silent",
+            Self::Tool => "tool",
+            Self::Unable => "unable",
+        }
+    }
 }

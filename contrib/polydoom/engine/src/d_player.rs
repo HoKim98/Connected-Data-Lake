@@ -1,3 +1,5 @@
+use alloc::string::String;
+
 pub use crate::consts::d_player::{
     NUMAMMO, NUMPOWERS, NUMPSPRITES, NUMWEAPONS,
 };
@@ -7,7 +9,6 @@ use crate::enum_array::{ArrayIndex, EnumArray};
 use crate::m_fixed::Fixed;
 use crate::p_inter::CardType;
 use crate::p_mobj::{MobjId, PspDef};
-use alloc::string::String;
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum AmmoType {
     Clip,

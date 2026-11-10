@@ -7,15 +7,17 @@ use core::{
     marker::PhantomData,
     mem, ptr,
 };
+
 use wasm_direct_core::{builtins, error::ErrorKind};
 
-use super::*;
 use crate::commands::write;
 
-#[cfg(target_os = "linux")]
-type FileMode = u32;
-#[cfg(not(target_os = "linux"))]
-type FileMode = u16;
+use super::*;
+
+type FileMode = cfg_select! {
+    target_os = "linux" => u32,
+    _ => u16,
+};
 
 struct Library(*mut c_void);
 
@@ -33,77 +35,78 @@ unsafe extern "C" {
 
 impl Library {
     fn open(path: &str) -> Result<Self> {
-        #[cfg(unix)]
-        {
-            ensure!(
-                path.starts_with('/'),
-                "Absolute archive library path required"
-            );
-            let path = CString::new(path)?;
-            // dylib/native.rs::new: hold the library for every loaded symbol.
-            let handle = unsafe { dlopen(path.as_ptr(), 2) };
-            if handle.is_null() {
-                let error = unsafe { dlerror() };
-                anyhow::bail!(
-                    "Archive library: {}",
-                    if error.is_null() {
-                        "load failed".into()
-                    } else {
-                        unsafe { CStr::from_ptr(error) }.to_string_lossy()
-                    }
+        cfg_select! {
+            unix => {
+                ensure!(
+                    path.starts_with('/'),
+                    "Absolute archive library path required"
                 );
+                let path = CString::new(path)?;
+                // dylib/native.rs::new: hold the library for every loaded
+                // symbol.
+                let handle = unsafe { dlopen(path.as_ptr(), 2) };
+                if handle.is_null() {
+                    let error = unsafe { dlerror() };
+                    anyhow::bail!(
+                        "Archive library: {}",
+                        if error.is_null() {
+                            "load failed".into()
+                        } else {
+                            unsafe { CStr::from_ptr(error) }.to_string_lossy()
+                        }
+                    );
+                }
+                Ok(Self(handle))
             }
-            Ok(Self(handle))
-        }
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::LibraryLoader::{
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
-                LoadLibraryExW,
-            };
-            ensure!(
-                crate::process::windows::absolute(path),
-                "Absolute archive library path required"
-            );
-            ensure!(
-                !path.contains('\0'),
-                "Archive library path contains a delimiter"
-            );
-            // LoadLibraryExW requires native separators, including when the
-            // caller's absolute binding uses eDMA's forward-slash spelling.
-            let path: Vec<u16> =
-                path.replace('/', "\\").encode_utf16().chain([0]).collect();
-            // process/windows/sandbox.rs::spawn, with this explicit DLL's
-            // dependencies.
-            let handle = unsafe {
-                LoadLibraryExW(
-                    path.as_ptr(),
-                    ptr::null_mut(),
-                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
-                        | LOAD_LIBRARY_SEARCH_SYSTEM32,
-                )
-            };
-            ensure!(
-                !handle.is_null(),
-                "Archive library load failed: {}",
-                unsafe { windows_sys::Win32::Foundation::GetLastError() }
-            );
-            Ok(Self(handle.cast()))
+            windows => {
+                use windows_sys::Win32::System::LibraryLoader::{
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+                    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+                };
+                ensure!(
+                    crate::process::windows::absolute(path),
+                    "Absolute archive library path required"
+                );
+                ensure!(
+                    !path.contains('\0'),
+                    "Archive library path contains a delimiter"
+                );
+                // LoadLibraryExW requires native separators, including when the
+                // caller's absolute binding uses eDMA's forward-slash spelling.
+                let path: Vec<u16> =
+                    path.replace('/', "\\").encode_utf16().chain([0]).collect();
+                // process/windows/sandbox.rs::spawn, with this explicit DLL's
+                // dependencies.
+                let handle = unsafe {
+                    LoadLibraryExW(
+                        path.as_ptr(),
+                        ptr::null_mut(),
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+                            | LOAD_LIBRARY_SEARCH_SYSTEM32,
+                    )
+                };
+                ensure!(
+                    !handle.is_null(),
+                    "Archive library load failed: {}",
+                    unsafe { windows_sys::Win32::Foundation::GetLastError() }
+                );
+                Ok(Self(handle.cast()))
+            }
         }
     }
 
     unsafe fn function<T: Copy>(&self, name: &CStr) -> Result<T> {
-        #[cfg(unix)]
-        let symbol = unsafe { dlsym(self.0, name.as_ptr()) };
-        #[cfg(windows)]
-        let symbol = unsafe {
-            windows_sys::Win32::System::LibraryLoader::GetProcAddress(
-                self.0.cast(),
-                name.as_ptr().cast(),
-            )
-        }
-        .map(|value| value as *const () as *mut c_void)
-        .unwrap_or(ptr::null_mut());
+        let symbol = cfg_select! {
+            unix => unsafe { dlsym(self.0, name.as_ptr()) },
+            windows => unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                    self.0.cast(),
+                    name.as_ptr().cast(),
+                )
+            }
+            .map(|value| value as *const () as *mut c_void)
+            .unwrap_or(ptr::null_mut()),
+        };
         ensure!(
             !symbol.is_null()
                 && mem::size_of::<T>() == mem::size_of_val(&symbol),
@@ -117,13 +120,14 @@ impl Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        unsafe {
-            dlclose(self.0);
-        }
-        #[cfg(windows)]
-        unsafe {
-            windows_sys::Win32::Foundation::FreeLibrary(self.0.cast());
+        cfg_select! {
+            unix => unsafe {
+                dlclose(self.0);
+            },
+            windows => unsafe {
+                windows_sys::Win32::Foundation::FreeLibrary(self.0.cast());
+            },
+            _ => {}
         }
     }
 }
@@ -149,12 +153,11 @@ pub(crate) struct Api {
 impl Api {
     pub(crate) fn load(path: &str) -> Result<Self> {
         let library = Library::open(path)?;
-        #[cfg(windows)]
-        let (category, locale) = (2, c".UTF8");
-        #[cfg(target_os = "macos")]
-        let (category, locale) = (2, c"en_US.UTF-8");
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let (category, locale) = (0, c"C.UTF-8");
+        let (category, locale) = cfg_select! {
+            windows => (2, c".UTF8"),
+            target_os = "macos" => (2, c"en_US.UTF-8"),
+            _ => (0, c"C.UTF-8"),
+        };
         // Preserve the original UTF-8 filename conversion inside this owned
         // decoder process; the resident controller's locale is untouched.
         ensure!(

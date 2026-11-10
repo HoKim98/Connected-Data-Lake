@@ -14,4 +14,5 @@ workspace = true
 
 [dependencies]
 libc = { workspace = true }
+wasm-direct-core = { workspace = true }
 wasm-direct-service-device-smartssd = { path = "../smartssd", features = ["kernel"] }

@@ -8,11 +8,12 @@
 
 use alloc::vec::Vec;
 
+use serde::{Deserialize, Serialize};
+
 use crate::consts::config::{
     CAP_PCIE, DVSEC_VENDOR_CXL, EXT_ACS, EXT_AER, EXT_DPC, EXT_DSN, EXT_DVSEC,
     EXT_SRIOV,
 };
-use serde::{Deserialize, Serialize};
 
 /// The role a PCI Express capability reports for its function.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

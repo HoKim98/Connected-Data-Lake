@@ -7,6 +7,9 @@ pub(crate) mod display {
     /// Family codes of Xauthority entries.
     pub(crate) const FAMILY_INTERNET: u16 = 0;
     pub(crate) const FAMILY_LOCAL: u16 = 256;
+
+    /// The host name of a unix-domain socket display.
+    pub(crate) const UNIX: &str = "unix";
 }
 
 pub(crate) mod keysym {

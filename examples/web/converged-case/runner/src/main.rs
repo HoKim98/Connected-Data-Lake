@@ -20,7 +20,7 @@ use wasm_direct_core::{
     primitive::{ShortPrimitive, U64Primitive},
 };
 use wasm_direct_example_web::{
-    Client, Request,
+    Client, Method, Request,
     demo::NvmeDemo,
     json::{Value, json},
     respond,
@@ -301,7 +301,11 @@ fn filter_wasm(
                 guest_start.elapsed().as_nanos(),
             ))
         });
-        let _ = guest_side.shutdown(Shutdown::Both);
+        if let Err(error) = guest_side.shutdown(Shutdown::Both) {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to shut the guest socket down: {error}"
+            );
+        }
         let transferred = transfer.join();
         let (copied, instance_ns, guest_start, guest_ns) =
             outcome.map_err(io::Error::other)?;
@@ -355,7 +359,7 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
         return Ok(());
     }
     let (route, query) = req.route.split_once('?').unwrap_or((&req.route, ""));
-    if route == "/api/datasets" && req.method == "GET" {
+    if route == "/api/datasets" && req.method == Some(Method::Get) {
         return send_json(
             &mut stream,
             200,
@@ -363,7 +367,7 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
         );
     }
     if let Some(id) = route.strip_prefix("/api/results/") {
-        if req.method != "GET"
+        if req.method != Some(Method::Get)
             || id.is_empty()
             || !id.bytes().all(|b| b.is_ascii_digit())
         {
@@ -385,15 +389,15 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
             ),
         };
     }
-    if !["/api/query", "/api/input"].contains(&route) {
+    let Some(api) = Api::of(route) else {
         return send_json(&mut stream, 404, json!({"error":"unknown route"}));
-    }
-    let method = if route == "/api/query" { "POST" } else { "GET" };
-    if req.method != method {
+    };
+    let method = api.method();
+    if req.method != Some(method) {
         return send_json(
             &mut stream,
             405,
-            json!({"error":format!("{route} takes {method}")}),
+            json!({"error":format!("{route} takes {}", method.name())}),
         );
     }
     let params: std::collections::BTreeMap<_, _> =
@@ -405,7 +409,7 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
     else {
         return send_json(&mut stream, 404, json!({"error":"unknown dataset"}));
     };
-    if route == "/api/query"
+    if api == Api::Query
         && params.get("operation") != Some(&"literal-ERROR-records")
     {
         return send_json(
@@ -414,7 +418,7 @@ fn serve(mut stream: TcpStream, service: &mut Service<'_>) -> io::Result<()> {
             json!({"error":"the query takes operation literal-ERROR-records"}),
         );
     }
-    if route == "/api/input" {
+    if api == Api::Input {
         return match read(service.source, d) {
             Ok(bytes) => {
                 respond(&mut stream, 200, "application/octet-stream", &bytes)
@@ -571,4 +575,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// A query route of the service.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Api {
+    Query,
+    Input,
+}
+
+impl Api {
+    /// The query route `route` names.
+    fn of(route: &str) -> Option<Self> {
+        match route {
+            "/api/query" => Some(Self::Query),
+            "/api/input" => Some(Self::Input),
+            _ => None,
+        }
+    }
+
+    /// The method the route takes.
+    const fn method(self) -> Method {
+        match self {
+            Self::Query => Method::Post,
+            Self::Input => Method::Get,
+        }
+    }
 }

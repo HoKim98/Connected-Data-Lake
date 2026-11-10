@@ -82,7 +82,11 @@ pub async fn configured(
         let path = arguments
             .first()
             .context("Controller store binding required")?;
-        if arguments.get(1).is_some_and(|value| value == "safe-server") {
+        let operation = arguments
+            .get(1)
+            .map(String::as_str)
+            .and_then(Configured::of);
+        if operation == Some(Configured::SafeServer) {
             anyhow::ensure!(
                 arguments.len() == 3,
                 "Immutable safe-tool binding required"
@@ -95,19 +99,25 @@ pub async fn configured(
                 .await?,
         )?;
         let (_, _, config) = session.store.open().await?;
-        let operation = arguments.get(1).map(String::as_str);
         match operation {
-            Some("discord") => {
+            Some(Configured::Discord) => {
                 discord::run(arguments, directory, scratch, poll).await
             }
             Some(
-                "route" | "retry" | "events" | "route-verify" | "route-update",
+                Configured::Route
+                | Configured::Retry
+                | Configured::Events
+                | Configured::RouteCheck
+                | Configured::RouteUpdate,
             ) => {
                 anyhow::ensure!(
                     arguments.len()
                         == match operation {
-                            Some("retry") => 5,
-                            Some("route-verify" | "route-update") => 4,
+                            Some(Configured::Retry) => 5,
+                            Some(
+                                Configured::RouteCheck
+                                | Configured::RouteUpdate,
+                            ) => 4,
                             _ => 3,
                         },
                     "Journal binding and command arguments required"
@@ -126,7 +136,7 @@ pub async fn configured(
                 let policy = Policy::compile(&config).await?;
                 let journal = Journal::open(fs, &store.subject).await?;
                 match operation {
-                    Some("retry") => {
+                    Some(Configured::Retry) => {
                         // commands::retry: publish before returning the
                         // original scheduled request. Do not deliver here.
                         let request =
@@ -136,7 +146,7 @@ pub async fn configured(
                             "request_id":request.id(),"request":request}))
                         .await
                     }
-                    Some("events") => {
+                    Some(Configured::Events) => {
                         // commands::events retains one JSON event per line.
                         let events = journal.events().await?;
                         fs.flush().await?;
@@ -163,7 +173,7 @@ pub async fn configured(
                         };
                         let mut frames = Frames::new(0);
                         let work = async {
-                            if operation == Some("route-update") {
+                            if operation == Some(Configured::RouteUpdate) {
                                 // The original command guards cwd/src. The
                                 // existing cycle owns validation and checked
                                 // publication to the explicit filesystem.
@@ -185,7 +195,7 @@ pub async fn configured(
                                     .await?;
                                 return line(&report).await;
                             }
-                            if operation == Some("route-verify") {
+                            if operation == Some(Configured::RouteCheck) {
                                 let (report, passed) = verify_routes(
                                     &router,
                                     fs,
@@ -223,7 +233,7 @@ pub async fn configured(
                     }
                 }
             }
-            Some("safe-tool") => {
+            Some(Configured::SafeTool) => {
                 anyhow::ensure!(
                     arguments.len() == 4,
                     "Registered safe process name and typed arguments required"
@@ -251,7 +261,7 @@ pub async fn configured(
                 cleanup?;
                 line(&result?).await
             }
-            Some("mail") => {
+            Some(Configured::Mail) => {
                 anyhow::ensure!(
                     (7..=8).contains(&arguments.len())
                         && arguments[arguments.len() - 2] == "--mail-runtime",
@@ -318,7 +328,7 @@ pub async fn configured(
                 cleanup?;
                 line(&result?).await
             }
-            Some("files" | "file-read") => {
+            Some(Configured::Files | Configured::FileRead) => {
                 // Keep the original directory, role and optional query. The
                 // registered tool appends its explicit native runtime binding.
                 anyhow::ensure!(
@@ -334,9 +344,11 @@ pub async fn configured(
                 );
                 let values = &arguments[..arguments.len() - 2];
                 let operation = match operation {
-                    Some("files") => crate::files::Operation::Catalog {
-                        query: values.get(4).cloned(),
-                    },
+                    Some(Configured::Files) => {
+                        crate::files::Operation::Catalog {
+                            query: values.get(4).cloned(),
+                        }
+                    }
                     _ => {
                         anyhow::ensure!(
                             values.len() == 5,
@@ -381,7 +393,7 @@ pub async fn configured(
                 write(&result?).await?;
                 Ok(())
             }
-            Some("validate") => {
+            Some(Configured::Compile) => {
                 anyhow::ensure!(
                     arguments.len() == 2,
                     "Invalid validate arguments"
@@ -397,7 +409,7 @@ pub async fn configured(
                     "directories":config.directories.len()}))
                 .await
             }
-            Some("registry") => {
+            Some(Configured::Registry) => {
                 anyhow::ensure!(
                     arguments.len() == 3,
                     "Typed registry binding required"
@@ -422,7 +434,7 @@ pub async fn configured(
                 cleanup?;
                 line(&value).await
             }
-            Some("probe") => {
+            Some(Configured::Probe) => {
                 anyhow::ensure!(
                     arguments.len() == 4,
                     "Stage and API path required"
@@ -466,4 +478,46 @@ pub async fn configured(
     }
     .await
     .map_err(failure)
+}
+
+/// A configured command.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Configured {
+    SafeServer,
+    Discord,
+    Route,
+    Retry,
+    Events,
+    RouteCheck,
+    RouteUpdate,
+    SafeTool,
+    Mail,
+    Files,
+    FileRead,
+    Compile,
+    Registry,
+    Probe,
+}
+
+impl Configured {
+    /// The command `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "safe-server" => Some(Self::SafeServer),
+            "discord" => Some(Self::Discord),
+            "route" => Some(Self::Route),
+            "retry" => Some(Self::Retry),
+            "events" => Some(Self::Events),
+            "route-verify" => Some(Self::RouteCheck),
+            "route-update" => Some(Self::RouteUpdate),
+            "safe-tool" => Some(Self::SafeTool),
+            "mail" => Some(Self::Mail),
+            "files" => Some(Self::Files),
+            "file-read" => Some(Self::FileRead),
+            "validate" => Some(Self::Compile),
+            "registry" => Some(Self::Registry),
+            "probe" => Some(Self::Probe),
+            _ => None,
+        }
+    }
 }

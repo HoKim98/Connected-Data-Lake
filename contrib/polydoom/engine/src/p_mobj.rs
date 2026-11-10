@@ -1,26 +1,28 @@
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
+pub use crate::consts::p_mobj::{
+    FLOATSPEED, FRICTION, GRAVITY, ITEMQUESIZE, MAXMOVE, MTF_AMBUSH,
+    ONCEILINGZ, ONFLOORZ, STOPSPEED,
+};
 use crate::d_mode::SkillType;
 use crate::d_player::CheatFlags;
-use crate::enum_array::EnumArray;
-use crate::index::ToIndex;
-use crate::m_bbox::BBox;
-use crate::m_bbox::BoxIndex;
-use crate::raw_enum::raw_enum;
-
+pub use crate::d_player::{PlayerId, PlayerState};
 use crate::doomdef::MAXPLAYERS;
 use crate::doomdef::TICRATE;
+use crate::enum_array::EnumArray;
 use crate::g_game::player_reborn;
 use crate::game_state::GameState;
 use crate::hu_stuff::hu_start;
 use crate::i_system::error;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
+use crate::index::ToIndex;
 use crate::info::StateId;
+use crate::m_bbox::BBox;
+use crate::m_bbox::BoxIndex;
 use crate::m_fixed::FRACUNIT;
 use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
-
 use crate::p_ceilng::CeilingId;
 use crate::p_doors::DoorId;
 use crate::p_enemy::MELEERANGE;
@@ -46,17 +48,12 @@ use crate::p_tick::remove_thinker;
 use crate::p_user::VIEWHEIGHT;
 use crate::r_main::point_in_subsector;
 use crate::r_main::point_to_angle2;
+use crate::raw_enum::raw_enum;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::s_sound::s_stop_sound;
 use crate::sounds::SfxName;
 use crate::st_stuff::st_start;
-
-pub use crate::consts::p_mobj::{
-    FLOATSPEED, FRICTION, GRAVITY, ITEMQUESIZE, MAXMOVE, MTF_AMBUSH,
-    ONCEILINGZ, ONFLOORZ, STOPSPEED,
-};
-pub use crate::d_player::{PlayerId, PlayerState};
 use crate::tables::ANG45;
 use crate::tables::Angle;
 use crate::tables::fine_cosine;

@@ -32,15 +32,15 @@ pub(super) struct Block {
 impl Block {
     pub async fn open(resource: &Resource, read_only: bool) -> Result<Self> {
         let details = &resource.details;
-        #[cfg(windows)]
-        let path = PathBuf::try_from(format!(
-            "\\\\.\\PhysicalDrive{}",
-            details["Number"].as_u64().ok_or(ErrorKind::InvalidData)?
-        ))?;
-        #[cfg(not(windows))]
-        let path = PathBuf::try_from(
-            details["path"].as_str().ok_or(ErrorKind::InvalidData)?,
-        )?;
+        let path = cfg_select! {
+            windows => PathBuf::try_from(format!(
+                "\\\\.\\PhysicalDrive{}",
+                details["Number"].as_u64().ok_or(ErrorKind::InvalidData)?
+            ))?,
+            _ => PathBuf::try_from(
+                details["path"].as_str().ok_or(ErrorKind::InvalidData)?,
+            )?,
+        };
         let number = |name: &str| {
             details[name]
                 .as_u64()

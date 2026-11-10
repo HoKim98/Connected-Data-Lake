@@ -19,7 +19,7 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     let cdl = ConnectedDataLake::login(&handle).await?;
 
     // Call
-    let _ = cdl.create_target_bucket().await?;
+    cdl.create_target_bucket().await?;
 
     // Return
     handle.ok().await?.send().await

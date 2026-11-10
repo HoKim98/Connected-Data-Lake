@@ -6,10 +6,11 @@
 //! ticks follows. One tick is 1/140 s. `mus2mid.c` translates this into a MIDI
 //! file for `SDL_mixer`; the OPL driver here works from the events directly.
 
+use alloc::vec::Vec;
+
 use crate::consts::mus::{HEADER_ID, HEADER_LEN};
 pub use crate::consts::mus::{PERCUSSION_CHANNEL, TICKS_PER_SECOND};
 use crate::le::le_u16;
-use alloc::vec::Vec;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Event {

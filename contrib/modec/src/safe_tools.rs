@@ -1,6 +1,7 @@
 //! The original role-bound JSON-RPC tool server over eDMA input and output.
 
 use alloc::{string::ToString, vec::Vec};
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,8 +40,8 @@ pub async fn dispatch(
     }
 
     // Dispatch
-    let result = match message["method"].as_str() {
-        Some("initialize") => Ok(json!({
+    let result = match message["method"].as_str().and_then(Method::of) {
+        Some(Method::Initialize) => Ok(json!({
             "protocolVersion":"2025-06-18",
             "capabilities":{"tools":{"listChanged":false}},
             "serverInfo":{
@@ -48,11 +49,11 @@ pub async fn dispatch(
                 "version":env!("CARGO_PKG_VERSION"),
             },
         })),
-        Some("ping") => Ok(json!({})),
-        Some("tools/list") => tools(policy, binding)
+        Some(Method::Ping) => Ok(json!({})),
+        Some(Method::ToolsList) => tools(policy, binding)
             .await
             .map(|tools| json!({"tools":tools})),
-        Some("tools/call") => {
+        Some(Method::ToolsCall) => {
             let call = async {
                 let name = message["params"]["name"]
                     .as_str()
@@ -238,6 +239,28 @@ impl Frames {
                 self.search = 0;
                 return Ok(Some(core::mem::take(&mut self.bytes)));
             }
+        }
+    }
+}
+
+/// A JSON-RPC method the safe tools answer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Method {
+    Initialize,
+    Ping,
+    ToolsList,
+    ToolsCall,
+}
+
+impl Method {
+    /// The method `name` names.
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "initialize" => Some(Self::Initialize),
+            "ping" => Some(Self::Ping),
+            "tools/list" => Some(Self::ToolsList),
+            "tools/call" => Some(Self::ToolsCall),
+            _ => None,
         }
     }
 }

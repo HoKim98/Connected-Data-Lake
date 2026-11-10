@@ -25,7 +25,7 @@ use wasm_direct_example_placement_online_guest::{
     scenario::Scenario,
 };
 
-use crate::{
+use self::{
     analyze::Policy,
     bench::Launcher,
     consts::{

@@ -1,5 +1,13 @@
 //! Every constant this crate defines.
 
+#[cfg(target_os = "linux")]
+pub(crate) const SHUT_RDWR: i32 = 2;
+
+#[cfg(target_os = "linux")]
+const _: () = const {
+    assert!(SHUT_RDWR == ::libc::SHUT_RDWR);
+};
+
 pub(crate) mod websocket {
     // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
     // 휘발되도록 보장되어야 한다."
@@ -9,11 +17,11 @@ pub(crate) mod websocket {
     pub(crate) const READ_SIZE: u64 = 16 << 10;
     pub(crate) const KEY_UPDATE: &[u8] = &[24, 0, 0, 1, 0];
     pub(crate) const NO_RENEGOTIATION: &[u8] = &[1, 100];
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) const REQUESTS: i32 = 32;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) const REPLIES: i32 = 1;
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) const COMPLETION_END_BYTES: u64 = 1;
 }
 

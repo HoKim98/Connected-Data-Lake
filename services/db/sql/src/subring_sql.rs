@@ -1,6 +1,6 @@
-use crate::{Engine, SqlError, StatementResult, Value, query::RingContext};
 use alloc::{borrow::Cow, format, rc::Rc, vec::Vec};
 use core::any::Any;
+
 use portable_atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
@@ -18,6 +18,7 @@ pub(crate) use crate::consts::subring_sql::{BELL, SIGNAL_ACK, SIGNAL_STATE};
 pub(crate) use crate::consts::subring_sql::{
     SIGNAL_CALLS, SIGNAL_HOLDS, SIGNAL_PUBLISHED,
 };
+use crate::{Engine, SqlError, StatementResult, Value, query::RingContext};
 
 pub(crate) fn signal_base(files: usize) -> usize {
     FILE_TABLE + files * FILE_WORDS
@@ -389,10 +390,8 @@ pub(crate) fn execute(
 
 #[cfg(feature = "guest")]
 mod guest {
-    use super::*;
-    use crate::subring::{SubRing, Transfer};
-    use crate::subring_device::{self as accelerator, ComparisonDevice};
     use core::ptr;
+
     use portable_atomic::Ordering;
     use wasm_direct_core::{
         error::{bail, error},
@@ -400,6 +399,11 @@ mod guest {
         future::yield_now,
         result::Result,
     };
+
+    use crate::subring::{SubRing, Transfer};
+    use crate::subring_device::{self as accelerator, ComparisonDevice};
+
+    use super::*;
 
     /// Executes SQL directly from a host-mapped arena in this guest's memory.
     /// The caller retains this exclusively allocated window through completion.

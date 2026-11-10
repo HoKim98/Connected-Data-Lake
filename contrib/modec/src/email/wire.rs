@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::Cell;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -19,6 +20,8 @@ use wasm_direct_tls::{Halt, Request};
 use crate::{network, sync::Signal};
 
 const CORE: &str = "urn:ietf:params:jmap:core";
+/// The method name of a response that reports a method error.
+const ERROR: &str = "error";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
 const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 
@@ -52,6 +55,23 @@ pub struct Client {
 pub enum Creation {
     Created(String),
     Rejected(String),
+}
+
+/// The type of the mail objects a method reads or writes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Email,
+    EmailSubmission,
+}
+
+impl Kind {
+    /// The type name of the objects.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Email => "Email",
+            Self::EmailSubmission => "EmailSubmission",
+        }
+    }
 }
 
 pub struct Page {
@@ -131,7 +151,6 @@ impl Client {
     pub async fn open(binding: Binding, credential: String) -> Result<Self> {
         Self::open_at(binding, credential, Vec::new()).await
     }
-
 
     async fn open_at(
         binding: Binding,
@@ -345,7 +364,7 @@ impl Client {
             // EmailSubmission/set may return an implicit Email/set result
             // with the same invocation id; match both id and method.
             let mut matches = responses.iter().filter(|row| {
-                row[2] == id && (row[0] == *method || row[0] == "error")
+                row[2] == id && (row[0] == *method || row[0] == ERROR)
             });
             let row = matches.next().ok_or_else(|| {
                 error!(InvalidData, "mail response does not match its request")
@@ -353,7 +372,7 @@ impl Client {
             if matches.next().is_some() {
                 bail!(InvalidData, "mail response repeats an invocation");
             }
-            if row[0] == "error" {
+            if row[0] == ERROR {
                 bail!(Other, "mail method error {}", field(&row[1], "type")?);
             }
             if row[1]["accountId"] != self.account {
@@ -366,7 +385,7 @@ impl Client {
 
     pub async fn query(
         &self,
-        kind: &str,
+        kind: Kind,
         filter: Value,
         position: usize,
         limit: usize,
@@ -376,7 +395,7 @@ impl Client {
 
     pub async fn query_page(
         &self,
-        kind: &str,
+        kind: Kind,
         filter: Value,
         position: usize,
         limit: usize,
@@ -385,11 +404,13 @@ impl Client {
             "accountId":self.account,"filter":filter,
             "position":position,"limit":limit,
         });
-        if kind == "Email" {
+        if kind == Kind::Email {
             arguments["sort"] =
                 json!([{"property":"receivedAt","isAscending":true}]);
         }
-        let value = self.call(&format!("{kind}/query"), arguments).await?;
+        let value = self
+            .call(&format!("{}/query", kind.name()), arguments)
+            .await?;
         let ids: Vec<String> = list(&value, "ids")?
             .iter()
             .map(|id| {
@@ -415,9 +436,9 @@ impl Client {
         })
     }
 
-    pub async fn get(&self, kind: &str, id: &str) -> Result<Value> {
+    pub async fn get(&self, kind: Kind, id: &str) -> Result<Value> {
         let mut arguments = json!({"accountId":self.account,"ids":[id]});
-        if kind == "Email" {
+        if kind == Kind::Email {
             arguments["properties"] = json!([
                 "id",
                 "threadId",
@@ -440,7 +461,9 @@ impl Client {
             arguments["fetchAllBodyValues"] = true.into();
             arguments["maxBodyValueBytes"] = self.binding.maximum_bytes.into();
         }
-        let value = self.call(&format!("{kind}/get"), arguments).await?;
+        let value = self
+            .call(&format!("{}/get", kind.name()), arguments)
+            .await?;
         let rows = list(&value, "list")?;
         let missing = list(&value, "notFound")?;
         if rows.is_empty() && missing.len() == 1 && missing[0] == id {
@@ -452,11 +475,11 @@ impl Client {
         Ok(rows[0].clone())
     }
 
-    pub async fn create(&self, kind: &str, value: Value) -> Result<Creation> {
+    pub async fn create(&self, kind: Kind, value: Value) -> Result<Creation> {
         let mut arguments = json!({
             "accountId":self.account,"create":{"message":value},
         });
-        if kind == "EmailSubmission" {
+        if kind == Kind::EmailSubmission {
             arguments["onSuccessUpdateEmail"] = json!({
                 "#message":{
                     "mailboxIds":{self.sent.clone():true},
@@ -464,7 +487,9 @@ impl Client {
                 },
             });
         }
-        let result = self.call(&format!("{kind}/set"), arguments).await?;
+        let result = self
+            .call(&format!("{}/set", kind.name()), arguments)
+            .await?;
         if !result["notCreated"]["message"].is_null() {
             return Ok(Creation::Rejected(
                 field(&result["notCreated"]["message"], "type")?.into(),

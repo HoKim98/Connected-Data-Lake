@@ -7,13 +7,14 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use anyhow::{Context, Result, ensure};
 use core::{
     cell::{Cell, RefCell},
     pin::pin,
     sync::atomic::AtomicBool,
     time::Duration,
 };
+
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use wasm_direct_core::{
     builtins,
@@ -325,7 +326,11 @@ impl<P: Port> Device<P> {
                                 json!({"command":command,"response":response})
                             })
                             .map_err(|error| error.to_string());
-                        let _ = reply.send(result);
+                        if reply.send(result).is_err() {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer a device request"
+                            );
+                        }
                     }
                     Ok(Job::Send(number, text, reply)) => {
                         let result = modem
@@ -336,7 +341,11 @@ impl<P: Port> Device<P> {
                                 json!({"modem_response":response})
                             })
                             .map_err(|error| error.to_string());
-                        let _ = reply.send(result);
+                        if reply.send(result).is_err() {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to answer a device request"
+                            );
+                        }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Closed) => return Ok(()),

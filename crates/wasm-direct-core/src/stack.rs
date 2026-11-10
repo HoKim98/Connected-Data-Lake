@@ -1,11 +1,14 @@
-#[cfg(all(feature = "sys", unix))]
-use crate::error::{Error, bail};
 use crate::result::Result;
+#[cfg(all(feature = "sys", unix))]
+use crate::{
+    consts,
+    error::{Error, bail},
+};
 
 pub const STACK_ALIGN_EXP: usize =
     cfg_select! {
         target_family = "wasm" => 4, // 16
-        any(target_arch = "x86_64", target_arch = "aarch64") => 4, // 16
+        any(target_arch = "aarch64", target_arch = "x86_64") => 4, // 16
         target_arch = "x86" => 2, // 4
         _ => match option_env!("STACK_ALIGN_EXP") {
             None | Some("4") => 4, // 16
@@ -45,7 +48,7 @@ pub fn stack_bytes() -> Result<Option<usize>> {
             // SAFETY: the call fills the whole structure or answers a failure,
             // and the resource is one this platform defines.
             let answered = unsafe {
-                ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr())
+                ::libc::getrlimit(consts::RLIMIT_STACK, limit.as_mut_ptr())
             };
             if answered != 0 {
                 return Err(Error::last_os_error());
@@ -53,7 +56,7 @@ pub fn stack_bytes() -> Result<Option<usize>> {
             // SAFETY: the call answered success, which is what fills the
             // structure.
             let limit = unsafe { limit.assume_init() };
-            if limit.rlim_cur == ::libc::RLIM_INFINITY {
+            if limit.rlim_cur == consts::RLIM_INFINITY {
                 return Ok(None);
             }
             match usize::try_from(limit.rlim_cur) {
@@ -81,7 +84,7 @@ pub fn stack_bytes_upper() -> Result<Option<usize>> {
             // SAFETY: the call fills the whole structure or answers a failure,
             // and the resource is one this platform defines.
             let answered = unsafe {
-                ::libc::getrlimit(::libc::RLIMIT_STACK, limit.as_mut_ptr())
+                ::libc::getrlimit(consts::RLIMIT_STACK, limit.as_mut_ptr())
             };
             if answered != 0 {
                 return Err(Error::last_os_error());
@@ -89,7 +92,7 @@ pub fn stack_bytes_upper() -> Result<Option<usize>> {
             // SAFETY: the call answered success, which is what fills the
             // structure.
             let limit = unsafe { limit.assume_init() };
-            if limit.rlim_max == ::libc::RLIM_INFINITY {
+            if limit.rlim_max == consts::RLIM_INFINITY {
                 return Ok(None);
             }
             match usize::try_from(limit.rlim_max) {

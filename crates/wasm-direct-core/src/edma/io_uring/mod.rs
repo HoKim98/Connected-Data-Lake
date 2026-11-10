@@ -20,6 +20,7 @@ use slab::Slab;
 #[cfg(feature = "builtins-socket")]
 use crate::edma::result::IntoReturn;
 use crate::{
+    edma::blocking::consts,
     error::{Error, bail},
     link_builtins,
     primitive::{ShortPrimitive, U64Primitive},
@@ -165,10 +166,7 @@ impl LocalSubmissionQueue {
 
         // abort
         let ret = entry.result();
-        if ret == -125 {
-            const {
-                assert!(125 == ::libc::ECANCELED);
-            }
+        if ret == -consts::ECANCELED {
             // wake
             task.work_id.wake();
 
@@ -199,7 +197,11 @@ impl LocalSubmissionQueue {
         let len = (sq.capacity() - sq.len()).min(self.queue.len());
         for entry in self.queue.drain(..len) {
             // SAFETY: Valid submission queue size
-            let _ = unsafe { sq.push(&entry) };
+            if let Err(error) = unsafe { sq.push(&entry) } {
+                crate::tracing::warn!(
+                    "failed to push an io-uring entry: {error}"
+                );
+            }
         }
     }
 
@@ -218,7 +220,7 @@ impl LocalSubmissionQueue {
         let key = key.to_usize();
         let task = match self.tasks.get_mut(key) {
             Some(task) => task,
-            None => return Poll::Ready(-::libc::EEXIST),
+            None => return Poll::Ready(-consts::EEXIST),
         };
 
         // validate
@@ -448,10 +450,9 @@ impl LocalIoUring {
 
         // Submit
         if let Err(error) = self.rt.submit_and_wait(want) {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("failed to submit io-uring entries: {error}");
-            #[cfg(not(feature = "tracing"))]
-            crate::error::unsaid_error(error);
+            crate::tracing::error!(
+                "failed to submit io-uring entries: {error}"
+            );
 
             // retry
             cx.waker().wake_by_ref();

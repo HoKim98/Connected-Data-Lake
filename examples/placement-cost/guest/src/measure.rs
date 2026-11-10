@@ -130,7 +130,6 @@ mod run {
 
     use wasm_direct_core::{builtins, primitive::U64Primitive, result::Result};
 
-    use super::{Cycle, Movement, Request};
     use crate::{
         consts::measure::{ANSWER, DELTA, SNAPSHOT},
         engine::{Joined, State, Summary},
@@ -139,6 +138,8 @@ mod run {
         snapshot,
         workload::Dimensions,
     };
+
+    use super::{Cycle, Movement, Request};
 
     /// Laps of the host clock.
     struct Clock {

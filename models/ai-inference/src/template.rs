@@ -16,12 +16,13 @@ use core::convert::Infallible;
 
 use wasm_direct_core::math::op::View;
 
+use crate::{error::Rejection, request::Chat, tokenizer::Tokenizer};
+
 pub use self::{
     chat::{ChatMl, ChatMlReader},
     harmony::{Harmony, HarmonyGrammar, HarmonyReader},
     llama::Llama3,
 };
-use crate::{error::Rejection, request::Chat, tokenizer::Tokenizer};
 
 /// One chat template.
 pub trait Template: Sync + 'static {

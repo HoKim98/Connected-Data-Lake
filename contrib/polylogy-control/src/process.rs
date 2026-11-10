@@ -90,7 +90,11 @@ pub async fn uuid() -> Result<String> {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        let _ = write!(text, "{byte:02x}");
+        if let Err(error) = write!(text, "{byte:02x}") {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to format a byte: {error}"
+            );
+        }
     }
     Ok(text)
 }
@@ -201,8 +205,16 @@ pub async fn run(config: &Config, tool: &str, args: &[&str]) -> Result<Exit> {
         u64::try_from(now_ms().await?.saturating_sub(start)).unwrap_or(0);
     let stdout = attr::read(&spawned.stdout).await.unwrap_or_default();
     let stderr = attr::read(&spawned.stderr).await.unwrap_or_default();
-    let _ = attr::unlink(&spawned.stdout).await;
-    let _ = attr::unlink(&spawned.stderr).await;
+    if let Err(error) = attr::unlink(&spawned.stdout).await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to remove the standard output file: {error}"
+        );
+    }
+    if let Err(error) = attr::unlink(&spawned.stderr).await {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to remove the standard error file: {error}"
+        );
+    }
     Ok(Exit {
         program,
         args: args.iter().map(|arg| String::from(*arg)).collect(),

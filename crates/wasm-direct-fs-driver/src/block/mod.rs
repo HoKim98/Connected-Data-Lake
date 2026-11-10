@@ -39,33 +39,36 @@ pub async fn run(
             bail!(InvalidInput, "NVMe queues name different namespaces");
         }
     }
-    #[cfg(target_os = "linux")]
-    return linux::run(
-        runtime,
-        root,
-        mountpoint,
-        control,
-        read_only,
-        connections,
-        namespace,
-    )
-    .await;
-    #[cfg(windows)]
-    return windows::run(
-        runtime,
-        root,
-        mountpoint,
-        control,
-        read_only,
-        connections,
-        namespace,
-        owner,
-    )
-    .await;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (runtime, root, mountpoint, control, read_only, connections);
-        bail!(Unsupported, "macOS NVMe mount frontend");
+    cfg_select! {
+        target_os = "linux" => {
+            linux::run(
+                runtime,
+                root,
+                mountpoint,
+                control,
+                read_only,
+                connections,
+                namespace,
+            )
+            .await
+        }
+        windows => {
+            windows::run(
+                runtime,
+                root,
+                mountpoint,
+                control,
+                read_only,
+                connections,
+                namespace,
+                owner,
+            )
+            .await
+        }
+        target_os = "macos" => {{
+            let _ = (runtime, root, mountpoint, control, read_only, connections);
+            bail!(Unsupported, "macOS NVMe mount frontend")
+        }}
     }
 }
 

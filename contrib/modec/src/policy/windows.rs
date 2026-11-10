@@ -4,6 +4,7 @@
 
 use alloc::{string::String, vec, vec::Vec};
 use core::ptr;
+
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,

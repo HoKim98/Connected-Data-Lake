@@ -4,12 +4,13 @@
 //! QEMU retains ownership of requests, scatter lists, and QOM objects. Each
 //! synchronous endpoint call borrows its payload through a scoped DMA owner.
 
+use std::{mem, ptr};
+
 use crate::{ffi, INVALID_FIELD, NAMESPACES};
 use ffi::{
     DeviceState, NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest, NvmeResetType,
     NvmeSg,
 };
-use std::{mem, ptr};
 
 const INVALID_NSID: u16 = 0xb | (1 << 14);
 const DATA_ERROR: u16 = 4 | (1 << 14);

@@ -42,8 +42,8 @@ pub fn header(stream: &mut TcpStream) -> io::Result<String> {
 
 /// One HTTP request line and its header fields.
 pub struct Request {
-    /// Request method.
-    pub method: String,
+    /// Request method; `None` names a method outside GET and POST.
+    pub method: Option<Method>,
     /// Request target.
     pub route: String,
     /// Header fields keyed by their lowercase names.
@@ -76,7 +76,7 @@ impl Request {
             }
         }
         Ok(Self {
-            method: first[0].into(),
+            method: Method::of(first[0]),
             route: first[1].into(),
             fields,
         })
@@ -112,7 +112,7 @@ impl Request {
             .fields
             .get("sec-websocket-key")
             .ok_or_else(|| invalid("missing WebSocket key"))?;
-        if self.method != "GET"
+        if self.method != Some(Method::Get)
             || !has("connection", "upgrade")
             || !has("upgrade", "websocket")
             || self.fields.get("sec-websocket-version").map(String::as_str)
@@ -168,7 +168,7 @@ pub fn asset(
     } else {
         request.route.trim_start_matches('/')
     };
-    if request.method != "GET" || !names.contains(&route) {
+    if request.method != Some(Method::Get) || !names.contains(&route) {
         return Ok(false);
     }
     let data = std::fs::read(root.join(route))?;
@@ -359,7 +359,37 @@ impl Drop for Client {
     /// frame back.
     fn drop(&mut self) {
         if send(&mut self.stream, 8, &1000u16.to_be_bytes(), true).is_ok() {
-            let _ = receive(&mut self.stream, false, 125);
+            if let Err(error) = receive(&mut self.stream, false, 125) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to receive the closing frame: {error}"
+                );
+            }
+        }
+    }
+}
+
+/// A request method the web examples serve.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+impl Method {
+    /// The method of a request line token.
+    pub fn of(text: &str) -> Option<Self> {
+        match text {
+            "GET" => Some(Self::Get),
+            "POST" => Some(Self::Post),
+            _ => None,
+        }
+    }
+
+    /// The text of the method.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
         }
     }
 }

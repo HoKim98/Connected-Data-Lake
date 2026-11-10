@@ -39,7 +39,7 @@ use wasm_direct_core::{
     zerocopy::{FromBytes, IntoBytes},
 };
 
-use crate::consts::{
+use self::consts::{
     BUFFER_CHUNK_SIZE, BUFFER_QUEUE_SIZE, CONTROLLER_CHUNK, DMA_BUFFER_SIZE,
     ELEMENT_QUEUE_BUFFER_SIZE, ELEMENT_QUEUE_SIZE, NVME_READ_ADDRESS,
 };

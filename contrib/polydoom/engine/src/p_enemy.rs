@@ -1,15 +1,16 @@
+pub use crate::consts::p_enemy::{
+    FATSPREAD, MELEERANGE, MISSILERANGE, SKULLSPEED, TRACEANGLE,
+};
 use crate::d_mode::GameMode;
 use crate::d_mode::SkillType;
+use crate::d_player::PlayerId;
 use crate::doomstat::DoomstatState;
 use crate::g_game::GGameState;
-use crate::index::ToIndex;
-use crate::p_mobj::LineFlags;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::PMobjState;
-
-use crate::d_player::PlayerId;
 use crate::g_game::exit_level;
+use crate::game_state::GameState;
 use crate::i_system::error;
+use crate::index::ToIndex;
+use crate::m_fixed::FRACUNIT;
 use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
@@ -29,43 +30,35 @@ use crate::p_maputl::block_things_iterator;
 use crate::p_maputl::line_opening;
 use crate::p_maputl::set_thing_position;
 use crate::p_maputl::unset_thing_position;
+use crate::p_mobj::FLOATSPEED;
+use crate::p_mobj::LineFlags;
+use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
 use crate::p_mobj::MobjType;
+use crate::p_mobj::PMobjState;
+use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;
 use crate::p_mobj::set_mobj_state;
 use crate::p_mobj::spawn_missile;
-
 use crate::p_mobj::spawn_mobj;
-
 use crate::p_mobj::spawn_puff;
 use crate::p_mobj::subst_null_mobj;
-
+use crate::p_pspr::re_fire;
 use crate::p_setup::LineId;
 use crate::p_setup::SectorId;
 use crate::p_sight::check_sight;
 use crate::p_switch::use_special_line;
 use crate::p_tick::mobj_thinker_ids;
-
 use crate::r_main::point_to_angle2;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
-use crate::tables::Angle;
-use crate::tables::fine_cosine;
-use crate::tables::fine_sine;
-
-use crate::game_state::GameState;
-use crate::m_fixed::FRACUNIT;
-use crate::p_mobj::FLOATSPEED;
-use crate::p_mobj::StateNum;
-use crate::p_pspr::re_fire;
-
-pub use crate::consts::p_enemy::{
-    FATSPREAD, MELEERANGE, MISSILERANGE, SKULLSPEED, TRACEANGLE,
-};
 use crate::tables::ANG90;
 use crate::tables::ANG180;
 use crate::tables::ANG270;
+use crate::tables::Angle;
+use crate::tables::fine_cosine;
+use crate::tables::fine_sine;
 
 #[derive(Default)]
 pub struct PEnemyState {

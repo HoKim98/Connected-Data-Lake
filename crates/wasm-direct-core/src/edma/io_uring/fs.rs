@@ -4,6 +4,7 @@ use io_uring::{opcode, types};
 
 use crate::{
     builtins::pipe::Pipe,
+    edma::blocking::consts,
     edma::blocking::fs::{dirfd, statx_flags, statx_mask, validate_path},
     fd::RawFd,
     fs::{FILE_MODE, File, FileMetadata, FileOptions},
@@ -81,8 +82,8 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
         // Call
         let dirfd = types::Fd(dirfd());
         let pathname = path.as_ptr();
-        let flags = options.flags() | ::libc::O_CLOEXEC;
-        if flags & ::libc::O_CREAT == ::libc::O_CREAT {
+        let flags = options.flags() | consts::O_CLOEXEC;
+        if flags & consts::O_CREAT == consts::O_CREAT {
             let how = types::OpenHow::new()
                 .flags(i64::from(flags).cast_unsigned())
                 .mode(const { FILE_MODE.into() });
@@ -90,7 +91,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
             super::try_block_on(entry).await
         } else {
             // `O_NOATIME` belongs to the file owner
-            let flags = flags & !::libc::O_NOATIME;
+            let flags = flags & !consts::O_NOATIME;
             let entry =
                 opcode::OpenAt::new(dirfd, pathname).flags(flags).build();
             super::try_block_on(entry).await
@@ -115,7 +116,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
         // Call
         let dirfd = types::Fd(fd);
         let pathname = c"".as_ptr();
-        let flags = statx_flags() | ::libc::AT_EMPTY_PATH;
+        let flags = statx_flags() | consts::AT_EMPTY_PATH;
         let mask = statx_mask();
         let mut statx = mem::MaybeUninit::<::libc::statx>::uninit();
         let statxbuf = statx.as_mut_ptr().cast::<types::statx>();
@@ -127,7 +128,11 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
             Ok(ret) => ret,
             Err(error) => {
                 // Close
-                let _ = self.close(fd).await;
+                if let Err(error) = self.close(fd).await {
+                    crate::tracing::warn!(
+                        "failed to close a descriptor: {error}"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -200,7 +205,7 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
         let dirfd = types::Fd(dirfd());
         let pathname = path.as_ptr();
         let entry = opcode::UnlinkAt::new(dirfd, pathname)
-            .flags(::libc::AT_REMOVEDIR)
+            .flags(consts::AT_REMOVEDIR)
             .build();
         let ret = super::try_block_on(entry).await?;
         debug_assert_eq!(ret, 0); // SUCCESS

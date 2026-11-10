@@ -7,6 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cmp::Ordering;
+
 use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
 
 use crate::model::{
@@ -3271,14 +3272,20 @@ fn aggregate_select_inner(
             }) => {
                 let name = name.to_ascii_uppercase();
                 if !matches!(
-                    name.as_str(),
-                    "COUNT" | "SUM" | "AVG" | "MIN" | "MAX"
+                    Function::of(&name),
+                    Some(
+                        Function::Count
+                            | Function::Sum
+                            | Function::Avg
+                            | Function::Min
+                            | Function::Max
+                    )
                 ) || args.len() != 1
                 {
                     return Ok(None);
                 }
                 let argument = match &args[0] {
-                    Expr::Wildcard if name == "COUNT" => None,
+                    Expr::Wildcard if name == Function::Count.name() => None,
                     Expr::Wildcard | Expr::QualifiedWildcard(_) => {
                         return Ok(None);
                     }
@@ -3298,7 +3305,7 @@ fn aggregate_select_inner(
     if aggregates == 0 && grouped_columns.is_empty() {
         return Ok(None);
     }
-    if streamed.is_none() && graphed.is_none() && grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == "COUNT")) {
+    if streamed.is_none() && graphed.is_none() && grouped_columns.is_empty() && select.selection.is_none() && projection.iter().all(|item| matches!(item, AggregateProjection::Aggregate { name, argument: None } if name == Function::Count.name())) {
         let count = i64::try_from(rows.len()).map_err(|_| overflow())?;
         return Ok(Some(Relation { fields, rows: vec![vec![Value::Int(count); projection.len()]] }));
     }
@@ -3776,21 +3783,49 @@ fn slice_relation(
 
 fn function_arity(name: &str, count: usize) -> SqlResult<()> {
     let name = name.to_ascii_uppercase();
-    let valid = match name.as_str() {
-        "CURRENT_DATE" | "CURRENT_TIME" | "CURRENT_TIMESTAMP"
-        | "CURRENT_USER" | "SESSION_USER" | "SYSTEM_USER" | "USER"
-        | "CURRENT_CATALOG" | "CURRENT_SCHEMA" => count == 0,
-        "COALESCE" | "GREATEST" | "LEAST" | "CONCAT" => count >= 1,
-        "CONCAT_WS" => count >= 2,
-        "NULLIF" | "MOD" | "POWER" | "POSITION" | "STRPOS" | "LEFT"
-        | "RIGHT" | "REPEAT" | "EXTRACT" | "STRING_AGG" | "LISTAGG" => {
-            count == 2
+    let valid = match Function::of(&name) {
+        Some(
+            Function::CurrentDate
+            | Function::CurrentTime
+            | Function::CurrentTimestamp
+            | Function::CurrentUser
+            | Function::SessionUser
+            | Function::SystemUser
+            | Function::User
+            | Function::CurrentCatalog
+            | Function::CurrentSchema,
+        ) => count == 0,
+        Some(
+            Function::Coalesce
+            | Function::Greatest
+            | Function::Least
+            | Function::Concat,
+        ) => count >= 1,
+        Some(Function::ConcatWs) => count >= 2,
+        Some(
+            Function::Nullif
+            | Function::Mod
+            | Function::Power
+            | Function::Position
+            | Function::Strpos
+            | Function::Left
+            | Function::Right
+            | Function::Repeat
+            | Function::Extract
+            | Function::StringAgg
+            | Function::Listagg,
+        ) => count == 2,
+        Some(Function::Substring | Function::Substr) => {
+            count == 2 || count == 3
         }
-        "SUBSTRING" | "SUBSTR" => count == 2 || count == 3,
-        "ROUND" | "TRUNC" | "TRIM" | "LTRIM" | "RTRIM" => {
-            count == 1 || count == 2
-        }
-        "REPLACE" => count == 3,
+        Some(
+            Function::Round
+            | Function::Trunc
+            | Function::Trim
+            | Function::Ltrim
+            | Function::Rtrim,
+        ) => count == 1 || count == 2,
+        Some(Function::Replace) => count == 3,
         _ => count == 1,
     };
     if valid {
@@ -4391,7 +4426,7 @@ fn aggregate(
     })?;
     let name = name.to_ascii_uppercase();
     let star = args.len() == 1 && matches!(args[0], Expr::Wildcard);
-    if star && (name != "COUNT" || distinct) {
+    if star && (name != Function::Count.name() || distinct) {
         return Err(err("42601", "Wildcard aggregate requires COUNT(*)"));
     }
     let mut values = Vec::new();
@@ -4423,7 +4458,7 @@ fn aggregate(
     if distinct {
         values = unique_rows(values)?;
     }
-    if name == "COUNT" {
+    if name == Function::Count.name() {
         return i64::try_from(values.len())
             .map(Value::Int)
             .map_err(|_| overflow());
@@ -4431,9 +4466,9 @@ fn aggregate(
     if values.is_empty() {
         return Ok(Value::Null);
     }
-    match name.as_str() {
-        "SUM" | "AVG" => {
-            let average = name == "AVG";
+    match Function::of(&name) {
+        Some(Function::Sum | Function::Avg) => {
+            let average = name == Function::Avg.name();
             let mut total = if average && matches!(values[0][0], Value::Int(_))
             {
                 Value::Decimal {
@@ -4471,21 +4506,21 @@ fn aggregate(
                 }
             }
         }
-        "MIN" | "MAX" => {
+        Some(Function::Min | Function::Max) => {
             let mut chosen = values[0][0].clone();
             for row in values.iter().skip(1) {
                 let ordering = compare_values(&row[0], &chosen)?
                     .unwrap_or(Ordering::Equal);
-                if (name == "MIN" && ordering.is_lt())
-                    || (name == "MAX" && ordering.is_gt())
+                if (name == Function::Min.name() && ordering.is_lt())
+                    || (name == Function::Max.name() && ordering.is_gt())
                 {
                     chosen = row[0].clone();
                 }
             }
             Ok(chosen)
         }
-        "EVERY" | "BOOL_AND" | "BOOL_OR" => {
-            let any = name == "BOOL_OR";
+        Some(Function::Every | Function::BoolAnd | Function::BoolOr) => {
+            let any = name == Function::BoolOr.name();
             let mut result = !any;
             for row in &values {
                 let value = truth(&row[0])?.ok_or_else(|| {
@@ -4499,10 +4534,10 @@ fn aggregate(
             }
             Ok(Value::Bool(result))
         }
-        "BIT_AND" | "BIT_OR" => {
+        Some(Function::BitAnd | Function::BitOr) => {
             let mut result = integer(&values[0][0])?;
             for row in values.iter().skip(1) {
-                if name == "BIT_AND" {
+                if name == Function::BitAnd.name() {
                     result &= integer(&row[0])?;
                 } else {
                     result |= integer(&row[0])?;
@@ -4510,7 +4545,7 @@ fn aggregate(
             }
             Ok(Value::Int(result))
         }
-        "STRING_AGG" | "LISTAGG" => {
+        Some(Function::StringAgg | Function::Listagg) => {
             let mut text = String::new();
             for (index, row) in values.iter().enumerate() {
                 if index > 0 && !row[1].is_null() {
@@ -4520,8 +4555,14 @@ fn aggregate(
             }
             Ok(Value::Text(text))
         }
-        "VAR_POP" | "VAR_SAMP" | "VARIANCE" | "STDDEV_POP" | "STDDEV_SAMP"
-        | "STDDEV" => {
+        Some(
+            Function::VarPop
+            | Function::VarSamp
+            | Function::Variance
+            | Function::StddevPop
+            | Function::StddevSamp
+            | Function::Stddev,
+        ) => {
             let sample = matches!(
                 name.as_str(),
                 "VAR_SAMP" | "VARIANCE" | "STDDEV_SAMP" | "STDDEV"
@@ -4564,7 +4605,7 @@ fn scalar(
     scope: &RowScope<'_>,
 ) -> SqlResult<Value> {
     let name = name.to_ascii_uppercase();
-    if name == "COALESCE" {
+    if name == Function::Coalesce.name() {
         for expr in args {
             let value = eval(expr, executor, scope)?;
             if !value.is_null() {
@@ -4573,7 +4614,7 @@ fn scalar(
         }
         return Ok(Value::Null);
     }
-    if name == "NULLIF" {
+    if name == Function::Nullif.name() {
         let a = eval(&args[0], executor, scope)?;
         let b = eval(&args[1], executor, scope)?;
         return Ok(if compare_values(&a, &b)? == Some(Ordering::Equal) {
@@ -4583,15 +4624,20 @@ fn scalar(
         });
     }
     let context = &executor.catalog.context;
-    let contextual = match name.as_str() {
-        "CURRENT_DATE" => Some(&context.date),
-        "CURRENT_TIME" => Some(&context.time),
-        "CURRENT_TIMESTAMP" => Some(&context.timestamp),
-        "CURRENT_USER" | "SESSION_USER" | "SYSTEM_USER" | "USER" => {
-            Some(&context.user)
+    let contextual = match Function::of(&name) {
+        Some(Function::CurrentDate) => Some(&context.date),
+        Some(Function::CurrentTime) => Some(&context.time),
+        Some(Function::CurrentTimestamp) => Some(&context.timestamp),
+        Some(
+            Function::CurrentUser
+            | Function::SessionUser
+            | Function::SystemUser
+            | Function::User,
+        ) => Some(&context.user),
+        Some(Function::CurrentCatalog) => Some(&executor.catalog.name),
+        Some(Function::CurrentSchema) => {
+            return Ok(Value::Text("public".into()));
         }
-        "CURRENT_CATALOG" => Some(&executor.catalog.name),
-        "CURRENT_SCHEMA" => return Ok(Value::Text("public".into())),
         _ => None,
     };
     if let Some(value) = contextual {
@@ -4601,11 +4647,11 @@ fn scalar(
                 format!("Function {name} requires execution context"),
             ));
         }
-        return match name.as_str() {
-            "CURRENT_TIME" => {
+        return match Function::of(&name) {
+            Some(Function::CurrentTime) => {
                 coerce(&Value::Text(value.clone()), &DataType::Time)
             }
-            "CURRENT_TIMESTAMP" => {
+            Some(Function::CurrentTimestamp) => {
                 coerce(&Value::Text(value.clone()), &DataType::Timestamp)
             }
             _ => Ok(Value::Text(value.clone())),
@@ -4615,8 +4661,8 @@ fn scalar(
         .iter()
         .map(|expr| eval(expr, executor, scope))
         .collect::<SqlResult<Vec<_>>>()?;
-    match name.as_str() {
-        "CONCAT" => {
+    match Function::of(&name) {
+        Some(Function::Concat) => {
             let mut text = String::new();
             for value in &values {
                 if !value.is_null() {
@@ -4625,7 +4671,7 @@ fn scalar(
             }
             return Ok(Value::Text(text));
         }
-        "CONCAT_WS" => {
+        Some(Function::ConcatWs) => {
             if values[0].is_null() {
                 return Ok(Value::Null);
             }
@@ -4638,7 +4684,7 @@ fn scalar(
             }
             return Ok(Value::Text(parts.join(separator)));
         }
-        "GREATEST" | "LEAST" => {
+        Some(Function::Greatest | Function::Least) => {
             let mut selected = Value::Null;
             for value in &values {
                 if value.is_null() {
@@ -4650,8 +4696,8 @@ fn scalar(
                 }
                 let ordering = compare_values(value, &selected)?
                     .unwrap_or(Ordering::Equal);
-                if (name == "GREATEST" && ordering.is_gt())
-                    || (name == "LEAST" && ordering.is_lt())
+                if (name == Function::Greatest.name() && ordering.is_gt())
+                    || (name == Function::Least.name() && ordering.is_lt())
                 {
                     selected = value.clone();
                 }
@@ -4669,8 +4715,8 @@ fn scalar(
             format!("Function {name} requires a registered implementation"),
         ));
     };
-    match name.as_str() {
-        "ABS" => match value {
+    match Function::of(&name) {
+        Some(Function::Abs) => match value {
             Value::Int(value) => {
                 value.checked_abs().map(Value::Int).ok_or_else(overflow)
             }
@@ -4683,7 +4729,7 @@ fn scalar(
             }
             _ => Err(err("42804", "ABS requires a numeric value")),
         },
-        "SIGN" => {
+        Some(Function::Sign) => {
             let order = compare_values(value, &Value::Int(0))?
                 .ok_or_else(|| err("42804", "SIGN requires numeric input"))?;
             Ok(Value::Int(match order {
@@ -4692,8 +4738,8 @@ fn scalar(
                 Ordering::Greater => 1,
             }))
         }
-        "MOD" => arithmetic(value, &values[1], '%'),
-        "POWER" => {
+        Some(Function::Mod) => arithmetic(value, &values[1], '%'),
+        Some(Function::Power) => {
             let exponent = integer(&values[1])?;
             let mut base = real(value)?;
             if exponent < 0 && base == 0.0 {
@@ -4722,9 +4768,9 @@ fn scalar(
                 Err(overflow())
             }
         }
-        "SQRT" => square_root(real(value)?).map(Value::Real),
-        "FLOOR" | "CEIL" | "CEILING" => {
-            let ceil = name != "FLOOR";
+        Some(Function::Sqrt) => square_root(real(value)?).map(Value::Real),
+        Some(Function::Floor | Function::Ceil | Function::Ceiling) => {
+            let ceil = name != Function::Floor.name();
             match value {
                 Value::Int(_) => Ok(value.clone()),
                 Value::Decimal { coefficient, scale } => {
@@ -4761,27 +4807,37 @@ fn scalar(
                 _ => Err(err("42804", "Rounding requires numeric input")),
             }
         }
-        "ROUND" | "TRUNC" => {
+        Some(Function::Round | Function::Trunc) => {
             let scale = if values.len() > 1 {
                 integer(&values[1])?
             } else {
                 0
             };
-            numeric_round(value, scale, name == "ROUND")
+            numeric_round(value, scale, name == Function::Round.name())
         }
-        "LOWER" => Ok(Value::Text(character(value)?.to_lowercase())),
-        "UPPER" => Ok(Value::Text(character(value)?.to_uppercase())),
-        "LENGTH" | "CHAR_LENGTH" | "CHARACTER_LENGTH" | "OCTET_LENGTH" => {
+        Some(Function::Lower) => {
+            Ok(Value::Text(character(value)?.to_lowercase()))
+        }
+        Some(Function::Upper) => {
+            Ok(Value::Text(character(value)?.to_uppercase()))
+        }
+        Some(
+            Function::Length
+            | Function::CharLength
+            | Function::CharacterLength
+            | Function::OctetLength,
+        ) => {
             let count = match value {
                 Value::Text(text) => {
-                    if name == "OCTET_LENGTH" {
+                    if name == Function::OctetLength.name() {
                         text.len()
                     } else {
                         text.chars().count()
                     }
                 }
                 Value::Bytes(bytes)
-                    if name == "LENGTH" || name == "OCTET_LENGTH" =>
+                    if name == Function::Length.name()
+                        || name == Function::OctetLength.name() =>
                 {
                     bytes.len()
                 }
@@ -4794,7 +4850,7 @@ fn scalar(
             };
             i64::try_from(count).map(Value::Int).map_err(|_| overflow())
         }
-        "SUBSTRING" | "SUBSTR" => {
+        Some(Function::Substring | Function::Substr) => {
             let text = character(value)?;
             let start = integer(&values[1])?;
             let length = if values.len() > 2 {
@@ -4825,7 +4881,7 @@ fn scalar(
                 text.chars().skip(start_index).take(take).collect(),
             ))
         }
-        "TRIM" | "LTRIM" | "RTRIM" => {
+        Some(Function::Trim | Function::Ltrim | Function::Rtrim) => {
             let text = character(value)?;
             let trim = if values.len() > 1 {
                 character(&values[1])?
@@ -4834,20 +4890,20 @@ fn scalar(
             };
             let predicate = |ch: char| trim.contains(ch);
             Ok(Value::Text(
-                match name.as_str() {
-                    "LTRIM" => text.trim_start_matches(predicate),
-                    "RTRIM" => text.trim_end_matches(predicate),
+                match Function::of(&name) {
+                    Some(Function::Ltrim) => text.trim_start_matches(predicate),
+                    Some(Function::Rtrim) => text.trim_end_matches(predicate),
                     _ => text.trim_matches(predicate),
                 }
                 .into(),
             ))
         }
-        "REPLACE" => Ok(Value::Text(
+        Some(Function::Replace) => Ok(Value::Text(
             character(value)?
                 .replace(character(&values[1])?, character(&values[2])?),
         )),
-        "POSITION" | "STRPOS" => {
-            let (needle, haystack) = if name == "POSITION" {
+        Some(Function::Position | Function::Strpos) => {
+            let (needle, haystack) = if name == Function::Position.name() {
                 (character(value)?, character(&values[1])?)
             } else {
                 (character(&values[1])?, character(value)?)
@@ -4858,7 +4914,7 @@ fn scalar(
                 .unwrap_or(0);
             i64::try_from(index).map(Value::Int).map_err(|_| overflow())
         }
-        "LEFT" | "RIGHT" => {
+        Some(Function::Left | Function::Right) => {
             let text: Vec<char> = character(value)?.chars().collect();
             let count = integer(&values[1])?;
             let amount = if count < 0 {
@@ -4871,13 +4927,13 @@ fn scalar(
                     .map_err(|_| overflow())?
                     .min(text.len())
             };
-            Ok(Value::Text(if name == "LEFT" {
+            Ok(Value::Text(if name == Function::Left.name() {
                 text[..amount].iter().collect()
             } else {
                 text[text.len() - amount..].iter().collect()
             }))
         }
-        "REPEAT" => {
+        Some(Function::Repeat) => {
             let text = character(value)?;
             let count = nonnegative_integer(&values[1])?;
             let capacity =
@@ -4894,11 +4950,15 @@ fn scalar(
             }
             Ok(Value::Text(output))
         }
-        "REVERSE" => Ok(Value::Text(character(value)?.chars().rev().collect())),
-        "CAST_DATE" => coerce(value, &DataType::Date),
-        "CAST_TIME" => coerce(value, &DataType::Time),
-        "CAST_TIMESTAMP" => coerce(value, &DataType::Timestamp),
-        "EXTRACT" => extract(character(value)?, character(&values[1])?),
+        Some(Function::Reverse) => {
+            Ok(Value::Text(character(value)?.chars().rev().collect()))
+        }
+        Some(Function::CastDate) => coerce(value, &DataType::Date),
+        Some(Function::CastTime) => coerce(value, &DataType::Time),
+        Some(Function::CastTimestamp) => coerce(value, &DataType::Timestamp),
+        Some(Function::Extract) => {
+            extract(character(value)?, character(&values[1])?)
+        }
         _ => Err(err(
             "42883",
             format!("Function {name} requires a registered implementation"),
@@ -5029,28 +5089,33 @@ fn extract(field: &str, input: &str) -> SqlResult<Value> {
     } else {
         (None, Some(input))
     };
-    match field.as_str() {
-        "YEAR" | "MONTH" | "DAY" | "QUARTER" => {
+    match DatePart::of(&field) {
+        Some(
+            DatePart::Year
+            | DatePart::Month
+            | DatePart::Day
+            | DatePart::Quarter,
+        ) => {
             let date =
                 date.filter(|date| calendar_date(date)).ok_or_else(|| {
                     err("22007", "EXTRACT calendar field requires an ISO date")
                 })?;
             let parts: Vec<&str> = date.split('-').collect();
-            let index = match field.as_str() {
-                "YEAR" => 0,
-                "MONTH" | "QUARTER" => 1,
+            let index = match DatePart::of(&field) {
+                Some(DatePart::Year) => 0,
+                Some(DatePart::Month | DatePart::Quarter) => 1,
                 _ => 2,
             };
             let value = parts[index].parse::<i64>().map_err(|_| {
                 err("22007", "EXTRACT requires decimal date components")
             })?;
-            Ok(Value::Int(if field == "QUARTER" {
+            Ok(Value::Int(if field == DatePart::Quarter.name() {
                 (value - 1) / 3 + 1
             } else {
                 value
             }))
         }
-        "HOUR" | "MINUTE" | "SECOND" => {
+        Some(DatePart::Hour | DatePart::Minute | DatePart::Second) => {
             let time =
                 time.filter(|time| calendar_time(time)).ok_or_else(|| {
                     err(
@@ -5059,9 +5124,9 @@ fn extract(field: &str, input: &str) -> SqlResult<Value> {
                     )
                 })?;
             let parts: Vec<&str> = time.split(':').collect();
-            let index = match field.as_str() {
-                "HOUR" => 0,
-                "MINUTE" => 1,
+            let index = match DatePart::of(&field) {
+                Some(DatePart::Hour) => 0,
+                Some(DatePart::Minute) => 1,
                 _ => 2,
             };
             number_literal(parts[index])
@@ -5275,5 +5340,294 @@ fn collect_expr(
             }
         }
         _ => {}
+    }
+}
+
+/// A function the engine evaluates.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Function {
+    Abs,
+    Avg,
+    BitAnd,
+    BitOr,
+    BoolAnd,
+    BoolOr,
+    CastDate,
+    CastTime,
+    CastTimestamp,
+    Ceil,
+    Ceiling,
+    CharacterLength,
+    CharLength,
+    Coalesce,
+    Concat,
+    ConcatWs,
+    Count,
+    CumeDist,
+    CurrentCatalog,
+    CurrentDate,
+    CurrentSchema,
+    CurrentTime,
+    CurrentTimestamp,
+    CurrentUser,
+    DenseRank,
+    Every,
+    Extract,
+    FirstValue,
+    Floor,
+    Greatest,
+    Lag,
+    LastValue,
+    Lead,
+    Least,
+    Left,
+    Length,
+    Listagg,
+    Lower,
+    Ltrim,
+    Max,
+    Min,
+    Mod,
+    NthValue,
+    Ntile,
+    Nullif,
+    OctetLength,
+    PercentRank,
+    Position,
+    Power,
+    Rank,
+    Repeat,
+    Replace,
+    Reverse,
+    Right,
+    Round,
+    RowNumber,
+    Rtrim,
+    SessionUser,
+    Sign,
+    Sqrt,
+    Stddev,
+    StddevPop,
+    StddevSamp,
+    StringAgg,
+    Strpos,
+    Substr,
+    Substring,
+    Sum,
+    SystemUser,
+    Trim,
+    Trunc,
+    Upper,
+    User,
+    Variance,
+    VarPop,
+    VarSamp,
+}
+
+impl Function {
+    /// The function an uppercase `text` names.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        match text {
+            "ABS" => Some(Self::Abs),
+            "AVG" => Some(Self::Avg),
+            "BIT_AND" => Some(Self::BitAnd),
+            "BIT_OR" => Some(Self::BitOr),
+            "BOOL_AND" => Some(Self::BoolAnd),
+            "BOOL_OR" => Some(Self::BoolOr),
+            "CAST_DATE" => Some(Self::CastDate),
+            "CAST_TIME" => Some(Self::CastTime),
+            "CAST_TIMESTAMP" => Some(Self::CastTimestamp),
+            "CEIL" => Some(Self::Ceil),
+            "CEILING" => Some(Self::Ceiling),
+            "CHARACTER_LENGTH" => Some(Self::CharacterLength),
+            "CHAR_LENGTH" => Some(Self::CharLength),
+            "COALESCE" => Some(Self::Coalesce),
+            "CONCAT" => Some(Self::Concat),
+            "CONCAT_WS" => Some(Self::ConcatWs),
+            "COUNT" => Some(Self::Count),
+            "CUME_DIST" => Some(Self::CumeDist),
+            "CURRENT_CATALOG" => Some(Self::CurrentCatalog),
+            "CURRENT_DATE" => Some(Self::CurrentDate),
+            "CURRENT_SCHEMA" => Some(Self::CurrentSchema),
+            "CURRENT_TIME" => Some(Self::CurrentTime),
+            "CURRENT_TIMESTAMP" => Some(Self::CurrentTimestamp),
+            "CURRENT_USER" => Some(Self::CurrentUser),
+            "DENSE_RANK" => Some(Self::DenseRank),
+            "EVERY" => Some(Self::Every),
+            "EXTRACT" => Some(Self::Extract),
+            "FIRST_VALUE" => Some(Self::FirstValue),
+            "FLOOR" => Some(Self::Floor),
+            "GREATEST" => Some(Self::Greatest),
+            "LAG" => Some(Self::Lag),
+            "LAST_VALUE" => Some(Self::LastValue),
+            "LEAD" => Some(Self::Lead),
+            "LEAST" => Some(Self::Least),
+            "LEFT" => Some(Self::Left),
+            "LENGTH" => Some(Self::Length),
+            "LISTAGG" => Some(Self::Listagg),
+            "LOWER" => Some(Self::Lower),
+            "LTRIM" => Some(Self::Ltrim),
+            "MAX" => Some(Self::Max),
+            "MIN" => Some(Self::Min),
+            "MOD" => Some(Self::Mod),
+            "NTH_VALUE" => Some(Self::NthValue),
+            "NTILE" => Some(Self::Ntile),
+            "NULLIF" => Some(Self::Nullif),
+            "OCTET_LENGTH" => Some(Self::OctetLength),
+            "PERCENT_RANK" => Some(Self::PercentRank),
+            "POSITION" => Some(Self::Position),
+            "POWER" => Some(Self::Power),
+            "RANK" => Some(Self::Rank),
+            "REPEAT" => Some(Self::Repeat),
+            "REPLACE" => Some(Self::Replace),
+            "REVERSE" => Some(Self::Reverse),
+            "RIGHT" => Some(Self::Right),
+            "ROUND" => Some(Self::Round),
+            "ROW_NUMBER" => Some(Self::RowNumber),
+            "RTRIM" => Some(Self::Rtrim),
+            "SESSION_USER" => Some(Self::SessionUser),
+            "SIGN" => Some(Self::Sign),
+            "SQRT" => Some(Self::Sqrt),
+            "STDDEV" => Some(Self::Stddev),
+            "STDDEV_POP" => Some(Self::StddevPop),
+            "STDDEV_SAMP" => Some(Self::StddevSamp),
+            "STRING_AGG" => Some(Self::StringAgg),
+            "STRPOS" => Some(Self::Strpos),
+            "SUBSTR" => Some(Self::Substr),
+            "SUBSTRING" => Some(Self::Substring),
+            "SUM" => Some(Self::Sum),
+            "SYSTEM_USER" => Some(Self::SystemUser),
+            "TRIM" => Some(Self::Trim),
+            "TRUNC" => Some(Self::Trunc),
+            "UPPER" => Some(Self::Upper),
+            "USER" => Some(Self::User),
+            "VARIANCE" => Some(Self::Variance),
+            "VAR_POP" => Some(Self::VarPop),
+            "VAR_SAMP" => Some(Self::VarSamp),
+            _ => None,
+        }
+    }
+
+    /// The uppercase text of the function.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Abs => "ABS",
+            Self::Avg => "AVG",
+            Self::BitAnd => "BIT_AND",
+            Self::BitOr => "BIT_OR",
+            Self::BoolAnd => "BOOL_AND",
+            Self::BoolOr => "BOOL_OR",
+            Self::CastDate => "CAST_DATE",
+            Self::CastTime => "CAST_TIME",
+            Self::CastTimestamp => "CAST_TIMESTAMP",
+            Self::Ceil => "CEIL",
+            Self::Ceiling => "CEILING",
+            Self::CharacterLength => "CHARACTER_LENGTH",
+            Self::CharLength => "CHAR_LENGTH",
+            Self::Coalesce => "COALESCE",
+            Self::Concat => "CONCAT",
+            Self::ConcatWs => "CONCAT_WS",
+            Self::Count => "COUNT",
+            Self::CumeDist => "CUME_DIST",
+            Self::CurrentCatalog => "CURRENT_CATALOG",
+            Self::CurrentDate => "CURRENT_DATE",
+            Self::CurrentSchema => "CURRENT_SCHEMA",
+            Self::CurrentTime => "CURRENT_TIME",
+            Self::CurrentTimestamp => "CURRENT_TIMESTAMP",
+            Self::CurrentUser => "CURRENT_USER",
+            Self::DenseRank => "DENSE_RANK",
+            Self::Every => "EVERY",
+            Self::Extract => "EXTRACT",
+            Self::FirstValue => "FIRST_VALUE",
+            Self::Floor => "FLOOR",
+            Self::Greatest => "GREATEST",
+            Self::Lag => "LAG",
+            Self::LastValue => "LAST_VALUE",
+            Self::Lead => "LEAD",
+            Self::Least => "LEAST",
+            Self::Left => "LEFT",
+            Self::Length => "LENGTH",
+            Self::Listagg => "LISTAGG",
+            Self::Lower => "LOWER",
+            Self::Ltrim => "LTRIM",
+            Self::Max => "MAX",
+            Self::Min => "MIN",
+            Self::Mod => "MOD",
+            Self::NthValue => "NTH_VALUE",
+            Self::Ntile => "NTILE",
+            Self::Nullif => "NULLIF",
+            Self::OctetLength => "OCTET_LENGTH",
+            Self::PercentRank => "PERCENT_RANK",
+            Self::Position => "POSITION",
+            Self::Power => "POWER",
+            Self::Rank => "RANK",
+            Self::Repeat => "REPEAT",
+            Self::Replace => "REPLACE",
+            Self::Reverse => "REVERSE",
+            Self::Right => "RIGHT",
+            Self::Round => "ROUND",
+            Self::RowNumber => "ROW_NUMBER",
+            Self::Rtrim => "RTRIM",
+            Self::SessionUser => "SESSION_USER",
+            Self::Sign => "SIGN",
+            Self::Sqrt => "SQRT",
+            Self::Stddev => "STDDEV",
+            Self::StddevPop => "STDDEV_POP",
+            Self::StddevSamp => "STDDEV_SAMP",
+            Self::StringAgg => "STRING_AGG",
+            Self::Strpos => "STRPOS",
+            Self::Substr => "SUBSTR",
+            Self::Substring => "SUBSTRING",
+            Self::Sum => "SUM",
+            Self::SystemUser => "SYSTEM_USER",
+            Self::Trim => "TRIM",
+            Self::Trunc => "TRUNC",
+            Self::Upper => "UPPER",
+            Self::User => "USER",
+            Self::Variance => "VARIANCE",
+            Self::VarPop => "VAR_POP",
+            Self::VarSamp => "VAR_SAMP",
+        }
+    }
+}
+
+/// A field `EXTRACT` reads.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DatePart {
+    Year,
+    Quarter,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+}
+
+impl DatePart {
+    /// The datepart an uppercase `text` names.
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "YEAR" => Some(Self::Year),
+            "QUARTER" => Some(Self::Quarter),
+            "MONTH" => Some(Self::Month),
+            "DAY" => Some(Self::Day),
+            "HOUR" => Some(Self::Hour),
+            "MINUTE" => Some(Self::Minute),
+            "SECOND" => Some(Self::Second),
+            _ => None,
+        }
+    }
+
+    /// The uppercase text of the datepart.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Year => "YEAR",
+            Self::Quarter => "QUARTER",
+            Self::Month => "MONTH",
+            Self::Day => "DAY",
+            Self::Hour => "HOUR",
+            Self::Minute => "MINUTE",
+            Self::Second => "SECOND",
+        }
     }
 }

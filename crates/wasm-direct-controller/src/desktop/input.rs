@@ -33,26 +33,30 @@ pub(super) async fn drag_files(
     x: i32,
     y: i32,
 ) -> Result<Transfer> {
-    #[cfg(windows)]
-    {
-        native::drag::run(paths, x, y).await
-    }
-    #[cfg(target_os = "linux")]
-    {
-        native::drag::run(_environment, paths, x, y).await?;
-        Ok(Transfer)
+    cfg_select! {
+        windows => {
+            native::drag::run(paths, x, y).await
+        }
+        target_os = "linux" => {
+            native::drag::run(_environment, paths, x, y).await?;
+            Ok(Transfer)
+        }
     }
 }
 
-#[cfg(windows)]
-pub(super) use native::drag::Transfer;
-#[cfg(target_os = "linux")]
-pub(super) struct Transfer;
-#[cfg(target_os = "linux")]
-impl Transfer {
-    pub(super) async fn finish(self) -> Result<()> {
-        Ok(())
+cfg_select! {
+    windows => {
+        pub(super) use native::drag::Transfer;
     }
+    target_os = "linux" => {
+        pub(super) struct Transfer;
+        impl Transfer {
+            pub(super) async fn finish(self) -> Result<()> {
+                Ok(())
+            }
+        }
+    }
+    _ => {}
 }
 
 #[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -63,13 +67,13 @@ pub enum Clipboard {
 // 교시: "wasm-direct-x11 는 장식이냐?"
 macro_rules! native_call {
     ($call:expr) => {{
-        #[cfg(target_os = "linux")]
-        {
-            $call.await
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            $call
+        cfg_select! {
+            target_os = "linux" => {
+                $call.await
+            }
+            _ => {
+                $call
+            }
         }
     }};
 }
@@ -88,11 +92,10 @@ impl Controls {
         options: &Options,
     ) -> Result<Self> {
         let native = if options.input {
-            #[cfg(target_os = "linux")]
-            let native = Some(NativeInput::new(_settings).await?);
-            #[cfg(not(target_os = "linux"))]
-            let native = Some(NativeInput::new()?);
-            native
+            cfg_select! {
+                target_os = "linux" => Some(NativeInput::new(_settings).await?),
+                _ => Some(NativeInput::new()?),
+            }
         } else {
             None
         };

@@ -18,8 +18,10 @@ mod ffi {
 }
 
 use core::{ffi::c_void, ptr};
-use ffi::{iov_iter, nvme_ns, nvme_request, request};
+
 use kernel::error::code::EINVAL;
+
+use self::ffi::{iov_iter, nvme_ns, nvme_request, request};
 
 const CSI_COMPUTATIONAL_PROGRAMS: u8 = 4;
 const EXECUTE_PROGRAM: u8 = 1;

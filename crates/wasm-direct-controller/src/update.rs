@@ -344,7 +344,7 @@ fn deliver<T: Send + Unpin + 'static>(
 // arrive. Replacing a pending timer would cancel its native eDMA operation.
 async fn retirement(active: bool) -> Result<()> {
     if active {
-        builtins::time::sleep(Duration::from_millis(RETIRE_MILLISECONDS)).await
+        crate::time::delay(Duration::from_millis(RETIRE_MILLISECONDS)).await
     } else {
         core::future::pending().await
     }
@@ -358,7 +358,7 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
         // 주기로 버전을 확인해 무중단 롤아웃을 한다."
         // This resident task is the periodic driver: it waits one core-time
         // interval, then runs the same discovery rollout as a Poll command.
-        let tick = builtins::time::sleep(state.interval()).fuse();
+        let tick = crate::time::delay(state.interval()).fuse();
         let mut retiring = !state.retired.is_empty();
         let retired = retirement(retiring).fuse();
         futures::pin_mut!(command, tick, retired);
@@ -481,7 +481,7 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
                     if let Err(error) = result {
                         break (Err(error), None);
                     }
-                    tick.set(builtins::time::sleep(state.interval()).fuse());
+                    tick.set(crate::time::delay(state.interval()).fuse());
                     let settings = state.settings.clone();
                     state.prepare(settings, true);
                     continue;
@@ -529,10 +529,8 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
             );
             while completions.next().await.is_some() {}
             if !state.retired.is_empty() {
-                builtins::time::sleep(Duration::from_millis(
-                    RETIRE_MILLISECONDS,
-                ))
-                .await?;
+                crate::time::delay(Duration::from_millis(RETIRE_MILLISECONDS))
+                    .await?;
             }
         }
         Ok(())
@@ -629,20 +627,24 @@ impl State {
                 if release.sha256.eq_ignore_ascii_case(&current) {
                     return Ok((None, None));
                 }
-                #[cfg(windows)]
-                let source = package::engine(
-                    package.as_deref().ok_or(ErrorKind::NotFound)?,
-                    &release.sha256,
-                )
-                .await?;
-                #[cfg(not(windows))]
-                let source = if discover {
-                    driver::ensure(&settings, KIND).await?
-                } else {
-                    driver::bundled(&settings, KIND).await?
-                }
-                .to_string_lossy()
-                .into_owned();
+                let source = cfg_select! {
+                    windows => {
+                        package::engine(
+                            package.as_deref().ok_or(ErrorKind::NotFound)?,
+                            &release.sha256,
+                        )
+                        .await?
+                    }
+                    _ => {
+                        if discover {
+                            driver::ensure(&settings, KIND).await?
+                        } else {
+                            driver::bundled(&settings, KIND).await?
+                        }
+                        .to_string_lossy()
+                        .into_owned()
+                    }
+                };
                 Ok((
                     Some(Generation::open(&source, &release.sha256).await?),
                     None,
@@ -673,14 +675,14 @@ impl State {
         // 끊기지 않게 하는 것을 포함한다."
         // Download, package staging and module loading belong to one core
         // worker. The resident release owner keeps accepting connection calls.
-        #[cfg(windows)]
-        {
-            self.work =
-                Some(Box::pin(worker::submit(self.runtime.clone(), operation)));
-        }
-        #[cfg(not(windows))]
-        {
-            self.work = Some(Box::pin(crate::task::run(operation())));
+        cfg_select! {
+            windows => {
+                self.work =
+                    Some(Box::pin(worker::submit(self.runtime.clone(), operation)));
+            }
+            not(windows) => {
+                self.work = Some(Box::pin(crate::task::run(operation())));
+            }
         }
     }
 
@@ -845,12 +847,13 @@ fn retire(
                     let runtime = runtime.clone();
                     let diagnostics = diagnostics.clone();
                     completions.push(Box::pin(async move {
-                        #[cfg(windows)]
-                        let closed =
-                            worker::submit(runtime, move || process.close())
-                                .await;
-                        #[cfg(not(windows))]
-                        let closed = process.close().await;
+                        let closed = cfg_select! {
+                            windows => {
+                                worker::submit(runtime, move || process.close())
+                                    .await
+                            }
+                            _ => process.close().await,
+                        };
                         if let Err(error) = closed {
                             if let Some(diagnostics) = diagnostics {
                                 let _ = diagnostics

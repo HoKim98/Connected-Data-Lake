@@ -37,6 +37,7 @@ mod emit;
 
 use ::alloc::{collections::BTreeMap, format, string::ToString, vec, vec::Vec};
 use ::core::mem::take;
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -49,7 +50,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, U64Primitive},
 };
 
-use crate::{
+use self::{
     consts::{ARMS, DONE, FRAMES, FUNCTIONS, SPELLS, TRAP},
     design::{Arm, Cell, Expr, Landings, Run, Text},
 };

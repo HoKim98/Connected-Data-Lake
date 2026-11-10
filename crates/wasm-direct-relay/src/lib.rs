@@ -32,14 +32,14 @@ use wasm_direct_http::{HttpHandle, LazyHttpHandle, offload};
 // 길이가 제한된 비어 있지 않은 값으로 취급하고 token별 key 공간을 분리한다."
 #[offload(route = r"^/.*$", arch = "CPU", protocol = "L7/http")]
 pub async fn handle(handle: HttpHandle) -> Result<()> {
-    #[cfg(feature = "relay")]
-    {
-        request::handle(handle).await
-    }
-    #[cfg(not(feature = "relay"))]
-    {
-        let _ = handle;
-        core::future::pending().await
+    cfg_select! {
+        feature = "relay" => {
+            request::handle(handle).await
+        }
+        _ => {
+            let _ = handle;
+            core::future::pending().await
+        }
     }
 }
 

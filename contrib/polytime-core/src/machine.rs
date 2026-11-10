@@ -2,6 +2,7 @@
 //! of every PolyASM instruction.
 
 use ::alloc::vec::Vec;
+
 use ::wasm_direct_core::error::bail;
 
 use crate::{
@@ -30,10 +31,13 @@ pub struct Capabilities {
     pub extensions: &'static [&'static str],
 }
 
-/// The words at the head of the environment of native code. Each function of
-/// the native code a frontend compiles takes the address of these words ahead
-/// of its parameters, and the machine that loads the code keeps them current
-/// for every run. Each entry takes the address of these words first.
+/// The words of the environment of native code, which lie right below linear
+/// memory, with the bits of the globals right below them, eight bytes each in
+/// the order of the globals. Each function of the native code a frontend
+/// compiles takes the address of linear memory ahead of its parameters, as
+/// the self parameter of the Swift calling convention, and the machine that
+/// loads the code keeps these words current for every run. Each entry takes
+/// the address of these words first.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Native {
@@ -640,9 +644,10 @@ pub trait Machine: Emitter + Environment {
     /// for the processor of a machine of `Architecture::Host`, and answers
     /// `true` where the record of ordinal `k` enters the function `e<k>` of
     /// the objects from then on; each object reaches the global symbols of
-    /// the others. Each such function takes the address of the
-    /// [`Native`] words alone, reads the parameters of its record from the
-    /// words that `words` names, writes its results there and answers zero.
+    /// the others. Each such function takes the address of linear memory
+    /// alone, reads the parameters of its record from the words that `words`
+    /// of the [`Native`] words names, writes its results there and answers
+    /// zero.
     /// A machine of zero native code answers `false`.
     fn load(
         &mut self,

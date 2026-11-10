@@ -1,6 +1,12 @@
 //! Every constant of this crate.
 
-use ::core::mem::offset_of;
+use ::core::{
+    ffi::{c_int, c_void},
+    mem::offset_of,
+    ptr::without_provenance_mut,
+};
+
+use ::libc::sighandler_t;
 use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
 use ::polyasm_plugin_matrix as matrix;
@@ -38,6 +44,10 @@ pub(crate) const B: u8 = 0x2;
 /// The condition code of `below or equal`.
 pub(crate) const BE: u8 = 0x6;
 
+/// The bytes the mapping of linear memory spans below its address: one page
+/// of the host, whose last bytes hold the `Native` words native code reads.
+pub(crate) const BELOW: usize = 1 << 12;
+
 /// The operations of a zip or a reduce of the vector set, by the bits of the
 /// parameter that names one.
 pub(crate) const BINARY: [Binary; 7] = [
@@ -52,6 +62,10 @@ pub(crate) const BINARY: [Binary; 7] = [
 
 /// The offset of the bytes of linear memory in the state.
 pub(crate) const BYTES: usize = offset_of!(State, native.bytes);
+
+/// The class of the exception that carries a trap of native code out to the
+/// entry of its run.
+pub(crate) const CLASS: u64 = u64::from_be_bytes(*b"POLYTRAP");
 
 /// The offset of the count of section headers in the header of an object.
 pub(crate) const COUNT: usize = 0x3c;
@@ -73,19 +87,8 @@ pub(crate) const E: u8 = 0x4;
 /// instruction.
 pub(crate) const END: u32 = 3;
 
-/// The code that enters a record on the stack of the machine with the state
-/// in `r14` and linear memory in `r15`, which every record keeps: `push rbp`,
-/// `push r14`, `push r15`, `mov rbp, rsp`, `mov r14, rdi`,
-/// `mov r15, [rdi + memory]`, `mov rsp, rdx`, `call rsi`, `mov rsp, rbp`,
-/// `pop r15`, `pop r14`, `pop rbp` and `ret`.
-pub(crate) const ENTER: [u8; 29] = {
-    let [memory, ..] = MEMORY.to_le_bytes();
-    [
-        0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x89, 0xe5, 0x49, 0x89, 0xfe, 0x4c,
-        0x8b, 0x7f, memory, 0x48, 0x89, 0xd4, 0xff, 0xd6, 0x48, 0x89, 0xec,
-        0x41, 0x5f, 0x41, 0x5e, 0x5d, 0xc3,
-    ]
-};
+/// The bytes of the zero length that ends the unwind tables of each object.
+pub(crate) const ENDING: usize = 4;
 
 /// The offset of the address of the code table in the state.
 pub(crate) const ENTRIES: usize = offset_of!(State, entries);
@@ -105,6 +108,10 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     vector::consts::NAMESPACE,
     memory::consts::NAMESPACE,
 ];
+
+/// The bytes of the guard pages at the bottom of the stack of the machine,
+/// whose first fault in a run opens them for the rest of the run.
+pub(crate) const FENCE: usize = 256 << 10;
 
 /// The offset of the engine entry of `MemoryFill` in the state.
 pub(crate) const FILL: usize = offset_of!(State, fill);
@@ -148,37 +155,11 @@ pub(crate) const LANES: u8 = 32;
 /// The condition code of `less or equal`, signed.
 pub(crate) const LE: u8 = 0xe;
 
-/// The code of the trap entry of native code, which leaves the run that
-/// `NATIVE` entered: `mov rsp, [rdi + resume]`, `mov eax, TRAP`, `pop` of
-/// `r15`, `r14`, `r13`, `r12`, `rbp` and `rbx`, and `ret`.
-pub(crate) const LEAVE: [u8; 20] = {
-    let [resume, ..] = RESUME.to_le_bytes();
-    let [a, b, c, d] = TRAP.to_le_bytes();
-    [
-        0x48, 0x8b, 0x67, resume, 0xb8, a, b, c, d, 0x41, 0x5f, 0x41, 0x5e,
-        0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b, 0xc3,
-    ]
-};
-
 /// The offset of the lowest frame address in the state.
 pub(crate) const LIMIT: usize = offset_of!(State, native.limit);
 
 /// The offset of the address of linear memory in the state.
 pub(crate) const MEMORY: usize = offset_of!(State, native.memory);
-
-/// The code that enters the native code of a frontend on the stack of the
-/// machine with the state in `r14`: `push` of `rbx`, `rbp`, `r12`, `r13`,
-/// `r14` and `r15`, `mov r14, rdi`, `mov [rdi + resume], rsp`, `mov rsp, rdx`,
-/// `call rsi`, `mov rsp, [r14 + resume]`, `pop` of the six in turn and `ret`.
-pub(crate) const NATIVE: [u8; 37] = {
-    let [resume, ..] = RESUME.to_le_bytes();
-    [
-        0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x49, 0x89,
-        0xfe, 0x48, 0x89, 0x67, resume, 0x48, 0x89, 0xd4, 0xff, 0xd6, 0x49,
-        0x8b, 0x66, resume, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c,
-        0x5d, 0x5b, 0xc3,
-    ]
-};
 
 /// The condition code of inequality.
 pub(crate) const NE: u8 = 0x5;
@@ -231,11 +212,8 @@ pub(crate) const RELOCATIONS: u32 = 4;
 /// address reaches, inside which linear memory grows in place.
 pub(crate) const RESERVE: usize = 1 << 32;
 
-/// The offset of the stack address `NATIVE` saves in the state.
-pub(crate) const RESUME: usize = offset_of!(State, resume);
-
 /// The bytes at the bottom of the stack of the machine the engines and the
-/// imports run in.
+/// imports run in, the guard pages `FENCE` among them.
 pub(crate) const ROOM: usize = 1 << 20;
 
 /// The number of the register `rsi`, which holds each guest address.
@@ -288,6 +266,9 @@ pub(crate) const UNARY: [Unary; 7] = [
     Unary::Nearest,
 ];
 
+/// The kind of the section of the unwind tables of an object.
+pub(crate) const UNWIND: u32 = 0x7000_0001;
+
 /// The offset of the uses of an instruction from its first point.
 pub(crate) const USE: u32 = 1;
 
@@ -305,17 +286,85 @@ pub(crate) const XMM0: u8 = 0;
 /// The number of the register `xmm1`.
 pub(crate) const XMM1: u8 = 1;
 
-cfg_select! {
-    target_arch = "x86_64" => {
-        /// The families the machine spells on an x86-64 host: every family
-        /// but the tables, the passive data segments and the waits.
-        pub(crate) const SPELLS: Families = Families::all()
-            .difference(Families::TABLE.union(Families::SEGMENT))
-            .difference(Families::WAIT);
-    }
-    _ => {
-        /// The families the machine spells: zero families on a host of
-        /// another architecture.
-        pub(crate) const SPELLS: Families = Families::empty();
-    }
-}
+/// The families the machine spells: on an x86-64 host every family but the
+/// tables, the passive data segments and the waits, and zero families on a
+/// host of another architecture.
+pub(crate) const SPELLS: Families = cfg_select! {
+    target_arch = "x86_64" => Families::all()
+        .difference(Families::TABLE.union(Families::SEGMENT))
+        .difference(Families::WAIT),
+    _ => Families::empty(),
+};
+
+/// The `mmap` flag of a mapping no file backs.
+pub(crate) const MAP_ANONYMOUS: c_int = 0x20;
+
+/// The address `mmap` answers when it fails.
+pub(crate) const MAP_FAILED: *mut c_void = without_provenance_mut(usize::MAX);
+
+/// The `mmap` flag of a mapping that reserves no swap.
+pub(crate) const MAP_NORESERVE: c_int = 0x4000;
+
+/// The `mmap` flag of a private copy-on-write mapping.
+pub(crate) const MAP_PRIVATE: c_int = 2;
+
+/// The protection of executable pages.
+pub(crate) const PROT_EXEC: c_int = 4;
+
+/// The protection of pages no access reaches.
+pub(crate) const PROT_NONE: c_int = 0;
+
+/// The protection of readable pages.
+pub(crate) const PROT_READ: c_int = 1;
+
+/// The protection of writable pages.
+pub(crate) const PROT_WRITE: c_int = 2;
+
+/// The index of `rip` in the general registers of a signal context.
+pub(crate) const REG_RIP: c_int = 16;
+
+/// The index of `rsp` in the general registers of a signal context.
+pub(crate) const REG_RSP: c_int = 15;
+
+/// The action flag of a handler that runs on the alternate signal stack of
+/// its thread.
+pub(crate) const SA_ONSTACK: c_int = 0x0800_0000;
+
+/// The action flag of a handler of three arguments.
+pub(crate) const SA_SIGINFO: c_int = 4;
+
+/// The signal of a bus error.
+pub(crate) const SIGBUS: c_int = 7;
+
+/// The signal of a segmentation fault.
+pub(crate) const SIGSEGV: c_int = 11;
+
+/// The default action of a signal.
+pub(crate) const SIG_DFL: sighandler_t = 0;
+
+/// The action that ignores a signal.
+pub(crate) const SIG_IGN: sighandler_t = 1;
+
+const _: () = const {
+    assert!(MAP_ANONYMOUS == ::libc::MAP_ANONYMOUS);
+    assert!(
+        unsafe { ::core::mem::transmute::<*mut c_void, usize>(MAP_FAILED) }
+            == unsafe {
+                ::core::mem::transmute::<*mut c_void, usize>(::libc::MAP_FAILED)
+            }
+    );
+    assert!(MAP_NORESERVE == ::libc::MAP_NORESERVE);
+    assert!(MAP_PRIVATE == ::libc::MAP_PRIVATE);
+    assert!(PROT_EXEC == ::libc::PROT_EXEC);
+    assert!(PROT_NONE == ::libc::PROT_NONE);
+    assert!(PROT_READ == ::libc::PROT_READ);
+    assert!(PROT_WRITE == ::libc::PROT_WRITE);
+    assert!(REG_RIP == ::libc::REG_RIP);
+    assert!(REG_RSP == ::libc::REG_RSP);
+    assert!(SA_ONSTACK == ::libc::SA_ONSTACK);
+    assert!(SA_SIGINFO == ::libc::SA_SIGINFO);
+    assert!(SIGBUS == ::libc::SIGBUS);
+    assert!(SIGSEGV == ::libc::SIGSEGV);
+    assert!(SIG_DFL == ::libc::SIG_DFL);
+    assert!(SIG_IGN == ::libc::SIG_IGN);
+};

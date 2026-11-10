@@ -1,5 +1,9 @@
 //! Selection and input observation use the guest's existing X11 transport.
 extern crate alloc;
+use alloc::vec::Vec;
+
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
 use crate::{
     consts::observe::*,
     desktop::{atom, connect},
@@ -8,8 +12,6 @@ use crate::{
     session::load_keymap,
     wire::{Conn, Setup, pad4, u16_at, u32_at},
 };
-use alloc::vec::Vec;
-use wasm_direct_core::{error::ErrorKind, result::Result};
 
 pub(crate) async fn extension(conn: &mut Conn, name: &str) -> Result<(u8, u8)> {
     conn.begin(98, 0, 8 + name.len() + pad4(name.len()));

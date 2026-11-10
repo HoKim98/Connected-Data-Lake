@@ -4,6 +4,7 @@
 
 use ::alloc::{format, string::String, vec::Vec};
 use ::core::fmt::Display;
+
 use ::polytime_core::{
     Result,
     ir::{
@@ -96,7 +97,9 @@ impl Emitter for ShaderMachine {
         };
         let (parameters, answers) = (tags(arguments)?, tags(results)?);
         let callee = self.selector(callee)?;
-        let function = format!("d{parameters}_{answers}");
+        let (passes, spelled) =
+            (crate::spell(&parameters), crate::spell(&answers));
+        let function = format!("d{passes}_{spelled}");
         let answered = !answers.is_empty();
         self.text.indirect.insert((parameters, answers));
         self.call(function, Vec::from([callee]), arguments, results, answered)
@@ -111,7 +114,7 @@ impl Emitter for ShaderMachine {
         let value = if results.is_empty() {
             String::new()
         } else {
-            format!(" S{results}({})", names.join(", "))
+            format!(" S{}({})", crate::spell(results), names.join(", "))
         };
         self.put(format!("return{value};"))
     }

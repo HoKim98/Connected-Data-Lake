@@ -18,6 +18,7 @@
 //! whose POPCNT counts bits.
 
 use ::alloc::{vec, vec::Vec};
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -1154,7 +1155,7 @@ impl HostMachine {
     /// Answers the operand of the bits of `global`, at `rax` plus eight bytes
     /// for each global ahead of it.
     fn global(&mut self, global: u32) -> Result<Operand> {
-        if global.to_usize() >= self.state.bits.len() {
+        if global.to_usize() >= self.state.globals.len() {
             bail!(InvalidData, "global {global} lies past the end")
         }
         let Ok(at) = i32::try_from(u64::from(global) * 8) else {

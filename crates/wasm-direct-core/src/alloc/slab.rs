@@ -458,9 +458,15 @@ impl<T, const MODE: AccessMode> AllocInner<T, MODE> {
     fn step_head(&mut self) {
         // SAFETY: `filled` is a valid header cell.
         unsafe {
-            let _ = atomic::update::<MODE, _, _>(self.filled_ptr(), |v| {
-                Some(v.saturating_sub(1))
-            });
+            if let Err(count) =
+                atomic::update::<MODE, _, _>(self.filled_ptr(), |v| {
+                    Some(v.saturating_sub(1))
+                })
+            {
+                crate::tracing::warn!(
+                    "failed to step the filled count {count}"
+                );
+            }
         }
     }
 
@@ -478,10 +484,15 @@ impl<T, const MODE: AccessMode> AllocInner<T, MODE> {
             if refcnt == 0 {
                 // SAFETY: `filled`/`tail` are valid header cells.
                 unsafe {
-                    let _ =
+                    if let Err(count) =
                         atomic::update::<MODE, _, _>(self.filled_ptr(), |v| {
                             Some(v.saturating_add(1))
-                        });
+                        })
+                    {
+                        crate::tracing::warn!(
+                            "failed to step the filled count {count}"
+                        );
+                    }
                     atomic::store::<MODE, _>(
                         self.tail_ptr(),
                         tail.wrapping_add(1),
@@ -1183,7 +1194,7 @@ impl<T, const MODE: AccessMode> Buf for SlabDMABufInner<T, MODE> {
 
 impl<T, const MODE: AccessMode> BufMut for SlabDMABufInner<T, MODE> {}
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(feature = "std", test))]
 mod tests {
     extern crate alloc;
 

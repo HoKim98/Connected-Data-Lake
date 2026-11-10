@@ -57,7 +57,13 @@ pub fn run(play: &Play) -> Result<(), String> {
             let rgb = offscreen.readback.read_rgb(&gpu.device, false)?;
             shots.save(&frame, width, height, &rgb);
         } else {
-            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Err(error) =
+                gpu.device.poll(wgpu::PollType::wait_indefinitely())
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to poll the device: {error}"
+                );
+            }
         }
         injector.fire(frame.gametic(), &mut session.input);
         let done = play.frames > 0 && u64::from(frame.seq()) >= play.frames;

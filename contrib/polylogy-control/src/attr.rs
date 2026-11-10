@@ -9,10 +9,6 @@
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_char, pin::pin};
 
-use crate::{
-    consts::attr::{CHUNK, LINK_ROOM},
-    fault::{Fault, Result, bail},
-};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -20,6 +16,11 @@ use wasm_direct_core::{
     fs::{FileMetadata, FileOptions},
     futures::StreamExt,
     path::PathBuf,
+};
+
+use crate::{
+    consts::attr::{CHUNK, LINK_ROOM},
+    fault::{Fault, Result, bail},
 };
 
 /// A byte count as the core operations spell it.
@@ -84,6 +85,11 @@ pub async fn text(path: &str) -> Result<String> {
     let bytes = read(path).await?;
     let text = String::from_utf8(bytes)?;
     Ok(String::from(text.trim()))
+}
+
+/// Reads a flag attribute: `0` reads false, every other text true.
+pub async fn flag(path: &str) -> Result<bool> {
+    Ok(text(path).await? != "0")
 }
 
 /// Reads an attribute as text, or `None` when the file is absent.

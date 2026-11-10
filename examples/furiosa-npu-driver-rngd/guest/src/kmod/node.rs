@@ -67,7 +67,11 @@
 
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+
+use kernel::alloc::KVVec;
+use kernel::bindings;
 use kernel::ffi::{c_int, c_long, c_uint, c_ulong, c_void};
+use kernel::prelude::*;
 
 use crate::consts::node::{
     AGAIN, CLASS_CHANNEL, HBM_BASE, HBM_USABLE, INLINE_BYTES, MINOR_BITS,
@@ -77,9 +81,6 @@ use crate::consts::node::{
     ROLE_WINDOW, STRIPE_BYTES, STRIPES, TABLE_MANAGEMENT, UNCACHED, UNSERVED,
     URING_CANCEL, URING_IOPOLL, URING_NONBLOCK, URING_QUEUED, URING_UNLOCKED,
 };
-use kernel::alloc::KVVec;
-use kernel::bindings;
-use kernel::prelude::*;
 
 // Linux 7.0 `include/linux/io_uring/cmd.h` and
 // `include/uapi/linux/io_uring.h` define these exact C layouts. The kernel's
@@ -650,7 +651,12 @@ unsafe extern "C" fn node_release(
             (*device).remote_ats.store(false, Ordering::Release);
         }
         if remaining == 0 && (*device).role == ROLE_MAPPING {
-            let _ = crate::peer::unset_group((*device).chip);
+            if let Err(code) = crate::peer::unset_group((*device).chip) {
+                pr_warn!(
+                    "node: npu{} kept its group: {code}\n",
+                    (*device).chip
+                );
+            }
         }
         if (*device).role == ROLE_ELEMENT && pe_result == 0 {
             crate::peer::maybe_clear((*device).chip);
@@ -2888,7 +2894,12 @@ pub(crate) fn withdraw(chip: u32) {
             if !(*device).pe.is_null() {
                 // A failed deinit retains coherent CQ pages inside Running.
                 // Neither a later release nor PCI teardown dereferences it.
-                let _ = crate::pe::stop((*device).pe);
+                if let Err(code) = crate::pe::stop((*device).pe) {
+                    pr_warn!(
+                        "node: npu{} failed to stop its PE: {code}\n",
+                        (*device).chip
+                    );
+                }
                 (*device).pe = ptr::null_mut();
             }
             if (*device).open_files.load(Ordering::Acquire) == 0

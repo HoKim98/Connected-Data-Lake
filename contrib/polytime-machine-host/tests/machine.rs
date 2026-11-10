@@ -1,5 +1,7 @@
 #![feature(float_minimum_maximum)]
 
+use ::std::iter::once;
+
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_backend_jit::JitBackend;
 use ::polytime_core::{
@@ -19,7 +21,6 @@ use ::polytime_frontend_llvm::LlvmFrontend;
 use ::polytime_machine_host::HostMachine;
 use ::polytime_plugin_bounds::BoundsPlugin;
 use ::polytime_plugin_fuel::FuelPlugin;
-use ::std::iter::once;
 use ::wasm_direct_core::error::ErrorKind;
 
 /// An operation on two values and its spelling in Rust over `T`.
@@ -1768,7 +1769,11 @@ fn test_machine_native() {
     // emits itself, sums the words a loop stores into linear memory, doubles
     // the sum through a call and again through the code table, keeps it in a
     // global, grows linear memory, runs an import, and runs again past the
-    // trap of a division by zero.
+    // trap of a division by zero; a record of one integer argument and one
+    // integer result runs straight in its function `r<k>`, past its trap too,
+    // and past the trap of a record it calls, which unwinds both frames, and
+    // past an endless recursion, which traps in the guard pages of the stack
+    // twice.
     let r = |k| self::at(k, Type::I32);
     let (top, end) = (Label(0), Label(1));
     let access = self::access(r(7), 0, Bytes::Four, false);
@@ -1840,6 +1845,39 @@ fn test_machine_native() {
         self::binary(Binary::DivU, r(2), r(0), r(1)),
         Instruction::Return(vec![r(2)]),
     ];
+    let zero = vec![
+        self::constant(r(1), Value::I32(0)),
+        self::binary(Binary::DivU, r(2), r(0), r(1)),
+        Instruction::Return(vec![r(2)]),
+    ];
+    let deep = vec![
+        Instruction::Call {
+            record: 3,
+            arguments: vec![r(0)],
+            results: vec![r(1)],
+        },
+        Instruction::Return(vec![r(1)]),
+    ];
+    let endless = vec![
+        Instruction::Unary {
+            op: Unary::Eqz,
+            to: r(2),
+            from: r(0),
+        },
+        Instruction::Branch {
+            condition: r(2),
+            to: end,
+        },
+        Instruction::Call {
+            record: 5,
+            arguments: vec![r(0)],
+            results: vec![r(1)],
+        },
+        self::binary(Binary::Sub, r(1), r(1), r(0)),
+        Instruction::Return(vec![r(1)]),
+        Instruction::Label(end),
+        Instruction::Return(vec![r(0)]),
+    ];
     let program = Program {
         imports: vec![Import {
             name: "plus".into(),
@@ -1851,6 +1889,9 @@ fn test_machine_native() {
             self::record(vec![r(0)], vec![Type::I32; 4], entry),
             self::record(vec![r(0)], vec![Type::I32], double),
             self::record(vec![r(0), r(1)], vec![Type::I32], divide),
+            self::record(vec![r(0)], vec![Type::I32], zero),
+            self::record(vec![r(0)], vec![Type::I32], deep),
+            self::record(vec![r(0)], vec![Type::I32], endless),
         ])
     };
     let host =
@@ -1889,6 +1930,29 @@ fn test_machine_native() {
     assert_eq!(quotient, [Value::I32(3)]);
     machine.enter(0, &[Value::I32(3)], &mut values).unwrap();
     assert_eq!(values, [12, 2, 3, 13].map(Value::I32));
+    let mut doubled = [Value::I32(0)];
+    machine.enter(1, &[Value::I32(21)], &mut doubled).unwrap();
+    assert_eq!(doubled, [Value::I32(42)]);
+    let stop = machine
+        .enter(3, &[Value::I32(7)], &mut doubled)
+        .unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+    machine.enter(1, &[Value::I32(4)], &mut doubled).unwrap();
+    assert_eq!(doubled, [Value::I32(8)]);
+    let stop = machine
+        .enter(4, &[Value::I32(7)], &mut doubled)
+        .unwrap_err();
+    assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+    machine.enter(1, &[Value::I32(5)], &mut doubled).unwrap();
+    assert_eq!(doubled, [Value::I32(10)]);
+    for _ in 0..2 {
+        let stop = machine
+            .enter(5, &[Value::I32(8)], &mut doubled)
+            .unwrap_err();
+        assert_eq!(*stop.kind(), ErrorKind::Interrupted);
+        machine.enter(1, &[Value::I32(6)], &mut doubled).unwrap();
+        assert_eq!(doubled, [Value::I32(12)]);
+    }
     let stop = machine.load(&program, &[b"\x7fELF".to_vec()]).unwrap_err();
     assert_eq!(*stop.kind(), ErrorKind::InvalidData);
 }
@@ -2074,6 +2138,10 @@ fn test_machine_native_memory() {
             at: u64::try_from(tail).unwrap(),
             bytes: h[..20].to_vec(),
         },
+        Data {
+            at: 1024,
+            bytes: b"every rXcord".to_vec(),
+        },
     ];
     let mut machine = HostMachine::try_from(&program).unwrap();
     let mut machines: [&mut dyn Machine; 1] = [&mut machine];
@@ -2112,7 +2180,9 @@ fn test_machine_native_memory() {
             machine.enter(record, &arguments, &mut values).unwrap();
             assert_eq!(values, found(answer), "{record} {at} {length}");
         }
-        for (needle, size) in [(64 + n, 6), (64 + n, 0), (64 + n, 1), (64, n)] {
+        let needles = [(64 + n, 6), (64 + n, 0), (64 + n, 1), (64, n)];
+        let words = [(1024, 12), (1030, 6), (1027, 9)];
+        for (needle, size) in needles.into_iter().chain(words) {
             let arguments = [at, length, needle, size].map(word);
             machine.enter(6, &arguments, &mut values).unwrap();
             let answer = __find_substring(haystack, &memory[needle..][..size]);

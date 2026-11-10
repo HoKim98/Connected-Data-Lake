@@ -36,7 +36,11 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
             let result = src.copy_to(dst).await;
 
             // Close
-            let _ = src.close().await;
+            if let Err(error) = src.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close the source object: {error}"
+                );
+            }
             result?;
 
             // Return

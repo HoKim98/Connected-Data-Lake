@@ -3,7 +3,7 @@
 //! repetition, and the summary of its measurement files per batch, profile,
 //! reserve and policy.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use crate::{
     consts::admission::{BATCHES, PROFILES},
@@ -12,12 +12,12 @@ use crate::{
 
 /// Answers whether input `i` of a batch carries a small second view under
 /// `profile`, the order the guest's admission measurement follows.
-fn small(profile: &str, i: usize, batch: usize) -> bool {
+fn small(profile: Profile, i: usize, batch: usize) -> bool {
     match profile {
-        "ascending" => i < batch / 2,
-        "descending" => i >= batch / 2,
-        "alternating" => i.is_multiple_of(2),
-        _ => (i * 17 + 11) % batch < batch / 2,
+        Profile::Ascending => i < batch / 2,
+        Profile::Descending => i >= batch / 2,
+        Profile::Alternating => i.is_multiple_of(2),
+        Profile::Shuffled => (i * 17 + 11) % batch < batch / 2,
     }
 }
 
@@ -58,7 +58,7 @@ pub fn run(
                             [
                                 ("policy", policy.into()),
                                 ("batch", batch.to_string()),
-                                ("profile", profile.into()),
+                                ("profile", profile.name().into()),
                                 ("reserve", reserve.to_string()),
                                 ("frames", frames.to_string()),
                             ],
@@ -146,5 +146,44 @@ impl Analyze {
             );
         }
         Ok(())
+    }
+}
+
+/// An order of small and large second views across one batch.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Profile {
+    Ascending,
+    Descending,
+    Alternating,
+    Shuffled,
+}
+
+impl Profile {
+    /// The profile `text` names.
+    pub fn of(text: &str) -> Option<Self> {
+        match text {
+            "ascending" => Some(Self::Ascending),
+            "descending" => Some(Self::Descending),
+            "alternating" => Some(Self::Alternating),
+            "shuffled" => Some(Self::Shuffled),
+            _ => None,
+        }
+    }
+
+    /// The text of the profile.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ascending => "ascending",
+            Self::Descending => "descending",
+            Self::Alternating => "alternating",
+            Self::Shuffled => "shuffled",
+        }
+    }
+}
+
+impl fmt::Display for Profile {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name().fmt(f)
     }
 }

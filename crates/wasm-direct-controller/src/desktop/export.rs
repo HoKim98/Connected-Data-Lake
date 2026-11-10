@@ -79,14 +79,16 @@ struct State {
 
 impl State {
     async fn new(_settings: &Settings) -> Self {
-        #[cfg(target_os = "linux")]
-        let gesture = if _settings.environment.display.is_some() {
-            super::input::Gesture::new(_settings).await.ok()
-        } else {
-            None
+        let gesture = cfg_select! {
+            target_os = "linux" => {
+                if _settings.environment.display.is_some() {
+                    super::input::Gesture::new(_settings).await.ok()
+                } else {
+                    None
+                }
+            }
+            windows => super::input::Gesture::new().ok(),
         };
-        #[cfg(windows)]
-        let gesture = super::input::Gesture::new().ok();
         Self {
             gesture,
             projections: BTreeMap::new(),
@@ -223,18 +225,20 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
 impl State {
     async fn available(&mut self) -> bool {
         if let Some(watch) = self.gesture.as_mut() {
-            #[cfg(target_os = "linux")]
-            let answer = watch.update().await;
-            #[cfg(windows)]
-            let answer = watch.update();
+            let answer = cfg_select! {
+                target_os = "linux" => watch.update().await,
+                windows => watch.update(),
+            };
             if answer.is_err() {
-                #[cfg(target_os = "linux")]
-                if let Some(watch) = self.gesture.take() {
-                    watch.close().await;
-                }
-                #[cfg(windows)]
-                {
-                    self.gesture = None;
+                cfg_select! {
+                    target_os = "linux" => {
+                        if let Some(watch) = self.gesture.take() {
+                            watch.close().await;
+                        }
+                    }
+                    windows => {
+                        self.gesture = None;
+                    }
                 }
             }
         }
@@ -278,10 +282,10 @@ impl State {
         }
         let gesture = {
             let watch = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
-            #[cfg(target_os = "linux")]
-            let value = watch.take().await?;
-            #[cfg(windows)]
-            let value = watch.take()?;
+            let value = cfg_select! {
+                target_os = "linux" => watch.take().await?,
+                windows => watch.take()?,
+            };
             #[cfg(all(windows, feature = "desktop-trace"))]
             {
                 let message = watch.diagnostic();
@@ -298,11 +302,12 @@ impl State {
         let Some(gesture) = gesture else {
             return Ok(json!({"accepted":false,"cancelled":true}));
         };
-        #[cfg(windows)]
-        let (x, y) =
-            self.gesture.as_ref().ok_or(ErrorKind::NotFound)?.position();
-        #[cfg(target_os = "linux")]
-        let (x, y) = (request.x, request.y);
+        let (x, y) = cfg_select! {
+            windows => {
+                self.gesture.as_ref().ok_or(ErrorKind::NotFound)?.position()
+            }
+            target_os = "linux" => (request.x, request.y),
+        };
         let source = if request.controller == local {
             Some(
                 files::export_source(
@@ -353,10 +358,10 @@ impl State {
             // A projection may take time to mount. A new click or Escape
             // during that work invalidates the original drop.
             let current = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
-            #[cfg(target_os = "linux")]
-            let current = current.current(gesture).await?;
-            #[cfg(windows)]
-            let current = current.current(gesture)?;
+            let current = cfg_select! {
+                target_os = "linux" => current.current(gesture).await?,
+                windows => current.current(gesture)?,
+            };
             if !current {
                 return Ok(json!({"accepted":false,"cancelled":true}));
             }
@@ -434,7 +439,7 @@ impl State {
                 {
                     bail!(TimedOut, "the file manager did not answer the drop");
                 }
-                builtins::time::sleep(Duration::from_millis(EXPORT_POLL_MS))
+                crate::time::delay(Duration::from_millis(EXPORT_POLL_MS))
                     .await?;
             }
         }
@@ -482,11 +487,11 @@ impl State {
         let id = wasm_direct_fs::hex(&random);
         // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
         // 파일밖에 없어야 한다."
-        #[cfg(windows)]
-        let directory = mount::directory(settings, &id)?;
-        #[cfg(not(windows))]
-        let directory = crate::platform::native_path(&settings.state)?
-            .join(&format!("runtime/file-exports/{id}"));
+        let directory = cfg_select! {
+            windows => mount::directory(settings, &id)?,
+            _ => crate::platform::native_path(&settings.state)?
+                .join(&format!("runtime/file-exports/{id}")),
+        };
         builtins::fs::mkdir(&directory, PRIVATE_DIRECTORY_MODE, true).await?;
         let target = directory.join("files").to_string();
         let row = format!("desktop/projections/{id}");

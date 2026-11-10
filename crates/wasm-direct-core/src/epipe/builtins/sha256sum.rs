@@ -3,6 +3,7 @@ extern crate alloc;
 use alloc::string::String;
 use core::{future::ready, mem};
 
+use ring::digest::{Context, SHA256, SHA256_OUTPUT_LEN};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -15,8 +16,6 @@ use crate::{
 use super::super::{
     EPipeBuf, EPipeBufQueue, ElementResult, StaticElement, static_element,
 };
-
-use ring::digest::{Context, SHA256, SHA256_OUTPUT_LEN};
 
 const HEX_CAPACITY: usize = 2 * SHA256_OUTPUT_LEN;
 

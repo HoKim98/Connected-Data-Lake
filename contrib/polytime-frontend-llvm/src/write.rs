@@ -11,6 +11,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::{mem::offset_of, slice::from_ref, str::FromStr};
+
 use ::polyasm_plugin_math::{self as math, consts::NAMESPACE as MATH};
 use ::polyasm_plugin_memory::{self as memory, consts::NAMESPACE as MEMORY};
 use ::polyasm_plugin_vector::{self as vector, consts::NAMESPACE as VECTOR};
@@ -28,7 +29,7 @@ use ::wasm_direct_core::error::bail;
 use crate::{
     consts::{
         ARCHITECTURES, ATTRIBUTES, EXP_BOUNDS, EXPONENTIAL, GLOBALS, HINT,
-        LANES, METADATA, NAME, NAMESPACE, NATIVE, REACH, SERIES,
+        LANES, METADATA, NAME, NAMESPACE, NATIVE, REACH, SELF, SERIES,
     },
     width,
 };
@@ -39,13 +40,14 @@ use crate::{
 /// frame that the pipeline of LLVM lifts into its values, and each hint as
 /// the call of its declaration ahead of the call it names.
 ///
-/// The native spelling of `native` passes the address of the [`Native`] words
-/// ahead of the parameters of each function and reaches linear memory, the
-/// globals and the entries of the machine through those words, the record of
-/// an accelerated function entering the engine of the machine. The module
-/// defines the records `native` names, each with the function `@e<k>` that
-/// enters the record of ordinal `k` over the passed words, and declares every
-/// other record but the records of the memory and the vector sets the
+/// The native spelling of `native` passes the address of linear memory ahead
+/// of the parameters of each function, as the self parameter of the Swift
+/// calling convention, and reaches the entries of the machine through the
+/// [`Native`] words right below it and the globals right below them, the
+/// record of an accelerated function entering the engine of the machine. The
+/// module defines the records `native` names, each with the function `@e<k>`
+/// that enters the record of ordinal `k` over the passed words, and declares
+/// every other record but the records of the memory and the vector sets the
 /// machine accelerates, which it writes as internal copies of vector code,
 /// and of the math set, which it writes as internal copies of their bodies,
 /// the binary32 exponential as code over binary64 values.
@@ -79,6 +81,7 @@ pub(crate) fn write(
         hints,
         native,
         records: program.records.len(),
+        globals: program.globals.len(),
         ..Writer::default()
     };
     writer.guarded = native.is_some_and(|it| it.guards >= REACH);
@@ -89,14 +92,16 @@ pub(crate) fn write(
         writer.rows.iter().for_each(|row| out += row);
         return Ok(out + ATTRIBUTES);
     };
+    let sets = (0..).zip(&program.records).map(|(k, each)| {
+        writer.spelled::<memory::Name>(k, each, MEMORY).is_some()
+            || writer.spelled::<vector::Name>(k, each, VECTOR).is_some()
+    });
+    writer.sets = sets.collect();
     for (k, record) in program.records.iter().enumerate() {
         let parameters = record.parameters.iter().map(|each| each.ty);
-        let parameters = parameters.map(self::name).collect::<Vec<_>>();
-        let results = self::returns(record.results.iter().copied());
-        let copied =
-            writer.spelled::<memory::Name>(k, record, MEMORY).is_some()
-                || writer.spelled::<vector::Name>(k, record, VECTOR).is_some()
-                || writer.math(k, record);
+        let parameters = parameters.map(self::passed).collect::<Vec<_>>();
+        let results = self::answers(&record.results);
+        let copied = writer.sets[k] || writer.math(k, record);
         out += &match native.defines.get(k) {
             Some(&true) => writer.record(k, record)? + &writer.entry(k, record),
             _ if copied => {
@@ -106,7 +111,7 @@ pub(crate) fn write(
                 copy?
             }
             _ => format!(
-                "declare hidden {results} @r{k}(ptr{})\n",
+                "declare hidden swiftcc {results} @r{k}(ptr swiftself{})\n",
                 parameters
                     .iter()
                     .map(|it| format!(", {it}"))
@@ -157,6 +162,11 @@ struct Writer<'p> {
     native: Option<Spelling<'p>>,
     /// The count of records of the program.
     records: usize,
+    /// The count of globals of the program.
+    globals: usize,
+    /// Whether each record holds a function of the memory or the vector set
+    /// the machine accelerates, which every caller holds an internal copy of.
+    sets: Vec<bool>,
     /// Whether the hardware of the machine traps every access of the program
     /// past the end of linear memory inside `REACH` bytes.
     guarded: bool,
@@ -260,13 +270,9 @@ impl Writer<'_> {
             let entry = self.field(offset_of!(Native, trap), "ptr");
             self.line(&format!("call void {entry}(ptr %env)"));
             self.end("unreachable");
-            let globals = offset_of!(Native, globals);
-            head += "  %m = load ptr, ptr %env, !invariant.load !0\n";
-            head +=
-                &format!("  %gp = getelementptr i8, ptr %env, i64 {globals}\n");
-            head += "  %g = load ptr, ptr %gp, !invariant.load !0\n";
+            head += &self::environment();
             head += &format!("  %w = alloca [{} x i64]\n", self.words);
-            parameters.push("ptr %env".to_string());
+            parameters.push(SELF.to_string());
         }
         for slot in &self.slots {
             head += &format!("  %s{slot} = alloca i64\n");
@@ -279,17 +285,19 @@ impl Writer<'_> {
                 true => format!("  %v{index} = bitcast {parameter} to {ty}\n"),
                 false => format!("  store {parameter}, ptr %s{index}\n"),
             };
-            parameters.push(parameter);
+            let passed = self.native.map_or(ty, |_| self::passed(each.ty));
+            parameters.push(format!("{passed} %a{i}"));
         }
-        // Every chain of frames past the limit runs through a record that
-        // calls records, so a record that calls zero records skips the bound.
-        let calling = record.body.iter().any(|each| {
+        // A record that enters the host or an engine keeps the stack of the
+        // machine past the limit for them, and every other frame past the
+        // limit faults in the guard pages below it.
+        let hosted = record.body.iter().any(|each| {
             matches!(
                 each,
-                Instruction::Call { .. } | Instruction::CallIndirect { .. }
+                Instruction::Host { .. } | Instruction::MemoryGrow { .. }
             )
         });
-        if self.native.is_some() && !leaf && (engine || calling) {
+        if self.native.is_some() && !leaf && (engine || hosted) {
             let limit = offset_of!(Native, limit);
             head += "  %sp = call ptr @llvm.stacksave.p0()\n";
             head +=
@@ -299,14 +307,17 @@ impl Writer<'_> {
             head += "  br i1 %low, label %trap, label %go\ngo:\n";
         }
         let parameters = parameters.join(", ");
-        let results = self::returns(record.results.iter().copied());
+        let results = match self.native {
+            Some(_) => self::answers(&record.results),
+            None => self::returns(record.results.iter().copied()),
+        };
         let identity = record.extension.as_ref().map(|each| {
             let Extension { namespace, name } = each;
             format!(" \"{NAMESPACE}\"=\"{namespace}\" \"{NAME}\"=\"{name}\"")
         });
         let linkage = match (self.native, &identity) {
-            (Some(_), _) if self.internal => "internal ",
-            (Some(_), _) => "hidden ",
+            (Some(_), _) if self.internal => "internal swiftcc ",
+            (Some(_), _) => "hidden swiftcc ",
             (None, Some(_)) => "weak ",
             (None, None) => "",
         };
@@ -374,7 +385,10 @@ impl Writer<'_> {
     /// intrinsic of LLVM, and a comparison or a search reads runs of `LANES`
     /// bytes as vectors, the last run over bytes before it where the region
     /// spans more than one run, and a shorter region in one run inside
-    /// linear memory or byte by byte.
+    /// linear memory or byte by byte; a search of a substring of four bytes
+    /// or more compares each candidate over its first and last words of four
+    /// bytes, then in words of four bytes between them, the last word over
+    /// bytes before it.
     fn memory(&mut self, name: memory::Name, record: &Record) -> bool {
         use memory::Name;
         let (p, results) = (&record.parameters[..], &record.results[..]);
@@ -543,7 +557,7 @@ impl Writer<'_> {
     /// addresses of `p[0]` and `p[1]` and the count of bytes of `p[2]`.
     fn comparison(&mut self, p: &[Register], bytes: &str) -> String {
         let (a, b, n) = (self.wide(p[0]), self.wide(p[1]), self.wide(p[2]));
-        let (pa, pb) = (self.inside(&a, &n, bytes), self.inside(&b, &n, bytes));
+        let (pa, pb) = (self.read(&a, &n, bytes), self.read(&b, &n, bytes));
         let v = format!("<{LANES} x i8>");
         let mask = format!("<{LANES} x i1>");
         format!(
@@ -612,7 +626,7 @@ impl Writer<'_> {
         results: &[Type],
     ) -> String {
         let (h, n) = (self.wide(p[0]), self.wide(p[1]));
-        let ph = self.inside(&h, &n, bytes);
+        let ph = self.read(&h, &n, bytes);
         let mut text = String::new();
         for (k, &each) in p[2..].iter().enumerate() {
             let byte = self.narrow(each, "i8");
@@ -680,7 +694,8 @@ impl Writer<'_> {
     /// Answers the vector code of the search of the haystack of `p[0]` and
     /// `p[1]` for the needle of `p[2]` and `p[3]`: the runs of positions
     /// whose first and last bytes match the needle, each one compared byte by
-    /// byte between them.
+    /// byte between them, or over its first and last words of four bytes,
+    /// then over the words between them.
     fn substring(
         &mut self,
         p: &[Register],
@@ -689,7 +704,7 @@ impl Writer<'_> {
     ) -> String {
         let (h, n) = (self.wide(p[0]), self.wide(p[1]));
         let (g, m) = (self.wide(p[2]), self.wide(p[3]));
-        let (ph, pg) = (self.inside(&h, &n, bytes), self.inside(&g, &m, bytes));
+        let (ph, pg) = (self.read(&h, &n, bytes), self.read(&g, &m, bytes));
         let (first, end) = (self::splat(0, "%qf"), self::splat(1, "%qlb"));
         let (v, mask) = (format!("<{LANES} x i8>"), format!("<{LANES} x i1>"));
         let text = format!(
@@ -698,7 +713,8 @@ impl Writer<'_> {
              %qlong = icmp ugt i64 {m}, {n}\n  \
              br i1 %qlong, label %qnone, label %qpre\nqpre:\n  \
              %qw0 = sub i64 {n}, {m}\n  %qw = add i64 %qw0, 1\n  \
-             %ql = sub i64 {m}, 1\n  %qf = load i8, ptr {pg}, !tbaa !5\n  \
+             %ql = sub i64 {m}, 1\n  %qw4 = sub i64 {m}, 4\n  \
+             %qf = load i8, ptr {pg}, !tbaa !5\n  \
              %qgl = getelementptr i8, ptr {pg}, i64 %ql\n  \
              %qlb = load i8, ptr %qgl, !tbaa !5\n{first}{end}  \
              %qbig = icmp uge i64 %qw, {LANES}\n  \
@@ -716,7 +732,7 @@ impl Writer<'_> {
              %qm3 = and i1 %qm1, %qm2\n  %qb = zext i1 %qm3 to i32\n  \
              %qj32 = trunc i64 %qj to i32\n  %qbit = shl i32 %qb, %qj32\n  \
              %qsm1 = or i32 %qsm, %qbit\n  %qj1 = add i64 %qj, 1\n  \
-             br label %qsmall\nqloop:\n  \
+             br label %qsmall, !llvm.loop !6\nqloop:\n  \
              %qi = phi i64 [ 0, %qpre ], [ %qnext, %qmore ]\n  \
              %qlast = sub i64 %qw, {LANES}\n  \
              %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n  \
@@ -737,7 +753,29 @@ impl Writer<'_> {
              %qk0 = call i32 @llvm.cttz.i32(i32 %qcm, i1 true)\n  \
              %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
              %qph = getelementptr i8, ptr {ph}, i64 %qpos\n  \
-             br label %qcheck\nqcheck:\n  \
+             %qnarrow = icmp ult i64 {m}, 4\n  \
+             br i1 %qnarrow, label %qcheck, label %qends\nqends:\n  \
+             %qha = load i32, ptr %qph, align 1, !tbaa !5\n  \
+             %qga = load i32, ptr {pg}, align 1, !tbaa !5\n  \
+             %qhl = getelementptr i8, ptr %qph, i64 %qw4\n  \
+             %qgw = getelementptr i8, ptr {pg}, i64 %qw4\n  \
+             %qhb = load i32, ptr %qhl, align 1, !tbaa !5\n  \
+             %qgb = load i32, ptr %qgw, align 1, !tbaa !5\n  \
+             %qda = xor i32 %qha, %qga\n  %qdb = xor i32 %qhb, %qgb\n  \
+             %qdab = or i32 %qda, %qdb\n  %qsame = icmp eq i32 %qdab, 0\n  \
+             %qfew = icmp ule i64 {m}, 8\n  \
+             br i1 %qsame, label %qmid, label %qreject\nqmid:\n  \
+             br i1 %qfew, label %qfound, label %qword\nqword:\n  \
+             %qwo = phi i64 [ 4, %qmid ], [ %qwo1, %qwnext ]\n  \
+             %qwat = call i64 @llvm.umin.i64(i64 %qwo, i64 %qw4)\n  \
+             %qwh = getelementptr i8, ptr %qph, i64 %qwat\n  \
+             %qwg = getelementptr i8, ptr {pg}, i64 %qwat\n  \
+             %qwx = load i32, ptr %qwh, align 1, !tbaa !5\n  \
+             %qwy = load i32, ptr %qwg, align 1, !tbaa !5\n  \
+             %qweq = icmp eq i32 %qwx, %qwy\n  \
+             br i1 %qweq, label %qwnext, label %qreject\nqwnext:\n  \
+             %qwo1 = add i64 %qwo, 4\n  %qwend = icmp eq i64 %qwat, %qw4\n  \
+             br i1 %qwend, label %qfound, label %qword\nqcheck:\n  \
              %qo = phi i64 [ 1, %qcand ], [ %qo1, %qbyte ]\n  \
              %qod = icmp uge i64 %qo, %ql\n  \
              br i1 %qod, label %qfound, label %qbyte\nqbyte:\n  \
@@ -770,6 +808,27 @@ impl Writer<'_> {
         self.temp(&format!("getelementptr i8, ptr %m, i64 {at}"))
     }
 
+    /// Answers the pointer to the first of the `n` bytes from the word `at`
+    /// on that vector code reads, whose reads past the end of linear memory
+    /// the hardware of the machine traps inside the reach it guards, and
+    /// otherwise branches to the trap where they pass the `bytes` of linear
+    /// memory.
+    fn read(&mut self, at: &str, n: &str, bytes: &str) -> String {
+        if !self.guarded {
+            return self.inside(at, n, bytes);
+        }
+        self.bound(at, n);
+        self.temp(&format!("getelementptr i8, ptr %m, i64 {at}"))
+    }
+
+    /// Answers the pointer to the bits of `global` in the native spelling,
+    /// which lie right below the [`Native`] words in the order of the globals.
+    fn global(&mut self, global: u32) -> String {
+        let k = usize::try_from(global).unwrap_or(usize::MAX);
+        let below = 8 * self.globals.saturating_sub(k);
+        self.temp(&format!("getelementptr i8, ptr %env, i64 -{below}"))
+    }
+
     /// Answers the word of 64 bits `register` holds.
     fn wide(&mut self, register: Register) -> String {
         let value = self.get(register);
@@ -779,18 +838,18 @@ impl Writer<'_> {
     /// Answers the function `@e<k>`, which enters the record of ordinal `k`
     /// over the passed words.
     fn entry(&mut self, k: usize, record: &Record) -> String {
-        (self.text, self.count, self.open) = (String::new(), 0, true);
+        (self.text, self.count, self.open) = (self::environment(), 0, true);
         let words = self.field(offset_of!(Native, words), "ptr");
-        let mut values = vec!["ptr %env".to_string()];
+        let mut values = vec![SELF.to_string()];
         for (i, each) in record.parameters.iter().enumerate() {
             let at =
                 self.temp(&format!("getelementptr i64, ptr {words}, i64 {i}"));
             let bits = self.temp(&format!("load i64, ptr {at}"));
             let value = self.unword(each.ty, &bits);
-            values.push(format!("{} {value}", self::name(each.ty)));
+            values.push(format!("{} {value}", self::passed(each.ty)));
         }
-        let ty = self::returns(record.results.iter().copied());
-        let call = format!("call {ty} @r{k}({})", values.join(", "));
+        let ty = self::answers(&record.results);
+        let call = format!("call swiftcc {ty} @r{k}({})", values.join(", "));
         if record.results.is_empty() {
             self.line(&call);
         }
@@ -806,7 +865,8 @@ impl Writer<'_> {
             self.line(&format!("store i64 {bits}, ptr {at}"));
         }
         self.end("ret i32 0");
-        format!("define hidden i32 @e{k}(ptr %env) #0 {{\n{}}}\n", self.text)
+        let head = format!("define hidden swiftcc i32 @e{k}({SELF}) #0");
+        format!("{head} {{\n{}}}\n", self.text)
     }
 
     /// Writes `instruction` in the native spelling where it reaches the
@@ -833,8 +893,7 @@ impl Writer<'_> {
                 }
             }
             Instruction::GlobalGet { to, global } => {
-                let at = self
-                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
+                let at = self.global(global);
                 let ty = self::name(to.ty);
                 let value =
                     self.temp(&format!("load {ty}, ptr {at}, !tbaa !3"));
@@ -842,8 +901,7 @@ impl Writer<'_> {
             }
             Instruction::GlobalSet { global, from } => {
                 let value = self.values(&[from]).join("");
-                let at = self
-                    .temp(&format!("getelementptr i64, ptr %g, i64 {global}"));
+                let at = self.global(global);
                 self.line(&format!("store {value}, ptr {at}, !tbaa !3"));
             }
             Instruction::MemorySize { to } => {
@@ -1375,12 +1433,19 @@ impl Writer<'_> {
         results: &[Register],
     ) {
         let mut values = self.values(arguments);
+        let mut ty = self::returns(results.iter().map(|each| each.ty));
+        let mut cc = "";
         if self.native.is_some() {
-            values.insert(0, "ptr %env".to_string());
+            for (value, each) in values.iter_mut().zip(arguments) {
+                let bare = &value[self::name(each.ty).len()..];
+                *value = format!("{}{bare}", self::passed(each.ty));
+            }
+            values.insert(0, SELF.to_string());
+            let types = results.iter().map(|each| each.ty);
+            (ty, cc) = (self::answers(&types.collect::<Vec<_>>()), "swiftcc ");
         }
         let values = values.join(", ");
-        let ty = self::returns(results.iter().map(|each| each.ty));
-        let call = format!("call {ty} {callee}({values})");
+        let call = format!("call {cc}{ty} {callee}({values})");
         if results.is_empty() {
             return self.line(&call);
         }
@@ -1659,6 +1724,13 @@ impl Writer<'_> {
     }
 }
 
+/// Answers the line of the native spelling that names `%env`, the address of
+/// the [`Native`] words, which lie right below linear memory at `%m`.
+fn environment() -> String {
+    let below = size_of::<Native>();
+    format!("  %env = getelementptr i8, ptr %m, i64 -{below}\n")
+}
+
 /// Answers the lines that spread the byte `byte` over the lanes of the
 /// vector `%qv<k>`.
 fn splat(k: usize, byte: &str) -> String {
@@ -1889,6 +1961,24 @@ const fn name(ty: Type) -> &'static str {
         Type::I64 => "i64",
         Type::F32 => "float",
         Type::F64 => "double",
+    }
+}
+
+/// Answers the LLVM type a function of the native spelling passes `ty` as,
+/// each 32-bit integer with its upper bits zero.
+const fn passed(ty: Type) -> &'static str {
+    match ty {
+        Type::I32 => "i32 zeroext",
+        _ => self::name(ty),
+    }
+}
+
+/// Answers the LLVM type a function of the native spelling answers `results`
+/// as, one 32-bit integer with its upper bits zero.
+fn answers(results: &[Type]) -> String {
+    match results {
+        [Type::I32] => "zeroext i32".to_string(),
+        _ => self::returns(results.iter().copied()),
     }
 }
 

@@ -1,8 +1,9 @@
 //! Loaned extents carried through storage, transport, and completion queues.
 
-use super::{Activity, Arena, Client, Driver, Frame, Reply};
 use alloc::vec::Vec;
 use std::io;
+
+use super::{Activity, Arena, Client, Driver, Frame, Reply};
 
 #[derive(Clone, Copy)]
 pub struct Extent {

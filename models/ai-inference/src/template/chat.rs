@@ -11,13 +11,14 @@
 use alloc::string::String;
 use core::convert::Infallible;
 
-use super::{Reader, Template, Visible};
 use crate::{
     consts::template::{CHATML_END, CHATML_START},
     error::Rejection,
     request::{Chat, Role},
     tokenizer::{Tokenizer, Utf8},
 };
+
+use super::{Reader, Template, Visible};
 
 /// The ChatML template with its default system message.
 #[derive(Copy, Clone, Debug)]

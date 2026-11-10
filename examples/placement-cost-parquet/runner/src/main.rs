@@ -30,7 +30,7 @@ use wasm_direct_example_placement_cost_parquet_guest::import::{
 };
 use wasm_direct_fs::store::Store;
 
-use crate::consts::{
+use self::consts::{
     DEFAULT_CARGO, DEFAULT_KEY, DEFAULT_KEYS, DEFAULT_LEFT_ROWS,
     DEFAULT_RIGHT_ROWS, DEFAULT_ROOT, DEFAULT_TARGET_DIR, DEFAULT_VALUE,
     DIRECTORY_LABEL, EDMA_KIND, GUEST_FEATURES, GUEST_PACKAGE, LEFT_FILE,

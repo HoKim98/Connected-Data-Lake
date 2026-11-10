@@ -1,3 +1,6 @@
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+
 pub use crate::consts::p_lights::{GLOWSPEED, SLOWDARK, STROBEBRIGHT};
 use crate::game_state::GameState;
 use crate::game_state::World;
@@ -16,8 +19,6 @@ use crate::p_tick::PTickState;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
 use crate::p_tick::add_thinker;
-use alloc::boxed::Box;
-use alloc::vec::Vec;
 
 #[derive(Copy, Clone)]
 pub struct FireFlicker {

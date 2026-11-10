@@ -6,6 +6,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::primitive::U64Primitive;
@@ -18,14 +19,13 @@ use wasm_direct_core::{
 use wasm_direct_fs::{Filesystem, missing};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
+use crate::consts::service::{CHUNK, REQUEST_BYTES, ROOT, SESSIONS};
 #[cfg(feature = "distributed")]
 use crate::execution::{self, Settings, WorkerResponse};
 use crate::{
     Catalog, Engine, SqlError, SqlResult, StatementResult, Value,
     model::Context, syntax,
 };
-
-use crate::consts::service::{CHUNK, REQUEST_BYTES, ROOT, SESSIONS};
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -277,9 +277,7 @@ async fn statement(
             }
             _ => execute_statement(&mut session.engine, sql, parameters, data),
         },
-        _ => {
-            execute_statement(&mut session.engine, sql, parameters, data)
-        }
+        _ => execute_statement(&mut session.engine, sql, parameters, data),
     };
     let elapsed = if let Some(started) = started {
         let finished = builtins::clock::wall_clock_now()

@@ -141,26 +141,28 @@ pub(super) async fn mounted(
         // 없다."
         // Native ejection removes the drive before periodic owner collection.
         // The catalog follows the current native mount table immediately.
-        #[cfg(windows)]
-        let present = crate::mount::snapshot(&mount.target)?;
         // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root)
         // 혹은 /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을
         // 하여 마운트하라."
-        #[cfg(target_os = "linux")]
-        let present = crate::mount::linux::mounted(&mount.target).await?;
+        let present = cfg_select! {
+            windows => crate::mount::snapshot(&mount.target)?,
+            target_os = "linux" => {
+                crate::mount::linux::mounted(&mount.target).await?
+            }
+        };
         if !present {
             continue;
         }
         if let Some(source) = resources.get(&mount.resource) {
             let name = mount.path.rsplit('/').next().unwrap_or(&source.name);
-            #[cfg(windows)]
-            let kind = ResourceKind::BlockDevice;
             // 교시: "마운트 드라이버는 NVMe-over-WebSocket,
             // FS-over-WebSocket 만 허용하고, 예외는 없다."
             // Linux directory mounts remain filesystem resources; their
             // human-readable names are separate from native UUID paths.
-            #[cfg(target_os = "linux")]
-            let kind = ResourceKind::WasmDirectFs;
+            let kind = cfg_select! {
+                windows => ResourceKind::BlockDevice,
+                target_os = "linux" => ResourceKind::WasmDirectFs,
+            };
             entries.push(Resource {
                 id: mount.id.clone(),
                 uuid: mount.id.clone(),

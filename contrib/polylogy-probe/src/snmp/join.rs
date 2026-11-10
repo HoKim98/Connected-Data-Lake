@@ -27,16 +27,17 @@ use polylogy_graph::{
     vertex::{Body, NetInterface, NetSwitch, SwitchPort},
 };
 
-use super::{
-    crawl::Crawl,
-    mib::{Agent, Interface, LldpRemote},
-};
 use crate::{
     consts::snmp::join::{
         CAPABILITY_BRIDGE, CAPABILITY_ROUTER, PORT_MAC, PORT_NAME,
     },
     fragment,
     net::Network,
+};
+
+use super::{
+    crawl::Crawl,
+    mib::{Agent, Interface, LldpRemote},
 };
 
 fn edge(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {

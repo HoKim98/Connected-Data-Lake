@@ -57,6 +57,9 @@ pub(crate) mod control {
         /// The label naming the template a ReplicaSet and its pods come from.
         pub const TEMPLATE: &str = "polylogy.io/template";
 
+        /// The cron field that names every value.
+        pub(crate) const ANY: &str = "*";
+
         /// Finished jobs a CronJob keeps.
         pub(crate) const FINISHED_KEPT: usize = 3;
 

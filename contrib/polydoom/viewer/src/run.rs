@@ -18,6 +18,7 @@ use wasm_direct_core::{
     tracing::{debug, info, warn},
 };
 
+use crate::consts;
 use crate::{
     Play,
     consts::run::{ACCEPT_POLL, LINK, NAMESPACE, WORK},
@@ -32,7 +33,7 @@ fn tie_to_viewer(command: &mut Command) -> &mut Command {
     // state.
     unsafe {
         command.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            libc::prctl(consts::PR_SET_PDEATHSIG, consts::SIGKILL);
             Ok(())
         })
     }
@@ -184,8 +185,16 @@ impl Session {
         let (frames, input) = match linked {
             Ok(ends) => ends,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Err(error) = child.kill() {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to kill the guest process: {error}"
+                    );
+                }
+                if let Err(error) = child.wait() {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to wait for the guest process: {error}"
+                    );
+                }
                 return Err(error);
             }
         };
@@ -226,11 +235,23 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.status.is_none() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            if let Err(error) = self.child.kill() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to kill the guest process: {error}"
+                );
+            }
+            if let Err(error) = self.child.wait() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to wait for the guest process: {error}"
+                );
+            }
         }
         if self.remove_dir {
-            let _ = fs::remove_dir_all(&self.dir);
+            if let Err(error) = fs::remove_dir_all(&self.dir) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to remove the run directory: {error}"
+                );
+            }
         }
     }
 }

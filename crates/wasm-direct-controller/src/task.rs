@@ -302,45 +302,45 @@ where
     // 처리해야 한다."
     // Linux retires an operation only after its submitted I/O completes.
     // Diagnostics retain the returned error without a competing timer SQE.
-    #[cfg(not(windows))]
-    {
-        let result = future.await;
-        if let Err(error) = &result
-            && let Some(diagnostics) = diagnostics
-        {
-            let _ = diagnostics
-                .write(
-                    crate::platform::DiagnosticLevel::Error,
-                    format_args!("controller operation {operation}: {error}"),
-                )
-                .await;
-        }
-        result
-    }
-    #[cfg(windows)]
-    {
-        use core::{pin::pin, time::Duration};
-        use wasm_direct_core::futures::future::{Either, select};
+    cfg_select! {
+        windows => {
+            use core::{pin::pin, time::Duration};
+            use wasm_direct_core::futures::future::{Either, select};
 
-        let future = pin!(future);
-        let deadline = pin!(builtins::time::sleep(Duration::from_secs(
-            crate::consts::REQUEST_WAIT_SECONDS,
-        )));
-        match select(future, deadline).await {
-            Either::Left((result, _)) => result,
-            Either::Right((_, future)) => {
-                if let Some(diagnostics) = diagnostics {
-                    let _ = diagnostics
-                        .write(
-                            crate::platform::DiagnosticLevel::Error,
-                            format_args!(
-                                "controller response awaiting {operation}"
-                            ),
-                        )
-                        .await;
+            let future = pin!(future);
+            let deadline = pin!(crate::time::delay(Duration::from_secs(
+                crate::consts::REQUEST_WAIT_SECONDS,
+            )));
+            match select(future, deadline).await {
+                Either::Left((result, _)) => result,
+                Either::Right((_, future)) => {
+                    if let Some(diagnostics) = diagnostics {
+                        let _ = diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format_args!(
+                                    "controller response awaiting {operation}"
+                                ),
+                            )
+                            .await;
+                    }
+                    future.await
                 }
-                future.await
             }
+        }
+        _ => {
+            let result = future.await;
+            if let Err(error) = &result
+                && let Some(diagnostics) = diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!("controller operation {operation}: {error}"),
+                    )
+                    .await;
+            }
+            result
         }
     }
 }

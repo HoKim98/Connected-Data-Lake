@@ -9,13 +9,15 @@ extern crate alloc;
 // }
 
 mod linker;
+
 use alloc::sync::Arc;
 use core::{fmt, marker::PhantomData};
 
 use wamr::runtime::Runtime;
 
-pub use self::linker::WasmLinker;
 use crate::{default::TryDefault, result::Result, runtime};
+
+pub use self::linker::WasmLinker;
 
 /// A global WebAssembly Micro Runtime (WAMR) work engine builder.
 #[derive(Clone, Debug)]

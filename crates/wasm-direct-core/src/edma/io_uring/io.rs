@@ -6,6 +6,7 @@ use core::{
 use io_uring::squeue;
 
 use crate::{
+    edma::blocking::consts,
     error::Error,
     primitive::{ShortPrimitive, U64Primitive},
     result::Result,
@@ -125,20 +126,11 @@ where
 
         // Handle an error
         let progress = match ret {
-            -9 => {
-                const {
-                    assert!(9 == ::libc::EBADF);
-                }
-
+            ret if ret == -consts::EBADF => {
                 // bad file descriptor
                 return Poll::Ready(Ok(self.state.done.to_u64()));
             }
-            -11 => {
-                const {
-                    assert!(11 == ::libc::EAGAIN);
-                    assert!(11 == ::libc::EWOULDBLOCK);
-                }
-
+            ret if ret == -consts::EAGAIN => {
                 // busy-poll
                 #[cfg(feature = "tracing-debug")]
                 ::tracing::debug!("again = {}", self.state.done());

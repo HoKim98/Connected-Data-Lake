@@ -23,8 +23,9 @@
 //! shows at `/sys/bus/pci/drivers/furiosa_rngd`. Binding a function,
 //! publishing an hwmon chip and creating the character devices are each a
 //! stream's work.
-use self::consts::{WINDOW_BASE, WINDOW_SIZE};
 use kernel::prelude::*;
+
+use self::consts::{WINDOW_BASE, WINDOW_SIZE};
 
 // Linux 7.0 exports DMA-BUF attachment calls in the `DMA_BUF` namespace, and
 // this allocatable `.modinfo` entry matches `MODULE_IMPORT_NS`.

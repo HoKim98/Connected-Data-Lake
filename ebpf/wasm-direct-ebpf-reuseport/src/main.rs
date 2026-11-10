@@ -37,7 +37,7 @@ use aya_ebpf::{
     programs::{SK_DROP, SK_PASS, SkReuseportContext},
 };
 
-use crate::consts::IPPROTO_TCP;
+use self::consts::IPPROTO_TCP;
 
 /// Answers whether the reuseport group admits one incoming connection.
 ///

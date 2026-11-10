@@ -26,7 +26,7 @@ use wasm_direct_example_placement_cost_guest::{
     medium::Medium,
 };
 
-use crate::{
+use self::{
     bench::Launcher,
     consts::{NEWLINE, OFFLOAD, PULL, SYNC},
     prepare::Settings,

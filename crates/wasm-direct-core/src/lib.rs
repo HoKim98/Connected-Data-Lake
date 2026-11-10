@@ -1,11 +1,10 @@
 #![cfg_attr(all(feature = "alloc", feature = "runtime"), feature(fn_traits))]
 #![cfg_attr(
     all(
-        feature = "alloc",
         any(
             all(
-                not(feature = "foreign-lang-items"),
                 any(feature = "std", not(target_os = "none")),
+                not(feature = "foreign-lang-items"),
             ),
             all(
                 feature = "foreign-lang-items",
@@ -13,6 +12,7 @@
                 target_os = "unknown",
             ),
         ),
+        feature = "alloc",
     ),
     feature(try_trait_v2)
 )]
@@ -170,6 +170,9 @@ pub mod digest {
 }
 
 // Systems
+#[cfg(all(feature = "sys", unix))]
+#[cfg_attr(not(feature = "mmap"), allow(dead_code))]
+mod consts;
 pub mod fd;
 pub mod fs;
 #[cfg(all(feature = "mmap", unix))]

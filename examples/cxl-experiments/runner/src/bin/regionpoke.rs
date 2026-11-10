@@ -26,6 +26,7 @@ use std::{
 };
 
 use clap::Parser;
+use wasm_direct_example_cxl_experiments::consts;
 
 /// One store into a shared region.
 #[derive(Parser)]
@@ -58,7 +59,7 @@ impl Mapping {
             .expect("open region");
         // SAFETY: `sysconf` reads a system constant.
         let page =
-            u64::try_from(unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) })
+            u64::try_from(unsafe { ::libc::sysconf(consts::_SC_PAGESIZE) })
                 .expect("the page size is a positive number of bytes");
         let map_start = offset / page * page;
         let in_map = usize::try_from(offset - map_start)
@@ -69,14 +70,14 @@ impl Mapping {
             ::libc::mmap(
                 ptr::null_mut(),
                 span,
-                ::libc::PROT_READ | ::libc::PROT_WRITE,
-                ::libc::MAP_SHARED,
+                consts::PROT_READ | consts::PROT_WRITE,
+                consts::MAP_SHARED,
                 file.as_raw_fd(),
                 ::libc::off_t::try_from(map_start)
                     .expect("the mapping offset fits off_t"),
             )
         };
-        assert!(base != ::libc::MAP_FAILED, "mmap region");
+        assert!(base != consts::MAP_FAILED, "mmap region");
         // SAFETY: `in_map` lies inside the `span` bytes just mapped.
         let start = unsafe { base.cast::<u8>().add(in_map) };
         Self { base, span, start }

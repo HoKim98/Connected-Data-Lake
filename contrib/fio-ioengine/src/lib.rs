@@ -26,7 +26,7 @@ use core::{
 
 pub use fio_sys::*;
 
-use crate::consts::IOENGINE_ABI_VERSION;
+use self::consts::IOENGINE_ABI_VERSION;
 
 /// A wrapped IO error code.
 pub type Error = i32;

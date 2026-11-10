@@ -290,9 +290,13 @@ where
             }
         };
 
-        // Commit and ignore errors
-        if let Ok(builder) = self.response(status_code.into()).await {
-            let _ = builder.send().await;
+        // Commit
+        if let Ok(builder) = self.response(status_code.into()).await
+            && let Err(error) = builder.send().await
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to send an error response: {error}"
+            );
         }
 
         // Complete
@@ -760,11 +764,9 @@ impl<T> WebSocketHandle<T> {
                 match builtins::socket::recv_typed(fd).await {
                     Ok(header) => header,
                     Err(error) => {
-                        #[cfg(feature = "tracing")]
                         ::wasm_direct_core::tracing::warn!(
                             "failed to receive a websocket frame: {error}"
                         );
-                        let _ = error;
 
                         // break
                         self.0.regard_broken();
@@ -780,11 +782,9 @@ impl<T> WebSocketHandle<T> {
                 if let Err(error) =
                     builtins::socket::recv_buf_exact(src, dst).await
                 {
-                    #[cfg(feature = "tracing")]
                     ::wasm_direct_core::tracing::warn!(
                         "failed to receive websocket mask bits: {error}"
                     );
-                    let _ = error;
 
                     // break
                     self.0.regard_broken();
@@ -801,11 +801,9 @@ impl<T> WebSocketHandle<T> {
                     if let Err(error) =
                         builtins::socket::recv_buf_exact(src, &mut dst).await
                     {
-                        #[cfg(feature = "tracing")]
                         ::wasm_direct_core::tracing::warn!(
                             "failed to receive websocket payload length(16): {error}"
                         );
-                        let _ = error;
 
                         // break
                         self.0.regard_broken();
@@ -819,11 +817,9 @@ impl<T> WebSocketHandle<T> {
                     if let Err(error) =
                         builtins::socket::recv_buf_exact(src, &mut dst).await
                     {
-                        #[cfg(feature = "tracing")]
                         ::wasm_direct_core::tracing::warn!(
                             "failed to receive websocket payload length(64): {error}"
                         );
-                        let _ = error;
 
                         // break
                         self.0.regard_broken();
@@ -862,11 +858,9 @@ impl<T> WebSocketHandle<T> {
                 if let Err(error) =
                     builtins::socket::recv_buf_exact(src, dst).await
                 {
-                    #[cfg(feature = "tracing")]
                     ::wasm_direct_core::tracing::warn!(
                         "failed to receive a websocket payload: {error}"
                     );
-                    let _ = error;
 
                     // break
                     self.0.regard_broken();
@@ -903,11 +897,9 @@ impl<T> WebSocketHandle<T> {
 
                     // send a frame
                     if let Err(error) = frame.send(fd).await {
-                        #[cfg(feature = "tracing")]
                         ::wasm_direct_core::tracing::warn!(
                             "failed to pong websocket: {error}"
                         );
-                        let _ = error;
 
                         // break
                         self.0.regard_broken();
@@ -926,11 +918,9 @@ impl<T> WebSocketHandle<T> {
                     break;
                 }
                 WebSocketOpcodeType::Unknown(code) => {
-                    #[cfg(feature = "tracing")]
                     ::wasm_direct_core::tracing::warn!(
                         "invalid websocket opcode: {code:X}"
                     );
-                    let _ = code;
 
                     // break
                     self.0.regard_broken();
@@ -1069,7 +1059,11 @@ where
         file.copy_to_pipe(dst, dst_offset).await?;
 
         // close
-        let _ = file.close().await;
+        if let Err(error) = file.close().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close a file: {error}"
+            );
+        }
 
         // complete
         Ok(self.into_response())
@@ -1649,14 +1643,16 @@ where
                     Ok(Some(())) => (),
                     Ok(None) => break,
                     Err(error) => {
-                        #[cfg(feature = "tracing")]
                         ::wasm_direct_core::tracing::warn!(
                             "failed to receive a request: {error}"
                         );
-                        let _ = error;
 
                         // terminate
-                        let _ = guard.send_not_found().await;
+                        if let Err(error) = guard.send_not_found().await {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to send a not-found response: {error}"
+                            );
+                        }
                         break;
                     }
                 }
@@ -1689,7 +1685,11 @@ where
                         ::wasm_direct_core::tracing::warn!("{guard} 404");
 
                         // terminate
-                        let _ = guard.send_not_found().await;
+                        if let Err(error) = guard.send_not_found().await {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to send a not-found response: {error}"
+                            );
+                        }
                         break;
                     }
                 };
@@ -1702,11 +1702,9 @@ where
 
                 // handle an error
                 if let Err(error) = result {
-                    #[cfg(feature = "tracing")]
                     ::wasm_direct_core::tracing::error!(
                         "failed to handle a connection: {error}"
                     );
-                    let _ = error;
                 }
 
                 // stop if broken
@@ -1739,14 +1737,16 @@ where
                 Ok(Some(())) => (),
                 Ok(None) => return,
                 Err(error) => {
-                    #[cfg(feature = "tracing")]
                     ::wasm_direct_core::tracing::warn!(
                         "failed to receive a request: {error}"
                     );
-                    let _ = error;
 
                     // terminate
-                    let _ = guard.send_not_found().await;
+                    if let Err(error) = guard.send_not_found().await {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to send a not-found response: {error}"
+                        );
+                    }
                     return;
                 }
             }
@@ -1761,16 +1761,18 @@ where
                 }
                 None => {
                     // terminate
-                    let _ = guard.send_not_found().await;
+                    if let Err(error) = guard.send_not_found().await {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to send a not-found response: {error}"
+                        );
+                    }
                     return;
                 }
             };
             if let Err(error) = result {
-                #[cfg(feature = "tracing")]
                 ::wasm_direct_core::tracing::error!(
                     "failed to handle a connection: {error}"
                 );
-                let _ = error;
             }
         }
     }
@@ -1795,11 +1797,9 @@ where
             // close
             let fd = fd.into_raw_fd();
             if let Err(error) = builtins::pipe::close(fd).await {
-                #[cfg(feature = "tracing")]
                 ::wasm_direct_core::tracing::warn!(
                     "failed to close a connection: {error}"
                 );
-                let _ = error;
             }
         };
 
@@ -2155,11 +2155,9 @@ where
         R: 'static,
     {
         if let Err(error) = self.try_loop_forever().await {
-            #[cfg(feature = "tracing")]
             ::wasm_direct_core::tracing::error!(
                 "failed to handle a connection: {error}"
             );
-            let _ = error;
         }
     }
 
@@ -2215,7 +2213,7 @@ pub struct HttpServerPoolBuilder {
         arg(default_value = "127.0.0.1:9000")
     )]
     #[cfg_attr(
-        all(not(debug_assertions), feature = "clap"),
+        all(feature = "clap", not(debug_assertions)),
         arg(default_value = "0.0.0.0:9000")
     )]
     pub addr: SocketAddr,

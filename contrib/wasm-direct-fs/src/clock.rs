@@ -49,14 +49,22 @@ pub(crate) fn civil(micros: i64) -> (String, String) {
     };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     let mut date = String::new();
-    let _ = write!(date, "{year:04}-{month:02}-{day:02}");
+    if let Err(error) = write!(date, "{year:04}-{month:02}-{day:02}") {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to format a clock date: {error}"
+        );
+    }
     let mut time = String::new();
-    let _ = write!(
+    if let Err(error) = write!(
         time,
         "{:02}{:02}{:02}",
         clock / 3600,
         (clock / 60) % 60,
         clock % 60
-    );
+    ) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to format a clock time: {error}"
+        );
+    }
     (date, time)
 }

@@ -22,6 +22,7 @@ extern crate alloc;
 mod consts;
 
 use ::alloc::{vec, vec::Vec};
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -37,7 +38,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
 };
 
-use crate::consts::{FRAME, FRAMES, PLACE};
+use self::consts::{FRAME, FRAMES, PLACE};
 
 /// The Machine of uBPF; `UbpfMachine::try_from(&program)` lays the guest
 /// state of `program` ahead of every record.

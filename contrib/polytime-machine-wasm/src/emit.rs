@@ -17,6 +17,7 @@
 
 use ::alloc::vec::Vec;
 use ::core::{fmt::Debug, iter::once};
+
 use ::polyasm_format::Bytecode;
 use ::polyasm_plugin_matrix as matrix;
 use ::polyasm_plugin_vector as vector;

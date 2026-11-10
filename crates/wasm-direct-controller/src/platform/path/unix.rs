@@ -14,23 +14,23 @@ pub(crate) fn publish(
     destination: &wasm_direct_core::path::Path,
 ) -> Result<()> {
     // SAFETY: core paths own terminated native filenames for this call.
-    #[cfg(target_os = "linux")]
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    #[cfg(target_os = "macos")]
-    let result = unsafe {
-        libc::renamex_np(
-            source.as_ptr(),
-            destination.as_ptr(),
-            libc::RENAME_EXCL,
-        )
+    let result = cfg_select! {
+        target_os = "linux" => unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                source.as_ptr(),
+                libc::AT_FDCWD,
+                destination.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        },
+        target_os = "macos" => unsafe {
+            libc::renamex_np(
+                source.as_ptr(),
+                destination.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        },
     };
     if result != 0 {
         return Err(wasm_direct_core::error::Error::last_os_error());

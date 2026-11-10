@@ -915,7 +915,13 @@ async fn connect12(
         Ok(message) => message,
         Err(error) => {
             if *error.kind() == ErrorKind::PermissionDenied {
-                let _ = client.send(fd, record::ALERT, &[2, 20]).await;
+                if let Err(error) =
+                    client.send(fd, record::ALERT, &[2, 20]).await
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to send an alert: {error}"
+                    );
+                }
             }
             return Err(error);
         }
@@ -930,7 +936,11 @@ async fn connect12(
         || message.get(4..) != Some(closing.as_slice())
         || flight.offset != flight.buffer.len()
     {
-        let _ = client.send(fd, record::ALERT, &[2, 51]).await;
+        if let Err(error) = client.send(fd, record::ALERT, &[2, 51]).await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to send an alert: {error}"
+            );
+        }
         bail!(PermissionDenied, "the TLS 1.2 server Finished is wrong");
     }
     Ok(Session { client, server })
@@ -1022,13 +1032,14 @@ pub async fn connect(
             Ok(hello) => hello,
             Err(error) => {
                 if body.get(30..38).is_some_and(downgraded) {
-                    let _ = record::write_record(
-                        fd,
-                        record::ALERT,
-                        &[2, 47],
-                        false,
-                    )
-                    .await;
+                    if let Err(error) =
+                        record::write_record(fd, record::ALERT, &[2, 47], false)
+                            .await
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to send an alert: {error}"
+                        );
+                    }
                 }
                 return Err(error);
             }

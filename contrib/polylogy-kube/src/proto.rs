@@ -16,6 +16,12 @@ use alloc::{
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
+use crate::consts::proto::{SCHEMA, SET_ZEROS};
+
+use self::Ty::{
+    Bool, Int, IntOrString, MapBytes, MapQuantity, MapStr, Msg, Str, Time,
+};
+
 /// How one field reads.
 #[derive(Copy, Clone)]
 pub(crate) enum Ty {
@@ -40,11 +46,6 @@ pub(crate) const fn f(number: u32, name: &'static str, ty: Ty) -> Field {
 pub(crate) const fn r(number: u32, name: &'static str, ty: Ty) -> Field {
     (number, name, ty, true)
 }
-
-use crate::consts::proto::{SCHEMA, SET_ZEROS};
-use Ty::{
-    Bool, Int, IntOrString, MapBytes, MapQuantity, MapStr, Msg, Str, Time,
-};
 
 fn schema(message: &str) -> &'static [Field] {
     SCHEMA

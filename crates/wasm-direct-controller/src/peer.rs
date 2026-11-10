@@ -319,57 +319,57 @@ impl Connections {
         if endpoint.controller != controller {
             bail!(InvalidData, "controller identity mismatch")
         }
-        #[cfg(feature = "vpn")]
-        {
-            let vpn = vpn.ok_or(ErrorKind::NotConnected)?;
-            let local = vpn
-                .prepare(settings, local, settings.config.vpn.clone())
+        cfg_select! {
+            feature = "vpn" => {
+                let vpn = vpn.ok_or(ErrorKind::NotConnected)?;
+                let local = vpn
+                    .prepare(settings, local, settings.config.vpn.clone())
+                    .await?;
+                let remote = broker(
+                    settings,
+                    token,
+                    controller,
+                    Operation::Vpn,
+                    &json!({
+                        "operation":"prepare",
+                        "config":settings.config.vpn
+                    }),
+                )
                 .await?;
-            let remote = broker(
-                settings,
-                token,
-                controller,
-                Operation::Vpn,
-                &json!({
-                    "operation":"prepare",
-                    "config":settings.config.vpn
-                }),
-            )
-            .await?;
-            broker(
-                settings,
-                token,
-                controller,
-                Operation::Vpn,
-                &json!({"operation":"connect","peer":local}),
-            )
-            .await?;
-            let connection = vpn
-                .connect(settings, serde_json::from_value(remote)?)
+                broker(
+                    settings,
+                    token,
+                    controller,
+                    Operation::Vpn,
+                    &json!({"operation":"connect","peer":local}),
+                )
                 .await?;
-            let address = connection["address"]
-                .as_str()
-                .ok_or(ErrorKind::InvalidData)?
-                .into();
-            let mut tunneled = endpoint.clone();
-            tunneled.addresses = alloc::vec![address];
-            let address = match self::tunneled(&tunneled).await? {
-                Some(address) => {
-                    vpn.recover(settings, token, controller, true).await?;
-                    address
-                }
-                None => vpn
-                    .recover(settings, token, controller, false)
-                    .await?
-                    .ok_or(ErrorKind::NotConnected)?,
-            };
-            vpn.connected(settings, controller, Some(&address)).await;
-            Ok(address)
-        }
-        #[cfg(not(feature = "vpn"))]
-        {
-            let _ = (local, endpoint);
-            Err(ErrorKind::NotConnected.into())
+                let connection = vpn
+                    .connect(settings, serde_json::from_value(remote)?)
+                    .await?;
+                let address = connection["address"]
+                    .as_str()
+                    .ok_or(ErrorKind::InvalidData)?
+                    .into();
+                let mut tunneled = endpoint.clone();
+                tunneled.addresses = alloc::vec![address];
+                let address = match self::tunneled(&tunneled).await? {
+                    Some(address) => {
+                        vpn.recover(settings, token, controller, true).await?;
+                        address
+                    }
+                    None => vpn
+                        .recover(settings, token, controller, false)
+                        .await?
+                        .ok_or(ErrorKind::NotConnected)?,
+                };
+                vpn.connected(settings, controller, Some(&address)).await;
+                Ok(address)
+            }
+            not(feature = "vpn") => {
+                let _ = (local, endpoint);
+                Err(ErrorKind::NotConnected.into())
+            }
         }
     }
 }
@@ -487,17 +487,20 @@ async fn request_stopping(
 // call mints a Keycloak access token from it, which the peer validates with
 // the realm keys. A build without stored credentials keeps the account
 // subject, which the peer rejects as a non-JWT bearer.
-#[cfg(feature = "accounts")]
-async fn minted_bearer(settings: &crate::Settings, token: &str) -> String {
-    match mint(settings, token).await {
-        Ok(Some(access)) => access,
-        _ => token.to_string(),
+cfg_select! {
+    feature = "accounts" => {
+        async fn minted_bearer(settings: &crate::Settings, token: &str) -> String {
+            match mint(settings, token).await {
+                Ok(Some(access)) => access,
+                _ => token.to_string(),
+            }
+        }
     }
-}
-
-#[cfg(not(feature = "accounts"))]
-async fn minted_bearer(_settings: &crate::Settings, token: &str) -> String {
-    token.to_string()
+    _ => {
+        async fn minted_bearer(_settings: &crate::Settings, token: &str) -> String {
+            token.to_string()
+        }
+    }
 }
 
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -714,35 +717,35 @@ impl Halt for Deadline {
 }
 
 pub(crate) fn local_port(fd: RawFd) -> Result<u16> {
-    #[cfg(unix)]
-    {
-        let mut address: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-        let mut length = core::mem::size_of_val(&address) as libc::socklen_t;
-        // SAFETY: The open listener and the complete native address buffer live
-        // through this call.
-        if unsafe {
-            libc::getsockname(fd, (&raw mut address).cast(), &mut length)
-        } != 0
-        {
-            return Err(ErrorKind::AddrNotAvailable.into());
+    cfg_select! {
+        unix => {
+            let mut address: libc::sockaddr_in = unsafe { core::mem::zeroed() };
+            let mut length = core::mem::size_of_val(&address) as libc::socklen_t;
+            // SAFETY: The open listener and the complete native address buffer live
+            // through this call.
+            if unsafe {
+                libc::getsockname(fd, (&raw mut address).cast(), &mut length)
+            } != 0
+            {
+                return Err(ErrorKind::AddrNotAvailable.into());
+            }
+            Ok(u16::from_be(address.sin_port))
         }
-        Ok(u16::from_be(address.sin_port))
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Networking::WinSock::{
-            SOCKADDR_IN, getsockname,
-        };
-        let mut address: SOCKADDR_IN = unsafe { core::mem::zeroed() };
-        let mut length = core::mem::size_of_val(&address) as i32;
-        // SAFETY: The open listener and the complete native address buffer live
-        // through this call.
-        if unsafe {
-            getsockname(fd as usize, (&raw mut address).cast(), &mut length)
-        } != 0
-        {
-            return Err(ErrorKind::AddrNotAvailable.into());
+        windows => {
+            use windows_sys::Win32::Networking::WinSock::{
+                SOCKADDR_IN, getsockname,
+            };
+            let mut address: SOCKADDR_IN = unsafe { core::mem::zeroed() };
+            let mut length = core::mem::size_of_val(&address) as i32;
+            // SAFETY: The open listener and the complete native address buffer live
+            // through this call.
+            if unsafe {
+                getsockname(fd as usize, (&raw mut address).cast(), &mut length)
+            } != 0
+            {
+                return Err(ErrorKind::AddrNotAvailable.into());
+            }
+            Ok(u16::from_be(address.sin_port))
         }
-        Ok(u16::from_be(address.sin_port))
     }
 }

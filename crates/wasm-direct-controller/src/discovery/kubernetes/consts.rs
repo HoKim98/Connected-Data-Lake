@@ -10,7 +10,7 @@ pub(super) const STORAGE_CLASSES: &str =
     "/apis/storage.k8s.io/v1/storageclasses";
 pub(super) const VOLUMES: &str = "/api/v1/persistentvolumes";
 pub(super) const CLAIMS: &str = "persistentvolumeclaims";
-#[cfg(windows)]
-pub(super) const PATH_SEPARATOR: char = ';';
-#[cfg(not(windows))]
-pub(super) const PATH_SEPARATOR: char = ':';
+pub(super) const PATH_SEPARATOR: char = cfg_select! {
+    windows => ';',
+    _ => ':',
+};

@@ -1029,8 +1029,10 @@ where
     #[inline]
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
-        if self.is_active {
-            let _ = crate::future::block_on(self.try_delete());
+        if self.is_active
+            && let Err(error) = crate::future::block_on(self.try_delete())
+        {
+            crate::tracing::warn!("failed to delete a queue: {error}");
         }
     }
 }

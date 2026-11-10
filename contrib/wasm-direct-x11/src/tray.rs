@@ -2,6 +2,7 @@
 extern crate alloc;
 
 use alloc::{format, string::String, vec::Vec};
+
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,

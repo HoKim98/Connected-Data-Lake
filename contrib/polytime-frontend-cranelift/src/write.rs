@@ -7,6 +7,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::fmt::Debug;
+
 use ::cranelift_codegen::{
     ir::{
         self, AbiParam, Block, ExtFuncData, ExternalName, Function, Inst,

@@ -50,8 +50,8 @@ p256 = { workspace = true, features = ["ecdh", "ecdsa", "pkcs8"] }
 p384 = { workspace = true, features = ["ecdsa", "pkcs8"] }
 rand-chacha = { workspace = true }
 rsa = { workspace = true, features = ["sha2"] }
-sha1 = { workspace = true }
 serde-json = { workspace = true, optional = true, features = ["alloc"] }
+sha1 = { workspace = true }
 sha2 = { workspace = true, features = ["oid"] }
 wasm-direct-core = { workspace = true, features = [
     "alloc",

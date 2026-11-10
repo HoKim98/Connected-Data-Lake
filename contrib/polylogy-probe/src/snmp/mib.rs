@@ -12,15 +12,16 @@ use core::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::result::Result;
 
-use super::{
-    ber::{Oid, Value},
-    client::Session,
-};
 use crate::consts::snmp::mib::{
     BRIDGE_ADDRESS, BRIDGE_FDB, BRIDGE_PORT, ENTITY, IF_ENTRY, IFX_ENTRY,
     INET_CIDR_ROUTE, IP_ADDR, IP_NET_TO_MEDIA, IP_NET_TO_PHYSICAL,
     LLDP_LOC_PORT, LLDP_LOCAL, LLDP_REM, LLDP_REM_MAN_ADDR, QBRIDGE_FDB,
     QBRIDGE_PVID, QBRIDGE_VLAN_NAME, SYSTEM,
+};
+
+use super::{
+    ber::{Oid, Value},
+    client::Session,
 };
 
 /// SNMPv2-MIB `system`.

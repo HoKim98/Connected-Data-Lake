@@ -220,7 +220,7 @@ pub(super) async fn sample(
             at: native::now().ok_or(ErrorKind::InvalidData)?,
             last: Sample::default(),
         });
-        builtins::time::sleep(Duration::from_millis(
+        crate::time::delay(Duration::from_millis(
             consts::INITIAL_SAMPLE_MILLISECONDS,
         ))
         .await?;

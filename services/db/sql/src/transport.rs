@@ -2,8 +2,6 @@
 
 use alloc::{format, rc::Rc, vec::Vec};
 use core::ptr::NonNull;
-use io_uring::{IoUring, opcode, types};
-use portable_atomic::{AtomicU64, Ordering};
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -12,10 +10,15 @@ use std::{
     thread,
     time::Duration,
 };
+
+use io_uring::{IoUring, opcode, types};
+use portable_atomic::{AtomicU64, Ordering};
 #[cfg(feature = "subring-rdma")]
 use wasm_direct_core::primitive::Primitive;
 use wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
+use crate::consts;
+use crate::consts::transport::{BIND, NOTIFY, SIGNAL_BIND};
 #[cfg(feature = "subring-rdma")]
 pub use crate::rdma::Configuration as RdmaConfiguration;
 use crate::subring_device::{self as accelerator, ComparisonDevice};
@@ -27,8 +30,6 @@ use crate::{
     subring::{Arena, Entry, Payload, SubRing, Transfer},
     subring_sql::{self, *},
 };
-
-use crate::consts::transport::{BIND, NOTIFY, SIGNAL_BIND};
 
 fn fault(error: impl core::fmt::Display) -> io::Error {
     io::Error::other(format!("{error}"))
@@ -98,13 +99,15 @@ impl Mapping {
             libc::mmap(
                 core::ptr::null_mut(),
                 extent,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                consts::PROT_NONE,
+                consts::MAP_PRIVATE
+                    | consts::MAP_ANONYMOUS
+                    | consts::MAP_NORESERVE,
                 -1,
                 0,
             )
         };
-        if reservation == libc::MAP_FAILED {
+        if reservation == consts::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
         let prefix = reservation.cast::<u8>().align_offset(alignment);
@@ -113,13 +116,13 @@ impl Mapping {
             libc::mmap(
                 aligned.cast(),
                 length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED | libc::MAP_FIXED,
+                consts::PROT_READ | consts::PROT_WRITE,
+                consts::MAP_SHARED | consts::MAP_FIXED,
                 file.as_raw_fd(),
                 0,
             )
         };
-        if address == libc::MAP_FAILED {
+        if address == consts::MAP_FAILED {
             let error = io::Error::last_os_error();
             unsafe {
                 libc::munmap(reservation, extent);
@@ -175,7 +178,7 @@ impl Mapping {
         mask[usize::from(node) / bits] = 1usize << (usize::from(node) % bits);
         let result = unsafe {
             libc::syscall(
-                libc::SYS_mbind,
+                consts::SYS_MBIND,
                 self.address.as_ptr().add(offset),
                 length,
                 2,
@@ -1453,13 +1456,13 @@ impl Drop for GuestOverlay {
             libc::mmap(
                 self.address.cast(),
                 self.length,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
+                consts::PROT_READ | consts::PROT_WRITE,
+                consts::MAP_PRIVATE | consts::MAP_ANONYMOUS | consts::MAP_FIXED,
                 -1,
                 0,
             )
         };
-        if restored == libc::MAP_FAILED {
+        if restored == consts::MAP_FAILED {
             std::process::abort();
         }
     }
@@ -1494,6 +1497,7 @@ pub unsafe fn serve_poly_signal(
     model: Option<&Path>,
 ) -> io::Result<()> {
     use core::{alloc::Layout, future::Future, task::Poll};
+
     use wasm_direct_core::{
         RuntimeBuilder,
         default::TryDefault,
@@ -1575,13 +1579,13 @@ pub unsafe fn serve_poly_signal(
         libc::mmap(
             pointer.cast(),
             length,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED | libc::MAP_FIXED,
+            consts::PROT_READ | consts::PROT_WRITE,
+            consts::MAP_SHARED | consts::MAP_FIXED,
             mapping.file.as_raw_fd(),
             0,
         )
     };
-    if mapped == libc::MAP_FAILED {
+    if mapped == consts::MAP_FAILED {
         return Err(io::Error::last_os_error());
     }
     let overlay = GuestOverlay {

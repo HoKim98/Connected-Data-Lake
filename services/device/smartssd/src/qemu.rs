@@ -1,13 +1,6 @@
 //! C entry points for a QEMU compute namespace. The owning device serializes
 //! calls and lends its mapped command payload for the duration of each call.
 
-use crate::{
-    Memory,
-    compute::{Execution, Firmware, Limits, Namespace},
-    kernel::{Kernel, KernelProgram},
-    slm,
-    wire::{Command, Status},
-};
 use alloc::{boxed::Box, format, string::ToString, vec::Vec};
 use core::{ffi::c_void, ptr, slice};
 use std::{
@@ -16,7 +9,16 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
 };
+
 use wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
+
+use crate::{
+    Memory,
+    compute::{Execution, Firmware, Limits, Namespace},
+    kernel::{Kernel, KernelProgram},
+    slm,
+    wire::{Command, Status},
+};
 
 enum Endpoint {
     Compute {

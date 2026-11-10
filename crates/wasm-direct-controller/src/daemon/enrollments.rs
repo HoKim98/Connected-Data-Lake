@@ -216,17 +216,21 @@ pub(super) async fn run(
                         answer(reply, Err(ErrorKind::Interrupted.into())).await;
                         continue;
                     }
-                    #[cfg(feature = "inventory")]
-                    if discover {
-                        self::discover(
-                            &state,
-                            &commands,
-                            &mut discoveries,
-                            &user,
-                        );
+                    cfg_select! {
+                        feature = "inventory" => {
+                            if discover {
+                                self::discover(
+                                    &state,
+                                    &commands,
+                                    &mut discoveries,
+                                    &user,
+                                );
+                            }
+                        }
+                        _ => {
+                            let _ = discover;
+                        }
                     }
-                    #[cfg(not(feature = "inventory"))]
-                    let _ = discover;
                     // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
                     // 콘솔은 stateless frontend 일 뿐이다."
                     if state.settings.subsystems.accounts()
@@ -381,10 +385,10 @@ pub(super) async fn run(
                     closing = Some(reply);
                 }
             }
-            #[cfg(feature = "inventory")]
-            let discoveries_done = discoveries.is_empty();
-            #[cfg(not(feature = "inventory"))]
-            let discoveries_done = true;
+            let discoveries_done = cfg_select! {
+                feature = "inventory" => discoveries.is_empty(),
+                _ => true,
+            };
             if closing.is_some() && registrations.is_empty() && discoveries_done
             {
                 answer(closing.take().unwrap(), true).await;

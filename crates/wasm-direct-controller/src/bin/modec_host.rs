@@ -342,114 +342,131 @@ mod host {
     }
 }
 
-#[cfg(windows)]
-fn main() {
-    host::main();
-}
-
-#[cfg(target_os = "linux")]
-fn main() {
-    use alloc::{
-        format,
-        string::{String, ToString},
-        vec::Vec,
-    };
-    use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, fd::IntoRawFd,
-        fs::FileOptions, path::PathBuf,
-    };
-
-    let result = RuntimeBuilder::try_default().unwrap().try_block_on(async {
-        let work = async {
-            // Config::load: /proc files have no declared length. Read until
-            // EOF and close the descriptor before any child is launched.
-            let fd = builtins::fs::open_file(
-                &PathBuf::try_from("/proc/self/cmdline")?,
-                FileOptions::default().read_only(),
-            )
-            .await?
-            .into_raw_fd();
-            let read: anyhow::Result<Vec<String>> = async {
-                let mut bytes = Vec::new();
-                loop {
-                    let offset = i64::try_from(bytes.len())?;
-                    if builtins::pipe::pread(
-                        fd, offset, &mut bytes, 65_536, false,
-                    )
-                    .await?
-                        == 0
-                    {
-                        break;
-                    }
-                }
-                anyhow::ensure!(
-                    bytes.last() == Some(&0),
-                    "Invalid native arguments"
-                );
-                bytes.pop();
-                bytes
-                    .split(|byte| *byte == 0)
-                    .map(|bytes| Ok(String::from_utf8(bytes.to_vec())?))
-                    .collect()
-            }
-            .await;
-            let closed = builtins::pipe::close(fd).await;
-            let arguments = read?;
-            closed?;
-            // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며"
-            if arguments.len() == 3 && arguments[1] == "modec-channel" {
-                wasm_direct_controller::modec::worker(&arguments[2]).await?;
-            } else if arguments.len() == 3
-                && arguments[1] == "modec-channel-command"
-            {
-                wasm_direct_controller::modec::channel_command(&arguments[2])
-                    .await?;
-            } else if arguments.len() == 3 && arguments[1] == "modec" {
-                modec::commands::run(&arguments[2], None).await?;
-            } else {
-                let directory = builtins::fs::read_link(&PathBuf::try_from(
-                    "/proc/self/cwd",
-                )?)
-                .await?;
-                // This is the same status interval used by Settings::tools.
-                // Scratch::create owns an unpredictable 0700 child of /tmp.
-                modec::commands::configured(
-                    &arguments[1..],
-                    &directory.to_string(),
-                    "/tmp",
-                    core::time::Duration::from_millis(25),
-                )
-                .await?;
-            }
-            Ok::<_, anyhow::Error>(())
+cfg_select! {
+    windows => {
+        fn main() {
+            host::main();
         }
-        .await;
-        work.map_err(|error| {
-            wasm_direct_core::error::error!(Other, "{error:#}")
-        })
-    });
-    if let Err(error) = result {
-        let text = format!("{error:#}\n");
-        let _ = RuntimeBuilder::try_default().unwrap().try_block_on(async {
-            let mut bytes = text.as_bytes();
-            while !bytes.is_empty() {
-                let count =
-                    builtins::pipe::write(bytes, 2, bytes.len() as u64, false)
-                        .await?;
-                if count == 0 {
-                    return Err(
-                        wasm_direct_core::error::ErrorKind::WriteZero.into()
-                    );
-                }
-                bytes = &bytes[count as usize..];
-            }
-            Ok(())
-        });
-        unsafe { libc::exit(1) }
     }
-}
+    target_os = "linux" => {
+        fn main() {
+            use alloc::{
+                format,
+                string::{String, ToString},
+                vec::Vec,
+            };
+            use wasm_direct_core::{
+                RuntimeBuilder, builtins, default::TryDefault, fd::IntoRawFd,
+                fs::FileOptions, path::PathBuf,
+            };
 
-#[cfg(not(any(windows, target_os = "linux")))]
-fn main() {
-    panic!("The modec Windows Host requires a Windows target");
+            let result =
+                RuntimeBuilder::try_default().unwrap().try_block_on(async {
+                    let work = async {
+                        // Config::load: /proc files have no declared length.
+                        // Read until EOF and close the descriptor before any
+                        // child is launched.
+                        let fd = builtins::fs::open_file(
+                            &PathBuf::try_from("/proc/self/cmdline")?,
+                            FileOptions::default().read_only(),
+                        )
+                        .await?
+                        .into_raw_fd();
+                        let read: anyhow::Result<Vec<String>> = async {
+                            let mut bytes = Vec::new();
+                            loop {
+                                let offset = i64::try_from(bytes.len())?;
+                                if builtins::pipe::pread(
+                                    fd, offset, &mut bytes, 65_536, false,
+                                )
+                                .await?
+                                    == 0
+                                {
+                                    break;
+                                }
+                            }
+                            anyhow::ensure!(
+                                bytes.last() == Some(&0),
+                                "Invalid native arguments"
+                            );
+                            bytes.pop();
+                            bytes
+                                .split(|byte| *byte == 0)
+                                .map(|bytes| {
+                                    Ok(String::from_utf8(bytes.to_vec())?)
+                                })
+                                .collect()
+                        }
+                        .await;
+                        let closed = builtins::pipe::close(fd).await;
+                        let arguments = read?;
+                        closed?;
+                        // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며"
+                        if arguments.len() == 3
+                            && arguments[1] == "modec-channel"
+                        {
+                            wasm_direct_controller::modec::worker(
+                                &arguments[2],
+                            )
+                            .await?;
+                        } else if arguments.len() == 3
+                            && arguments[1] == "modec-channel-command"
+                        {
+                            wasm_direct_controller::modec::channel_command(
+                                &arguments[2],
+                            )
+                            .await?;
+                        } else if arguments.len() == 3
+                            && arguments[1] == "modec"
+                        {
+                            modec::commands::run(&arguments[2], None).await?;
+                        } else {
+                            let directory = builtins::fs::read_link(
+                                &PathBuf::try_from("/proc/self/cwd")?,
+                            )
+                            .await?;
+                            // This is the same status interval used by
+                            // Settings::tools. Scratch::create owns an
+                            // unpredictable 0700 child of /tmp.
+                            modec::commands::configured(
+                                &arguments[1..],
+                                &directory.to_string(),
+                                "/tmp",
+                                core::time::Duration::from_millis(25),
+                            )
+                            .await?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    work.map_err(|error| {
+                        wasm_direct_core::error::error!(Other, "{error:#}")
+                    })
+                });
+            if let Err(error) = result {
+                let text = format!("{error:#}\n");
+                let _ = RuntimeBuilder::try_default().unwrap().try_block_on(async {
+                    let mut bytes = text.as_bytes();
+                    while !bytes.is_empty() {
+                        let count =
+                            builtins::pipe::write(bytes, 2, bytes.len() as u64, false)
+                                .await?;
+                        if count == 0 {
+                            return Err(
+                                wasm_direct_core::error::ErrorKind::WriteZero.into()
+                            );
+                        }
+                        bytes = &bytes[count as usize..];
+                    }
+                    Ok(())
+                });
+                unsafe { libc::exit(1) }
+            }
+        }
+    }
+    _ => {
+        fn main() {
+            panic!("The modec Windows Host requires a Windows target");
+        }
+    }
 }

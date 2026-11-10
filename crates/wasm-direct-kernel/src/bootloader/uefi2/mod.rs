@@ -15,9 +15,12 @@ type Result<T> = ::core::result::Result<T, EfiStatus>;
 
 macro_rules! uefi_call {
     ( $item:tt . $fn:ident ( $($arg:expr),* $(,)? ) ) => {{
+        uefi_call!( $item.$fn($($arg),*) == EfiStatus::Success )
+    }};
+    ( $item:tt . $fn:ident ( $($arg:expr),* $(,)? ) == $expected:expr ) => {{
         let status = ($item.$fn)($($arg),*);
-        if status == EfiStatus::Success {
-            Ok(status)
+        if status == $expected {
+            Ok(())
         } else {
             Err(status)
         }
@@ -58,23 +61,24 @@ fn load_image_from_current(
     // Read the memory map size
     {
         let message = to_cstr16(b"[UEFI] Read the current memory map size\n");
-        let _ = unsafe {
-            uefi_call!(@method stdout.output_string(message.as_ptr()))
-        };
+        unsafe { uefi_call!(@method stdout.output_string(message.as_ptr()))? }
     }
     let mut map_size = 0;
     let mut map_key = 0;
     let mut desc_size = 0;
     let mut desc_ver = 0;
-    let _ = unsafe {
-        (boot_services.get_memory_map)(
-            &mut map_size,
-            ptr::null_mut(),
-            &mut map_key,
-            &mut desc_size,
-            &mut desc_ver,
-        )
-    };
+    unsafe {
+        let expected = EfiStatus::BufferTooSmall;
+        uefi_call!(
+            boot_services.get_memory_map(
+                &mut map_size,
+                ptr::null_mut(),
+                &mut map_key,
+                &mut desc_size,
+                &mut desc_ver,
+            ) == expected
+        )?
+    }
 
     // Reserve some descriptor space
     map_size += desc_size * 8;
@@ -82,28 +86,24 @@ fn load_image_from_current(
     // Allocate an image memory pool
     {
         let message = to_cstr16(b"[UEFI] Allocate an image memory pool\n");
-        let _ = unsafe {
-            uefi_call!(@method stdout.output_string(message.as_ptr()))
-        };
+        unsafe { uefi_call!(@method stdout.output_string(message.as_ptr()))? }
     }
     let mut buffer = ptr::null_mut();
-    let _ = unsafe {
+    unsafe {
         // SAFETY: Valid memory map size
         uefi_call!(boot_services.allocate_pool(
             MemoryType::LOADER_DATA,
             map_size,
             &mut buffer
-        ))
-    };
+        ))?
+    }
 
     {
         let message = to_cstr16(b"[UEFI] Load the image memory map\n");
-        let _ = unsafe {
-            uefi_call!(@method stdout.output_string(message.as_ptr()))
-        };
+        unsafe { uefi_call!(@method stdout.output_string(message.as_ptr()))? }
     }
     // SAFETY: Valid memory map buffer
-    let _ = unsafe {
+    unsafe {
         let buffer = buffer.cast();
         uefi_call!(boot_services.get_memory_map(
             &mut map_size,
@@ -111,8 +111,8 @@ fn load_image_from_current(
             &mut map_key,
             &mut desc_size,
             &mut desc_ver,
-        ))
-    };
+        ))?
+    }
 
     // Complete loading an image
     Ok(map_key)
@@ -133,18 +133,16 @@ fn try_efi_image_entry_point(
 
     // Reset the screen
     // SAFETY: Valid call
-    let _ = unsafe {
+    unsafe {
         let extended_verification = false;
-        uefi_call!(@method stdout.reset(extended_verification))
-    };
+        uefi_call!(@method stdout.reset(extended_verification))?
+    }
 
     // Do nothing if the boot services table is empty
     // SAFETY: Valid system table
     {
         let message = to_cstr16(b"[UEFI] Load boot services\n");
-        let _ = unsafe {
-            uefi_call!(@method stdout.output_string(message.as_ptr()))
-        };
+        unsafe { uefi_call!(@method stdout.output_string(message.as_ptr()))? }
     }
     let boot_services = unsafe { get_or_abort(system_table.boot_services)? };
 
@@ -156,15 +154,13 @@ fn try_efi_image_entry_point(
     {
         let message =
             to_cstr16(b"[UEFI] Done; Disable VGA and Enter to the kernel\n");
-        let _ = unsafe {
-            uefi_call!(@method stdout.output_string(message.as_ptr()))
-        };
+        unsafe { uefi_call!(@method stdout.output_string(message.as_ptr()))? }
     }
-    let _ = unsafe {
+    unsafe {
         uefi_call!(
             boot_services.exit_boot_services(image_handle, image_map_key)
-        )
-    };
+        )?
+    }
 
     crate::main()
 }

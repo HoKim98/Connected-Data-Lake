@@ -1,3 +1,5 @@
+use ::std::iter::once;
+
 use ::polyasm_plugin_matrix::{__axpy_f32, __dot_f32, __gemm_f32, Shape};
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
@@ -11,7 +13,6 @@ use ::polytime_core::{
     machine::{Capabilities, Emitter, Environment, Machine},
 };
 use ::polytime_machine_gpu::GpuMachine;
-use ::std::iter::once;
 use ::wasm_direct_core::{
     error::ErrorKind,
     primitive::{ShortPrimitive, SplitPrimitive},

@@ -11,12 +11,13 @@ use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use kernel::bindings;
+use kernel::prelude::*;
+
 use crate::consts::peer::{
     DEFAULT_SLAVE_BYTES, EBUSY, EINVAL, EIO, ENODEV, ENTRIES, HBM_OFFSET,
     HBM_SPAN, PE_BASE, REMOTE_BASE, REMOTE_END, REMOTES,
 };
-use kernel::bindings;
-use kernel::prelude::*;
 
 #[repr(C)]
 #[derive(Copy, Clone)]

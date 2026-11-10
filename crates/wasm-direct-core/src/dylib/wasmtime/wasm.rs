@@ -4,6 +4,7 @@ use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{
     alloc::Layout, cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr,
 };
+
 use pin_project::{pin_project, pinned_drop};
 use wasmtime::{Instance, Memory, Module, Store, TypedFunc, WasmTy};
 
@@ -432,12 +433,7 @@ where
         self.state = match self.vtable.start.call(store, self.ptr) {
             Ok(state) => state.into(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to start a wasm work: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!("failed to start a wasm work: {error}");
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());
@@ -461,12 +457,7 @@ where
         self.state = match self.vtable.poll.call(store, self.ptr) {
             Ok(state) => state.into(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to poll a wasm work: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!("failed to poll a wasm work: {error}");
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());
@@ -490,12 +481,9 @@ where
         match func.call(store, ()) {
             Ok(output) => self.ptr_from(output).cast::<u8>().cast_const(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to query a wasm work manifest ptr: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!(
+                    "failed to query a wasm work manifest ptr: {error}"
+                );
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());
@@ -518,12 +506,9 @@ where
         match func.call(store, ()) {
             Ok(output) => output.to_usize(),
             Err(error) => {
-                cfg_select! {
-                    feature = "tracing" => ::tracing::warn!(
-                        "failed to query a wasm work manifest length: {error}"
-                    ),
-                    _ => crate::error::unsaid_error(error),
-                }
+                crate::tracing::warn!(
+                    "failed to query a wasm work manifest length: {error}"
+                );
 
                 unsafe {
                     let ptr = self.layout.ret_unchecked(self.ptr());

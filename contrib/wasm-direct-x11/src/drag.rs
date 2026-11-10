@@ -1,4 +1,6 @@
 //! XDND file offers and selection data share the eDMA X11 connection.
+use wasm_direct_core::{error::ErrorKind, result::Result};
+
 use crate::{
     clipboard::Clipboard,
     consts::drag::*,
@@ -6,7 +8,6 @@ use crate::{
     display::Display,
     wire::{Conn, u32_at},
 };
-use wasm_direct_core::{error::ErrorKind, result::Result};
 
 // 교시: "wasm-direct-x11 는 장식이냐?"
 pub async fn files(

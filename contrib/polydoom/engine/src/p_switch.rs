@@ -1,21 +1,19 @@
+pub use crate::consts::p_switch::{
+    BUTTONTIME, EMPTY_BUTTON, MAXBUTTONS, MAXSWITCHES,
+};
 use crate::d_mode::GameMode;
 use crate::doomstat::DoomstatState;
 use crate::fixed_cstr::FixedCStr;
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
+use crate::line_effects::use_rule;
 use crate::p_mobj::LineFlags;
 use crate::p_mobj::MobjId;
-use crate::p_setup::PSetupState;
-use crate::r_data::RDataState;
-
-use crate::line_effects::use_rule;
 use crate::p_setup::LineId;
+use crate::p_setup::PSetupState;
 use crate::p_spec::Button;
-
-pub use crate::consts::p_switch::{
-    BUTTONTIME, EMPTY_BUTTON, MAXBUTTONS, MAXSWITCHES,
-};
+use crate::r_data::RDataState;
 use crate::r_data::texture_num_for_name;
 use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;

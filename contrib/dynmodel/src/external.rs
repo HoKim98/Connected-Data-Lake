@@ -34,8 +34,8 @@ impl<'a> External<'a> {
             once(slot, core::str::from_utf8(wire.bytes()?).ok()?)?;
         }
         let value = value?;
-        match key? {
-            "location" => {
+        match Key::of(key?)? {
+            Key::Location => {
                 if value.is_empty()
                     || value.contains(['\\', ':', '\0'])
                     || value.split('/').any(|part| {
@@ -46,10 +46,8 @@ impl<'a> External<'a> {
                 }
                 once(&mut self.location, value)
             }
-            "offset" => once(&mut self.offset, decimal(value)?),
-            "length" => once(&mut self.length, decimal(value)?),
-            // Checksummed and extension metadata take an explicit checker.
-            _ => None,
+            Key::Offset => once(&mut self.offset, decimal(value)?),
+            Key::Length => once(&mut self.length, decimal(value)?),
         }
     }
 
@@ -65,5 +63,26 @@ impl<'a> External<'a> {
             None => bytes.len(),
         };
         bytes.get(start..end)
+    }
+}
+
+/// A key of an external-data entry.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Key {
+    Location,
+    Offset,
+    Length,
+}
+
+impl Key {
+    /// The key `text` names.
+    fn of(text: &str) -> Option<Self> {
+        match text {
+            "location" => Some(Self::Location),
+            "offset" => Some(Self::Offset),
+            "length" => Some(Self::Length),
+            // Checksummed and extension metadata take an explicit checker.
+            _ => None,
+        }
     }
 }

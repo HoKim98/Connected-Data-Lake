@@ -1,8 +1,9 @@
-pub use crate::consts::m_fixed::{FRACBITS, FRACUNIT, INT_MAX, INT_MIN};
 use core::ops::{
     Add, AddAssign, BitAnd, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Rem,
     Shl, ShlAssign, Shr, ShrAssign, Sub, SubAssign,
 };
+
+pub use crate::consts::m_fixed::{FRACBITS, FRACUNIT, INT_MAX, INT_MIN};
 
 /// A 16.16 fixed-point number (`fixed_t` in the original).
 ///

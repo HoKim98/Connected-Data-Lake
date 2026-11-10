@@ -12,13 +12,14 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use kernel::bindings;
+use kernel::prelude::*;
+
 use crate::consts::native_boot::{
     BUSY, DEVICE, HBM_IMAGE_BASE, HBM_IMAGE_STRIDE, IMAGE_BASE, INVALID, IO,
     PE_BAR_BYTES, PE_SPM_PHYSICAL, PE_SPM_RESOURCE_BYTES, RELEASE_BYTES,
     SRAM_BYTES, TIMEOUT,
 };
-use kernel::bindings;
-use kernel::prelude::*;
 
 unsafe extern "C" {
     fn msleep(msecs: u32);
@@ -204,7 +205,9 @@ pub(crate) fn render_layout(
 /// Forgets a function's descriptor when its management device leaves.
 pub(crate) fn forget(chip: u32) {
     if let Some(slot) = DESCRIPTORS.get(chip) {
-        let _ = slot.with(|value| *value = None);
+        if let Err(code) = slot.with(|value| *value = None) {
+            pr_warn!("native boot: npu{chip} kept its descriptor: {code}\n");
+        }
     }
 }
 

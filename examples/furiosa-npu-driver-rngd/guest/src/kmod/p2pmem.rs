@@ -10,12 +10,13 @@
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::consts::p2pmem::{
-    BAR, HELD, NO_ACCESS, NO_DEVICE, NO_MEMORY, OUTSIDE, P2P_OFFSET,
-};
 use kernel::bindings;
 use kernel::ffi::{c_int, c_long, c_ulong, c_void};
 use kernel::prelude::*;
+
+use crate::consts::p2pmem::{
+    BAR, HELD, NO_ACCESS, NO_DEVICE, NO_MEMORY, OUTSIDE, P2P_OFFSET,
+};
 
 #[repr(C)]
 struct Range {

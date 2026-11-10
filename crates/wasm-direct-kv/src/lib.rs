@@ -27,14 +27,14 @@ use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
     protocol = "L7/http"
 )]
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    #[cfg(feature = "links")]
-    {
-        links::handle(handle).await
-    }
-    #[cfg(not(feature = "links"))]
-    {
-        let _ = handle;
-        core::future::pending().await
+    cfg_select! {
+        feature = "links" => {
+            links::handle(handle).await
+        }
+        _ => {
+            let _ = handle;
+            core::future::pending().await
+        }
     }
 }
 

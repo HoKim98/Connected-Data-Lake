@@ -48,14 +48,15 @@ use iceberg_storage_opendal::OpenDalStorageFactory;
 use lakehouse_q6_dossier::{
     PodArgs,
     consts::{
-        CLIENT_OBSERVATION_SCHEMA, DOSSIER_CONFIG_SCHEMA, FLOW_GUARD_SCHEMA,
-        PREFREEZE_ORACLE_SCHEMA, Q6_SCAN_COLUMNS, TRACE_ROOT,
+        CAPTURE_SOURCE, CLIENT_OBSERVATION_SCHEMA, COUNTER_INTERFACE,
+        DOSSIER_CONFIG_SCHEMA, FLOW_GUARD_SCHEMA, OBSERVATION_SCOPE,
+        PREFREEZE_ORACLE_SCHEMA, Q6_SCAN_COLUMNS, TCP, TRACE_ROOT,
     },
     shared::{
         AllowedPeer, ClockBracket, FlowGuard, ObservedFlow,
-        PacketClassification, PacketCountBreakdown, Plan, PrefreezeOracle,
-        RangeEntry, atomic_publish_new, clock_ns, monotonic_ns, proc_address,
-        q6_query_parameters, timespec_ns,
+        PacketClassification, PacketCountBreakdown, Phase, Plan,
+        PrefreezeOracle, RangeEntry, atomic_publish_new, clock_ns,
+        monotonic_ns, proc_address, q6_query_parameters, timespec_ns,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -440,7 +441,7 @@ impl FlowGuardMonitor {
             bail!("AF_PACKET flow capture is already sealed");
         }
         let mut reject_all = ::libc::sock_filter {
-            code: u16::try_from(::libc::BPF_RET | ::libc::BPF_K)
+            code: u16::try_from(consts::BPF_RET | consts::BPF_K)
                 .unwrap_or(0x06),
             jt: 0,
             jf: 0,
@@ -453,8 +454,8 @@ impl FlowGuardMonitor {
         let status = unsafe {
             ::libc::setsockopt(
                 self.control_fd,
-                ::libc::SOL_SOCKET,
-                ::libc::SO_ATTACH_FILTER,
+                consts::SOL_SOCKET,
+                consts::SO_ATTACH_FILTER,
                 (&raw const reject_program).cast(),
                 ::libc::socklen_t::try_from(size_of::<::libc::sock_fprog>())?,
             )
@@ -469,8 +470,8 @@ impl FlowGuardMonitor {
         // barrier that completes every packet_rcv invocation reading the old
         // filter ahead of the reject-all replacement.
         let sealed_address = ::libc::sockaddr_ll {
-            sll_family: ::libc::AF_PACKET as u16,
-            sll_protocol: (::libc::ETH_P_IP as u16).to_be(),
+            sll_family: consts::AF_PACKET as u16,
+            sll_protocol: (consts::ETH_P_IP as u16).to_be(),
             sll_ifindex: i32::try_from(self.ifindex)?,
             sll_hatype: 0,
             sll_pkttype: 0,
@@ -516,11 +517,19 @@ impl FlowGuardMonitor {
 impl Drop for FlowGuardMonitor {
     fn drop(&mut self) {
         if self.control_fd >= 0 {
-            let _ = self.seal();
+            if let Err(error) = self.seal() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to seal the flow capture: {error:#}"
+                );
+            }
         }
         self.stop.store(true, Ordering::Release);
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            if let Err(error) = join.join() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to join the flow capture: {error:?}"
+                );
+            }
         }
         if self.control_fd >= 0 {
             unsafe { ::libc::close(self.control_fd) };
@@ -571,7 +580,7 @@ impl PartitionStream for FrozenIcebergPartition {
 }
 
 fn realtime_ns() -> io::Result<u64> {
-    clock_ns(::libc::CLOCK_REALTIME)
+    clock_ns(consts::CLOCK_REALTIME)
 }
 
 /// Runs `read` inside one realtime/monotonic clock bracket, its boundary
@@ -928,7 +937,7 @@ fn end_server_observation(
     if fields.len() != 6
         || fields[0] != args.record_id
         || fields[2].parse::<u16>().ok() != Some(active_endpoint.port())
-        || fields[3] != "timed-active-flow"
+        || fields[3] != OBSERVATION_SCOPE
         || fields[4] != "0"
     {
         bail!("invalid server active-flow observation");
@@ -990,12 +999,16 @@ impl Drop for ServerObservationSession<'_> {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            let _ = end_server_observation(
+            if let Err(error) = end_server_observation(
                 self.args,
                 self.active_endpoint,
                 self.expected_client_ip,
                 self.phase,
-            );
+            ) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to end the server observation: {error:#}"
+                );
+            }
         }
     }
 }
@@ -1013,7 +1026,7 @@ fn scan_proc_flows(
         else {
             bail!("malformed proc network row");
         };
-        if transport == "tcp" && matches!(tcp_state, "06" | "07" | "0A") {
+        if transport == TCP && matches!(tcp_state, "06" | "07" | "0A") {
             continue;
         }
         let remote =
@@ -1042,8 +1055,8 @@ fn scan_network_flows(state: &mut FlowGuardState) {
         }
     };
     for (path, transport) in [
-        ("/proc/net/tcp", "tcp"),
-        ("/proc/net/tcp6", "tcp"),
+        ("/proc/net/tcp", TCP),
+        ("/proc/net/tcp6", TCP),
         ("/proc/net/udp", "udp"),
         ("/proc/net/udp6", "udp"),
     ] {
@@ -1060,7 +1073,7 @@ fn wait_for_network_quiescence(allowed: &[AllowedEndpoint]) -> Result<()> {
         scan_network_flows(&mut state);
         let only_allowed = state.capture_drops == 0
             && state.observed.keys().all(|(transport, ip, port)| {
-                *transport == "tcp"
+                *transport == TCP
                     && allowed.iter().any(|endpoint| {
                         *ip == endpoint.socket.ip()
                             && *port == endpoint.socket.port()
@@ -1238,7 +1251,7 @@ fn record_in_window_packet(
         state.allowed_ipv4_tcp_transport_packets.saturating_add(1);
     state
         .observed
-        .entry(("tcp", peer_ip, peer_port))
+        .entry((TCP, peer_ip, peer_port))
         .and_modify(|(_, last, count)| {
             *last = realtime_ns;
             *count = count.saturating_add(1);
@@ -1303,7 +1316,7 @@ fn classify_captured_window(
 fn parse_timestamp(
     message: &::libc::msghdr,
 ) -> ::std::result::Result<u64, TimestampFailure> {
-    if message.msg_flags & ::libc::MSG_CTRUNC != 0 {
+    if message.msg_flags & consts::MSG_CTRUNC != 0 {
         return Err(TimestampFailure::ControlTruncated);
     }
     let control_start = message.msg_control as usize;
@@ -1331,8 +1344,8 @@ fn parse_timestamp(
         {
             return Err(TimestampFailure::Malformed);
         }
-        if header.cmsg_level == ::libc::SOL_SOCKET
-            && header.cmsg_type == ::libc::SO_TIMESTAMPNS_NEW
+        if header.cmsg_level == consts::SOL_SOCKET
+            && header.cmsg_type == consts::SO_TIMESTAMPNS_NEW
         {
             let expected_len = unsafe {
                 ::libc::CMSG_LEN(
@@ -1395,7 +1408,7 @@ fn receive_captured_packet(
     if received == 0 {
         return Ok(None);
     }
-    if message.msg_flags & ::libc::MSG_TRUNC != 0 {
+    if message.msg_flags & consts::MSG_TRUNC != 0 {
         return Err(io::Error::other("truncated AF_PACKET frame"));
     }
     let received = usize::try_from(received)
@@ -1417,8 +1430,8 @@ fn start_flow_guard(
     // the explicit ETH_P_ALL bind establishes the capture start.
     let fd = unsafe {
         ::libc::socket(
-            ::libc::AF_PACKET,
-            ::libc::SOCK_RAW | ::libc::SOCK_CLOEXEC,
+            consts::AF_PACKET,
+            consts::SOCK_RAW | consts::SOCK_CLOEXEC,
             0,
         )
     };
@@ -1433,8 +1446,8 @@ fn start_flow_guard(
     let timeout_status = unsafe {
         ::libc::setsockopt(
             fd,
-            ::libc::SOL_SOCKET,
-            ::libc::SO_RCVTIMEO,
+            consts::SOL_SOCKET,
+            consts::SO_RCVTIMEO,
             (&raw const timeout).cast(),
             ::libc::socklen_t::try_from(size_of::<::libc::timeval>())?,
         )
@@ -1443,8 +1456,8 @@ fn start_flow_guard(
     let buffer_status = unsafe {
         ::libc::setsockopt(
             fd,
-            ::libc::SOL_SOCKET,
-            ::libc::SO_RCVBUF,
+            consts::SOL_SOCKET,
+            consts::SO_RCVBUF,
             (&raw const receive_buffer).cast(),
             ::libc::socklen_t::try_from(size_of::<::libc::c_int>())?,
         )
@@ -1453,15 +1466,15 @@ fn start_flow_guard(
     let timestamp_status = unsafe {
         ::libc::setsockopt(
             fd,
-            ::libc::SOL_SOCKET,
-            ::libc::SO_TIMESTAMPNS_NEW,
+            consts::SOL_SOCKET,
+            consts::SO_TIMESTAMPNS_NEW,
             (&raw const timestamp_enabled).cast(),
             ::libc::socklen_t::try_from(size_of::<::libc::c_int>())?,
         )
     };
     let address = ::libc::sockaddr_ll {
-        sll_family: ::libc::AF_PACKET as u16,
-        sll_protocol: (::libc::ETH_P_ALL as u16).to_be(),
+        sll_family: consts::AF_PACKET as u16,
+        sll_protocol: (consts::ETH_P_ALL as u16).to_be(),
         sll_ifindex: i32::try_from(ifindex)?,
         sll_hatype: 0,
         sll_pkttype: 0,
@@ -1484,7 +1497,7 @@ fn start_flow_guard(
         unsafe { ::libc::close(fd) };
         return Err(error).context("configure AF_PACKET flow capture");
     }
-    let control_fd = unsafe { ::libc::fcntl(fd, ::libc::F_DUPFD_CLOEXEC, 0) };
+    let control_fd = unsafe { ::libc::fcntl(fd, consts::F_DUPFD_CLOEXEC, 0) };
     if control_fd < 0 {
         let error = ::std::io::Error::last_os_error();
         unsafe { ::libc::close(fd) };
@@ -1506,7 +1519,7 @@ fn start_flow_guard(
         unsafe {
             ::libc::pthread_setschedparam(
                 ::libc::pthread_self(),
-                ::libc::SCHED_FIFO,
+                consts::SCHED_FIFO,
                 &raw const realtime,
             );
         }
@@ -1525,9 +1538,9 @@ fn start_flow_guard(
                 Ok(None) => {}
                 Err(error) => {
                     let retryable = error.raw_os_error().is_some_and(|code| {
-                        code == ::libc::EAGAIN
-                            || code == ::libc::EWOULDBLOCK
-                            || code == ::libc::EINTR
+                        code == consts::EAGAIN
+                            || code == consts::EWOULDBLOCK
+                            || code == consts::EINTR
                     });
                     if !retryable {
                         local_state.capture_drops =
@@ -1552,8 +1565,8 @@ fn start_flow_guard(
             let statistics_status = unsafe {
                 ::libc::getsockopt(
                     fd,
-                    ::libc::SOL_PACKET,
-                    ::libc::PACKET_STATISTICS,
+                    consts::SOL_PACKET,
+                    consts::PACKET_STATISTICS,
                     (&raw mut statistics).cast(),
                     &raw mut statistics_length,
                 )
@@ -1583,7 +1596,7 @@ fn start_flow_guard(
                     &mut packet,
                     client_ip,
                     &allowed,
-                    ::libc::MSG_DONTWAIT,
+                    consts::MSG_DONTWAIT,
                 ) {
                     Ok(Some(observation)) => captured.push(observation),
                     Ok(None) => {
@@ -1593,9 +1606,9 @@ fn start_flow_guard(
                     }
                     Err(error)
                         if error.raw_os_error().is_some_and(|code| {
-                            code == ::libc::EAGAIN
-                                || code == ::libc::EWOULDBLOCK
-                                || code == ::libc::EINTR
+                            code == consts::EAGAIN
+                                || code == consts::EWOULDBLOCK
+                                || code == consts::EINTR
                         }) && Instant::now() < drain_deadline =>
                     {
                         thread::sleep(Duration::from_millis(1));
@@ -1728,7 +1741,7 @@ fn finish_flow_guard(
         == state.allowed_ipv4_tcp_transport_packets
         && !observed_flows.is_empty()
         && observed_flows.iter().all(|flow| {
-            flow.transport == "tcp"
+            flow.transport == TCP
                 && allowed.iter().any(|endpoint| {
                     flow.peer_ip == endpoint.socket.ip().to_string()
                         && flow.peer_port == endpoint.socket.port()
@@ -1784,7 +1797,7 @@ fn finish_flow_guard(
             })
             .collect(),
         observed_flows,
-        capture_source: "linux-af-packet-sock-raw-eth0".to_owned(),
+        capture_source: CAPTURE_SOURCE.to_owned(),
         capture_complete: state.capture_drops == 0
             && exact_packet_accounting
             && state.packet_statistics_snapshots >= 3
@@ -1869,7 +1882,7 @@ fn admit_oracle_flow_guard(
                 .packet_classification
                 .allowed_ipv4_tcp_transport_packets
         && flow_guard.observed_flows.iter().all(|flow| {
-            flow.transport == "tcp"
+            flow.transport == TCP
                 && flow.packet_count > 0
                 && flow.first_realtime_ns
                     > flow_guard.start_clock_bracket.realtime_after_ns
@@ -1916,11 +1929,11 @@ fn admit_oracle_flow_guard(
             .rejected_by_reason
             .is_empty();
     let valid_identity = flow_guard.schema_version == FLOW_GUARD_SCHEMA
-        && flow_guard.phase == "oracle"
+        && flow_guard.phase == Phase::Oracle.name()
         && !flow_guard.record_id.trim().is_empty()
-        && flow_guard.interface == "eth0"
+        && flow_guard.interface == COUNTER_INTERFACE
         && flow_guard.ifindex > 0
-        && flow_guard.capture_source == "linux-af-packet-sock-raw-eth0"
+        && flow_guard.capture_source == CAPTURE_SOURCE
         && flow_guard.timestamp_clock == "CLOCK_REALTIME"
         && flow_guard.start_monotonic_ns < flow_guard.end_monotonic_ns
         && flow_guard.start_monotonic_ns
@@ -2537,7 +2550,7 @@ async fn run_oracle_result_return(
         action,
         request_body,
         &args.record_id,
-        "oracle",
+        Phase::Oracle.name(),
         &args.trace_root,
     )
     .await
@@ -2585,7 +2598,7 @@ async fn execute_oracle(args: &Args) -> Result<PrefreezeOracle> {
     let started_monotonic_ns = monotonic_ns()?;
     if args.record_id.trim().is_empty()
         || args.partitions != 16
-        || args.interface != "eth0"
+        || args.interface != COUNTER_INTERFACE
         || !args.storage_path_prefix.is_absolute()
     {
         bail!(
@@ -2642,7 +2655,7 @@ async fn execute_oracle(args: &Args) -> Result<PrefreezeOracle> {
         args,
         result_return_socket,
         client_ip,
-        "oracle",
+        Phase::Oracle.name(),
     )?;
     wait_for_network_quiescence(&allowed_endpoints)?;
 
@@ -2674,7 +2687,7 @@ async fn execute_oracle(args: &Args) -> Result<PrefreezeOracle> {
     let server_observation = server_observation.finish();
     let flow_guard = finish_flow_guard(
         args.record_id.clone(),
-        "oracle".to_owned(),
+        Phase::Oracle.name().to_owned(),
         args.interface.clone(),
         counter_ifindex,
         &allowed_endpoints,
@@ -2719,7 +2732,7 @@ async fn execute_oracle(args: &Args) -> Result<PrefreezeOracle> {
         admitted: true,
         admission_failures: Vec::new(),
         record_id: args.record_id.clone(),
-        phase: "oracle".to_owned(),
+        phase: Phase::Oracle.name().to_owned(),
         started_monotonic_ns,
         completed_monotonic_ns,
         client_node,
@@ -2955,11 +2968,11 @@ async fn execute(args: Args) -> Result<Record> {
         completion_order: observation.completion_order,
         no_unrelated_flow: flow_guard.no_unrelated_flow,
         client_socket_peer_observation_scope: if flow_guard.no_unrelated_flow {
-            "timed-active-flow"
+            OBSERVATION_SCOPE
         } else {
             "capture-rejected"
         },
-        server_observed_peer_observation_scope: "timed-active-flow",
+        server_observed_peer_observation_scope: OBSERVATION_SCOPE,
         flow_guard,
         result_return_scalar_only: args.path.is_offload().then_some(true),
         trace_collected_after_boundary: args.path.is_offload().then_some(true),

@@ -27,7 +27,7 @@ pub use crate::consts::control::workloads::TEMPLATE;
 use crate::{
     api::{self, Ctx},
     clock::Instant,
-    consts::control::workloads::{FINISHED_KEPT, JOB_TRACKING},
+    consts::control::workloads::{ANY, FINISHED_KEPT, JOB_TRACKING},
     json,
     registry::{Registry, Resource},
     select::Selector,
@@ -658,7 +658,8 @@ async fn jobs(
         let stamp = ctx.now.time();
         let finished = ["Complete", "Failed"].iter().any(|kind| {
             json::condition(&job, kind).is_some_and(|condition| {
-                json::text(condition, &["status"]) == "True"
+                json::text(condition, &["status"])
+                    == json::ConditionStatus::True.name()
             })
         });
         // count the pods that ended or left since the last pass, then let
@@ -785,7 +786,7 @@ fn cron_field(text: &str, low: u32, high: u32) -> Option<Vec<bool>> {
             None => (part, 1),
         };
         let (start, end) = match range {
-            "*" | "?" => (low, high),
+            ANY | "?" => (low, high),
             range => match range.split_once('-') {
                 Some((start, end)) => (start.parse().ok()?, end.parse().ok()?),
                 None => {
@@ -837,7 +838,7 @@ fn cron_fires(schedule: &str, minute: i64) -> Option<bool> {
             .copied()
             .unwrap_or(false)
     };
-    let day_match = match (*days == "*", *weekdays == "*") {
+    let day_match = match (*days == ANY, *weekdays == ANY) {
         (true, true) => true,
         (false, true) => at(&day_set, day),
         (true, false) => at(&weekday_set, weekday),
@@ -863,7 +864,8 @@ async fn cron_jobs(
         let finished = |job: &Value| {
             ["Complete", "Failed"].iter().any(|kind| {
                 json::condition(job, kind).is_some_and(|condition| {
-                    json::text(condition, &["status"]) == "True"
+                    json::text(condition, &["status"])
+                        == json::ConditionStatus::True.name()
                 })
             })
         };

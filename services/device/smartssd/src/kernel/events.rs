@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-use super::attach;
 use alloc::{format, string::String, vec, vec::Vec};
 use std::{
     fs, io,
@@ -7,6 +6,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+use crate::consts;
+
+use super::attach;
 
 #[repr(C, align(8))]
 struct Attributes([u8; 144]);
@@ -24,7 +27,7 @@ impl Attributes {
         // live.
         let result = unsafe {
             libc::syscall(
-                libc::SYS_bpf,
+                consts::SYS_BPF,
                 command,
                 self.0.as_mut_ptr(),
                 self.0.len(),
@@ -323,7 +326,7 @@ impl Events {
             let mut attributes = Attributes([0; 144]);
             attributes.word(0, self.program_id);
             match attributes.descriptor(13) {
-                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                Err(error) if error.raw_os_error() == Some(consts::ENOENT) => {
                     break;
                 }
                 Err(error) => return Err(error),
@@ -361,7 +364,11 @@ impl Drop for Events {
     fn drop(&mut self) {
         self.links.clear();
         for admission in &self.admissions {
-            let _ = attach::detach(admission.as_fd());
+            if let Err(error) = attach::detach(admission.as_fd()) {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to detach an admission: {error}"
+                );
+            }
         }
     }
 }

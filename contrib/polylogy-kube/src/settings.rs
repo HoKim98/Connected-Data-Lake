@@ -7,9 +7,10 @@
 
 use alloc::string::String;
 
-pub use crate::consts::settings::CONFIG_PATH;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
+
+pub use crate::consts::settings::CONFIG_PATH;
 
 /// The fields this crate reads from the configuration file.
 #[derive(Clone, Debug, Serialize, Deserialize)]

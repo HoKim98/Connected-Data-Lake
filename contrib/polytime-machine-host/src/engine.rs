@@ -5,6 +5,7 @@
 //! the engine reaches it.
 
 use ::alloc::vec::Vec;
+
 use ::polytime_core::{
     Result,
     ir::{Binary, Instruction, Register, Type, Unary, Value},
@@ -19,6 +20,7 @@ use crate::{
     Host, State,
     consts::{PARAMETERS, STOP},
     extension::Engine,
+    memory,
 };
 
 /// The frame of one entry, one slot per register.
@@ -66,13 +68,11 @@ pub(crate) extern "C" fn service(
 /// Runs the engine of the extension function of `record` over the frame at
 /// `frame`, and answers zero, or `STOP` with the stop in the state.
 pub(crate) extern "C" fn extend(
-    state: *mut Native,
+    _native: *mut Native,
     frame: *mut u64,
     record: u32,
 ) -> u32 {
-    // SAFETY: the native code passes the state of the machine it runs on,
-    // which opens with its native words and which the run borrows whole.
-    let state = unsafe { &mut *state.cast::<State>() };
+    let state = memory::state();
     let frame = Frame(frame);
     let engine = state.engines.get(record.to_usize());
     let Some(Some(Engine {
@@ -109,13 +109,11 @@ pub(crate) extern "C" fn extend(
 /// arguments from the first word on and its results in their place, and
 /// answers zero, or `STOP` with the stop in the state.
 pub(crate) extern "C" fn imported(
-    state: *mut Native,
+    _native: *mut Native,
     import: u32,
     words: *mut u64,
 ) -> u32 {
-    // SAFETY: the native code passes the state of the machine it runs on,
-    // which opens with its native words and which the run borrows whole.
-    let state = unsafe { &mut *state.cast::<State>() };
+    let state = memory::state();
     let served = self::import(state, import, Frame(words));
     state.refresh();
     match served {
@@ -129,10 +127,8 @@ pub(crate) extern "C" fn imported(
 
 /// Grows linear memory by `pages` for native code, and answers the pages
 /// before, or every bit set past the capacity the machine reserves.
-pub(crate) extern "C" fn grown(state: *mut Native, pages: u64) -> u64 {
-    // SAFETY: the native code passes the state of the machine it runs on,
-    // which opens with its native words and which the run borrows whole.
-    let state = unsafe { &mut *state.cast::<State>() };
+pub(crate) extern "C" fn grown(_native: *mut Native, pages: u64) -> u64 {
+    let state = memory::state();
     let before = state.linear.grow(pages);
     state.refresh();
     before.unwrap_or(u64::MAX)

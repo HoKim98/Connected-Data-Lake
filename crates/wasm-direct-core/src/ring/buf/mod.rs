@@ -5,14 +5,15 @@ mod sparse;
 
 use core::{cell::UnsafeCell, pin::Pin};
 
+use crate::{
+    buf::{ChunkedBuf, ChunkedBufMut, ChunkedBufRef},
+    primitive::{Primitive, ShortPrimitive, UnsignedPrimitive},
+};
+
 #[cfg(feature = "alloc")]
 pub use self::{
     dense::{DenseBufChunk, DenseBufPool},
     sparse::{SparseBufChunk, SparseBufPool},
-};
-use crate::{
-    buf::{ChunkedBuf, ChunkedBufMut, ChunkedBufRef},
-    primitive::{Primitive, ShortPrimitive, UnsignedPrimitive},
 };
 
 /// A buffered ring.

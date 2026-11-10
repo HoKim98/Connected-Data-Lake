@@ -6,8 +6,9 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use anyhow::{Context, Result, bail, ensure};
 use core::{cell::Cell, pin::pin, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -17,7 +18,6 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::Filesystem;
 
-use super::{Discord, Dispatch, Inbox};
 use crate::{
     Outcome, Request,
     channel::{Channel, Identity, Outgoing},
@@ -29,6 +29,8 @@ use crate::{
     router::Router,
     storage,
 };
+
+use super::{Discord, Dispatch, Inbox};
 
 /// The same explicit process and credential bindings used by modec::discord.
 /// A Host owns the service independently of the request that starts it.

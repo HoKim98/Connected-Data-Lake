@@ -22,7 +22,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::SEPARATOR;
+use self::consts::SEPARATOR;
 
 /// Creates a log filtering pipeline.
 pub fn build_pipeline<'a>(

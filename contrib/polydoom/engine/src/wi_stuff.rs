@@ -1,3 +1,6 @@
+use alloc::string::ToString;
+use alloc::vec::Vec;
+
 use crate::console::doom_print;
 pub use crate::consts::wi_stuff::{
     DM_KILLERSX, DM_KILLERSY, DM_MATRIXX, DM_MATRIXY, DM_SPACINGX, DM_TOTALSX,
@@ -29,8 +32,6 @@ use crate::w_wad::LumpNum;
 use crate::w_wad::{
     check_num_for_name, get_num_for_name, lump_bytes, release_lump_name,
 };
-use alloc::string::ToString;
-use alloc::vec::Vec;
 
 pub struct WiStuffState {
     pub epsd0animinfo: [Anim; 10],

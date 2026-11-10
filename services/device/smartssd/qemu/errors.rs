@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Error Information entries and persistent controller error counters.
 
-use crate::{dispatch, ffi, INVALID_FIELD};
-use ffi::{NvmeCtrl, NvmeRequest};
 use std::{
     collections::VecDeque,
     ffi::{c_void, CStr},
@@ -12,6 +10,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD};
+use ffi::{NvmeCtrl, NvmeRequest};
 
 const ENTRIES: usize = 64;
 const MORE: u16 = 1 << 13;

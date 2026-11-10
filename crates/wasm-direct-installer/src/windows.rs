@@ -224,33 +224,35 @@ async fn install(options: &Options) -> Result<u32> {
                 .is_null();
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
         // 연결이 끊기지 않게 하는 것을 포함한다."
-        #[cfg(feature = "controller-inactive")]
-        let deployed = if options.recover {
-            wasm_direct_controller_engine::package::recover(
-                &path.to_string(),
+        let deployed = cfg_select! {
+            feature = "controller-inactive" => {
+                if options.recover {
+                    wasm_direct_controller_engine::package::recover(
+                        &path.to_string(),
+                        true,
+                    )
+                    .await
+                } else {
+                    wasm_direct_controller_engine::package::deploy(
+                        &path.to_string(),
+                        true,
+                        running,
+                    )
+                    .await
+                }
+            },
+            _ => wasm_direct_controller_engine::package::deploy_uri(
+                &package.source,
                 true,
+                running && !options.recover,
+                options.recover,
             )
-            .await
-        } else {
-            wasm_direct_controller_engine::package::deploy(
-                &path.to_string(),
-                true,
-                running,
-            )
-            .await
+            .await,
         };
         // 교시: "초기화 버튼을 눌러 설정과 로그를 사용자가 직접 삭제할
         // 수 있어야 하고"
         // Native Reset reopens the permanent package origin after temporary
         // installation files have been removed.
-        #[cfg(not(feature = "controller-inactive"))]
-        let deployed = wasm_direct_controller_engine::package::deploy_uri(
-            &package.source,
-            true,
-            running && !options.recover,
-            options.recover,
-        )
-        .await;
         deployed.map_err(|error| error.into_core())?;
         let mut result = 0;
         if !running {

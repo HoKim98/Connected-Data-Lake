@@ -6,6 +6,7 @@ use core::{
     ops::{Deref, DerefMut},
     task::{Poll, Waker},
 };
+
 use wasm_direct_core::futures::future::poll_fn;
 
 #[derive(Default)]

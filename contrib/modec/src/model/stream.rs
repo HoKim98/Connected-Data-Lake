@@ -1,6 +1,7 @@
 //! The original modec JSON completion rule over incremental eDMA receives.
 
 use alloc::{string::String, vec::Vec};
+
 use serde_json::{Value, json};
 use wasm_direct_core::{error::bail, result::Result};
 

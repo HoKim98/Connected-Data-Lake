@@ -2,10 +2,12 @@
 
 extern crate alloc;
 
-use super::{Arena, DeviceBuffer, RingError, typed};
 use alloc::rc::Rc;
 use core::mem;
+
 use portable_atomic::{AtomicU64, Ordering};
+
+use super::{Arena, DeviceBuffer, RingError, typed};
 
 const FORMAT: u64 = 0x3145_5341_454c_4253;
 const PREFIX: usize = 64;

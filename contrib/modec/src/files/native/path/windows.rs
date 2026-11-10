@@ -1,8 +1,8 @@
 //! policy/windows.rs::canonical, without sandbox-name restrictions.
 //! File addresses are confined by their final handle path after resolution.
 
-use crate::policy::{ResolvedPath, path::from_handle};
 use alloc::{string::String, vec::Vec};
+
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -11,6 +11,8 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
+
+use crate::policy::{ResolvedPath, path::from_handle};
 
 pub(super) async fn resolve(path: &str) -> Result<Option<ResolvedPath>> {
     if !crate::process::windows::absolute(path) {

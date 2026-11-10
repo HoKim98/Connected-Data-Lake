@@ -5,6 +5,7 @@ use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
+    fmt,
     hint::black_box,
     io,
     mem::MaybeUninit,
@@ -344,7 +345,7 @@ pub(crate) struct Stream {
 /// `width(id)` bytes, and the consumer sorts every complete batch of `batch`
 /// inputs. The pool precedes the timing.
 pub(crate) fn stream(
-    policy: &str,
+    policy: Policy,
     batch: usize,
     frames: usize,
     reserve: usize,
@@ -365,8 +366,9 @@ pub(crate) fn stream(
                 break buffer;
             }
             waits += 1;
-            if policy == "group" && queue.reclaim(reserve)?
-                || policy == "smallest" && queue.reclaim_smallest(reserve)?
+            if policy == Policy::Group && queue.reclaim(reserve)?
+                || policy == Policy::Smallest
+                    && queue.reclaim_smallest(reserve)?
             {
                 continue;
             }
@@ -392,15 +394,15 @@ pub(crate) fn stream(
         }
         drop(buffer);
         let end = queue.views.len();
-        if policy == "group" {
+        if policy == Policy::Group {
             let cost = queue.views[end - FANOUT..end]
                 .iter()
                 .map(|view| view.len)
                 .sum();
             queue.candidates.push(Reverse((cost, end - FANOUT, end)));
         }
-        if (policy == "eager"
-            || policy == "headroom" && id % batch >= capacity - 1)
+        if (policy == Policy::Eager
+            || policy == Policy::Headroom && id % batch >= capacity - 1)
             && !queue.move_indices(
                 &(end - FANOUT..end).collect::<Vec<_>>(),
                 reserve,
@@ -433,7 +435,8 @@ pub(crate) fn stream(
 /// Measures one batch stream with a uniform second view and answers
 /// `result.csv`.
 pub(crate) fn execute(request: &Request, _input: &[u8]) -> Result<Files, E> {
-    let policy = request.get("policy")?;
+    let policy = Policy::of(request.get("policy")?)
+        .ok_or_else(|| bad("protocol input"))?;
     let batch: usize = request.parse("batch")?;
     let width: usize = request.parse("view")?;
     let frames: usize = request.parse("frames")?;
@@ -469,4 +472,85 @@ pub(crate) fn execute(request: &Request, _input: &[u8]) -> Result<Files, E> {
         )
         .into_bytes(),
     )])
+}
+
+/// A copying policy of the view measurements.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Policy {
+    Zero,
+    Eager,
+    Smallest,
+    Group,
+    Headroom,
+}
+
+impl Policy {
+    /// The policy `text` names.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        match text {
+            "zero" => Some(Self::Zero),
+            "eager" => Some(Self::Eager),
+            "smallest" => Some(Self::Smallest),
+            "group" => Some(Self::Group),
+            "headroom" => Some(Self::Headroom),
+            _ => None,
+        }
+    }
+
+    /// The text of the policy.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::Eager => "eager",
+            Self::Smallest => "smallest",
+            Self::Group => "group",
+            Self::Headroom => "headroom",
+        }
+    }
+}
+
+impl fmt::Display for Policy {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name().fmt(f)
+    }
+}
+
+/// An order of small and large second views across one batch.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Ascending,
+    Descending,
+    Alternating,
+    Shuffled,
+}
+
+impl Profile {
+    /// The profile `text` names.
+    pub(crate) fn of(text: &str) -> Option<Self> {
+        match text {
+            "ascending" => Some(Self::Ascending),
+            "descending" => Some(Self::Descending),
+            "alternating" => Some(Self::Alternating),
+            "shuffled" => Some(Self::Shuffled),
+            _ => None,
+        }
+    }
+
+    /// The text of the profile.
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Ascending => "ascending",
+            Self::Descending => "descending",
+            Self::Alternating => "alternating",
+            Self::Shuffled => "shuffled",
+        }
+    }
+}
+
+impl fmt::Display for Profile {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name().fmt(f)
+    }
 }

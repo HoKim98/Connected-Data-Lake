@@ -136,30 +136,30 @@ impl Diagnostics {
         });
         // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
         // 구성해 처리해야 한다."
-        #[cfg(not(windows))]
-        let opened = opening.await;
         // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
         // Before publication, this task alone owns the diagnostic path.
         // Preserve a stalled or failed queue admission in that same file.
-        #[cfg(windows)]
-        let opened = {
-            use core::{pin::pin, time::Duration};
-            use wasm_direct_core::futures::future::{Either, select};
+        let opened = cfg_select! {
+            windows => {{
+                use core::{pin::pin, time::Duration};
+                use wasm_direct_core::futures::future::{Either, select};
 
-            let opening = pin!(opening);
-            let deadline = pin!(builtins::time::sleep(Duration::from_secs(
-                crate::consts::REQUEST_WAIT_SECONDS,
-            )));
-            match select(opening, deadline).await {
-                Either::Left((result, _)) => result,
-                Either::Right((_, opening)) => {
-                    let records = VecDeque::from([format!(
-                        "{LABEL_ERROR} diagnostic owner awaiting command queue{RECORD_END}"
-                    )]);
-                    let _ = persist(&path, &records).await;
-                    opening.await
+                let opening = pin!(opening);
+                let deadline = pin!(crate::time::delay(Duration::from_secs(
+                    crate::consts::REQUEST_WAIT_SECONDS,
+                )));
+                match select(opening, deadline).await {
+                    Either::Left((result, _)) => result,
+                    Either::Right((_, opening)) => {
+                        let records = VecDeque::from([format!(
+                            "{LABEL_ERROR} diagnostic owner awaiting command queue{RECORD_END}"
+                        )]);
+                        let _ = persist(&path, &records).await;
+                        opening.await
+                    }
                 }
-            }
+            }}
+            _ => opening.await,
         };
         let (commands, work) = match opened {
             Ok(opened) => opened,

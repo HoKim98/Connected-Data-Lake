@@ -78,7 +78,7 @@ impl Config for LlamaConfig {
                     || activation["num_bits"].as_u64()? != 8
                     // QCT:111 activations_config  ("type": "float")
                     // CPU: 활성화 type float.
-                    || activation["type"].as_str()? != "float"
+                    || activation["type"].as_str()? != FLOAT
                     // QCT:111 activations_config  ("symmetric": true)
                     // CPU: 활성화 symmetric.
                     || !activation["symmetric"].as_bool()?
@@ -87,7 +87,7 @@ impl Config for LlamaConfig {
                     || weight["num_bits"].as_u64()? != 8
                     // QCT:106 weights_config  ("type": "float")
                     // CPU: 가중치 type float.
-                    || weight["type"].as_str()? != "float"
+                    || weight["type"].as_str()? != FLOAT
                     // QCT:106 weights_config  ("symmetric": true)
                     // CPU: 가중치 symmetric.
                     || !weight["symmetric"].as_bool()?

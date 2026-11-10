@@ -5,11 +5,12 @@
 //! endpoint invocation and retained RAM. Disjoint ranges execute concurrently;
 //! overlapping accesses wait for the owning invocation to finish.
 
+use std::{ffi::c_void, mem, ptr, sync::Mutex};
+
 use crate::{
     copy, dispatch, ffi, Access, End, Endpoint, Mapping, Run, NAMESPACES,
 };
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
-use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
 extern "C" {
     fn nvme_misc_cb_native(opaque: *mut c_void, ret: i32);

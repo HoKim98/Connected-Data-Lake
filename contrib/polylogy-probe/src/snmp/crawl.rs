@@ -19,16 +19,17 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{futures::future::join_all, result::Result};
 
-use super::{
-    ber::{Oid, Value},
-    client::{Options, Session, Stats},
-    mib::{self, Agent},
-};
 use crate::{
     consts::snmp::crawl::{
         BRIDGE_ADDRESS, LLDP_LOC_CHASSIS_ID, SYS_NAME, SYS_OBJECT_ID,
     },
     net::{self, Network},
+};
+
+use super::{
+    ber::{Oid, Value},
+    client::{Options, Session, Stats},
+    mib::{self, Agent},
 };
 
 /// One IPv4 prefix in CIDR text.
@@ -171,7 +172,11 @@ async fn contact(
             };
         let answer = session.get(&identity).await;
         add(&mut stats, &session.stats);
-        let _ = session.close().await;
+        if let Err(error) = session.close().await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to close an SNMP session: {error}"
+            );
+        }
         match answer {
             Ok(bindings) => {
                 return Ok(Contact {
@@ -193,7 +198,11 @@ async fn walk(config: &Config, contact: &Contact) -> (Result<Agent>, Stats) {
         Ok(mut session) => {
             let walked = Agent::walk(&mut session, contact.address).await;
             let stats = session.stats;
-            let _ = session.close().await;
+            if let Err(error) = session.close().await {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to close an SNMP session: {error}"
+                );
+            }
             (walked, stats)
         }
         Err(error) => (Err(error), Stats::default()),

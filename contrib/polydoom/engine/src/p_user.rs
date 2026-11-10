@@ -1,24 +1,23 @@
+pub use crate::consts::p_user::{ANG5, INVERSECOLORMAP, MAXBOB, VIEWHEIGHT};
 use crate::d_mode::GameMode;
 use crate::d_player::CheatFlags;
 use crate::d_player::PlayerId;
 use crate::d_player::PlayerState;
 use crate::d_player::PowerType;
 use crate::d_player::{WeaponType, weapontype_from_raw};
-use crate::index::ToIndex;
-use crate::p_mobj::MobjFlags;
-use crate::p_mobj::PMobjState;
-
-pub use crate::consts::p_user::{ANG5, INVERSECOLORMAP, MAXBOB, VIEWHEIGHT};
 use crate::d_ticcmd::{
     BT_CHANGE, BT_SPECIAL, BT_USE, BT_WEAPONMASK, BT_WEAPONSHIFT,
 };
 use crate::game_state::GameState;
+use crate::index::ToIndex;
 use crate::info::StateId;
 use crate::m_fixed::FRACUNIT;
 use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_mul;
 use crate::p_map::use_lines;
+use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
+use crate::p_mobj::PMobjState;
 use crate::p_mobj::StateNum;
 use crate::p_mobj::set_mobj_state;
 use crate::p_pspr::move_psprites;

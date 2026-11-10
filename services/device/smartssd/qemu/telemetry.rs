@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Controller-scoped telemetry snapshots and durable media-error captures.
 
-use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
-use ffi::{NvmeCtrl, NvmeRequest};
 use std::{
     ffi::CStr,
     fs::{self, File, OpenOptions},
@@ -11,6 +9,9 @@ use std::{
     ptr,
     sync::Mutex,
 };
+
+use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
+use ffi::{NvmeCtrl, NvmeRequest};
 
 const BLOCK: usize = 512;
 const MAX_LOG: usize = 4 << 20;

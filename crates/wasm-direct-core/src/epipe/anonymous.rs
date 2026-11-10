@@ -9,16 +9,17 @@ use core::{
 use futures::{Stream, StreamExt, stream};
 use itertools::Itertools;
 
-use super::{
-    buf::{EPipeBuf, EPipeBufQueue},
-    element::{ElementResult, ElementState, StaticElement},
-};
 use crate::{
     buf::{Buf, BufDyn},
     error::bail,
     future::{DynFuture, DynStream},
     page,
     result::Result,
+};
+
+use super::{
+    buf::{EPipeBuf, EPipeBufQueue},
+    element::{ElementResult, ElementState, StaticElement},
 };
 
 /// The number of buffers in each anonymous `ePipe` node buffer pool.

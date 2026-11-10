@@ -41,6 +41,7 @@ mod schedule;
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::core::mem::take;
+
 use ::polytime_core::{
     Result,
     consts::PAGE,
@@ -53,7 +54,7 @@ use ::wasm_direct_core::{
     primitive::ShortPrimitive,
 };
 
-use crate::{
+use self::{
     arch::Arch,
     consts::{ACCELERATES, DEMANDS, EXTENSIONS, SPELLS},
     extension::{Engine, Function},

@@ -284,31 +284,31 @@ impl Owner {
         // 없다."
         // The selected implementation supplies new mounted roots while this
         // resident retains the session owner and every existing connection.
-        #[cfg(all(windows, feature = "lifecycle"))]
-        {
-            self.operations
-                .execute(
+        cfg_select! {
+            all(windows, feature = "lifecycle") => {
+                self.operations
+                    .execute(
+                        &self.settings,
+                        &self.user,
+                        &self.document,
+                        Some(&self.location),
+                        &serde_json::json!({
+                            "operation":consts::ROOTS,"location":self.location,
+                        }),
+                        &[],
+                    )
+                    .await
+                    .map(|_| ())
+            }
+            _ => {
+                files::validate_location(
                     &self.settings,
                     &self.user,
                     &self.document,
-                    Some(&self.location),
-                    &serde_json::json!({
-                        "operation":consts::ROOTS,"location":self.location,
-                    }),
-                    &[],
+                    &self.location,
                 )
                 .await
-                .map(|_| ())
-        }
-        #[cfg(not(all(windows, feature = "lifecycle")))]
-        {
-            files::validate_location(
-                &self.settings,
-                &self.user,
-                &self.document,
-                &self.location,
-            )
-            .await
+            }
         }
     }
 

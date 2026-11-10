@@ -9,8 +9,8 @@ mod consts;
 
 use std::{fmt, io, mem::MaybeUninit};
 
-use crate::consts::NANOS_PER_SECOND;
-pub use crate::consts::{CLOCK_ID, TRIAL_SCHEMA};
+use self::consts::NANOS_PER_SECOND;
+pub use self::consts::{CLOCK_ID, TRIAL_SCHEMA};
 
 /// A completed integer-nanosecond trial observation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -91,7 +91,7 @@ cfg_select! {
             // returns zero. The value is assumed initialized only on that
             // success path.
             let result = unsafe {
-                read(::libc::CLOCK_MONOTONIC_RAW, value.as_mut_ptr())
+                read(consts::CLOCK_MONOTONIC_RAW, value.as_mut_ptr())
             };
             if result != 0 {
                 return Err(io::Error::last_os_error());
@@ -101,28 +101,8 @@ cfg_select! {
             // `timespec`.
             Ok(unsafe { value.assume_init() })
         }
-
-        /// Observes [`CLOCK_ID`] in nanoseconds.
-        fn read_clock_ns() -> io::Result<u64> {
-            read_clock(::libc::clock_gettime).and_then(timespec_to_ns)
-        }
-
-        /// Reads the kernel-reported resolution of [`CLOCK_ID`].
-        fn read_clock_resolution() -> io::Result<::libc::timespec> {
-            read_clock(::libc::clock_getres)
-        }
     }
     _ => {
-        /// Answers that [`CLOCK_ID`] stays unavailable on this target.
-        fn read_clock_ns() -> io::Result<u64> {
-            Err(unsupported_clock_error())
-        }
-
-        /// Answers that [`CLOCK_ID`] stays unavailable on this target.
-        fn read_clock_resolution() -> io::Result<::libc::timespec> {
-            Err(unsupported_clock_error())
-        }
-
         /// Builds the error the clock reads answer on this target.
         fn unsupported_clock_error() -> io::Error {
             clock_error(
@@ -130,6 +110,28 @@ cfg_select! {
                 format_args!("is unavailable on this target"),
             )
         }
+    }
+}
+
+/// Observes [`CLOCK_ID`] in nanoseconds, or answers that it stays
+/// unavailable on this target.
+fn read_clock_ns() -> io::Result<u64> {
+    cfg_select! {
+        any(target_os = "android", target_os = "linux") => {
+            read_clock(::libc::clock_gettime).and_then(timespec_to_ns)
+        }
+        _ => Err(unsupported_clock_error()),
+    }
+}
+
+/// Reads the kernel-reported resolution of [`CLOCK_ID`], or answers that it
+/// stays unavailable on this target.
+fn read_clock_resolution() -> io::Result<::libc::timespec> {
+    cfg_select! {
+        any(target_os = "android", target_os = "linux") => {
+            read_clock(::libc::clock_getres)
+        }
+        _ => Err(unsupported_clock_error()),
     }
 }
 

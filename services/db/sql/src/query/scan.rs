@@ -1,6 +1,8 @@
-use super::*;
 use core::{cell::Cell, ops::Range};
+
 use serde::Serialize;
+
+use super::*;
 
 struct Segment {
     first: usize,

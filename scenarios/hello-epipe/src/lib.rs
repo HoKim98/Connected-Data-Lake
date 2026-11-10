@@ -36,7 +36,7 @@ use wasm_direct_core::{
 };
 use wasm_direct_scenario_log_filter_pipe::{grep_args, stages};
 
-use crate::consts::{
+use self::consts::{
     ADD_COUNT, ADD_SUM, BGL, BGL_CLEAN, BGL_CLEAN_PATTERN, BUFFER_QUEUE_SIZE,
     COPY_CAPACITY, COPY_SOURCE, DATASET_DIR, ELEMENT_QUEUE_BUFFER_SIZE,
     ELEMENT_QUEUE_SIZE, ERROR_PATTERN, THUNDERBIRD,

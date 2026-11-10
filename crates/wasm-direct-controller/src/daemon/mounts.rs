@@ -282,16 +282,21 @@ impl Owner {
         storage::write(updated.filesystem, &row, &connections, None).await?;
         // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
         // 파일밖에 없어야 한다."
-        #[cfg(windows)]
-        let directory = mount::directory(
-            &updated,
-            session["session"].as_str().ok_or(ErrorKind::InvalidData)?,
-        )?;
-        #[cfg(windows)]
-        let native = directory.join(consts::CONNECTIONS_FILE);
-        #[cfg(not(windows))]
-        let native =
-            native_path(&updated.state)?.join(&format!("runtime/{row}.json"));
+        cfg_select! {
+            windows => {
+                let directory = mount::directory(
+                    &updated,
+                    session["session"]
+                        .as_str()
+                        .ok_or(ErrorKind::InvalidData)?,
+                )?;
+                let native = directory.join(consts::CONNECTIONS_FILE);
+            }
+            _ => {
+                let native = native_path(&updated.state)?
+                    .join(&format!("runtime/{row}.json"));
+            }
+        }
         updated.filesystem.export(&row, &native).await?;
         let result = mount::start(&updated, &resource, &request, &native).await;
         let _ = builtins::fs::unlink(&native).await;
