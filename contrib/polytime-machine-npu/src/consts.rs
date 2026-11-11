@@ -24,6 +24,9 @@ pub(crate) const EXTENSIONS: &[&str] =
 pub(crate) const DEMANDS: Attributes =
     Attributes::BOUNDED_MEMORY.union(Attributes::BOUNDED_LOOPS);
 
+/// The calls a run nests at most before it stops.
+pub(crate) const DEPTH: u32 = 256;
+
 /// The TUC opcode of `SETSFR`, which places one word in a Main or Sub SFR.
 pub(crate) const OPCODE_SET: u32 = 2;
 

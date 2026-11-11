@@ -31,10 +31,10 @@ mod relations;
 mod transition;
 mod whole;
 
-use self::flow::{CHUNK, Extent, LANES};
-
-const REGION: usize = 64 << 20;
-const NETWORK: u32 = 10_000;
+use self::{
+    consts::{NETWORK, REGION},
+    flow::{CHUNK, Extent, LANES},
+};
 
 fn owned_controller() -> io::Result<Option<executor::Executor<96>>> {
     let native = env::var("SIGBPF_OWNED_NATIVE")

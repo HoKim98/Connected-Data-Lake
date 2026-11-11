@@ -1,5 +1,4 @@
 //! Volatile rows owned by one eDMA task for the resident lifetime.
-mod consts;
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -20,7 +19,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::{Filesystem, clock, host, layout, object, table, window};
+use crate::{Filesystem, clock, consts, host, layout, object, table, window};
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core
 // task spawn + pipe2" The resident retains the queue and rows across
@@ -48,7 +47,10 @@ pub(crate) struct Client(RawFd);
 
 impl Client {
     pub(crate) fn at(root: &str) -> Option<Self> {
-        root.strip_prefix(consts::ROOT)?.parse().ok().map(Self)
+        root.strip_prefix(consts::memory::ROOT)?
+            .parse()
+            .ok()
+            .map(Self)
     }
 
     pub(crate) async fn call(
@@ -56,7 +58,7 @@ impl Client {
         operation: Value,
         data: Vec<u8>,
     ) -> Result<Reply> {
-        let replies = builtins::pipe::pipe2(consts::REPLIES).await?;
+        let replies = builtins::pipe::pipe2(consts::memory::REPLIES).await?;
         let requests: TypedTx<Request, RawFd> =
             unsafe { TypedTx::from_raw_fd(self.0)? };
         let sent = requests
@@ -82,8 +84,8 @@ impl Client {
 
 pub(crate) async fn open() -> Result<(Filesystem, LocalJoinHandle<Result<()>>)>
 {
-    let requests = builtins::pipe::pipe2(consts::REQUESTS).await?;
-    let root = format!("{}{}", consts::ROOT, requests.tx.as_raw_fd());
+    let requests = builtins::pipe::pipe2(consts::memory::REQUESTS).await?;
+    let root = format!("{}{}", consts::memory::ROOT, requests.tx.as_raw_fd());
     let filesystem = Filesystem::new(root.leak());
     Ok((filesystem, spawn_local(run(requests))))
 }
@@ -447,7 +449,8 @@ pub(crate) async fn export(
     while let Some((name, destination)) = pending.pop() {
         let path = layout::path(&destination)?;
         if fs.is_directory(&name).await? {
-            builtins::fs::mkdir(&path, consts::DIRECTORY_MODE, true).await?;
+            builtins::fs::mkdir(&path, consts::memory::DIRECTORY_MODE, true)
+                .await?;
             for (child, _) in fs.entries(&name).await? {
                 let source = if name.is_empty() {
                     child.clone()
@@ -461,7 +464,7 @@ pub(crate) async fn export(
             if let Some(parent) = path.parent() {
                 builtins::fs::mkdir(
                     &layout::path(parent)?,
-                    consts::DIRECTORY_MODE,
+                    consts::memory::DIRECTORY_MODE,
                     true,
                 )
                 .await?;

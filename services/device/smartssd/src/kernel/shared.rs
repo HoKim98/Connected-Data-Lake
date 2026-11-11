@@ -16,13 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::consts;
+pub(crate) use crate::consts::kernel::shared::HOST_QUEUES;
+use crate::{
+    consts,
+    consts::kernel::shared::{HEADER, MAGIC},
+};
 
 use super::{attach, frame, offload::StreamPort};
-
-const HEADER: usize = 8;
-const MAGIC: u64 = 0x5349_4746_504f_4f4c;
-pub(crate) const HOST_QUEUES: u64 = 0x5349_4746_484f_5354;
 
 pub struct Image {
     mapping: *mut u8,

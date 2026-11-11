@@ -6,13 +6,11 @@
 
 use std::{ffi::c_void, ptr, sync::Mutex};
 
-use crate::{ffi, NAMESPACES};
+use crate::{
+    consts::events::{ASSOCIATION, GROUP, NAMESPACE, NOTICE},
+    ffi, NAMESPACES,
+};
 use ffi::{NvmeCtrl, NvmeNamespace};
-
-const NOTICE: u8 = 1 << 2;
-const NAMESPACE: u32 = 1 << 8;
-const ASSOCIATION: u32 = 1 << 17;
-const GROUP: u32 = 1 << 18;
 
 #[derive(Copy, Clone, PartialEq, Eq)]
 struct Notice {

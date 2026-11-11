@@ -253,17 +253,22 @@ fn test_frontend_translate_memory() {
 
 #[test]
 fn test_frontend_translate_offsets() {
-    // An access through an `inbounds` step of constant bytes reads the base
-    // of the step and the bytes as its offset, and an access through any
-    // other step reads the address the step answers.
+    // An access through an `inbounds` step of constant bytes, or through a
+    // step of fewer bytes than the address of the first datum, reads the base
+    // of the step and the bytes as its offset, a step of such an address
+    // keeping its base, and an access through any other step reads the
+    // address the step answers.
     let program = self::translate(
         "define i32 @main(ptr %p) {
            %q = getelementptr inbounds i8, ptr %p, i32 8
            %v = load i32, ptr %q
-           %r = getelementptr i8, ptr %p, i32 4
+           %r = getelementptr i8, ptr %q, i32 4
            %w = load i32, ptr %r
+           %t = getelementptr i8, ptr %p, i32 4096
+           %x = load i32, ptr %t
            %s = add i32 %v, %w
-           ret i32 %s
+           %u = add i32 %s, %x
+           ret i32 %u
          }",
     );
     let r = self::int;
@@ -289,17 +294,71 @@ fn test_frontend_translate_offsets() {
         signed: false,
     };
     let body = vec![
-        Instruction::Label(Label(6)),
-        constant(7, 8),
-        binary(1, 0, 7),
+        Instruction::Label(Label(9)),
+        constant(10, 8),
+        binary(1, 0, 10),
         load(2, word(0, 8)),
-        constant(8, 4),
-        binary(3, 0, 8),
-        load(4, word(3, 0)),
-        binary(5, 2, 4),
-        Instruction::Return(vec![r(5)]),
+        constant(11, 12),
+        binary(3, 0, 11),
+        load(4, word(0, 12)),
+        constant(12, 4096),
+        binary(5, 0, 12),
+        load(6, word(5, 0)),
+        binary(7, 2, 4),
+        binary(8, 7, 6),
+        Instruction::Return(vec![r(8)]),
     ];
     let main = self::record("main", vec![r(0)], vec![Type::I32], body);
+    assert_eq!(program.records, [main]);
+}
+
+#[test]
+fn test_frontend_translate_split() {
+    // A step of an index that adds a constant with zero carries, an `or
+    // disjoint` or an `add nsw`, reads the bytes of the constant as the
+    // offset of each access through the step.
+    let program = self::translate(
+        "define i32 @main(ptr %p, i32 %j) {
+           %k = or disjoint i32 %j, 1
+           %q = getelementptr i32, ptr %p, i32 %k
+           %v = load i32, ptr %q
+           ret i32 %v
+         }",
+    );
+    let r = self::int;
+    let binary = |op, to, a, b| Instruction::Binary {
+        op,
+        to: r(to),
+        a: r(a),
+        b: r(b),
+    };
+    let constant = |to, value| Instruction::Const {
+        to: r(to),
+        value: Value::I32(value),
+    };
+    let access = Access {
+        address: r(9),
+        offset: 4,
+        bytes: Bytes::Four,
+        atomic: false,
+    };
+    let body = vec![
+        Instruction::Label(Label(5)),
+        constant(6, 1),
+        binary(Binary::Or, 2, 1, 6),
+        constant(7, 4),
+        binary(Binary::Mul, 8, 1, 7),
+        binary(Binary::Add, 9, 0, 8),
+        constant(10, 4),
+        binary(Binary::Add, 3, 9, 10),
+        Instruction::Load {
+            to: r(4),
+            access,
+            signed: false,
+        },
+        Instruction::Return(vec![r(4)]),
+    ];
+    let main = self::record("main", vec![r(0), r(1)], vec![Type::I32], body);
     assert_eq!(program.records, [main]);
 }
 

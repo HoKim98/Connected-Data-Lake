@@ -4,19 +4,12 @@ use alloc::vec::Vec;
 use core::{fmt, marker::PhantomData, mem, slice};
 
 use crate::{
+    consts::epipe::{ELEMENT_RATIO_SINK, ELEMENT_RATIO_SRC},
     dylib::abi::GuestSlice,
     error::bail,
     primitive::{BigPrimitive, Primitive, ShortPrimitive},
     result::Result,
 };
-
-const ELEMENT_RATIO_SRC: usize =
-    size_of::<ElementSrc<usize>>() / size_of::<usize>();
-const _: () = debug_assert!(ELEMENT_RATIO_SRC == 1);
-
-const ELEMENT_RATIO_SINK: usize =
-    size_of::<ElementSink<usize>>() / size_of::<usize>();
-const _: () = debug_assert!(ELEMENT_RATIO_SINK == 2);
 
 /// An `ePipe` element graph.
 pub type ElementGraph<T> = Graph<ElementSrc<T>, ElementSink<T>, T>;

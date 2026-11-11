@@ -5,7 +5,7 @@ use alloc::{string::String, vec::Vec};
 use serde_json::{Value, json};
 use wasm_direct_core::{error::bail, result::Result};
 
-const BODY_MAX: usize = 16 << 20;
+use crate::consts::model::BODY_MAX;
 
 #[derive(Default)]
 pub struct JsonStream {

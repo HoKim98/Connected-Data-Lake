@@ -4,13 +4,11 @@
 use alloc::vec::Vec;
 use std::io;
 
-pub const STREAM: u32 = 1 << 31;
-pub(crate) const STREAM_HEADER_WORDS: usize = 16;
-pub(crate) const STREAM_REQUEST: usize = 2;
-pub(crate) const STREAM_DONE: usize = 8;
-pub(crate) const STREAM_STATUS: usize = 9;
-pub(crate) const STREAM_CHANGED: usize = 10;
-pub(crate) const STREAM_OUTPUT: usize = 12;
+pub use crate::consts::kernel::frame::STREAM;
+pub(crate) use crate::consts::kernel::frame::{
+    STREAM_CHANGED, STREAM_DONE, STREAM_HEADER_WORDS, STREAM_OUTPUT,
+    STREAM_REQUEST, STREAM_STATUS,
+};
 
 #[derive(Clone, Copy)]
 pub struct Layout {

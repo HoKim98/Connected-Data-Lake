@@ -7,15 +7,11 @@
 
 use std::{ffi::c_void, mem, ptr, sync::Mutex};
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
+use crate::{
+    consts::copy::{ADDRESS, DNR, INCOMPATIBLE, LIMIT, MAX_BYTES, NSID},
+    dispatch, ffi, Endpoint, INVALID_FIELD,
+};
 use ffi::{BlockAIOCB, NvmeCtrl, NvmeNamespace, NvmeRequest};
-
-const DNR: u16 = 1 << 14;
-const INCOMPATIBLE: u16 = 0x185 | DNR;
-const LIMIT: u16 = 0x183 | DNR;
-const ADDRESS: u16 = 0x80 | DNR;
-const NSID: u16 = 0xb | DNR;
-const MAX_BYTES: usize = 1 << 20;
 
 extern "C" {
     fn nvme_abort_native(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> u16;

@@ -4,6 +4,7 @@ pub use self::buddy::{BuddyAlloc, BuddyGuard};
 
 // queue allocator
 mod slab;
+pub(crate) use self::slab::Metadata;
 pub use self::slab::{
     RawSlabAlloc, SlabAlloc, SlabDMABuf, SlabGuard, get_capacity_for_slab_alloc,
 };

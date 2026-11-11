@@ -228,7 +228,7 @@ async fn install() -> Result<()> {
 // shell script 만 존재한다. https://get.mobilex.kr 링크로 존재한다."
 // The published installer resolves the distribution package and installs it
 // through the native package manager.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 async fn install() -> Result<()> {
     let response = wasm_direct_tls::request(Request {
         method: consts::GET,
@@ -294,6 +294,61 @@ async fn elevate(script: &str, directory: &str) -> Result<()> {
     Ok(())
 }
 
+// 교시: "의사를 확인한 경우에 강제 설치하며 이 경우 사용자가 의사를
+// 확인하였기 때문에 서명검사 등 일체를 무시하고 강제 설치한다."
+// The macOS administrator dialog of SecurityAgent runs the installer as root.
+// security ends at the answer; the root installer keeps its stderr pipe, so
+// the end of that pipe marks the end of the installation.
+#[cfg(target_os = "macos")]
+async fn elevate(script: &str, directory: &str) -> Result<()> {
+    let output = builtins::pipe::pipe2_raw(consts::PIPE_BYTES).await?;
+    // 교시: "특히, 프로세스를 eDMA 없이 직접 생성하는 행위는 부정행위로
+    // 간주한다."
+    let spawned = builtins::process::spawn(
+        consts::ELEVATION,
+        &[consts::EXECUTE, consts::SHELL, script],
+        directory,
+        "",
+        &format!("{}{}", consts::DESCRIPTOR, output.tx),
+    )
+    .await;
+    let closed = builtins::pipe::close(output.tx).await;
+    let installed = async {
+        let process = spawned?;
+        closed?;
+        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+        // The installer and every child holding its stderr end before EOF.
+        let mut bytes = Vec::<u8>::new();
+        while builtins::pipe::read(
+            output.rx,
+            &mut bytes,
+            consts::OUTPUT_BYTES,
+            false,
+        )
+        .await?
+            != 0
+        {
+            bytes.clear();
+        }
+        let mut status = builtins::process::status(process).await?;
+        while status == consts::RUNNING {
+            builtins::time::sleep(consts::POLL).await?;
+            status = builtins::process::status(process).await?;
+        }
+        builtins::process::release(process).await?;
+        if status != 0 {
+            bail!(
+                InvalidData,
+                "macOS installer consent exited with code {status}"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    let released = builtins::pipe::close(output.rx).await;
+    installed.and(released)
+}
+
 async fn temporary_directory() -> Result<PathBuf> {
     let base = cfg_select! {
         windows => {{
@@ -306,7 +361,7 @@ async fn temporary_directory() -> Result<PathBuf> {
             }
             PathBuf::try_from(wide(&temporary)?.replace('\\', "/"))?
         }}
-        target_os = "linux" => PathBuf::try_from(consts::TEMPORARY)?,
+        unix => PathBuf::try_from(consts::TEMPORARY)?,
     };
     let mut random = [0; consts::RANDOM_BYTES];
     builtins::clock::fill_random(&mut random).await?;

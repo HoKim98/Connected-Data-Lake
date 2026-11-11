@@ -7,6 +7,12 @@ use bitflags::bitflags;
 
 use crate::{
     builtins,
+    consts::sys::{
+        VFIO_API_VERSION, VFIO_CHECK_EXTENSION, VFIO_DEVICE_GET_REGION_INFO,
+        VFIO_GET_API_VERSION, VFIO_GROUP_GET_DEVICE_FD, VFIO_GROUP_GET_STATUS,
+        VFIO_GROUP_SET_CONTAINER, VFIO_IOMMU_MAP_DMA, VFIO_SET_IOMMU,
+        VFIO_TYPE1_IOMMU,
+    },
     edma::blocking,
     error::bail,
     fd::{self, AsRawFd},
@@ -16,40 +22,6 @@ use crate::{
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
-
-const VFIO_TYPE: u32 = u32::from(b';');
-const VFIO_BASE: u32 = 100;
-
-const VFIO_API_VERSION: i32 = 0;
-const VFIO_TYPE1_IOMMU: i32 = 1;
-
-#[expect(
-    clippy::identity_op,
-    reason = "the zero is the ordinal the specification names, so \
-              folding it away hides which request this is"
-)]
-const VFIO_GET_API_VERSION: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 0);
-const VFIO_CHECK_EXTENSION: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 1);
-const VFIO_SET_IOMMU: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 2);
-const VFIO_GROUP_GET_STATUS: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 3);
-const VFIO_GROUP_SET_CONTAINER: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 4);
-// const VFIO_GROUP_UNSET_CONTAINER: blocking::ioctl::Ioctl =
-//     ::libc::_IO(VFIO_TYPE, VFIO_BASE + 5);
-const VFIO_GROUP_GET_DEVICE_FD: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 6);
-const VFIO_DEVICE_GET_REGION_INFO: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 8);
-// const VFIO_DEVICE_RESET: blocking::ioctl::Ioctl =
-//     ::libc::_IO(VFIO_TYPE, VFIO_BASE + 11);
-// const VFIO_IOMMU_GET_INFO: blocking::ioctl::Ioctl = ::libc::_IO(VFIO_TYPE,
-// VFIO_BASE + 12);
-const VFIO_IOMMU_MAP_DMA: blocking::ioctl::Ioctl =
-    ::libc::_IO(VFIO_TYPE, VFIO_BASE + 13);
 
 bitflags! {
     #[derive(Debug)]

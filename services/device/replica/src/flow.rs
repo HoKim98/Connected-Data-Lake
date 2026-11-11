@@ -1,6 +1,5 @@
-pub const LANES: usize = 8;
-pub const CHUNK: u64 = 1 << 20;
-const NETWORK: u32 = 10_000;
+use crate::consts::NETWORK;
+pub use crate::consts::flow::{CHUNK, LANES};
 
 #[derive(Clone, Copy)]
 pub struct Extent {

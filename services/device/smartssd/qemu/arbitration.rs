@@ -4,7 +4,10 @@
 
 use std::{ffi::c_void, ptr, sync::Mutex};
 
-use crate::{INVALID_FIELD, dispatch, ffi};
+use crate::{
+    consts::arbitration::{DEFAULT, QUANTUM},
+    dispatch, ffi, INVALID_FIELD,
+};
 use ffi::{NvmeAtomic, NvmeCmd, NvmeCtrl, NvmeRequest, NvmeSQueue};
 
 extern "C" {
@@ -29,11 +32,6 @@ extern "C" {
     fn nvme_update_sq_eventidx(sq: *const NvmeSQueue);
     fn nvme_req_clear(req: *mut NvmeRequest);
 }
-
-// Retain the upstream controller's default unlimited burst and unit
-// weights.
-const DEFAULT: u32 = 7;
-const QUANTUM: usize = 1024;
 
 #[derive(Copy, Clone)]
 struct Queue {

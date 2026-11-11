@@ -138,6 +138,39 @@ pub(crate) async fn receive<T: Send + Unpin>(reply: &TypedRx<T>) -> Result<T> {
     Ok(value)
 }
 
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
+// 없으면 스케줄러가 CPU를 할당하지 않고, 여러 작업이 동시에 닥쳐 바쁠 땐
+// 스케줄러가 자동으로 busy-poll 을 하므로"
+// A worker thread owner receives its next request. On the Darwin eDMA kind
+// an idle queue sleeps its own worker thread one slice between receives, as
+// the timer owner does, and a queued request answers at once.
+pub(crate) async fn next<T: Send + Unpin>(requests: &TypedRx<T>) -> Result<T> {
+    cfg_select! {
+        target_os = "macos" => loop {
+            match wasm_direct_core::futures::future::select(
+                core::pin::pin!(requests.next()),
+                core::pin::pin!(builtins::time::sleep(
+                    core::time::Duration::from_millis(
+                        crate::consts::TIMER_SLICE_MILLISECONDS,
+                    ),
+                )),
+            )
+            .await
+            {
+                wasm_direct_core::futures::future::Either::Left((
+                    request,
+                    _,
+                )) => break request,
+                wasm_direct_core::futures::future::Either::Right((
+                    slept,
+                    _,
+                )) => slept?,
+            }
+        },
+        _ => requests.next().await,
+    }
+}
+
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
 // 식으로 작업 큐를 구성해 처리해야 한다."
 // The subsystem creates, receives and closes its own submission queue. Its

@@ -11,11 +11,12 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, INVALID_FIELD};
+use crate::{
+    consts::errors::{ENTRIES, MORE},
+    dispatch, ffi, INVALID_FIELD,
+};
 use ffi::{NvmeCtrl, NvmeRequest};
 
-const ENTRIES: usize = 64;
-const MORE: u16 = 1 << 13;
 static CONTROLLERS: Mutex<Vec<Controller>> = Mutex::new(Vec::new());
 
 /// SQE byte and bit position for an error in a Computational Programs field.

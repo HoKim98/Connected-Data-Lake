@@ -15,7 +15,13 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, INVALID_FIELD};
+use crate::{
+    consts::{
+        crypto::{INTERNAL, IN_PROGRESS, MAX_HEADER, NOT_READY},
+        INVALID_FORMAT,
+    },
+    dispatch, ffi, INVALID_FIELD,
+};
 use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
 // Generate the private block-driver layout from the same QEMU translation
@@ -30,11 +36,6 @@ mod block {
     include!("sigbpf-crypto-bindings.rs");
 }
 
-const INVALID_FORMAT: u16 = 0x410a;
-const INTERNAL: u16 = 0x4006;
-const IN_PROGRESS: u16 = 0x84;
-const NOT_READY: u16 = 0x82;
-const MAX_HEADER: usize = 16 << 20;
 static BUSY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 struct Graph(bool);

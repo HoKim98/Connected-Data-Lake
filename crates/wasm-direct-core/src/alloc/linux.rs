@@ -7,13 +7,13 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use crate::{consts, primitive::ShortPrimitive};
-
-const CLASS_SIZES: [usize; 12] = [
-    32, 64, 128, 256, 512, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536,
-];
-const LARGE_CLASS: usize = usize::MAX;
-const POOL_BYTES: usize = 65_536;
+use crate::{
+    consts::{
+        self,
+        alloc::linux::{CLASS_SIZES, LARGE_CLASS, POOL_BYTES},
+    },
+    primitive::ShortPrimitive,
+};
 
 #[derive(Copy, Clone)]
 #[repr(C)]

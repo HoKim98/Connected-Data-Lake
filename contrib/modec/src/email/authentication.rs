@@ -2,8 +2,7 @@
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
-/// The version of the RFC 8601 header fields and methods this reader takes.
-const VERSION: &str = "1";
+use crate::consts::email::authentication::VERSION;
 
 #[derive(PartialEq)]
 enum Token {

@@ -1,23 +1,12 @@
+pub use crate::consts::stack::{
+    STACK_ALIGN, STACK_ALIGN_EXP, STACK_ALIGN_MASK,
+};
 use crate::result::Result;
 #[cfg(all(feature = "sys", unix))]
 use crate::{
     consts,
     error::{Error, bail},
 };
-
-pub const STACK_ALIGN_EXP: usize =
-    cfg_select! {
-        target_family = "wasm" => 4, // 16
-        any(target_arch = "aarch64", target_arch = "x86_64") => 4, // 16
-        target_arch = "x86" => 2, // 4
-        _ => match option_env!("STACK_ALIGN_EXP") {
-            None | Some("4") => 4, // 16
-            _ => panic!("unsupported stack alignment"),
-        },
-    };
-
-pub const STACK_ALIGN_MASK: usize = STACK_ALIGN - 1;
-pub const STACK_ALIGN: usize = 1 << STACK_ALIGN_EXP; // 16
 
 #[inline]
 pub const fn is_stack_align(value: usize) -> bool {

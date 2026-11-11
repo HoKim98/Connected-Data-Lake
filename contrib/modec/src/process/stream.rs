@@ -8,9 +8,9 @@
 use wasm_direct_core::fd::IntoRawFd;
 use wasm_direct_core::fd::RawFd;
 
-use super::*;
+use crate::consts::process::stream::CHUNK;
 
-const CHUNK: u64 = 65_536;
+use super::*;
 
 /// Returning acknowledges consumption, including any durable trace write.
 #[allow(async_fn_in_trait)]

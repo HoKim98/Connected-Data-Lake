@@ -7,10 +7,9 @@ use core::mem;
 
 use portable_atomic::{AtomicU64, Ordering};
 
-use super::{Arena, DeviceBuffer, RingError, typed};
+use crate::consts::subring::lease::{FORMAT, PREFIX};
 
-const FORMAT: u64 = 0x3145_5341_454c_4253;
-const PREFIX: usize = 64;
+use super::{Arena, DeviceBuffer, RingError, typed};
 
 /// A borrowed connection description. The supervisor retains the parent
 /// reservation until every remote user has detached and native access ends.

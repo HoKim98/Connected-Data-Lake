@@ -17,12 +17,10 @@ use wasm_direct_fs::Filesystem;
 
 use crate::{
     channel::Content,
+    consts::journal::{ATTEMPTS, PAGE_SIZE},
     request::{Outcome, Request, digest},
     storage,
 };
-
-const PAGE_SIZE: usize = 128;
-const ATTEMPTS: usize = 64;
 
 #[derive(Clone)]
 pub struct Journal {

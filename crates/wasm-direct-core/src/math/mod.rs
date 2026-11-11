@@ -4,7 +4,6 @@
 mod approx;
 pub mod attention;
 pub mod block;
-pub mod consts;
 pub mod contract;
 pub mod decoder;
 pub mod element;
@@ -25,3 +24,5 @@ mod storage;
 pub mod tensor;
 pub mod transformer;
 pub mod weights;
+
+pub use crate::consts::math::consts;

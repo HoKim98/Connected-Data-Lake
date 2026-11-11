@@ -117,8 +117,12 @@ struct Reader {
     /// The registers of each value of the open record.
     values: BTreeMap<usize, Vec<Register>>,
     /// The register and the bytes past it of each address of the open record
-    /// a frame slot or an `inbounds` or `nuw` step of constant bytes takes,
-    /// which each access through the address reads as its base and its offset.
+    /// a frame slot, an `inbounds` or `nuw` step of constant bytes or a step
+    /// of fewer bytes than the address of the first datum takes, which each
+    /// access through the address reads as its base and its offset: an
+    /// access past a wrap of such a step reaches below every object. A step
+    /// of fewer such bytes from a frame slot, or from an address whose bytes
+    /// and its own stay below the first datum, keeps the base of the address.
     bases: BTreeMap<usize, (Register, u64)>,
     /// The label of each block of the open record.
     labels: BTreeMap<usize, Label>,
@@ -389,8 +393,16 @@ impl Reader {
             LLVMLoad | LLVMStore => self.access(node, results)?,
             LLVMGetElementPtr => {
                 let indices = (1..operands(node)).map(nth);
-                let (offset, steps) = self.steps(source(node), indices);
-                let mut at = self.one(nth(0))?;
+                let (offset, steps, split) = self.steps(source(node), indices);
+                let sp = self.frame.map(|(sp, ..)| sp);
+                let chain = self.bases.get(&nth(0).addr()).copied();
+                let chain = chain.filter(|&(at, base)| {
+                    offset < BASE && (base + offset < BASE || Some(at) == sp)
+                });
+                let (mut at, base) = match chain {
+                    Some(chain) => chain,
+                    None => (self.one(nth(0))?, 0),
+                };
                 for (index, size) in steps {
                     let width = self.bits(type_of(index));
                     let from = self.one(index)?;
@@ -401,12 +413,14 @@ impl Reader {
                     }
                     at = self.binary(Binary::Add, at, step);
                 }
+                let offset = base + offset;
                 if offset == 0 {
                     self.copy(to, at);
                 } else {
                     let kept = LLVMGEPFlagInBounds | LLVMGEPFlagNUW;
-                    if flags(node) & kept != 0 && u32::try_from(offset).is_ok()
-                    {
+                    let kept = flags(node) & kept != 0;
+                    let fits = split == 0 && u32::try_from(offset).is_ok();
+                    if chain.is_some() || (kept && fits) || offset < BASE {
                         self.bases.insert(node.addr(), (at, offset));
                     }
                     let offset = self.constant(self.address, offset);
@@ -1833,8 +1847,8 @@ impl Reader {
         &self,
         mut ty: Ty,
         indices: impl Iterator<Item = Node>,
-    ) -> (u64, Vec<(Node, u64)>) {
-        let (mut offset, mut steps) = (0_u64, Vec::new());
+    ) -> (u64, Vec<(Node, u64)>, u64) {
+        let (mut offset, mut steps, mut split) = (0_u64, Vec::new(), 0);
         for (k, index) in indices.enumerate() {
             if k > 0 && type_kind(ty) == LLVMStructTypeKind {
                 let at = u32::try_from(zext(index)).unwrap_or(u32::MAX);
@@ -1847,13 +1861,16 @@ impl Reader {
             }
             let size = size_of(self.layout, ty);
             if kind(index) != LLVMConstantIntValueKind {
+                let (index, bytes) = self::split(index, size);
+                offset = offset.wrapping_add(bytes);
+                split += bytes;
                 steps.push((index, size));
                 continue;
             }
             let step = sext(index).cast_unsigned().wrapping_mul(size);
             offset = offset.wrapping_add(step);
         }
-        (offset, steps)
+        (offset, steps, split)
     }
 
     /// Answers the scalar parts of `ty` from its first byte on.
@@ -1963,7 +1980,7 @@ impl Reader {
             LLVMConstantExprValueKind => match const_opcode(node) {
                 LLVMGetElementPtr => {
                     let indices = (1..operands(node)).map(nth);
-                    let (offset, steps) = self.steps(source(node), indices);
+                    let (offset, steps, _) = self.steps(source(node), indices);
                     if !steps.is_empty() {
                         outside!("a constant address of a computed index")
                     }
@@ -2583,6 +2600,32 @@ fn walk<T>(
 }
 
 /// Stops with `Unsupported` for a construct outside PolyASM IR.
+/// Answers the index `index` adds a constant to and the bytes of that
+/// constant in steps of `size` bytes, where the bytes stay below the first
+/// datum and the sum carries nothing into the sign: an `or disjoint` of a
+/// constant that is not negative, or an `add nsw` of a constant; any other
+/// index answers itself and zero bytes.
+fn split(index: Node, size: u64) -> (Node, u64) {
+    let instruction = kind(index) == LLVMInstructionValueKind;
+    if !instruction
+        || operands(index) != 2
+        || kind(operand(index, 1)) != LLVMConstantIntValueKind
+    {
+        return (index, 0);
+    }
+    let constant = sext(operand(index, 1));
+    let bytes = constant.cast_unsigned().wrapping_mul(size);
+    let carries = match opcode(index) {
+        LLVMOr => constant < 0 || disjoint(index) == 0,
+        LLVMAdd => nsw(index) == 0,
+        _ => true,
+    };
+    match carries || bytes >= BASE {
+        true => (index, 0),
+        false => (operand(index, 0), bytes),
+    }
+}
+
 macro outside($($what:tt)*) {
     bail!(Unsupported, "{} lies outside PolyASM IR", format_args!($($what)*))
 }
@@ -2601,6 +2644,7 @@ llvm! {
     condition(node: Node) -> Node = LLVMGetCondition;
     const_opcode(node: Node) -> LLVMOpcode = LLVMGetConstOpcode;
     defined(node: Node) -> u32 = LLVMCountBasicBlocks;
+    disjoint(node: Node) -> i32 = LLVMGetIsDisjoint;
     element(ty: Ty) -> Ty = LLVMGetElementType;
     elements(ty: Ty) -> u32 = LLVMGetVectorSize;
     fcmp(node: Node) -> LLVMRealPredicate = LLVMGetFCmpPredicate;
@@ -2618,6 +2662,7 @@ llvm! {
     intrinsic(node: Node) -> u32 = LLVMGetIntrinsicID;
     kind(node: Node) -> LLVMValueKind = LLVMGetValueKind;
     length(ty: Ty) -> u64 = LLVMGetArrayLength2;
+    nsw(node: Node) -> i32 = LLVMGetNSW;
     offset_of(layout: LLVMTargetDataRef, ty: Ty, index: u32) -> u64 = LLVMOffsetOfElement;
     opcode(node: Node) -> LLVMOpcode = LLVMGetInstructionOpcode;
     operand(node: Node, index: u32) -> Node = LLVMGetOperand;

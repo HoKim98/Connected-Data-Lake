@@ -35,7 +35,11 @@ use wasm_direct_core::{
     path::PathBuf,
 };
 
-use crate::{model::Budget, sync::Signal};
+use crate::{
+    consts::process::{FRAME_LIMIT, RUNNING},
+    model::Budget,
+    sync::Signal,
+};
 
 mod execution;
 mod stream;
@@ -47,9 +51,6 @@ pub use self::{
     execution::{CommercialResult, ExecutionResult, commercial_wire_schema},
     stream::Receiver,
 };
-
-const RUNNING: i32 = -1;
-const FRAME_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Trusted adapter invocation. Tool requests enter through
 /// execute/safe_process, which resolve the registry and directory grants

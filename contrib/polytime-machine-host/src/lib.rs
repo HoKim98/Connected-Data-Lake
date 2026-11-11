@@ -29,6 +29,7 @@
 
 #![expect(internal_features, reason = "the entry of a run catches its trap")]
 #![feature(
+    asm_unwind,
     core_intrinsics,
     macro_metavar_expr_concat,
     sync_unsafe_cell,
@@ -217,13 +218,13 @@ impl Environment for HostMachine {
             state.take();
         }
         let word = arguments.first().map_or(0, |&value| engine::bits(value));
-        let (entry, wide) = (door.direct, door.wide);
+        let (entry, mask) = (door.direct, door.mask);
         let answer = memory::within(state, || self::call(state, entry, word));
         let Some(answer) = answer else {
             return state.stopped(record, TRAP);
         };
         if let Some(result) = results.first_mut() {
-            *result = match wide {
+            *result = match mask == u64::MAX {
                 true => Value::I64(answer),
                 false => Value::I32(engine::low(answer)),
             };
@@ -238,18 +239,12 @@ impl Environment for HostMachine {
     fn enter_word(&mut self, record: u32, word: u64) -> Result<u64> {
         let door = self.doors.get(record.to_usize());
         let door = door.filter(|it| it.direct != 0 && !self.state.handed);
-        let (ran, answer) = match door {
-            Some(&Door { direct, wide, .. }) => {
-                let state = &mut self.state;
-                let at =
-                    memory::within(state, || self::call(state, direct, word));
-                let mask =
-                    |it| [u64::from(engine::low(it)), it][usize::from(wide)];
-                (true, at.map(mask))
-            }
-            None => (false, None),
+        let Some(&Door { direct, mask, .. }) = door else {
+            return self.word(record, word, false);
         };
-        answer.map_or_else(|| self.word(record, word, ran), Ok)
+        let state = &mut self.state;
+        let at = memory::within(state, || self::call(state, direct, word));
+        at.map_or_else(|| self.word(record, word, true), |it| Ok(it & mask))
     }
 }
 
@@ -467,7 +462,10 @@ impl HostMachine {
             let types = each.parameters.iter().map(|it| it.ty);
             let mut types = types.chain(each.results.iter().copied());
             let narrow = each.parameters.len() < 2 && each.results.len() < 2;
-            door.wide = each.results.first() == Some(&Type::I64);
+            door.mask = match each.results.first() {
+                Some(Type::I64) => u64::MAX,
+                _ => u32::MAX.into(),
+            };
             if entry != 0 {
                 door.entry = entry;
                 door.direct = if narrow && types.all(integer) {
@@ -600,8 +598,15 @@ impl State {
 
     /// Answers the stop of a run of `record` that answered `status`: the stop
     /// of the engine that stopped it, its trap or its call off this machine.
+    /// A trap closes the guard pages of the stack of the machine again.
     #[cold]
     fn stopped(&mut self, record: u32, status: u32) -> Result<()> {
+        let bottom = self.native.limit - ROOM;
+        if status == TRAP && !memory::fence(bottom, PROT_NONE) {
+            ::wasm_direct_core::tracing::warn!(
+                "the guard pages of the stack stay open past a trap"
+            );
+        }
         if let Some(stop) = self.stop.take() {
             return Err(stop);
         }
@@ -685,8 +690,9 @@ struct Door {
     /// The address of the function `r<k>` of native code a run enters
     /// straight, zero where the run passes the words.
     direct: usize,
-    /// Whether the record returns a value of 64 bits first.
-    wide: bool,
+    /// The mask of the bits of the first value the record returns: every
+    /// bit of a value of 64 bits, the low 32 bits otherwise.
+    mask: u64,
     /// The types of the values the record returns.
     results: Vec<Type>,
 }
@@ -736,23 +742,36 @@ impl Run {
     fn go(run: *mut u8) {
         // SAFETY: the call hands the address of its run.
         let run = unsafe { &mut *run.cast::<Self>() };
-        // SAFETY: the function is a function of the Swift calling convention
-        // over linear memory, below which the state keeps the native words.
-        run.word =
-            unsafe { self::switch(run.word, run.memory, run.entry, run.top) };
-    }
-
-    /// Catches the exception of a trap, which lies in place for the thread,
-    /// and closes the guard pages of the stack of the machine of the run of
-    /// this thread again.
-    fn caught(_run: *mut u8, _exception: *mut u8) {
-        let bottom = memory::state().native.limit - ROOM;
-        if !memory::fence(bottom, PROT_NONE) {
-            ::wasm_direct_core::tracing::warn!(
-                "the guard pages of the stack stay open past a trap"
-            );
+        cfg_select! {
+            target_arch = "x86_64" => {
+                // SAFETY: the function is a function of the Swift calling
+                // convention over linear memory in `r13`, below which the state
+                // keeps the native words, and a trap unwinds out of the call.
+                unsafe {
+                    ::core::arch::asm!(
+                        "call {switch}",
+                        switch = sym self::switch,
+                        in("rdi") run.word,
+                        in("rsi") run.entry,
+                        in("rdx") run.top,
+                        inout("r13") run.memory => _,
+                        lateout("rax") run.word,
+                        clobber_abi("C"),
+                        options(may_unwind),
+                    );
+                }
+            }
+            _ => {
+                // SAFETY: a host of another architecture holds zero native
+                // code.
+                run.word = unsafe { self::switch(run.word, run.entry, run.top) }
+            }
         }
     }
+
+    /// Catches the exception of a trap, which lies in place for the thread.
+    #[inline(always)]
+    fn caught(_run: *mut u8, _exception: *mut u8) {}
 }
 
 /// Answers the stop of an entry of `record`, which lies outside the machine.
@@ -825,20 +844,15 @@ fn run(state: &mut State, entry: usize) -> u64 {
     }
 }
 
-/// Calls the function at `entry` over `memory` in `r13`, the self register of
-/// the Swift calling convention, and `word` in `rdi` on the stack whose top is
-/// `top` and answers its `rax`. The frame pointer `rbp` holds the stack of the
-/// caller, and the unwind table reads the frame and the kept `r13` from it, so
-/// the exception of a trap passes back to the caller. A host of another
-/// architecture holds zero native code and answers zero.
+/// Calls the function at `entry` over linear memory in `r13`, the self register
+/// of the Swift calling convention, which the call keeps, and `word` in `rdi`
+/// on the stack whose top is `top` and answers its `rax`. The frame pointer
+/// `rbp` holds the stack of the caller, and the unwind table reads the frame
+/// from it, so the exception of a trap passes back to the caller. A host of
+/// another architecture holds zero native code and answers zero.
 #[cfg_attr(target_arch = "x86_64", unsafe(naked))]
 #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
-unsafe extern "C-unwind" fn switch(
-    word: u64,
-    memory: usize,
-    entry: usize,
-    top: usize,
-) -> u64 {
+unsafe extern "C-unwind" fn switch(word: u64, entry: usize, top: usize) -> u64 {
     cfg_select! {
         target_arch = "x86_64" => {
             ::core::arch::naked_asm!(
@@ -848,13 +862,9 @@ unsafe extern "C-unwind" fn switch(
                 ".cfi_offset rbp, -16",
                 "mov rbp, rsp",
                 ".cfi_def_cfa_register rbp",
-                "push r13",
-                ".cfi_offset r13, -24",
-                "mov r13, rsi",
-                "mov rsp, rcx",
-                "call rdx",
-                "lea rsp, [rbp - 8]",
-                "pop r13",
+                "mov rsp, rdx",
+                "call rsi",
+                "mov rsp, rbp",
                 "pop rbp",
                 ".cfi_def_cfa rsp, 8",
                 "ret",

@@ -12,14 +12,15 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
+use crate::{
+    consts::{
+        namespace::{CAPACITY, INTERNAL, RECORD},
+        INVALID_FORMAT, INVALID_NSID,
+    },
+    dispatch, ffi, INVALID_FIELD, NAMESPACES,
+};
 use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
-const INTERNAL: u16 = 0x4006;
-const INVALID_NSID: u16 = 0x400b;
-const INVALID_FORMAT: u16 = 0x410a;
-const CAPACITY: u16 = 0x4115;
-const RECORD: usize = 576;
 static STORES: Mutex<Vec<Store>> = Mutex::new(Vec::new());
 static CAPACITY_ERRORS: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 

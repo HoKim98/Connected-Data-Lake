@@ -6,7 +6,9 @@
 //! `polyasm-unknown-unknown`, `polyasm32-unknown-unknown` and
 //! `polyasm64-unknown-unknown` name the PolyASM targets, the CISC form of
 //! WebAssembly over the WebAssembly layouts of 32, 32 and 64 bits, where LLVM
-//! writes bitcode in place of objects.
+//! writes bitcode in place of objects. A PolyASM compilation leaves the
+//! vectorization and the partial and runtime unrolling of loops to the
+//! machines, which spell each loop for their processor at emit.
 //!
 //! A PolyASM compilation of the crate types `bin` and `cdylib` alone joins its
 //! crate graph, `compiler_builtins` and the `no_builtins` crates among it,
@@ -100,7 +102,9 @@ use ::rustc_session::{
 use ::rustc_span::{Span, Symbol, def_id::DefId, sym};
 use ::rustc_target::spec::{CfgAbi, MergeFunctions, Target, TargetTuple};
 
-use self::consts::{ABI, IMAGES, KEPT, LANG_ITEMS, MARKERS, SUFFIX, TARGETS};
+use self::consts::{
+    ABI, IMAGES, KEPT, LANG_ITEMS, MARKERS, SUFFIX, TARGETS, UNROLLING,
+};
 
 /// The markers of one compilation: the symbol of each body, the bits of the
 /// attributes its property names and whether they hold, with the span of the
@@ -139,6 +143,9 @@ impl Callbacks for PolyasmRust {
         if target.no_builtins {
             config.opts.cg.lto = LtoCli::Fat;
         }
+        config.opts.cg.no_vectorize_loops = true;
+        config.opts.cg.no_vectorize_slp = true;
+        config.opts.cg.llvm_args.extend(UNROLLING.map(String::from));
         config.target_override = Some(target);
         config.override_queries = Some(self::queries);
         config.make_codegen_backend =

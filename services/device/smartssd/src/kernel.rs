@@ -35,7 +35,7 @@ use crate::{
         Access, Runtime, SIGBPF_FRAME_PROGRAM_TYPE, SIGBPF_MEMORY_PROGRAM_TYPE,
         SIGBPF_PROGRAM_TYPE,
     },
-    consts,
+    consts::{self, kernel::MEMORY_ROW_BYTES},
     wire::Status,
 };
 
@@ -46,8 +46,6 @@ pub mod offload;
 pub mod shared;
 #[cfg(feature = "subring")]
 pub mod trace;
-
-const MEMORY_ROW_BYTES: usize = 48;
 
 fn memory_span(count: u32, stride: u32) -> Option<usize> {
     if count == 0 || count > 4096 || stride < 48 || stride & 7 != 0 {

@@ -27,6 +27,7 @@ extern crate std;
 mod client;
 #[cfg(any(feature = "serde-urlencoded", feature = "serde-xml"))]
 mod codec;
+mod consts;
 #[cfg(feature = "graphql")]
 pub mod graphql;
 mod h1;
@@ -59,11 +60,8 @@ use wasm_direct_core::{
 #[cfg(feature = "macros")]
 pub use wasm_direct_http_bindgen::attribute_offload as offload;
 
+use self::consts::{CHUNK_SIZE, DEFAULT_HOST, MAX_HEADERS};
 pub use self::{client::*, h1::Http1Spec, server::*, url::Url};
-
-const CHUNK_SIZE: usize = 1 << 16; // 65536
-const DEFAULT_HOST: &str = "localhost";
-const MAX_HEADERS: usize = 128;
 
 /// A generic HTTP header map.
 pub const trait HeaderMap<'a>: Copy {

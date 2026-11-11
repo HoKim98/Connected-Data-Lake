@@ -11,12 +11,15 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
+use crate::{
+    consts::{
+        diagnostic::{LOG_BYTES, SHORT_BYTES},
+        CHUNK,
+    },
+    dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES,
+};
 use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
 
-const CHUNK: usize = 1 << 20;
-const SHORT_BYTES: i64 = 16 << 20;
-const LOG_BYTES: usize = 564;
 static CONTROLLERS: Mutex<Vec<Controller>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]

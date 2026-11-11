@@ -11,6 +11,7 @@ use itertools::Itertools;
 
 use crate::{
     buf::{Buf, BufDyn},
+    consts::epipe::QUEUE_SIZE,
     error::bail,
     future::{DynFuture, DynStream},
     page,
@@ -21,9 +22,6 @@ use super::{
     buf::{EPipeBuf, EPipeBufQueue},
     element::{ElementResult, ElementState, StaticElement},
 };
-
-/// The number of buffers in each anonymous `ePipe` node buffer pool.
-const QUEUE_SIZE: usize = 32;
 
 /// An anonymous `ePipe` node source instance.
 pub struct AnonymousNodeInstance(DynStream<'static, Result<EPipeBuf>>);

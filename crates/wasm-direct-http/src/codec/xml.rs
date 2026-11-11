@@ -19,19 +19,11 @@ use serde::{
         SerializeTupleVariant,
     },
 };
-use wasm_direct_core::primitive::ShortPrimitive;
 
-use crate::codec::Error;
-
-const TEXT_KEY: &str = "$text";
-const VALUE_KEY: &str = "$value";
-
-/// The largest XML document body this decoder will parse.
-///
-/// A Rust allocation cannot exceed [`isize::MAX`] bytes, so this is the widest
-/// slice that can be handed here at all rather than a policy chosen for XML.
-const MAX_XML_DOCUMENT_BYTES: usize = isize::MAX.to_usize();
-const MAX_XML_DEPTH: usize = 256;
+use crate::{
+    codec::Error,
+    consts::{MAX_XML_DEPTH, TEXT_KEY, VALUE_KEY},
+};
 
 pub(crate) fn from_slice<T>(input: &[u8]) -> Result<T, Error>
 where
@@ -47,7 +39,7 @@ where
             })
         }
         _ => {
-            if input.len() > MAX_XML_DOCUMENT_BYTES {
+            if input.len() > crate::consts::MAX_XML_DOCUMENT_BYTES {
                 return Err(Error::unsupported(
                     "XML document exceeds the HTTP body limit",
                 ));

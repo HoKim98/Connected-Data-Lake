@@ -162,7 +162,7 @@ fn try_efi_image_entry_point(
     let boot_info = BootInfo {
         #[cfg(target_arch = "x86_64")]
         serials: BootSerialsInfo {
-            com1: super::info::X86SerialPort::init(super::info::COM1_PORT),
+            com1: super::info::X86SerialPort::init(crate::consts::COM1_PORT),
         },
     };
 

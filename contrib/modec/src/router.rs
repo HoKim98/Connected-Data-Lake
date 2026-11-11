@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::{
     Journal, Outcome, Request,
     config::{Stage, Target},
+    consts::router::COMPLETED,
     model::Budget,
     network::now_ms,
     policy::Policy,
@@ -24,9 +25,6 @@ use crate::{
     },
     template::render,
 };
-
-/// The type of an execution event that closes an item.
-const COMPLETED: &str = "item.completed";
 
 /// All transports and the process service are explicit. The caller drives the
 /// associated Manager::serve future alongside this router.

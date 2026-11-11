@@ -36,10 +36,10 @@
 | A30     | NVMe-over-WebSocket bandwidth and latency optimization                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A31     | Automatic response-system and channel configuration                      | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | A32     | Channel response exercise and learned-rule improvement                   | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
-| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현중 | controller_worker | - |
-| A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 구현중 | controller_worker | 2026-11-10T18:08:34Z |
 | B02     | Installation introduction                                                | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:43:35Z     |
 | B03     | OS detection and symbols                                                 | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | 2026-10-30T16:44:35Z     |
 | B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |

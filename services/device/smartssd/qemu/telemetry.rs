@@ -10,12 +10,12 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, INVALID_FIELD, NAMESPACES};
+use crate::{
+    consts::telemetry::{BLOCK, INTERNAL, MAX_LOG},
+    dispatch, ffi, INVALID_FIELD, NAMESPACES,
+};
 use ffi::{NvmeCtrl, NvmeRequest};
 
-const BLOCK: usize = 512;
-const MAX_LOG: usize = 4 << 20;
-const INTERNAL: u16 = 6 | (1 << 14);
 static CONTROLLERS: Mutex<Vec<Controller>> = Mutex::new(Vec::new());
 
 struct Controller {

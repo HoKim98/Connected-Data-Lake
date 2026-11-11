@@ -6,18 +6,14 @@ use core::{alloc::AllocError, any::Any, cell::UnsafeCell, fmt, mem, ptr};
 use crate::{
     atomic::{self, AccessMode},
     buf::{Buf, BufMut, Bytes, DMABuf},
+    consts::alloc::{DEFAULT_MODE, METADATA_SIZE},
     error::{Error, bail},
     primitive::{Primitive, U64Primitive},
 };
 
-const METADATA_SIZE: usize = size_of::<Metadata>();
-
-/// The default access discipline: plain, single-threaded access.
-const DEFAULT_MODE: AccessMode = AccessMode::LocalThread;
-
 #[derive(Debug)]
 #[repr(C)]
-struct Metadata {
+pub(crate) struct Metadata {
     refcnt: u64,
 }
 

@@ -11,7 +11,7 @@ use core::net::Ipv4Addr;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    consts::net::{INFINIBAND, NET},
+    consts::net::{ATF_COM, INFINIBAND, NET},
     sysfs,
 };
 
@@ -161,8 +161,7 @@ async fn neighbours() -> Vec<Neighbour> {
             .ok()?;
             let mac = (*fields.get(3)?).to_string();
             let interface = (*fields.get(5)?).to_string();
-            // ATF_COM: the entry completed resolution.
-            (flags & 0x2 != 0).then_some(Neighbour {
+            (flags & ATF_COM != 0).then_some(Neighbour {
                 interface,
                 address,
                 mac,

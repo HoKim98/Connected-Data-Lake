@@ -40,6 +40,8 @@ pub(crate) mod kube {
 }
 
 pub(crate) mod net {
+    /// The `/proc/net/arp` entry flag of a completed resolution.
+    pub(crate) const ATF_COM: u32 = 0x2;
     /// The directories the kernel publishes network and InfiniBand devices
     /// under.
     pub(crate) const NET: &str = "/sys/class/net";

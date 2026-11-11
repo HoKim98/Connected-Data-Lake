@@ -45,16 +45,17 @@ fn open_flags(options: FileOptions) -> (i32, bool) {
     let base = FileOptions::default().flags();
     let direct = FileOptions::default().direct().flags() ^ base;
     let directory = FileOptions::default().directory().flags() ^ base;
+    let access = flags & consts::O_ACCMODE;
     let darwin = [
-        (64, consts::O_CREAT),
-        (128, consts::O_EXCL),
-        (512, consts::O_TRUNC),
-        (1024, consts::O_APPEND),
+        (consts::linux::O_CREAT, consts::O_CREAT),
+        (consts::linux::O_EXCL, consts::O_EXCL),
+        (consts::linux::O_TRUNC, consts::O_TRUNC),
+        (consts::linux::O_APPEND, consts::O_APPEND),
         (directory, consts::O_DIRECTORY),
     ]
     .into_iter()
     .filter(|&(linux, _)| flags & linux != 0)
-    .fold(flags & 3 | consts::O_CLOEXEC, |darwin, (_, flag)| {
+    .fold(access | consts::O_CLOEXEC, |darwin, (_, flag)| {
         darwin | flag
     });
     (darwin, flags & direct != 0)

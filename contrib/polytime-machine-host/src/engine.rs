@@ -297,7 +297,7 @@ pub(crate) fn host(
     let Some(Host(answer)) = host else {
         bail!(Unsupported, "import {import} lies outside this environment")
     };
-    answer(linear, import, arguments, results)
+    memory::kept(|| answer(linear, import, arguments, results))
 }
 
 /// Answers the offset of the region of `count` elements of `n` bytes at

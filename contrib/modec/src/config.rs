@@ -11,10 +11,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-/// The permission that grants every tool.
-pub const ALL: &str = "*";
-/// The role of the account owner.
-pub const OWNER: &str = "owner";
+pub use crate::consts::config::{ALL, OWNER};
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

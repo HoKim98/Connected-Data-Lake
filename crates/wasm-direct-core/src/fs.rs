@@ -9,14 +9,12 @@ use core::{
 use jiff::Timestamp;
 use zerocopy::{Immutable, KnownLayout};
 
+pub use crate::consts::fs::{DIR_MODE, FILE_MODE};
 #[cfg(feature = "builtins-fs")]
 use crate::path::Path;
 use crate::time::Duration;
 #[cfg(feature = "builtins-pipe")]
 use crate::{fd, result::Result};
-
-pub const DIR_MODE: u32 = 0o0750;
-pub const FILE_MODE: u32 = 0o0640;
 
 macro libc($field:ident = $value:expr) {
     const {

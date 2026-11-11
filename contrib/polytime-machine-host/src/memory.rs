@@ -203,9 +203,19 @@ pub(crate) fn hold() {
     HELD.store(held, Ordering::Release);
 }
 
-/// Runs `run` with `state` as the state of the native run of this thread.
+/// Runs `run` with `state` as the state of the native run of this thread,
+/// which stands at zero past it.
 pub(crate) fn within<T>(state: *mut State, run: impl FnOnce() -> T) -> T {
-    let outer = RUN.replace(state.expose_provenance());
+    RUN.set(state.expose_provenance());
+    let answer = run();
+    RUN.set(0);
+    answer
+}
+
+/// Runs `run`, an answer of the consumer, which enters runs of its own on this
+/// thread, and keeps the state of the native run of this thread across it.
+pub(crate) fn kept<T>(run: impl FnOnce() -> T) -> T {
+    let outer = RUN.get();
     let answer = run();
     RUN.set(outer);
     answer

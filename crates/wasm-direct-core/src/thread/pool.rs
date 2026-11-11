@@ -8,14 +8,13 @@ use core::{cell::UnsafeCell, fmt};
 
 use crate::{
     RuntimeBuilder,
+    consts::thread::MSG_BUF_SIZE,
     cpu::CpuSet,
     default::TryDefault,
     pipe::{TypedRx, TypedTx},
     result::Result,
     seed::{Seed, SerialSeed},
 };
-
-const MSG_BUF_SIZE: i32 = 64;
 
 /// A thread ID.
 #[derive(Copy, Hash)]

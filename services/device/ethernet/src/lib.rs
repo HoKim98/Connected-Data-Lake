@@ -2,8 +2,9 @@ use std::{io, os::fd::{AsFd, OwnedFd}, path::Path};
 
 use wasm_direct_service_device_smartssd::kernel::attach;
 
-const LIVE: u64 = 1 << 63;
-const ADDRESS: u64 = (1 << 48) - 1;
+mod consts;
+
+use self::consts::{ADDRESS, LIVE};
 
 pub trait Dma {
     fn image(kind: u32) -> io::Result<(Vec<u8>, Vec<u8>)>;

@@ -16,16 +16,17 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES};
+use crate::{
+    consts::{
+        sanitize::{
+            CAP, FAILED, INTERNAL, IN_PROGRESS, NS_FAILED, NS_IN_PROGRESS,
+        },
+        CHUNK,
+    },
+    dispatch, ffi, Endpoint, INVALID_FIELD, NAMESPACES,
+};
 use ffi::{NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest};
 
-const INTERNAL: u16 = 6;
-const IN_PROGRESS: u16 = 0x1d;
-const FAILED: u16 = 0x1c;
-const CHUNK: usize = 1024 * 1024;
-const CAP: u32 = (1 << 30) | 7;
-const NS_IN_PROGRESS: u16 = 0x2c;
-const NS_FAILED: u16 = 0x2b;
 static DIRECTORY: OnceLock<Option<PathBuf>> = OnceLock::new();
 static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
 

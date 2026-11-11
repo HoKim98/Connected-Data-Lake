@@ -5,6 +5,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 use crate::{
+    consts::edma::RANDOM_CHUNK_SIZE,
     dylib::abi::CURRENT_GUEST,
     edma::link::LinkOptions,
     error::{ErrorKind, bail},
@@ -32,8 +33,6 @@ impl crate::builtins::clock::Clock for super::LocalIocp {
         self::wall_clock_now_raw()
     }
 }
-
-const RANDOM_CHUNK_SIZE: usize = 256;
 
 #[inline]
 fn fill_random(dst: &mut [u8]) -> Result<()> {

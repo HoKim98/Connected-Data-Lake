@@ -8,14 +8,14 @@
 
 use core::fmt;
 
+pub use crate::consts::print::{STDERR, STDIN, STDOUT};
 use crate::{
-    consts,
     fd::{AsRawFd, RawFd},
     result::Result,
 };
 
 #[doc(hidden)]
-pub struct Printer<T = RawFd>(T);
+pub struct Printer<T = RawFd>(pub(crate) T);
 
 const impl<T> AsRawFd for Printer<T>
 where
@@ -85,13 +85,6 @@ where
         crate::future::block_on(self.write_str(s))
     }
 }
-
-#[doc(hidden)]
-pub const STDIN: Printer<RawFd> = Printer(consts::STDIN_FILENO.as_raw_fd());
-#[doc(hidden)]
-pub const STDOUT: Printer<RawFd> = Printer(consts::STDOUT_FILENO.as_raw_fd());
-#[doc(hidden)]
-pub const STDERR: Printer<RawFd> = Printer(consts::STDERR_FILENO.as_raw_fd());
 
 cfg_select! {
     any(

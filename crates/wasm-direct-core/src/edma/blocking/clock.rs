@@ -1,7 +1,7 @@
 use core::{ffi::c_void, mem, slice};
 
 use crate::{
-    consts,
+    consts::{self, edma::RANDOM_CHUNK_SIZE},
     dylib::abi::CURRENT_GUEST,
     edma::link::LinkOptions,
     error::{Error, ErrorKind, bail},
@@ -9,8 +9,6 @@ use crate::{
     result::Result,
     time::Duration,
 };
-
-const RANDOM_CHUNK_SIZE: usize = 256;
 
 impl crate::builtins::clock::Clock for super::Blocking {
     const __FILL_RANDOM_RAW_OPTIONS: LinkOptions = LinkOptions::FORCE_BLOCKING;

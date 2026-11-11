@@ -14,12 +14,12 @@ use std::{
     },
 };
 
-use crate::consts;
+use crate::{
+    consts,
+    consts::kernel::offload::{ADMIN, IO},
+};
 
 use super::{Registration, attach, frame};
-
-const ADMIN: libc::c_ulong = (3 << 30) | (80 << 16) | 0x4e47;
-const IO: libc::c_ulong = (3 << 30) | (80 << 16) | 0x4e48;
 
 #[repr(C)]
 #[derive(Default)]
@@ -122,8 +122,8 @@ pub struct Endpoint(Arc<Remote>);
 impl Endpoint {
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
-        let namespace =
-            unsafe { libc::ioctl(file.as_raw_fd(), 0x4e40 as libc::c_ulong) };
+        let request = consts::NVME_IOCTL_ID;
+        let namespace = unsafe { libc::ioctl(file.as_raw_fd(), request) };
         if namespace <= 0 {
             return Err(io::Error::last_os_error());
         }

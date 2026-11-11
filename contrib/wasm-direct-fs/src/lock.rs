@@ -13,7 +13,7 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    consts::lock::{ATTEMPTS, EXCLUSIVE_NOWAIT},
+    consts::{LOCK_EX, LOCK_NB, lock::ATTEMPTS},
     layout,
 };
 
@@ -53,7 +53,7 @@ impl Lock {
         .into_raw_fd();
         let mut attempt = 0;
         loop {
-            match builtins::fs::flock(fd, EXCLUSIVE_NOWAIT).await {
+            match builtins::fs::flock(fd, LOCK_EX | LOCK_NB).await {
                 Ok(()) => return Ok(Self(fd)),
                 Err(error)
                     if *error.kind() == ErrorKind::WouldBlock

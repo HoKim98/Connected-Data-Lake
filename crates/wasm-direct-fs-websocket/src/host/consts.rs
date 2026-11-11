@@ -9,5 +9,20 @@ pub(super) const MAX_AUTHENTICATION: usize = 32768;
 pub(super) const CONNECT_SECONDS: u64 = 10;
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 pub(super) const RECONNECT_MILLIS: u64 = 100;
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_QUEUE_EMPTY: i32 = -1;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_QUEUE_OPENING: i32 = -2;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_REPLIES: i32 = 1;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_REPLY_END_BYTES: u64 = 1;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_REQUESTS: i32 = 16;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_SLICE_MILLISECONDS: u64 = 10;
+#[cfg(target_os = "macos")]
+pub(super) const TIMER_THREADS: usize = 1;
 // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
 pub(super) const ORIGIN: &str = "Origin";

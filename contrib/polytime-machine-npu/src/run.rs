@@ -17,10 +17,7 @@ use ::wasm_direct_core::{
     primitive::{ShortPrimitive, SplitPrimitive},
 };
 
-use crate::{Lowered, extension::Engine};
-
-/// The calls a run nests at most before it stops.
-const DEPTH: u32 = 256;
+use crate::{Lowered, consts::DEPTH, extension::Engine};
 
 /// One run over the stages of the machine.
 pub(crate) struct Run<'a> {

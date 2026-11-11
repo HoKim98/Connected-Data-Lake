@@ -6,14 +6,7 @@ use syn::{
     Visibility, punctuated::Punctuated, token,
 };
 
-/// The declared argument count `clippy::too_many_arguments` tolerates.
-///
-/// Clippy reports a function once its declared argument count passes
-/// `too-many-arguments-threshold`, and a tree that carries no `clippy.toml`
-/// runs that lint on the default this value mirrors. A generated wrapper
-/// copies the annotated argument list, so the macro reaches the same count
-/// ahead of expansion and marks the signatures that pass it.
-const TOO_MANY_ARGUMENTS_THRESHOLD: usize = 7;
+use crate::consts;
 
 #[derive(Clone, Debug)]
 pub(super) struct TraitFn<'a> {
@@ -41,12 +34,12 @@ impl TraitFn<'_> {
     /// `extra` counts the parameters a generated signature adds ahead of the
     /// annotated ones, such as a receiver or a return slot. The suppression
     /// reaches an emitted item whose total passes
-    /// [`TOO_MANY_ARGUMENTS_THRESHOLD`], and an empty stream reaches every
-    /// shorter one, which leaves clippy free to report a long interface
+    /// [`consts::TOO_MANY_ARGUMENTS_THRESHOLD`], and an empty stream reaches
+    /// every shorter one, which leaves clippy free to report a long interface
     /// method to the crate that declares it.
     fn format_arity_suppression(&self, extra: usize) -> TokenStream {
         let count = extra + self.format_input_fields().count();
-        if count > TOO_MANY_ARGUMENTS_THRESHOLD {
+        if count > consts::TOO_MANY_ARGUMENTS_THRESHOLD {
             quote! {
                 #[allow(
                     clippy::too_many_arguments,
@@ -62,7 +55,7 @@ impl TraitFn<'_> {
     fn format_export_name(&self, trait_name: &Ident) -> String {
         format!(
             "{namespace}::interface::{trait_name}::{ident}",
-            namespace = super::NAMESPACE,
+            namespace = consts::NAMESPACE,
             trait_name = trait_name.to_string().to_case(Case::Kebab),
             ident = self.ident.to_string().to_case(Case::Kebab),
         )

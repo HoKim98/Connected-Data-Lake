@@ -13,13 +13,6 @@ pub mod channel;
 #[cfg(feature = "commands")]
 pub mod commands;
 pub mod config;
-#[cfg(any(
-    all(
-        not(any(target_arch = "powerpc", target_arch = "powerpc64")),
-        target_os = "linux"
-    ),
-    target_os = "macos"
-))]
 mod consts;
 pub mod discord;
 pub mod email;

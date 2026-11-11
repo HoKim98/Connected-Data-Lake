@@ -1,13 +1,8 @@
 use core::{fmt, mem};
 
-use crate::primitive::ShortPrimitive;
+use crate::{consts::cpu::MAX_CPUS, primitive::ShortPrimitive};
 
-const MAX_CPUS: usize = cfg_select! {
-    any(target_os = "macos", windows) => RawCpuSet::BITS.to_usize(),
-    _ => crate::consts::CPU_SETSIZE.to_usize(),
-};
-
-type RawCpuSet = cfg_select! {
+pub(crate) type RawCpuSet = cfg_select! {
     any(target_os = "macos", windows) => usize,
     _ => ::libc::cpu_set_t,
 };

@@ -35,24 +35,11 @@ use wasm_direct_core::{
 use crate::{
     HeaderMap, HttpHeaderMap, HttpMethod, HttpState, HttpStatusCode,
     HttpVersion, Url,
+    consts::{
+        WEBSOCKET_LENGTH_IS_SIXTEEN_BIT, WEBSOCKET_LENGTH_IS_SIXTY_FOUR_BIT,
+        WEBSOCKET_MASK_SIZE,
+    },
 };
-
-const WEBSOCKET_MASK_SIZE: usize = 4;
-
-/// The seven-bit length RFC 6455 reserves to mean "a sixteen-bit length
-/// follows".
-///
-/// The header's length field is seven bits, so the two values it cannot spend
-/// on a real length are the two escapes. This is the lower one, and writing it
-/// says the extended field is two bytes rather than eight.
-const WEBSOCKET_LENGTH_IS_SIXTEEN_BIT: u8 = 0x7E;
-
-/// The seven-bit length RFC 6455 reserves to mean "a sixty-four-bit length
-/// follows".
-///
-/// The upper of the two escapes, one above [`WEBSOCKET_LENGTH_IS_SIXTEEN_BIT`],
-/// and the only spelling for a payload no shorter field can name.
-const WEBSOCKET_LENGTH_IS_SIXTY_FOUR_BIT: u8 = 0x7F;
 
 #[inline]
 fn mask_256(data: &mut [u8], mask: &[u8; WEBSOCKET_MASK_SIZE]) {

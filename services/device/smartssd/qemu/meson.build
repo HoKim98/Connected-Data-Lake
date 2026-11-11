@@ -44,7 +44,7 @@ sigbpf_crypto_bindings = rust.bindgen(
   ])
 sigbpf_bridge = static_library(
   'nvme_sigbpf',
-  structured_sources(['sigbpf.rs', 'dispatch.rs', 'copy.rs', 'diagnostic.rs', 'telemetry.rs', 'persistent.rs', 'namespace.rs', 'firmware.rs', 'interrupts.rs', 'arbitration.rs', 'power.rs', 'crypto.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings, sigbpf_crypto_bindings]),
+  structured_sources(['sigbpf.rs', 'consts.rs', 'dispatch.rs', 'copy.rs', 'diagnostic.rs', 'telemetry.rs', 'persistent.rs', 'namespace.rs', 'firmware.rs', 'interrupts.rs', 'arbitration.rs', 'power.rs', 'crypto.rs', 'sanitize.rs', 'events.rs', 'errors.rs', 'execution.rs', sigbpf_bindings, sigbpf_crypto_bindings]),
   rust_abi: 'c',
   rust_args: ['-Cpanic=abort'],
   override_options: ['rust_std=2021'])

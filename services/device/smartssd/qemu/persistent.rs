@@ -13,13 +13,15 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, INVALID_FIELD};
+use crate::{
+    consts::{
+        persistent::{DAY, INTERNAL, MAX_LOG},
+        SEQUENCE,
+    },
+    dispatch, ffi, INVALID_FIELD,
+};
 use ffi::{NvmeCtrl, NvmeRequest};
 
-const MAX_LOG: usize = 80 * 65536;
-const DAY: i64 = 86_400_000_000_000;
-const INTERNAL: u16 = 6 | (1 << 14);
-const SEQUENCE: u16 = 12 | (1 << 14);
 static STORES: Mutex<Vec<Store>> = Mutex::new(Vec::new());
 thread_local! {
     static CAPTURE: RefCell<Option<(usize, [u8; 512])>> = const { RefCell::new(None) };

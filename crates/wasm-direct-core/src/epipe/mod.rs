@@ -27,6 +27,7 @@ pub use self::element::{
 
 // Graph
 mod graph;
+pub(crate) use self::graph::ElementSrc;
 pub use self::graph::{
     AsGraph, ElementGraph, ElementNode, ElementSink, Graph, LazyGraph,
     LazyNode, Node, RawElementGraph, RawGraph, RawLazyGraph,

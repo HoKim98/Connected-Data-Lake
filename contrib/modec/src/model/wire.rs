@@ -14,10 +14,10 @@ use wasm_direct_core::{
 };
 use wasm_direct_http::wire::HttpResponse;
 
-const BODY_MAX: usize = 16 << 20;
-const HEAD_MAX: usize = 64 << 10;
-const WIRE_MAX: usize = BODY_MAX * 2 + HEAD_MAX;
-const MAX_HEADERS: usize = 128;
+use crate::consts::model::{
+    BODY_MAX,
+    wire::{HEAD_MAX, MAX_HEADERS, WIRE_MAX},
+};
 
 #[derive(Copy, Clone)]
 enum Framing {

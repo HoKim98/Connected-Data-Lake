@@ -9,6 +9,21 @@ pub(crate) const STUN_RESPONSE_BYTES: usize = 2048;
 pub(crate) const STUN_RETRY_MS: [u64; 3] = [500, 1000, 1000];
 #[cfg(unix)]
 pub(crate) const STUN_RECEIVE_INTERVAL_MS: u64 = 20;
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_QUEUE_EMPTY: i32 = -1;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_QUEUE_OPENING: i32 = -2;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_REPLIES: i32 = 1;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_REPLY_END_BYTES: u64 = 1;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_REQUESTS: i32 = 16;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_SLICE_MILLISECONDS: u64 = 10;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_THREADS: usize = 1;
 pub(crate) const STUN_BINDING_REQUEST: [u8; 2] = [0, 1];
 pub(crate) const STUN_BINDING_SUCCESS: [u8; 2] = [1, 1];
 pub(crate) const STUN_XOR_MAPPED_ADDRESS: u16 = 0x20;

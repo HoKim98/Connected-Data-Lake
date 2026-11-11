@@ -11,14 +11,14 @@ use std::{
     sync::Mutex,
 };
 
-use crate::{dispatch, ffi, Endpoint, INVALID_FIELD};
+use crate::{
+    consts::{
+        firmware::{IMAGE, INTERNAL, MAX_IMAGE, SLOT},
+        SEQUENCE,
+    },
+    dispatch, ffi, Endpoint, INVALID_FIELD,
+};
 use ffi::{NvmeCtrl, NvmeNamespace, NvmeRequest};
-
-const MAX_IMAGE: usize = 16 << 20;
-const SLOT: u16 = 0x4106;
-const IMAGE: u16 = 0x4107;
-const SEQUENCE: u16 = 0x400c;
-const INTERNAL: u16 = 6;
 
 #[derive(Default)]
 struct Download {

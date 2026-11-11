@@ -33,3 +33,8 @@ pub(crate) const TARGETS: [(&str, &str); 3] = [
     ("polyasm32-unknown-unknown", "wasm32-unknown-unknown"),
     ("polyasm64-unknown-unknown", "wasm64-unknown-unknown"),
 ];
+
+/// The options of LLVM that keep each loop of a PolyASM compilation whole
+/// unless its constant trip count unrolls it fully.
+pub(crate) const UNROLLING: [&str; 2] =
+    ["-unroll-allow-partial=false", "-unroll-runtime=false"];

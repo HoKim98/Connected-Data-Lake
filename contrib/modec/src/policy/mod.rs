@@ -11,14 +11,12 @@ use core::fmt;
 
 use serde_json::Value;
 
+#[cfg(not(windows))]
+use crate::consts::policy::ROOT;
 use crate::{
     config::{Access, Config, Pattern, Target},
     schema, template,
 };
-
-/// The root directory, which no sandbox mount or directory grant names.
-#[cfg(not(windows))]
-const ROOT: &str = "/";
 
 #[cfg(not(windows))]
 mod path;

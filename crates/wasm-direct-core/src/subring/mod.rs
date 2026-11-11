@@ -9,15 +9,13 @@ use core::{alloc::Layout, any::Any, fmt, mem, ptr::NonNull};
 
 use portable_atomic::{AtomicU64, Ordering};
 
+pub use crate::consts::subring::PADDING;
 use crate::{
     alloc::get_capacity_for_slab_alloc,
     buf::{Buf, BufDyn, BufMut, DMABuf},
+    consts::subring::{ALIGN, FORMAT},
     epipe::{EPipeBuf, EPipeBufMut, EPipeBufQueue, RawEPipeBufQueue},
 };
-
-const FORMAT: u64 = 0x3151_4244_5242_5553;
-const ALIGN: usize = 64;
-pub const PADDING: u64 = 6;
 
 pub use self::lease::{Lease, LeaseTransfer};
 

@@ -1,8 +1,6 @@
 use core::arch::asm;
 
 // --- 시리얼 포트 드라이버 (Low Level I/O) ---
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub(super) const COM1_PORT: u16 = 0x3f8; // COM1
 
 mod uart8520 {}
 

@@ -123,7 +123,7 @@ async fn run(args: ThreadArgs<Start>) -> Result<()> {
     sent.and(closed)?;
     let answer = async {
         loop {
-            match commands.rx.next().await? {
+            match crate::task::next(&commands.rx).await? {
                 Command::Read(probe, reply) => {
                     let _ = reply.send(observe(probe).await).await;
                     let _ = reply.close().await;

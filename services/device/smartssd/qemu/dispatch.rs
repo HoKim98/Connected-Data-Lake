@@ -6,16 +6,17 @@
 
 use std::{mem, ptr};
 
-use crate::{ffi, INVALID_FIELD, NAMESPACES};
+use crate::{
+    consts::{
+        dispatch::{DATA_ERROR, MAX_PAYLOAD, SG_DMA},
+        INVALID_NSID,
+    },
+    ffi, INVALID_FIELD, NAMESPACES,
+};
 use ffi::{
     DeviceState, NvmeCmd, NvmeCtrl, NvmeNamespace, NvmeRequest, NvmeResetType,
     NvmeSg,
 };
-
-const INVALID_NSID: u16 = 0xb | (1 << 14);
-const DATA_ERROR: u16 = 4 | (1 << 14);
-const SG_DMA: i32 = 2;
-const MAX_PAYLOAD: usize = 1 << 20;
 
 extern "C" {
     pub fn nvme_io_cmd_native(n: *mut NvmeCtrl, req: *mut NvmeRequest) -> u16;

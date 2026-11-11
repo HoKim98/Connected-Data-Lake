@@ -17,13 +17,11 @@ use wasm_direct_core::{
 };
 use wasm_direct_tls::{Halt, Request};
 
-use crate::{network, sync::Signal};
-
-const CORE: &str = "urn:ietf:params:jmap:core";
-/// The method name of a response that reports a method error.
-const ERROR: &str = "error";
-const MAIL: &str = "urn:ietf:params:jmap:mail";
-const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+use crate::{
+    consts::email::wire::{CORE, ERROR, MAIL, SUBMISSION},
+    network,
+    sync::Signal,
+};
 
 #[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]

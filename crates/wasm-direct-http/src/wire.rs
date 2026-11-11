@@ -1,7 +1,5 @@
 //! HTTP/1.1 wire framing for a caller-owned byte stream.
 
-mod consts;
-
 use alloc::{
     format,
     string::{String, ToString},
@@ -13,9 +11,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::HttpMethod;
-
-use self::consts::{BODY_MAX, HEAD_MAX, MAX_HEADERS};
+use crate::{
+    HttpMethod,
+    consts::{BODY_MAX, HEAD_MAX, MAX_HEADERS},
+};
 
 /// One request before it is written to a caller-owned stream.
 pub struct HttpRequest<'a> {

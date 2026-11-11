@@ -26,6 +26,17 @@ pub const TOOL_POLL_MILLISECONDS: u64 = 25;
 pub const IDLE_REQUESTS: i32 = 1;
 pub(crate) const TASK_COMPLETIONS: i32 = 1;
 pub(crate) const TASK_COMPLETION_END_BYTES: u64 = 1;
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_QUEUE_EMPTY: i32 = -1;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_QUEUE_OPENING: i32 = -2;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_REQUESTS: i32 = 16;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_SLICE_MILLISECONDS: u64 = 10;
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_THREADS: usize = 1;
 #[cfg(windows)]
 pub(crate) const REQUEST_WAIT_SECONDS: u64 = 1;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을

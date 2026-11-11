@@ -1,5 +1,9 @@
 //! Every constant this crate defines.
 
+/// `flock` takes an exclusive lock.
+pub(crate) const LOCK_EX: i32 = 2;
+/// `flock` answers at once in place of waiting.
+pub(crate) const LOCK_NB: i32 = 4;
 /// The last bytes of a Parquet object that one read takes to find its
 /// footer; a larger footer takes a second read.
 pub(crate) const TAIL: u64 = 65_536;
@@ -49,8 +53,16 @@ pub(crate) mod layout {
 }
 
 pub(crate) mod lock {
-    pub(crate) const EXCLUSIVE_NOWAIT: i32 = 6;
     pub(crate) const ATTEMPTS: u32 = 20_000;
+}
+
+/// Resident filesystem queue settings.
+#[cfg(feature = "memory")]
+pub(crate) mod memory {
+    pub(crate) const ROOT: &str = "edma-memory:";
+    pub(crate) const REQUESTS: i32 = 64;
+    pub(crate) const REPLIES: i32 = 1;
+    pub(crate) const DIRECTORY_MODE: u32 = 0o700;
 }
 
 pub(crate) mod object {

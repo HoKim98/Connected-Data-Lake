@@ -121,6 +121,10 @@ pub(crate) const MSG_WAITALL: i32 = cfg_select! {
     target_os = "macos" => 64,
     _ => 256,
 };
+/// The Linux NVMe driver request that answers the namespace id of a
+/// namespace device (`_IO('N', 0x40)`).
+#[cfg(all(feature = "kernel", target_os = "linux"))]
+pub(crate) const NVME_IOCTL_ID: ::libc::c_ulong = 0x4e40;
 #[cfg(any(feature = "kernel", feature = "subring"))]
 pub(crate) const O_ACCMODE: i32 = 3;
 #[cfg(any(feature = "kernel", feature = "subring"))]
@@ -269,6 +273,34 @@ pub(crate) mod compute {
     pub const SIGBPF_FRAME_PROGRAM_TYPE: u8 = 0xc2;
 }
 
+/// Constants of [`crate::kernel`].
+#[cfg(all(feature = "kernel", target_os = "linux"))]
+pub(crate) mod kernel {
+    pub(crate) const MEMORY_ROW_BYTES: usize = 48;
+
+    pub(crate) mod frame {
+        pub const STREAM: u32 = 1 << 31;
+        pub(crate) const STREAM_HEADER_WORDS: usize = 16;
+        pub(crate) const STREAM_REQUEST: usize = 2;
+        pub(crate) const STREAM_DONE: usize = 8;
+        pub(crate) const STREAM_STATUS: usize = 9;
+        pub(crate) const STREAM_CHANGED: usize = 10;
+        pub(crate) const STREAM_OUTPUT: usize = 12;
+    }
+
+    pub(crate) mod offload {
+        pub(crate) const ADMIN: ::libc::c_ulong =
+            (3 << 30) | (80 << 16) | 0x4e47;
+        pub(crate) const IO: ::libc::c_ulong = (3 << 30) | (80 << 16) | 0x4e48;
+    }
+
+    pub(crate) mod shared {
+        pub(crate) const HEADER: usize = 8;
+        pub(crate) const MAGIC: u64 = 0x5349_4746_504f_4f4c;
+        pub(crate) const HOST_QUEUES: u64 = 0x5349_4746_484f_5354;
+    }
+}
+
 /// Constants of [`crate::slm`].
 pub(crate) mod slm {
     use crate::wire::Status;
@@ -293,4 +325,14 @@ pub(crate) mod subring {
     /// data.
     pub(crate) const REPORT_USAGE: u16 = 1 << 3;
     pub(crate) const USAGE_COPIED: u32 = 1 << 31;
+
+    #[cfg(all(feature = "subring", target_os = "linux"))]
+    pub(crate) mod tcp {
+        use io_uring::types;
+
+        pub(crate) const REGISTER_IFQ: u32 = 32;
+        pub(crate) const REGISTER_CTRL: u32 = 36;
+        pub(crate) const OFFSET_MASK: u64 =
+            (1u64 << types::IORING_ZCRX_AREA_SHIFT) - 1;
+    }
 }

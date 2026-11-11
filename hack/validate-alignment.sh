@@ -282,6 +282,21 @@ set -o nounset -o pipefail
 #   `const _: () = const { .. };` block) read libc, and a file that names its
 #   own module `libc` (`.. as libc;`) reads its own literal consts; a `use`
 #   item that imports a libc value names it as well.
+# - `consts-file`: a crate keeps its constants in the `consts.rs` of its
+#   source root (the directory of its `lib.rs`, its `main.rs` or the
+#   `meson.build` whose structured sources name it); a module directory
+#   `consts.rs` joins that file.
+# - `libc-place`: a module-level const named after a C library value (a
+#   syscall number, an errno or a flag family such as `O_`, `MAP_`, `SO_`)
+#   lives in the `consts.rs` of the crate source root alone.
+# - `consts-bare`: a C library value reaches a syscall number, an ioctl
+#   request, an fcntl command, a signal, a socket domain or option, an mmap
+#   protection, an madvise advice, an errno compare and the open flag word
+#   of a file through its name in that `consts.rs`.
+# - `consts-invented`: a `consts.rs` const takes values for the targets
+#   whose C library defines it: a `cfg_select!` arm for a target whose every
+#   libc check of that name stands under a gate that excludes the target,
+#   and a doc line naming a made-up bit, report.
 # - `print`: output goes through the same facade (`print!`, `println!`,
 #   `eprint!`, `eprintln!`, `dbg!` and `stdout()` or `stderr()` handles);
 #   build scripts, tracing subscriber and layer impls, and the print, panic
@@ -1376,6 +1391,7 @@ read -r -d '' awk_rust <<'AWK'
 # The string-literal arms of the previous file report under its own path.
 FNR == 1 {
     enum_flush()
+    consts_flush()
 }
 
 FNR == 1 {
@@ -1383,6 +1399,14 @@ FNR == 1 {
     base = rel
     sub(/.*\//, "", base)
     consts = (base == "consts.rs")
+    # A crate keeps its constants in the consts.rs of its source root.
+    consts_dir = FILENAME
+    sub(/[^\/]*$/, "", consts_dir)
+    consts_root = consts && source_root(consts_dir)
+    if (consts && !consts_root) {
+        report(1, "consts-file", "a consts.rs outside the crate source root; its values join the crate's src/consts.rs")
+    }
+    consts_flag_word = 0
     comment = 0
     quoted = 0
     raw = -1
@@ -1420,7 +1444,11 @@ FNR == 1 {
     # The names of an inline `mod x { .. }` reach the use items inside it,
     # keyed by the line that opens it; the names of the file reach the rest.
     group_no = group_depth = group_start = 0
+    consts_libc = 0
     while ((getline group_read < FILENAME) > 0) {
+        if (index(group_read, "libc")) {
+            consts_libc = 1
+        }
         group_no++
         enum_keys(group_read)
         group_code = group_read
@@ -1813,12 +1841,9 @@ function use_grouped(text, line,    path, spaced, group, n, items, k, name, root
     group_path = path
     group_blank = 0
     use_merge(text, path, line)
-    if (match(spaced, /\{[^{}]*\}[ ]*$/)) {
-        n = split(substr(spaced, RSTART + 1, RLENGTH - 2), items, ",")
-    } else {
-        n = 1
-        items[1] = spaced
-    }
+    # Every leaf of the tree binds its name; a prefix ending in :: binds
+    # nothing.
+    n = split(spaced, items, /[{},]/)
     for (k = 1; k <= n; k++) {
         name = items[k]
         sub(/^[ ]+/, "", name)
@@ -2331,6 +2356,84 @@ function enum_line(s, line,    raw, lit, plain) {
 }
 
 # Reports the string-literal arms of one block when two or more run code.
+# Whether a directory holds the root file of a crate.
+function source_root(dir,    probe, k, found) {
+    found = 0
+    for (k = 1; k <= 3 && !found; k++) {
+        probe = dir (k == 1 ? "lib.rs" : k == 2 ? "main.rs" : "meson.build")
+        if ((getline consts_probe < probe) >= 0) {
+            found = 1
+            close(probe)
+        }
+    }
+    return found
+}
+
+# The cfg_select! arms of each const of a consts.rs, the gates of its libc
+# checks, and doc lines naming a made-up bit.
+function consts_track(text,    name, pred) {
+    if (match(text, /const[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[^=;]*=[ \t]*cfg_select![ \t]*\{/)) {
+        name = substr(text, RSTART, RLENGTH)
+        sub(/^const[ \t]+/, "", name)
+        sub(/[ \t]*:.*/, "", name)
+        consts_open = name
+    } else if (consts_open != "" && match($0, /target_os[ \t]*=[ \t]*"[a-z]+"[ \t]*=>/)) {
+        pred = substr($0, index($0, "target_os"))
+        sub(/[ \t]*=>.*/, "", pred)
+        consts_arm[consts_open, pred] = FNR
+        consts_arms[consts_open] = consts_arms[consts_open] SUBSEP pred
+    } else if (consts_open != "" && text ~ /^[ \t]*\};/) {
+        consts_open = ""
+    }
+    if (text ~ /^#\[cfg\(/) {
+        consts_gate = $0
+    } else if (text ~ /^const _: \(\) = const \{/) {
+        consts_in_check = 1
+    } else if (consts_in_check && text ~ /^\};/) {
+        consts_in_check = 0
+        consts_gate = ""
+    } else if (consts_in_check && match($0, /assert!\([ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*==[ \t]*(::)?libc::/)) {
+        name = substr($0, RSTART, RLENGTH)
+        sub(/^assert!\([ \t]*/, "", name)
+        sub(/[ \t]*==.*/, "", name)
+        consts_gates[name] = consts_gates[name] SUBSEP consts_gate
+    } else if (text !~ /^#\[/) {
+        consts_gate = ""
+    }
+    if ($0 ~ /^[ \t]*\/\/\/.*(names no such flag|made-up|sits above the [A-Za-z]+ flag word)/) {
+        report(FNR, "consts-invented", "a doc line names a made-up bit; the item exists where the OS defines it")
+    }
+}
+
+# Reports each arm of a const for a target whose every libc check excludes
+# that target, then forgets the file.
+function consts_flush(    key, parts, name, pred, n, k, all, gates) {
+    for (key in consts_arm) {
+        split(key, parts, SUBSEP)
+        name = parts[1]
+        pred = parts[2]
+        if (!(name in consts_gates)) {
+            continue
+        }
+        n = split(substr(consts_gates[name], 2), gates, SUBSEP)
+        all = n > 0
+        for (k = 1; k <= n; k++) {
+            if (index(gates[k], "not(" pred ")") == 0) {
+                all = 0
+            }
+        }
+        if (all) {
+            report(consts_arm[key], "consts-invented", sprintf("%s takes a value for %s, where every check of it is gated away; the item exists where the OS defines it", name, pred))
+        }
+    }
+    split("", consts_arm)
+    split("", consts_arms)
+    split("", consts_gates)
+    consts_open = ""
+    consts_gate = ""
+    consts_in_check = 0
+}
+
 function enum_flush(    k) {
     if (enum_n >= 2) {
         for (k = 1; k <= enum_n; k++) {
@@ -2516,6 +2619,27 @@ function drop_value(s,    name) {
         }
     }
 
+    # C library values by name: a module-level const named after one, in a
+    # file that reads libc, lives in the crate-root consts.rs, and the calls, errno compares and flag
+    # words that take one read that name.
+    if (consts_libc && !consts_root && index(item, "const") && block_kind[blocks] == "o" && match(item, /^(pub(\([^)]*\))?[ \t]+)?(const|static)[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:/)) {
+        name = item
+        sub(/^(pub(\([^)]*\))?[ \t]+)?(const|static)[ \t]+/, "", name)
+        sub(/[ \t]*:.*/, "", name)
+        if (name ~ /^(SYS_[a-z0-9_]+|(AF|AT|CLOCK|EPOLL|F|FD|IPPROTO|LOCK|MADV|MAP|MFD|MSG|O|POLL|PROT|RLIMIT|SFD|SO|SOCK|SOL|SPLICE_F|STATX|TCP|_SC)_[A-Z0-9_]+|SIG(INT|QUIT|TERM|KILL|HUP|USR1|USR2|PIPE|CHLD|ALRM|SEGV|BUS|ILL|FPE|ABRT|TRAP|STOP|CONT)|STD(IN|OUT|ERR)_FILENO|CPU_SETSIZE|(0))$/) {
+            report(FNR, "libc-place", sprintf("const %s names a C library value; it lives in the crate's src/consts.rs", name))
+        }
+    }
+    if (index(clean, "FileOptions") || index(clean, "libc::")) {
+        consts_flag_word = 1
+    }
+    if (clean ~ /(^|[^A-Za-z0-9_])(syscall[ \t]*\([ \t]*|(ioctl|fcntl)[ \t]*\([^,()]+,[ \t]*|(kill|tgkill)[ \t]*\([^,()]+,[ \t]*|raise[ \t]*\([ \t]*|socket[ \t]*\([ \t]*|(setsockopt|getsockopt)[ \t]*\([^,()]+,[ \t]*([^,()]+,[ \t]*)?|madvise[ \t]*\([^,()]+,[^,()]+,[ \t]*)-?(0x[0-9a-fA-F_]+|[0-9][0-9_]*)([ \t]*as[ \t]+[A-Za-z_:]+)?[ \t]*[,)]/ || clean ~ /raw_os_error[ \t]*\([ \t]*\)[ \t]*(==|!=)[ \t]*Some[ \t]*\([ \t]*[1-9][0-9]*[ \t]*\)|errno[ \t]*\([ \t]*\)[ \t]*(==|!=)[ \t]*[1-9]/ || (consts_flag_word && clean ~ /(^|[^A-Za-z0-9_.])(flags|operation)[ \t]*&[ \t]*([2-9]|[1-9][0-9]+|0x[0-9a-fA-F]+)([^0-9A-Za-z_x]|$)|^[ \t]*\((64|128|512|1024),[ \t]*/)) {
+        report(FNR, "consts-bare", "a C library value spelled as a bare number; the code reads its name in the crate's src/consts.rs")
+    }
+    if (consts) {
+        consts_track(clean)
+    }
+
     # Errors through the facade; a value of a fn whose return type holds no
     # error carries none.
     if (!print_home && (clean ~ /^[ \t]*let _ = / || clean ~ /^[ \t]*let _ =[ \t]*$/ || clean ~ /^[ \t]*let _[ \t]*:[^=]*=[ \t]/ || (clean ~ /^[ \t]*_ = / && clean !~ /=>/)) && clean !~/^[ \t]*let _ = (&|\(|[A-Za-z_][A-Za-z0-9_.]*;)|ManuallyDrop|Box::from_raw|::into_raw\(|\.load\(|(\?|\.unwrap\(\));[ \t]*$/ && rel !~ /\/tracing\.rs$/ && !drop_value(clean)) {
@@ -2615,6 +2739,7 @@ function drop_value(s,    name) {
 
 END {
     enum_flush()
+    consts_flush()
 }
 AWK
 

@@ -25,6 +25,9 @@ wasm-direct-core = { workspace = true, features = [
     "builtins-time",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+wasm-direct-core = { workspace = true, features = ["runtime", "std"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 

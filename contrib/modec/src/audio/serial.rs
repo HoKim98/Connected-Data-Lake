@@ -10,7 +10,7 @@ use wasm_direct_core::{
     result::Result as IoResult,
 };
 
-use crate::consts;
+use crate::consts::audio::serial;
 
 use super::{Binding, Port};
 
@@ -45,10 +45,10 @@ impl Serial {
         let fd = unsafe {
             libc::open(
                 path.as_ptr(),
-                consts::O_RDWR
-                    | consts::O_NOCTTY
-                    | consts::O_NONBLOCK
-                    | consts::O_CLOEXEC,
+                serial::O_RDWR
+                    | serial::O_NOCTTY
+                    | serial::O_NONBLOCK
+                    | serial::O_CLOEXEC,
             )
         };
         ensure!(fd >= 0, "Serial port could not be opened");
@@ -60,12 +60,12 @@ impl Serial {
             // Lock before changing the device. A live original worker keeps
             // its flock and its settings if an overlapping open is attempted.
             ensure!(
-                unsafe { libc::flock(fd, consts::LOCK_EX | consts::LOCK_NB) }
+                unsafe { libc::flock(fd, serial::LOCK_EX | serial::LOCK_NB) }
                     == 0,
                 "Serial port is already reserved"
             );
             ensure!(
-                unsafe { libc::ioctl(fd, consts::TIOCEXCL as _) } == 0,
+                unsafe { libc::ioctl(fd, serial::TIOCEXCL as _) } == 0,
                 "Serial port could not be reserved"
             );
             port.exclusive = true;
@@ -91,7 +91,7 @@ impl Serial {
         if self.exclusive {
             if let Some(fd) = &self.fd {
                 // serialport::TTYPort's exclusive-mode release, before close.
-                unsafe { libc::ioctl(fd.as_raw_fd(), consts::TIOCNXCL as _) };
+                unsafe { libc::ioctl(fd.as_raw_fd(), serial::TIOCNXCL as _) };
             }
             self.exclusive = false;
         }
@@ -128,7 +128,7 @@ impl Port for Serial {
 
     async fn clear_input(&self) -> IoResult<()> {
         let fd = self.fd.as_ref().unwrap().as_raw_fd();
-        if unsafe { libc::tcflush(fd, consts::TCIFLUSH) } != 0 {
+        if unsafe { libc::tcflush(fd, serial::TCIFLUSH) } != 0 {
             bail!(Other, "Serial input could not be cleared");
         }
         Ok(())

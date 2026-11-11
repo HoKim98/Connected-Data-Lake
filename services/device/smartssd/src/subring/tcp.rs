@@ -19,13 +19,11 @@ use wasm_direct_core::subring::{Arena, DeviceBuffer, Entry, SubRing};
 
 use crate::{
     consts,
+    consts::subring::tcp::{OFFSET_MASK, REGISTER_CTRL, REGISTER_IFQ},
     receive::{Area, Client, Fragment},
 };
 
 type Ring = io_uring::IoUring<io_uring::squeue::Entry, cqueue::Entry32>;
-const REGISTER_IFQ: u32 = 32;
-const REGISTER_CTRL: u32 = 36;
-const OFFSET_MASK: u64 = (1u64 << types::IORING_ZCRX_AREA_SHIFT) - 1;
 
 #[repr(C)]
 struct Control {

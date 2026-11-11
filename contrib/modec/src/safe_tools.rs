@@ -7,9 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_direct_core::{builtins, fd::RawFd};
 
+pub(crate) use crate::consts::safe_tools::FRAME_LIMIT;
 use crate::{Request, policy::Policy, process::Client};
-
-pub(crate) const FRAME_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

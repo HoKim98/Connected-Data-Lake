@@ -21,276 +21,19 @@
 //! to even. Sums run in ascending index order. A scalar attribute is the
 //! bits of a binary64 value and a binary32 computation rounds it once.
 
+pub use crate::consts::math::kernel::{
+    ATTRIBUTES, OPERAND_WORDS, OPERANDS, RANK, activation, binary, code,
+    combine, fold, form, indexing, norm, outside, pairs, pooling, role, row,
+    running, scaling, selecting, status, ternary, unary,
+};
+use crate::consts::math::kernel::{COLUMNS, E2M1, HELD, TILE};
+
 pub use super::instruction::{Descriptor, Execute};
 use super::{
     decoder::Math,
     elementary::{Portable, exponential, ln},
     instruction as rows,
 };
-
-/// Words one operand record spans.
-pub const OPERAND_WORDS: usize = 16;
-/// Axes one operand names at most.
-pub const RANK: usize = 6;
-/// Operand records one descriptor carries at most.
-pub const OPERANDS: usize = 8;
-/// Attribute words one descriptor carries at most.
-pub const ATTRIBUTES: usize = 16;
-
-/// The wire tag of every operator row.
-pub mod row {
-    pub const GEMM: u16 = 5184;
-    pub const GEMM_GROUPED: u16 = 5185;
-    pub const CONVOLVE: u16 = 5186;
-    pub const POOL: u16 = 5187;
-    pub const MAP_UNARY: u16 = 5188;
-    pub const MAP_BINARY: u16 = 5189;
-    pub const SELECT: u16 = 5190;
-    pub const GATED: u16 = 5191;
-    pub const NORMALIZE: u16 = 5192;
-    pub const SOFTMAX: u16 = 5193;
-    pub const REDUCE: u16 = 5194;
-    pub const TOP_K: u16 = 5195;
-    pub const SCAN: u16 = 5196;
-    pub const ROTATE: u16 = 5197;
-    pub const GATHER: u16 = 5198;
-    pub const SCATTER: u16 = 5199;
-    pub const CONVERT: u16 = 5200;
-    pub const FILL: u16 = 5201;
-    pub const ATTEND: u16 = 5202;
-    pub const MAP_TERNARY: u16 = 5203;
-    pub const QUANTIZE: u16 = 5204;
-    pub const COMPACT: u16 = 5205;
-}
-
-/// The wire code of every element encoding.
-pub mod code {
-    pub const F32: u64 = 1;
-    pub const F64: u64 = 2;
-    pub const BF16: u64 = 3;
-    pub const F16: u64 = 4;
-    pub const F8E4M3: u64 = 5;
-    pub const F8E5M2: u64 = 6;
-    pub const I8: u64 = 7;
-    pub const U8: u64 = 8;
-    pub const I16: u64 = 9;
-    pub const I32: u64 = 10;
-    pub const I64: u64 = 11;
-    pub const BOOL8: u64 = 12;
-    pub const E2M1: u64 = 13;
-    pub const E8M0: u64 = 14;
-    pub const I4: u64 = 15;
-    pub const U4: u64 = 16;
-    pub const Q4_0: u64 = 17;
-    pub const Q8_0: u64 = 18;
-}
-
-/// What a row does with one operand.
-pub mod role {
-    pub const ABSENT: u64 = 0;
-    pub const READ: u64 = 1;
-    pub const WRITE: u64 = 2;
-    pub const READ_WRITE: u64 = 3;
-}
-
-/// The status words an entry answers.
-pub mod status {
-    /// The operator completed.
-    pub const DONE: u64 = 0;
-    /// The descriptor names a layout no row reads.
-    pub const MALFORMED: u64 = 1;
-    /// The descriptor names an encoding or an operation this body answers
-    /// nothing for.
-    pub const UNANSWERED: u64 = 2;
-    /// The operand extents disagree.
-    pub const SHAPE: u64 = 3;
-    /// An index operand names an element outside its table.
-    pub const INDEX: u64 = 4;
-    /// An operand run leaves the memory the host lends.
-    pub const BOUNDS: u64 = 5;
-}
-
-/// The op codes of `MapUnary`.
-pub mod unary {
-    pub const IDENTITY: u64 = 0;
-    pub const NEG: u64 = 1;
-    pub const ABS: u64 = 2;
-    pub const EXP: u64 = 3;
-    pub const EXP2: u64 = 4;
-    pub const EXPM1: u64 = 5;
-    pub const LOG: u64 = 6;
-    pub const LOG2: u64 = 7;
-    pub const LOG1P: u64 = 8;
-    pub const SQRT: u64 = 9;
-    pub const RSQRT: u64 = 10;
-    pub const RECIPROCAL: u64 = 11;
-    pub const SIGMOID: u64 = 12;
-    pub const SILU: u64 = 13;
-    pub const TANH: u64 = 14;
-    pub const ERF: u64 = 15;
-    pub const GELU_ERF: u64 = 16;
-    pub const GELU_TANH: u64 = 17;
-    pub const RELU: u64 = 18;
-    pub const LEAKY_RELU: u64 = 19;
-    pub const ELU: u64 = 20;
-    pub const SOFTPLUS: u64 = 21;
-    pub const HARD_SIGMOID: u64 = 22;
-    pub const HARD_SWISH: u64 = 23;
-    pub const MISH: u64 = 24;
-    pub const SIN: u64 = 25;
-    pub const COS: u64 = 26;
-    pub const FLOOR: u64 = 27;
-    pub const CEIL: u64 = 28;
-    pub const ROUND: u64 = 29;
-    pub const ROUND_EVEN: u64 = 30;
-    pub const TRUNC: u64 = 31;
-    pub const POW_SCALAR: u64 = 32;
-    pub const CLAMP: u64 = 33;
-    pub const AFFINE: u64 = 34;
-    pub const NOT: u64 = 35;
-    pub const SIGN: u64 = 36;
-    pub const SQUARE: u64 = 37;
-}
-
-/// The op codes of `MapBinary`.
-pub mod binary {
-    pub const ADD: u64 = 0;
-    pub const SUB: u64 = 1;
-    pub const MUL: u64 = 2;
-    pub const DIV: u64 = 3;
-    pub const MAX: u64 = 4;
-    pub const MIN: u64 = 5;
-    pub const POW: u64 = 6;
-    pub const REMAINDER: u64 = 7;
-    pub const FLOOR_DIVIDE: u64 = 8;
-    pub const ATAN2: u64 = 9;
-    pub const EQ: u64 = 10;
-    pub const NE: u64 = 11;
-    pub const LT: u64 = 12;
-    pub const LE: u64 = 13;
-    pub const GT: u64 = 14;
-    pub const GE: u64 = 15;
-    pub const AND: u64 = 16;
-    pub const OR: u64 = 17;
-    pub const XOR: u64 = 18;
-    pub const SHIFT_LEFT: u64 = 19;
-    pub const SHIFT_RIGHT: u64 = 20;
-}
-
-/// The activations of `Gated`.
-pub mod activation {
-    pub const SILU: u64 = 0;
-    pub const GELU_ERF: u64 = 1;
-    pub const GELU_TANH: u64 = 2;
-    pub const SIGMOID: u64 = 3;
-    pub const RELU: u64 = 4;
-    pub const IDENTITY: u64 = 5;
-}
-
-/// The normalisations of `Normalize`.
-pub mod norm {
-    pub const RMS: u64 = 0;
-    pub const LAYER: u64 = 1;
-    pub const GROUP: u64 = 2;
-}
-
-/// The folds of `Reduce`.
-pub mod fold {
-    pub const SUM: u64 = 0;
-    pub const MEAN: u64 = 1;
-    pub const MAX: u64 = 2;
-    pub const MIN: u64 = 3;
-    pub const PROD: u64 = 4;
-    pub const SUM_SQUARES: u64 = 5;
-    pub const ANY: u64 = 6;
-    pub const ALL: u64 = 7;
-    pub const ARG_MAX: u64 = 8;
-    pub const ARG_MIN: u64 = 9;
-    pub const LOG_SUM_EXP: u64 = 10;
-}
-
-/// The running folds of `Scan`.
-pub mod running {
-    pub const SUM: u64 = 0;
-    pub const PROD: u64 = 1;
-    pub const MAX: u64 = 2;
-    pub const MIN: u64 = 3;
-    pub const RECURRENCE: u64 = 4;
-}
-
-/// The pair layouts of `Rotate`.
-pub mod pairs {
-    pub const SPLIT_HALF: u64 = 0;
-    pub const INTERLEAVED: u64 = 1;
-}
-
-/// The policies of `Gather` for an index outside the table.
-pub mod outside {
-    pub const ZERO: u64 = 0;
-    pub const CLAMP: u64 = 1;
-    pub const FAULT: u64 = 2;
-}
-
-/// The combine modes of `Scatter`.
-pub mod combine {
-    pub const ASSIGN: u64 = 0;
-    pub const ADD: u64 = 1;
-    pub const MAX: u64 = 2;
-}
-
-/// The forms of `Gather` and `Scatter`: a take along one axis, or one index
-/// per element.
-pub mod indexing {
-    pub const TAKE: u64 = 0;
-    pub const ELEMENTWISE: u64 = 1;
-}
-
-/// The forms of `Fill`.
-pub mod form {
-    pub const CONSTANT: u64 = 0;
-    pub const SEQUENCE: u64 = 1;
-}
-
-/// The windows of `Pool`.
-pub mod pooling {
-    pub const MAX: u64 = 0;
-    pub const AVERAGE: u64 = 1;
-    pub const AVERAGE_COUNT_PAD: u64 = 2;
-}
-
-/// The op codes of `MapTernary` over `(a, b, c)` and the scalar `v`.
-pub mod ternary {
-    /// `a·b + c`, rounded once.
-    pub const FMA: u64 = 0;
-    /// `addcmul`: `c + (v·a)·b`.
-    pub const MUL_ADD: u64 = 1;
-    /// `addcdiv`: `c + (v·a)/b`.
-    pub const MUL_DIV: u64 = 2;
-    /// `lerp(a, b, c)`: from `a` toward `b` by the weight `c`.
-    pub const LERP: u64 = 3;
-    /// `clamp(a, min = b, max = c)`.
-    pub const CLAMP: u64 = 4;
-}
-
-/// How `Quantize` forms the scale of each block it computes.
-pub mod scaling {
-    /// `max|x| / qmax`.
-    pub const ABSMAX: u64 = 0;
-    /// `(max(0, x) − min(0, x)) / (qmax − qmin)`, with a zero point.
-    pub const RANGE: u64 = 1;
-    /// The OCP MX shared exponent `2^(⌊log2 max|x|⌋ − ⌊log2 qmax⌋)`.
-    pub const EXPONENT: u64 = 2;
-}
-
-/// What `Compact` writes for each selected element.
-pub mod selecting {
-    /// The element's value (`masked_select`).
-    pub const VALUES: u64 = 0;
-    /// The element's coordinates, one row each (`nonzero`).
-    pub const COORDINATES: u64 = 1;
-    /// The element's row-major position.
-    pub const POSITIONS: u64 = 2;
-}
 
 /// One operand record of a descriptor.
 #[repr(C)]
@@ -611,12 +354,6 @@ pub fn single_to_e5m2(value: f32) -> u8 {
     };
     answer | sign
 }
-
-/// The sixteen values an E2M1 code names, sign bit last.
-const E2M1: [f32; 16] = [
-    0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0,
-    -4.0, -6.0,
-];
 
 /// Narrows to the nearest E2M1 code with ties to the even code, saturating
 /// at six.
@@ -1774,10 +1511,6 @@ impl Element for Half {
         }))
     }
 }
-
-/// How many output columns and how many depth steps one tile of the plain
-/// matrix road holds.
-const TILE: usize = 64;
 
 /// Where one row of the plain matrix road reads and how far it reaches.
 #[derive(Copy, Clone)]
@@ -4297,9 +4030,6 @@ unsafe fn compact_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     status::DONE
 }
 
-/// How many value columns one pass of `Attend` accumulates.
-const COLUMNS: usize = 256;
-
 /// The reference body of `Attend`.
 unsafe fn attend_body(words: &[u64], bases: &[*mut u8; OPERANDS]) -> u64 {
     let operands = operands!(words, bases);
@@ -4531,9 +4261,6 @@ fn direct_store(view: &View) -> Option<Store> {
         _ => None,
     }
 }
-
-/// How many binary32 values one direct road holds on its stack.
-const HELD: usize = 4096;
 
 /// The direct road of `Attend`: scores held once per query and head.
 unsafe fn attend_direct(operands: &Operands) -> Option<u64> {

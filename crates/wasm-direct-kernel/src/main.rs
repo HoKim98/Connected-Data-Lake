@@ -29,6 +29,7 @@ extern crate alloc;
 extern crate std;
 
 mod bootloader;
+mod consts;
 mod no_std;
 
 #[expect(

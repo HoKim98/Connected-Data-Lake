@@ -56,6 +56,8 @@ case "$(uname -s)" in
     Darwin)
         CDL_PLATFORM=macos
         CDL_FORMAT=cask
+        # A root run installs the native package that the cask names.
+        [ "$(id -u)" != 0 ] || CDL_FORMAT=pkg
         PATH=$PATH:/opt/homebrew/bin:/usr/local/bin
         export PATH
         ;;
@@ -108,6 +110,8 @@ case "$CDL_FORMAT:$CDL_BASEARCH" in
     apk:x86) CDL_ARCH=x86; CDL_EXTENSION=.apk ;;
     cask:x86_64) CDL_ARCH=x86_64; CDL_EXTENSION=.rb ;;
     cask:aarch64) CDL_ARCH=aarch64; CDL_EXTENSION=.rb ;;
+    pkg:x86_64) CDL_ARCH=x86_64; CDL_EXTENSION=.pkg ;;
+    pkg:aarch64) CDL_ARCH=aarch64; CDL_EXTENSION=.pkg ;;
     winget:x86_64) CDL_ARCH=x86_64; CDL_EXTENSION=.winget ;;
     winget:aarch64) CDL_ARCH=aarch64; CDL_EXTENSION=.winget ;;
     *) fail 'No installer is published for this CPU architecture.' ;;
@@ -204,6 +208,10 @@ case "$CDL_FORMAT" in
         NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 \
             HOMEBREW_DEVELOPER=1 \
             brew install --cask "$CDL_PACKAGE"
+        ;;
+    pkg)
+        # The macOS installer writes its progress to stderr beside every message.
+        /usr/sbin/installer -pkg "$CDL_PACKAGE" -target / >&2
         ;;
     winget)
         "$CDL_WINGET" install --manifest "$CDL_PACKAGE" \

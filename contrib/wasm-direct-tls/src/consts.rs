@@ -8,23 +8,6 @@ const _: () = const {
     assert!(SHUT_RDWR == ::libc::SHUT_RDWR);
 };
 
-pub(crate) mod websocket {
-    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
-    // 휘발되도록 보장되어야 한다."
-    pub(crate) const CLOSE: u8 = 8;
-    pub(crate) const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    pub(crate) const MAX_MESSAGE: usize = 8 << 20;
-    pub(crate) const READ_SIZE: u64 = 16 << 10;
-    pub(crate) const KEY_UPDATE: &[u8] = &[24, 0, 0, 1, 0];
-    pub(crate) const NO_RENEGOTIATION: &[u8] = &[1, 100];
-    #[cfg(any(target_os = "linux", windows))]
-    pub(crate) const REQUESTS: i32 = 32;
-    #[cfg(any(target_os = "linux", windows))]
-    pub(crate) const REPLIES: i32 = 1;
-    #[cfg(any(target_os = "linux", windows))]
-    pub(crate) const COMPLETION_END_BYTES: u64 = 1;
-}
-
 pub(crate) mod client {
     // 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob
     // 를 실제로 다운로드하게 하고"
@@ -211,6 +194,23 @@ pub(crate) mod scheme {
         RSA_PKCS1_SHA384,
         RSA_PKCS1_SHA512,
     ];
+}
+
+pub(crate) mod websocket {
+    // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너 재시작 시
+    // 휘발되도록 보장되어야 한다."
+    pub(crate) const CLOSE: u8 = 8;
+    pub(crate) const GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    pub(crate) const MAX_MESSAGE: usize = 8 << 20;
+    pub(crate) const READ_SIZE: u64 = 16 << 10;
+    pub(crate) const KEY_UPDATE: &[u8] = &[24, 0, 0, 1, 0];
+    pub(crate) const NO_RENEGOTIATION: &[u8] = &[1, 100];
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) const REQUESTS: i32 = 32;
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) const REPLIES: i32 = 1;
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) const COMPLETION_END_BYTES: u64 = 1;
 }
 
 #[cfg(feature = "works")]

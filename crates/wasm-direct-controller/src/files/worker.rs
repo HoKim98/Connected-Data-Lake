@@ -171,7 +171,7 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
 async fn process(requests: TypedPipe2<Command>) -> Result<TypedTx<bool>> {
     loop {
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
-        match requests.rx.next().await? {
+        match crate::task::next(&requests.rx).await? {
             Command::Execute {
                 settings,
                 user,

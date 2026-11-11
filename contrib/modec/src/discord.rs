@@ -31,15 +31,13 @@ use crate::{
         Capabilities, Channel, Content, File, Identity, Incoming, Outgoing,
         Receipt,
     },
+    consts::discord::{FILE_LIMIT, RESPONSE_LIMIT},
     journal::QueueStatus,
     network,
     request::digest,
     storage,
     sync::{Lock, Signal},
 };
-
-const FILE_LIMIT: usize = 10 << 20;
-const RESPONSE_LIMIT: usize = 16 << 20;
 
 mod service;
 

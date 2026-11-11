@@ -14,11 +14,9 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 pub use serde_json::{Map, Value};
 
-const MAX_DEPTH: usize = 64;
-const MAX_FIELDS: usize = 4096;
-const MAX_QUERY_BYTES: usize = 1 << 20;
-const TYPENAME: &str = "__typename";
-const TYPE_CONDITION: &str = "on";
+use crate::consts::{
+    MAX_DEPTH, MAX_FIELDS, MAX_QUERY_BYTES, TYPE_CONDITION, TYPENAME,
+};
 
 /// A GraphQL request carried by an HTTP JSON body.
 #[derive(Clone, Debug, Deserialize, Serialize)]

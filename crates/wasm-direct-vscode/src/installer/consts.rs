@@ -21,17 +21,28 @@ pub const PACKAGE_BYTES: usize = 1024 * 1024 * 1024;
 pub const PATH_UNITS: usize = 32768;
 // 교시: "curl | bash 의 1줄짜리 설치 스크립트를 보여야 한다. 모든 주요 OS 를
 // 지원해야 한다."
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const INSTALLER: &str = "https://get.mobilex.kr";
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const DOWNLOAD: &str = "install.sh";
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const TEMPORARY: &str = "/tmp";
-#[cfg(target_os = "linux")]
-pub const ELEVATION: &str = "/usr/bin/pkexec";
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+pub const ELEVATION: &str = cfg_select! {
+    target_os = "macos" => "/usr/bin/security",
+    _ => "/usr/bin/pkexec",
+};
+#[cfg(target_os = "macos")]
+pub const EXECUTE: &str = "execute-with-privileges";
+#[cfg(target_os = "macos")]
+pub const DESCRIPTOR: &str = "/dev/fd/";
+#[cfg(target_os = "macos")]
+pub const OUTPUT_BYTES: u64 = 65_536;
+#[cfg(target_os = "macos")]
+pub const PIPE_BYTES: i32 = 65_536;
+#[cfg(unix)]
 pub const SHELL: &str = "/bin/sh";
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const RUNNING: i32 = -1;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub const POLL: core::time::Duration = core::time::Duration::from_millis(100);

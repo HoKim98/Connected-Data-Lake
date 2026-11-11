@@ -10,6 +10,7 @@ use windows_sys::Win32::{
 
 use crate::{
     builtins::pipe::Pipe,
+    consts,
     error::{ErrorKind, bail},
     fd::RawFd,
     fs::{File, FileMetadata, FileOptions},
@@ -20,20 +21,23 @@ impl crate::builtins::fs::Filesystem for super::LocalIocp {
     #[inline]
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
         let fd = crate::fd::validate(fd)?;
-        if !matches!(operation, 1 | 2 | 5 | 6 | 8) {
+        let lock = operation & !consts::LOCK_NB;
+        if !matches!(lock, consts::LOCK_EX | consts::LOCK_SH)
+            && operation != consts::LOCK_UN
+        {
             bail!(InvalidInput, "invalid file lock operation");
         }
-        let flags = if operation & 2 != 0 {
+        let flags = if operation & consts::LOCK_EX != 0 {
             LOCKFILE_EXCLUSIVE_LOCK
         } else {
             0
-        } | if operation & 4 != 0 {
+        } | if operation & consts::LOCK_NB != 0 {
             LOCKFILE_FAIL_IMMEDIATELY
         } else {
             0
         };
         let make = move |_: &super::io::AsyncPipeState| {
-            let operation = if operation == 8 {
+            let operation = if operation == consts::LOCK_UN {
                 super::iocp::Operation::Unlock
             } else {
                 super::iocp::Operation::Lock(flags)
@@ -142,28 +146,31 @@ impl crate::builtins::fs::Filesystem for super::LocalIocp {
 
         // Call
         let flags = options.flags();
-        let access = match flags & 3 {
-            0 => GENERIC_READ,
-            1 => GENERIC_WRITE,
+        let mode = flags & consts::O_ACCMODE;
+        let access = match mode {
+            consts::O_RDONLY => GENERIC_READ,
+            consts::O_WRONLY => GENERIC_WRITE,
             _ => GENERIC_READ | GENERIC_WRITE,
         };
-        let access = if flags & 1024 != 0 && flags & 3 != 0 {
-            (if flags & 3 == 2 { GENERIC_READ } else { 0 })
+        let append = flags & consts::O_APPEND;
+        let read = mode == consts::O_RDWR;
+        let access = if append != 0 && mode != consts::O_RDONLY {
+            (if read { GENERIC_READ } else { 0 })
                 | FILE_APPEND_DATA
                 | FILE_READ_ATTRIBUTES
                 | SYNCHRONIZE
         } else {
             access
         };
-        let disposition = if flags & 64 != 0 {
-            if flags & 128 != 0 {
+        let disposition = if flags & consts::O_CREAT != 0 {
+            if flags & consts::O_EXCL != 0 {
                 CREATE_NEW
-            } else if flags & 512 != 0 {
+            } else if flags & consts::O_TRUNC != 0 {
                 CREATE_ALWAYS
             } else {
                 OPEN_ALWAYS
             }
-        } else if flags & 512 != 0 {
+        } else if flags & consts::O_TRUNC != 0 {
             TRUNCATE_EXISTING
         } else {
             OPEN_EXISTING

@@ -8,6 +8,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::consts::audio::SAMPLES_PER_MS;
+
 mod queue;
 #[cfg(any(
     all(
@@ -122,8 +124,6 @@ fn log10(value: f64) -> f64 {
     }
 }
 
-// EC25 USB voice is fixed at mono, signed 16-bit, little endian, 8kHz.
-const SAMPLES_PER_MS: usize = 8;
 pub struct Segmenter {
     settings: SegmentSettings,
     pending: VecDeque<u8>,

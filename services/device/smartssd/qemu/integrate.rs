@@ -188,6 +188,7 @@ fn main() {
     fs::write(directory.join("ctrl.c"), controller).unwrap();
     for name in [
         "sigbpf.rs",
+        "consts.rs",
         "dispatch.rs",
         "copy.rs",
         "crypto.rs",

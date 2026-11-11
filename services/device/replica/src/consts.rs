@@ -40,6 +40,7 @@ pub(crate) const MAP_ANONYMOUS: i32 = cfg_select! {
 pub(crate) const MAP_FAILED: *mut ::libc::c_void =
     ::core::ptr::without_provenance_mut(usize::MAX);
 pub(crate) const MAP_SHARED: i32 = 1;
+pub(crate) const NETWORK: u32 = 10_000;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const O_DIRECT: i32 = cfg_select! {
     target_arch = "aarch64" => 0x1_0000,
@@ -52,6 +53,7 @@ pub(crate) const O_NOFOLLOW: i32 = cfg_select! {
 };
 pub(crate) const PROT_READ: i32 = 1;
 pub(crate) const PROT_WRITE: i32 = 2;
+pub(crate) const REGION: usize = 64 << 20;
 
 const _: () = const {
     assert!(CLOCK_MONOTONIC == ::libc::CLOCK_MONOTONIC);
@@ -87,3 +89,8 @@ const _: () = const {
 const _: () = const {
     assert!(O_DIRECT == ::libc::O_DIRECT);
 };
+
+pub(crate) mod flow {
+    pub const LANES: usize = 8;
+    pub const CHUNK: u64 = 1 << 20;
+}

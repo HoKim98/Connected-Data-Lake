@@ -1,4 +1,5 @@
 mod blocking;
+mod consts;
 mod element;
 mod interface;
 mod main_fn;
@@ -6,13 +7,10 @@ mod sandbox_export_fn;
 mod trait_fn;
 mod try_default;
 
-const CRATE_NAME: &str = "wasm_direct_core";
-const NAMESPACE: &str = "wasm-direct";
-
 #[inline]
 fn get_crate_path(span: ::proc_macro2::Span) -> ::syn::Path {
     let global = false;
-    get_crate_path_by(CRATE_NAME, global, span)
+    get_crate_path_by(consts::CRATE_NAME, global, span)
 }
 
 fn get_crate_path_by(

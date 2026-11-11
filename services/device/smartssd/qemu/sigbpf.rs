@@ -19,6 +19,7 @@ mod ffi {
 }
 
 mod arbitration;
+mod consts;
 mod copy;
 mod crypto;
 mod diagnostic;
@@ -40,12 +41,14 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use self::ffi::{
-    Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl, NvmeNamespace,
+use self::{
+    consts::{INVALID_FIELD, NAMESPACES},
+    ffi::{
+        Error, HostMemoryBackend, MemoryRegion, NvmeCmd, NvmeCtrl,
+        NvmeNamespace,
+    },
 };
 
-const NAMESPACES: usize = 256;
-const INVALID_FIELD: u16 = 2 | (1 << 14);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[repr(C)]

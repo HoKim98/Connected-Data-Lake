@@ -13,19 +13,11 @@ use crate::{
     },
     atomic::AccessMode,
     buf::{Buf, BufDyn, BufMut},
+    consts::epipe::DEFAULT_MODE,
     error::{Error, bail},
     future::yield_now,
     primitive::{Primitive, U64Primitive},
 };
-
-/// ePipe buffer pools live in (potentially CXL-shared) memory addressed by more
-/// than one process, so their slab counters use the acquire/release atomic
-/// discipline. This is the ePipe "CXL dependency" area that opts into atomics;
-/// everything else defaults to [`AccessMode::LocalThread`].
-/// The default access discipline for `ePipe` buffer pools: acquire/release
-/// atomics, so a pool published into shared memory can be driven from more than
-/// one address space.
-const DEFAULT_MODE: AccessMode = AccessMode::AtomicAcqRel;
 
 /// Splits a shared `region` into the in-region [`RawSlabAlloc`] header and the
 /// pool bytes, sizing the pool to a **power-of-two** chunk count (as
