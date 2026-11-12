@@ -51,6 +51,7 @@ wasm-direct-core = { workspace = true, features = [
 ] }
 
 clap = { workspace = true, features = ["derive", "env"] }
+libc = { workspace = true }
 polyasm-format = { workspace = true }
 polylogy-graph = { workspace = true }
 polytime = { workspace = true, features = [

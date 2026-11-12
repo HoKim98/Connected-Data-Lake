@@ -2,7 +2,7 @@
 //! lines into the open function, and each bulk copy and fill writes the
 //! function of its site, which the lanes of the block share. The record of a
 //! function of the matrix set writes its engine: `axpy` and the product of two
-//! matrices take sites, and the dot product sums on thread 0.
+//! matrices take sites, and the dot product and the sum run on thread 0.
 
 use ::alloc::{vec, vec::Vec};
 use ::core::{iter::once, mem::take};
@@ -688,15 +688,19 @@ impl Emitter for GpuMachine {
             Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
             Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
             Some(matrix::Name::GemmI32) => self.gemm(Type::I32, operands),
+            Some(matrix::Name::SumI32) => self.sum(Type::I32, operands),
             Some(matrix::Name::DotI64) => self.dot(Type::I64, operands),
             Some(matrix::Name::AxpyI64) => self.axpy(Type::I64, operands),
             Some(matrix::Name::GemmI64) => self.gemm(Type::I64, operands),
+            Some(matrix::Name::SumI64) => self.sum(Type::I64, operands),
             Some(matrix::Name::DotF32) => self.dot(Type::F32, operands),
             Some(matrix::Name::AxpyF32) => self.axpy(Type::F32, operands),
             Some(matrix::Name::GemmF32) => self.gemm(Type::F32, operands),
+            Some(matrix::Name::SumF32) => self.sum(Type::F32, operands),
             Some(matrix::Name::DotF64) => self.dot(Type::F64, operands),
             Some(matrix::Name::AxpyF64) => self.axpy(Type::F64, operands),
             Some(matrix::Name::GemmF64) => self.gemm(Type::F64, operands),
+            Some(matrix::Name::SumF64) => self.sum(Type::F64, operands),
             None => {
                 let Extension { namespace, name } = extension;
                 bail!(
@@ -1208,6 +1212,22 @@ impl GpuMachine {
             },
         )?;
         self.emit_return(&[])
+    }
+
+    /// Writes the engine of the sum of the slice of `operands` over `ty`
+    /// elements: thread 0 sums the elements in order, as the fallback body
+    /// does.
+    fn sum(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [a, count] = self::operands(operands)?;
+        let bytes = ty.bytes();
+        self.inside(&[(a, count)], bytes)?;
+        let (sum, x) = (self.number(ty, 0)?, self.register(ty));
+        let step = self.number(a.ty, bytes.count().into())?;
+        self.turns(count, &[(a, step)], |machine| {
+            machine.emit_load(x, self::at(a, bytes), false)?;
+            machine.emit_binary(Binary::Add, sum, sum, x)
+        })?;
+        self.emit_return(&[sum])
     }
 
     /// Writes a loop that runs `body` `count` times and adds each step to

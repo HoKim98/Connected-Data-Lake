@@ -2,8 +2,8 @@
 
 use ::polyasm_plugin_matrix::{Name, Shape, consts::NAMESPACE};
 
-/// Runs the dot product, `axpy` and the product of two matrices over each
-/// element type, and matches every name of the set.
+/// Runs the dot product, `axpy`, the product of two matrices and the sum over
+/// each element type, and matches every name of the set.
 macro_rules! matrix {
     ($($ty:ident $Ty:ident),+) => {
         #[test]
@@ -35,10 +35,15 @@ macro_rules! matrix {
                     shape, &a, &b, &mut c,
                 );
                 assert_eq!(c, [58_u8, 64, 0, 139, 154].map(<$ty>::from));
+                assert_eq!(
+                    ::polyasm_plugin_matrix::${concat(__sum_, $ty)}(&a),
+                    <$ty>::from(21_u8),
+                );
                 let names = [
                     ("dot_", Name::${concat(Dot, $Ty)}),
                     ("axpy_", Name::${concat(Axpy, $Ty)}),
                     ("gemm_", Name::${concat(Gemm, $Ty)}),
+                    ("sum_", Name::${concat(Sum, $Ty)}),
                 ];
                 for (head, function) in names {
                     let name = [head, stringify!($ty)].concat();
@@ -49,7 +54,8 @@ macro_rules! matrix {
                 $(
                     Name::${concat(Dot, $Ty)}
                     | Name::${concat(Axpy, $Ty)}
-                    | Name::${concat(Gemm, $Ty)} => stringify!($ty),
+                    | Name::${concat(Gemm, $Ty)}
+                    | Name::${concat(Sum, $Ty)} => stringify!($ty),
                 )+
             };
             assert_eq!(every(Name::GemmF64), "f64");
@@ -63,9 +69,10 @@ matrix!(i32 I32, i64 I64, f32 F32, f64 F64);
 
 #[test]
 fn test_matrix_wrapping() {
-    use ::polyasm_plugin_matrix::{__axpy_i64, __dot_i32};
+    use ::polyasm_plugin_matrix::{__axpy_i64, __dot_i32, __sum_i64};
 
     assert_eq!(__dot_i32(&[i32::MAX, 2], &[2, 3]), 4);
+    assert_eq!(__sum_i64(&[i64::MAX, 1]), i64::MIN);
     let mut y = [i64::MAX];
     __axpy_i64(1, &[1], &mut y);
     assert_eq!(y, [i64::MIN]);

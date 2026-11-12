@@ -36,6 +36,11 @@ pub struct Capabilities {
     pub web_rtc: bool,
     #[serde(default)]
     pub clipboard_files: bool,
+    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+    // The desktop owner holds the installed plugin list beside its encoders,
+    // so each capture starts straight from the catalog.
+    #[serde(skip)]
+    pub plugins: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]

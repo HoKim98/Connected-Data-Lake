@@ -1,10 +1,10 @@
 //! The engines of the extension functions the card accelerates: the math set
-//! and the dot product and `axpy` of the matrix set on the vector unit, and the
-//! product of two matrices on the DPE. A run answers what each engine computes,
-//! the function of its set over the values its record takes and copies of the
-//! regions of linear memory they name. A region past the end of linear memory,
-//! and a product whose extents reach past its matrices, trap before the
-//! function runs.
+//! and the dot product, `axpy` and the sum of the matrix set on the vector
+//! unit, and the product of two matrices on the DPE. A run answers what each
+//! engine computes, the function of its set over the values its record takes
+//! and copies of the regions of linear memory they name. A region past the end
+//! of linear memory, and a product whose extents reach past its matrices, trap
+//! before the function runs.
 
 use ::alloc::{vec, vec::Vec};
 use ::core::mem::size_of;
@@ -58,12 +58,16 @@ impl Function {
             Self::Matrix(
                 matrix::Name::DotI32
                 | matrix::Name::AxpyI32
+                | matrix::Name::SumI32
                 | matrix::Name::DotI64
                 | matrix::Name::AxpyI64
+                | matrix::Name::SumI64
                 | matrix::Name::DotF32
                 | matrix::Name::AxpyF32
+                | matrix::Name::SumF32
                 | matrix::Name::DotF64
-                | matrix::Name::AxpyF64,
+                | matrix::Name::AxpyF64
+                | matrix::Name::SumF64,
             )
             | Self::Math(_) => arch.vector_mask(),
         }
@@ -97,15 +101,19 @@ impl Function {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
                 matrix::Name::AxpyI32 => call.axpy(matrix::__axpy_i32),
                 matrix::Name::GemmI32 => call.gemm(matrix::__gemm_i32),
+                matrix::Name::SumI32 => call.sum(matrix::__sum_i32),
                 matrix::Name::DotI64 => call.dot(matrix::__dot_i64),
                 matrix::Name::AxpyI64 => call.axpy(matrix::__axpy_i64),
                 matrix::Name::GemmI64 => call.gemm(matrix::__gemm_i64),
+                matrix::Name::SumI64 => call.sum(matrix::__sum_i64),
                 matrix::Name::DotF32 => call.dot(matrix::__dot_f32),
                 matrix::Name::AxpyF32 => call.axpy(matrix::__axpy_f32),
                 matrix::Name::GemmF32 => call.gemm(matrix::__gemm_f32),
+                matrix::Name::SumF32 => call.sum(matrix::__sum_f32),
                 matrix::Name::DotF64 => call.dot(matrix::__dot_f64),
                 matrix::Name::AxpyF64 => call.axpy(matrix::__axpy_f64),
                 matrix::Name::GemmF64 => call.gemm(matrix::__gemm_f64),
+                matrix::Name::SumF64 => call.sum(matrix::__sum_f64),
             },
         }?;
         Ok(call.answer)
@@ -215,6 +223,16 @@ impl Call<'_> {
         }
         f(shape, &a, &b, &mut c);
         self.write(5, &c)
+    }
+
+    /// Answers `f` of the slice of parameter 0.
+    fn sum<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(&[T]) -> T,
+    ) -> Result<()> {
+        let answer = f(&self.slice(0)?);
+        self.answer(answer);
+        Ok(())
     }
 
     /// Answers the bits of parameter `k`.

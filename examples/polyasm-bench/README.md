@@ -10,12 +10,14 @@ just example polyasm-bench
 
 | 경로                                             | 역할                                                                                                      |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| [guest](guest/src/lib.rs)                        | `wasm-direct-example-polyasm-bench-guest`, `yield` 네임스페이스의 work 31개                               |
+| [guest](guest/src/lib.rs)                        | `wasm-direct-example-polyasm-bench-guest`, `yield` 네임스페이스의 work 275개                              |
 | [kernels](guest/src/kernels.rs)                  | CRC-32, binary64 내적, 순열 gather 커널과 컴파일 시점 입력                                                |
+| [grid](guest/src/grid.rs)                        | 크기, 정렬, 반복 축을 교차한 grid work 244개                                                              |
 | [runner](runner/src/main.rs)                     | `wasm-direct-example-polyasm-bench`, 명령 `run`, `compose`, `inspect`, `report`, `compare`, `kernel-data` |
 | [sources/kernels.c](sources/kernels.c)           | `compose`의 C frontend가 읽는 C 단위: 내적과 바이트 fold                                                  |
 | [scenarios/original.txt](scenarios/original.txt) | 진입, yield, 복사, 할당, 정규 표현식 work 27개                                                            |
 | [scenarios/academic.txt](scenarios/academic.txt) | 학술 커널 work 4개                                                                                        |
+| [scenarios/grid.txt](scenarios/grid.txt)         | grid work 244개                                                                                           |
 
 ## Work
 
@@ -31,6 +33,22 @@ just example polyasm-bench
 | `crc-32-256`, `crc-32-65536`                     | 테이블 CRC-32/ISO-HDLC, 입력 앞 256 B와 64 KiB 전체               |
 | `dot-f-64-4096`                                  | 주기 17과 13 수열의 binary64 내적, 모든 곱과 부분합이 정확한 정수 |
 | `gather-u-32-4096`                               | 홀수 보폭 2053 순열로 값 4096개를 모으는 wrapping 합              |
+
+## Grid
+
+grid work는 각 커널을 빈 크기부터 마지막 단계 캐시를 넘는 크기까지, 64바이트 경계와 그 경계에서 한 원소 떨어진 자리에서, 한 번과 천 번 연속으로 실행합니다. 이름은 `<work>[-<mode>]-<size>[-1000-x]` 형식입니다.
+
+| 이름                                                      | 측정 대상                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `copy-{aligned,unaligned}-<bytes>[-1000-x]`               | 블록 하나를 다른 블록으로 복사                                                  |
+| `compare-{aligned,unaligned}-<bytes>[-1000-x]`            | 같은 내용의 두 블록 비교                                                        |
+| `crc-32-{aligned,unaligned}-<bytes>[-1000-x]`             | 테이블 CRC-32/ISO-HDLC                                                          |
+| `dot-f-64-{aligned,unaligned}-<elements>[-1000-x]`        | 주기 17과 13 수열의 binary64 내적                                               |
+| `gather-u-32-{aligned,unaligned}-<elements>[-1000-x]`     | 원소 수에 대한 보폭 2053 순열로 모으는 wrapping 합                              |
+| `malloc-<bytes>-{uninit,zeroed}[-1000-x]`                 | 실행 시점 크기 블록 1개 또는 1000개의 할당과 해제                               |
+| `regex-stage-1-1000-x`, `regex-stage-2-<bytes>[-1000-x]`  | 패턴 컴파일 1000회, 패턴 컴파일과 haystack 앞 `<bytes>` 바이트의 매치 개수 계산 |
+
+바이트 크기는 0, 1, 8, 13, 64, 100, 1000, 4 KiB, 64 KiB, 1 MiB, 16 MiB이고 원소 수는 0, 1, 8, 13, 64, 100, 1000, 4096, 16384, 262144, 4194304입니다. 13과 100, 1000은 2의 거듭제곱과 벡터 폭에서 벗어난 크기입니다. `-1000-x`는 16 MiB와 4194304 원소 아래의 모든 크기에 있습니다. 크기와 seed는 0 워드의 volatile 읽기와 합쳐져 실행 시점에 도착하고, 입력은 work의 첫 실행이 seed로 만든 블록에 있으며, 모든 work는 답을 benchmarker에 돌려줍니다. 순수 커널의 천 번 실행은 앞 실행의 답을 다음 실행이 읽도록 이어집니다.
 
 `#[export]`는 work 이름을 kebab-case로 게시하므로, 소스의 `name`과 시나리오 목록의 이름이 그대로 일치합니다. 모든 결과는 `black_box`를 지나므로 각 엔진이 같은 단계를 수행합니다.
 

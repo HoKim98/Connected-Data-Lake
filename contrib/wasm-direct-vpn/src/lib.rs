@@ -7,6 +7,8 @@ mod consts;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod stun;
 #[cfg(windows)]
 mod windows;
@@ -19,6 +21,7 @@ pub use stun::{Observation, observe};
 
 type Native = cfg_select! {
     target_os = "linux" => linux::Interface,
+    target_os = "macos" => macos::Interface,
     windows => windows::Interface,
     _ => (),
 };
@@ -116,8 +119,20 @@ impl Tunnel {
                 })
             }
             target_os = "macos" => {
-                let _ = (name, private_key, port, address, options, library);
-                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
+                let _ = (name, library);
+                let (native, public_key, port) = macos::Interface::open(
+                    private_key,
+                    port,
+                    address,
+                    options,
+                )
+                .await?;
+                Ok(Self {
+                    native,
+                    public_key,
+                    port,
+                    address,
+                })
             }
         }
     }
@@ -126,15 +141,11 @@ impl Tunnel {
     // 고성능 VPN 을 뚫어 사용하라고 했다. VPN 홀펀칭 외 목적의 중계란 없다."
     pub async fn connect(&self, peer: &Peer, options: Options) -> Result<()> {
         cfg_select! {
-            target_os = "linux" => {
+            any(target_os = "linux", target_os = "macos") => {
                 self.native.connect(peer, options).await
             }
             windows => {
                 self.native.connect(peer, options)
-            }
-            target_os = "macos" => {
-                let _ = (peer, options);
-                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
             }
         }
     }
@@ -162,15 +173,11 @@ impl Tunnel {
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     pub async fn configure(&self, mtu: u32) -> Result<()> {
         cfg_select! {
-            target_os = "linux" => {
+            any(target_os = "linux", target_os = "macos") => {
                 self.native.configure(mtu).await
             }
             windows => {
                 self.native.configure(mtu)
-            }
-            target_os = "macos" => {
-                let _ = mtu;
-                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
             }
         }
     }
@@ -184,15 +191,11 @@ impl Tunnel {
         options: Options,
     ) -> Result<()> {
         cfg_select! {
-            target_os = "linux" => {
+            any(target_os = "linux", target_os = "macos") => {
                 self.native.configure_peer(public_key, options).await
             }
             windows => {
                 self.native.configure_peer(public_key, options)
-            }
-            target_os = "macos" => {
-                let _ = (public_key, options);
-                Err(wasm_direct_core::error::ErrorKind::Unsupported.into())
             }
         }
     }
@@ -211,14 +214,11 @@ impl Tunnel {
 
     pub async fn close(self) -> Result<()> {
         cfg_select! {
-            target_os = "linux" => {
+            any(target_os = "linux", target_os = "macos") => {
                 self.native.close().await
             }
             windows => {
                 drop(self);
-                Ok(())
-            }
-            target_os = "macos" => {
                 Ok(())
             }
         }

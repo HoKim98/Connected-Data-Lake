@@ -33,36 +33,15 @@ impl<const WIDTH: usize, const HIDDEN: usize> SwiGlu<'_, WIDTH, HIDDEN> {
             MatrixView::<ONE, HIDDEN, _>::new(gate, &[ONE, HIDDEN])?;
         let mut expanded =
             MatrixView::<ONE, HIDDEN, _>::new(up, &[ONE, HIDDEN])?;
-        Matmul::<TILE>::typed(
-            &input,
-            &self.gate,
-            &mut gated,
-            F32_ZERO,
-            |a, b| a * b,
-            |a, b| a + b,
-        )?;
-        Matmul::<TILE>::typed(
-            &input,
-            &self.up,
-            &mut expanded,
-            F32_ZERO,
-            |a, b| a * b,
-            |a, b| a + b,
-        )?;
+        Matmul::<TILE>::product(&input, &self.gate, &mut gated)?;
+        Matmul::<TILE>::product(&input, &self.up, &mut expanded)?;
         for index in crate::math::consts::ZERO..HIDDEN {
             *gated.get_linear_mut(index)? =
                 silu(*gated.get_linear(index)?) * expanded.get_linear(index)?;
         }
         let mut output =
             MatrixView::<ONE, WIDTH, _>::new(output, &[ONE, WIDTH])?;
-        Matmul::<TILE>::typed(
-            &gated,
-            &self.down,
-            &mut output,
-            F32_ZERO,
-            |a, b| a * b,
-            |a, b| a + b,
-        )
+        Matmul::<TILE>::product(&gated, &self.down, &mut output)
     }
 }
 
@@ -90,14 +69,7 @@ pub fn classify<
     let mut logits = [F32_ZERO; CLASSES];
     let mut output =
         MatrixView::<ONE, CLASSES, _>::new(&mut logits, &[ONE, CLASSES])?;
-    Matmul::<TILE>::typed(
-        &residual,
-        &head,
-        &mut output,
-        F32_ZERO,
-        |a, b| a * b,
-        |a, b| a + b,
-    )?;
+    Matmul::<TILE>::product(&residual, &head, &mut output)?;
     Some(logits)
 }
 

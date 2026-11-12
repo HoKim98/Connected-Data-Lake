@@ -19,3 +19,6 @@ esac
 if ! /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
     /bin/launchctl bootstrap system "$CDL_PLIST"
 fi
+CDL_CONSOLE_USER=$(/usr/bin/stat -f %u /dev/console)
+/bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/open \
+    'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles'

@@ -28,7 +28,7 @@ use crate::{
 
 use self::meter::Meter;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux;
 mod lookup;
 mod meter;
@@ -142,7 +142,7 @@ async fn settle<'a, T>(
             // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
             // Keep the native receive and its eDMA slot alive through CQ.
             cfg_select! {
-                target_os = "linux" => {
+                any(target_os = "linux", target_os = "macos") => {
                     linux::interrupt(socket);
                     let _ = work.await;
                 }
@@ -229,7 +229,7 @@ async fn connect_halting(
             // 통해서만 가능하고, 예외는 없다."
             // The connect owner consumes both connect and close completions.
             cfg_select! {
-                target_os = "linux" => {
+                any(target_os = "linux", target_os = "macos") => {
                     if let Ok(socket) = connect.await {
                         socket.close().await?;
                     }

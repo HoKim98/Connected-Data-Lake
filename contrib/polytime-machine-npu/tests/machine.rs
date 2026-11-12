@@ -1,7 +1,7 @@
 #![allow(clippy::as_conversions)]
 
 use ::polyasm_plugin_math::__exp_f32;
-use ::polyasm_plugin_matrix::{__gemm_f32, Shape};
+use ::polyasm_plugin_matrix::{__gemm_f32, __sum_f32, Shape};
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
     backend::{Backend, Compile},
@@ -674,6 +674,11 @@ fn test_machine_extensions() {
         ("math.exp_f32", vec![reg(0, Type::F32)], vec![Type::F32]),
         ("matrix.gemm_f32", (0..7).map(address).collect(), Vec::new()),
         ("vector.i8x16_add", Vec::new(), vec![Type::I32]),
+        (
+            "matrix.sum_f32",
+            (0..2).map(address).collect(),
+            vec![Type::F32],
+        ),
     ];
     let records = functions.map(|(function, parameters, results)| {
         let (namespace, name) = function.split_once('.').unwrap();
@@ -704,7 +709,8 @@ fn test_machine_extensions() {
     // each engine writes the slices, its register plan, a `LOADSFR`, an
     // `EXEC` and its `WAIT`; the fallback body writes zero rows
     let sizes: Vec<_> = laid.iter().map(|each| each.unwrap().1).collect();
-    assert_eq!(sizes, [8 + 4 * 5 + 8 * 5, 8 + 4 * 11 + 8 * 17, 0]);
+    let sum = 8 + 4 * 6 + 8 * 7;
+    assert_eq!(sizes, [8 + 4 * 5 + 8 * 5, 8 + 4 * 11 + 8 * 17, 0, sum]);
     let mut answer = [Value::F32(0)];
     let x = Value::F32(1.25_f32.to_bits());
     machine.enter(0, &[x], &mut answer).unwrap();
@@ -726,4 +732,9 @@ fn test_machine_extensions() {
     let mut answer = [Value::I32(0)];
     machine.enter(2, &[], &mut answer).unwrap();
     assert_eq!(answer, [Value::I32(7)]);
+    let mut answer = [Value::F32(0)];
+    machine
+        .enter(3, &[64, 6].map(Value::I32), &mut answer)
+        .unwrap();
+    assert_eq!(answer, [Value::F32(__sum_f32(&a).to_bits())]);
 }

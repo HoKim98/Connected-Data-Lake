@@ -30,6 +30,7 @@ pub(super) enum Command {
     Read(User, String, TypedTx<Value>),
     Credential(String, Option<String>, TypedTx<Option<String>>),
     Execute(User, String, String, Vec<u8>, TypedTx<Result<Value>>),
+    Label(User, String, String, TypedTx<Result<Value>>),
     Published(String, Result<Value>),
     #[cfg(feature = "accounts")]
     Catalog(User, String, Result<Vec<ControllerInfo>>),
@@ -103,10 +104,30 @@ impl Workspace {
                 None
             }}
         };
-        self.request(|reply| {
-            Command::Credential(subject.into(), credential, reply)
+        let stored = self
+            .request(|reply| {
+                Command::Credential(subject.into(), credential, reply)
+            })
+            .await?;
+        // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+        // 제어가 즉각 가능하게 한다."
+        // A retained browser bearer serves until its expiry; afterwards the
+        // account's relay binding and minted peer tokens carry the request.
+        Ok(cfg_select! {
+            feature = "accounts" => {{
+                let now = builtins::clock::wall_clock_now().await?.as_second();
+                stored.filter(|bearer| {
+                    wasm_direct_console::oidc::claims(bearer).is_ok_and(
+                        |claims| {
+                            claims["exp"]
+                                .as_i64()
+                                .is_some_and(|expiry| expiry > now)
+                        },
+                    )
+                })
+            }}
+            _ => stored,
         })
-        .await
     }
 
     // 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
@@ -126,6 +147,20 @@ impl Workspace {
                 body.into(),
                 reply,
             )
+        })
+        .await?
+    }
+
+    // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+    // stateless frontend 일 뿐이다."
+    pub async fn label(
+        &self,
+        user: &User,
+        id: &str,
+        label: &str,
+    ) -> Result<Value> {
+        self.request(|reply| {
+            Command::Label(user.clone(), id.into(), label.into(), reply)
         })
         .await?
     }
@@ -417,14 +452,19 @@ pub(super) async fn run(
             let document = document.unwrap_or_default();
             #[cfg(feature = "accounts")]
             let mut catalog = BTreeMap::new();
+            // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은
+            // stateless frontend 일 뿐이다."
+            // A held label alone names this controller; collected
+            // controllers carry their info into the catalog.
             #[cfg(feature = "accounts")]
-            for controller in document["controllers"]
+            for info in document["controllers"]
                 .as_object()
                 .into_iter()
                 .flat_map(|items| items.values())
+                .filter_map(|controller| controller.get("info"))
             {
                 let info: ControllerInfo =
-                    serde_json::from_value(controller["info"].clone())?;
+                    serde_json::from_value(info.clone())?;
                 catalog.insert(info.id.clone(), info);
             }
             entries.insert(
@@ -449,6 +489,23 @@ pub(super) async fn run(
                         &body,
                     )
                     .await;
+                    retiring.complete(reply, result);
+                }
+                // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
+                // 콘솔은 stateless frontend 일 뿐이다."
+                Command::Label(user, id, label, reply) => {
+                    let entry = entries.entry(user.sub.clone()).or_default();
+                    if entry.document.is_null() {
+                        entry.document = serde_json::to_value(Document {
+                            owner: user.sub.clone(),
+                            ..Document::default()
+                        })?;
+                    }
+                    entry.document["controllers"][&id]["label"] =
+                        label.clone().into();
+                    let result = publish(&state, &user, &entry.document)
+                        .await
+                        .map(|()| json!({"label":label}));
                     retiring.complete(reply, result);
                 }
                 Command::Read(user, token, reply) => {
@@ -538,13 +595,21 @@ pub(super) async fn run(
                     // Each completed HTTP sample advances only its own
                     // controller; discovery and other peers keep their tasks.
                     match result {
-                        Ok(controller) => {
+                        Ok(mut controller) => {
                             if entry.document.is_null() {
                                 entry.document =
                                     serde_json::to_value(Document {
                                         owner: user.sub.clone(),
                                         ..Document::default()
                                     })?;
+                            }
+                            // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가
+                            // 맡으며, 콘솔은 stateless frontend 일 뿐이다."
+                            if let Some(label) = entry.document["controllers"]
+                                [&id]["label"]
+                                .as_str()
+                            {
+                                controller.label = label.into();
                             }
                             entry.document["controllers"][&id] =
                                 serde_json::to_value(controller)?;

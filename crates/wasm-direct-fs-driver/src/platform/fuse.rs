@@ -1,6 +1,9 @@
 //! Shared FUSE request dispatcher; platform transports retain native mount
 //! ownership.
-use crate::filesystem::{Filesystem, Metadata};
+use crate::{
+    consts::BACKGROUND,
+    filesystem::{Filesystem, Metadata},
+};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -45,9 +48,6 @@ fn put32(bytes: &mut [u8], at: usize, value: u32) {
 fn put64(bytes: &mut [u8], at: usize, value: u64) {
     bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
 }
-
-// 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
-pub(super) const BACKGROUND: usize = 32;
 
 pub(super) struct Session {
     darwin: bool,

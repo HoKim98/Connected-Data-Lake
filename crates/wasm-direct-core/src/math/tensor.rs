@@ -49,6 +49,67 @@ pub type Tile<const R: usize, const N: usize, T, S = Dynamic<R>> =
 pub type Cube<const N: usize, T, B> =
     Tensor<CUBE_RANK, T, B, Hypercube<Static<N>>>;
 
+/// One element type the product of the matrix extension set carries.
+pub trait Product:
+    Copy + Default + Add<Output = Self> + Mul<Output = Self>
+{
+    /// Answers the sum of the products of each pair of elements of `a` and
+    /// `b` with the dot product of the matrix extension set.
+    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    fn dot(a: &[Self], b: &[Self]) -> Self;
+
+    /// Writes the product of `a` and `b` over `shape` into `c` with the
+    /// product of the matrix extension set.
+    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    fn gemm(
+        shape: polyasm_plugin_matrix::Shape,
+        a: &[Self],
+        b: &[Self],
+        c: &mut [Self],
+    );
+
+    /// Answers the sum of the elements of `a` with the sum of the matrix
+    /// extension set.
+    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    fn sum(a: &[Self]) -> Self;
+}
+
+/// Declares each element type of the matrix extension set a [`Product`],
+/// and on PolyASM the dot product, the product and the sum of the set over
+/// it.
+macro_rules! products {
+    ($($ty:ident => $dot:ident, $gemm:ident, $sum:ident;)+) => {$(
+        impl Product for $ty {
+            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            fn dot(a: &[Self], b: &[Self]) -> Self {
+                polyasm_plugin_matrix::$dot(a, b)
+            }
+
+            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            fn gemm(
+                shape: polyasm_plugin_matrix::Shape,
+                a: &[Self],
+                b: &[Self],
+                c: &mut [Self],
+            ) {
+                polyasm_plugin_matrix::$gemm(shape, a, b, c);
+            }
+
+            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            fn sum(a: &[Self]) -> Self {
+                polyasm_plugin_matrix::$sum(a)
+            }
+        }
+    )+};
+}
+
+products! {
+    i32 => __dot_i32, __gemm_i32, __sum_i32;
+    i64 => __dot_i64, __gemm_i64, __sum_i64;
+    f32 => __dot_f32, __gemm_f32, __sum_f32;
+    f64 => __dot_f64, __gemm_f64, __sum_f64;
+}
+
 /// Matrix multiplication specialized once for a const tile edge.
 #[derive(Copy, Clone, Debug)]
 pub struct Matmul<const TILE: usize = TILE_EDGE>;
@@ -116,6 +177,58 @@ impl<const TILE: usize> Matmul<TILE> {
         G: FnMut(V, V) -> V,
     {
         Self::apply(left, right, output, identity, multiply, add)
+    }
+
+    /// Carries the product `(M,K) × (K,N) → (M,N)` of one element type of
+    /// the matrix extension set as `typed` carries it with `*` and `+`. On
+    /// PolyASM, rows of unit column stride go to the product of the matrix
+    /// extension set, whose sums keep the same order.
+    #[inline]
+    pub fn product<T, A, B, C, M, K, N>(
+        left: &Tensor<MATRIX_RANK, T, A, Matrix<M, K>>,
+        right: &Tensor<MATRIX_RANK, T, B, Matrix<K, N>>,
+        output: &mut Tensor<MATRIX_RANK, T, C, Matrix<M, N>>,
+    ) -> Option<()>
+    where
+        T: Product,
+        A: AsRef<[T]>,
+        B: AsRef<[T]>,
+        C: AsRef<[T]> + AsMut<[T]>,
+        M: Dimension,
+        K: Dimension,
+        N: Dimension,
+    {
+        cfg_select! {
+            all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") =>
+            {
+                let [m, k] = left.dimensions;
+                let n = right.dimensions[ONE];
+                let strides = [left.strides, right.strides, output.strides];
+                if TILE == ZERO
+                    || left.rank != MATRIX_RANK
+                    || right.rank != MATRIX_RANK
+                    || output.rank != MATRIX_RANK
+                    || right.dimensions[ZERO] != k
+                    || output.dimensions() != [m, n]
+                {
+                    return None;
+                }
+                if strides.iter().all(|stride| stride[ONE] == ONE) {
+                    let shape = polyasm_plugin_matrix::Shape {
+                        rows: m,
+                        columns: n,
+                        depth: k,
+                        strides: strides.map(|stride| stride[ZERO]),
+                    };
+                    let (a, b) = (left.as_slice(), right.as_slice());
+                    let c = output.storage.as_mut();
+                    T::gemm(shape, a, b, c);
+                    return Some(());
+                }
+            }
+            _ => {}
+        }
+        Self::typed(left, right, output, T::default(), |a, b| *a * *b, T::add)
     }
 }
 
@@ -558,4 +671,63 @@ where
         });
     }
     result
+}
+
+/// Carries the dot product of one element type of the matrix extension set
+/// as [`dot`] carries it. On PolyASM, two contiguous operands go to the dot
+/// product of the matrix extension set, whose sum joins `initial`.
+#[inline]
+pub fn product<const R: usize, T, A, B, S, O>(
+    left: &Tensor<R, T, A, S>,
+    right: &Tensor<R, T, B, O>,
+    initial: Option<T>,
+) -> Option<T>
+where
+    T: Product,
+    A: AsRef<[T]>,
+    B: AsRef<[T]>,
+    S: Shape<R>,
+    O: Shape<R>,
+{
+    cfg_select! {
+        all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") => {
+            let flat = [left.len];
+            if left.len != ZERO
+                && left.dimensions() == right.dimensions()
+                && let Some(a) = left.reshape::<R, Dynamic<R>>(&flat)
+                && let Some(b) = right.reshape::<R, Dynamic<R>>(&flat)
+            {
+                let sum = T::dot(a.as_slice(), b.as_slice());
+                return Some(initial.map_or(sum, |value| value + sum));
+            }
+        }
+        _ => {}
+    }
+    dot(left, right, initial)
+}
+
+/// Carries the sum of the elements of one element type of the matrix
+/// extension set as [`Tensor::fold`] carries it with `+`. On PolyASM, the
+/// storage of a nonempty tensor, which holds each of its elements once, goes
+/// to the sum of the matrix extension set, whose sum joins `initial`.
+#[inline]
+pub fn sum<const R: usize, T, B, S>(
+    tensor: &Tensor<R, T, B, S>,
+    initial: Option<T>,
+) -> Option<T>
+where
+    T: Product,
+    B: AsRef<[T]>,
+    S: Shape<R>,
+{
+    cfg_select! {
+        all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") => {
+            if tensor.len != ZERO {
+                let sum = T::sum(tensor.as_slice());
+                return Some(initial.map_or(sum, |value| value + sum));
+            }
+        }
+        _ => {}
+    }
+    tensor.fold(initial, T::add)
 }

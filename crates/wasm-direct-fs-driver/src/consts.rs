@@ -1,6 +1,9 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
 pub(crate) const INLINE_BYTES: usize = 4096;
 pub(crate) const WRITE_PART: usize = 1 << 20;
+// 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const BACKGROUND: usize = 32;
 #[cfg(target_os = "linux")]
 pub(crate) const FUSE_DEVICE: &str = "/dev/fuse";
 #[cfg(target_os = "linux")]

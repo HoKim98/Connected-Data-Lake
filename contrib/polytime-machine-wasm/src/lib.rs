@@ -8,13 +8,13 @@
 //! to it, and a transfer to an earlier label enters a loop that dispatches on
 //! the segment of that label. `MemoryCopy` and `MemoryFill` take the bulk
 //! instructions of linear memory, and the record of a function of the matrix
-//! set takes its engine: the dot product sums in order, and `axpy` and the
-//! product of two matrices take vectors of 128 bits where their turns stay
-//! apart, each cell summing its depth in order, so every engine answers what
-//! the fallback body answers; a product traps where its shape reaches past
-//! its slices. The record of a function of the vector set that takes the
-//! lanes of its vectors and answers the lanes of one takes the instruction
-//! of 128 bits of its name over the vectors of those lanes.
+//! set takes its engine: the dot product and the sum run in order, and `axpy`
+//! and the product of two matrices take vectors of 128 bits where their turns
+//! stay apart, each cell summing its depth in order, so every engine answers
+//! what the fallback body answers; a product traps where its shape reaches past
+//! its slices. The record of a function of the vector set that takes the lanes
+//! of its vectors and answers the lanes of one takes the instruction of 128
+//! bits of its name over the vectors of those lanes.
 //!
 //! The module imports its environment: function 0 `polytime.absent`, which
 //! the body of each record outside the machine calls; each import of the

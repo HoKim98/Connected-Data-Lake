@@ -422,15 +422,19 @@ impl Emitter for WasmMachine {
             Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
             Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
             Some(matrix::Name::GemmI32) => self.gemm(Type::I32, operands),
+            Some(matrix::Name::SumI32) => self.sum(Type::I32, operands),
             Some(matrix::Name::DotI64) => self.dot(Type::I64, operands),
             Some(matrix::Name::AxpyI64) => self.axpy(Type::I64, operands),
             Some(matrix::Name::GemmI64) => self.gemm(Type::I64, operands),
+            Some(matrix::Name::SumI64) => self.sum(Type::I64, operands),
             Some(matrix::Name::DotF32) => self.dot(Type::F32, operands),
             Some(matrix::Name::AxpyF32) => self.axpy(Type::F32, operands),
             Some(matrix::Name::GemmF32) => self.gemm(Type::F32, operands),
+            Some(matrix::Name::SumF32) => self.sum(Type::F32, operands),
             Some(matrix::Name::DotF64) => self.dot(Type::F64, operands),
             Some(matrix::Name::AxpyF64) => self.axpy(Type::F64, operands),
             Some(matrix::Name::GemmF64) => self.gemm(Type::F64, operands),
+            Some(matrix::Name::SumF64) => self.sum(Type::F64, operands),
             None => {
                 let Extension { namespace, name } = extension;
                 bail!(
@@ -659,6 +663,27 @@ impl WasmMachine {
             })
         })?;
         self.emit_return(&[])
+    }
+
+    /// Writes the engine of the sum of the slice of `operands` over `ty`
+    /// elements, summing the elements in order as the fallback body does.
+    fn sum(&mut self, ty: Type, operands: &[Register]) -> Result<()> {
+        let [a, count] = self::operands(operands)?;
+        let to = self.register(ty);
+        self.literal(ty, 0);
+        self.set(to);
+        let [x, left] = [a, count].map(|r| self.copy(r));
+        let size = self.constant(u64::from(ty.bytes().count()));
+        self.turns(left, 1, &[(x, size)], |machine| {
+            let [_, add] = PRODUCTS[ordinal(ty)];
+            machine.get(to);
+            machine.at(LOCAL_GET, x);
+            machine.element(ty, false)?;
+            machine.put(&[add]);
+            machine.set(to);
+            Ok(())
+        })?;
+        self.emit_return(&[to])
     }
 
     /// Answers a fresh local of the address type holding the lesser of the

@@ -1,5 +1,6 @@
-//! The matrix extension instruction set of PolyASM: the dot product, `axpy` and
-//! the product of two matrices over `i32`, `i64`, `f32` and `f64` elements.
+//! The matrix extension instruction set of PolyASM: the dot product, `axpy`,
+//! the product of two matrices and the sum over `i32`, `i64`, `f32` and `f64`
+//! elements.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -40,6 +41,7 @@ macro_rules! matrix {
                 ${concat(Dot, $Ty)},
                 ${concat(Axpy, $Ty)},
                 ${concat(Gemm, $Ty)},
+                ${concat(Sum, $Ty)},
             )+
         }
 
@@ -59,6 +61,9 @@ macro_rules! matrix {
                         concat!("gemm_", stringify!($ty)) => {
                             Ok(Self::${concat(Gemm, $Ty)})
                         }
+                        concat!("sum_", stringify!($ty)) => {
+                            Ok(Self::${concat(Sum, $Ty)})
+                        }
                     )+
                     _ => Err(()),
                 }
@@ -68,6 +73,7 @@ macro_rules! matrix {
         $(
             /// Answers the sum of the products of each pair of elements of
             /// `a` and `b`.
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(matrix, ${concat(dot_, $ty)})]
             pub extern "polyasm" fn ${concat(__dot_, $ty)}(
                 a: &[$ty],
@@ -79,6 +85,7 @@ macro_rules! matrix {
 
             /// Adds `alpha` times each element of `x` into the element of `y`
             /// at its place.
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(matrix, ${concat(axpy_, $ty)})]
             pub extern "polyasm" fn ${concat(__axpy_, $ty)}(
                 alpha: $ty,
@@ -91,6 +98,7 @@ macro_rules! matrix {
             }
 
             /// Writes the product `a · b` of the extents `shape` into `c`.
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(matrix, ${concat(gemm_, $ty)})]
             pub extern "polyasm" fn ${concat(__gemm_, $ty)}(
                 shape: Shape,
@@ -109,6 +117,13 @@ macro_rules! matrix {
                             });
                     }
                 }
+            }
+
+            /// Answers the sum of the elements of `a`.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(matrix, ${concat(sum_, $ty)})]
+            pub extern "polyasm" fn ${concat(__sum_, $ty)}(a: &[$ty]) -> $ty {
+                a.iter().fold(<$ty>::default(), |sum, &x| $add(sum, x))
             }
         )+
     };

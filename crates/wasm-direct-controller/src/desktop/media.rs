@@ -106,4 +106,52 @@ impl Stream {
         self.bytes.drain(..offset);
         Ok(output)
     }
+
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로"
+    // One shared capture hands whole GDP buffers to each joined session.
+    // Each session parser starts at a key access unit with its own origin.
+    #[cfg(target_os = "macos")]
+    pub fn split(&mut self, bytes: &[u8]) -> Result<Vec<(bool, Vec<u8>)>> {
+        if self.bytes.len().saturating_add(bytes.len())
+            > MAX_FRAME + VIDEO_RECEIVE_BYTES + MEDIA_HEADER
+        {
+            bail!(InvalidData, "encoded stream exceeds its buffer limit");
+        }
+        self.bytes.extend_from_slice(bytes);
+        let mut output = Vec::new();
+        let mut offset = 0;
+        while self.bytes.len() - offset >= MEDIA_HEADER {
+            let header = &self.bytes[offset..offset + MEDIA_HEADER];
+            let kind = u16::from_be_bytes([header[4], header[5]]);
+            let size = u32::from_be_bytes(
+                header[6..10]
+                    .try_into()
+                    .map_err(|_| ErrorKind::InvalidData)?,
+            ) as usize;
+            if size > MAX_FRAME - desktop::HEADER {
+                bail!(InvalidData, "encoded access unit exceeds 8 MiB");
+            }
+            if self.bytes.len() - offset < MEDIA_HEADER + size {
+                break;
+            }
+            let timestamp = u64::from_be_bytes(
+                header[10..18]
+                    .try_into()
+                    .map_err(|_| ErrorKind::InvalidData)?,
+            );
+            let flags = u16::from_be_bytes([header[42], header[43]]);
+            let key = kind == 1
+                && size > 0
+                && timestamp != u64::MAX
+                && flags & MEDIA_DELTA_UNIT == 0;
+            output.push((
+                key,
+                self.bytes[offset..offset + MEDIA_HEADER + size].to_vec(),
+            ));
+            offset += MEDIA_HEADER + size;
+        }
+        self.bytes.drain(..offset);
+        Ok(output)
+    }
 }

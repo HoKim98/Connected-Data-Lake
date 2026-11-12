@@ -380,6 +380,16 @@ impl PolytimeTemplate {
             };
             runtime.run(&inner.source, &mut [&mut machine])?;
             self::seated(&fleet, instance);
+            // The compiles of the native code and of the instance leave their
+            // pages with the allocator; the host takes them back, so the
+            // kernel walks the pages a run holds alone.
+            cfg_select! {
+                all(target_env = "gnu", target_os = "linux") => {
+                    // SAFETY: the trim releases free pages of the allocator.
+                    unsafe { ::libc::malloc_trim(0) };
+                }
+                _ => {}
+            }
         }
         let base = machine.memory().as_mut_ptr();
         let Symbol { namespace, name } = &self.symbol;

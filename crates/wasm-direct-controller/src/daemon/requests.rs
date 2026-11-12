@@ -335,6 +335,29 @@ pub(super) async fn run(
     loop {
         retiring.reap().await;
         match commands.rx.next().await {
+            // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\"
+            // 을 순서대로 두어야 한다."
+            // After Close, each new submission completes at once through its
+            // own reply, so admitted operations alone decide the close.
+            Ok(Command::Execute(_, reply)) if close.is_some() => {
+                retiring.push(async move {
+                    complete(reply, Err(ErrorKind::Interrupted.into())).await;
+                    Ok(())
+                });
+            }
+            Ok(Command::Remote { reply, .. }) if close.is_some() => {
+                retiring.push(async move {
+                    complete(reply, Err(ErrorKind::Interrupted.into())).await;
+                    Ok(())
+                });
+            }
+            #[cfg(feature = "lifecycle")]
+            Ok(Command::Browser { reply, .. }) if close.is_some() => {
+                retiring.push(async move {
+                    complete(reply, Err(ErrorKind::Interrupted.into())).await;
+                    Ok(())
+                });
+            }
             Ok(Command::Execute(operation, reply)) => {
                 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
                 // 구성해 처리해야 한다."

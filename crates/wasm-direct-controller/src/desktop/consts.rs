@@ -3,6 +3,10 @@
 // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다.
 // 서브시스템 등 gated 된 mod 는 mod 별로 consts.rs 를 운용한다."
 pub(super) const EXPORT_REQUESTS: i32 = 64;
+#[cfg(target_os = "macos")]
+pub(super) const FEED_REQUESTS: i32 = 64;
+#[cfg(target_os = "macos")]
+pub(super) const FEED_SESSION_MESSAGES: i32 = 64;
 pub(super) const HTTP_REQUESTS: i32 = 64;
 pub(super) const SESSION_REQUESTS: i32 = 64;
 pub(super) const CONTROL_REQUESTS: i32 = 8;
@@ -18,6 +22,10 @@ pub(super) const INPUT_RETIREMENT: &str = "desktop input retirement";
 pub(super) const INPUT_REQUESTS: i32 = 64;
 #[cfg(target_os = "linux")]
 pub(super) const DESKTOP_INPUTS: &str = "data-pond-desktop";
+#[cfg(target_os = "macos")]
+pub(super) const LAUNCHCTL: &str = "/bin/launchctl";
+#[cfg(target_os = "macos")]
+pub(super) const LAUNCHCTL_ASUSER: &str = "asuser";
 #[cfg(target_os = "linux")]
 pub(super) const ENV_CURRENT_DESKTOP: &str = "XDG_CURRENT_DESKTOP";
 pub(super) const CLIPBOARD_REQUESTS: i32 = 8;

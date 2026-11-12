@@ -118,11 +118,16 @@ impl Signal {
     // unmount and exit and mount::release frees its process handle over core
     // eDMA, and the released volume lands in the ledger, before the resident
     // tasks, HTTP owners and the ledger close.
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // Each stop owner serves its request as one counted request, so the
+    // cancellation owners of served requests return their count on answer and
+    // the resident close holds its own count from the HTTP owner onward.
     pub async fn request(&self) -> Result<bool> {
         #[cfg(unix)]
         self.legacy
             .store(true, core::sync::atomic::Ordering::Release);
-        self.submit(|reply| Command::Request(Some(reply))).await
+        crate::http::request(self.submit(|reply| Command::Request(Some(reply))))
+            .await
     }
 
     pub async fn close(&self) -> Result<()> {

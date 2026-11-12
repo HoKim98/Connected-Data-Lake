@@ -69,7 +69,7 @@ impl ClipboardWatch {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
     fn CGEventCreate(source: Object) -> Object;
     fn CGEventGetLocation(event: Object) -> Point;
     fn CGEventSetIntegerValueField(event: Object, field: u32, value: i64);
@@ -164,12 +164,9 @@ pub struct Input {
 
 impl Input {
     pub fn new() -> Result<Self> {
-        if !unsafe { CGPreflightPostEventAccess() } {
-            bail!(
-                PermissionDenied,
-                "enable controller access in macOS Accessibility settings"
-            );
-        }
+        // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다."
+        // The request lists the controller in the Accessibility pane.
+        unsafe { CGRequestPostEventAccess() };
         Ok(Self {
             point: Point { x: 0.0, y: 0.0 },
             buttons: 0,

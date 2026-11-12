@@ -27,8 +27,6 @@ enum Command {
     Attach(u64, Reply<bool>),
     #[cfg(windows)]
     Detach(u64, Reply<()>),
-    #[cfg(windows)]
-    Socket(Option<RawFd>, Reply<()>),
     Close(Reply<()>),
 }
 
@@ -121,11 +119,6 @@ impl Signal {
         self.request(|reply| Command::Detach(process, reply)).await
     }
 
-    #[cfg(windows)]
-    pub(super) async fn socket(&self, socket: Option<RawFd>) -> Result<()> {
-        self.request(|reply| Command::Socket(socket, reply)).await
-    }
-
     pub(super) async fn close(&self) -> Result<()> {
         self.request(Command::Close).await
     }
@@ -144,8 +137,6 @@ async fn run(
     let mut retiring = crate::task::Retiring::new();
     #[cfg(windows)]
     let mut children = BTreeSet::new();
-    #[cfg(windows)]
-    let mut socket = None;
     let answer: Result<()> = loop {
         retiring.reap().await;
         match commands.rx.next().await {
@@ -161,13 +152,10 @@ async fn run(
                 stopped = true;
                 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
                 // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-                // The stop owner interrupts the transport and producers.
+                // The stop owner interrupts the producers.
                 // Capture joins retain every pending eDMA buffer and handle.
                 let result = cfg_select! {
                     windows => {{
-                        if let Some(socket) = socket {
-                            crate::http::shutdown(socket);
-                        }
                         let mut result = Ok(());
                         for process in &children {
                             result =
@@ -198,17 +186,6 @@ async fn run(
             #[cfg(windows)]
             Ok(Command::Detach(process, reply)) => {
                 children.remove(&process);
-                retiring.push(async move {
-                    complete(reply, Ok(())).await;
-                    Ok(())
-                });
-            }
-            #[cfg(windows)]
-            Ok(Command::Socket(value, reply)) => {
-                socket = value;
-                if stopped && let Some(socket) = socket {
-                    crate::http::shutdown(socket);
-                }
                 retiring.push(async move {
                     complete(reply, Ok(())).await;
                     Ok(())

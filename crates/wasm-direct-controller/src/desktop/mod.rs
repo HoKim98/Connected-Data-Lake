@@ -238,7 +238,6 @@ async fn process(
     name: &str,
     stop: &control::Signal,
 ) -> Result<Option<u64>> {
-    let args = gstreamer::arguments(program, args).await?;
     if stopping(settings, stop).await? {
         return Ok(None);
     }
@@ -279,14 +278,59 @@ async fn process(
                 .join("proc")
                 .join(format!("desktop-{name}.out"));
             let err = out.with_extension("err");
-            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+            let command = cfg_select! {
+                target_os = "macos" => {{
+                    #[link(name = "SystemConfiguration", kind = "framework")]
+                    unsafe extern "C" {
+                        fn SCDynamicStoreCopyConsoleUser(
+                            store: *const core::ffi::c_void,
+                            uid: *mut u32,
+                            gid: *mut u32,
+                        ) -> *const core::ffi::c_void;
+                    }
+                    #[link(name = "CoreFoundation", kind = "framework")]
+                    unsafe extern "C" {
+                        fn CFRelease(value: *const core::ffi::c_void);
+                    }
+                    let mut uid = 0;
+                    let user = unsafe {
+                        SCDynamicStoreCopyConsoleUser(
+                            core::ptr::null(),
+                            &mut uid,
+                            core::ptr::null_mut(),
+                        )
+                    };
+                    if !user.is_null() {
+                        unsafe { CFRelease(user) };
+                    }
+                    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두
+                    // 즉각 반응하고"
+                    // launchctl asuser joins the console user's bootstrap and
+                    // audit session in place, so the capture reads the screen
+                    // that user sees while the controller stays responsible.
+                    [
+                        String::from(consts::LAUNCHCTL),
+                        String::from(consts::LAUNCHCTL_ASUSER),
+                        uid.to_string(),
+                        String::from(program),
+                    ]
+                    .into_iter()
+                    .chain(args.iter().cloned())
+                    .collect::<Vec<_>>()
+                }}
+                _ => core::iter::once(String::from(program))
+                    .chain(args.iter().cloned())
+                    .collect::<Vec<_>>(),
+            };
+            let args =
+                command[1..].iter().map(String::as_str).collect::<Vec<_>>();
             // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
             // 없도록 하라."
             // eDMA owns the windowless child directly through its final exit.
             settings
                 .processes
                 .spawn(
-                    program,
+                    &command[0],
                     &args,
                     &settings.state.to_string_lossy(),
                     &out.to_string_lossy(),
@@ -297,16 +341,13 @@ async fn process(
         }
     }
 }
-async fn send_json(
-    sender: &wasm_direct_tls::websocket::Sender<'_>,
-    value: &Value,
-) -> Result<()> {
+async fn send_json(sender: &http::Agent, value: &Value) -> Result<()> {
     sender.send(true, &serde_json::to_vec(value)?).await
 }
 
 struct Video {
     encoder: Encoder,
-    process: u64,
+    process: Option<u64>,
     stream: OwnedFd,
     bytes: Vec<u8>,
 }
@@ -341,9 +382,13 @@ async fn start_video(
         if stopping(settings, stop).await? {
             return Ok(None);
         }
-        let args =
-            capture::video_args(settings, cap, &start.options, &encoder, port)
-                .await?;
+        // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+        // The capture preloads the plugins held in the owner's catalog.
+        let args = gstreamer::preload(
+            &cap.plugins,
+            &capture::video_args(settings, cap, &start.options, &encoder, port)
+                .await?,
+        );
         let Some(process) = process(
             settings,
             program,
@@ -440,7 +485,7 @@ async fn start_video(
             Ok((stream, bytes)) => {
                 return Ok(Some(Video {
                     encoder,
-                    process,
+                    process: Some(process),
                     stream,
                     bytes,
                 }));
@@ -489,12 +534,387 @@ async fn start_video(
     }
     Err(failure)
 }
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core
+// task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를
+// 전용으로 만들어 작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+// 한다."
+// macOS replayd keys a screen capture client by its executable path, so one
+// capture process per monitor serves every session of that monitor.
+#[cfg(target_os = "macos")]
+struct Feed {
+    settings: Settings,
+    program: String,
+    cap: Capabilities,
+    start: Start,
+    encoder: Encoder,
+}
+
+#[cfg(target_os = "macos")]
+enum FeedCommand {
+    Join(u16, wasm_direct_core::pipe::TypedTx<Result<Encoder>>),
+    Bytes(Vec<u8>),
+    Written(u64),
+    Left(u64),
+    Stopped(Result<()>),
+    End,
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core
+// task spawn + pipe2 로"
+// Each joined session owns a writer task and its queue. The feed counts the
+// buffers each writer holds and keeps serving every other session.
+#[cfg(target_os = "macos")]
+struct Joined {
+    id: u64,
+    queue: wasm_direct_core::pipe::TypedTx<
+        Option<Vec<u8>>,
+        wasm_direct_core::fd::RawFd,
+    >,
+    work: crate::task::LocalJoinHandle<
+        wasm_direct_core::pipe::TypedPipe2<Option<Vec<u8>>>,
+    >,
+    pending: i32,
+    started: bool,
+    open: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl Joined {
+    async fn send(&mut self, message: Vec<u8>) {
+        // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+        // A writer behind its viewer skips to the next key access unit.
+        if self.pending + 1 < consts::FEED_SESSION_MESSAGES
+            && self.queue.send(Some(message)).await.is_ok()
+        {
+            self.pending += 1;
+        } else {
+            self.started = false;
+        }
+    }
+
+    async fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            let _ = self.queue.send(None).await;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn leave(joined: Joined) {
+    let pipe = joined.work.busy_join().await;
+    let _ = pipe.rx.close().await;
+    let _ = pipe.tx.close().await;
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// The feed owner holds the capture process, its reader and the joined
+// session sockets. A joined session starts at the held key access unit.
+#[cfg(target_os = "macos")]
+async fn feed(
+    request: alloc::boxed::Box<Feed>,
+    queue: wasm_direct_core::pipe::TypedPipe2<FeedCommand>,
+) -> Result<()> {
+    let Feed {
+        settings,
+        program,
+        cap,
+        start,
+        encoder,
+    } = *request;
+    let (stop, work) =
+        control::Signal::open(settings.diagnostics.clone()).await?;
+    let opened = listener().await;
+    let video = match &opened {
+        Ok((listener, port)) => start_video(
+            &settings, &program, &cap, &start, encoder, listener, *port, &stop,
+        )
+        .await
+        .and_then(|video| video.ok_or_else(|| ErrorKind::Interrupted.into())),
+        Err(error) => Err(error.clone()),
+    };
+    let reader = video.as_ref().ok().map(|video| {
+        let stream = video.stream.as_raw_fd();
+        let commands = queue.tx.detach();
+        crate::task::spawn_local(async move {
+            let result = loop {
+                let mut bytes = Vec::with_capacity(consts::VIDEO_RECEIVE_BYTES);
+                match builtins::socket::recv(
+                    stream,
+                    &mut bytes,
+                    consts::VIDEO_RECEIVE_BYTES as u64,
+                    true,
+                )
+                .await
+                {
+                    Ok(0) => {
+                        break Err(wasm_direct_core::error::error!(
+                            ConnectionAborted,
+                            "video encoder stopped"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(error) => break Err(error),
+                }
+                if let Err(error) =
+                    commands.send(FeedCommand::Bytes(bytes)).await
+                {
+                    break Err(error);
+                }
+            };
+            commands.send(FeedCommand::Stopped(result)).await
+        })
+    });
+    let mut parser = media::Stream::new(wasm_direct_console::desktop::VIDEO);
+    let mut held = Vec::<Vec<u8>>::new();
+    let mut joined = Vec::<Joined>::new();
+    let mut next = 0u64;
+    let mut failure = video.as_ref().err().cloned();
+    let mut first = video.as_ref().map(|video| video.bytes.clone()).ok();
+    let mut reading = reader.is_some();
+    let mut ending = false;
+    let answer = loop {
+        let command = match first.take() {
+            Some(bytes) => FeedCommand::Bytes(bytes),
+            None => match queue.rx.next().await {
+                Ok(command) => command,
+                Err(error) => break Err(error),
+            },
+        };
+        match command {
+            FeedCommand::Join(port, reply) => {
+                let Ok(video) = &video else {
+                    let error = failure
+                        .clone()
+                        .unwrap_or_else(|| ErrorKind::NotConnected.into());
+                    sessions::complete(reply, Err(error)).await;
+                    continue;
+                };
+                if let Some(error) = &failure {
+                    sessions::complete(reply, Err(error.clone())).await;
+                    continue;
+                }
+                match builtins::socket::connect_tcp(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    port,
+                )))
+                .await
+                {
+                    Ok(socket) => {
+                        sessions::complete(reply, Ok(video.encoder.clone()))
+                            .await;
+                        let pipe = match builtins::pipe::pipe2(
+                            consts::FEED_SESSION_MESSAGES,
+                        )
+                        .await
+                        {
+                            Ok(pipe) => pipe,
+                            Err(_) => {
+                                let _ = socket.close().await;
+                                continue;
+                            }
+                        };
+                        let id = next;
+                        next += 1;
+                        let sender = pipe.tx.detach();
+                        let commands = queue.tx.detach();
+                        let work = crate::task::spawn_local(async move {
+                            loop {
+                                let Ok(Some(message)) = pipe.rx.next().await
+                                else {
+                                    break;
+                                };
+                                if builtins::socket::send_exact(
+                                    &message,
+                                    socket.as_raw_fd(),
+                                )
+                                .await
+                                .is_err()
+                                    || commands
+                                        .send(FeedCommand::Written(id))
+                                        .await
+                                        .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            let _ = socket.close().await;
+                            let _ = commands.send(FeedCommand::Left(id)).await;
+                            pipe
+                        });
+                        let mut session = Joined {
+                            id,
+                            queue: sender,
+                            work,
+                            pending: 0,
+                            started: !held.is_empty(),
+                            open: true,
+                        };
+                        for message in &held {
+                            session.send(message.clone()).await;
+                        }
+                        joined.push(session);
+                    }
+                    Err(error) => sessions::complete(reply, Err(error)).await,
+                }
+            }
+            FeedCommand::Bytes(bytes) => match parser.split(&bytes) {
+                Ok(messages) => {
+                    for (key, message) in messages {
+                        for session in &mut joined {
+                            session.started |= key;
+                            if session.open && session.started {
+                                session.send(message.clone()).await;
+                            }
+                        }
+                        if key {
+                            held.clear();
+                        }
+                        if key || !held.is_empty() {
+                            held.push(message);
+                        }
+                    }
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    for session in &mut joined {
+                        session.close().await;
+                    }
+                }
+            },
+            FeedCommand::Written(id) => {
+                if let Some(session) =
+                    joined.iter_mut().find(|session| session.id == id)
+                {
+                    session.pending -= 1;
+                }
+            }
+            FeedCommand::Left(id) => {
+                if let Some(index) =
+                    joined.iter().position(|session| session.id == id)
+                {
+                    leave(joined.remove(index)).await;
+                }
+            }
+            FeedCommand::Stopped(result) => {
+                reading = false;
+                if failure.is_none() {
+                    failure = Some(result.err().unwrap_or_else(|| {
+                        ErrorKind::ConnectionAborted.into()
+                    }));
+                }
+                for session in &mut joined {
+                    session.close().await;
+                }
+            }
+            FeedCommand::End => {
+                ending = true;
+                if let Ok(Video {
+                    process: Some(process),
+                    ..
+                }) = &video
+                {
+                    let _ = settings.processes.terminate(*process).await;
+                }
+                for session in &mut joined {
+                    session.close().await;
+                }
+            }
+        }
+        if ending && !reading && joined.is_empty() {
+            break Ok(());
+        }
+    };
+    for mut session in joined {
+        session.close().await;
+        leave(session).await;
+    }
+    let mut answer = answer;
+    if let Ok(Video {
+        process: Some(process),
+        ..
+    }) = &video
+    {
+        let _ = settings.processes.terminate(*process).await;
+    }
+    if let Some(reader) = reader {
+        answer = answer.and(reader.busy_join().await);
+    }
+    if let Ok(video) = video {
+        if let Some(process) = video.process {
+            answer = answer.and(settings.processes.release(process).await);
+        }
+        let _ = video.stream.close().await;
+    }
+    if let Ok((listener, _)) = opened {
+        let _ = listener.close().await;
+    }
+    let closed = stop.close().await;
+    let joined = work.busy_join().await;
+    let read = queue.rx.close().await;
+    let write = queue.tx.close().await;
+    answer.and(closed).and(joined).and(read).and(write)
+}
+
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// A macOS session joins the monitor feed of the desktop owner and receives
+// the GDP stream on its own capture socket.
+#[cfg(target_os = "macos")]
+async fn join_video(
+    sessions: &sessions::Sessions,
+    settings: &Settings,
+    program: &str,
+    cap: &Capabilities,
+    start: &Start,
+    encoder: Encoder,
+    listener: &OwnedFd,
+    port: u16,
+) -> Result<Option<Video>> {
+    let request = Feed {
+        settings: settings.clone(),
+        program: String::from(program),
+        cap: cap.clone(),
+        start: start.clone(),
+        encoder,
+    };
+    let encoder = sessions.feed(&start.session, request, port).await?;
+    let stream = builtins::socket::accept(listener.as_raw_fd()).await?;
+    let mut bytes = Vec::with_capacity(consts::VIDEO_RECEIVE_BYTES);
+    match builtins::socket::recv(
+        stream.as_raw_fd(),
+        &mut bytes,
+        consts::VIDEO_RECEIVE_BYTES as u64,
+        true,
+    )
+    .await
+    {
+        Ok(count) if count != 0 => Ok(Some(Video {
+            encoder,
+            process: None,
+            stream,
+            bytes,
+        })),
+        result => {
+            let _ = stream.close().await;
+            result?;
+            Err(wasm_direct_core::error::error!(
+                ConnectionAborted,
+                "desktop feed {} closed its first-frame socket",
+                encoder.name
+            ))
+        }
+    }
+}
+
 async fn run(
     settings: &Settings,
     owner: &str,
     start: &Start,
     stop: control::Signal,
-    #[cfg(windows)] capabilities: &Capabilities,
+    relay: &http::Sessions,
+    #[cfg(any(target_os = "macos", windows))] capabilities: &Capabilities,
+    #[cfg(target_os = "macos")] sessions: &sessions::Sessions,
 ) -> Result<()> {
     let path = format!("desktop/{}/state.yaml", start.session);
     storage::write(
@@ -504,65 +924,30 @@ async fn run(
         None,
     )
     .await?;
-    let mut socket =
-        wasm_direct_tls::websocket::Client::connect(&start.relay).await?;
-    #[cfg(windows)]
-    let transport = socket.take_socket().ok_or(ErrorKind::NotConnected)?;
-    #[cfg(windows)]
-    stop.socket(Some(transport.as_raw_fd())).await?;
-    #[cfg(windows)]
-    let closing = stop.clone();
     let mut stage = "capture";
     let result = async {
-        {
-            let (mut receiver, sender) = socket.split();
-            send_json(
-                &sender,
-                &json!({"role":"agent","session":start.session,"secret":start.secret}),
-            )
-            .await?;
-            let first = receiver
-                .recv_limit(consts::HTTP_HANDSHAKE_FRAME)
-                .await?
-                .ok_or(ErrorKind::UnexpectedEof)?;
-            let acknowledgement: Value = serde_json::from_slice(&first.bytes)?;
-            // The owner can close a request before this peer authenticates.
-            // A confirmed closure must not start capture or record a failure.
-            if first.text && acknowledgement["type"] == "ended" {
-                return Ok(());
-            }
-            if !first.text
-                || acknowledgement["type"] != "connected"
-                || acknowledgement["role"] != "agent"
-            {
-                bail!(
-                    PermissionDenied,
-                    "the desktop relay did not authenticate this device"
-                );
-            }
-        }
-        let result = stream(settings, owner, start, stop, &mut socket, &mut stage,
-            #[cfg(windows)]
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+        // 식으로 작업 큐를 구성해 처리해야 한다."
+        // The capture claims the agent side of its own session, so frames
+        // and viewer input cross one pipe2 queue per direction.
+        let agent = relay.agent(&start.session).await?;
+        let result = stream(settings, owner, start, stop, &agent, &mut stage,
+            #[cfg(any(target_os = "macos", windows))]
             capabilities,
+            #[cfg(target_os = "macos")]
+            sessions,
         ).await;
         if result.is_err() {
-            let (_, sender) = socket.split();
             let _ = send_json(
-                &sender,
+                &agent,
                 &json!({"type":"error","fatal":true,"code":stage}),
             )
             .await;
         }
+        let _ = agent.close().await;
         result
     }
     .await;
-    // Authentication and capture share the same owned socket cleanup.
-    let _ = socket.close().await;
-    #[cfg(windows)]
-    {
-        closing.socket(None).await?;
-        transport.close().await?;
-    }
     let (_, key) = storage::read::<Value>(settings.filesystem, &path).await?;
     storage::write(settings.filesystem, &path,
         &json!({"owner":owner,"state":"closed","error":result.as_ref().err().map(ToString::to_string)}), key.as_deref()).await?;
@@ -574,9 +959,10 @@ async fn stream(
     owner: &str,
     start: &Start,
     stop: control::Signal,
-    socket: &mut wasm_direct_tls::websocket::Client,
+    agent: &http::Agent,
     stage: &mut &'static str,
-    #[cfg(windows)] cap: &Capabilities,
+    #[cfg(any(target_os = "macos", windows))] cap: &Capabilities,
+    #[cfg(target_os = "macos")] sessions: &sessions::Sessions,
 ) -> Result<()> {
     if stopping(settings, &stop).await? {
         return Ok(());
@@ -585,11 +971,13 @@ async fn stream(
     let (timing, timing_work) = trace::Trace::open().await?;
     let result = async {
     // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
-    // Windows capture uses the catalog already owned by the desktop task.
+    // Windows and macOS capture use the catalog already owned by the desktop
+    // task.
     cfg_select! {
         windows => {
             gstreamer::check_desktop()?;
         }
+        target_os = "macos" => {}
         _ => {
             let cap = capture::capabilities(&settings).await;
         }
@@ -600,7 +988,7 @@ async fn stream(
         return Ok(());
     }
     cfg_select! {
-        windows => {}
+        any(target_os = "macos", windows) => {}
         _ => {
             let cap = cap?;
         }
@@ -647,10 +1035,20 @@ async fn stream(
     }
     let launch = launch?;
     let (video_listener, video_port) = listener().await?;
-    let video = start_video(
-        settings, &launch, &cap, start, encoder,
-        &video_listener, video_port, &stop,
-    ).await;
+    let video = cfg_select! {
+        target_os = "macos" => {
+            join_video(
+                sessions, settings, &launch, &cap, start, encoder,
+                &video_listener, video_port,
+            ).await
+        }
+        _ => {
+            start_video(
+                settings, &launch, &cap, start, encoder,
+                &video_listener, video_port, &stop,
+            ).await
+        }
+    };
     let Video { encoder, process: video_process, stream: video_stream, bytes: first_video } = match video {
         Ok(Some(video)) => video,
         result => {
@@ -688,8 +1086,8 @@ async fn stream(
         }
         *stage = "stream";
         {
-            let (mut receiver, sender) = socket.split();
-            send_json(&sender,&json!({"type":"ready","encoder":encoder,"monitor":monitor,"options":start.options,"audio":audio_source.is_some(),"capabilities":cap})).await?;
+            let (receiver, sender) = (agent, agent);
+            send_json(sender,&json!({"type":"ready","encoder":encoder,"monitor":monitor,"options":start.options,"audio":audio_source.is_some(),"capabilities":cap})).await?;
             let clipboard_commands = builtins::pipe::pipe2(consts::CLIPBOARD_REQUESTS).await?;
             let answer = {
             let video = async {
@@ -711,10 +1109,15 @@ async fn stream(
                                 true,
                             )
                         )?;
-                        if stop.stopped().await? {
-                            break;
-                        }
+                        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고,
+                        // 여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로
+                        // busy-poll 을 하므로"
+                        // The watch owner ends a stopped stream, so each packet
+                        // reaches the viewer with zero stop queries.
                         if n == 0 {
+                            if stop.stopped().await? {
+                                break;
+                            }
                             bail!(ConnectionAborted, "video encoder stopped");
                         }
                         let packets = trace::measure!(
@@ -761,7 +1164,7 @@ async fn stream(
                                 true,
                             )
                         )?;
-                        if n == 0 || stop.stopped().await? {
+                        if n == 0 {
                             break;
                         }
                         let packets = trace::measure!(
@@ -852,8 +1255,10 @@ async fn stream(
                         .map_err(|error| wasm_direct_core::error::error!(InvalidData, "invalid desktop control message: {error}"))?;
                     // Retain the pending receive until the viewer stops.
                     if matches!(event, Input::Stop) { return Ok(true); }
-                    if stop.stopped().await? { continue; }
                     let clipboard = matches!(&event, Input::ClipboardGet | Input::ClipboardSet { .. });
+                    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+                    // The input owner gates native input at its release.
+                    if clipboard && stop.stopped().await? { continue; }
                     let clipboard_set = matches!(&event, Input::ClipboardSet { .. });
                     let handled = trace::measure!(timing, 4, message.bytes.len() as u64, 0, async {
                         match event {
@@ -864,7 +1269,7 @@ async fn stream(
                             event @ (Input::ClipboardGet | Input::ClipboardSet { .. }) => {
                                 clipboard_commands.tx.send(event).await?;
                             }
-                            event => controls.apply(event).await?,
+                            event => controls.submit(event).await?,
                         }
                         Ok::<bool, wasm_direct_core::error::Error>(true)
                     });
@@ -895,10 +1300,10 @@ async fn stream(
                     // Background viewer input cadence has no closing deadline.
                     #[cfg(windows)]
                     gstreamer::check_desktop()?;
-                    if crate::task::observe(
+                    if let Some(process) = video_process && crate::task::observe(
                         settings.diagnostics.as_ref(),
                         consts::CAPTURE_STATUS,
-                        settings.processes.status(video_process),
+                        settings.processes.status(process),
                     ).await? != -1 {
                         bail!(Other, "video capture stopped; inspect the capture permission and encoder logs");
                     }
@@ -908,9 +1313,18 @@ async fn stream(
                     crate::time::delay(Duration::from_millis(consts::WATCH_TICK_MS)).await?;
                 }
             }.fuse();
-            futures::pin_mut!(video, audio, input, clipboard_work, watch);
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+            // The input CQ carries each failed native apply to the viewer
+            // until the session releases its input owner.
+            let failures = async {
+                while let Some(error) = controls.failed().await? {
+                    send_json(&sender, &json!({"type":"error","message":error.to_string()})).await?;
+                }
+                Ok::<(), wasm_direct_core::error::Error>(())
+            }.fuse();
+            futures::pin_mut!(video, audio, input, failures, clipboard_work, watch);
             let mut viewer_stopped = false;
-            let result = futures::select! {r=video=>r,r=audio=>r,r=input=>r.map(|stopped|{viewer_stopped=stopped;}),r=clipboard_work=>r,r=watch=>r};
+            let result = futures::select! {r=video=>r,r=audio=>r,r=input=>r.map(|stopped|{viewer_stopped=stopped;}),r=failures=>r,r=clipboard_work=>r,r=watch=>r};
             // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
             // Preserve the capture failure before awaiting its owner cleanup.
             if let Err(error) = &result {
@@ -932,7 +1346,11 @@ async fn stream(
             // Stop the producers and relay, then settle every branch.
             let close = async {
                 if !clipboard_done { let _ = clipboard_commands.tx.send(Input::Stop).await; }
-                let _ = settings.processes.terminate(video_process).await;
+                // A macOS feed session ends its receive at the next packet
+                // after its stop; the feed keeps the monitor capture.
+                if let Some(process) = video_process {
+                    let _ = settings.processes.terminate(process).await;
+                }
                 if let Some(audio) = &audio_process {
                     audio.stop().await;
                 }
@@ -947,11 +1365,12 @@ async fn stream(
                 }
                 let _ = send_json(&sender, &json!({"type":"ended"})).await;
             };
-            let (_, _, _, input_result, _, _) = futures::join!(
+            let (_, _, _, input_result, _, _, _) = futures::join!(
                 close,
                 async { if !video.is_terminated() { let _ = video.await; } },
                 async { if audio_listener.is_some() && !audio.is_terminated() { let _ = audio.await; } },
                 async { if !input.is_terminated() { Some(input.await) } else { None } },
+                async { if !failures.is_terminated() { let _ = failures.await; } },
                 async { if !clipboard_work.is_terminated() { let _ = clipboard_work.await; } },
                 async { if !watch.is_terminated() { let _ = watch.await; } },
             );
@@ -972,10 +1391,15 @@ async fn stream(
     }
     .await;
     let _ = controls.release().await;
-    let _ = settings.processes.terminate(video_process).await;
-    #[cfg(windows)]
-    let _ = stop.detach(video_process).await;
-    let released = settings.processes.release(video_process).await;
+    let released = match video_process {
+        Some(process) => {
+            let _ = settings.processes.terminate(process).await;
+            #[cfg(windows)]
+            let _ = stop.detach(process).await;
+            settings.processes.release(process).await
+        }
+        None => Ok(()),
+    };
     if let Some(audio) = audio_process {
         audio.close().await;
     }

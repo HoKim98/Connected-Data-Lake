@@ -6,7 +6,8 @@ use super::{Exit, Probe};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     fd::RawFd,
-    pipe::TypedTx,
+    future::LocalJoinHandle,
+    pipe::{TypedPipe2, TypedTx},
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
@@ -20,32 +21,35 @@ pub struct Probes {
     commands: TypedTx<Command, RawFd>,
 }
 
-pub(crate) struct Start(TypedTx<Result<TypedTx<Command, RawFd>>>);
+struct Start {
+    done: TypedTx<Command, RawFd>,
+    started: TypedTx<Result<TypedTx<Command, RawFd>>>,
+}
 
 #[derive(Debug)]
 enum Command {
     Read(Probe, TypedTx<Result<Exit>>),
     Close(TypedTx<bool>),
+    Done,
 }
 
+type Worker = (TypedTx<Command, RawFd>, ThreadPool<Start>);
+
 impl Probes {
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고, 여러 작업이 동시에
+    // 닥쳐 바쁠 땐 스케줄러가 자동으로 busy-poll 을 하므로"
+    // The resident owner receives every observation. It opens the worker
+    // thread with the first observation and retires it once every admitted
+    // observation has answered, so idle receives stay on the resident.
     pub(crate) async fn open(
         runtime: RuntimeBuilder,
-    ) -> Result<(Self, ThreadPool<Start>)> {
-        let started = builtins::pipe::pipe2(consts::REPLIES).await?;
-        let workers = PoolBuilder {
-            cpu_affinity: false,
-            max_local_threads: consts::WORKERS,
-            rt: runtime,
-        }
-        .build(run)
-        .await?;
-        workers.send(Start(started.tx)).await?;
-        let answer = crate::task::receive(&started.rx).await;
-        let closed = started.rx.close().await;
-        let commands = answer??;
-        closed?;
-        Ok((Self { commands }, workers))
+    ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
+        let (commands, work) =
+            crate::task::owner(consts::REQUESTS, move |commands| {
+                own(runtime, commands)
+            })
+            .await?;
+        Ok((Self { commands }, work))
     }
 
     pub(crate) async fn read(&self, probe: Probe) -> Result<Exit> {
@@ -81,10 +85,10 @@ async fn observe(probe: Probe) -> Result<Exit> {
             tools,
         } => {
             cfg_select! {
-                target_os = "linux" => {{
+                target_os = "linux" => {
                     let disks = crate::telemetry::linux::disks(&tools).await?;
                     serde_json::to_string(&disks)?
-                }},
+                }
                 _ => serde_json::to_string(&crate::telemetry::disk_snapshot())?,
             }
         }
@@ -112,9 +116,104 @@ async fn observe(probe: Probe) -> Result<Exit> {
     })
 }
 
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+// The owner holds the worker thread while an admitted observation is
+// outstanding. Each answered observation returns Done through this queue.
+async fn own(
+    runtime: RuntimeBuilder,
+    commands: TypedPipe2<Command>,
+) -> Result<()> {
+    let done = commands.tx.detach();
+    let mut opened = None::<Worker>;
+    let mut outstanding = 0_usize;
+    let mut retiring = crate::task::Retiring::new();
+    let answer: Result<TypedTx<bool>> = async {
+        loop {
+            retiring.reap().await;
+            let command = commands.rx.next().await?;
+            match command {
+                Command::Read(..) => {
+                    let (worker, pool) = match opened.take() {
+                        Some(worker) => worker,
+                        None => start(runtime.clone(), done.clone()).await?,
+                    };
+                    worker.send(command).await?;
+                    outstanding += 1;
+                    opened = Some((worker, pool));
+                }
+                Command::Close(reply) => {
+                    if let Some((worker, pool)) = opened.take() {
+                        retiring.push(retire(worker, pool));
+                    }
+                    return Ok(reply);
+                }
+                Command::Done => {
+                    outstanding -= 1;
+                    if outstanding == 0
+                        && let Some((worker, pool)) = opened.take()
+                    {
+                        retiring.push(retire(worker, pool));
+                    }
+                }
+            }
+        }
+    }
+    .await;
+    let retired = retiring.close().await;
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    let reply = answer?;
+    let sent = reply.send(true).await;
+    let closed = reply.close().await;
+    retired.and(read).and(write).and(sent).and(closed)
+}
+
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
+async fn start(
+    runtime: RuntimeBuilder,
+    done: TypedTx<Command, RawFd>,
+) -> Result<Worker> {
+    let started = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let workers = PoolBuilder {
+        cpu_affinity: false,
+        max_local_threads: consts::WORKERS,
+        rt: runtime,
+    }
+    .build(run)
+    .await?;
+    workers
+        .send(Start {
+            done,
+            started: started.tx,
+        })
+        .await?;
+    let answer = crate::task::receive(&started.rx).await;
+    let closed = started.rx.close().await;
+    let commands = answer??;
+    closed?;
+    Ok((commands, workers))
+}
+
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// Close rides the worker queue behind every admitted observation.
+async fn retire(
+    commands: TypedTx<Command, RawFd>,
+    workers: ThreadPool<Start>,
+) -> Result<()> {
+    let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let answer = match commands.send(Command::Close(reply.tx)).await {
+        Ok(()) => crate::task::receive(&reply.rx).await.map(|_| ()),
+        Err(error) => Err(error),
+    };
+    let closed = reply.rx.close().await;
+    drop(workers);
+    answer.and(closed)
+}
+
 // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기"
 async fn run(args: ThreadArgs<Start>) -> Result<()> {
-    let Start(started) = args.signal.next().await?;
+    let Start { done, started } = args.signal.next().await?;
     let commands = builtins::pipe::pipe2(consts::REQUESTS).await;
     let endpoint = commands.as_ref().map(|queue| queue.tx.detach());
     let sent = started.send(endpoint.map_err(Clone::clone)).await;
@@ -123,16 +222,18 @@ async fn run(args: ThreadArgs<Start>) -> Result<()> {
     sent.and(closed)?;
     let answer = async {
         loop {
-            match crate::task::next(&commands.rx).await? {
+            match commands.rx.next().await? {
                 Command::Read(probe, reply) => {
                     let _ = reply.send(observe(probe).await).await;
                     let _ = reply.close().await;
+                    done.send(Command::Done).await?;
                 }
                 Command::Close(reply) => {
                     let _ = reply.send(true).await;
                     let _ = reply.close().await;
                     return Ok(());
                 }
+                Command::Done => {}
             }
         }
     }

@@ -2220,7 +2220,8 @@ function clap_env(s,    rest, args, copy) {
 }
 
 # Reports each `all(..)` or `any(..)` of a cfg predicate whose entries stand
-# out of alphabetical order; quotes leave the compared text.
+# out of alphabetical order; quotes and the line breaks of a multi-line
+# predicate leave the compared text.
 function cfg_order(text, line,    rest, depth, i, c, n, parts, k, prev, cur) {
     rest = text
     while (match(rest, /(^|[^A-Za-z0-9_.])(all|any)[ \t]*\(/)) {
@@ -2246,6 +2247,8 @@ function cfg_order(text, line,    rest, depth, i, c, n, parts, k, prev, cur) {
             gsub(/"/, "", cur)
             gsub(/[ \t]*=[ \t]*/, "=", cur)
             gsub(/[ \t]+/, " ", cur)
+            gsub(/\( /, "(", cur)
+            gsub(/,? \)/, ")", cur)
             sub(/^ /, "", cur)
             sub(/ $/, "", cur)
             if (cur == "") {

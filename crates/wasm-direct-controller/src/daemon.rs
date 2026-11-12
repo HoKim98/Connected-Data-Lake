@@ -1082,8 +1082,10 @@ impl State {
                     .desktop_http()?
                     .create(&self.settings, user, &value)
                     .await?;
-                if let Err(error) =
-                    self.desktops()?.start(&self.settings, user, start).await
+                if let Err(error) = self
+                    .desktops()?
+                    .start(&self.settings, user, start, self.desktop_http()?)
+                    .await
                 {
                     if let Some(id) = result["session"].as_str() {
                         let _ = self.desktop_http()?.remove(user, id).await;
@@ -1143,7 +1145,12 @@ impl State {
         ) {
             return self
                 .desktops()?
-                .start(&self.settings, user, serde_json::from_slice(body)?)
+                .start(
+                    &self.settings,
+                    user,
+                    serde_json::from_slice(body)?,
+                    self.desktop_http()?,
+                )
                 .await;
         }
         #[cfg(feature = "desktop")]
@@ -2756,6 +2763,10 @@ async fn serve_owned(
                 answer = supervision => { phase!("supervision ended"); answer },
                 answer = collection => { phase!("collection ended"); answer },
             };
+            // 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로
+            // busy-poll 을 하므로"
+            // The close of the resident runs every later turn at once.
+            crate::http::closing();
             // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
             #[cfg(feature = "lifecycle-trace")]
             {
@@ -2855,6 +2866,7 @@ async fn serve_owned(
         phase!("requests");
         let requests_closed = state.requests.close().await;
         let requests_joined = request_work.busy_join().await;
+        phase!("accounts");
         #[cfg(feature = "accounts")]
         if let (Some(accounts), Some(work)) = (&state.accounts, accounts_work) {
             owners_closed = owners_closed.and(accounts.close().await);

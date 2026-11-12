@@ -7,15 +7,21 @@
 //! guest publishes one work per workload under the `tensor` namespace; each
 //! work reads its seed through a black box, so every target computes the
 //! whole workload, and the runtime places each work on the machine it
-//! chooses.
+//! chooses. The grid works cross each workload with its element types,
+//! shapes, sizes, alignments, repetitions and stages.
 
-#![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![cfg_attr(
+    feature = "works",
+    feature(macro_metavar_expr_concat, type_alias_impl_trait)
+)]
 #![no_std]
 
 extern crate alloc;
 
 pub mod consts;
 pub mod elementary;
+#[cfg(feature = "works")]
+mod grid;
 pub mod kernels;
 pub mod network;
 

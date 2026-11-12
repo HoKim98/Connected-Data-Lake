@@ -81,7 +81,7 @@ _ai-inference-model:
     fi
 
 _cargo_build_artifact DIR *ARGS:
-    @cargo build --release -Zunstable-options --artifact-dir "{{ DIR }}" {{ ARGS }}
+    @cargo build --release -Zbuild-std='core,alloc' -Zunstable-options --artifact-dir "{{ DIR }}" {{ ARGS }}
 
 _service_jaeger *ARGS:
     @"{{ CONTAINER_RUNTIME }}" ps | \

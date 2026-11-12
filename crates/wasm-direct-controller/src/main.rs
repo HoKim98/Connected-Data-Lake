@@ -197,14 +197,14 @@ async fn run(options: Options) -> Result<()> {
     // 환경에서는 트레이 아이콘을 가져야 한다."
     // Claim the listener before loading configuration or creating log,
     // tray and subsystem owners. App activation retains its console action.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let (resident, activate) = match &options.command {
         None | Some(Command::Daemon) => (true, false),
         #[cfg(all(windows, feature = "lifecycle"))]
         Some(Command::Activate) => (true, true),
         _ => (false, false),
     };
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let listener = if resident {
         platform::activation::bind(options.listen).await?
     } else {
@@ -221,7 +221,7 @@ async fn run(options: Options) -> Result<()> {
         None => None,
     };
     cfg_select! {
-        any(windows, target_os = "linux") => {
+        any(windows, target_os = "linux", target_os = "macos") => {
             let active = resident && listener.is_none();
             if active && !activate {
                 return Ok(());
@@ -429,7 +429,7 @@ async fn run(options: Options) -> Result<()> {
             Box::pin(wasm_direct_controller::serve(
                 options.runtime,
                 settings,
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 listener,
                 #[cfg(all(windows, feature = "lifecycle"))]
                 options.adopt,

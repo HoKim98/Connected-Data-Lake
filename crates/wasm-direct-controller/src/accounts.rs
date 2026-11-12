@@ -143,7 +143,9 @@ impl Accounts {
                 .ok_or(ErrorKind::NotConnected)?,
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
             controller: cfg_select! {
-                target_os = "linux" => crate::platform::machine_uuid().await,
+                any(target_os = "linux", target_os = "macos") => {
+                    crate::platform::machine_uuid().await
+                }
                 _ => crate::platform::machine_id().await,
             },
             origin: settings.config.anonymous_link_origin.clone(),

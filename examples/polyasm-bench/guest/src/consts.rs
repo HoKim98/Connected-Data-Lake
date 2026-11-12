@@ -4,6 +4,10 @@ use core::time::Duration;
 
 use crate::kernels;
 
+/// The byte boundary every grid block starts on, and the elements a grid
+/// block holds past the count it is built for.
+pub const ALIGN: usize = 64;
+
 /// The 4-KiB block, one page, the largest copy works read.
 pub const COPY_4_KIB: [u8; 4_096] = [FILL; 4_096];
 
@@ -88,3 +92,6 @@ pub const PATTERN: &str = "record";
 
 /// How many times a `-1000-x` work repeats its single step.
 pub const REPEAT: usize = 1_000;
+
+/// The seed every grid block counts its values from.
+pub const SEED: usize = 0;

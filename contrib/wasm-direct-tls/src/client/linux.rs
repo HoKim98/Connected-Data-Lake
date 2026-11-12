@@ -1,4 +1,4 @@
-//! Linux socket interruption retains the admitted eDMA receive until CQ.
+//! Linux and macOS socket interruption retains the admitted eDMA receive until CQ.
 
 use wasm_direct_core::fd::RawFd;
 

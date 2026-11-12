@@ -1,7 +1,6 @@
 //! Linux FUSE 7 protocol. Transfers and filesystem commands use the host eDMA.
 use crate::{
-    filesystem::Filesystem,
-    platform::fuse::{BACKGROUND, Session},
+    consts::BACKGROUND, filesystem::Filesystem, platform::fuse::Session,
 };
 use alloc::{ffi::CString, format, string::String, vec::Vec};
 use core::pin::pin;

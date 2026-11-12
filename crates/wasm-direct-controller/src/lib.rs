@@ -151,7 +151,7 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
     runtime.clone().try_block_on(alloc::boxed::Box::pin(serve(
         runtime,
         settings,
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         None,
         #[cfg(all(windows, feature = "lifecycle"))]
         None,
@@ -164,9 +164,8 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
 pub async fn serve(
     runtime: RuntimeBuilder,
     mut settings: Settings,
-    #[cfg(any(windows, target_os = "linux"))] listener: Option<
-        platform::activation::Activation,
-    >,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    listener: Option<platform::activation::Activation>,
     #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
@@ -175,7 +174,7 @@ pub async fn serve(
     settings.validate()?;
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
     // Library callers acquire the same listener before creating owners.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let listener = match listener {
         Some(listener) => listener,
         None => match platform::activation::bind(settings.listen).await? {
@@ -183,10 +182,11 @@ pub async fn serve(
             None => return Ok(()),
         },
     };
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let platform::activation::Activation {
+        #[cfg(any(windows, target_os = "linux"))]
         listener,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         owner,
     } = listener;
     let result = {
@@ -301,6 +301,24 @@ pub async fn serve(
                         })
                     };
                 }
+                all(target_os = "macos", feature = "desktop") => {
+                    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+                    // 환경에서는 트레이 아이콘을 가져야 한다."
+                    let tray = {
+                        let owned = settings.clone();
+                        let runtime = runtime.clone();
+                        task::run(async move {
+                            if !owned.subsystems.desktop() {
+                                return Ok(());
+                            }
+                            let stopped = owned.shutdown.clone();
+                            let result =
+                                platform::tray_macos::run(owned, runtime).await;
+                            let closed = stopped.request().await.map(|_| ());
+                            result.and(closed)
+                        })
+                    };
+                }
                 _ => {}
             }
             let owned = settings.clone();
@@ -339,7 +357,10 @@ pub async fn serve(
             let result = cfg_select! {
                 any(
                     all(windows, feature = "lifecycle"),
-                    all(target_os = "linux", feature = "desktop")
+                    all(
+                        any(target_os = "linux", target_os = "macos"),
+                        feature = "desktop"
+                    )
                 ) => {{
                     let (controller, tray) =
                         wasm_direct_core::futures::join!(task, tray);
@@ -380,8 +401,8 @@ pub async fn serve(
         let answer = match probes {
             Some((probes, workers)) => {
                 let closed = probes.close().await;
-                drop(workers);
-                answer.and(closed)
+                let joined = workers.busy_join().await;
+                answer.and(closed).and(joined)
             }
             None => answer,
         };
@@ -402,7 +423,7 @@ pub async fn serve(
         let joined = diagnostic_work.busy_join().await;
         result.and(closed).and(joined)
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let result = result.and(owner.close().await);
     result
 }

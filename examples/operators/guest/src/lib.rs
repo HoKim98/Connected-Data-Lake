@@ -1,11 +1,18 @@
 //! Operator rows over input tensors supplied by the runner.
+//!
+//! With `grid`, the guest also publishes the grid works under the
+//! `operators` namespace: each ternary operator crossed with its element
+//! types, operand layouts, counts and repetitions.
 
+#![cfg_attr(feature = "grid", feature(macro_metavar_expr_concat))]
 #![no_std]
 #![feature(type_alias_impl_trait)]
 
 extern crate alloc;
 
 pub mod consts;
+#[cfg(feature = "grid")]
+mod grid;
 
 use alloc::vec::Vec;
 

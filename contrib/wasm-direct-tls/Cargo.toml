@@ -63,7 +63,7 @@ wasm-direct-core = { workspace = true, features = [
 wasm-direct-http = { workspace = true }
 zeroize = { workspace = true, features = ["alloc"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

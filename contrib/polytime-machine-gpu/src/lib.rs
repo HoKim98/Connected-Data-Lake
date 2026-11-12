@@ -18,9 +18,9 @@
 //! thread 0 takes every turn in order. The record of a function of the matrix
 //! set becomes its engine: `axpy` and the product of two matrices take sites
 //! the same way, each lane of a product summing the depth of one cell in
-//! order, and the dot product sums in order on thread 0; each engine traps
-//! where a slice passes the end of linear memory or a shape reaches past its
-//! slices. A trap writes
+//! order, and the dot product and the sum run in order on thread 0; each
+//! engine traps where a slice passes the end of linear memory or a shape
+//! reaches past its slices. A trap writes
 //! the stop word and ends the block. Integer division traps on a zero divisor
 //! and on the quotient of the least value by -1, a trapping truncation traps
 //! outside its range, an atomic access traps off its alignment, every other

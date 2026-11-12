@@ -1,4 +1,6 @@
-use ::polyasm_plugin_matrix::{__axpy_f32, __dot_i32, __gemm_f32, Shape};
+use ::polyasm_plugin_matrix::{
+    __axpy_f32, __dot_i32, __gemm_f32, __sum_i32, Shape,
+};
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_backend_interpret::InterpretBackend;
 use ::polytime_backend_jit::JitBackend;
@@ -1066,6 +1068,7 @@ fn test_machine_matrix() {
             vec![],
         ),
         ("gemm_f32", (0..7).map(address).collect(), vec![]),
+        ("sum_i32", (0..2).map(address).collect(), vec![Type::I32]),
     ];
     let records = functions.map(|(name, parameters, results)| {
         let mut record =
@@ -1085,6 +1088,11 @@ fn test_machine_matrix() {
     machine.enter(0, &arguments, &mut dot).unwrap();
     let expected = __dot_i32(&integers, &integers[..3]).cast_unsigned();
     assert_eq!(dot, [Value::I32(expected)]);
+    let mut sum = [Value::I32(0)];
+    machine
+        .enter(3, &[320, 4].map(Value::I32), &mut sum)
+        .unwrap();
+    assert_eq!(sum, [Value::I32(__sum_i32(&integers).cast_unsigned())]);
     let alpha = Value::F32(2.5_f32.to_bits());
     let arguments = [alpha, Value::I32(64), Value::I32(6)];
     let arguments =

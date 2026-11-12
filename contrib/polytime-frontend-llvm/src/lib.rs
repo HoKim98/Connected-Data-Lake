@@ -25,10 +25,11 @@
 //! processor running the process, and hands the object to that machine; once
 //! the machine loads it, the backend compiles the program as it stands. The
 //! native spelling writes each record of the memory and the vector extension
-//! sets the machine accelerates as vector code that joins its callers, the
-//! binary32 exponential of the math set as code over binary64 values, and
-//! each saturating truncation as the conversion and its selections. LLVM
-//! lives in this crate alone.
+//! sets and each product, dot product and sum of the matrix set the machine
+//! accelerates as vector code that joins its callers, the binary32
+//! exponential of the math set as code over binary32 values, and each
+//! saturating truncation as the conversion and its selections. LLVM lives in
+//! this crate alone.
 
 #![feature(decl_macro)]
 #![no_std]
@@ -41,8 +42,15 @@ mod read;
 mod write;
 
 use ::alloc::{vec, vec::Vec};
-use ::core::{num::NonZero, ptr::null_mut};
-use ::std::thread::{available_parallelism, scope};
+use ::core::{
+    ffi::CStr,
+    num::NonZero,
+    ptr::{null, null_mut},
+};
+use ::std::{
+    sync::Once,
+    thread::{available_parallelism, scope},
+};
 
 use ::inkwell::{
     OptimizationLevel,
@@ -53,7 +61,8 @@ use ::inkwell::{
     targets::{CodeModel, FileType, RelocMode, Target, TargetMachine},
 };
 use ::llvm_sys::{
-    error::LLVMConsumeError, transforms::pass_builder::LLVMRunPasses,
+    error::LLVMConsumeError, support::LLVMParseCommandLineOptions,
+    transforms::pass_builder::LLVMRunPasses,
 };
 use ::polytime_core::{
     Result,
@@ -64,7 +73,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
-use self::consts::PIPELINE;
+use self::consts::{NATIVE_OPTIONS, NATIVE_PIPELINE, PIPELINE};
 
 /// The Frontend of LLVM IR.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -170,6 +179,14 @@ fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
             }
         }
     }
+    static OPTIONS: Once = Once::new();
+    OPTIONS.call_once(|| {
+        let options = NATIVE_OPTIONS.map(CStr::as_ptr);
+        let count = options.len().try_into().unwrap_or_default();
+        // SAFETY: the options live across the call, which LLVM takes once
+        // before the threads of the code generation start.
+        unsafe { LLVMParseCommandLineOptions(count, options.as_ptr(), null()) };
+    });
     let threads = available_parallelism().map_or(1, NonZero::get);
     let mut parts = vec![(0, vec![false; program.records.len()]); threads];
     let sizes = program.records.iter().map(|each| each.body.len() + 1);
@@ -238,9 +255,9 @@ fn object(
     };
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    let pipeline = PIPELINE.to_string_lossy();
     let options = PassBuilderOptions::create();
-    if let Err(message) = module.run_passes(&pipeline, &machine, options) {
+    if let Err(message) = module.run_passes(NATIVE_PIPELINE, &machine, options)
+    {
         bail!(InvalidData, "LLVM stops its pipeline: {message}")
     }
     match machine.write_to_memory_buffer(&module, FileType::Object) {

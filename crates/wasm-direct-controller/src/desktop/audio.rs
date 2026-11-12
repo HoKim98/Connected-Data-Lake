@@ -33,7 +33,11 @@ impl Capture {
                     .map(|native| Self { native }))
             }
             not(target_os = "macos") => {
-                let args = super::gstreamer::audio_args(source, port);
+                let args = super::gstreamer::arguments(
+                    launch,
+                    &super::gstreamer::audio_args(source, port),
+                )
+                .await?;
                 Ok(super::process(settings, launch, &args, name, stop)
                     .await?
                     .map(|process| Self {

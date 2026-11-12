@@ -1,6 +1,8 @@
 use ::std::iter::once;
 
-use ::polyasm_plugin_matrix::{__axpy_f32, __dot_f32, __gemm_f32, Shape};
+use ::polyasm_plugin_matrix::{
+    __axpy_f32, __dot_f32, __gemm_f32, __sum_f32, Shape,
+};
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
     Result,
@@ -1052,6 +1054,7 @@ fn test_machine_matrix() {
             vec![],
         ),
         ("gemm_f32", (0..7).map(address).collect(), vec![]),
+        ("sum_f32", (0..2).map(address).collect(), vec![Type::F32]),
     ];
     let records = functions.map(|(name, parameters, results)| {
         let mut record =
@@ -1069,6 +1072,8 @@ fn test_machine_matrix() {
     let arguments = [64, 6, 88, 4].map(Value::I32);
     let dot = self::run(&mut machine, 0, &arguments, 1).unwrap();
     assert_eq!(dot, [self::single(__dot_f32(&a, &b[..4]))]);
+    let sum = self::run(&mut machine, 3, &[64, 6].map(Value::I32), 1).unwrap();
+    assert_eq!(sum, [self::single(__sum_f32(&a))]);
     let arguments = [64, 6, 88, 6].map(Value::I32);
     let arguments = [&[self::single(2.0)], &arguments[..]].concat();
     self::run(&mut machine, 1, &arguments, 0).unwrap();

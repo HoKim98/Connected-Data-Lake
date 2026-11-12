@@ -13,8 +13,10 @@ use alloc::{
     vec::Vec,
 };
 use serde_json::{Value, json};
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", windows))]
 use wasm_direct_console::desktop::Capabilities;
+#[cfg(target_os = "macos")]
+use wasm_direct_console::desktop::Encoder;
 use wasm_direct_console::{User, desktop::Start, storage};
 use wasm_direct_core::{
     builtins,
@@ -36,6 +38,16 @@ struct Request {
     settings: Settings,
     user: User,
     start: Start,
+    relay: super::http::Sessions,
+}
+
+// 교시: "해당 작업담당자 task 를 전용으로 만들어"
+// One monitor feed per monitor serves the sessions recorded here.
+#[cfg(target_os = "macos")]
+struct Feeding {
+    commands: TypedTx<super::FeedCommand, RawFd>,
+    sessions: alloc::collections::BTreeSet<String>,
+    work: LocalJoinHandle<Result<()>>,
 }
 
 struct Active {
@@ -50,8 +62,10 @@ struct Active {
 
 enum Command {
     Start(Box<Request>, Reply<Value>),
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     Capabilities(Reply<Capabilities>),
+    #[cfg(target_os = "macos")]
+    Feed(String, Box<super::Feed>, u16, Reply<Encoder>),
     Stop(String, String, Reply<Value>),
     Stopped(String, Result<()>),
     Count(Reply<u32>),
@@ -66,13 +80,15 @@ impl Sessions {
         // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
         // The desktop owner discovers installed encoders before serving
         // requests. Each click reads this owner's in-memory catalog.
+        let diagnostics = settings.diagnostics.clone();
         cfg_select! {
             windows => {
                 let capabilities = super::capture::capabilities(settings).await?;
             }
-            _ => {
-                let _ = settings;
+            target_os = "macos" => {
+                let settings = settings.clone();
             }
+            _ => {}
         }
         let started = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
         // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
@@ -86,12 +102,48 @@ impl Sessions {
                 }
             };
             complete(started.tx, Ok(commands.tx.detach())).await;
-            run(
+            cfg_select! {
+                target_os = "macos" => {
+                    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고
+                    // 했을텐데?"
+                    // The owner discovers installed encoders once while the
+                    // daemon already serves requests; sessions queue behind it.
+                    // A failed discovery records its cause and the owner
+                    // serves its queue with the empty catalog.
+                    let probed = super::capture::capabilities(&settings).await;
+                    if let Err(error) = &probed
+                        && let Some(diagnostics) = &diagnostics
+                    {
+                        let _ = diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format_args!("desktop catalog: {error}"),
+                            )
+                            .await;
+                    }
+                    let capabilities = probed.unwrap_or_default();
+                }
+                _ => {}
+            }
+            let answer = run(
                 commands,
-                #[cfg(windows)]
+                #[cfg(any(target_os = "macos", windows))]
                 capabilities,
             )
-            .await
+            .await;
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            // The owner records the error that ends its loop.
+            if let Err(error) = &answer
+                && let Some(diagnostics) = &diagnostics
+            {
+                let _ = diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format_args!("desktop owner: {error}"),
+                    )
+                    .await;
+            }
+            answer
         });
         let answer = crate::task::receive(&started.rx).await;
         let closed = started.rx.close().await;
@@ -104,6 +156,13 @@ impl Sessions {
         cfg_select! {
             windows => {
                 super::gstreamer::check_desktop()?;
+                let mut capabilities =
+                    self.request(Command::Capabilities).await?;
+                capabilities.monitors =
+                    super::capture::monitors(settings).await?;
+                Ok(serde_json::to_value(capabilities)?)
+            }
+            target_os = "macos" => {
                 let mut capabilities =
                     self.request(Command::Capabilities).await?;
                 capabilities.monitors =
@@ -134,17 +193,34 @@ impl Sessions {
         settings: &Settings,
         user: &User,
         start: Start,
+        relay: &super::http::Sessions,
     ) -> Result<Value> {
         let request = Box::new(Request {
             settings: settings.clone(),
             user: user.clone(),
             start,
+            relay: relay.detach(),
         });
         self.request(|reply| Command::Start(request, reply)).await
     }
 
     pub async fn stop(&self, user: &User, id: &str) -> Result<Value> {
         self.request(|reply| Command::Stop(user.sub.clone(), id.into(), reply))
+            .await
+    }
+
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+    // 한다."
+    // A macOS session joins the monitor feed held by this owner.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn feed(
+        &self,
+        session: &str,
+        feed: super::Feed,
+        port: u16,
+    ) -> Result<Encoder> {
+        let feed = Box::new(feed);
+        self.request(|reply| Command::Feed(session.into(), feed, port, reply))
             .await
     }
 
@@ -209,11 +285,21 @@ async fn finish(active: Active) -> Result<()> {
     answer
 }
 
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// The feed task retires its capture after its end command.
+#[cfg(target_os = "macos")]
+async fn end(current: Feeding) -> Result<()> {
+    let sent = current.commands.send(super::FeedCommand::End).await;
+    sent.and(current.work.busy_join().await)
+}
+
 async fn run(
     commands: TypedPipe2<Command>,
-    #[cfg(windows)] capabilities: Capabilities,
+    #[cfg(any(target_os = "macos", windows))] capabilities: Capabilities,
 ) -> Result<()> {
     let mut active = BTreeMap::<String, Active>::new();
+    #[cfg(target_os = "macos")]
+    let mut feeds = BTreeMap::<String, Feeding>::new();
     let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
     let mut answer = Ok(());
@@ -229,6 +315,7 @@ async fn run(
                         settings,
                         user,
                         start,
+                        relay,
                     } = *request;
                     if let Some(current) = active.get(&start.session) {
                         let value = if current.owner == user.sub {
@@ -257,13 +344,17 @@ async fn run(
                         match prepared {
                             Ok((stop, work)) => {
                                 let id = start.session.clone();
-                                #[cfg(windows)]
+                                #[cfg(any(target_os = "macos", windows))]
                                 let capabilities = capabilities.clone();
                                 let completed = commands.tx.detach();
                                 let finished = id.clone();
                                 let owned = stop.clone();
                                 let owner = user.sub.clone();
                                 let diagnostics = settings.diagnostics.clone();
+                                #[cfg(target_os = "macos")]
+                                let sessions = Sessions {
+                                    commands: commands.tx.detach(),
+                                };
                                 // 교시: "wasm-direct-core task spawn + pipe2
                                 // 로"
                                 // The capture task reports its completed
@@ -274,9 +365,15 @@ async fn run(
                                         user.sub,
                                         start,
                                         owned,
+                                        relay,
                                         reply,
-                                        #[cfg(windows)]
+                                        #[cfg(any(
+                                            target_os = "macos",
+                                            windows
+                                        ))]
                                         capabilities,
+                                        #[cfg(target_os = "macos")]
+                                        sessions,
                                     )
                                     .await;
                                     completed
@@ -300,9 +397,58 @@ async fn run(
                         }
                     }
                 }
-                #[cfg(windows)]
+                #[cfg(any(target_os = "macos", windows))]
                 Ok(Command::Capabilities(reply)) => {
                     retiring.complete(reply, Ok(capabilities.clone()));
+                }
+                #[cfg(target_os = "macos")]
+                Ok(Command::Feed(session, feed, port, reply)) => {
+                    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이
+                    // 아니라 wasm-direct-core task spawn + pipe2 로"
+                    // The first session of a monitor starts its feed task;
+                    // every later session joins that feed queue.
+                    let monitor = feed.start.options.monitor.clone();
+                    if !feeds.contains_key(&monitor) {
+                        match builtins::pipe::pipe2(
+                            super::consts::FEED_REQUESTS,
+                        )
+                        .await
+                        {
+                            Ok(queue) => {
+                                let commands = queue.tx.detach();
+                                let work =
+                                    spawn_local(super::feed(feed, queue));
+                                feeds.insert(
+                                    monitor.clone(),
+                                    Feeding {
+                                        commands,
+                                        sessions: Default::default(),
+                                        work,
+                                    },
+                                );
+                            }
+                            Err(error) => {
+                                retiring.complete(reply, Err(error));
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(current) = feeds.get_mut(&monitor) {
+                        current.sessions.insert(session);
+                        // 교시: "모든 기능이 정상 작동하고, 모두 즉각
+                        // 반응하고"
+                        // A feed that ended leaves the catalog and the owner
+                        // keeps serving the other sessions.
+                        if current
+                            .commands
+                            .send(super::FeedCommand::Join(port, reply))
+                            .await
+                            .is_err()
+                            && let Some(current) = feeds.remove(&monitor)
+                        {
+                            retiring.push(end(current));
+                        }
+                    }
                 }
                 Ok(Command::Stop(owner, id, reply)) => {
                     if let Some(current) = active.get_mut(&id) {
@@ -361,6 +507,23 @@ async fn run(
                     if let Some(active) = active.remove(&id) {
                         retiring.push(finish(active));
                     }
+                    // A feed ends with the last session of its monitor.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let ended = feeds
+                            .iter_mut()
+                            .filter_map(|(monitor, current)| {
+                                (current.sessions.remove(&id)
+                                    && current.sessions.is_empty())
+                                .then(|| monitor.clone())
+                            })
+                            .collect::<Vec<_>>();
+                        for monitor in ended {
+                            if let Some(current) = feeds.remove(&monitor) {
+                                retiring.push(end(current));
+                            }
+                        }
+                    }
                 }
             }
             if closing.is_some() && active.is_empty() {
@@ -373,6 +536,10 @@ async fn run(
     }
     for active in active.into_values() {
         retiring.push(finish(active));
+    }
+    #[cfg(target_os = "macos")]
+    for current in feeds.into_values() {
+        retiring.push(end(current));
     }
     answer = answer.and(retiring.close().await);
     if let Some(reply) = closing {
@@ -395,11 +562,13 @@ async fn capture(
     owner: String,
     start: Start,
     stop: Signal,
+    relay: super::http::Sessions,
     reply: Reply<Value>,
-    #[cfg(windows)] mut capabilities: Capabilities,
+    #[cfg(any(target_os = "macos", windows))] mut capabilities: Capabilities,
+    #[cfg(target_os = "macos")] sessions: Sessions,
 ) {
     let result = async {
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         {
             capabilities.monitors = super::capture::monitors(&settings).await?;
         }
@@ -413,8 +582,11 @@ async fn capture(
             &owner,
             &start,
             stop,
-            #[cfg(windows)]
+            &relay,
+            #[cfg(any(target_os = "macos", windows))]
             &capabilities,
+            #[cfg(target_os = "macos")]
+            &sessions,
         )
         .await
     }

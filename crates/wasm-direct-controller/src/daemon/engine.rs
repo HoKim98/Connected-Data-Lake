@@ -89,6 +89,9 @@ impl State {
                     Ok(Value::Null)
                 }).await
             }
+            Call::Label { id, label } => {
+                self.workspace.label(user, &id, &label).await
+            }
             Call::Fetch { address, method, body } => {
                 crate::peer::request(&self.settings, token.ok_or(ErrorKind::PermissionDenied)?,
                     &address, &method, &body).await
@@ -141,7 +144,7 @@ impl State {
             }
             #[cfg(feature = "desktop")]
             Call::DesktopStart(start) => {
-                self.desktops()?.start(&self.settings, user, serde_json::from_value(start)?).await
+                self.desktops()?.start(&self.settings, user, serde_json::from_value(start)?, self.desktop_http()?).await
             }
             #[cfg(feature = "desktop")]
             Call::DesktopRemove(id) => {

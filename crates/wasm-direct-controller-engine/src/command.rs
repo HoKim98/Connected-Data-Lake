@@ -37,6 +37,10 @@ pub enum Call {
         body: Vec<u8>,
     },
     Profile(Value),
+    Label {
+        id: String,
+        label: String,
+    },
     Fetch {
         address: String,
         method: String,
@@ -152,6 +156,17 @@ pub async fn execute(
                 "stopped": local["stopped"],
                 "revoked": local["revoked"],
             }));
+        }
+        if method == "PUT"
+            && let Some(id) = path.strip_prefix("/v1/catalog/controllers/")
+        {
+            let request: Value = serde_json::from_slice(&body)?;
+            return owner
+                .call(Call::Label {
+                    id: id.into(),
+                    label: string(&request["label"])?.into(),
+                })
+                .await;
         }
         return owner
             .call(Call::Fetch {

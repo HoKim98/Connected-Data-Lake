@@ -25,7 +25,7 @@ mod schedule;
 #[cfg(feature = "works")]
 mod works;
 pub mod websocket;
-mod x25519;
+pub mod x25519;
 mod x509;
 
 pub use self::client::{

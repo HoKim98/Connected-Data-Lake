@@ -54,12 +54,147 @@ struct Keys {
 
 // 교시: "두 관계는 다대다 관계이자 독립이다."
 #[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+#[serde(from = "Stored", into = "Stored")]
 pub struct Accounts {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Link>,
+}
+
+// 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+// The configuration file names each issuer and client once with the
+// controllers that registered it, and each account once with the providers
+// it links and its one refresh token; the provider identifiers derive from
+// these values again on load.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct Stored {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    clients: Vec<Client>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    accounts: Vec<Account>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Client {
+    issuer: String,
+    client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audience: Option<String>,
+    owners: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Account {
+    user: User,
+    providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh: Option<(String, String)>,
+}
+
+impl From<Stored> for Accounts {
+    fn from(stored: Stored) -> Self {
+        let providers = stored
+            .clients
+            .into_iter()
+            .flat_map(
+                |Client {
+                     issuer,
+                     client_id,
+                     audience,
+                     owners,
+                 }| {
+                    owners.into_iter().map(move |owner| Provider {
+                        provider_id: identity::hardware(
+                            "oidc-provider",
+                            &[
+                                &owner,
+                                &issuer,
+                                &client_id,
+                                audience.as_deref().unwrap_or_default(),
+                            ],
+                        ),
+                        owner_controller: owner,
+                        issuer: issuer.clone(),
+                        client_id: client_id.clone(),
+                        audience: audience.clone(),
+                    })
+                },
+            )
+            .collect();
+        let links = stored
+            .accounts
+            .into_iter()
+            .flat_map(
+                |Account {
+                     user,
+                     providers,
+                     refresh,
+                 }| {
+                    providers.into_iter().map(move |provider_id| {
+                        let refresh = refresh
+                            .as_ref()
+                            .filter(|(id, _)| *id == provider_id)
+                            .map(|(_, token)| token.clone());
+                        Link {
+                            provider_id,
+                            user: user.clone(),
+                            refresh,
+                        }
+                    })
+                },
+            )
+            .collect();
+        Self { providers, links }
+    }
+}
+
+impl From<Accounts> for Stored {
+    fn from(accounts: Accounts) -> Self {
+        let mut clients: Vec<Client> = Vec::new();
+        for provider in accounts.providers {
+            match clients.iter_mut().find(|client| {
+                client.issuer == provider.issuer
+                    && client.client_id == provider.client_id
+                    && client.audience == provider.audience
+            }) {
+                Some(client) => client.owners.push(provider.owner_controller),
+                None => clients.push(Client {
+                    issuer: provider.issuer,
+                    client_id: provider.client_id,
+                    audience: provider.audience,
+                    owners: Vec::from([provider.owner_controller]),
+                }),
+            }
+        }
+        let mut stored: Vec<Account> = Vec::new();
+        for link in accounts.links {
+            let index = match stored
+                .iter()
+                .position(|account| account.user.sub == link.user.sub)
+            {
+                Some(index) => index,
+                None => {
+                    stored.push(Account {
+                        user: link.user,
+                        providers: Vec::new(),
+                        refresh: None,
+                    });
+                    stored.len() - 1
+                }
+            };
+            let account = &mut stored[index];
+            if let Some(refresh) = link.refresh {
+                account.refresh = Some((link.provider_id.clone(), refresh));
+            }
+            account.providers.push(link.provider_id);
+        }
+        Self {
+            clients,
+            accounts: stored,
+        }
+    }
 }
 
 // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다.

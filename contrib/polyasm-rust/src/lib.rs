@@ -8,7 +8,8 @@
 //! WebAssembly over the WebAssembly layouts of 32, 32 and 64 bits, where LLVM
 //! writes bitcode in place of objects. A PolyASM compilation leaves the
 //! vectorization and the partial and runtime unrolling of loops to the
-//! machines, which spell each loop for their processor at emit.
+//! machines, which spell each loop for their processor at emit, and unrolls
+//! each loop of a constant trip count fully within a cost of 600.
 //!
 //! A PolyASM compilation of the crate types `bin` and `cdylib` alone joins its
 //! crate graph, `compiler_builtins` and the `no_builtins` crates among it,

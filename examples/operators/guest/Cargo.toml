@@ -20,7 +20,10 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# The grid works of every operator, element type, layout and count.
+grid = []
 host = ["wasm-direct-core/std"]
+unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-pipe", "macros"] }

@@ -21,20 +21,38 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
     futures::future::{Either, select},
-    pipe::{TypedPipe2, TypedTx},
+    pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
 use wasm_direct_tls::websocket::{Client, Message};
 
 type Reply<T> = TypedTx<Result<T>>;
-type FrameReply<T> = TypedTx<Result<T>, RawFd>;
 
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// Each side owns one frame queue. The opposite side writes into it and this
+// side reads it until the session owner sends None.
 #[derive(Default)]
 struct Side {
-    socket: Option<RawFd>,
-    message: Option<(Message, FrameReply<()>)>,
-    waiting: Option<FrameReply<Option<Message>>>,
+    queue: Option<TypedRx<Option<Message>>>,
+    sender: Option<TypedTx<Option<Message>>>,
+}
+
+struct Claimed {
+    queue: TypedRx<Option<Message>>,
+    peer: TypedTx<Option<Message>, RawFd>,
+}
+
+// 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// The capture task of this controller claims the agent side of its own
+// session, so frames and viewer input cross one queue per direction.
+pub(crate) struct Agent {
+    relay: Sessions,
+    id: String,
+    queue: TypedRx<Option<Message>>,
+    peer: TypedTx<Option<Message>, RawFd>,
 }
 
 struct Session {
@@ -64,9 +82,7 @@ struct Registration {
 enum Command {
     Insert(String, Session, Reply<String>),
     Attach(String, RawFd, Reply<Access>),
-    Claim(String, bool, RawFd, Reply<()>),
-    Send(String, bool, Message, FrameReply<()>),
-    Next(String, bool, FrameReply<Option<Message>>),
+    Claim(String, bool, Reply<Claimed>),
     End(String, Option<RawFd>, Reply<()>),
     Remove(String, String, Reply<()>),
     Empty(Reply<bool>),
@@ -236,29 +252,23 @@ impl Sessions {
             .await
     }
 
-    async fn next(
-        &self,
-        id: &str,
-        viewer: bool,
-        reply: &TypedPipe2<Result<Option<Message>>>,
-    ) -> Result<Option<Message>> {
-        self.commands
-            .send(Command::Next(id.into(), viewer, reply.tx.detach()))
-            .await?;
-        reply.rx.next().await?
+    pub(crate) fn detach(&self) -> Self {
+        Self {
+            commands: self.commands.detach(),
+        }
     }
 
-    async fn send(
-        &self,
-        id: &str,
-        viewer: bool,
-        message: Message,
-        reply: &TypedPipe2<Result<()>>,
-    ) -> Result<()> {
-        self.commands
-            .send(Command::Send(id.into(), viewer, message, reply.tx.detach()))
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    pub(crate) async fn agent(&self, id: &str) -> Result<Agent> {
+        let Claimed { queue, peer } = self
+            .request(|reply| Command::Claim(id.into(), false, reply))
             .await?;
-        reply.rx.next().await?
+        Ok(Agent {
+            relay: self.detach(),
+            id: id.into(),
+            queue,
+            peer,
+        })
     }
 
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
@@ -319,6 +329,7 @@ impl Sessions {
             windows => Client::accepted(fd).await?,
             _ => Client::accepted(fd),
         };
+        let mut claimed = None;
         let answer = async {
             let (mut receiver, sender) = connection.split();
             let first = receiver
@@ -355,9 +366,10 @@ impl Sessions {
             } else {
                 bail!(PermissionDenied, "desktop session authentication failed")
             }
-            relay
-                .request(|reply| Command::Claim(id.into(), viewer, fd, reply))
+            let Claimed { queue, peer } = relay
+                .request(|reply| Command::Claim(id.into(), viewer, reply))
                 .await?;
+            let queue = &*claimed.insert(queue);
             sender
                 .send(
                     true,
@@ -428,124 +440,108 @@ impl Sessions {
             }
             // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
             // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-            // Each direction retains its completion queue until its socket and
-            // submitted frame operations have both settled.
-            let sent = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
-            let received = builtins::pipe::pipe2(REPLY_MESSAGES).await?;
-            let answer = async {
-                let transmit = async {
-                    while let Some(message) = receiver
-                        .recv_limit(if viewer {
-                            HTTP_CONTROL_FRAME
-                        } else {
-                            MAX_FRAME
-                        })
-                        .await?
-                    {
-                        relay.send(id, viewer, message, &sent).await?;
-                    }
-                    Ok::<_, wasm_direct_core::error::Error>(())
-                };
-                let receive = async {
-                    while let Some(message) =
-                        relay.next(id, viewer, &received).await?
-                    {
-                        sender.send(message.text, &message.bytes).await?;
-                    }
-                    Ok::<_, wasm_direct_core::error::Error>(())
-                };
-                let mut transmit = pin!(transmit);
-                let mut receive = pin!(receive);
-                let completed =
-                    select(transmit.as_mut(), receive.as_mut()).await;
-                let _ = self.end(id, None).await;
-                match completed {
-                    Either::Left((answer, receive)) => {
-                        let _ = receive.await;
-                        answer
-                    }
-                    Either::Right((answer, transmit)) => {
-                        let _ = transmit.await;
-                        answer
-                    }
+            // Each direction writes into the queue of the opposite side with
+            // zero answers per frame, so both directions stream at once.
+            let transmit = async {
+                while let Some(message) = receiver
+                    .recv_limit(if viewer {
+                        HTTP_CONTROL_FRAME
+                    } else {
+                        MAX_FRAME
+                    })
+                    .await?
+                {
+                    peer.send(Some(message)).await?;
+                }
+                Ok::<_, wasm_direct_core::error::Error>(())
+            };
+            let receive = async {
+                while let Some(message) = queue.next().await? {
+                    sender.send(message.text, &message.bytes).await?;
+                }
+                Ok::<_, wasm_direct_core::error::Error>(())
+            };
+            let mut transmit = pin!(transmit);
+            let mut receive = pin!(receive);
+            let completed = select(transmit.as_mut(), receive.as_mut()).await;
+            let _ = self.end(id, None).await;
+            match completed {
+                Either::Left((answer, receive)) => {
+                    let _ = receive.await;
+                    answer
+                }
+                Either::Right((answer, transmit)) => {
+                    let _ = transmit.await;
+                    answer
                 }
             }
-            .await;
-            let sent_read = sent.rx.close().await;
-            let sent_write = sent.tx.close().await;
-            let received_read = received.rx.close().await;
-            let received_write = received.tx.close().await;
-            answer
-                .and(sent_read)
-                .and(sent_write)
-                .and(received_read)
-                .and(received_write)
         }
         .await;
+        // The claiming side closes its queue, so a writer into it ends.
+        let released = match claimed {
+            Some(queue) => queue.close().await,
+            None => Ok(()),
+        };
         let closed = connection.close().await;
-        answer.and(closed)
+        answer.and(released).and(closed)
     }
 }
 
 impl Side {
-    fn send(
-        &mut self,
-        message: Message,
-        reply: FrameReply<()>,
-        retiring: &mut crate::task::Retiring,
-    ) {
-        if let Some(waiting) = self.waiting.take() {
-            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
-            // 구성해 처리해야 한다."
-            retiring.push(async move {
-                let answer = waiting.send(Ok(Some(message))).await;
-                let _ = reply.send(answer).await;
-                Ok(())
-            });
-        } else if self.message.is_none() {
-            self.message = Some((message, reply));
-        } else {
-            retiring.push(async move {
-                let _ = reply.send(Err(ErrorKind::AlreadyExists.into())).await;
-                Ok(())
-            });
-        }
-    }
-
-    fn next(
-        &mut self,
-        reply: FrameReply<Option<Message>>,
-        retiring: &mut crate::task::Retiring,
-    ) {
-        if let Some((message, sent)) = self.message.take() {
-            retiring.push(async move {
-                let answer = reply.send(Ok(Some(message))).await;
-                let _ = sent.send(answer).await;
-                Ok(())
-            });
-        } else if self.waiting.is_none() {
-            self.waiting = Some(reply);
-        } else {
-            retiring.push(async move {
-                let _ = reply.send(Err(ErrorKind::AlreadyExists.into())).await;
-                Ok(())
-            });
-        }
+    async fn open(&mut self) -> Result<()> {
+        let queue = builtins::pipe::pipe2(HTTP_REQUESTS).await?;
+        self.queue = Some(queue.rx);
+        self.sender = Some(queue.tx);
+        Ok(())
     }
 
     fn close(&mut self, retiring: &mut crate::task::Retiring) {
-        if let Some((_, reply)) = self.message.take() {
+        // An unclaimed queue ends here, so a writer into it ends.
+        if let Some(queue) = self.queue.take() {
+            retiring.push(queue.close());
+        }
+        if let Some(sender) = &self.sender {
+            let sender = sender.detach();
             retiring.push(async move {
-                let _ = reply.send(Err(ErrorKind::BrokenPipe.into())).await;
+                let _ = sender.send(None).await;
                 Ok(())
             });
         }
-        if let Some(reply) = self.waiting.take() {
-            retiring.push(async move {
-                let _ = reply.send(Ok(None)).await;
-                Ok(())
-            });
-        }
+    }
+
+    async fn finish(self) -> Result<()> {
+        let read = match self.queue {
+            Some(queue) => queue.close().await,
+            None => Ok(()),
+        };
+        let write = match self.sender {
+            Some(sender) => sender.close().await,
+            None => Ok(()),
+        };
+        read.and(write)
+    }
+}
+
+impl Agent {
+    pub(crate) async fn send(&self, text: bool, bytes: &[u8]) -> Result<()> {
+        self.peer
+            .send(Some(Message {
+                text,
+                bytes: bytes.to_vec(),
+            }))
+            .await
+    }
+
+    pub(crate) async fn recv(&self) -> Result<Option<Message>> {
+        self.queue.next().await
+    }
+
+    // The agent side ends its session, then closes its queue so a writer
+    // into it ends.
+    pub(crate) async fn close(self) -> Result<()> {
+        let ended = self.relay.end(&self.id, None).await;
+        let closed = self.queue.close().await;
+        ended.and(closed)
     }
 }
 
@@ -558,13 +554,27 @@ impl Session {
         }
     }
 
+    fn claim(&mut self, viewer: bool) -> Result<Claimed> {
+        let peer = self.side(!viewer).sender.as_ref().map(TypedTx::detach);
+        let side = self.side(viewer);
+        if let Some(peer) = peer
+            && let Some(queue) = side.queue.take()
+        {
+            Ok(Claimed { queue, peer })
+        } else {
+            Err(ErrorKind::AlreadyExists.into())
+        }
+    }
+
     fn close(&mut self, retiring: &mut crate::task::Retiring) {
-        self.closed = true;
         for &socket in &self.sockets {
             crate::http::shutdown(socket);
         }
-        self.viewer.close(retiring);
-        self.agent.close(retiring);
+        if !self.closed {
+            self.closed = true;
+            self.viewer.close(retiring);
+            self.agent.close(retiring);
+        }
     }
 }
 
@@ -660,8 +670,6 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                 let id = match &command {
                     Command::Attach(id, ..)
                     | Command::Claim(id, ..)
-                    | Command::Send(id, ..)
-                    | Command::Next(id, ..)
                     | Command::End(id, ..)
                     | Command::Remove(_, id, _) => id,
                     _ => unreachable!(),
@@ -698,14 +706,8 @@ async fn absent(command: Command) {
         Command::Attach(_, _, reply) => {
             let _ = complete(reply, Err(ErrorKind::NotFound.into())).await;
         }
-        Command::Claim(_, _, _, reply) => {
+        Command::Claim(_, _, reply) => {
             let _ = complete(reply, Err(ErrorKind::BrokenPipe.into())).await;
-        }
-        Command::Send(_, _, _, reply) => {
-            let _ = reply.send(Err(ErrorKind::BrokenPipe.into())).await;
-        }
-        Command::Next(_, _, reply) => {
-            let _ = reply.send(Ok(None)).await;
         }
         Command::End(_, _, reply) | Command::Remove(_, _, reply) => {
             let _ = complete(reply, Ok(())).await;
@@ -723,6 +725,14 @@ async fn exchange(
 ) -> Result<()> {
     let mut reported = false;
     let mut retiring = crate::task::Retiring::new();
+    // 교시: "원격 데스크톱은 끊기는 일이 없어야 한다."
+    // A session without its frame queues ends at the first command.
+    for viewer in [true, false] {
+        if let Err(error) = session.side(viewer).open().await {
+            crate::relay::trace(format_args!("desktop frame queue: {error}"));
+            session.close(&mut retiring);
+        }
+    }
     let answer = loop {
         retiring.reap().await;
         let command = match commands.rx.next().await {
@@ -744,40 +754,13 @@ async fn exchange(
                 };
                 retiring.complete(reply, answer);
             }
-            Command::Claim(_, viewer, fd, reply) => {
+            Command::Claim(_, viewer, reply) => {
                 let answer = if session.closed {
                     Err(ErrorKind::NotFound.into())
                 } else {
-                    let side = session.side(viewer);
-                    if side.socket.is_none() {
-                        side.socket = Some(fd);
-                        Ok(())
-                    } else {
-                        Err(ErrorKind::AlreadyExists.into())
-                    }
+                    session.claim(viewer)
                 };
                 retiring.complete(reply, answer);
-            }
-            Command::Send(_, viewer, message, reply) => {
-                if session.closed {
-                    retiring.push(async move {
-                        let _ =
-                            reply.send(Err(ErrorKind::BrokenPipe.into())).await;
-                        Ok(())
-                    });
-                } else {
-                    session.side(!viewer).send(message, reply, &mut retiring);
-                }
-            }
-            Command::Next(_, viewer, reply) => {
-                if session.closed {
-                    retiring.push(async move {
-                        let _ = reply.send(Ok(None)).await;
-                        Ok(())
-                    });
-                } else {
-                    session.side(viewer).next(reply, &mut retiring);
-                }
             }
             Command::End(_, fd, reply) => {
                 if let Some(fd) = fd {
@@ -815,7 +798,14 @@ async fn exchange(
     };
     session.close(&mut retiring);
     let retired = retiring.close().await;
+    let viewer = session.viewer.finish().await;
+    let agent = session.agent.finish().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    answer.and(retired).and(read).and(write)
+    answer
+        .and(retired)
+        .and(viewer)
+        .and(agent)
+        .and(read)
+        .and(write)
 }

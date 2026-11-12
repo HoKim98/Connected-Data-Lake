@@ -176,11 +176,17 @@ pub(super) async fn arguments(
     program: &str,
     args: &[String],
 ) -> Result<Vec<String>> {
+    Ok(preload(&plugins(program).await?, args))
+}
+
+// 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+// The plugin list comes from the desktop owner's catalog.
+pub(super) fn preload(plugins: &[String], args: &[String]) -> Vec<String> {
     // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
     let mut arguments = Vec::new();
     let mut group = Vec::new();
     let mut bytes = 0;
-    for plugin in plugins(program).await? {
+    for plugin in plugins {
         #[cfg(windows)]
         if args.iter().any(|arg| arg == "-q") {
             let selected = super::consts::WINDOWS_ENCODER_PLUGINS
@@ -201,22 +207,22 @@ pub(super) async fn arguments(
             bytes = 0;
         }
         bytes += plugin.len() + 1;
-        group.push(plugin);
+        group.push(plugin.as_str());
     }
     if !group.is_empty() {
         arguments.push(format!("--gst-plugin-load={}", group.join(",")));
     }
     arguments.extend_from_slice(args);
-    Ok(arguments)
+    arguments
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn job(program: &str, args: &[String]) -> Result<Job> {
-    let args = arguments(program, args).await?;
-    Ok(Job::new(
+fn job(program: &str, plugins: &[String], args: &[String]) -> Job {
+    let args = preload(plugins, args);
+    Job::new(
         program,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
-    ))
+    )
 }
 
 pub async fn program(settings: &Settings, name: &str) -> Result<String> {
@@ -265,6 +271,9 @@ pub async fn program(settings: &Settings, name: &str) -> Result<String> {
 
 pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     let monitors = capture::monitors(settings).await?;
+    // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
+    // One listing serves the probe and every capture of this catalog.
+    let plugins = plugins(&program(settings, "gst-launch-1.0").await?).await?;
     let available = cfg_select! {
         target_os = "linux" => super::linux::elements(settings).await?,
         _ => {{
@@ -272,7 +281,7 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
             let listing = settings
                 .tools()
                 .run(
-                    job(&inspect, &[]).await?,
+                    job(&inspect, &plugins, &[]),
                     Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
                 )
                 .await;
@@ -377,6 +386,7 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
         audio_sources,
         relative_pointer: true,
         clipboard_files: true,
+        plugins,
         ..Capabilities::default()
     })
 }
@@ -640,12 +650,21 @@ async fn source(
                 "show-cursor=true".into(),
             ]
         }}
-        target_os = "macos" => vec![
-            "avfvideosrc".into(),
-            "capture-screen=true".into(),
-            "capture-screen-cursor=true".into(),
-            format!("device-index={}", monitor.id),
-        ],
+        target_os = "macos" => {{
+            #[link(name = "CoreGraphics", kind = "framework")]
+            unsafe extern "C" {
+                fn CGRequestScreenCaptureAccess() -> bool;
+            }
+            // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다."
+            // The request lists the controller in the Screen Recording pane.
+            unsafe { CGRequestScreenCaptureAccess() };
+            vec![
+                "avfvideosrc".into(),
+                "capture-screen=true".into(),
+                "capture-screen-cursor=true".into(),
+                format!("device-index={}", monitor.id),
+            ]
+        }}
         _ => vec![
             "ximagesrc".into(),
             "use-damage=false".into(),

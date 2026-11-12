@@ -63,37 +63,55 @@ pub async fn machine_id() -> String {
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는
 // 경우 그 값을 그대로 사용하고"
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) async fn machine_uuid() -> String {
     use wasm_direct_console::identity;
 
-    // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고,
-    // 그렇지 않다면 식별가능하고 불변하며 고유한 물리적 값들을 활용해
-    // 재현가능한 UUID 를 사용하라."
-    // An isolated container retains its native machine identity even when
-    // the host exposes its physical DMI attributes inside that container.
-    if let Some(value) =
-        polylogy_probe::sysfs::text(super::consts::CONTAINER_IDENTITY_PATH)
-            .await
-        && let Some(container) = value.lines().find_map(|line| {
-            line.strip_prefix(super::consts::CONTAINER_IDENTITY_FIELD)?
-                .strip_suffix('"')
-                .filter(|value| !value.is_empty())
-        })
-    {
-        let machine = machine_id().await;
-        return identity::native(&machine).unwrap_or_else(|| {
-            identity::hardware(
-                super::consts::CONTAINER_IDENTITY_KIND,
-                &[container],
+    cfg_select! {
+        target_os = "linux" => {
+            // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고,
+            // 그렇지 않다면 식별가능하고 불변하며 고유한 물리적 값들을 활용해
+            // 재현가능한 UUID 를 사용하라."
+            // An isolated container retains its native machine identity even
+            // when the host exposes its physical DMI attributes inside that
+            // container.
+            if let Some(value) = polylogy_probe::sysfs::text(
+                super::consts::CONTAINER_IDENTITY_PATH,
             )
-        });
-    }
-    if let Some(value) =
-        polylogy_probe::sysfs::text(super::consts::MACHINE_UUID_PATH).await
-        && let Some(uuid) = identity::native(&value)
-    {
-        return uuid;
+            .await
+                && let Some(container) = value.lines().find_map(|line| {
+                    line.strip_prefix(super::consts::CONTAINER_IDENTITY_FIELD)?
+                        .strip_suffix('"')
+                        .filter(|value| !value.is_empty())
+                })
+            {
+                let machine = machine_id().await;
+                return identity::native(&machine).unwrap_or_else(|| {
+                    identity::hardware(
+                        super::consts::CONTAINER_IDENTITY_KIND,
+                        &[container],
+                    )
+                });
+            }
+            if let Some(value) =
+                polylogy_probe::sysfs::text(super::consts::MACHINE_UUID_PATH)
+                    .await
+                && let Some(uuid) = identity::native(&value)
+            {
+                return uuid;
+            }
+        }
+        target_os = "macos" => {
+            // The kernel answers the IOPlatformUUID of the host.
+            let mut id = [0u8; 16];
+            let wait = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: gethostuuid writes the complete 16-byte uuid_t on success.
+            if unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0
+                && let Some(uuid) = identity::native(&wasm_direct_fs::hex(&id))
+            {
+                return uuid;
+            }
+        }
     }
     let machine = machine_id().await;
     identity::native(&machine)

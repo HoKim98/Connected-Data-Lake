@@ -529,7 +529,8 @@ pub(crate) const SAMPLE_SIZE: usize = 10;
 
 /// The scenario lists a run measures by default, comma-separated.
 pub(crate) const SCENARIOS: &str = "examples/polyasm-bench/scenarios/original.txt,\
-                                    examples/polyasm-bench/scenarios/academic.txt";
+                                    examples/polyasm-bench/scenarios/academic.txt,\
+                                    examples/polyasm-bench/scenarios/grid.txt";
 
 /// The exit status a child stopped by a signal reports, before the signal
 /// number.

@@ -21,6 +21,14 @@ use wasm_direct_http::{HttpServer, StaticHttpRouter};
 
 use self::consts::{COMMANDS, REPLIES};
 
+// 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로 busy-poll 을
+// 하므로"
+// The route handlers of the resident count the requests they serve; an idle
+// keep-alive connection holds no request.
+#[cfg(target_os = "macos")]
+static SERVING: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
 pub(crate) struct Connections {
@@ -38,6 +46,7 @@ enum Command {
 enum Event {
     Command(Result<Command>),
     Accepted(Result<Option<OwnedFd>>),
+    Turns(Result<()>),
 }
 
 type Worker = LocalJoinHandle<(OwnedFd, Result<()>)>;
@@ -51,8 +60,40 @@ pub(crate) struct Request<F> {
 }
 
 pub(crate) fn request<F: Future>(work: F) -> Request<F> {
+    #[cfg(target_os = "macos")]
+    SERVING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     Request {
         work: Some(Box::pin(work)),
+    }
+}
+
+// 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로 busy-poll 을
+// 하므로"
+// A requested stop serves the close of the resident, so every turn from the
+// request onward runs at once.
+pub(crate) fn closing() {
+    #[cfg(target_os = "macos")]
+    SERVING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+impl<F> Request<F> {
+    fn retire(&mut self) {
+        cfg_select! {
+            target_os = "macos" => {
+                if self.work.take().is_some() {
+                    SERVING.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            _ => {
+                self.work.take();
+            }
+        }
+    }
+}
+
+impl<F> Drop for Request<F> {
+    fn drop(&mut self) {
+        self.retire();
     }
 }
 
@@ -63,7 +104,7 @@ impl<F: Future> Future for Request<F> {
         let this = self.get_mut();
         let result = this.work.as_mut().unwrap().as_mut().poll(cx);
         if result.is_ready() {
-            this.work.take();
+            this.retire();
         }
         result
     }
@@ -156,6 +197,50 @@ async fn complete<T: Send + Unpin>(
     let _ = reply.close().await;
 }
 
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
+// 없으면 스케줄러가 CPU를 할당하지 않고, 여러 작업이 동시에 닥쳐 바쁠 땐
+// 스케줄러가 자동으로 busy-poll 을 하므로"
+// The local owner (many requests per connection) holds the resident turns;
+// the peer routes count their requests into the same total.
+async fn turns(once: bool) -> Result<()> {
+    if once {
+        return pending().await;
+    }
+    cfg_select! {
+        target_os = "macos" => {
+            // The Darwin eDMA kind sleeps on its calling thread. While the
+            // routes serve no request, the local owner sleeps one slice per
+            // resident turn, one step longer per quiet turn up to the last
+            // step; a served request keeps every turn at once. The owner then
+            // yields one turn, so the resident polls its other owners between
+            // two slices.
+            let mut quiet = 0;
+            loop {
+                if SERVING.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+                    quiet = self::consts::SLICE_STEPS.min(quiet + 1);
+                    builtins::time::sleep(core::time::Duration::from_millis(
+                        self::consts::SLICE_MILLISECONDS * quiet,
+                    ))
+                    .await?;
+                } else {
+                    quiet = 0;
+                }
+                let mut turn = true;
+                core::future::poll_fn(|context| {
+                    if core::mem::take(&mut turn) {
+                        context.waker().wake_by_ref();
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(())
+                    }
+                })
+                .await;
+            }
+        }
+        _ => pending().await,
+    }
+}
+
 async fn run(
     server: HttpServer<StaticHttpRouter>,
     once: bool,
@@ -168,10 +253,16 @@ async fn run(
     let mut workers = BTreeMap::<RawFd, Worker>::new();
     let mut retiring = crate::task::Retiring::new();
     let mut answer = Ok(());
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+    // 식으로 작업 큐를 구성해 처리해야 한다."
+    // The owner's queue lives until Close arrives, so a seal after an ended
+    // server meets this owner and receives its answer at once.
+    let mut open = true;
     let completions = commands.tx.detach();
     {
         let command = commands.rx.next().fuse();
-        futures::pin_mut!(command);
+        let turns = turns(once).fuse();
+        futures::pin_mut!(command, turns);
         loop {
             retiring.reap().await;
             let event = {
@@ -186,10 +277,17 @@ async fn run(
                 futures::select! {
                     value = command => Event::Command(value),
                     value = accepted => Event::Accepted(value),
+                    value = turns => Event::Turns(value),
                 }
             };
             match event {
                 Event::Command(Ok(Command::Seal(reply))) => {
+                    // 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가
+                    // 자동으로 busy-poll 을 하므로"
+                    // The sealed owner serves the close of the resident, so
+                    // every later turn runs at once.
+                    #[cfg(target_os = "macos")]
+                    SERVING.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
                     let closed = match server.take() {
                         Some(server) => server.close().await,
                         None => Ok(()),
@@ -200,7 +298,10 @@ async fn run(
                     complete(reply, closed).await;
                     command.set(commands.rx.next().fuse());
                 }
-                Event::Command(Ok(Command::Close)) => break,
+                Event::Command(Ok(Command::Close)) => {
+                    open = false;
+                    break;
+                }
                 Event::Command(Ok(Command::Completed(fd))) => {
                     if let Some(work) = workers.remove(&fd) {
                         // 교시: "작업을 비동기 제출+대기하는 식으로 작업
@@ -216,6 +317,7 @@ async fn run(
                 }
                 Event::Command(Err(error)) => {
                     answer = Err(error);
+                    open = false;
                     break;
                 }
                 Event::Accepted(Ok(Some(socket))) => {
@@ -237,6 +339,10 @@ async fn run(
                         (socket, completed)
                     });
                     workers.insert(fd, work);
+                }
+                Event::Turns(result) => {
+                    answer = result;
+                    break;
                 }
                 Event::Accepted(result) => {
                     if let Some(server) = server.take() {
@@ -261,7 +367,7 @@ async fn run(
     for fd in workers.keys() {
         shutdown(*fd);
     }
-    while !workers.is_empty() {
+    while open || !workers.is_empty() {
         match commands.rx.next().await {
             Ok(Command::Completed(fd)) => {
                 if let Some(work) = workers.remove(&fd) {
@@ -272,7 +378,7 @@ async fn run(
                 }
             }
             Ok(Command::Seal(reply)) => complete(reply, Ok(())).await,
-            Ok(Command::Close) => (),
+            Ok(Command::Close) => open = false,
             Err(error) => {
                 answer = answer.and(Err(error));
                 break;

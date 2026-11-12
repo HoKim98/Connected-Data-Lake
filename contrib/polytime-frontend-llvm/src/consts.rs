@@ -1,6 +1,6 @@
 //! Every constant of this crate.
 
-use ::core::ffi::CStr;
+use ::core::{f32::consts::LOG2_E, ffi::CStr};
 
 use ::polytime_core::ir::{Architecture, Register, Type};
 
@@ -28,8 +28,71 @@ pub(crate) const ATTRIBUTES: &str = "attributes #0 = { noinline \
 /// pointer among them, free of data.
 pub(crate) const BASE: u64 = 1024;
 
-/// The bytes one vector of the native spelling of the memory set holds.
+/// The rows of `a` one band of the native spelling of a product of the
+/// matrix set spans, whose rows of a panel of `a` stay in the second level of
+/// the cache while the band walks the columns of `b`.
+pub(crate) const BAND: u64 = 256;
+
+/// The bytes of one row of the product of the matrix set the native spelling
+/// sums at once: four vectors of 32 bytes, which keep four chains of sums
+/// apart.
+pub(crate) const BLOCK: u64 = 128;
+
+/// The chains of sums of runs of `BLOCK` bytes the native spelling of a dot
+/// product of the matrix set keeps apart, each over every other run.
+pub(crate) const CHAINS: u64 = 2;
+
+/// The columns of `c` below which the native spelling of a product of the
+/// matrix set sums each cell alone rather than a run of `BLOCK` bytes.
+pub(crate) const NARROW: u64 = 4;
+
+/// The rows of `c` from which on the native spelling of a product of the
+/// matrix set copies each panel of `b` into the frame, where eight groups of
+/// the most `ROWS` rows read it at least.
+pub(crate) const PACKED: u64 = 64;
+
+/// The rows of `b` one panel of the native spelling of a product of the
+/// matrix set holds: the run of `BLOCK` bytes of each, copied in order into
+/// the frame, where the rows of `a` read it from the first level of the cache.
+pub(crate) const PANEL: u64 = 128;
+
+/// The bytes of the pairs from which the native spelling of a dot product or
+/// a sum of the matrix set sums the pairs before the first bound of `LINE`
+/// bytes of the first slice in order first, so the runs of the rest read
+/// whole lines.
+pub(crate) const PEEL: u64 = 1024;
+
+/// The rows of `c` the native spelling of a product of the matrix set sums
+/// at once, each over the same loads of the panel, the most that fit first.
+pub(crate) const ROWS: [u64; 3] = [8, 4, 1];
+
+/// The runs of `BLOCK` bytes of a row of `c` the native spelling of a product
+/// of the matrix set of fewer than `SHORT` rows sums at once.
+pub(crate) const RUNS: u64 = 4;
+
+/// The rows of `c` below which the native spelling of a product of the matrix
+/// set over more than one run of `BLOCK` bytes sums each row straight over the
+/// rows of `b`, `RUNS` runs at once.
+pub(crate) const SHORT: u64 = 4;
+
+/// The bytes one vector of the native spelling of the memory set holds, and
+/// one run of the pairs past the last run of `BLOCK` bytes of a dot product
+/// of the matrix set.
 pub(crate) const LANES: u32 = 32;
+
+/// The bytes one run of the native comparison of the memory set reads
+/// before it tests them: four vectors of `LANES` bytes.
+pub(crate) const WIDE: u32 = 128;
+
+/// The bytes below which the native spelling moves a copy or a fill of twice
+/// `LANES` bytes or more, apart from its source, in vectors of its own, and
+/// from which on through the intrinsic of LLVM.
+pub(crate) const BULK: u64 = 2048;
+
+/// The bytes of one line of the cache of the processor, from whose bounds
+/// every run of the native comparison of the memory set but the first reads
+/// its first region.
+pub(crate) const LINE: u32 = 64;
 
 /// The name of the function a run enters.
 pub(crate) const ENTRY: &str = "main";
@@ -49,12 +112,13 @@ pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
 /// below which it answers zero and above which infinity.
 pub(crate) const EXP_BOUNDS: [f32; 2] = [-104.0, 89.0];
 
-/// The bits of the binary64 values the native spelling of the binary32
-/// exponential scales and rounds with: `log2(e)`, and `1.5 · 2^52`, whose sum
-/// with a value below `2^51` rounds that value to its nearest whole number
-/// in the low bits of the sum.
-pub(crate) const EXPONENTIAL: [u64; 2] =
-    [0x3FF7_1547_652B_82FE, 0x4338_0000_0000_0000];
+/// The binary32 values the native spelling of the binary32 exponential
+/// reduces its argument with: `log2(e)`; `1.5 · 2^23`, whose sum with a value
+/// below `2^22` rounds that value to its nearest whole number `k` in the low
+/// bits of the sum; and the high part of few bits of `-ln(2)` and the rest,
+/// whose two fused steps take `k · ln(2)` from the argument.
+pub(crate) const EXPONENTIAL: [f32; 4] =
+    [LOG2_E, 12_582_912.0, -0.693_359_4, 0.000_212_194_44];
 
 /// The function of the C library WebAssembly calls for the exponential of a
 /// 32-bit and of a 64-bit float.
@@ -63,14 +127,19 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 /// The metadata of the native spelling: the empty node of the invariant
 /// loads, then the access tags of the [`Native`] words and the globals, `!3`,
 /// and of linear memory, `!5`, which name two types apart, and the loop of
-/// the short haystacks of `find_substring`, `!6`, which stays scalar.
+/// the short haystacks of `find_substring`, `!6`, which stays scalar, of
+/// the depth of a product of the matrix set, `!8`, four steps at once, and of
+/// the last runs and pairs of a dot product of the matrix set, `!10`, which
+/// stay one step at a time.
 ///
 /// [`Native`]: ::polytime_core::machine::Native
 pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
     !2 = !{!\"state\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n\
     !4 = !{!\"memory\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n\
     !6 = distinct !{!6, !7}\n\
-    !7 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n";
+    !7 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n\
+    !8 = distinct !{!8, !9}\n!9 = !{!\"llvm.loop.unroll.count\", i32 4}\n\
+    !10 = distinct !{!10, !7, !11}\n!11 = !{!\"llvm.loop.unroll.disable\"}\n";
 
 /// The attribute that holds the name of an extension function.
 pub(crate) const NAME: &str = "polyasm-name";
@@ -81,13 +150,29 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// The attributes of every function of the native spelling: each record
 /// stays one function, and the pipeline forms zero calls of the C library
 /// from its loops, and each record of the memory set the native spelling
-/// writes as vector code and of the math set joins every caller; each frame
-/// touches its pages in order, so a frame past the stack of the run reaches
-/// the guard pages of the machine first; the unwind table of each function
-/// carries a trap of the run out to its entry.
+/// writes as vector code and of the math set joins every caller, and each
+/// record that calls the binary32 exponential and zero products prefers
+/// vectors of 512 bits; each frame touches its pages in order, so a frame past
+/// the stack of the run reaches the guard pages of the machine first; the
+/// unwind table of each function carries a trap of the run out to its entry.
 pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
     \"no-builtins\" \"probe-stack\"=\"inline-asm\" }\nattributes #1 = { \
-    alwaysinline nounwind uwtable \"probe-stack\"=\"inline-asm\" }\n";
+    alwaysinline nounwind uwtable \"probe-stack\"=\"inline-asm\" }\n\
+    attributes #2 = { noinline nounwind uwtable \"no-builtins\" \
+    \"probe-stack\"=\"inline-asm\" \"prefer-vector-width\"=\"512\" }\n";
+
+/// The options LLVM reads once before its first native spelling: the
+/// instructions the analysis of memory dependences scans back in one block,
+/// so a load of the frame a record filled further back reads the value of its
+/// store.
+pub(crate) const NATIVE_OPTIONS: [&CStr; 2] =
+    [c"polytime", c"-memdep-block-scan-limit=500"];
+
+/// The pipeline LLVM runs over the native spelling: the machine-neutral
+/// pipeline, then the vectorizer of straight-line code over the bodies its
+/// loops unroll into, which writes the products of a sum of floats as vectors
+/// and keeps the sums in their order.
+pub(crate) const NATIVE_PIPELINE: &str = "default<O2>,function(slp-vectorizer)";
 
 /// The register of an instruction that answers zero values.
 pub(crate) const NOWHERE: Register = Register {
@@ -108,17 +193,15 @@ pub(crate) const REACH: u64 = 1 << 33;
 /// it in one register every call keeps.
 pub(crate) const SELF: &str = "ptr swiftself %m";
 
-/// The bits of the series `ln(2)^k / k!` from `k = 0` the native spelling of
-/// the binary32 exponential sums for `2^r`, `|r| <= 1/2`, in binary64.
-pub(crate) const SERIES: [u64; 8] = [
-    0x3FF0_0000_0000_0000,
-    0x3FE6_2E42_FEFA_39EF,
-    0x3FCE_BFBD_FF82_C58F,
-    0x3FAC_6B08_D704_A0C0,
-    0x3F83_B2AB_6FBA_4E77,
-    0x3F55_D87F_E78A_6731,
-    0x3F24_3091_2F86_C787,
-    0x3EEF_FCBF_C588_B0C7,
+/// The series the native spelling of the binary32 exponential sums for
+/// `(e^r - 1 - r) / r^2`, `|r| <= ln(2) / 2`, from its highest power on.
+pub(crate) const SERIES: [f32; 6] = [
+    0.000_198_756_91,
+    0.001_398_199_9,
+    0.008_333_452,
+    0.041_665_796,
+    0.166_666_66,
+    0.5,
 ];
 
 /// The bytes the stack spans, above the data.

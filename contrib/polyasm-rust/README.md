@@ -13,7 +13,8 @@ Rust 컴파일러의 PolyASM 확장이다. 공개 항목은 `rustc_driver::Callb
   `polyasm64-unknown-unknown`은 WebAssembly의 32, 32, 64비트 배치 위에 선
   PolyASM 타겟이다. `target_abi`는 `polyasm`이고, LLVM은 객체 자리에 bitcode를
   쓴다. PolyASM 컴파일은 루프의 벡터화와 부분, 런타임 unrolling을 기계에 맡기고,
-  기계가 emit 때 각 루프를 제 프로세서에 맞게 쓴다.
+  기계가 emit 때 각 루프를 제 프로세서에 맞게 쓴다. 상수 반복 횟수의 루프는
+  비용 600 안에서 모두 펼친다.
 - `bin`과 `cdylib`만으로 이루어진 PolyASM 컴파일은 컴파일러의 LTO로
   `compiler_builtins`와 `no_builtins` crate까지 crate 그래프 전체를 한 모듈로
   모은다. `polytime::Runtime`이 `polytime-frontend-llvm`,

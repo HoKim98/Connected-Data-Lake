@@ -430,6 +430,7 @@ dlmalloc = { workspace = true, optional = true, features = ["global"] }
 [target.'cfg(target_abi = "polyasm")'.dependencies]
 # PolyASM
 polyasm-plugin-math = { workspace = true }
+polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-operator = { workspace = true }
 
 [target.'cfg(target_os = "hyperlight")'.dependencies]

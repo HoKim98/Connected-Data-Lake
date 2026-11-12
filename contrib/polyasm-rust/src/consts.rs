@@ -35,6 +35,10 @@ pub(crate) const TARGETS: [(&str, &str); 3] = [
 ];
 
 /// The options of LLVM that keep each loop of a PolyASM compilation whole
-/// unless its constant trip count unrolls it fully.
-pub(crate) const UNROLLING: [&str; 2] =
-    ["-unroll-allow-partial=false", "-unroll-runtime=false"];
+/// unless its constant trip count unrolls it fully within a cost of 600,
+/// which folds the loops over the constant arrays of a frame.
+pub(crate) const UNROLLING: [&str; 3] = [
+    "-unroll-allow-partial=false",
+    "-unroll-runtime=false",
+    "-unroll-threshold=600",
+];

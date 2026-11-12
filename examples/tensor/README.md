@@ -70,6 +70,31 @@ every target computes the whole workload.
 | `tensor/attention`  | One grouped-query decode step over 32 cached tokens                  |
 | `tensor/elementary` | `exp + pow + sin + cos + sqrt` at one argument                       |
 
+## Grid works
+
+Beside the eight works, the guest publishes the grid of every workload under
+the `tensor` namespace, named `<work>[-<mode>]-<size>[-1000-x]`. Every extent
+and seed arrives at run time through a volatile read of a zero word, every
+input lives in the state the first run of its work builds, and every work
+answers its result to the benchmarker; the thousand runs of a reduction chain
+through their sums.
+
+| Works                                                       | Grid                                                                                                                                       |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `matmul-<type>-<alignment>-<shape>-<edge>[-1000-x]`         | `i-32`, `i-64`, `f-32`, `f-64`; `aligned`, `unaligned`; square, tall (4s by s by s/4), wide (s/4 by s by 4s) and vector (s by s by 1) products from 1 to 2048 |
+| `fused-<type>-<alignment>-<count>[-1000-x]`                 | `left * 13 + right` over 0 to 4194304 elements                                                                                             |
+| `dot-<type>-<alignment>-<count>[-1000-x]`                   | the dot product over 0 to 4194304 elements                                                                                                 |
+| `cube-<type>-<alignment>-<edge>[-1000-x]`                   | the sum of a cube of edge 1 to 161                                                                                                         |
+| `hypercube-<type>-<alignment>-<edge>[-1000-x]`              | the sum of a reversed-axis hypercube of edge 1 to 45                                                                                       |
+| `swiglu-<stage>-<tokens>-<width>[-1000-x]`                  | the gate, up, SiLU, down and head stages and the whole block over 1 and 16 tokens of width 16 to 1024, hidden width four times the width  |
+| `attention-<kind>-<head width>-<tokens>[-1000-x]`           | the decode step over 1 to 4096 cached tokens and the prefill of 1 to 512 tokens, head width 8 and 64, two key-value and four query heads |
+| `elementary-<function>-<count>[-1000-x]`                    | `exp`, `pow`, `sin`, `cos`, `sqrt` and their sum over 1 to 262144 levels                                                                   |
+
+Element counts cover 0, 1, 8, 13, 64, 100, 1000, 4096, 16384, 262144 and
+4194304; 13 and 100 stand off the vector width and off the power of two. A
+work runs a thousand times in a row at every size below the largest of its
+list, the product shapes at edges up to 32.
+
 ## Options
 
 | Option                                     | Environment                                              | Default                                                                                       |
@@ -139,8 +164,17 @@ shape. Storage implements `AsRef<[T]>`, and `AsMut<[T]>` for writes.
 with right-aligned singleton broadcasting. `permute` and `reshape` answer
 borrowed views. `fold`, `dot` and `reduce_into` reduce with explicit initial
 values. `Matmul<TILE>` multiplies through const-sized accumulator tiles and
-handles partial edges; `typed` fixes compatible matrix axes at compile time.
-Input, accumulation and output types are independent, and every operation
+handles partial edges; `typed` fixes compatible matrix axes at compile time,
+and `product` multiplies `i32`, `i64`, `f32` and `f64` matrices as `typed`
+does with `*` and `+`, on PolyASM through the product of the matrix
+extension set; every grid matrix product runs through `product`. The free
+function `product` carries the dot product of those four types as `dot`
+does, on PolyASM through the dot product of the matrix extension set, whose
+machine sums in the order of its vectors; every grid dot product runs
+through it. The free function `sum` carries the sum of the elements of those
+four types as `fold` does with `+`, on PolyASM through the sum of the matrix
+extension set over the storage of the tensor; every grid cube and hypercube
+sums through it. Input, accumulation and output types are independent, and every operation
 keeps its documented reduction order.
 
 `math` also holds encoded linear projection, embeddings, RMSNorm, split-half

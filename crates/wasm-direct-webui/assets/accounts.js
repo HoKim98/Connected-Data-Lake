@@ -58,7 +58,8 @@ export class AccountWorkspace {
     const nonce = encode(crypto.getRandomValues(new Uint8Array(32)));
     sessionStorage.setItem("cdl-login", JSON.stringify({invite: key, verifier, state, nonce, returnTo, at: Date.now()}));
     const url = new URL(metadata.authorization_endpoint);
-    for (const [name, value] of Object.entries({client_id: provider.clientId, response_type: "code", scope: "openid profile email",
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+    for (const [name, value] of Object.entries({client_id: provider.clientId, response_type: "code", scope: "openid profile email offline_access",
       redirect_uri: `${location.origin}/auth/callback`, state, nonce, code_challenge: challenge, code_challenge_method: "S256"})) url.searchParams.set(name, value);
     location.assign(url.href);
   }

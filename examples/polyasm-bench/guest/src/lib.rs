@@ -4,19 +4,25 @@
 //! scenario lists carry, and each one isolates one cost: entering and polling
 //! a work, yielding to the guest or the host, copying a block, allocating
 //! blocks, compiling and running a regular expression, and three academic
-//! kernels over fixed inputs.
+//! kernels over fixed inputs. The grid works cross those kernels with their
+//! sizes, their alignments and their repetitions.
 //!
 //! The works stand behind the `export` feature, on by default. A host that
 //! links this crate for its inputs and kernels builds it without them,
 //! because every work imports the host interface the benchmarker supplies.
 
-#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![cfg_attr(
+    feature = "export",
+    feature(macro_metavar_expr_concat, type_alias_impl_trait)
+)]
 #![no_std]
 
 #[cfg(feature = "export")]
 extern crate alloc;
 
 pub mod consts;
+#[cfg(feature = "export")]
+mod grid;
 pub mod kernels;
 #[cfg(feature = "export")]
 mod works;

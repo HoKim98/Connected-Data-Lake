@@ -1,4 +1,4 @@
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod activation;
 mod consts;
 #[cfg(all(
@@ -12,11 +12,11 @@ pub(crate) use diagnostics::{DIAGNOSTIC_PATH, DiagnosticRecord};
 pub use diagnostics::{DiagnosticLevel, DiagnosticOptions, Diagnostics};
 #[cfg(any(
     feature = "lifecycle",
-    all(target_os = "linux", feature = "desktop")
+    all(any(target_os = "linux", target_os = "macos"), feature = "desktop")
 ))]
 mod icon;
 mod identity;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use identity::machine_uuid;
 pub use identity::{machine_id, volume_name};
 mod environment;
@@ -34,6 +34,8 @@ pub(crate) mod path;
 pub mod tray;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub mod tray_linux;
+#[cfg(all(target_os = "macos", feature = "desktop"))]
+pub mod tray_macos;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -105,7 +107,8 @@ pub(crate) async fn absolute_path(path: &str) -> Result<PathBuf> {
             }
             let path = path.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
             let mut output = [0; 32768];
-            // SAFETY: the path and output remain owned through lexical expansion.
+            // SAFETY: the path and output remain owned through lexical
+            // expansion.
             let count = unsafe {
                 GetFullPathNameW(
                     path.as_ptr(),
@@ -128,42 +131,49 @@ pub(crate) async fn absolute_path(path: &str) -> Result<PathBuf> {
                 return PathBuf::try_from(path);
             }
             let directory: String = cfg_select! {
-                target_os = "linux" => link(&PathBuf::try_from("/proc/self/cwd")?).await?,
-                _ => {{
-                let mut bytes = alloc::vec![0; 256];
-                loop {
-                    // SAFETY: the output buffer has the declared capacity.
-                    if !unsafe {
-                        libc::getcwd(bytes.as_mut_ptr().cast(), bytes.len())
-                    }
-                    .is_null()
-                    {
-                        let value = core::ffi::CStr::from_bytes_until_nul(&bytes)
-                            .map_err(|_| ErrorKind::InvalidData)?;
-                        break value
-                            .to_str()
-                            .map_err(|_| ErrorKind::InvalidData)?
-                            .into();
-                    }
-                    let code = unsafe { *libc::__error() };
-                    if code != libc::ERANGE {
-                        let kind = match code {
-                            libc::EACCES | libc::EPERM => {
-                                ErrorKind::PermissionDenied
-                            }
-                            libc::ENOENT => ErrorKind::NotFound,
-                            libc::ENOMEM => ErrorKind::OutOfMemory,
-                            libc::ENAMETOOLONG => ErrorKind::InvalidFilename,
-                            _ => ErrorKind::Other,
-                        };
-                        return Err(kind.into());
-                    }
-                    let length =
-                        bytes.len().checked_mul(2).ok_or(ErrorKind::OutOfMemory)?;
-                    bytes.resize(length, 0);
+                target_os = "linux" => {
+                    link(&PathBuf::try_from("/proc/self/cwd")?).await?
                 }
-            }},
-        };
+                _ => {{
+                    let mut bytes = alloc::vec![0; 256];
+                    loop {
+                        // SAFETY: the output buffer has the declared capacity.
+                        if !unsafe {
+                            libc::getcwd(bytes.as_mut_ptr().cast(), bytes.len())
+                        }
+                        .is_null()
+                        {
+                            let value =
+                                core::ffi::CStr::from_bytes_until_nul(&bytes)
+                                    .map_err(|_| ErrorKind::InvalidData)?;
+                            break value
+                                .to_str()
+                                .map_err(|_| ErrorKind::InvalidData)?
+                                .into();
+                        }
+                        let code = unsafe { *libc::__error() };
+                        if code != libc::ERANGE {
+                            let kind = match code {
+                                libc::EACCES | libc::EPERM => {
+                                    ErrorKind::PermissionDenied
+                                }
+                                libc::ENOENT => ErrorKind::NotFound,
+                                libc::ENOMEM => ErrorKind::OutOfMemory,
+                                libc::ENAMETOOLONG => {
+                                    ErrorKind::InvalidFilename
+                                }
+                                _ => ErrorKind::Other,
+                            };
+                            return Err(kind.into());
+                        }
+                        let length = bytes
+                            .len()
+                            .checked_mul(2)
+                            .ok_or(ErrorKind::OutOfMemory)?;
+                        bytes.resize(length, 0);
+                    }
+                }},
+            };
             Ok(PathBuf::try_from(directory)?.join(path))
         }
     }
@@ -196,8 +206,9 @@ pub async fn hostname() -> Option<String> {
         target_os = "macos" => {
             let mut name = [0u8; 256];
             // SAFETY: the output buffer has the declared capacity.
-            if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) }
-                != 0
+            if unsafe {
+                libc::gethostname(name.as_mut_ptr().cast(), name.len())
+            } != 0
             {
                 return None;
             }
@@ -219,9 +230,35 @@ fn request_stop() {
     if let Some(flag) = unsafe { flag.as_ref() } {
         flag.store(true, core::sync::atomic::Ordering::Release);
     }
+    crate::http::closing();
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    static _dispatch_source_type_signal: u8;
+    fn dispatch_get_global_queue(
+        identifier: isize,
+        flags: usize,
+    ) -> *mut core::ffi::c_void;
+    fn dispatch_resume(object: *mut core::ffi::c_void);
+    fn dispatch_source_create(
+        kind: *const core::ffi::c_void,
+        handle: usize,
+        mask: usize,
+        queue: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    fn dispatch_source_set_event_handler_f(
+        source: *mut core::ffi::c_void,
+        handler: extern "C" fn(*mut core::ffi::c_void),
+    );
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn signal_stop(_context: *mut core::ffi::c_void) {
+    request_stop();
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 extern "C" fn signal_stop(_signal: i32) {
     request_stop();
 }
@@ -232,15 +269,49 @@ pub fn install_stop_handler(settings: &Settings) -> Result<()> {
         alloc::sync::Arc::into_raw(settings.shutdown.legacy().clone())
             .cast_mut();
     STOP.store(retained, core::sync::atomic::Ordering::Release);
-    unsafe {
-        let mut action: libc::sigaction = core::mem::zeroed();
-        action.sa_sigaction = signal_stop as *const () as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
-            if libc::sigaction(signal, &action, core::ptr::null_mut()) < 0 {
-                return Err(wasm_direct_core::error::Error::last_os_error());
+    cfg_select! {
+        target_os = "macos" => {
+            // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+            // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+            // The ignored stop signals leave every eDMA wait of the resident
+            // threads whole; launchd's SIGTERM reaches the stop state through
+            // the kqueue signal source of a dispatch queue.
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+                unsafe {
+                    if libc::signal(signal, libc::SIG_IGN) == libc::SIG_ERR {
+                        return Err(
+                            wasm_direct_core::error::Error::last_os_error(),
+                        );
+                    }
+                    let source = dispatch_source_create(
+                        (&raw const _dispatch_source_type_signal).cast(),
+                        signal as usize,
+                        0,
+                        dispatch_get_global_queue(
+                            consts::DISPATCH_QUEUE_PRIORITY_DEFAULT,
+                            0,
+                        ),
+                    );
+                    if source.is_null() {
+                        return Err(
+                            wasm_direct_core::error::Error::last_os_error(),
+                        );
+                    }
+                    dispatch_source_set_event_handler_f(source, signal_stop);
+                    dispatch_resume(source);
+                }
             }
         }
+        _ => unsafe {
+            let mut action: libc::sigaction = core::mem::zeroed();
+            action.sa_sigaction = signal_stop as *const () as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+                if libc::sigaction(signal, &action, core::ptr::null_mut()) < 0 {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
+            }
+        },
     }
     Ok(())
 }

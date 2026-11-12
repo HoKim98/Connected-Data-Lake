@@ -1549,6 +1549,58 @@ fn test_frontend_target_native_memory() {
 }
 
 #[test]
+fn test_frontend_target_native_matrix() {
+    // A machine of the processor running the process that accelerates the
+    // matrix set takes one object, over 32-bit and over 64-bit addresses, in
+    // which each product of the set stands as vector code, and the dot
+    // product and a product whose parameters depart from the shape of its
+    // function enter the engine; each record keeps its entry.
+    let names = ["gemm_i32", "gemm_i64", "gemm_f32", "gemm_f64", "dot_f32"];
+    for ty in [Type::I32, Type::I64] {
+        let records: Vec<_> = (names.iter().chain(&["gemm_f32"]))
+            .enumerate()
+            .map(|(k, &name)| {
+                let count = if k < 4 { 7 } else { 4 };
+                let parameters = (0..count).map(|index| Register { index, ty });
+                let results = if k == 4 { vec![Type::F32] } else { vec![] };
+                let trap = vec![Instruction::Trap];
+                let mut record =
+                    self::record(name, parameters.collect(), results, trap);
+                record.extension = Some(Extension {
+                    namespace: "matrix".into(),
+                    name: name.into(),
+                });
+                record
+            })
+            .collect();
+        let program = Program {
+            records,
+            ..Program::default()
+        };
+        let mut loader = Loader {
+            memory: true,
+            ..Loader::default()
+        };
+        let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+        let compile = Compile {
+            program: &program,
+            guard: &(),
+            placement: &(),
+            machines: &mut machines,
+        };
+        LlvmFrontend.target(&AotBackend, compile).unwrap();
+        assert!(loader.object.starts_with(b"\x7fELF"), "{ty:?}");
+        for k in 0..6 {
+            let entry = format!("\0e{k}\0");
+            let entry = entry.as_bytes();
+            let named =
+                loader.object.windows(entry.len()).any(|it| it == entry);
+            assert!(named, "{ty:?} {k}");
+        }
+    }
+}
+
+#[test]
 fn test_frontend_target_native_math() {
     // A machine of the processor running the process that accelerates the
     // math set takes one object in which the record of a function of the set
@@ -1684,7 +1736,7 @@ impl Machine for Loader {
     }
 
     fn accelerates(&self, extension: &Extension) -> bool {
-        let sets = ["memory", "math", "vector"];
+        let sets = ["memory", "math", "matrix", "vector"];
         self.memory && sets.contains(&&*extension.namespace)
     }
 

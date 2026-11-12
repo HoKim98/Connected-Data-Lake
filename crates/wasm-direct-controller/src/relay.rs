@@ -120,7 +120,9 @@ impl Identity {
         // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를
         // 지원하는 경우 그 값을 그대로 사용하고"
         let machine = cfg_select! {
-            target_os = "linux" => crate::platform::machine_uuid().await,
+            any(target_os = "linux", target_os = "macos") => {
+                crate::platform::machine_uuid().await
+            }
             _ => crate::platform::machine_id().await,
         };
         ControllerInfo {
