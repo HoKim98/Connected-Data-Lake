@@ -30,7 +30,7 @@ pub(super) const PACKAGE_TEMP_MODE: u32 = 0o700;
 pub(super) const ENGINE_LIBRARY: &str = "wasm-direct-controller-engine.dll";
 // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 // 무중단 배포하라."
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(super) const RESIDENT: &str = "wasm-direct-controller";
 #[cfg(windows)]
 pub(super) const RESIDENT_EXECUTABLE: &str = "wasm-direct-controller.exe";

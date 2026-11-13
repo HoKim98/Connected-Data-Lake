@@ -27,9 +27,15 @@ pub(super) const LAUNCHCTL: &str = "/bin/launchctl";
 #[cfg(target_os = "macos")]
 pub(super) const LAUNCHCTL_ASUSER: &str = "asuser";
 #[cfg(target_os = "linux")]
+pub(super) const ENV: &str = "/usr/bin/env";
+#[cfg(target_os = "linux")]
 pub(super) const ENV_CURRENT_DESKTOP: &str = "XDG_CURRENT_DESKTOP";
 pub(super) const CLIPBOARD_REQUESTS: i32 = 8;
 pub(super) const WATCH_TICK_MS: u64 = 100;
+// 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시 연결되어있어야
+// 한다." A create requester claims its viewer side within this window; a
+// requester that left before the claim ends its capture.
+pub(super) const VIEWER_CLAIM_SECONDS: u64 = 120;
 pub(super) const REPLY_MESSAGES: i32 = 1;
 pub(super) const INFO_PATH: &str = "/v1/info";
 pub(super) const CAPABILITIES_PATH: &str = "/v1/desktop";
@@ -104,6 +110,27 @@ pub(super) const GST_PRELOAD_COUNT: usize = 15;
 pub(super) const GST_PRELOAD_BYTES: usize = 8 * 1024;
 // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
 pub(super) const ENCODER_START_MILLISECONDS: u64 = 5_000;
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+#[cfg(target_os = "macos")]
+pub(super) const MACOS_PLUGINS: [&str; 17] = [
+    "libgstapplemedia.dylib",
+    "libgstaudioconvert.dylib",
+    "libgstaudioparsers.dylib",
+    "libgstaudioresample.dylib",
+    "libgstcompositor.dylib",
+    "libgstcoreelements.dylib",
+    "libgstgdp.dylib",
+    "libgstopenh264.dylib",
+    "libgstopus.dylib",
+    "libgstosxaudio.dylib",
+    "libgsttcp.dylib",
+    "libgsttypefindfunctions.dylib",
+    "libgstvideoconvertscale.dylib",
+    "libgstvideoparsersbad.dylib",
+    "libgstvolume.dylib",
+    "libgstvpx.dylib",
+    "libgstx264.dylib",
+];
 // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
 #[cfg(windows)]
 pub(super) const WINDOWS_PLUGINS: [&str; 21] = [

@@ -120,9 +120,12 @@ pub(super) const POLICY_METHODS_BEFORE_RULES: usize = 11;
 // INetFwRule: the description pair and the application getter precede
 // put_ApplicationName.
 pub(super) const RULE_METHODS_BEFORE_APPLICATION: usize = 3;
-// INetFwRule: the service, protocol, port, address and ICMP pairs and the
-// direction getter precede put_Direction.
-pub(super) const RULE_METHODS_BEFORE_DIRECTION: usize = 15;
+// INetFwRule: the service, protocol and port pairs and the local address
+// getter precede put_LocalAddresses.
+pub(super) const RULE_METHODS_BEFORE_LOCAL_ADDRESSES: usize = 9;
+// INetFwRule: the remote address and ICMP pairs and the direction getter
+// precede put_Direction.
+pub(super) const RULE_METHODS_BEFORE_DIRECTION: usize = 5;
 // INetFwRule: the interface and interface type pairs and the enabled getter
 // precede put_Enabled.
 pub(super) const RULE_METHODS_BEFORE_ENABLED: usize = 5;

@@ -435,11 +435,14 @@ pub async fn register(
     let (existing, key) = storage::read::<Channel>(fs, &path).await?;
     let channel = match existing {
         Some(mut channel) => {
-            if channel.credential_hash != registration.credential_hash
-                || channel.user.sub != user.sub
-            {
+            if channel.user.sub != user.sub {
                 return Err(ErrorKind::PermissionDenied.into());
             }
+            // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에
+            // 등록된다."
+            // The account token names the owner, so the controller of this
+            // id binds the channel to the credential it registers now.
+            channel.credential_hash = registration.credential_hash;
             channel.revoked = false;
             channel.user = user.clone();
             channel

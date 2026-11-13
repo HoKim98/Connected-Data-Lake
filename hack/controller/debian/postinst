@@ -12,9 +12,12 @@ case "$1" in
         /opt/wasm-direct/bin/wasm-direct-controller package-configure \
             --template /opt/wasm-direct/bin/configuration.json \
             --destination /etc/wasm-direct/controller.json
-        deb-systemd-helper unmask wasm-direct-controller.service >/dev/null
-        deb-systemd-helper enable wasm-direct-controller.service >/dev/null
+        # The dh_installsystemd form runs where systemd is the init; a
+        # container desktop starts the controller through the init script
+        # below.
         if [ -d /run/systemd/system ]; then
+            deb-systemd-helper unmask wasm-direct-controller.service >/dev/null || true
+            deb-systemd-helper enable wasm-direct-controller.service >/dev/null || true
             systemctl daemon-reload
             systemctl start wasm-direct-controller.service
         fi

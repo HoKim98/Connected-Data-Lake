@@ -133,14 +133,23 @@ async fn own(
             retiring.reap().await;
             let command = commands.rx.next().await?;
             match command {
-                Command::Read(..) => {
-                    let (worker, pool) = match opened.take() {
-                        Some(worker) => worker,
-                        None => start(runtime.clone(), done.clone()).await?,
+                // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+                // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+                // A worker start error answers its own observation, and this
+                // owner keeps receiving the next one on the same queue.
+                Command::Read(probe, reply) => {
+                    let worker = match opened.take() {
+                        Some(worker) => Ok(worker),
+                        None => start(runtime.clone(), done.clone()).await,
                     };
-                    worker.send(command).await?;
-                    outstanding += 1;
-                    opened = Some((worker, pool));
+                    match worker {
+                        Ok((worker, pool)) => {
+                            worker.send(Command::Read(probe, reply)).await?;
+                            outstanding += 1;
+                            opened = Some((worker, pool));
+                        }
+                        Err(error) => retiring.complete(reply, Err(error)),
+                    }
                 }
                 Command::Close(reply) => {
                     if let Some((worker, pool)) = opened.take() {

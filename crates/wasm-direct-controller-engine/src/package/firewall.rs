@@ -44,6 +44,9 @@ struct Rule {
     put_name: unsafe extern "system" fn(Object, *const u16) -> i32,
     _application: [*const c_void; consts::RULE_METHODS_BEFORE_APPLICATION],
     put_application_name: unsafe extern "system" fn(Object, *const u16) -> i32,
+    _local_addresses:
+        [*const c_void; consts::RULE_METHODS_BEFORE_LOCAL_ADDRESSES],
+    put_local_addresses: unsafe extern "system" fn(Object, *const u16) -> i32,
     _direction: [*const c_void; consts::RULE_METHODS_BEFORE_DIRECTION],
     put_direction: unsafe extern "system" fn(Object, i32) -> i32,
     _enabled: [*const c_void; consts::RULE_METHODS_BEFORE_ENABLED],
@@ -80,6 +83,42 @@ pub fn allow(name: &str, program: &str) -> Result<()> {
     let table = unsafe { rule.table::<Rule>() };
     check(unsafe { (table.put_name)(rule.0, name.0) })?;
     check(unsafe { (table.put_application_name)(rule.0, program.0) })?;
+    check(unsafe { (table.put_direction)(rule.0, consts::FIREWALL_INBOUND) })?;
+    check(unsafe { (table.put_action)(rule.0, consts::FIREWALL_ALLOW) })?;
+    check(unsafe { (table.put_enabled)(rule.0, consts::VARIANT_TRUE) })?;
+    check(unsafe { (rules.table::<Rules>().add)(rules.0, rule.0) })
+}
+
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능
+// VPN 을 뚫어 사용하라고 했다." Each tunnel owns one named rule for its
+// tunnel address, so every protocol of every program, ICMP included, reaches
+// the machine through the tunnel. A repeated tunnel of the same identity
+// replaces that rule.
+pub fn allow_address(name: &str, address: &str) -> Result<()> {
+    let _com = Com::open()?;
+    let policy = Interface::create(
+        &consts::FIREWALL_POLICY_CLSID,
+        &consts::FIREWALL_POLICY_IID,
+    )?;
+    let mut rules = null_mut();
+    check(unsafe {
+        (policy.table::<Policy>().get_rules)(policy.0, &mut rules)
+    })?;
+    let rules = Interface::owned(rules)?;
+    let name = Text::new(name)?;
+    match unsafe { (rules.table::<Rules>().remove)(rules.0, name.0) } {
+        status if status >= 0 => {}
+        status if status == consts::FIREWALL_RULE_NOT_FOUND => {}
+        status => return Err(Error::from_raw_os_error(status)),
+    }
+    let rule = Interface::create(
+        &consts::FIREWALL_RULE_CLSID,
+        &consts::FIREWALL_RULE_IID,
+    )?;
+    let address = Text::new(address)?;
+    let table = unsafe { rule.table::<Rule>() };
+    check(unsafe { (table.put_name)(rule.0, name.0) })?;
+    check(unsafe { (table.put_local_addresses)(rule.0, address.0) })?;
     check(unsafe { (table.put_direction)(rule.0, consts::FIREWALL_INBOUND) })?;
     check(unsafe { (table.put_action)(rule.0, consts::FIREWALL_ALLOW) })?;
     check(unsafe { (table.put_enabled)(rule.0, consts::VARIANT_TRUE) })?;

@@ -204,6 +204,13 @@ async fn start_with(
         bail!(InvalidInput, "mount requires a filesystem resource");
     }
     validate_target(&request.target)?;
+    // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
+    // 하라."
+    // A FUSE volume at a target outside the controller mounts lost its
+    // driver; its connection and mount entry leave before the new mount
+    // takes the target.
+    #[cfg(target_os = "linux")]
+    linux::release(&request.target).await?;
     if mounted(settings, &request.target).await? {
         bail!(AlreadyExists, "target already has an OS mount");
     }
@@ -477,6 +484,9 @@ pub async fn stop(
             wasm_direct_console::io::write(&live.control, consts::STOP).await?;
             None
         } else {
+            // The driver ends on STOP, so every waiting FUSE request
+            // receives its answer before the mount leaves the table.
+            wasm_direct_console::io::write(&live.control, consts::STOP).await?;
             settings
                 .tools()
                 .probe(crate::tool::Probe::Unmount(target.clone()))

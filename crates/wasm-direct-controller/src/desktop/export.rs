@@ -81,11 +81,7 @@ impl State {
     async fn new(_settings: &Settings) -> Self {
         let gesture = cfg_select! {
             target_os = "linux" => {
-                if _settings.environment.display.is_some() {
-                    super::input::Gesture::new(_settings).await.ok()
-                } else {
-                    None
-                }
+                super::input::Gesture::new(_settings).await.ok()
             }
             windows => super::input::Gesture::new().ok(),
         };

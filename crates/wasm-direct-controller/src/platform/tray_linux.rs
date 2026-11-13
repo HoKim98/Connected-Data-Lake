@@ -7,13 +7,11 @@ use core::time::Duration;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::ErrorKind,
+    futures::{self, FutureExt},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
-use wasm_direct_x11::{
-    Display,
-    tray::{Tray, TraySpec},
-};
+use wasm_direct_x11::tray::{Tray, TraySpec};
 
 #[derive(Clone, Copy, Default)]
 enum Action {
@@ -30,12 +28,11 @@ enum Command {
 
 // 교시: "wasm-direct-x11 는 장식이냐?"
 async fn open(settings: &Settings) -> Result<Tray> {
-    let display = Display::discover(
-        settings.environment.display.as_deref(),
-        settings.environment.xauthority.as_deref(),
-    )
-    .await?
-    .ok_or(ErrorKind::NotFound)?;
+    let display = settings
+        .environment
+        .x11()
+        .await?
+        .ok_or(ErrorKind::NotFound)?;
     let pixels = super::icon::rgba();
     Tray::open(
         &display,
@@ -115,8 +112,14 @@ pub(crate) async fn run(
             worker(owned, commands)
         })
         .await?;
-    let answer = async {
-        while !settings.shutdown.stopped().await? {
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The tray awaits its tick and the stop watch together, so a stop ends
+    // the loop at once and each tick asks the stop owner nothing.
+    let stop = settings.shutdown.watch().await?;
+    let answer: Result<()> = async {
+        let requested = stop.wait().fuse();
+        futures::pin_mut!(requested);
+        loop {
             let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
             let result = match commands.send(Command::Dispatch(reply.tx)).await
             {
@@ -128,8 +131,11 @@ pub(crate) async fn run(
             closed?;
             match action {
                 Action::Open => {
-                    if let Err(error) =
-                        browser::open(&settings.config.console_origin).await
+                    if let Err(error) = browser::open(
+                        &settings,
+                        &settings.config.console_origin,
+                    )
+                    .await
                     {
                         if let Some(diagnostics) = &settings.diagnostics {
                             diagnostics
@@ -143,19 +149,23 @@ pub(crate) async fn run(
                 }
                 Action::Stop => {
                     settings.shutdown.request().await?;
-                    break;
                 }
                 Action::None => (),
             }
-            crate::time::delay(Duration::from_millis(
+            let delay = crate::time::delay(Duration::from_millis(
                 consts::POLL_MILLISECONDS,
             ))
-            .await?;
+            .fuse();
+            futures::pin_mut!(delay);
+            futures::select! {
+                stopped = requested => return stopped,
+                delayed = delay => delayed?,
+            }
         }
-        Ok(())
     }
     .await;
+    let unwatched = stop.close().await;
     let stopped = commands.send(Command::Stop).await;
     let joined = work.busy_join().await;
-    answer.and(stopped).and(joined)
+    answer.and(unwatched).and(stopped).and(joined)
 }

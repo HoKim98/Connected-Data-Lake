@@ -1112,7 +1112,9 @@ impl Owner {
         private_key.fill(0);
         let tunnel = tunnel?;
         #[cfg(windows)]
-        let icon = match icon::Registration::install(settings, &id).await {
+        let icon = match icon::Registration::install(settings, &id, address)
+            .await
+        {
             Ok(icon) => icon,
             Err(error) => {
                 let _ = tunnel.close().await;

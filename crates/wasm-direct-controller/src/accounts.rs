@@ -3,7 +3,7 @@ mod consts;
 #[cfg(all(windows, feature = "lifecycle"))]
 pub(crate) mod implementation;
 
-use crate::task::LocalJoinHandle;
+use crate::task::{LocalJoinHandle, spawn_local};
 use crate::{Settings, configuration};
 use alloc::{
     collections::BTreeMap,
@@ -19,6 +19,7 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
+    futures::future::FusedFuture,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -63,9 +64,18 @@ enum Command {
         body: Vec<u8>,
         reply: TypedTx<Result<Value>>,
     },
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+    // 한다."
+    // A finished operation task returns the keys it read and the session it
+    // admitted to this owner's caches.
+    Cached {
+        keys: BTreeMap<String, (i64, Vec<auth::Key>)>,
+        session: Option<(String, (i64, User))>,
+    },
     Close(TypedTx<bool>),
 }
 
+#[derive(Clone)]
 struct Owner<P = configuration::Owner> {
     preferences: P,
     controller: String,
@@ -269,10 +279,16 @@ impl<P: Preferences> Owner<P> {
                     now < *fetched || now - *fetched >= consts::KEYS_SECONDS
                 });
         if stale {
-            self.keys.insert(
-                provider.provider_id.clone(),
-                (now, provider.keys().await?),
-            );
+            // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+            // 상황'을 원칙으로 하며"
+            // A failed refetch keeps the cached keys of this provider.
+            let keys = match provider.keys().await {
+                Ok(keys) => keys,
+                Err(error) => {
+                    self.keys.remove(&provider.provider_id).ok_or(error)?.1
+                }
+            };
+            self.keys.insert(provider.provider_id.clone(), (now, keys));
         }
         let keys = &self.keys[&provider.provider_id].1;
         match provider.authenticate(token, keys, now) {
@@ -300,7 +316,11 @@ impl<P: Preferences> Owner<P> {
         {
             return Ok(Some(user.clone()));
         }
-        let claims = oidc::claims(token)?;
+        // 교시: "token 이 일치하면 동일한 사용자 접근으로 간주한다."
+        // A bearer outside the sessions authenticates through its JWT claims;
+        // every other form answers PermissionDenied.
+        let claims =
+            oidc::claims(token).map_err(|_| ErrorKind::PermissionDenied)?;
         let federation = self
             .preferences
             .read(|state| Ok(state.federation.clone()))
@@ -314,8 +334,17 @@ impl<P: Preferences> Owner<P> {
             return Ok(None);
         }
         for provider in providers {
-            let Ok(user) = self.account(provider, token).await else {
-                continue;
+            let user = match self.account(provider, token).await {
+                Ok(user) => user,
+                Err(cause) => {
+                    // 교시: "직접 화면과 로그를 보면서 제어하는 방식만
+                    // 허용한다."
+                    wasm_direct_core::tracing::warn!(
+                        "account {}: {cause}",
+                        provider.provider_id
+                    );
+                    continue;
+                }
             };
             if federation.links.iter().any(|link| {
                 link.provider_id == provider.provider_id
@@ -594,25 +623,54 @@ async fn run(
     commands: TypedPipe2<Command>,
     _processes: crate::process::Processes,
 ) -> Result<()> {
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
+    // 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The owner loop awaits its SQ alone: each operation with its provider
+    // I/O and each reply runs in its own eDMA task over a cache snapshot.
+    let mut completions = Vec::<LocalJoinHandle<()>>::new();
     let result = async {
         loop {
+            completions.retain(|work| !work.is_terminated());
             match commands.rx.next().await? {
                 Command::Authenticate(token, reply) => {
-                    let result = cfg_select! {
+                    cfg_select! {
                         all(windows, feature = "lifecycle") => {
-                            implementation::invoke(
+                            let result = implementation::invoke(
                                 &mut owner,
                                 &_processes,
                                 implementation::Operation::Authenticate(token),
                             )
                             .await
                             .and_then(|value| {
-                                serde_json::from_value(value).map_err(Into::into)
-                            })
+                                serde_json::from_value(value)
+                                    .map_err(Into::into)
+                            });
+                            completions
+                                .push(spawn_local(answer(reply, result)));
                         }
-                        _ => owner.authenticate(&token).await,
-                    };
-                    answer(reply, result).await
+                        _ => {
+                            let mut snapshot = owner.clone();
+                            let cached = commands.tx.detach();
+                            completions.push(spawn_local(async move {
+                                let fresh =
+                                    !snapshot.sessions.contains_key(&token);
+                                let result =
+                                    snapshot.authenticate(&token).await;
+                                let session = snapshot
+                                    .sessions
+                                    .remove(&token)
+                                    .filter(|_| fresh)
+                                    .map(|session| (token, session));
+                                let _ = cached
+                                    .send(Command::Cached {
+                                        keys: snapshot.keys,
+                                        session,
+                                    })
+                                    .await;
+                                answer(reply, result).await;
+                            }));
+                        }
+                    }
                 }
                 Command::Request {
                     local,
@@ -622,9 +680,9 @@ async fn run(
                     body,
                     reply,
                 } => {
-                    let result = cfg_select! {
+                    cfg_select! {
                         all(windows, feature = "lifecycle") => {
-                            implementation::invoke(
+                            let result = implementation::invoke(
                                 &mut owner,
                                 &_processes,
                                 implementation::Operation::Request {
@@ -635,15 +693,54 @@ async fn run(
                                     body,
                                 },
                             )
-                            .await
+                            .await;
+                            completions
+                                .push(spawn_local(answer(reply, result)));
                         }
                         _ => {
-                            owner.request(local, user, &path, &method, &body).await
+                            // 교시: "token 이 일치하면 동일한 사용자 접근으로
+                            // 간주한다."
+                            // Relay credentials change this owner's session
+                            // table, so their registration stays in the loop.
+                            let retained = cfg_select! {
+                                feature = "relay" => path == consts::RELAY,
+                                _ => false,
+                            };
+                            if retained {
+                                let result = owner
+                                    .request(local, user, &path, &method, &body)
+                                    .await;
+                                completions
+                                    .push(spawn_local(answer(reply, result)));
+                            } else {
+                                let mut snapshot = owner.clone();
+                                completions.push(spawn_local(async move {
+                                    let result = snapshot
+                                        .request(
+                                            local, user, &path, &method, &body,
+                                        )
+                                        .await;
+                                    answer(reply, result).await;
+                                }));
+                            }
                         }
-                    };
-                    answer(reply, result).await;
+                    }
+                }
+                Command::Cached { keys, session } => {
+                    owner.keys.extend(keys);
+                    if let Some((token, session)) = session {
+                        if owner.sessions.len() >= consts::SESSION_COUNT {
+                            owner.sessions.retain(|_, (expires, _)| {
+                                *expires >= consts::RELAY_SESSION_EXPIRY
+                            });
+                        }
+                        owner.sessions.insert(token, session);
+                    }
                 }
                 Command::Close(reply) => {
+                    for work in completions.drain(..) {
+                        work.busy_join().await;
+                    }
                     answer(reply, true).await;
                     return Ok(());
                 }
@@ -651,6 +748,9 @@ async fn run(
         }
     }
     .await;
+    for work in completions {
+        work.busy_join().await;
+    }
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     result.and(read).and(write)

@@ -89,7 +89,7 @@ pub(crate) struct Release {
     pub drivers: Vec<Driver>,
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
     // 컨트롤러를 무중단 배포하라."
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[serde(skip)]
     pub successor: Option<String>,
 }
@@ -114,7 +114,7 @@ struct State {
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
     // 컨트롤러를 무중단 배포하라."
     // The staged resident executable that succeeds this process.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     successor: Option<String>,
     drivers: Vec<Driver>,
     // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -134,7 +134,7 @@ struct Prepared {
     package: Option<String>,
     #[cfg(windows)]
     download: Option<wasm_direct_core::path::PathBuf>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     successor: Option<String>,
 }
 
@@ -193,7 +193,7 @@ impl Updates {
             implementation_package: running.clone(),
             #[cfg(windows)]
             package: running,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             successor: None,
             drivers: settings.config.drivers.clone(),
             settings: settings.clone(),
@@ -583,7 +583,7 @@ impl State {
         let active = self.process.clone();
         #[cfg(windows)]
         let package = self.package.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let resident = self.resident.clone();
         // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
         // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
@@ -616,6 +616,24 @@ impl State {
                     )
                     .await?
                 {
+                    return Ok((None, Some(successor)));
+                }
+                // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트
+                // 기능으로 컨트롤러를 무중단 배포하라."
+                // A changed resident executable arrives as its release row;
+                // the successor resident runs it from the driver store.
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if discover
+                    && let Some(release) =
+                        settings.config.drivers.iter().find(|release| {
+                            driver::matches(release, consts::RESIDENT)
+                        })
+                    && !release.sha256.eq_ignore_ascii_case(&resident)
+                {
+                    let successor = driver::ensure(&settings, consts::RESIDENT)
+                        .await?
+                        .to_string_lossy()
+                        .into_owned();
                     return Ok((None, Some(successor)));
                 }
                 let release = settings
@@ -658,7 +676,7 @@ impl State {
                 let _ = package::remove(directory).await;
             }
             let (process, successor) = loaded?;
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             let _ = successor;
             Ok(Prepared {
                 process,
@@ -667,7 +685,7 @@ impl State {
                 package,
                 #[cfg(windows)]
                 download,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 successor,
             })
         };
@@ -720,7 +738,7 @@ impl State {
         // 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
         // The resident stops in its handoff form: its mounts and drivers
         // move to the successor this release names.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Some(successor) = prepared.successor
             && self.successor.is_none()
         {
@@ -821,7 +839,7 @@ impl State {
             #[cfg(windows)]
             staged_package_version: self.package.clone(),
             drivers: self.drivers.clone(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             successor: self.successor.clone(),
         }
     }

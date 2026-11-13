@@ -52,13 +52,17 @@ pub const ENV_SUBSYSTEMS: &str = "WASM_DIRECT_CONTROLLER_SUBSYSTEMS";
 pub const ENV_TOKEN: &str = "WASM_DIRECT_TOKEN";
 // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 // 무중단 배포하라."
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub const ENV_ADOPT: &str = "WASM_DIRECT_CONTROLLER_ADOPT";
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) const ARGUMENT_SUBSYSTEMS: &str = "--subsystem";
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) const ARGUMENT_ADOPT: &str = "--adopt";
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const ARGUMENT_CONFIG: &str = "--config";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const ARGUMENT_STATE: &str = "--state";
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) const COMMAND_DAEMON: &str = "daemon";
 // 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
 // 설치된다."

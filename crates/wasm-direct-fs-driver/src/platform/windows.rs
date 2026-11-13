@@ -353,7 +353,7 @@ impl FileSystemContext for Host {
                     if options & FILE_DIRECTORY != 0 {
                         owner.filesystem.mkdir(&path).await?;
                     } else {
-                        owner.filesystem.create(&path).await?;
+                        owner.filesystem.create(&path, CREATE_MODE).await?;
                     }
                     owner.open(path).await
                 })

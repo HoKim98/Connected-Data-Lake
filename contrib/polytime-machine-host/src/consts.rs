@@ -86,6 +86,10 @@ pub(crate) const DEF: u32 = 2;
 /// every operand record and every attribute word.
 pub(crate) const DESCRIPTOR: usize = 1 + OPERANDS * OPERAND_WORDS + ATTRIBUTES;
 
+/// The bytes from which on a fill of zero hands the whole pages of its region
+/// back to the kernel in place of writing them.
+pub(crate) const DISCARD: usize = 64 << 10;
+
 /// The condition code of equality.
 pub(crate) const E: u8 = 0x4;
 
@@ -303,6 +307,10 @@ pub(crate) const SPELLS: Families = cfg_select! {
     _ => Families::empty(),
 };
 
+/// The `madvise` advice that hands pages back to the kernel, whose next touch
+/// of a private page reads zeros.
+pub(crate) const MADV_DONTNEED: c_int = 4;
+
 /// The `mmap` flag of a mapping no file backs.
 pub(crate) const MAP_ANONYMOUS: c_int = 0x20;
 
@@ -353,6 +361,7 @@ pub(crate) const SIG_DFL: sighandler_t = 0;
 pub(crate) const SIG_IGN: sighandler_t = 1;
 
 const _: () = const {
+    assert!(MADV_DONTNEED == ::libc::MADV_DONTNEED);
     assert!(MAP_ANONYMOUS == ::libc::MAP_ANONYMOUS);
     assert!(
         unsafe { ::core::mem::transmute::<*mut c_void, usize>(MAP_FAILED) }

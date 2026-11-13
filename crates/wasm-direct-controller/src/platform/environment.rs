@@ -41,3 +41,73 @@ pub struct Environment {
     #[arg(long = "host-gstreamer-root-x86", env = consts::ENV_GSTREAMER_ROOT_X86, hide = true)]
     pub gstreamer_root_x86: Option<String>,
 }
+
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+impl Environment {
+    // 교시: "DGX Spark 37 등을 포함해 모든 타입과 아키텍처의 운영체계가 모두
+    // 하나의 계정에 연결되어 네트워크, 가상사설망, 파일시스템, 원격데스크톱
+    // 등이 동작해야 한다."
+    // A system service starts with no DISPLAY; the X server the seat runs
+    // names its display and its Xauthority file on its command line, read at
+    // each use since the display manager starts after the service.
+    pub async fn x11(
+        &self,
+    ) -> wasm_direct_core::result::Result<Option<wasm_direct_x11::Display>>
+    {
+        let (display, xauthority) = match &self.display {
+            Some(display) => (Some(display.clone()), self.xauthority.clone()),
+            None => seat().await,
+        };
+        wasm_direct_x11::Display::discover(
+            display.as_deref(),
+            xauthority.as_deref(),
+        )
+        .await
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "desktop"))]
+async fn seat() -> (Option<String>, Option<String>) {
+    use polylogy_probe::sysfs;
+    let Ok(processes) = sysfs::list(super::consts::PROCESS_ROOT).await else {
+        return (None, None);
+    };
+    for process in processes {
+        if process.name.parse::<u32>().is_err() {
+            continue;
+        }
+        let Some(command) = sysfs::proc_text(&alloc::format!(
+            "{}/{}/cmdline",
+            super::consts::PROCESS_ROOT,
+            process.name
+        ))
+        .await
+        else {
+            continue;
+        };
+        let arguments = command.split('\0').collect::<alloc::vec::Vec<_>>();
+        let Some(program) = arguments.first().copied() else {
+            continue;
+        };
+        if !super::consts::X_SERVERS
+            .contains(&program.rsplit('/').next().unwrap_or_default())
+        {
+            continue;
+        }
+        let Some(display) = arguments.iter().copied().find(|value| {
+            value.strip_prefix(':').is_some_and(|number| {
+                !number.is_empty()
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        }) else {
+            continue;
+        };
+        let xauthority = arguments
+            .iter()
+            .position(|value| *value == super::consts::X_SERVER_AUTH)
+            .and_then(|index| arguments.get(index + 1))
+            .map(|path| String::from(*path));
+        return (Some(String::from(display)), xauthority);
+    }
+    (None, None)
+}

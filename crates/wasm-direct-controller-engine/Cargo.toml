@@ -31,7 +31,7 @@ lifecycle = ["wasm-direct-core/builtins-pipe", "wasm-direct-core/builtins-proces
 modec = []
 process = ["wasm-direct-core/builtins-pipe", "wasm-direct-core/builtins-process"]
 routing = []
-vpn = []
+vpn = ["lifecycle"]
 
 [dependencies]
 base64 = { workspace = true, optional = true, features = ["std"] }

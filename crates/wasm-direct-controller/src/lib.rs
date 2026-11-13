@@ -153,7 +153,10 @@ pub fn resident(runtime: RuntimeBuilder, settings: Settings) -> Result<()> {
         settings,
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         None,
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            feature = "lifecycle"
+        ))]
         None,
     )))
 }
@@ -166,7 +169,11 @@ pub async fn serve(
     mut settings: Settings,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     listener: Option<platform::activation::Activation>,
-    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
+    adoption: Option<String>,
 ) -> Result<()> {
     if settings.subsystems.is_empty() {
         return core::future::pending().await;
@@ -287,8 +294,9 @@ pub async fn serve(
                         let owned = settings.clone();
                         let runtime = runtime.clone();
                         task::run(async move {
+                            let seat = owned.environment.x11().await;
                             if !owned.subsystems.desktop()
-                                || (owned.environment.display.is_none()
+                                || (seat.ok().flatten().is_none()
                                     && owned.environment.wayland_display.is_none())
                             {
                                 return Ok(());
@@ -338,7 +346,10 @@ pub async fn serve(
                     listener,
                     #[cfg(feature = "lifecycle")]
                     current,
-                    #[cfg(all(windows, feature = "lifecycle"))]
+                    #[cfg(all(
+                        any(windows, target_os = "linux", target_os = "macos"),
+                        feature = "lifecycle"
+                    ))]
                     adoption,
                 ))
                 .await;
@@ -381,6 +392,14 @@ pub async fn serve(
             shutdown::Deadline::open(&shutdown, diagnostics.clone()),
         )
         .await?;
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // The interrupt owner turns a Unix stop signal into the stop request.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let interrupt = task::initialize(
+            settings.diagnostics.as_ref(),
+            shutdown::Interrupt::open(&shutdown),
+        )
+        .await?;
         let answer = answer.await;
         #[cfg(feature = "lifecycle")]
         let answer = match (updates, updates_work) {
@@ -408,6 +427,8 @@ pub async fn serve(
         };
         #[cfg(windows)]
         let answer = answer.and(deadline.close().await);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let answer = answer.and(interrupt.close().await);
         let closed = shutdown.close().await;
         let joined = shutdown_work.busy_join().await;
         let result = answer.and(closed).and(joined);

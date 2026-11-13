@@ -4,3 +4,4 @@ pub(super) const REQUESTS: i32 = 32;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const NANOSECONDS: u64 = 1_000_000_000;
 pub(super) const DISK_SECONDS: u64 = 10;
+pub(super) const SAMPLE_SECONDS: u64 = 10;

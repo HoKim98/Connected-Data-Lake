@@ -232,10 +232,9 @@ impl Input {
 pub(super) async fn display(
     settings: &Settings,
 ) -> Result<wasm_direct_x11::Display> {
-    wasm_direct_x11::Display::discover(
-        settings.environment.display.as_deref(),
-        settings.environment.xauthority.as_deref(),
-    )
-    .await?
-    .ok_or_else(|| ErrorKind::NotFound.into())
+    settings
+        .environment
+        .x11()
+        .await?
+        .ok_or_else(|| ErrorKind::NotFound.into())
 }

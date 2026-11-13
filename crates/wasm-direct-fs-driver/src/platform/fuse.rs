@@ -1,7 +1,7 @@
 //! Shared FUSE request dispatcher; platform transports retain native mount
 //! ownership.
 use crate::{
-    consts::BACKGROUND,
+    consts::{BACKGROUND, MODE_BITS},
     filesystem::{Filesystem, Metadata},
 };
 use alloc::{
@@ -348,7 +348,14 @@ impl Session {
                 if opcode == 9 {
                     self.filesystem.mkdir(&path).await?;
                 } else {
-                    self.filesystem.create(&path).await?;
+                    // 교시: "당연히 브라우저에서 '마운트'를 누르고
+                    // 읽기/쓰기가 잘 작동되는지 검증해야 하며"
+                    // fuse_mknod_in carries its mode at 0 and fuse_create_in
+                    // at 4; both carry the creator's umask at 8.
+                    let mode = word(args, if opcode == 8 { 0 } else { 4 })?
+                        & !word(args, 8)?
+                        & MODE_BITS;
+                    self.filesystem.create(&path, mode).await?;
                 }
                 let mut out = self.entry(path).await?;
                 if opcode == 35 {

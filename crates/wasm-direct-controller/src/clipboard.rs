@@ -19,7 +19,7 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     fd::RawFd,
     fs::FileType,
-    futures::TryStreamExt,
+    futures::{self, FutureExt, TryStreamExt},
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -820,10 +820,17 @@ impl State {
 }
 
 pub(crate) async fn maintain(settings: &Settings) -> Result<()> {
-    let mut elapsed = 0;
-    while !settings.shutdown.stopped().await? {
-        if elapsed == 0 {
-            if let Err(error) = collect(settings).await
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The maintenance tick and the stop watch share one wait, so each tick
+    // asks the stop owner nothing.
+    let stop = settings.shutdown.watch().await?;
+    let answer: Result<()> = async {
+        let requested = stop.wait().fuse();
+        futures::pin_mut!(requested);
+        let mut elapsed = 0;
+        loop {
+            if elapsed == 0
+                && let Err(error) = collect(settings).await
                 && let Some(diagnostics) = &settings.diagnostics
             {
                 let _ = diagnostics
@@ -833,16 +840,19 @@ pub(crate) async fn maintain(settings: &Settings) -> Result<()> {
                     )
                     .await;
             }
+            let waited = crate::time::delay(core::time::Duration::from_secs(
+                MAINTAIN_TICK_SECONDS,
+            ))
+            .fuse();
+            futures::pin_mut!(waited);
+            futures::select! {
+                stopped = requested => return stopped,
+                waited = waited => waited?,
+            }
+            elapsed = (elapsed + 1) % MAINTAIN_SECONDS;
         }
-        let waited = crate::time::delay(core::time::Duration::from_secs(
-            MAINTAIN_TICK_SECONDS,
-        ))
-        .await;
-        if settings.shutdown.stopped().await? {
-            return Ok(());
-        }
-        waited?;
-        elapsed = (elapsed + 1) % MAINTAIN_SECONDS;
     }
-    Ok(())
+    .await;
+    let unwatched = stop.close().await;
+    answer.and(unwatched)
 }

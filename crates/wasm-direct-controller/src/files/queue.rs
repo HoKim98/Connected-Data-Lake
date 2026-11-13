@@ -307,6 +307,7 @@ impl Owner {
                             size: stat.size,
                             created_ms: 0,
                             modified_ms: stat.last_modified()?.as_millisecond(),
+                            reparse_tag: None,
                         }
                     }}
                 };
@@ -340,6 +341,7 @@ impl Owner {
                                     size: entry.size.unwrap_or(0),
                                     created_ms: 0,
                                     modified_ms: entry.modified.unwrap_or(0),
+                                    reparse_tag: None,
                                 },
                             )
                         })
@@ -404,14 +406,36 @@ impl Owner {
                 source.total_bytes.unwrap_or(0),
                 source.available_bytes.unwrap_or(0)
             ]),
-            Command::Create { path } => {
+            Command::Create { path, mode } => {
                 let path = self.path(&path)?;
                 let file = File::open(
                     &path,
                     FileOptions::default().read_write().create(),
                 )
                 .await?;
-                file.close().await?;
+                // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가
+                // 잘 작동되는지 검증해야 하며"
+                // The new file carries the creator's permission bits.
+                let result = cfg_select! {
+                    unix => libc::mode_t::try_from(mode)
+                        .map_err(|_| Error::from(ErrorKind::InvalidInput))
+                        .and_then(|mode| {
+                            // SAFETY: the descriptor remains open for the
+                            // native permission update.
+                            if unsafe { libc::fchmod(file.as_raw_fd(), mode) }
+                                == 0
+                            {
+                                Ok(())
+                            } else {
+                                Err(Error::last_os_error())
+                            }
+                        }),
+                    windows => {{
+                        let _ = mode;
+                        Ok(())
+                    }}
+                };
+                result.and(file.close().await)?;
                 Value::Null
             }
             Command::Write {
@@ -467,7 +491,6 @@ impl Owner {
                             size: stat.size,
                             created_ms: 0,
                             modified_ms: stat.last_modified()?.as_millisecond(),
-                            #[cfg(windows)]
                             reparse_tag: None,
                         },
                     })?)

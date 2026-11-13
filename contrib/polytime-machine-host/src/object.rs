@@ -305,7 +305,8 @@ fn ordinal(digits: &[u8]) -> Option<usize> {
 }
 
 /// Answers the address of the function of the C library `name` names, of the
-/// three the code generation of LLVM calls for the moves of memory.
+/// three the code generation of LLVM calls for the moves of memory, `memset`
+/// as the fill of the machine.
 #[expect(
     clippy::as_conversions,
     reason = "`as` takes the address of a function"
@@ -314,7 +315,7 @@ fn external(name: &[u8]) -> Option<u64> {
     let function = match name {
         b"memcpy" => ::libc::memcpy as *const (),
         b"memmove" => ::libc::memmove as *const (),
-        b"memset" => ::libc::memset as *const (),
+        b"memset" => crate::memory::set as *const (),
         _ => return None,
     };
     Some(function.expose_provenance().to_u64())

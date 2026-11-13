@@ -83,17 +83,26 @@ pub(super) async fn execute(
     let result = async {
         // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
         // 처리해야 한다."
-        // The operation owns its lifecycle response and completion.
-        if state.settings.shutdown.stopped().await? {
-            return Ok(Reply::Resume);
-        }
+        // The operation owns its lifecycle response and completion. The
+        // resident stop resumes it toward the successor.
         let body = match &request.body {
             Some(body) => serde_json::to_vec(body)?,
             None => Vec::new(),
         };
-        let result = state
-            .dispatch_bytes(&request.path, &request.method, token, &body, local)
-            .await;
+        let Some(result) = super::requests::admitted(
+            state,
+            state.dispatch_bytes(
+                &request.path,
+                &request.method,
+                token,
+                &body,
+                local,
+            ),
+        )
+        .await?
+        else {
+            return Ok(Reply::Resume);
+        };
         let (status, value) = super::response_bytes(
             result,
             &request.method,

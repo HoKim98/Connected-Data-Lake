@@ -116,8 +116,25 @@ async fn serve(
 ) -> Result<()> {
     cfg_select! {
         target_os = "linux" => {{
-            let _ = (runtime, control);
-            linux::run(filesystem, mountpoint).await
+            let _ = runtime;
+            // 교시: "마운트 해제 등 관리는 모두 이 대시보드에서 할 수
+            // 있어야 한다." STOP ends the driver, so the kernel answers
+            // every waiting FUSE request.
+            let Some(control) = control else {
+                return linux::run(filesystem, mountpoint).await;
+            };
+            use core::pin::pin;
+            use wasm_direct_core::futures::future::{Either, select};
+            match select(
+                pin!(linux::run(filesystem, mountpoint)),
+                pin!(crate::block::stopped(control)),
+            )
+            .await
+            {
+                Either::Left((result, _)) | Either::Right((result, _)) => {
+                    result
+                }
+            }
         }}
         target_os = "macos" => {{
             let _ = (runtime, control);

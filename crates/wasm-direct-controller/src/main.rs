@@ -52,7 +52,10 @@ struct Options {
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
     // 무중단 배포하라."
     // The resident this process succeeds hands its mounts over here.
-    #[cfg(all(windows, feature = "lifecycle"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
     #[arg(long, env = consts::ENV_ADOPT, hide = true)]
     adopt: Option<String>,
     #[command(subcommand)]
@@ -219,6 +222,20 @@ async fn run(options: Options) -> Result<()> {
             platform::activation::handoff(activation, options.listen).await?
         }
         None => None,
+    };
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A successor claims the listener once the resident it succeeds
+    // releases it.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
+    let listener = match (listener, &options.adopt) {
+        (None, Some(_)) if resident => {
+            Some(platform::activation::adopt(options.listen).await?)
+        }
+        (listener, _) => listener,
     };
     cfg_select! {
         any(windows, target_os = "linux", target_os = "macos") => {
@@ -431,7 +448,10 @@ async fn run(options: Options) -> Result<()> {
                 settings,
                 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 listener,
-                #[cfg(all(windows, feature = "lifecycle"))]
+                #[cfg(all(
+                    any(windows, target_os = "linux", target_os = "macos"),
+                    feature = "lifecycle"
+                ))]
                 options.adopt,
             ))
             .await

@@ -72,7 +72,7 @@ pub async fn run(
     }
 }
 
-async fn stopped(control: &str) -> Result<()> {
+pub(crate) async fn stopped(control: &str) -> Result<()> {
     let path = PathBuf::try_from(control)?;
     loop {
         match builtins::fs::statx(&path).await {

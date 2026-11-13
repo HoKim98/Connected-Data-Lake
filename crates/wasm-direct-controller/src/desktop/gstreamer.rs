@@ -1,5 +1,4 @@
 //! Native GStreamer pipelines; process and stream ownership stay in core eDMA.
-#[cfg(not(target_os = "linux"))]
 use super::consts::DISCOVERY_TIMEOUT_SECONDS;
 use super::{
     capture,
@@ -7,7 +6,6 @@ use super::{
         GST_ENVIRONMENT, GST_PRELOAD_BYTES, GST_PRELOAD_COUNT, H264_CAPS,
     },
 };
-#[cfg(not(target_os = "linux"))]
 use crate::tool::Job;
 use crate::{Settings, driver};
 use alloc::{
@@ -17,7 +15,6 @@ use alloc::{
     vec,
     vec::Vec,
 };
-#[cfg(not(target_os = "linux"))]
 use core::time::Duration;
 use wasm_direct_console::desktop::{Capabilities, Encoder, Monitor, Options};
 use wasm_direct_core::{
@@ -145,8 +142,13 @@ pub(super) async fn plugins(program: &str) -> Result<Vec<String>> {
             // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
             // Capture loads its own media facilities. Unrelated installed
             // plugins do not participate in desktop startup.
-            #[cfg(windows)]
-            if !super::consts::WINDOWS_PLUGINS.contains(&entry.name.as_str()) {
+            #[cfg(any(windows, target_os = "macos"))]
+            if !cfg_select! {
+                windows => super::consts::WINDOWS_PLUGINS,
+                _ => super::consts::MACOS_PLUGINS,
+            }
+            .contains(&entry.name.as_str())
+            {
                 continue;
             }
             if !matches!(entry.kind, EntryKind::File | EntryKind::Link)
@@ -216,7 +218,6 @@ pub(super) fn preload(plugins: &[String], args: &[String]) -> Vec<String> {
     arguments
 }
 
-#[cfg(not(target_os = "linux"))]
 fn job(program: &str, plugins: &[String], args: &[String]) -> Job {
     let args = preload(plugins, args);
     Job::new(
@@ -274,40 +275,40 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
     // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
     // One listing serves the probe and every capture of this catalog.
     let plugins = plugins(&program(settings, "gst-launch-1.0").await?).await?;
-    let available = cfg_select! {
-        target_os = "linux" => super::linux::elements(settings).await?,
-        _ => {{
-            let inspect = program(settings, "gst-inspect-1.0").await?;
-            let listing = settings
-                .tools()
-                .run(
-                    job(&inspect, &plugins, &[]),
-                    Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
-                )
-                .await;
-            if !listing.ok() {
-                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-                if let Some(diagnostics) = &settings.diagnostics {
-                    diagnostics
-                        .write(
-                            crate::platform::DiagnosticLevel::Error,
-                            format!("GStreamer discovery: {}", listing.reason()),
-                        )
-                        .await?;
-                }
-                bail!(
-                    Other,
-                    "cannot query GStreamer elements: {}",
-                    listing.reason()
-                );
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
+    // OS 의존성이 극도로 높은 경우 외엔 예외는 없다." Element discovery runs
+    // in its own eDMA child, so plugin initialization stays off the runtime.
+    let available = {
+        let inspect = program(settings, "gst-inspect-1.0").await?;
+        let listing = settings
+            .tools()
+            .run(
+                job(&inspect, &plugins, &[]),
+                Duration::from_secs(DISCOVERY_TIMEOUT_SECONDS),
+            )
+            .await;
+        if !listing.ok() {
+            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+            if let Some(diagnostics) = &settings.diagnostics {
+                diagnostics
+                    .write(
+                        crate::platform::DiagnosticLevel::Error,
+                        format!("GStreamer discovery: {}", listing.reason()),
+                    )
+                    .await?;
             }
-            listing
-                .stdout
-                .lines()
-                .filter_map(|line| line.split(':').nth(1))
-                .map(|name| name.trim().to_string())
-                .collect::<Vec<_>>()
-        }}
+            bail!(
+                Other,
+                "cannot query GStreamer elements: {}",
+                listing.reason()
+            );
+        }
+        listing
+            .stdout
+            .lines()
+            .filter_map(|line| line.split(':').nth(1))
+            .map(|name| name.trim().to_string())
+            .collect::<Vec<_>>()
     };
     let available = available.iter().map(String::as_str).collect::<Vec<_>>();
     let mut encoders = Vec::new();

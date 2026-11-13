@@ -119,6 +119,8 @@ struct State {
     enrollments: enrollments::Enrollments,
     requests: requests::Requests,
     wake: wake::Wake,
+    #[cfg(feature = "lifecycle-trace")]
+    routes: core::cell::RefCell<(u64, BTreeMap<u64, String>)>,
 }
 
 impl State {
@@ -200,12 +202,17 @@ impl State {
         // 즉각 가능하게 한다."
         #[cfg(feature = "lifecycle")]
         if method == "POST" && path == handoff::PATH {
+            // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+            // 처리해야 한다."
+            // A stopping resident resumes the browser toward its successor
+            // before any account owner answers.
+            if self.settings.shutdown.stopped().await? {
+                return Ok(handoff::Reply::Resume.into_bytes());
+            }
             let user = self.principal(&token, local).await?;
             let request: handoff::Request = serde_json::from_slice(&body)?;
             let key = request.key(&user.sub)?;
-            let reply = if self.settings.shutdown.stopped().await? {
-                handoff::Reply::Resume
-            } else {
+            let reply =
                 match self.requests.browser(key, token, request, local).await {
                     Ok(reply) => reply,
                     Err(error) => {
@@ -215,8 +222,7 @@ impl State {
                             return Err(error);
                         }
                     }
-                }
-            };
+                };
             return Ok(reply.into_bytes());
         }
         if crate::task::observe(
@@ -363,11 +369,9 @@ impl State {
                 dispatch::execute_bytes(self, path, method, token, body, local)
                     .await
             }
-            _ => {
-                Ok(serde_json::to_vec(
-                    &self.dispatch(path, method, token, body, local).await?,
-                )?)
-            }
+            _ => Ok(serde_json::to_vec(
+                &self.dispatch(path, method, token, body, local).await?,
+            )?),
         }
     }
 
@@ -622,7 +626,11 @@ impl State {
     // 일체 연결이 끊기지 않게 하는 것을 포함한다."
     // The resident this process succeeds handed over its mount sessions and
     // running drivers. Each driver reconnects with its original credentials.
-    #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle",
+        feature = "filesystem"
+    ))]
     async fn adopt(&self, adoption: &str) -> Result<Vec<String>> {
         let mounts::Adoption {
             sessions,
@@ -682,7 +690,7 @@ impl State {
     // Each handed tunnel peer connects again through the active account's
     // binding, the same path a console request to that peer takes.
     #[cfg(all(
-        windows,
+        any(windows, target_os = "linux", target_os = "macos"),
         feature = "lifecycle",
         feature = "vpn",
         feature = "relay"
@@ -726,7 +734,10 @@ impl State {
     // Each owned mount queue drains and leaves this resident, every driver
     // keeps its volume, and the successor started from the staged package
     // adopts both. The console streams reconnect to it by themselves.
-    #[cfg(all(windows, feature = "lifecycle"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
     async fn succeed(&self, program: &str) -> Result<()> {
         let subsystems: Vec<String> = serde_json::from_value(
             serde_json::to_value(&self.settings.subsystems)?,
@@ -736,6 +747,22 @@ impl State {
             crate::consts::ARGUMENT_SUBSYSTEMS,
             subsystems.join(",")
         )];
+        // 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다."
+        // The packaged service names its configuration and state; the
+        // successor serves the same pair.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        arguments.extend([
+            format!(
+                "{}={}",
+                crate::consts::ARGUMENT_CONFIG,
+                self.settings.config_path.to_string()
+            ),
+            format!(
+                "{}={}",
+                crate::consts::ARGUMENT_STATE,
+                self.settings.state.to_string_lossy()
+            ),
+        ]);
         let mut result = Ok(());
         #[cfg(feature = "filesystem")]
         {
@@ -755,8 +782,10 @@ impl State {
             };
             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
             // 끊기지 않게 하는 것을 포함한다."
-            // This resident releases its tunnel interface before the
-            // successor starts, and the successor connects the same peers.
+            // The successor connects the same peers. A Windows resident
+            // releases its tunnel interface before the successor starts. A
+            // Linux successor adopts the owner endpoint after this resident
+            // ends, so the tunnel carries the peer owners until their stop.
             #[cfg(feature = "vpn")]
             let vpn = match &self.vpn {
                 Some(vpn) => {
@@ -769,6 +798,7 @@ impl State {
                             .map(String::from)
                             .collect()
                     });
+                    #[cfg(windows)]
                     vpn.close().await;
                     peers.unwrap_or_else(|error| {
                         result = Err(error);
@@ -966,9 +996,41 @@ impl State {
         // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를
         // 통해야 한다."
         if admits!(plan, Catalog, path.starts_with("/v1/catalog/controllers")) {
+            let token = token.ok_or(ErrorKind::PermissionDenied)?;
+            // 교시: "콘솔은 리소스 취합과 컨트롤러 중계, 그리고 관련된 필수
+            // 시설과 UI/UX 외엔 아무 기능도 없어야 한다."
+            // The native workspace owns the relay-collected controller catalog.
+            if method == "GET" {
+                if path == "/v1/catalog/controllers" {
+                    let mut workspace =
+                        self.workspace.read(self, user, token).await?;
+                    let now =
+                        builtins::clock::wall_clock_now().await?.as_second();
+                    return Ok(json!({
+                        "controllers":workspace["document"]["controllers"].take(),
+                        "now":now,
+                    }));
+                }
+                if let Some(controller) = path
+                    .strip_prefix("/v1/catalog/controllers/")
+                    .and_then(|path| path.strip_suffix("/status"))
+                {
+                    let workspace =
+                        self.workspace.read(self, user, token).await?;
+                    let entry = workspace["document"]["controllers"]
+                        .get(controller)
+                        .ok_or(ErrorKind::NotFound)?;
+                    return Ok(json!({
+                        "id":controller,
+                        "lastSeen":entry["lastSeen"],
+                        "stopped":entry["stopped"],
+                        "revoked":entry["revoked"],
+                    }));
+                }
+            }
             return crate::peer::request(
                 &self.settings,
-                token.ok_or(ErrorKind::PermissionDenied)?,
+                token,
                 &format!(
                     "{}/api/{}",
                     self.settings.config.console_origin,
@@ -1861,7 +1923,22 @@ async fn handle_peer(
 }
 
 async fn handle(state: Rc<State>, handle: HttpHandle) -> Result<HttpResponse> {
-    handle_request(state, handle, false).await
+    #[cfg(feature = "lifecycle-trace")]
+    let serial = {
+        let mut routes = state.routes.borrow_mut();
+        routes.0 += 1;
+        let serial = routes.0;
+        routes
+            .1
+            .insert(serial, format!("{} {}", handle.method(), handle.path()));
+        serial
+    };
+    #[cfg(feature = "lifecycle-trace")]
+    let traced = state.clone();
+    let answer = handle_request(state, handle, false).await;
+    #[cfg(feature = "lifecycle-trace")]
+    traced.routes.borrow_mut().1.remove(&serial);
+    answer
 }
 
 // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless
@@ -1998,36 +2075,39 @@ async fn handle_request(
         && matches!(path.as_str(), "/healthz" | "/v1/info")
     {
         cfg_select! {
-            all(windows, feature = "lifecycle") => {
-            (
+            all(windows, feature = "lifecycle") => (
                 200,
                 state.dispatch_bytes(&path, &method, "", &[], local).await?,
-            )
-            }
+            ),
             _ => {{
-            let native_file_drag = cfg_select! {
-                all(feature = "desktop", any(target_os = "linux", windows)) => match &state.exports {
-                    Some(exports) => exports.available().await?,
-                    None => false,
-                },
-                _ => false,
-            };
-            // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야 한다."
-            let request_handoff = cfg_select! {
-                feature = "lifecycle" => handoff::info(),
-                _ => Value::Null,
-            };
-            let release = cfg_select! {
-                feature = "lifecycle" => match &state.updates {
-                    Some(updates) => serde_json::to_value(updates.read().await?)?,
-                    None => Value::Null,
-                },
-                _ => Value::Null,
-            };
-            (
-                200,
-                serde_json::to_vec(
-                    &json!({"controller":true,"version":release_version(&release),
+                let native_file_drag = cfg_select! {
+                    all(feature = "desktop", any(target_os = "linux", windows)) => {
+                        match &state.exports {
+                            Some(exports) => exports.available().await?,
+                            None => false,
+                        }
+                    }
+                    _ => false,
+                };
+                // 교시: "모든 상수값들은 crate 별로 consts.rs 에 모두 모아야
+                // 한다."
+                let request_handoff = cfg_select! {
+                    feature = "lifecycle" => handoff::info(),
+                    _ => Value::Null,
+                };
+                let release = cfg_select! {
+                    feature = "lifecycle" => match &state.updates {
+                        Some(updates) => {
+                            serde_json::to_value(updates.read().await?)?
+                        }
+                        None => Value::Null,
+                    },
+                    _ => Value::Null,
+                };
+                (
+                    200,
+                    serde_json::to_vec(
+                        &json!({"controller":true,"version":release_version(&release),
             "platform":crate::platform::OS,"arch":crate::platform::ARCH,
             "controllerId":state.identity.id,
             "nativeFileDrag":native_file_drag,
@@ -2035,8 +2115,8 @@ async fn handle_request(
             "release":release,
             "subsystems":state.settings.subsystems,
             "capabilities":state.settings.subsystems.capabilities()}),
-                )?,
-            )
+                    )?,
+                )
             }}
         }
     } else {
@@ -2145,80 +2225,104 @@ async fn response(
 }
 
 async fn supervise(state: Rc<State>) -> Result<()> {
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // Supervision awaits its tick and the stop watch together, so a stop
+    // ends the loop at once and each tick asks the stop owner nothing.
+    let stop = state.settings.shutdown.watch().await?;
+    let answer = ticks(&state, &stop).await;
+    let unwatched = stop.close().await;
+    answer.and(unwatched)
+}
+
+async fn ticks(state: &Rc<State>, stop: &crate::shutdown::Watch) -> Result<()> {
     let mut elapsed = 0;
     #[cfg(feature = "lifecycle")]
     let mut next_update = 0;
+    let requested = stop.wait().fuse();
+    futures::pin_mut!(requested);
     loop {
-        if state.settings.shutdown.stopped().await? {
-            return Ok::<(), wasm_direct_core::error::Error>(());
-        }
-
         wasm_direct_core::future::yield_now().await;
 
-        match crate::time::delay(Duration::from_millis(100)).await {
+        let delay = crate::time::delay(Duration::from_millis(100)).fuse();
+        futures::pin_mut!(delay);
+        let delayed = futures::select! {
+            stopped = requested => return stopped,
+            delayed = delay => delayed,
+        };
+        match delayed {
             Ok(()) => (),
-            Err(error)
-                if *error.kind() == ErrorKind::Interrupted
-                    && state.settings.shutdown.stopped().await? =>
-            {
-                return Ok(());
-            }
+            Err(error) if *error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
         elapsed += 1;
-        // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
-        // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
-        #[cfg(feature = "lifecycle")]
-        if let Some(updates) = &state.updates {
-            let now = crate::tool::now_ms().await;
-            if now >= next_update {
-                updates.poll(&state.settings).await?;
-                next_update = now.saturating_add(
-                    state.settings.update_secs.saturating_mul(1000),
-                );
+        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+        // 상황'을 원칙으로 하며"
+        // A tick error lands in the diagnostics log and the next tick runs
+        // the same owners again, so the resident keeps serving.
+        let tick = async {
+            // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
+            // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
+            #[cfg(feature = "lifecycle")]
+            if let Some(updates) = &state.updates {
+                let now = crate::tool::now_ms().await;
+                if now >= next_update {
+                    updates.poll(&state.settings).await?;
+                    next_update = now.saturating_add(
+                        state.settings.update_secs.saturating_mul(1000),
+                    );
+                }
+                if elapsed % 10 == 0 {
+                    let release = updates.read().await?;
+                    state.publish_drivers(&release.drivers).await?;
+                }
             }
-            if elapsed % 10 == 0 {
-                let release = updates.read().await?;
-                state.publish_drivers(&release.drivers).await?;
-            }
-        }
 
-        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-        if (cfg_select! { windows => true, _ => elapsed % 10 == 0 })
-            && let Some(exports) = &state.exports
-        {
-            exports.available().await?;
-        }
-        #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-        if elapsed % 50 == 0
-            && let Some(exports) = &state.exports
-        {
-            exports.clean().await?;
-        }
-        #[cfg(feature = "filesystem")]
-        if elapsed % 50 == 0
-            && let Some(mounts) = &state.mounts
-        {
-            mounts.observe().await?;
-        }
-        #[cfg(feature = "inventory")]
-        if state.settings.subsystems.inventory()
-            && state.settings.rescan_secs != 0
-            && elapsed >= state.settings.rescan_secs.saturating_mul(10)
-        {
-            elapsed = 0;
-            let user = state
-                .ledger
-                .read(|ledger| Ok(ledger.active.clone()))
-                .await?;
-            if let Some(user) = user {
-                // 교시: "작업담당자 task 를 전용으로 만들어 작업을
-                // 비동기 제출+대기하는 식으로 작업 큐를 구성해"
-                // The enrollment owner coalesces inventory work while this
-                // task keeps the update, desktop and mount owners running.
-                state.enrollments.discover(user).await?;
+            #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+            if (cfg_select! {
+                windows => true,
+                _ => elapsed % 10 == 0,
+            }) && let Some(exports) = &state.exports
+            {
+                exports.available().await?;
             }
-        }
+            #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+            if elapsed % 50 == 0
+                && let Some(exports) = &state.exports
+            {
+                exports.clean().await?;
+            }
+            #[cfg(feature = "filesystem")]
+            if elapsed % 50 == 0
+                && let Some(mounts) = &state.mounts
+            {
+                mounts.observe().await?;
+            }
+            #[cfg(feature = "inventory")]
+            if state.settings.subsystems.inventory()
+                && state.settings.rescan_secs != 0
+                && elapsed >= state.settings.rescan_secs.saturating_mul(10)
+            {
+                elapsed = 0;
+                let user = state
+                    .ledger
+                    .read(|ledger| Ok(ledger.active.clone()))
+                    .await?;
+                if let Some(user) = user {
+                    // 교시: "작업담당자 task 를 전용으로 만들어 작업을
+                    // 비동기 제출+대기하는 식으로 작업 큐를 구성해"
+                    // The enrollment owner coalesces inventory work while this
+                    // task keeps the update, desktop and mount owners running.
+                    state.enrollments.discover(user).await?;
+                }
+            }
+            Ok::<(), wasm_direct_core::error::Error>(())
+        };
+        let _ = crate::task::observe(
+            state.settings.diagnostics.as_ref(),
+            consts::SUPERVISION_TICK,
+            tick,
+        )
+        .await;
     }
 }
 
@@ -2228,7 +2332,11 @@ pub(crate) async fn serve(
     #[cfg(any(windows, target_os = "linux"))]
     listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
-    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
+    adoption: Option<String>,
 ) -> Result<()> {
     // 교시: "wasm-direct-core task spawn + pipe2 로"
     serve_owned(
@@ -2238,7 +2346,10 @@ pub(crate) async fn serve(
         listener,
         #[cfg(feature = "lifecycle")]
         updates,
-        #[cfg(all(windows, feature = "lifecycle"))]
+        #[cfg(all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            feature = "lifecycle"
+        ))]
         adoption,
     )
     .await
@@ -2250,7 +2361,11 @@ async fn serve_owned(
     #[cfg(any(windows, target_os = "linux"))]
     listener: wasm_direct_core::fd::OwnedFd,
     #[cfg(feature = "lifecycle")] updates: Option<crate::update::Updates>,
-    #[cfg(all(windows, feature = "lifecycle"))] adoption: Option<String>,
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle"
+    ))]
+    adoption: Option<String>,
 ) -> Result<()> {
     builtins::fs::mkdir(&native_path(&settings.state)?, 0o700, true).await?;
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
@@ -2458,11 +2573,9 @@ async fn serve_owned(
                     .keys()
                     .filter(|subject| {
                         cfg_select! {
-                            feature = "accounts" => {
-                                linked
-                                    .as_ref()
-                                    .is_none_or(|linked| linked.contains(subject))
-                            }
+                            feature = "accounts" => linked
+                                .as_ref()
+                                .is_none_or(|linked| linked.contains(subject)),
                             _ => {{
                                 let _ = subject;
                                 true
@@ -2533,6 +2646,8 @@ async fn serve_owned(
         settings,
         #[cfg(feature = "accounts")]
         accounts,
+        #[cfg(feature = "lifecycle-trace")]
+        routes: Default::default(),
     });
     #[cfg(feature = "filesystem")]
     let mount_work = match mount_commands {
@@ -2543,7 +2658,11 @@ async fn serve_owned(
     // 않게 하는 것을 포함한다."
     // The handed mounts belong to this resident before its listener accepts
     // their drivers' reconnection.
-    #[cfg(all(windows, feature = "lifecycle", feature = "filesystem"))]
+    #[cfg(all(
+        any(windows, target_os = "linux", target_os = "macos"),
+        feature = "lifecycle",
+        feature = "filesystem"
+    ))]
     let peers = match adoption {
         Some(adoption) => match state.adopt(&adoption).await {
             Ok(peers) => peers,
@@ -2565,7 +2684,7 @@ async fn serve_owned(
     // 않게 하는 것을 포함한다."
     // The handed tunnel peers connect again while this resident starts.
     #[cfg(all(
-        windows,
+        any(windows, target_os = "linux", target_os = "macos"),
         feature = "lifecycle",
         feature = "filesystem",
         feature = "vpn",
@@ -2587,7 +2706,11 @@ async fn serve_owned(
         })
     });
     cfg_select! {
-        all(windows, feature = "lifecycle", not(feature = "filesystem")) => {
+        all(
+            any(windows, target_os = "linux", target_os = "macos"),
+            feature = "lifecycle",
+            not(feature = "filesystem")
+        ) => {
             let _ = adoption;
         }
         _ => {}
@@ -2657,17 +2780,21 @@ async fn serve_owned(
     let handlers = state.clone();
     let server = async move {
         let mut server: HttpServer<StaticHttpRouter> = cfg_select! {
-            any(windows, target_os = "linux") => HttpServer::from_bound_socket(
-                listener,
-                crate::consts::LISTEN_BACKLOG,
-                StaticHttpRouter::default(),
-            )
-            .await?,
-            _ => HttpServer::bind(
-                handlers.settings.listen,
-                crate::consts::LISTEN_BACKLOG,
-            )
-            .await?,
+            any(windows, target_os = "linux") => {
+                HttpServer::from_bound_socket(
+                    listener,
+                    crate::consts::LISTEN_BACKLOG,
+                    StaticHttpRouter::default(),
+                )
+                .await?
+            }
+            _ => {
+                HttpServer::bind(
+                    handlers.settings.listen,
+                    crate::consts::LISTEN_BACKLOG,
+                )
+                .await?
+            }
         };
         server.register(
             0,
@@ -2682,23 +2809,33 @@ async fn serve_owned(
         Ok(server)
     };
     let reports = cfg_select! {
-        feature = "relay" => if state.settings.subsystems.relay() {
-            futures::future::Either::Left(crate::task::run(bridge(state.clone())))
-        } else {
-            futures::future::Either::Right(core::future::pending::<Result<()>>())
-        },
+        feature = "relay" => {
+            if state.settings.subsystems.relay() {
+                futures::future::Either::Left(crate::task::run(bridge(
+                    state.clone(),
+                )))
+            } else {
+                futures::future::Either::Right(core::future::pending::<
+                    Result<()>,
+                >())
+            }
+        }
         _ => core::future::pending::<Result<()>>(),
     };
     let supervision = crate::task::run(supervise(state.clone()));
     let collection = cfg_select! {
-        feature = "desktop" => if state.settings.subsystems.desktop() {
-            let collecting = state.clone();
-            futures::future::Either::Left(crate::task::run(async move {
-                crate::clipboard::maintain(&collecting.settings).await
-            }))
-        } else {
-            futures::future::Either::Right(core::future::pending::<Result<()>>())
-        },
+        feature = "desktop" => {
+            if state.settings.subsystems.desktop() {
+                let collecting = state.clone();
+                futures::future::Either::Left(crate::task::run(async move {
+                    crate::clipboard::maintain(&collecting.settings).await
+                }))
+            } else {
+                futures::future::Either::Right(core::future::pending::<
+                    Result<()>,
+                >())
+            }
+        }
         _ => core::future::pending::<Result<()>>(),
     };
     let reports = reports.fuse();
@@ -2784,8 +2921,13 @@ async fn serve_owned(
                 consts::STOP_PUBLICATION,
                 state.settings.shutdown.request(),
             )
-            .await?;
-            if !futures::future::FusedFuture::is_terminated(&requested) {
+            .await;
+            // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+            // 가능하고, 예외는 없다."
+            // Settle the submitted stop wait before releasing its descriptor.
+            if !futures::future::FusedFuture::is_terminated(&requested)
+                && stop.release().await.is_ok()
+            {
                 let _ = requested.await;
             }
             phase!("server");
@@ -2814,10 +2956,9 @@ async fn serve_owned(
             {
                 let _ = peers.await;
             }
-            (answer, closed, peer_closed, stopped)
+            (answer, closed, peer_closed, stopped?)
         };
-        stop.close().await?;
-        let mut owners_closed = Ok(());
+        let mut owners_closed = stop.close().await;
         // 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로
         // 제거되도록 하라."
         // 교시: "탐색기에서 꺼내기 작동 되지도 않네?"
@@ -2830,7 +2971,10 @@ async fn serve_owned(
         // successor; this stop then hands the mounts over in place of
         // removing them.
         cfg_select! {
-            all(windows, feature = "lifecycle") => {
+            all(
+                any(windows, target_os = "linux", target_os = "macos"),
+                feature = "lifecycle"
+            ) => {
                 let successor = match &state.updates {
                     Some(updates) => updates
                         .read()
@@ -2841,7 +2985,8 @@ async fn serve_owned(
                 };
                 if let Some(program) = &successor {
                     phase!("successor");
-                    owners_closed = owners_closed.and(state.succeed(program).await);
+                    owners_closed =
+                        owners_closed.and(state.succeed(program).await);
                 }
             }
             _ => {
@@ -2863,9 +3008,6 @@ async fn serve_owned(
         }
         // Release first-report answers while their HTTP request owners live.
         owners_closed = owners_closed.and(state.enrollments.cancel().await);
-        phase!("requests");
-        let requests_closed = state.requests.close().await;
-        let requests_joined = request_work.busy_join().await;
         phase!("accounts");
         #[cfg(feature = "accounts")]
         if let (Some(accounts), Some(work)) = (&state.accounts, accounts_work) {
@@ -2955,17 +3097,57 @@ async fn serve_owned(
         // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
         // 고성능 VPN 을 뚫어 사용하라고 했다."
         // Remote filesystem queues finish before their tunnel is closed.
+        // A Windows successor received the tunnel peers, and succeed()
+        // closed the tunnel owner before it started. A Linux resident closes
+        // its tunnel here, after supervision and collection end.
         #[cfg(feature = "vpn")]
-        if let Some(vpn) = &state.vpn {
+        let tunnel_open = cfg_select! {
+            windows => successor.is_none(),
+            _ => true,
+        };
+        #[cfg(feature = "vpn")]
+        if let Some(vpn) = &state.vpn
+            && tunnel_open
+        {
             vpn.close().await;
         }
         phase!("HTTP connections");
+        #[cfg(feature = "lifecycle-trace")]
+        {
+            use wasm_direct_core::primitive::U64Primitive;
+            let labels = state
+                .routes
+                .borrow()
+                .1
+                .values()
+                .cloned()
+                .collect::<Vec<_>>();
+            for label in labels {
+                let line = format!("controller close: open route {label}\n");
+                let _ = builtins::pipe::write(
+                    line.as_bytes(),
+                    2,
+                    line.len().to_u64(),
+                    false,
+                )
+                .await;
+            }
+        }
         let local_closed = local_connections.close().await;
+        // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+        // 한다."
+        // The request owner answers every route of the open HTTP connections
+        // and ends each admitted operation at the stop, so it closes after
+        // those connections.
+        phase!("requests");
+        let requests_closed = state.requests.close().await;
+        let requests_joined = request_work.busy_join().await;
         #[cfg(all(any(target_os = "linux", windows), feature = "routing"))]
         if let (Some(routing), Some(work)) = (&state.routing, routing_work) {
             owners_closed = owners_closed.and(routing.close().await);
             owners_closed = owners_closed.and(work.busy_join().await);
         }
+        phase!("peer HTTP close");
         let peers_closed = match peer_connections {
             Some(peers) => peers.close().await,
             None => Ok(()),
@@ -2974,7 +3156,9 @@ async fn serve_owned(
         if let (Some(http), Some(work)) =
             (&state.desktop_http, desktop_http_work)
         {
+            phase!("desktop HTTP stop");
             owners_closed = owners_closed.and(http.stop().await);
+            phase!("desktop HTTP work");
             owners_closed = owners_closed.and(work.busy_join().await);
         }
         #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
@@ -3015,7 +3199,8 @@ async fn serve_owned(
             windows => {
                 owners_closed = owners_closed
                     .and(state.settings.filesystem.close_memory().await);
-                owners_closed = owners_closed.and(memory_work.busy_join().await);
+                owners_closed =
+                    owners_closed.and(memory_work.busy_join().await);
             }
             _ => {}
         }
@@ -3044,9 +3229,11 @@ async fn serve_owned(
     // HTTP owners execute independently and publish completion before join.
     let answer = closing.await;
     let local = local_work.busy_join().await;
+    phase!("local joined");
     let peer = match peer_work {
         Some(work) => work.busy_join().await,
         None => Ok(()),
     };
+    phase!("peer joined");
     answer.and(local).and(peer)
 }

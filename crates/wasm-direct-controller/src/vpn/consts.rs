@@ -16,6 +16,10 @@ pub(super) const PRIVATE_KEY_HIGH_BIT: u8 = 64;
 pub(super) const INTERFACE_ID_CHARS: usize = 12;
 #[cfg(windows)]
 pub(super) const IPV4_BITS: u8 = 32;
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능
+// VPN 을 뚫어 사용하라고 했다."
+#[cfg(windows)]
+pub(super) const FIREWALL_RULE: &str = "Data Pond VPN";
 
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
 #[cfg(windows)]

@@ -3,8 +3,9 @@
 //!
 //! Each row carries criterion's arithmetic mean per work invocation, the
 //! bootstrap interval around it and the samples behind it, as the lane
-//! recorded them. A ratio between two rows is a ratio of two point means;
-//! each interval bounds its own mean.
+//! recorded them. A ratio between two rows is the PolyASM point mean less
+//! `ENTRY_ALLOWANCE_NS` over the baseline point mean, and a bare ratio the
+//! whole PolyASM point mean over it; each interval bounds its own mean.
 
 use std::{
     collections::BTreeMap,
@@ -18,9 +19,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     consts::{
-        BASELINES, BENCHMARK_JSON, ESTIMATES_JSON, EXIT_PREFIX, EXIT_SUFFIX,
-        ID_SEPARATOR, LANES, NEW, OUTPUT, PACKAGE, PERCENT, SAMPLE_JSON,
-        SCENARIOS, UNIT,
+        BASELINES, BENCHMARK_JSON, ENTRY_ALLOWANCE_NS, ESTIMATES_JSON,
+        EXIT_PREFIX, EXIT_SUFFIX, ID_SEPARATOR, LANES, NEW, OUTPUT, PACKAGE,
+        PERCENT, SAMPLE_JSON, SCENARIOS, UNIT,
     },
     lane::Lane,
     output, scenarios,
@@ -165,8 +166,10 @@ struct Ratio<'a> {
     lane: Lane,
     /// The baseline lane it is divided by.
     over: Lane,
-    /// The PolyASM mean over the baseline mean.
+    /// The PolyASM mean less the entry allowance over the baseline mean.
     ratio: f64,
+    /// The PolyASM mean over the baseline mean.
+    bare_ratio: f64,
 }
 
 /// One report of one run.
@@ -174,6 +177,8 @@ struct Ratio<'a> {
 struct Report<'a> {
     /// The unit of every mean and interval.
     unit: &'static str,
+    /// The entry allowance each ratio takes off the PolyASM mean.
+    entry_allowance_ns: f64,
     /// Every scenario on every lane.
     rows: Vec<Row<'a>>,
     /// Every PolyASM row over every baseline row of its scenario.
@@ -182,8 +187,11 @@ struct Report<'a> {
     expected_rows: usize,
     /// The rows criterion recorded.
     measured_rows: usize,
-    /// The ratios above one: PolyASM rows slower than their baseline.
+    /// The ratios above one: PolyASM rows slower than their baseline past
+    /// the entry allowance.
     slower_ratios: usize,
+    /// The bare ratios above one: PolyASM rows slower than their baseline.
+    bare_slower_ratios: usize,
 }
 
 /// One scenario on one lane, in two runs.
@@ -328,7 +336,8 @@ pub(crate) fn report(args: &ReportArgs) -> io::Result<()> {
                         scenario,
                         lane,
                         over,
-                        ratio: top.mean / bottom.mean,
+                        ratio: (top.mean - ENTRY_ALLOWANCE_NS) / bottom.mean,
+                        bare_ratio: top.mean / bottom.mean,
                     });
                 }
             }
@@ -346,6 +355,7 @@ pub(crate) fn report(args: &ReportArgs) -> io::Result<()> {
         &args.output,
         &Report {
             unit: UNIT,
+            entry_allowance_ns: ENTRY_ALLOWANCE_NS,
             expected_rows: rows.len(),
             measured_rows: rows
                 .iter()
@@ -354,6 +364,10 @@ pub(crate) fn report(args: &ReportArgs) -> io::Result<()> {
             slower_ratios: ratios
                 .iter()
                 .filter(|ratio| ratio.ratio > 1.0)
+                .count(),
+            bare_slower_ratios: ratios
+                .iter()
+                .filter(|ratio| ratio.bare_ratio > 1.0)
                 .count(),
             rows,
             ratios,

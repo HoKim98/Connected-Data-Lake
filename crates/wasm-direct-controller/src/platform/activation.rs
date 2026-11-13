@@ -1,7 +1,11 @@
 //! The local listener selects one resident before configuration is loaded.
 
 use core::net::SocketAddr;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    all(target_os = "macos", feature = "lifecycle")
+))]
 use core::time::Duration;
 #[cfg(all(windows, feature = "lifecycle"))]
 use wasm_direct_core::error::Error;
@@ -103,6 +107,26 @@ pub async fn bind(address: SocketAddr) -> Result<Option<Activation>> {
                 Err(error) => return Err(error),
             }
         },
+    }
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+// 않게 하는 것을 포함한다."
+// A successor keeps its eDMA task until the resident it succeeds releases
+// the endpoint and the listener.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    feature = "lifecycle"
+))]
+pub async fn adopt(address: SocketAddr) -> Result<Activation> {
+    loop {
+        if let Some(activation) = bind(address).await? {
+            return Ok(activation);
+        }
+        crate::time::delay(Duration::from_millis(
+            super::consts::ACTIVATION_POLL_MILLISECONDS,
+        ))
+        .await?;
     }
 }
 

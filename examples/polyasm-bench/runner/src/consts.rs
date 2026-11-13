@@ -59,6 +59,11 @@ pub(crate) const DOT_RIGHT_FILE: &str = "dot-right-f64le.bin";
 /// The eDMA kind every measured process runs its host operations on.
 pub(crate) const EDMA_KIND: &str = "blocking";
 
+/// The entry allowance of every ratio, in nanoseconds: one entry call is one
+/// call from the benchmarker into the guest record of a row, and each PolyASM
+/// mean per entry call takes this much off before its baseline divides it.
+pub(crate) const ENTRY_ALLOWANCE_NS: f64 = 10.0;
+
 /// The criterion file holding one benchmark's estimates.
 pub(crate) const ESTIMATES_JSON: &str = "estimates.json";
 

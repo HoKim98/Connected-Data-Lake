@@ -2,7 +2,7 @@
 mod consts;
 
 use crate::Settings;
-use alloc::{ffi::CString, string::String, string::ToString, vec::Vec};
+use alloc::{string::String, string::ToString, vec::Vec};
 use core::{
     ffi::{CStr, c_char, c_int, c_void},
     ptr,
@@ -10,10 +10,7 @@ use core::{
 };
 use libloading::os::unix::Library;
 use wasm_direct_console::desktop::Monitor;
-use wasm_direct_core::{
-    error::{ErrorKind, bail},
-    result::Result,
-};
+use wasm_direct_core::{error::ErrorKind, result::Result};
 
 type Object = *mut c_void;
 
@@ -36,12 +33,11 @@ fn library(name: &str) -> Result<Library> {
 
 // 교시: "wasm-direct-x11 는 장식이냐?"
 pub(super) async fn monitors(settings: &Settings) -> Result<Vec<Monitor>> {
-    let display = wasm_direct_x11::Display::discover(
-        settings.environment.display.as_deref(),
-        settings.environment.xauthority.as_deref(),
-    )
-    .await?
-    .ok_or(ErrorKind::NotFound)?;
+    let display = settings
+        .environment
+        .x11()
+        .await?
+        .ok_or(ErrorKind::NotFound)?;
     Ok(wasm_direct_x11::desktop::monitors(&display)
         .await?
         .into_iter()
@@ -56,129 +52,6 @@ pub(super) async fn monitors(settings: &Settings) -> Result<Vec<Monitor>> {
             height: u32::from(monitor.height),
         })
         .collect())
-}
-
-#[repr(C)]
-struct GError {
-    domain: u32,
-    code: i32,
-    message: *const c_char,
-}
-
-#[repr(C)]
-struct List {
-    data: Object,
-    next: *mut List,
-    previous: *mut List,
-}
-
-pub(super) async fn elements(settings: &Settings) -> Result<Vec<String>> {
-    let program = super::gstreamer::program(settings, "gst-launch-1.0").await?;
-    let plugins = super::gstreamer::plugins(&program).await?;
-    let gst = library(consts::GST)?;
-    let mut arguments = consts::GST_ARGUMENTS
-        .iter()
-        .map(|argument| {
-            CString::new(*argument).map(CString::into_bytes_with_nul)
-        })
-        .collect::<core::result::Result<Vec<_>, _>>()
-        .map_err(|_| ErrorKind::InvalidInput)?;
-    let mut pointers = arguments
-        .iter_mut()
-        .map(|argument| argument.as_mut_ptr().cast::<c_char>())
-        .collect::<Vec<_>>();
-    let mut count = pointers.len() as c_int;
-    pointers.push(ptr::null_mut());
-    let mut arguments = pointers.as_mut_ptr();
-    // SAFETY: GStreamer/GLib signatures; NODELETE preserves registered types.
-    // Registry scanning stays inside the owner and creates no helper process.
-    unsafe {
-        let init = gst
-            .get::<unsafe extern "C" fn(
-                *mut c_int,
-                *mut *mut *mut c_char,
-                *mut *mut GError,
-            ) -> c_int>(b"gst_init_check\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let error_free = gst
-            .get::<unsafe extern "C" fn(*mut GError)>(b"g_error_free\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let unref = gst
-            .get::<unsafe extern "C" fn(Object)>(b"gst_object_unref\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let load = gst
-            .get::<unsafe extern "C" fn(
-                *const c_char,
-                *mut *mut GError,
-            ) -> Object>(b"gst_plugin_load_file\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let registry = gst
-            .get::<unsafe extern "C" fn() -> Object>(b"gst_registry_get\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let kind = gst
-            .get::<unsafe extern "C" fn() -> usize>(
-                b"gst_element_factory_get_type\0",
-            )
-            .map_err(|_| ErrorKind::NotFound)?;
-        let features = gst
-            .get::<unsafe extern "C" fn(Object, usize) -> *mut List>(
-                b"gst_registry_get_feature_list\0",
-            )
-            .map_err(|_| ErrorKind::NotFound)?;
-        let release = gst
-            .get::<unsafe extern "C" fn(*mut List)>(
-                b"gst_plugin_feature_list_free\0",
-            )
-            .map_err(|_| ErrorKind::NotFound)?;
-        let name = gst
-            .get::<unsafe extern "C" fn(Object) -> *mut c_char>(
-                b"gst_object_get_name\0",
-            )
-            .map_err(|_| ErrorKind::NotFound)?;
-        let free = gst
-            .get::<unsafe extern "C" fn(Object)>(b"g_free\0")
-            .map_err(|_| ErrorKind::NotFound)?;
-        let mut error = ptr::null_mut();
-        let initialized = init(&mut count, &mut arguments, &mut error);
-        if initialized == 0 || !error.is_null() {
-            let reason = if error.is_null() {
-                String::from("media initialization failed")
-            } else {
-                let reason = CStr::from_ptr((*error).message)
-                    .to_string_lossy()
-                    .into_owned();
-                error_free(error);
-                reason
-            };
-            bail!(InvalidData, "GStreamer discovery: {reason}");
-        }
-        for plugin in plugins {
-            let plugin =
-                CString::new(plugin).map_err(|_| ErrorKind::InvalidInput)?;
-            let mut error = ptr::null_mut();
-            let plugin = load(plugin.as_ptr(), &mut error);
-            if !error.is_null() {
-                error_free(error);
-            }
-            if !plugin.is_null() {
-                unref(plugin);
-            }
-        }
-        let list = features(registry(), kind());
-        let mut next = list;
-        let mut result = Vec::new();
-        while !next.is_null() {
-            let text = name((*next).data);
-            if !text.is_null() {
-                result
-                    .push(CStr::from_ptr(text).to_string_lossy().into_owned());
-                free(text.cast());
-            }
-            next = (*next).next;
-        }
-        release(list);
-        Ok(result)
-    }
 }
 
 #[repr(C)]

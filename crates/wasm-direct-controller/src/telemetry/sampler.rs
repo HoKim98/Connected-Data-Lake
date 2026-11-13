@@ -1,7 +1,6 @@
 use super::consts;
 #[cfg(target_os = "linux")]
 use super::linux::{Counters, sample};
-#[cfg(not(target_os = "linux"))]
 use super::native;
 use crate::Settings;
 use crate::task::LocalJoinHandle;
@@ -34,7 +33,8 @@ pub struct Sampler {
 }
 
 enum Command {
-    Sample(u32, TypedTx<Result<Sample>>),
+    Sample(TypedTx<Result<Sample>>),
+    Sampled(Option<Counters>, Result<Sample>),
     Close(TypedTx<bool>),
 }
 
@@ -64,17 +64,17 @@ impl Sampler {
         desktop_sessions: u32,
     ) -> Result<Sample> {
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-        let result = match self
-            .commands
-            .send(Command::Sample(desktop_sessions, reply.tx))
-            .await
-        {
+        let result = match self.commands.send(Command::Sample(reply.tx)).await {
             Ok(()) => crate::task::receive(&reply.rx).await?,
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
-        let sample = result?;
+        let mut sample = result?;
         closed?;
+        sample.desktop_sessions = desktop_sessions;
+        // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할
+        // 수 없다." Drive letters reflect the current OS mount state.
+        sample.mount_locations = crate::mount::locations().await?;
         Ok(sample)
     }
 
@@ -90,35 +90,75 @@ impl Sampler {
     }
 }
 
-async fn answer<T: Send + Unpin>(reply: TypedTx<T>, value: T) {
-    let _ = reply.send(value).await;
-    let _ = reply.close().await;
-}
-
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
+// 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// The owner answers its last sample at once. One counter reading at a time
+// runs as its own task and returns its counters through this SQ.
 async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
-    let mut counters = None;
+    let mut counters = Some(None);
+    let mut last = None::<Sample>;
+    let mut ended = None::<u64>;
+    let mut waiting = Vec::new();
+    let mut retiring = crate::task::Retiring::new();
     let result = async {
         loop {
+            retiring.reap().await;
             match commands.rx.next().await? {
-                Command::Sample(desktop_sessions, reply) => {
-                    answer(
-                        reply,
-                        sample(&settings, &mut counters, desktop_sessions)
-                            .await,
-                    )
-                    .await;
+                Command::Sample(reply) => {
+                    match &last {
+                        Some(sample) => {
+                            retiring.complete(reply, Ok(sample.clone()));
+                        }
+                        None => waiting.push(reply),
+                    }
+                    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+                    // A counter reading starts SAMPLE_SECONDS after the last
+                    // one ends; requests between them take the last sample.
+                    let due = match (&last, ended, native::now()) {
+                        (Some(_), Some(at), Some(now)) => {
+                            now.saturating_sub(at)
+                                >= consts::SAMPLE_SECONDS * consts::NANOSECONDS
+                        }
+                        _ => true,
+                    };
+                    if !due {
+                        continue;
+                    }
+                    if let Some(mut reading) = counters.take() {
+                        let settings = settings.clone();
+                        let completed = commands.tx.detach();
+                        retiring.push(async move {
+                            let result =
+                                sample(&settings, &mut reading, 0).await;
+                            let _ = completed
+                                .send(Command::Sampled(reading, result))
+                                .await;
+                            Ok(())
+                        });
+                    }
+                }
+                Command::Sampled(reading, result) => {
+                    counters = Some(reading);
+                    ended = native::now();
+                    for reply in waiting.drain(..) {
+                        retiring.complete(reply, result.clone());
+                    }
+                    if let Ok(sample) = result {
+                        last = Some(sample);
+                    }
                 }
                 Command::Close(reply) => {
-                    answer(reply, true).await;
+                    retiring.complete(reply, true);
                     return Ok(());
                 }
             }
         }
     }
     .await;
+    let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(read).and(write)
+    result.and(retired).and(read).and(write)
 }
 
 #[cfg(not(target_os = "linux"))]

@@ -40,3 +40,4 @@ pub(super) const PEER_HTTP_STOP: &str = "peer HTTP stop";
 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
 pub(super) const REQUEST_ADMISSION: &str = "HTTP lifecycle admission";
 pub(super) const REQUEST_OWNER: &str = "HTTP request owner";
+pub(super) const SUPERVISION_TICK: &str = "supervision tick";

@@ -165,16 +165,17 @@ fn test_frontend_translate_loop() {
 #[test]
 fn test_frontend_translate_memory() {
     // The data lies from address 1024 on, a zero datum takes zero bytes of
-    // the image, the stack follows the data, and a frame takes its bytes from
-    // the stack pointer at entry and gives them back at each return.
+    // the image, the stack follows the data, and a frame that volatile
+    // accesses reach takes its bytes from the stack pointer at entry and gives
+    // them back at each return.
     let program = self::translate(
         "@table = global [2 x i32] [i32 7, i32 9]
          @empty = global [4 x i8] zeroinitializer
          @self = global ptr @table
          define i32 @main() {
            %slot = alloca i32
-           store i32 5, ptr %slot
-           %v = load i32, ptr %slot
+           store volatile i32 5, ptr %slot
+           %v = load volatile i32, ptr %slot
            ret i32 %v
          }",
     );
@@ -249,6 +250,33 @@ fn test_frontend_translate_memory() {
             ..Program::default()
         }
     );
+}
+
+#[test]
+fn test_frontend_translate_promote() {
+    // A frame that loads and stores alone reach becomes registers, and its
+    // record takes zero bytes of the stack.
+    let program = self::translate(
+        "define i32 @main(i32 %a) {
+           %pair = alloca [2 x i32]
+           %second = getelementptr i8, ptr %pair, i32 4
+           store i32 %a, ptr %pair
+           store i32 7, ptr %second
+           %b = load i32, ptr %second
+           ret i32 %b
+         }",
+    );
+    let (a, seven) = (self::int(0), self::int(2));
+    let body = vec![
+        Instruction::Label(Label(1)),
+        Instruction::Const {
+            to: seven,
+            value: Value::I32(7),
+        },
+        Instruction::Return(vec![seven]),
+    ];
+    let main = self::record("main", vec![a], vec![Type::I32], body);
+    assert_eq!(program.records, vec![main]);
 }
 
 #[test]
@@ -826,6 +854,7 @@ fn test_frontend_translate_stops() {
         (
             "define void @f(i32 %n) {
                %slot = alloca i8, i32 %n
+               store i8 0, ptr %slot
                ret void
              }",
             ErrorKind::Unsupported,

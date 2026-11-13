@@ -39,7 +39,9 @@ pub struct Metadata {
     pub created_ms: i64,
     pub modified_ms: i64,
     // 교시: "파일시스템과 파일 목록의 접근 실패를 해결하라."
-    #[cfg(windows)]
+    // 교시: "모든 타입과 아키텍처의 운영체계가 모두 하나의 계정에 연결되어
+    // 네트워크, 가상사설망, 파일시스템, 원격데스크톱 등이 동작해야 한다."
+    // Every OS reads the one wire form of a Windows export entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reparse_tag: Option<u32>,
 }
@@ -163,7 +165,6 @@ impl Filesystem {
                 size: 0,
                 created_ms: 0,
                 modified_ms: 0,
-                #[cfg(windows)]
                 reparse_tag: None,
             });
         }
@@ -173,7 +174,6 @@ impl Filesystem {
                 size: stat.size,
                 created_ms: stat.created,
                 modified_ms: stat.modified,
-                #[cfg(windows)]
                 reparse_tag: None,
             }),
             Err(error) if *error.kind() == ErrorKind::NotFound => {
@@ -183,7 +183,6 @@ impl Filesystem {
                     size: 0,
                     created_ms: 0,
                     modified_ms: 0,
-                    #[cfg(windows)]
                     reparse_tag: None,
                 })
             }
@@ -223,7 +222,6 @@ impl Filesystem {
                     size: 0,
                     created_ms: 0,
                     modified_ms: 0,
-                    #[cfg(windows)]
                     reparse_tag: None,
                 }
             } else {
@@ -261,11 +259,11 @@ impl Filesystem {
         ))
     }
 
-    pub async fn create(&self, name: &str) -> Result<()> {
+    pub async fn create(&self, name: &str, mode: u32) -> Result<()> {
         self.writable()?;
         let name = Self::name(name)?;
         if let Some(remote) = &self.remote {
-            return remote.create(name).await;
+            return remote.create(name, mode).await;
         }
         match self.store.write_if(name, &[], None).await {
             Ok(_) => Ok(()),

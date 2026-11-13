@@ -10,7 +10,10 @@ use ::alloc::{
     vec,
     vec::Vec,
 };
-use ::core::{array::from_fn, mem::offset_of, slice::from_ref, str::FromStr};
+use ::core::{
+    array::from_fn, f64::consts::PI, mem::offset_of, slice::from_ref,
+    str::FromStr,
+};
 
 use ::polyasm_plugin_math::{self as math, consts::NAMESPACE as MATH};
 use ::polyasm_plugin_matrix::{self as matrix, consts::NAMESPACE as MATRIX};
@@ -30,9 +33,9 @@ use ::wasm_direct_core::{error::bail, primitive::ShortPrimitive};
 use crate::{
     consts::{
         ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUNDS,
-        EXPONENTIAL, GLOBALS, HINT, LANES, LINE, METADATA, NAME, NAMESPACE,
-        NARROW, NATIVE, PACKED, PANEL, PEEL, REACH, ROWS, RUNS, SELF, SERIES,
-        SHORT, WIDE,
+        EXPONENTIAL, FAR, GLOBALS, HINT, INVERSE_PI, LANES, LINE, METADATA,
+        NAME, NAMESPACE, NARROW, NARROWEST, NATIVE, PACKED, PANEL, REACH, ROWS,
+        RUNS, SELF, SERIES, SHORT, SINE, WAVE, WAVES, WIDE,
     },
     width,
 };
@@ -53,8 +56,8 @@ use crate::{
 /// other record but the records of the memory and the vector sets and the
 /// products, dot products and sums of the matrix set the machine accelerates,
 /// which it writes as internal copies of vector code, and of the math set,
-/// which it writes as internal copies of their bodies, the binary32 exponential
-/// as code over binary32 values.
+/// which it writes as internal copies of their bodies, the binary32
+/// exponential, sine and cosine as code over binary32 values.
 pub(crate) fn write(
     program: &Program,
     native: Option<Spelling<'_>>,
@@ -104,10 +107,17 @@ pub(crate) fn write(
     });
     writer.sets = sets.collect();
     let kinds = (0..).zip(&program.records).map(|(k, each)| {
-        let exp = writer.spelled::<math::Name>(k, each, MATH);
+        let function = writer.spelled::<math::Name>(k, each, MATH);
         let product = writer.spelled::<matrix::Name>(k, each, MATRIX);
         [
-            exp == Some(math::Name::ExpF32),
+            matches!(
+                function,
+                Some(
+                    math::Name::ExpF32
+                        | math::Name::SinF32
+                        | math::Name::CosF32
+                )
+            ),
             product.and_then(self::product).is_some(),
         ]
     });
@@ -156,6 +166,7 @@ pub(crate) fn write(
         out +=
             &format!("@table = internal constant [{count} x ptr] [{table}]\n");
     }
+    writer.rows.iter().for_each(|row| out += row);
     Ok(out + NATIVE + METADATA)
 }
 
@@ -190,9 +201,9 @@ struct Writer<'p> {
     /// or a product, a dot product or a sum of the matrix set the machine
     /// accelerates, which every caller holds an internal copy of.
     sets: Vec<bool>,
-    /// Whether each record calls the binary32 exponential of the math set the
-    /// machine accelerates and zero products of the matrix set, which LLVM
-    /// writes in vectors of 512 bits.
+    /// Whether each record calls the binary32 exponential, sine or cosine of
+    /// the math set the machine accelerates and zero products of the matrix
+    /// set, which LLVM writes in vectors of 512 bits.
     widest: Vec<bool>,
     /// Whether the hardware of the machine traps every access of the program
     /// past the end of linear memory inside `REACH` bytes.
@@ -217,7 +228,8 @@ struct Writer<'p> {
     open: bool,
     /// Whether the open function branches to its trap.
     trap: bool,
-    /// The declaration of each row the program calls.
+    /// The declaration of each row the program calls, and the function each
+    /// long dot product or sum of the matrix set calls.
     rows: BTreeSet<String>,
 }
 
@@ -248,9 +260,12 @@ impl Writer<'_> {
         let leaf = leaf || lanes.is_some_and(|name| self.vector(name, record));
         let product = self.spelled(k, record, MATRIX);
         let leaf =
-            leaf || product.is_some_and(|name| self.matrix(k, name, record));
-        let exp = self.spelled(k, record, MATH) == Some(math::Name::ExpF32);
+            leaf || product.is_some_and(|name| self.matrix(name, record));
+        let function = self.spelled(k, record, MATH);
+        let exp = function == Some(math::Name::ExpF32);
         let leaf = leaf || (exp && self.exponential(record));
+        let leaf =
+            leaf || function.is_some_and(|it| self.trigonometric(it, record));
         let engine = engine && (leaf || (spelled.is_none() && !math));
         if engine && !leaf {
             self.extend(k, record);
@@ -540,28 +555,26 @@ impl Writer<'_> {
     /// its products in order from zero, as the body sums them; a product of
     /// fewer than `SHORT` rows over more than one run, or of rows that share
     /// cells of `c`, sums each row in that order straight over the rows of
-    /// `b`, `RUNS` runs at once, the rows in order. A product of fewer than
-    /// `NARROW` columns copies each column of `b` apart from its next element
-    /// into the frame and sums each cell in vectors of `BLOCK` bytes, then
-    /// their lanes. Each product of floats joins its sum in one fused
-    /// multiply-add.
-    fn matrix(
-        &mut self,
-        k: usize,
-        name: matrix::Name,
-        record: &Record,
-    ) -> bool {
+    /// `b`, `RUNS` runs at once, or half as many where they cover the columns
+    /// left, the rows in order. A product of fewer than `NARROW` columns
+    /// copies each column of `b` apart from its next element into the frame
+    /// and sums each cell in vectors of `BLOCK` bytes, then their lanes. A
+    /// product whose columns fill one line of `LINE` bytes and whose depth does
+    /// too where it has fewer than `NARROW` columns runs a second copy of these
+    /// paths over vectors of `LINE` bytes, which sums the rows of every product
+    /// of `NARROWEST` columns or more as for `NARROW` columns or more. Each
+    /// product of floats joins its sum in one fused multiply-add.
+    fn matrix(&mut self, name: matrix::Name, record: &Record) -> bool {
         let p = &record.parameters[..];
         let Some(ty) = self::product(name) else {
-            return self::sums(name).is_some_and(|it| self.dot(k, it, record));
+            return self::sums(name).is_some_and(|it| self.dot(it, record));
         };
         if p.len() != 7 || !record.results.is_empty() {
             return false;
         }
         let (e, suffix) = (self::name(ty), self::suffix(ty));
         let (size, word) = (u64::from(width(ty) / 8), self::name(p[0].ty));
-        let lanes = BLOCK / size;
-        let (v, mask) = (format!("<{lanes} x {e}>"), format!("<{lanes} x i1>"));
+        let v = format!("<{} x {e}>", BLOCK / size);
         self.line(&format!("%zpanel = alloca [{PANEL} x {v}], align 64"));
         let bytes = self.field(offset_of!(Native, bytes), "i64");
         let (at, span) = (self.wide(p[0]), 6 * width(p[0].ty) / 8);
@@ -601,309 +614,355 @@ impl Writer<'_> {
             let past = self.temp(&format!("and i1 {used}, {past}"));
             self.guard(&past);
         }
-        let float = ty.float();
-        let add = |ty: &str, of: &str, [x, y, sum]: [&str; 3]| match float {
-            true => format!(
-                "  {sum}1 = call {ty} @llvm.fma.{of}({ty} {x}, {ty} {y}, \
-                 {ty} {sum})\n"
-            ),
-            false => format!(
-                "  {sum}p = mul {ty} {x}, {y}\n  \
-                 {sum}1 = add {ty} {sum}, {sum}p\n"
-            ),
-        };
-        let vector = format!("v{lanes}{suffix}");
-        let steps = (0..lanes).map(|i| format!("i64 {i}"));
-        let steps = steps.collect::<Vec<_>>().join(", ");
-        let splat = format!("<{lanes} x i32> zeroinitializer");
-        let masked = format!("v{lanes}{suffix}.p0");
-        let (chunk, sum) = (PANEL * lanes, ["add", "fadd"][usize::from(float)]);
-        let (flags, seed) = match float {
-            true => ("reassoc ", format!("{e} -0.0, ")),
-            false => ("", String::new()),
-        };
-        let [mut groups, mut thin] = [const { String::new() }; 2];
-        let [mut x, mut y, mut xg, mut yg] = [const { String::new() }; 4];
-        for (g, count) in (0..).zip(ROWS) {
-            let [mut head, mut start, mut vectors, mut lines] =
-                [const { String::new() }; 4];
-            let [mut sums, mut narrow, mut puts, mut keep] =
-                [const { String::new() }; 4];
-            for q in 0..count {
-                let acc = format!("%xacc{q}");
-                let row = |r: &str, k: &str, j: &str| {
-                    format!(
-                        "  %xq{q} = add i64 %{r}, {q}\n  \
-                         %xra{q} = mul i64 %xq{q}, {across}\n  \
-                         %xrc{q} = mul i64 %xq{q}, {to}\n  \
-                         %xab{q} = add i64 %xra{q}, %{k}\n  \
-                         %xci{q} = add i64 %xrc{q}, %{j}\n  \
-                         %xcb{q} = mul i64 %xci{q}, {size}\n  \
-                         %xcp{q} = getelementptr i8, ptr {pc}, i64 %xcb{q}\n"
-                    )
-                };
-                head += &(row("zr", "zk", "zj")
-                    + &format!(
-                        "  %xc{q} = call {v} @llvm.masked.load.{masked}(ptr \
-                         align 1 %xcp{q}, {mask} %zmask, {v} \
-                         zeroinitializer), !tbaa !5\n  \
-                         %xs{q} = select i1 %zfirst, {v} zeroinitializer, \
-                         {v} %xc{q}\n"
-                    ));
-                start += &row("nr", "nk", "nm");
-                vectors += &format!(
-                    "  {acc} = phi {v} [ %xs{q}, %xline ], [ {acc}1, %xsum ]\n"
-                );
-                lines += &format!(
-                    "  {acc} = phi {v} [ zeroinitializer, %xline ], \
-                     [ {acc}1, %xsum ]\n"
-                );
-                let at = format!(
-                    "  %xii{q} = add i64 %xab{q}, %xi\n  \
-                     %xib{q} = mul i64 %xii{q}, {size}\n  \
-                     %xip{q} = getelementptr i8, ptr {pa}, i64 %xib{q}\n"
-                );
-                sums += &(at.clone()
-                    + &format!(
-                        "  %xia{q} = load {e}, ptr %xip{q}, align 1, \
+        let few = u64::from(LINE) / size;
+        let fit = self.temp(&format!("icmp ule i64 {columns}, {few}"));
+        let thin = self.temp(&format!("icmp ult i64 {columns}, {NARROW}"));
+        let deep = self.temp(&format!("icmp ugt i64 {depth}, {few}"));
+        let dot = self.temp(&format!("and i1 {thin}, {deep}"));
+        let line = self.temp(&format!("select i1 {dot}, i1 false, i1 {fit}"));
+        self.line(&format!("br i1 {line}, label %Zstart, label %zstart"));
+        for (copy, lanes) in [(false, BLOCK / size), (true, few)] {
+            let v = format!("<{lanes} x {e}>");
+            let mask = format!("<{lanes} x i1>");
+            let float = ty.float();
+            let add = |ty: &str, of: &str, [x, y, sum]: [&str; 3]| match float {
+                true => format!(
+                    "  {sum}1 = call {ty} @llvm.fma.{of}({ty} {x}, {ty} {y}, \
+                     {ty} {sum})\n"
+                ),
+                false => format!(
+                    "  {sum}p = mul {ty} {x}, {y}\n  \
+                     {sum}1 = add {ty} {sum}, {sum}p\n"
+                ),
+            };
+            let vector = format!("v{lanes}{suffix}");
+            let bits = |to: &str, left: &str| {
+                format!(
+                    "  {to}n = call i64 @llvm.umin.i64(i64 {left}, \
+                     i64 {lanes})\n  \
+                     {to}h = shl i64 -1, {to}n\n  \
+                     {to}l = xor i64 {to}h, -1\n  \
+                     {to}t = trunc i64 {to}l to i{lanes}\n  \
+                     {to} = bitcast i{lanes} {to}t to {mask}\n"
+                )
+            };
+            let splat = format!("<{lanes} x i32> zeroinitializer");
+            let masked = format!("v{lanes}{suffix}.p0");
+            let (chunk, sum) =
+                (PANEL * lanes, ["add", "fadd"][usize::from(float)]);
+            let (stride, below) =
+                (lanes * size, [NARROW, NARROWEST][usize::from(copy)]);
+            let (flags, seed) = match float {
+                true => ("reassoc ", format!("{e} -0.0, ")),
+                false => ("", String::new()),
+            };
+            let [mut groups, mut thin] = [const { String::new() }; 2];
+            let [mut x, mut y, mut xg, mut yg] = [const { String::new() }; 4];
+            for (g, count) in (0..).zip(ROWS) {
+                let [mut head, mut start, mut vectors, mut lines] =
+                    [const { String::new() }; 4];
+                let [mut sums, mut narrow, mut puts, mut keep] =
+                    [const { String::new() }; 4];
+                for q in 0..count {
+                    let acc = format!("%xacc{q}");
+                    let row = |r: &str, k: &str, j: &str| {
+                        format!(
+                            "  %xq{q} = add i64 %{r}, {q}\n  \
+                             %xra{q} = mul i64 %xq{q}, {across}\n  \
+                             %xrc{q} = mul i64 %xq{q}, {to}\n  \
+                             %xab{q} = add i64 %xra{q}, %{k}\n  \
+                             %xci{q} = add i64 %xrc{q}, %{j}\n  \
+                             %xcb{q} = mul i64 %xci{q}, {size}\n  \
+                             %xcp{q} = getelementptr i8, ptr {pc}, \
+                             i64 %xcb{q}\n"
+                        )
+                    };
+                    head += &(row("zr", "zk", "zj")
+                        + &format!(
+                            "  %xc{q} = call {v} \
+                             @llvm.masked.load.{masked}(ptr align 1 %xcp{q}, \
+                             {mask} %zmask, {v} zeroinitializer), !tbaa !5\n  \
+                             %xs{q} = select i1 %zfirst, {v} zeroinitializer, \
+                             {v} %xc{q}\n"
+                        ));
+                    start += &row("nr", "nk", "nm");
+                    vectors += &format!(
+                        "  {acc} = phi {v} [ %xs{q}, %xline ], \
+                         [ {acc}1, %xsum ]\n"
+                    );
+                    lines += &format!(
+                        "  {acc} = phi {v} [ zeroinitializer, %xline ], \
+                         [ {acc}1, %xsum ]\n"
+                    );
+                    let at = format!(
+                        "  %xii{q} = add i64 %xab{q}, %xi\n  \
+                         %xib{q} = mul i64 %xii{q}, {size}\n  \
+                         %xip{q} = getelementptr i8, ptr {pa}, i64 %xib{q}\n"
+                    );
+                    sums += &(at.clone()
+                        + &format!(
+                            "  %xia{q} = load {e}, ptr %xip{q}, align 1, \
+                             !tbaa !5\n  \
+                             %xas{q} = insertelement {v} poison, {e} %xia{q}, \
+                             i64 0\n  \
+                             %xav{q} = shufflevector {v} %xas{q}, {v} poison, \
+                             {splat}\n"
+                        )
+                        + &add(
+                            &v,
+                            &vector,
+                            [&format!("%xav{q}"), "%xb", &acc],
+                        ));
+                    narrow +=
+                        &(at + &format!(
+                            "  %xav{q} = call {v} \
+                             @llvm.masked.load.{masked}(ptr align 1 %xip{q}, \
+                             {mask} %xmask, {v} zeroinitializer), !tbaa !5\n"
+                        ) + &add(
+                            &v,
+                            &vector,
+                            [&format!("%xav{q}"), "%xb", &acc],
+                        ));
+                    puts += &format!(
+                        "  call void @llvm.masked.store.{masked}({v} {acc}, \
+                         ptr align 1 %xcp{q}, {mask} %zmask), !tbaa !5\n"
+                    );
+                    keep += &format!(
+                        "  %xred{q} = call {flags}{e} \
+                         @llvm.vector.reduce.{sum}.{vector}(\
+                         {seed}{v} {acc})\n  \
+                         %xold{q} = load {e}, ptr %xcp{q}, align 1, \
                          !tbaa !5\n  \
-                         %xas{q} = insertelement {v} poison, {e} %xia{q}, \
-                         i64 0\n  \
-                         %xav{q} = shufflevector {v} %xas{q}, {v} poison, \
-                         {splat}\n"
-                    )
-                    + &add(&v, &vector, [&format!("%xav{q}"), "%xb", &acc]));
-                narrow += &(at
-                    + &format!(
-                        "  %xav{q} = call {v} @llvm.masked.load.{masked}(ptr \
-                         align 1 %xip{q}, {mask} %xmask, {v} \
-                         zeroinitializer), !tbaa !5\n"
-                    )
-                    + &add(&v, &vector, [&format!("%xav{q}"), "%xb", &acc]));
-                puts += &format!(
-                    "  call void @llvm.masked.store.{masked}({v} {acc}, \
-                     ptr align 1 %xcp{q}, {mask} %zmask), !tbaa !5\n"
+                         %xbase{q} = select i1 %nfirst, {e} zeroinitializer, \
+                         {e} %xold{q}\n  \
+                         %xtot{q} = {sum} {e} %xbase{q}, %xred{q}\n  \
+                         store {e} %xtot{q}, ptr %xcp{q}, align 1, !tbaa !5\n"
+                    );
+                }
+                let group = format!(
+                    "\nxline:\n{head}  br label %xk\nxk:\n  \
+                     %xi = phi i64 [ 0, %xline ], [ %xi1, %xsum ]\n{vectors}  \
+                     %xkend = icmp eq i64 %xi, %zkn\n  \
+                     br i1 %xkend, label %xput, label %xsum\nxsum:\n  \
+                     %xbo = mul i64 %xi, %zstride\n  \
+                     %xbp = getelementptr i8, ptr %zbase, i64 %xbo\n  \
+                     %xb = call {v} @llvm.masked.load.{masked}(ptr align 1 \
+                     %xbp, {mask} %zmask, {v} zeroinitializer), \
+                     !tbaa !5\n{sums}  \
+                     %xi1 = add i64 %xi, 1\n  \
+                     br label %xk, !llvm.loop !8\nxput:\n{puts}  \
+                     %xr1 = add i64 %zr, {count}\n  br label %zrow"
                 );
-                keep += &format!(
-                    "  %xred{q} = call {flags}{e} @llvm.vector.reduce.{sum}.\
-                     {vector}({seed}{v} {acc})\n  \
-                     %xold{q} = load {e}, ptr %xcp{q}, align 1, !tbaa !5\n  \
-                     %xbase{q} = select i1 %nfirst, {e} zeroinitializer, \
-                     {e} %xold{q}\n  \
-                     %xtot{q} = {sum} {e} %xbase{q}, %xred{q}\n  \
-                     store {e} %xtot{q}, ptr %xcp{q}, align 1, !tbaa !5\n"
+                let xbits = bits("%xmask", "%xleft");
+                let one = format!(
+                    "\nxline:\n{start}  br label %xk\nxk:\n  \
+                     %xi = phi i64 [ 0, %xline ], [ %xi1, %xsum ]\n{lines}  \
+                     %xkend = icmp uge i64 %xi, %nkn\n  \
+                     br i1 %xkend, label %xput, label %xsum\nxsum:\n  \
+                     %xleft = sub i64 %nkn, %xi\n{xbits}  \
+                     %xbp = getelementptr {e}, ptr %nbase, i64 %xi\n  \
+                     %xb = call {v} @llvm.masked.load.{masked}(ptr align 1 \
+                     %xbp, {mask} %xmask, {v} zeroinitializer), !tbaa !5\n\
+                     {narrow}  \
+                     %xi1 = add i64 %xi, {lanes}\n  \
+                     br label %xk, !llvm.loop !8\nxput:\n{keep}  \
+                     %xr1 = add i64 %nr, {count}\n  br label %nrow"
                 );
+                groups += &group
+                    .replace("%x", &format!("%x{g}"))
+                    .replace("\nx", &format!("\nx{g}"));
+                thin += &one
+                    .replace("%x", &format!("%y{g}"))
+                    .replace("\nx", &format!("\ny{g}"));
+                x += &format!(", [ %x{g}r1, %x{g}put ]");
+                y += &format!(", [ %y{g}r1, %y{g}put ]");
+                let last = g + 1 == ROWS.len();
+                for (text, z, r, end, it) in [
+                    (&mut xg, 'z', "zr", "%zilast", 'x'),
+                    (&mut yg, 'n', "nr", rows.as_str(), 'y'),
+                ] {
+                    let next = match last {
+                        true => format!("{it}{g}line"),
+                        false => format!("{z}g{}", g + 1),
+                    };
+                    *text += &format!(
+                        "{z}g{g}:\n  %{z}g{g}e = add i64 %{r}, {count}\n  \
+                         %{z}g{g}f = icmp ule i64 %{z}g{g}e, {end}\n  \
+                         br i1 %{z}g{g}f, label %{it}{g}line, label %{next}\n"
+                    );
+                }
             }
-            let group = format!(
-                "\nxline:\n{head}  br label %xk\nxk:\n  \
-                 %xi = phi i64 [ 0, %xline ], [ %xi1, %xsum ]\n{vectors}  \
-                 %xkend = icmp eq i64 %xi, %zkn\n  \
-                 br i1 %xkend, label %xput, label %xsum\nxsum:\n  \
-                 %xbo = mul i64 %xi, %zstride\n  \
-                 %xbp = getelementptr i8, ptr %zbase, i64 %xbo\n  \
-                 %xb = call {v} @llvm.masked.load.{masked}(ptr align 1 \
-                 %xbp, {mask} %zmask, {v} zeroinitializer), !tbaa !5\n{sums}  \
-                 %xi1 = add i64 %xi, 1\n  \
-                 br label %xk, !llvm.loop !8\nxput:\n{puts}  \
-                 %xr1 = add i64 %zr, {count}\n  br label %zrow"
+            let block = |count: u64, q: &str| {
+                let [mut runs, mut accs, mut loads, mut stores] =
+                    [const { String::new() }; 4];
+                for u in 0..count {
+                    let (acc, at) = (format!("%s{q}acc{u}"), u * lanes);
+                    runs += &format!(
+                        "  %s{q}j{u} = add i64 %sj, {at}\n  \
+                         %s{q}left{u} = call i64 @llvm.usub.sat.i64(\
+                         i64 {columns}, i64 %s{q}j{u})\n"
+                    );
+                    let m = format!("%s{q}mask{u}");
+                    runs += &bits(&m, &format!("%s{q}left{u}"));
+                    accs += &format!(
+                        "  {acc} = phi {v} [ zeroinitializer, %s{q}block ], \
+                         [ {acc}1, %s{q}sum ]\n"
+                    );
+                    loads += &format!(
+                        "  %s{q}bi{u} = add i64 %s{q}br, %s{q}j{u}\n  \
+                         %s{q}bb{u} = mul i64 %s{q}bi{u}, {size}\n  \
+                         %s{q}bp{u} = getelementptr i8, ptr {pb}, \
+                         i64 %s{q}bb{u}\n  \
+                         %s{q}b{u} = call {v} @llvm.masked.load.{masked}(ptr \
+                         align 1 %s{q}bp{u}, {mask} {m}, \
+                         {v} zeroinitializer), !tbaa !5\n"
+                    );
+                    let b = format!("%s{q}b{u}");
+                    loads += &add(&v, &vector, [&format!("%s{q}av"), &b, &acc]);
+                    stores += &format!(
+                        "  %s{q}ci{u} = add i64 %src, %s{q}j{u}\n  \
+                         %s{q}cb{u} = mul i64 %s{q}ci{u}, {size}\n  \
+                         %s{q}cp{u} = getelementptr i8, ptr {pc}, \
+                         i64 %s{q}cb{u}\n  \
+                         call void @llvm.masked.store.{masked}({v} {acc}, ptr \
+                         align 1 %s{q}cp{u}, {mask} {m}), !tbaa !5\n"
+                    );
+                }
+                format!(
+                    "s{q}block:\n{runs}  br label %s{q}k\ns{q}k:\n  \
+                     %s{q}i = phi i64 [ 0, %s{q}block ], \
+                     [ %s{q}i1, %s{q}sum ]\n{accs}  \
+                     %s{q}kend = icmp eq i64 %s{q}i, {depth}\n  \
+                     br i1 %s{q}kend, label %s{q}put, label %s{q}sum\n\
+                     s{q}sum:\n  %s{q}ai = add i64 %sra, %s{q}i\n  \
+                     %s{q}ab = mul i64 %s{q}ai, {size}\n  \
+                     %s{q}ap = getelementptr i8, ptr {pa}, i64 %s{q}ab\n  \
+                     %s{q}aa = load {e}, ptr %s{q}ap, align 1, !tbaa !5\n  \
+                     %s{q}as = insertelement {v} poison, {e} %s{q}aa, i64 0\n  \
+                     %s{q}av = shufflevector {v} %s{q}as, {v} poison, \
+                     {splat}\n  %s{q}br = mul i64 %s{q}i, {down}\n{loads}  \
+                     %s{q}i1 = add i64 %s{q}i, 1\n  \
+                     br label %s{q}k, !llvm.loop !8\ns{q}put:\n{stores}  \
+                     %s{q}next = add i64 %sj, {}\n  br label %scol\n",
+                    count * lanes
+                )
+            };
+            let (wide, half) = (block(RUNS, ""), block(RUNS / 2, "q"));
+            let zbits = bits("%zmask", "%zleft");
+            let text = format!(
+                "\nzstart:\n  \
+                 %zover = icmp ult i64 {to}, {columns}\n  \
+                 %zmany = icmp ugt i64 {rows}, 1\n  \
+                 %zshare = and i1 %zover, %zmany\n  \
+                 %zfew = icmp ult i64 {rows}, {SHORT}\n  \
+                 %zlong = icmp ugt i64 {columns}, {lanes}\n  \
+                 %zrun0 = and i1 %zfew, %zlong\n  \
+                 %zrun = or i1 %zrun0, %zshare\n  \
+                 br i1 %zrun, label %srow, label %zsome\nzsome:\n  \
+                 %zthin = icmp ult i64 {columns}, {below}\n  \
+                 br i1 %zthin, label %ncol, label %zkb\nsrow:\n  \
+                 %sr = phi i64 [ 0, %zstart ], [ %sr1, %scols ]\n  \
+                 %srend = icmp uge i64 %sr, {rows}\n  \
+                 br i1 %srend, label %zdone, label %sline\nsline:\n  \
+                 %sra = mul i64 %sr, {across}\n  \
+                 %src = mul i64 %sr, {to}\n  \
+                 br label %scol\nscol:\n  \
+                 %sj = phi i64 [ 0, %sline ], [ %snext, %sput ], \
+                 [ %sqnext, %sqput ]\n  \
+                 %sjend = icmp uge i64 %sj, {columns}\n  \
+                 br i1 %sjend, label %scols, label %sfit\nsfit:\n  \
+                 %sfree = sub i64 {columns}, %sj\n  \
+                 %shalf = icmp ule i64 %sfree, {}\n  \
+                 br i1 %shalf, label %sqblock, label %sblock\n{wide}{half}\
+                 scols:\n  \
+                 %sr1 = add i64 %sr, 1\n  br label %srow\nncol:\n  \
+                 %nm = phi i64 [ 0, %zsome ], [ %nm1, %nchunks ]\n  \
+                 %nmend = icmp uge i64 %nm, {columns}\n  \
+                 br i1 %nmend, label %zdone, label %nkb\nnkb:\n  \
+                 %nk = phi i64 [ 0, %ncol ], [ %nk1, %nrows ]\n  \
+                 %nfirst = icmp eq i64 %nk, 0\n  \
+                 %nrest = sub i64 {depth}, %nk\n  \
+                 %nkn = call i64 @llvm.umin.i64(i64 %nrest, i64 {chunk})\n  \
+                 %ndirect = icmp eq i64 {down}, 1\n  \
+                 %nbo0 = add i64 %nk, %nm\n  \
+                 %nbo = mul i64 %nbo0, {size}\n  \
+                 %nbrow = getelementptr i8, ptr {pb}, i64 %nbo\n  \
+                 %nbase = select i1 %ndirect, ptr %nbrow, ptr %zpanel\n  \
+                 br i1 %ndirect, label %nrow, label %np\nnp:\n  \
+                 %npk = phi i64 [ 0, %nkb ], [ %npk1, %npput ]\n  \
+                 %npend = icmp eq i64 %npk, %nkn\n  \
+                 br i1 %npend, label %nrow, label %npput\nnpput:\n  \
+                 %nbk = add i64 %nk, %npk\n  \
+                 %nbi0 = mul i64 %nbk, {down}\n  \
+                 %nbi = add i64 %nbi0, %nm\n  \
+                 %nbb = mul i64 %nbi, {size}\n  \
+                 %nbp = getelementptr i8, ptr {pb}, i64 %nbb\n  \
+                 %nb = load {e}, ptr %nbp, align 1, !tbaa !5\n  \
+                 %npp = getelementptr {e}, ptr %zpanel, i64 %npk\n  \
+                 store {e} %nb, ptr %npp\n  \
+                 %npk1 = add i64 %npk, 1\n  br label %np\nnrow:\n  \
+                 %nr = phi i64 [ 0, %np ], [ 0, %nkb ]{y}\n  \
+                 %nrend = icmp uge i64 %nr, {rows}\n  \
+                 br i1 %nrend, label %nrows, label %ng0\n{yg}{thin}\nnrows:\n  \
+                 %nk1 = add i64 %nk, {chunk}\n  \
+                 %nmore = icmp ult i64 %nk1, {depth}\n  \
+                 br i1 %nmore, label %nkb, label %nchunks\nnchunks:\n  \
+                 %nm1 = add i64 %nm, 1\n  br label %ncol\nzkb:\n  \
+                 %zk = phi i64 [ 0, %zsome ], [ %zk1, %zbands ]\n  \
+                 %zfirst = icmp eq i64 %zk, 0\n  \
+                 %zrest = sub i64 {depth}, %zk\n  \
+                 %zkn = call i64 @llvm.umin.i64(i64 %zrest, i64 {PANEL})\n  \
+                 br label %zib\nzib:\n  \
+                 %zi = phi i64 [ 0, %zkb ], [ %zilast, %zcols ]\n  \
+                 %ziend = icmp uge i64 %zi, {rows}\n  \
+                 br i1 %ziend, label %zbands, label %zband\nzband:\n  \
+                 %zi0 = add i64 %zi, {BAND}\n  \
+                 %zilast = call i64 @llvm.umin.i64(i64 %zi0, i64 {rows})\n  \
+                 br label %zcol\nzcol:\n  \
+                 %zj = phi i64 [ 0, %zband ], [ %zj1, %zrows ]\n  \
+                 %zjend = icmp uge i64 %zj, {columns}\n  \
+                 br i1 %zjend, label %zcols, label %zpack\nzpack:\n  \
+                 %zleft = sub i64 {columns}, %zj\n{zbits}  \
+                 %zdirect = icmp ult i64 {rows}, {PACKED}\n  \
+                 %zbo0 = mul i64 %zk, {down}\n  \
+                 %zbo1 = add i64 %zbo0, %zj\n  \
+                 %zbo = mul i64 %zbo1, {size}\n  \
+                 %zbrow = getelementptr i8, ptr {pb}, i64 %zbo\n  \
+                 %zstep = mul i64 {down}, {size}\n  \
+                 %zbase = select i1 %zdirect, ptr %zbrow, ptr %zpanel\n  \
+                 %zstride = select i1 %zdirect, i64 %zstep, i64 {stride}\n  \
+                 br i1 %zdirect, label %zrow, label %zp\nzp:\n  \
+                 %zpk = phi i64 [ 0, %zpack ], [ %zpk1, %zpput ]\n  \
+                 %zpend = icmp eq i64 %zpk, %zkn\n  \
+                 br i1 %zpend, label %zrow, label %zpput\nzpput:\n  \
+                 %zbk = add i64 %zk, %zpk\n  \
+                 %zbi0 = mul i64 %zbk, {down}\n  \
+                 %zbi = add i64 %zbi0, %zj\n  \
+                 %zbb = mul i64 %zbi, {size}\n  \
+                 %zbp = getelementptr i8, ptr {pb}, i64 %zbb\n  \
+                 %zbv = call {v} @llvm.masked.load.{masked}(ptr align 1 %zbp, \
+                 {mask} %zmask, {v} zeroinitializer), !tbaa !5\n  \
+                 %zpp = getelementptr {v}, ptr %zpanel, i64 %zpk\n  \
+                 store {v} %zbv, ptr %zpp, align 64\n  \
+                 %zpk1 = add i64 %zpk, 1\n  br label %zp\nzrow:\n  \
+                 %zr = phi i64 [ %zi, %zp ], [ %zi, %zpack ]{x}\n  \
+                 %zrend = icmp uge i64 %zr, %zilast\n  \
+                 br i1 %zrend, label %zrows, label %zg0\n{xg}{groups}\n\
+                 zrows:\n  \
+                 %zj1 = add i64 %zj, {lanes}\n  br label %zcol\nzcols:\n  \
+                 br label %zib\nzbands:\n  \
+                 %zk1 = add i64 %zk, {PANEL}\n  \
+                 %zmore = icmp ult i64 %zk1, {depth}\n  \
+                 br i1 %zmore, label %zkb, label %zdone\nzdone:\n  \
+                 ret void\n",
+                RUNS / 2 * lanes
             );
-            let one = format!(
-                "\nxline:\n{start}  br label %xk\nxk:\n  \
-                 %xi = phi i64 [ 0, %xline ], [ %xi1, %xsum ]\n{lines}  \
-                 %xkend = icmp uge i64 %xi, %nkn\n  \
-                 br i1 %xkend, label %xput, label %xsum\nxsum:\n  \
-                 %xleft = sub i64 %nkn, %xi\n  \
-                 %xls = insertelement <{lanes} x i64> poison, i64 %xleft, \
-                 i64 0\n  \
-                 %xlv = shufflevector <{lanes} x i64> %xls, \
-                 <{lanes} x i64> poison, {splat}\n  \
-                 %xmask = icmp ugt <{lanes} x i64> %xlv, <{steps}>\n  \
-                 %xbp = getelementptr {e}, ptr %nbase, i64 %xi\n  \
-                 %xb = call {v} @llvm.masked.load.{masked}(ptr align 1 \
-                 %xbp, {mask} %xmask, {v} zeroinitializer), !tbaa !5\n\
-                 {narrow}  \
-                 %xi1 = add i64 %xi, {lanes}\n  \
-                 br label %xk, !llvm.loop !8\nxput:\n{keep}  \
-                 %xr1 = add i64 %nr, {count}\n  br label %nrow"
-            );
-            groups += &group
-                .replace("%x", &format!("%x{g}"))
-                .replace("\nx", &format!("\nx{g}"));
-            thin += &one
-                .replace("%x", &format!("%y{g}"))
-                .replace("\nx", &format!("\ny{g}"));
-            x += &format!(", [ %x{g}r1, %x{g}put ]");
-            y += &format!(", [ %y{g}r1, %y{g}put ]");
-            let last = g + 1 == ROWS.len();
-            for (text, z, r, end, it) in [
-                (&mut xg, 'z', "zr", "%zilast", 'x'),
-                (&mut yg, 'n', "nr", rows.as_str(), 'y'),
-            ] {
-                let next = match last {
-                    true => format!("{it}{g}line"),
-                    false => format!("{z}g{}", g + 1),
-                };
-                *text += &format!(
-                    "{z}g{g}:\n  %{z}g{g}e = add i64 %{r}, {count}\n  \
-                     %{z}g{g}f = icmp ule i64 %{z}g{g}e, {end}\n  \
-                     br i1 %{z}g{g}f, label %{it}{g}line, label %{next}\n"
-                );
-            }
+            let text = match copy {
+                true => self::apart(&text),
+                false => text,
+            };
+            self.text += &text[1..];
         }
-        let [mut runs, mut accs, mut loads, mut stores] =
-            [const { String::new() }; 4];
-        for u in 0..RUNS {
-            let (acc, at) = (format!("%sacc{u}"), u * lanes);
-            runs += &format!(
-                "  %sj{u} = add i64 %sj, {at}\n  \
-                 %sleft{u} = call i64 @llvm.usub.sat.i64(i64 {columns}, \
-                 i64 %sj{u})\n  \
-                 %sls{u} = insertelement <{lanes} x i64> poison, \
-                 i64 %sleft{u}, i64 0\n  \
-                 %slv{u} = shufflevector <{lanes} x i64> %sls{u}, \
-                 <{lanes} x i64> poison, {splat}\n  \
-                 %smask{u} = icmp ugt <{lanes} x i64> %slv{u}, <{steps}>\n"
-            );
-            accs += &format!(
-                "  {acc} = phi {v} [ zeroinitializer, %sblock ], \
-                 [ {acc}1, %ssum ]\n"
-            );
-            loads += &format!(
-                "  %sbi{u} = add i64 %sbr, %sj{u}\n  \
-                 %sbb{u} = mul i64 %sbi{u}, {size}\n  \
-                 %sbp{u} = getelementptr i8, ptr {pb}, i64 %sbb{u}\n  \
-                 %sb{u} = call {v} @llvm.masked.load.{masked}(ptr align 1 \
-                 %sbp{u}, {mask} %smask{u}, {v} zeroinitializer), !tbaa !5\n"
-            );
-            loads += &add(&v, &vector, ["%sav", &format!("%sb{u}"), &acc]);
-            stores += &format!(
-                "  %sci{u} = add i64 %src, %sj{u}\n  \
-                 %scb{u} = mul i64 %sci{u}, {size}\n  \
-                 %scp{u} = getelementptr i8, ptr {pc}, i64 %scb{u}\n  \
-                 call void @llvm.masked.store.{masked}({v} {acc}, ptr align 1 \
-                 %scp{u}, {mask} %smask{u}), !tbaa !5\n"
-            );
-        }
-        self.text += &format!(
-            "  br label %zstart\nzstart:\n  \
-             %zover = icmp ult i64 {to}, {columns}\n  \
-             %zmany = icmp ugt i64 {rows}, 1\n  \
-             %zshare = and i1 %zover, %zmany\n  \
-             %zfew = icmp ult i64 {rows}, {SHORT}\n  \
-             %zlong = icmp ugt i64 {columns}, {lanes}\n  \
-             %zrun0 = and i1 %zfew, %zlong\n  \
-             %zrun = or i1 %zrun0, %zshare\n  \
-             br i1 %zrun, label %srow, label %zsome\nzsome:\n  \
-             %zthin = icmp ult i64 {columns}, {NARROW}\n  \
-             br i1 %zthin, label %ncol, label %zkb\nsrow:\n  \
-             %sr = phi i64 [ 0, %zstart ], [ %sr1, %scols ]\n  \
-             %srend = icmp uge i64 %sr, {rows}\n  \
-             br i1 %srend, label %zdone, label %sline\nsline:\n  \
-             %sra = mul i64 %sr, {across}\n  \
-             %src = mul i64 %sr, {to}\n  \
-             br label %scol\nscol:\n  \
-             %sj = phi i64 [ 0, %sline ], [ %snext, %sput ]\n  \
-             %sjend = icmp uge i64 %sj, {columns}\n  \
-             br i1 %sjend, label %scols, label %sblock\nsblock:\n{runs}  \
-             br label %sk\nsk:\n  \
-             %si = phi i64 [ 0, %sblock ], [ %si1, %ssum ]\n{accs}  \
-             %skend = icmp eq i64 %si, {depth}\n  \
-             br i1 %skend, label %sput, label %ssum\nssum:\n  \
-             %sai = add i64 %sra, %si\n  \
-             %sab = mul i64 %sai, {size}\n  \
-             %sap = getelementptr i8, ptr {pa}, i64 %sab\n  \
-             %saa = load {e}, ptr %sap, align 1, !tbaa !5\n  \
-             %sas = insertelement {v} poison, {e} %saa, i64 0\n  \
-             %sav = shufflevector {v} %sas, {v} poison, {splat}\n  \
-             %sbr = mul i64 %si, {down}\n{loads}  \
-             %si1 = add i64 %si, 1\n  \
-             br label %sk, !llvm.loop !8\nsput:\n{stores}  \
-             %snext = add i64 %sj, {}\n  br label %scol\nscols:\n  \
-             %sr1 = add i64 %sr, 1\n  br label %srow\nncol:\n  \
-             %nm = phi i64 [ 0, %zsome ], [ %nm1, %nchunks ]\n  \
-             %nmend = icmp uge i64 %nm, {columns}\n  \
-             br i1 %nmend, label %zdone, label %nkb\nnkb:\n  \
-             %nk = phi i64 [ 0, %ncol ], [ %nk1, %nrows ]\n  \
-             %nfirst = icmp eq i64 %nk, 0\n  \
-             %nrest = sub i64 {depth}, %nk\n  \
-             %nkn = call i64 @llvm.umin.i64(i64 %nrest, i64 {chunk})\n  \
-             %ndirect = icmp eq i64 {down}, 1\n  \
-             %nbo0 = add i64 %nk, %nm\n  \
-             %nbo = mul i64 %nbo0, {size}\n  \
-             %nbrow = getelementptr i8, ptr {pb}, i64 %nbo\n  \
-             %nbase = select i1 %ndirect, ptr %nbrow, ptr %zpanel\n  \
-             br i1 %ndirect, label %nrow, label %np\nnp:\n  \
-             %npk = phi i64 [ 0, %nkb ], [ %npk1, %npput ]\n  \
-             %npend = icmp eq i64 %npk, %nkn\n  \
-             br i1 %npend, label %nrow, label %npput\nnpput:\n  \
-             %nbk = add i64 %nk, %npk\n  \
-             %nbi0 = mul i64 %nbk, {down}\n  \
-             %nbi = add i64 %nbi0, %nm\n  \
-             %nbb = mul i64 %nbi, {size}\n  \
-             %nbp = getelementptr i8, ptr {pb}, i64 %nbb\n  \
-             %nb = load {e}, ptr %nbp, align 1, !tbaa !5\n  \
-             %npp = getelementptr {e}, ptr %zpanel, i64 %npk\n  \
-             store {e} %nb, ptr %npp\n  \
-             %npk1 = add i64 %npk, 1\n  br label %np\nnrow:\n  \
-             %nr = phi i64 [ 0, %np ], [ 0, %nkb ]{y}\n  \
-             %nrend = icmp uge i64 %nr, {rows}\n  \
-             br i1 %nrend, label %nrows, label %ng0\n{yg}{thin}\nnrows:\n  \
-             %nk1 = add i64 %nk, {chunk}\n  \
-             %nmore = icmp ult i64 %nk1, {depth}\n  \
-             br i1 %nmore, label %nkb, label %nchunks\nnchunks:\n  \
-             %nm1 = add i64 %nm, 1\n  br label %ncol\nzkb:\n  \
-             %zk = phi i64 [ 0, %zsome ], [ %zk1, %zbands ]\n  \
-             %zfirst = icmp eq i64 %zk, 0\n  \
-             %zrest = sub i64 {depth}, %zk\n  \
-             %zkn = call i64 @llvm.umin.i64(i64 %zrest, i64 {PANEL})\n  \
-             br label %zib\nzib:\n  \
-             %zi = phi i64 [ 0, %zkb ], [ %zilast, %zcols ]\n  \
-             %ziend = icmp uge i64 %zi, {rows}\n  \
-             br i1 %ziend, label %zbands, label %zband\nzband:\n  \
-             %zi0 = add i64 %zi, {BAND}\n  \
-             %zilast = call i64 @llvm.umin.i64(i64 %zi0, i64 {rows})\n  \
-             br label %zcol\nzcol:\n  \
-             %zj = phi i64 [ 0, %zband ], [ %zj1, %zrows ]\n  \
-             %zjend = icmp uge i64 %zj, {columns}\n  \
-             br i1 %zjend, label %zcols, label %zpack\nzpack:\n  \
-             %zleft = sub i64 {columns}, %zj\n  \
-             %zls = insertelement <{lanes} x i64> poison, i64 %zleft, i64 0\n  \
-             %zlv = shufflevector <{lanes} x i64> %zls, \
-             <{lanes} x i64> poison, {splat}\n  \
-             %zmask = icmp ugt <{lanes} x i64> %zlv, <{steps}>\n  \
-             %zdirect = icmp ult i64 {rows}, {PACKED}\n  \
-             %zbo0 = mul i64 %zk, {down}\n  \
-             %zbo1 = add i64 %zbo0, %zj\n  \
-             %zbo = mul i64 %zbo1, {size}\n  \
-             %zbrow = getelementptr i8, ptr {pb}, i64 %zbo\n  \
-             %zstep = mul i64 {down}, {size}\n  \
-             %zbase = select i1 %zdirect, ptr %zbrow, ptr %zpanel\n  \
-             %zstride = select i1 %zdirect, i64 %zstep, i64 {BLOCK}\n  \
-             br i1 %zdirect, label %zrow, label %zp\nzp:\n  \
-             %zpk = phi i64 [ 0, %zpack ], [ %zpk1, %zpput ]\n  \
-             %zpend = icmp eq i64 %zpk, %zkn\n  \
-             br i1 %zpend, label %zrow, label %zpput\nzpput:\n  \
-             %zbk = add i64 %zk, %zpk\n  \
-             %zbi0 = mul i64 %zbk, {down}\n  \
-             %zbi = add i64 %zbi0, %zj\n  \
-             %zbb = mul i64 %zbi, {size}\n  \
-             %zbp = getelementptr i8, ptr {pb}, i64 %zbb\n  \
-             %zbv = call {v} @llvm.masked.load.{masked}(ptr align 1 %zbp, \
-             {mask} %zmask, {v} zeroinitializer), !tbaa !5\n  \
-             %zpp = getelementptr {v}, ptr %zpanel, i64 %zpk\n  \
-             store {v} %zbv, ptr %zpp, align 64\n  \
-             %zpk1 = add i64 %zpk, 1\n  br label %zp\nzrow:\n  \
-             %zr = phi i64 [ %zi, %zp ], [ %zi, %zpack ]{x}\n  \
-             %zrend = icmp uge i64 %zr, %zilast\n  \
-             br i1 %zrend, label %zrows, label %zg0\n{xg}{groups}\nzrows:\n  \
-             %zj1 = add i64 %zj, {lanes}\n  br label %zcol\nzcols:\n  \
-             br label %zib\nzbands:\n  \
-             %zk1 = add i64 %zk, {PANEL}\n  \
-             %zmore = icmp ult i64 %zk1, {depth}\n  \
-             br i1 %zmore, label %zkb, label %zdone\nzdone:\n  \
-             ret void\n",
-            RUNS * lanes
-        );
         self.open = false;
         true
     }
@@ -920,16 +979,11 @@ impl Writer<'_> {
     /// of `LANES` bytes and the last ones in order, each chain summing its
     /// lanes once; each product of floats joins its sum in one fused
     /// multiply-add, and each element of a sum stands in the place of a
-    /// product. Where the pairs fill `PEEL` bytes and the first slice starts
-    /// off a bound of `LINE` bytes past a whole pair, the pairs before that
-    /// bound sum in order first, and the record of ordinal `k` sums the rest,
-    /// whose runs read whole lines.
-    fn dot(
-        &mut self,
-        k: usize,
-        (ty, slices): (Type, usize),
-        record: &Record,
-    ) -> bool {
+    /// product. A shorter slice of `FAR` bytes or more whose first slice
+    /// starts off a line of `LINE` bytes sums in a function of its own, whose
+    /// first chain starts from the pairs before the next bound of a line, so
+    /// every run after them reads whole lines.
+    fn dot(&mut self, (ty, slices): (Type, usize), record: &Record) -> bool {
         let p = &record.parameters[..];
         if p.len() != 2 * slices || record.results[..] != [ty] {
             return false;
@@ -940,30 +994,13 @@ impl Writer<'_> {
         let [v, w] = [lanes, few].map(|n| format!("<{n} x {e}>"));
         let [long, short] = [lanes, few].map(|n| format!("v{n}{suffix}"));
         let bytes = self.field(offset_of!(Native, bytes), "i64");
-        let [(pa, a, at), (pb, b, bt)] = from_fn(|i| {
+        let [(pa, a), (pb, b)] = from_fn(|i| {
             let k = 2 * i.min(slices - 1);
             let (at, count) = (self.wide(p[k]), self.wide(p[k + 1]));
             let (n, over) = self.overflow("mul", &count, &size.to_string());
             self.guard(&over);
-            (self.read(&at, &n, &bytes), count, at)
+            (self.read(&at, &n, &bytes), count)
         });
-        let (mut values, mut rest) = (vec![SELF.to_string()], String::new());
-        let words = [at, a.clone(), bt, b.clone()];
-        for (i, (word, each)) in words.iter().zip(p).enumerate() {
-            let to = format!("%dr{i}");
-            rest += &match i % 2 {
-                0 => format!("  {to}w = add i64 {word}, %dhy\n"),
-                _ => format!("  {to}w = sub i64 {word}, %dh\n"),
-            };
-            rest += &match each.ty {
-                Type::I32 => format!("  {to} = trunc i64 {to}w to i32\n"),
-                _ => format!("  {to} = bitcast i64 {to}w to i64\n"),
-            };
-            values.push(format!("{} {to}", self::passed(each.ty)));
-        }
-        let answer = self::answers(&record.results);
-        let call =
-            format!("call swiftcc {answer} @r{k}({})", values.join(", "));
         let (sum, flags, seed, zero) = match float {
             true => ("fadd", "reassoc ", format!("{e} -0.0, "), "0.0"),
             false => ("add", "", String::new(), "0"),
@@ -987,98 +1024,138 @@ impl Writer<'_> {
                  {to} = load {ty}, ptr {to}p, align 1, !tbaa !5\n"
             )
         };
-        let [mut accs, mut runs, mut joins] = [const { String::new() }; 3];
-        let mut total = "%dacc0".to_string();
-        for u in 0..CHAINS {
-            let (acc, at) = (format!("%dacc{u}"), u * lanes);
-            accs += &format!(
-                "  {acc} = phi {v} [ zeroinitializer, %dwide ], \
-                 [ {acc}1, %dsum ]\n"
-            );
-            let [x, y, j] = ["a", "b", "j"].map(|it| format!("%d{it}{u}"));
-            runs += &format!("  {j} = add i64 %di, {at}\n");
-            runs += &(load(&x, &v, &pa, &j) + &load(&y, &v, &pb, &j));
-            runs += &add(&format!("{acc}1"), &v, &long, [&x, &y, &acc]);
-            if u > 0 {
-                joins += &format!("  %dall{u} = {sum} {v} {total}, {acc}\n");
-                total = format!("%dall{u}");
+        let (step, line, far) = (CHAINS * lanes, LINE - 1, FAR / size);
+        let kernel = |[pa, pb]: [&str; 2],
+                      [a, b]: [&str; 2],
+                      gate: &str,
+                      [start, first, bare]: [&str; 3]| {
+            let [mut accs, mut runs, mut joins] = [const { String::new() }; 3];
+            let mut total = "%dacc0".to_string();
+            for u in 0..CHAINS {
+                let (acc, at) = (format!("%dacc{u}"), u * lanes);
+                let init = [first, "zeroinitializer"][usize::from(u > 0)];
+                accs += &format!(
+                    "  {acc} = phi {v} [ {init}, %dpre ], [ {acc}1, %dsum ]\n"
+                );
+                let [x, y, j] = ["a", "b", "j"].map(|it| format!("%d{it}{u}"));
+                runs += &format!("  {j} = add i64 %di, {at}\n");
+                runs += &(load(&x, &v, pa, &j) + &load(&y, &v, pb, &j));
+                runs += &add(&format!("{acc}1"), &v, &long, [&x, &y, &acc]);
+                if u > 0 {
+                    joins +=
+                        &format!("  %dall{u} = {sum} {v} {total}, {acc}\n");
+                    total = format!("%dall{u}");
+                }
             }
-        }
-        let mid =
-            load("%dma", &w, &pa, "%dmi") + &load("%dmb", &w, &pb, "%dmi");
-        let mid = mid + &add("%dmacc1", &w, &short, ["%dma", "%dmb", "%dmacc"]);
-        let last = load("%dta", e, &pa, "%dti") + &load("%dtb", e, &pb, "%dti");
-        let last = last + &add("%dts1", e, suffix, ["%dta", "%dtb", "%dts"]);
-        let head = load("%dha", e, &pa, "%dhi") + &load("%dhb", e, &pb, "%dhi");
-        let head = head + &add("%dhs1", e, suffix, ["%dha", "%dhb", "%dhs"]);
-        let shift = size.trailing_zeros();
-        self.text += &format!(
-            "  br label %dstart\ndstart:\n  \
-             %dn = call i64 @llvm.umin.i64(i64 {a}, i64 {b})\n  \
-             %dfew = icmp ult i64 %dn, {few}\n  \
-             br i1 %dfew, label %dt, label %dpick\ndpick:\n  \
-             %dpa = ptrtoint ptr {pa} to i64\n  \
-             %dlow = and i64 %dpa, {}\n  \
-             %dto = sub i64 {LINE}, %dlow\n  \
-             %dh = lshr i64 %dto, {shift}\n  \
-             %dh1 = add i64 %dh, -1\n  \
-             %dodd = icmp ult i64 %dh1, {}\n  \
-             %dbig = icmp uge i64 %dn, {}\n  \
-             %dpeel = and i1 %dbig, %dodd\n  \
-             br i1 %dpeel, label %dhk, label %dwide\ndhk:\n  \
-             %dhi = phi i64 [ 0, %dpick ], [ %dhi1, %dhrun ]\n  \
-             %dhs = phi {e} [ {zero}, %dpick ], [ %dhs1, %dhrun ]\n  \
-             %dhend = icmp eq i64 %dhi, %dh\n  \
-             br i1 %dhend, label %drest, label %dhrun\ndhrun:\n{head}  \
-             %dhi1 = add i64 %dhi, 1\n  \
-             br label %dhk, !llvm.loop !10\ndrest:\n  \
-             %dhy = shl i64 %dh, {shift}\n{rest}  \
-             %drs = {call}\n  \
-             %dwhole = {sum} {e} %dhs, %drs\n  \
-             ret {e} %dwhole\ndwide:\n  \
-             %dmain = and i64 %dn, -{}\n  \
+            let mid =
+                load("%dma", &w, pa, "%dmi") + &load("%dmb", &w, pb, "%dmi");
+            let mid =
+                mid + &add("%dmacc1", &w, &short, ["%dma", "%dmb", "%dmacc"]);
+            let last =
+                load("%dta", e, pa, "%dti") + &load("%dtb", e, pb, "%dti");
+            let last =
+                last + &add("%dts1", e, suffix, ["%dta", "%dtb", "%dts"]);
+            format!(
+                "  br label %dstart\ndstart:\n  \
+                 %dn = call i64 @llvm.umin.i64(i64 {a}, i64 {b})\n  \
+                 %dfew = icmp ult i64 %dn, {few}\n  \
+                 br i1 %dfew, label %dt, label %dwide\ndwide:\n{gate}dk:\n  \
+                 %di = phi i64 [ {start}, %dpre ], [ %di1, %dsum ]\n{accs}  \
+                 %dend = icmp eq i64 %di, %dmain\n  \
+                 br i1 %dend, label %dlong, label %dsum\ndsum:\n{runs}  \
+                 %di1 = add i64 %di, {step}\n  \
+                 br label %dk\ndlong:\n{joins}  \
+                 %dlr = call {flags}{e} @llvm.vector.reduce.{sum}.{long}(\
+                 {seed}{v} {total})\n  \
+                 br label %dmid\ndmid:\n  \
+                 %ds = phi {e} {bare}[ %dlr, %dlong ]\n  \
+                 br label %dm\ndm:\n  \
+                 %dmi = phi i64 [ %dmain, %dmid ], [ %dmn, %dmrun ]\n  \
+                 %dmacc = phi {w} [ zeroinitializer, %dmid ], \
+                 [ %dmacc1, %dmrun ]\n  \
+                 %dmn = add i64 %dmi, {few}\n  \
+                 %dmend = icmp ugt i64 %dmn, %dn\n  \
+                 br i1 %dmend, label %dmout, label %dmrun\ndmrun:\n{mid}  \
+                 br label %dm, !llvm.loop !10\ndmout:\n  \
+                 %dmany = icmp ne i64 %dmi, %dmain\n  \
+                 br i1 %dmany, label %dmred, label %dlast\ndmred:\n  \
+                 %dmr = call {flags}{e} @llvm.vector.reduce.{sum}.{short}(\
+                 {seed}{w} %dmacc)\n  \
+                 %dms = {sum} {e} %ds, %dmr\n  \
+                 br label %dlast\ndlast:\n  \
+                 %dls = phi {e} [ %ds, %dmout ], [ %dms, %dmred ]\n  \
+                 br label %dt\ndt:\n  \
+                 %dti = phi i64 [ 0, %dstart ], [ %dmi, %dlast ], \
+                 [ %dti1, %dtrun ]\n  \
+                 %dts = phi {e} [ {zero}, %dstart ], [ %dls, %dlast ], \
+                 [ %dts1, %dtrun ]\n  \
+                 %dtend = icmp uge i64 %dti, %dn\n  \
+                 br i1 %dtend, label %dout, label %dtrun\ndtrun:\n{last}  \
+                 %dti1 = add i64 %dti, 1\n  \
+                 br label %dt, !llvm.loop !10\ndout:\n  \
+                 ret {e} %dts\n"
+            )
+        };
+        let (callee, two) = (format!("@d{slices}{suffix}"), slices > 1);
+        let [args, params] = [[pa.as_str(), &pb], ["%fa", "%fb"]].map(|it| {
+            let it = it[..slices].iter().map(|p| format!("ptr {p}"));
+            it.collect::<Vec<_>>().join(", ")
+        });
+        let gate = format!(
+            "  %dmain = and i64 %dn, -{step}\n  \
              %dnone = icmp eq i64 %dmain, 0\n  \
-             br i1 %dnone, label %dmid, label %dk\ndk:\n  \
-             %di = phi i64 [ 0, %dwide ], [ %di1, %dsum ]\n{accs}  \
-             %dend = icmp eq i64 %di, %dmain\n  \
-             br i1 %dend, label %dlong, label %dsum\ndsum:\n{runs}  \
-             %di1 = add i64 %di, {}\n  \
-             br label %dk\ndlong:\n{joins}  \
-             %dlr = call {flags}{e} @llvm.vector.reduce.{sum}.{long}(\
-             {seed}{v} {total})\n  \
-             br label %dmid\ndmid:\n  \
-             %ds = phi {e} [ {zero}, %dwide ], [ %dlr, %dlong ]\n  \
-             br label %dm\ndm:\n  \
-             %dmi = phi i64 [ %dmain, %dmid ], [ %dmn, %dmrun ]\n  \
-             %dmacc = phi {w} [ zeroinitializer, %dmid ], \
-             [ %dmacc1, %dmrun ]\n  \
-             %dmn = add i64 %dmi, {few}\n  \
-             %dmend = icmp ugt i64 %dmn, %dn\n  \
-             br i1 %dmend, label %dmout, label %dmrun\ndmrun:\n{mid}  \
-             br label %dm, !llvm.loop !10\ndmout:\n  \
-             %dmany = icmp ne i64 %dmi, %dmain\n  \
-             br i1 %dmany, label %dmred, label %dlast\ndmred:\n  \
-             %dmr = call {flags}{e} @llvm.vector.reduce.{sum}.{short}(\
-             {seed}{w} %dmacc)\n  \
-             %dms = {sum} {e} %ds, %dmr\n  \
-             br label %dlast\ndlast:\n  \
-             %dls = phi {e} [ %ds, %dmout ], [ %dms, %dmred ]\n  \
-             br label %dt\ndt:\n  \
-             %dti = phi i64 [ 0, %dstart ], [ %dmi, %dlast ], \
-             [ %dti1, %dtrun ]\n  \
-             %dts = phi {e} [ {zero}, %dstart ], [ %dls, %dlast ], \
-             [ %dts1, %dtrun ]\n  \
-             %dtend = icmp uge i64 %dti, %dn\n  \
-             br i1 %dtend, label %dout, label %dtrun\ndtrun:\n{last}  \
-             %dti1 = add i64 %dti, 1\n  \
-             br label %dt, !llvm.loop !10\ndout:\n  \
-             ret {e} %dts\n",
-            LINE - 1,
-            u64::from(LINE) / size - 1,
-            PEEL / size,
-            CHAINS * lanes,
-            CHAINS * lanes
+             br i1 %dnone, label %dmid, label %dbig\ndbig:\n  \
+             %dfarn = icmp uge i64 %dn, {far}\n  \
+             %dfar = call i1 @llvm.expect.i1(i1 %dfarn, i1 false)\n  \
+             br i1 %dfar, label %dskew, label %dpre\ndskew:\n  \
+             %dpi = ptrtoint ptr {pa} to i64\n  \
+             %dodd = and i64 %dpi, {line}\n  \
+             %doff = icmp ne i64 %dodd, 0\n  \
+             br i1 %doff, label %dcall, label %dpre\ndcall:\n  \
+             %dcr = call preserve_allcc {e} {callee}({args}, i64 %dn)\n  \
+             ret {e} %dcr\ndpre:\n  \
+             br label %dk\n"
         );
+        let bare = format!("[ {zero}, %dwide ], ");
+        self.text += &kernel(
+            [&pa, &pb],
+            [&a, &b],
+            &gate,
+            ["0", "zeroinitializer", &bare],
+        );
+        let fb = ["%fa", "%fb"][usize::from(two)];
+        let head = |to: &str, from: &str| {
+            format!(
+                "  {to} = call {v} @llvm.masked.load.v{lanes}{suffix}.p0(\
+                 ptr align 1 {from}, <{lanes} x i1> %dhm, {v} zeroinitializer), \
+                 !tbaa !5\n"
+            )
+        };
+        let gate = format!(
+            "  %dpi = ptrtoint ptr %fa to i64\n  \
+             %dpn = sub i64 0, %dpi\n  \
+             %dpl = and i64 %dpn, {line}\n  \
+             %dh = lshr i64 %dpl, {}\n  \
+             %dhw = shl i64 -1, %dh\n  \
+             %dhx = xor i64 %dhw, -1\n  \
+             %dht = trunc i64 %dhx to i{lanes}\n  \
+             %dhm = bitcast i{lanes} %dht to <{lanes} x i1>\n{}{}{}  \
+             %dhr = sub i64 %dn, %dh\n  \
+             %dhs = and i64 %dhr, -{step}\n  \
+             %dmain = add i64 %dhs, %dh\n  \
+             br label %dpre\ndpre:\n  \
+             br label %dk\n",
+            size.trailing_zeros(),
+            head("%dha", "%fa"),
+            head("%dhb", fb),
+            add("%dhead", &v, &long, ["%dha", "%dhb", "zeroinitializer"]),
+        );
+        let text =
+            kernel(["%fa", fb], ["%fc"; 2], &gate, ["%dh", "%dhead", ""]);
+        self.rows.insert(format!(
+            "define internal preserve_allcc {e} {callee}({params}, i64 %fc) #0 \
+             {{\n{text}}}\n"
+        ));
         self.open = false;
         true
     }
@@ -1147,6 +1224,73 @@ impl Writer<'_> {
         }
         let y = self.temp(&format!("call float @llvm.fabs.f32(float {y})"));
         self.answer("float", &[format!("float {y}")]);
+        true
+    }
+
+    /// Writes the body of the record of the binary32 sine or cosine of the
+    /// math set as code over binary32 values, and answers whether `name`
+    /// names one of them and the record takes one binary32 value and answers
+    /// one, whose record otherwise runs its body: `|x| / π`, for the cosine
+    /// `|x| / π + 1/2`, rounds to its nearest whole number `n`, three fused
+    /// steps take `n · π`, for the cosine `(n - 1/2) · π`, from `|x|` into
+    /// `r`, and [`self::series`] answers from `r`; an argument below
+    /// `WAVE[6]` answers itself, for the cosine one, and an argument of
+    /// `WAVE[5]` or more, infinity or NaN the function [`self::reduction`]
+    /// writes, which a loop the vectorizer of LLVM writes in vectors calls
+    /// for the lanes that hold one.
+    fn trigonometric(&mut self, name: math::Name, record: &Record) -> bool {
+        let cosine = match name {
+            math::Name::SinF32 => false,
+            math::Name::CosF32 => true,
+            _ => return false,
+        };
+        let (p, results) = (&record.parameters[..], &record.results[..]);
+        if p.len() != 1 || p[0].ty != Type::F32 || results != [Type::F32] {
+            return false;
+        }
+        let x = self.get(p[0]);
+        let [inverse, shift, high, middle, low, range, tiny] =
+            WAVE.map(self::hex);
+        let [half, offset] = [WAVE[2] / 2.0, 0.5].map(|it| match cosine {
+            true => self::hex(it),
+            false => self::hex(0.0),
+        });
+        let (c, small) = match cosine {
+            true => (1, self::hex(1.0)),
+            false => (0, x.clone()),
+        };
+        let variants = WAVES.map(|n| format!("_ZGV_LLVM_M{n}v_t{c}(t{c}.{n})"));
+        self.text += &format!(
+            "  br label %qa\nqa:\n  \
+             %qx = call float @llvm.fabs.f32(float {x})\n  \
+             %qi = fcmp olt float %qx, {tiny}\n  \
+             br i1 %qi, label %qe, label %qf\nqf:\n  \
+             %qh = fadd float %qx, {half}\n  \
+             %qn0 = call float @llvm.fma.f32(float %qh, float {inverse}, \
+             float {shift})\n  \
+             %qnb = bitcast float %qn0 to i32\n  \
+             %qo = shl i32 %qnb, 31\n  \
+             %qn1 = fsub float %qn0, {shift}\n  \
+             %qn = fsub float %qn1, {offset}\n  \
+             %qm = fneg float %qn\n  \
+             %qr0 = call float @llvm.fma.f32(float %qm, float {high}, \
+             float %qx)\n  \
+             %qr1 = call float @llvm.fma.f32(float %qm, float {middle}, \
+             float %qr0)\n  \
+             %qr = call float @llvm.fma.f32(float %qm, float {low}, \
+             float %qr1)\n{}  \
+             %qg = fcmp uge float %qx, {range}\n  \
+             br i1 %qg, label %ql, label %qe\nql:\n  \
+             %qt = call float @t{c}(float {x}) \
+             \"vector-function-abi-variant\"=\"{}\"\n  \
+             br label %qe\nqe:\n  \
+             %qy = phi float [ {small}, %qa ], [ %qz, %qf ], [ %qt, %ql ]\n  \
+             ret float %qy\n",
+            self::series(&x, cosine),
+            variants.join(","),
+        );
+        self.open = false;
+        self.rows.insert(self::reduction());
         true
     }
 
@@ -1223,65 +1367,74 @@ impl Writer<'_> {
 
     /// Answers the vector code of the comparison of the regions of the
     /// addresses of `p[0]` and `p[1]` and the count of bytes of `p[2]`: a
-    /// region of `WIDE` bytes or more in runs of `WIDE` bytes, every run but
-    /// the first from a bound of `LINE` bytes of the first region and the
-    /// last run over bytes before it, each tested once over the differences
-    /// of its bytes, then in runs of `LANES` bytes from the first run that
-    /// differs, and a shorter region in runs of `LANES` bytes.
+    /// region of `WIDE` bytes or more in runs of `WIDE` bytes, the first one
+    /// from its start, every one past it from a bound of `LINE` bytes of the
+    /// first region and the last one over bytes before it, each tested once
+    /// over the differences of its bytes, then in runs of `LANES` bytes from
+    /// the first run that differs, a shorter region of `LANES` bytes or more
+    /// in runs of `LANES` bytes, and the shortest, which the comparison tests
+    /// first, in one run of loads masked to its bytes.
     fn comparison(&mut self, p: &[Register], bytes: &str) -> String {
         let (a, b, n) = (self.wide(p[0]), self.wide(p[1]), self.wide(p[2]));
         let (pa, pb) = (self.read(&a, &n, bytes), self.read(&b, &n, bytes));
-        let v = format!("<{LANES} x i8>");
+        let (v, bits) = (format!("<{LANES} x i8>"), 8 * LANES);
         let mask = format!("<{LANES} x i1>");
-        let mut runs = String::new();
-        for k in 0..WIDE / LANES {
-            let at = k * LANES;
-            runs += &format!(
-                "  %qw{k}o = add i64 %qwat, {at}\n  \
-                 %qw{k}x = getelementptr i8, ptr {pa}, i64 %qw{k}o\n  \
-                 %qw{k}y = getelementptr i8, ptr {pb}, i64 %qw{k}o\n  \
-                 %qw{k}a = load {v}, ptr %qw{k}x, align 1, !tbaa !5\n  \
-                 %qw{k}b = load {v}, ptr %qw{k}y, align 1, !tbaa !5\n  \
-                 %qw{k}d = xor {v} %qw{k}a, %qw{k}b\n"
-            );
-            if k > 0 {
-                let prior = if k == 1 {
-                    "%qw0d".into()
-                } else {
-                    format!("%qwo{}", k - 1)
-                };
-                runs += &format!("  %qwo{k} = or {v} {prior}, %qw{k}d\n");
+        let load = format!("call {v} @llvm.masked.load.v{LANES}i8.p0(ptr");
+        let run = |q: &str, at: &str, next: &str| {
+            let mut text = String::new();
+            for k in 0..WIDE / LANES {
+                text += &format!(
+                    "  {q}{k}o = add i64 {at}, {}\n  \
+                     {q}{k}x = getelementptr i8, ptr {pa}, i64 {q}{k}o\n  \
+                     {q}{k}y = getelementptr i8, ptr {pb}, i64 {q}{k}o\n  \
+                     {q}{k}a = load {v}, ptr {q}{k}x, align 1, !tbaa !5\n  \
+                     {q}{k}b = load {v}, ptr {q}{k}y, align 1, !tbaa !5\n  \
+                     {q}{k}d = xor {v} {q}{k}a, {q}{k}b\n",
+                    k * LANES
+                );
+                if k > 0 {
+                    let prior = match k {
+                        1 => format!("{q}0d"),
+                        _ => format!("{q}o{}", k - 1),
+                    };
+                    text += &format!("  {q}o{k} = or {v} {prior}, {q}{k}d\n");
+                }
             }
-        }
-        let (any, bits) = (format!("%qwo{}", WIDE / LANES - 1), 8 * LANES);
+            let any = format!("{q}o{}", WIDE / LANES - 1);
+            text + &format!(
+                "  {q}m = bitcast {v} {any} to i{bits}\n  \
+                 {q}hit = icmp ne i{bits} {q}m, 0\n  \
+                 br i1 {q}hit, label %qloop, label {next}\n"
+            )
+        };
+        let (first, each, last) = (
+            run("%qf", "0", "%qwnext"),
+            run("%qr", "%qwj", "%qwnext"),
+            run("%qz", "%qwend", "%qsame"),
+        );
         format!(
-            "  br label %qsize\nqsize:\n  %qbig = icmp uge i64 {n}, {WIDE}\n  \
+            "  br label %qsize\nqsize:\n  %qtiny = icmp ult i64 {n}, {LANES}\n  \
+             br i1 %qtiny, label %qshort, label %qmid\nqwide:\n  \
              %qwl = and i64 {a}, -{LINE}\n  %qwb = sub i64 %qwl, {a}\n  \
-             br i1 %qbig, label %qwide, label %qmid\nqwide:\n  \
-             %qwj = phi i64 [ %qwb, %qsize ], [ %qw1, %qwbody ]\n  \
-             %qw = call i64 @llvm.smax.i64(i64 %qwj, i64 0)\n  \
-             %qwlast = sub i64 {n}, {WIDE}\n  \
-             %qwat = call i64 @llvm.umin.i64(i64 %qw, i64 %qwlast)\n{runs}  \
-             %qwm = bitcast {v} {any} to i{bits}\n  \
-             %qwhit = icmp ne i{bits} %qwm, 0\n  \
-             br i1 %qwhit, label %qloop, label %qwbody\nqwbody:\n  \
-             %qw1 = add i64 %qwj, {WIDE}\n  %qwgo = icmp slt i64 %qw1, {n}\n  \
-             br i1 %qwgo, label %qwide, label %qsame\nqmid:\n  \
-             %qmed = icmp uge i64 {n}, {LANES}\n  \
-             br i1 %qmed, label %qloop, label %qsmall\nqsmall:\n  \
-             %qea = add i64 {a}, {LANES}\n  %qeb = add i64 {b}, {LANES}\n  \
-             %qra = icmp ule i64 %qea, {bytes}\n  \
-             %qrb = icmp ule i64 %qeb, {bytes}\n  \
-             %qroom = and i1 %qra, %qrb\n  \
-             br i1 %qroom, label %qshort, label %qbyte\nqshort:\n  \
-             %qsx = load {v}, ptr {pa}, align 1, !tbaa !5\n  \
-             %qsy = load {v}, ptr {pb}, align 1, !tbaa !5\n  \
-             %qsd = icmp ne {v} %qsx, %qsy\n  \
-             %qsm0 = bitcast {mask} %qsd to i32\n  \
+             %qwj0 = add i64 %qwb, {WIDE}\n  %qwend = sub i64 {n}, {WIDE}\n\
+             {first}qwnext:\n  \
+             %qwj = phi i64 [ %qwj0, %qwide ], [ %qwj1, %qwbody ]\n  \
+             %qwgo = icmp ult i64 %qwj, %qwend\n  \
+             br i1 %qwgo, label %qwbody, label %qwtail\nqwbody:\n  \
+             %qwj1 = add i64 %qwj, {WIDE}\n{each}qwtail:\n{last}qmid:\n  \
+             %qbig = icmp uge i64 {n}, {WIDE}\n  \
+             br i1 %qbig, label %qwide, label %qloop\nqshort:\n  \
              %qn32 = trunc i64 {n} to i32\n  %qlow0 = shl i32 1, %qn32\n  \
-             %qlow = sub i32 %qlow0, 1\n  %qsm = and i32 %qsm0, %qlow\n  \
-             br label %qtest\nqloop:\n  \
-             %qi = phi i64 [ 0, %qmid ], [ %qwat, %qwide ], [ %qnext, %qmore ]\n  \
+             %qlow = sub i32 %qlow0, 1\n  %qkeep = bitcast i32 %qlow to {mask}\n  \
+             %qsx = {load} align 1 {pa}, {mask} %qkeep, {v} zeroinitializer), \
+             !tbaa !5\n  \
+             %qsy = {load} align 1 {pb}, {mask} %qkeep, {v} zeroinitializer), \
+             !tbaa !5\n  \
+             %qsd = icmp ne {v} %qsx, %qsy\n  %qsm = bitcast {mask} %qsd to i32\n  \
+             %qsany = icmp ne i32 %qsm, 0\n  \
+             br i1 %qsany, label %qtest, label %qsame\nqloop:\n  \
+             %qi = phi i64 [ 0, %qmid ], [ 0, %qwide ], [ %qwj, %qwbody ], \
+             [ %qwend, %qwtail ], [ %qnext, %qmore ]\n  \
              %qlast = sub i64 {n}, {LANES}\n  \
              %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n  \
              %qpx = getelementptr i8, ptr {pa}, i64 %qat\n  \
@@ -1300,19 +1453,8 @@ impl Writer<'_> {
              br i1 %qgo, label %qloop, label %qsame\nqmatch:\n  \
              %qk0 = call i32 @llvm.cttz.i32(i32 %qtm, i1 true)\n  \
              %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
-             br label %qdiffer\nqbyte:\n  \
-             %qj = phi i64 [ 0, %qsmall ], [ %qj1, %qbody ]\n  \
-             %qjend = icmp eq i64 %qj, {n}\n  \
-             br i1 %qjend, label %qsame, label %qbody\nqbody:\n  \
-             %qbx = getelementptr i8, ptr {pa}, i64 %qj\n  \
-             %qby = getelementptr i8, ptr {pb}, i64 %qj\n  \
-             %qcx = load i8, ptr %qbx, !tbaa !5\n  \
-             %qcy = load i8, ptr %qby, !tbaa !5\n  %qj1 = add i64 %qj, 1\n  \
-             %qne = icmp ne i8 %qcx, %qcy\n  \
-             br i1 %qne, label %qdiffer, label %qbyte\nqdiffer:\n  \
-             %qdp = phi i64 [ %qpos, %qmatch ], [ %qj, %qbody ]\n  \
-             %qdx = getelementptr i8, ptr {pa}, i64 %qdp\n  \
-             %qdy = getelementptr i8, ptr {pb}, i64 %qdp\n  \
+             %qdx = getelementptr i8, ptr {pa}, i64 %qpos\n  \
+             %qdy = getelementptr i8, ptr {pb}, i64 %qpos\n  \
              %qex = load i8, ptr %qdx, !tbaa !5\n  \
              %qey = load i8, ptr %qdy, !tbaa !5\n  \
              %qwx = zext i8 %qex to i32\n  %qwy = zext i8 %qey to i32\n  \
@@ -2722,6 +2864,115 @@ fn constant(value: Value) -> String {
     }
 }
 
+/// Answers the binary32 `value` in the hexadecimal spelling of LLVM.
+fn hex(value: f32) -> String {
+    format!("0x{:016X}", f64::from(value).to_bits())
+}
+
+/// Answers the lines that sum the series `SINE` of `sin(%qr)` in the order of
+/// Horner into `%qz`, its sign flipped where the high bit of `%qo` stands
+/// and, for the sine, where `x` is negative.
+fn series(x: &str, cosine: bool) -> String {
+    let mut text = "  %qq = fmul float %qr, %qr\n".to_string();
+    let mut sum = self::hex(SINE[3]);
+    for (k, &term) in SINE[..3].iter().rev().enumerate() {
+        text += &format!(
+            "  %qc{k} = call float @llvm.fma.f32(float {sum}, float %qq, \
+             float {})\n",
+            self::hex(term)
+        );
+        sum = format!("%qc{k}");
+    }
+    let sign = if cosine { 0 } else { i32::MIN };
+    text + &format!(
+        "  %qu = fmul float {sum}, %qq\n  \
+         %qy0 = call float @llvm.fma.f32(float %qu, float %qr, float %qr)\n  \
+         %qyb = bitcast float %qy0 to i32\n  \
+         %qab = bitcast float {x} to i32\n  \
+         %qsg = and i32 %qab, {sign}\n  \
+         %qso = xor i32 %qsg, %qo\n  \
+         %qzb = xor i32 %qyb, %qso\n  \
+         %qz = bitcast i32 %qzb to float\n"
+    )
+}
+
+/// Answers the functions of the large arguments of the binary32 sine, `@t0`,
+/// and cosine, `@t1`: the 96 bits of `INVERSE_PI` from the bit the exponent
+/// of `|x|` reaches on, times the significand of `|x|`, hold `|x| / π`
+/// modulo 2, for the cosine plus `1/2`, with 95 bits below its point; its
+/// nearest whole number `n` and the rest `f` take `r = f · π`, and
+/// [`self::series`] answers from `r`, infinity and NaN answering NaN. Each
+/// function `@t<c>.<lanes>`, the variant of `@t<c>` the vectorizer of LLVM
+/// calls over vectors of `WAVES` lanes under a mask, calls `@t<c>` on each
+/// lane where the mask holds a lane, and joins its caller.
+fn reduction() -> String {
+    let [w0, w1, w2, w3] = INVERSE_PI;
+    let (half, scale) = (1_u128 << 94, PI / 9_223_372_036_854_775_808.0);
+    let (scale, mut text) =
+        (format!("0x{:016X}", scale.to_bits()), String::new());
+    let mut used = Vec::new();
+    for c in 0..2_u8 {
+        let phase = half * u128::from(c);
+        text += &format!(
+            "define internal float @t{c}(float %qa) #3 {{\n  \
+             %qx = call float @llvm.fabs.f32(float %qa)\n  \
+             %qb = bitcast float %qx to i32\n  \
+             %qe = lshr i32 %qb, 23\n  \
+             %qd = sub i32 311, %qe\n  \
+             %qdw = zext i32 %qd to i256\n  \
+             %qw = lshr i256 u0x{w0:016X}{w1:016X}{w2:016X}{w3:016X}, %qdw\n  \
+             %qwt = trunc i256 %qw to i96\n  \
+             %qmf = and i32 %qb, 8388607\n  \
+             %qmo = or i32 %qmf, 8388608\n  \
+             %qmz = zext i32 %qmo to i96\n  \
+             %qp0 = mul i96 %qwt, %qmz\n  \
+             %qp = add i96 %qp0, {phase}\n  \
+             %qh = add i96 %qp, {half}\n  \
+             %qn = lshr i96 %qh, 95\n  \
+             %qnh = shl i96 %qn, 95\n  \
+             %qf = sub i96 %qp, %qnh\n  \
+             %qfh = ashr i96 %qf, 32\n  \
+             %qft = trunc i96 %qfh to i64\n  \
+             %qfd = sitofp i64 %qft to double\n  \
+             %qrd = fmul double %qfd, {scale}\n  \
+             %qr = fptrunc double %qrd to float\n  \
+             %qnt = trunc i96 %qn to i32\n  \
+             %qo = shl i32 %qnt, 31\n{}  \
+             %qfin = fcmp one float %qx, 0x7FF0000000000000\n  \
+             %qnan = fsub float %qa, %qa\n  \
+             %qy = select i1 %qfin, float %qz, float %qnan\n  \
+             ret float %qy\n}}\n",
+            self::series("%qa", c == 1),
+        );
+        for n in WAVES {
+            used.push(format!("ptr @t{c}.{n}"));
+            text += &format!(
+                "define internal <{n} x float> @t{c}.{n}(<{n} x float> %qx, \
+                 <{n} x i1> %qk) #1 {{\nqa:\n  \
+                 %qb = bitcast <{n} x i1> %qk to i{n}\n  \
+                 %qz = icmp eq i{n} %qb, 0\n  \
+                 br i1 %qz, label %qe, label %ql\nql:\n  \
+                 %qi = phi i32 [ 0, %qa ], [ %qj, %ql ]\n  \
+                 %qv = phi <{n} x float> [ %qx, %qa ], [ %qw, %ql ]\n  \
+                 %qy = extractelement <{n} x float> %qx, i32 %qi\n  \
+                 %qt = call float @t{c}(float %qy)\n  \
+                 %qw = insertelement <{n} x float> %qv, float %qt, i32 %qi\n  \
+                 %qj = add i32 %qi, 1\n  \
+                 %qd = icmp eq i32 %qj, {n}\n  \
+                 br i1 %qd, label %qe, label %ql\nqe:\n  \
+                 %qr = phi <{n} x float> [ %qx, %qa ], [ %qw, %ql ]\n  \
+                 ret <{n} x float> %qr\n}}\n"
+            );
+        }
+    }
+    let count = used.len();
+    text + &format!(
+        "@llvm.compiler.used = appending global [{count} x ptr] [{}], \
+         section \"llvm.metadata\"\n",
+        used.join(", ")
+    )
+}
+
 /// Answers the float `2^k`, negated where `negative` holds, in the hexadecimal
 /// spelling of LLVM.
 fn power(k: u32, negative: bool) -> String {
@@ -2807,6 +3058,20 @@ const fn sums(name: matrix::Name) -> Option<(Type, usize)> {
         | matrix::Name::AxpyF64
         | matrix::Name::GemmF64 => None,
     }
+}
+
+/// Answers the paths of a product of the matrix set in `text` as a second
+/// copy beside the first: every value and block of a path renamed apart, the
+/// frame of the panels shared.
+fn apart(text: &str) -> String {
+    let mut text = text.to_string();
+    for (from, to) in
+        [('n', 'N'), ('s', 'S'), ('x', 'X'), ('y', 'Y'), ('z', 'Z')]
+    {
+        text = text.replace(&format!("%{from}"), &format!("%{to}"));
+        text = text.replace(&format!("\n{from}"), &format!("\n{to}"));
+    }
+    text.replace("%Zpanel", "%zpanel")
 }
 
 /// Answers the operation of LLVM, an intrinsic after `@`, that the function

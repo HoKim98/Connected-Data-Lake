@@ -91,9 +91,11 @@ impl Tray {
         let protocols = atom(&mut conn, WM_PROTOCOLS).await?;
         let wm_delete = atom(&mut conn, WM_DELETE).await?;
         let owner = selection_owner(&mut conn, selection).await?;
-        let preferred = property_u32(&mut conn, owner, visual_atom)
-            .await?
-            .unwrap_or(setup.root_visual);
+        let preferred = match owner {
+            0 => None,
+            owner => property_u32(&mut conn, owner, visual_atom).await?,
+        }
+        .unwrap_or(setup.root_visual);
         let visual = setup
             .visuals
             .iter()
@@ -240,7 +242,12 @@ impl Tray {
             manager,
             shape,
         };
-        tray.dock(owner);
+        // 교시: "데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+        // A panel that starts after the controller announces MANAGER on the
+        // root window, and dispatch docks the icon there.
+        if owner != 0 {
+            tray.dock(owner);
+        }
         tray.sync().await?;
         Ok(tray)
     }
@@ -593,11 +600,7 @@ fn channel(value: u32, mask: u32) -> u32 {
 async fn selection_owner(conn: &mut Conn, selection: u32) -> Result<u32> {
     conn.begin(23, 0, 8);
     conn.u32(selection);
-    let owner = u32_at(&conn.reply(conn.seq).await?, 8);
-    if owner == 0 {
-        return Err(ErrorKind::NotFound.into());
-    }
-    Ok(owner)
+    Ok(u32_at(&conn.reply(conn.seq).await?, 8))
 }
 
 async fn extension(conn: &mut Conn, name: &str) -> Result<Option<u8>> {

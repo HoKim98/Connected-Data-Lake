@@ -22,8 +22,8 @@ use wasm_direct_core::{
 use wasm_direct_fs_driver::filesystem::Metadata;
 use windows_sys::Win32::{
     Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FILETIME, GetLastError,
-        HANDLE, INVALID_HANDLE_VALUE,
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION,
+        FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
     },
     Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -94,6 +94,12 @@ pub(super) async fn metadata(path: &Path) -> Result<Metadata> {
         )
     } == 0
     {
+        // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
+        // In-use system files such as pagefile.sys deny their attribute
+        // query, and their directory entry carries the same metadata.
+        if unsafe { GetLastError() } == ERROR_SHARING_VIOLATION {
+            return found(&name);
+        }
         return Err(last_error());
     }
     let data = unsafe { data.assume_init() };
@@ -136,24 +142,47 @@ pub(super) async fn entries(path: &Path) -> Result<Vec<(String, Metadata)>> {
         if matches!(name.as_str(), "." | "..") {
             continue;
         }
-        let directory = entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-        let size = (u64::from(entry.nFileSizeHigh) << u32::BITS)
-            | u64::from(entry.nFileSizeLow);
-        let reparse_tag =
-            (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-                .then_some(entry.dwReserved0);
-        entries.push((
-            name,
-            Metadata {
-                directory,
-                size,
-                created_ms: milliseconds(entry.ftCreationTime),
-                modified_ms: milliseconds(entry.ftLastWriteTime),
-                reparse_tag,
-            },
-        ));
+        entries.push((name, described(&entry)));
     }
     Ok(entries)
+}
+
+fn described(entry: &WIN32_FIND_DATAW) -> Metadata {
+    let directory = entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    let size = (u64::from(entry.nFileSizeHigh) << u32::BITS)
+        | u64::from(entry.nFileSizeLow);
+    let reparse_tag = (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT
+        != 0)
+        .then_some(entry.dwReserved0);
+    Metadata {
+        directory,
+        size,
+        created_ms: milliseconds(entry.ftCreationTime),
+        modified_ms: milliseconds(entry.ftLastWriteTime),
+        reparse_tag,
+    }
+}
+
+// The directory entry of one name, the metadata source of a file whose
+// attribute query its owner denies.
+fn found(name: &[u16]) -> Result<Metadata> {
+    let mut data = mem::MaybeUninit::<WIN32_FIND_DATAW>::uninit();
+    let dirp = unsafe {
+        FindFirstFileExW(
+            name.as_ptr(),
+            FindExInfoBasic,
+            data.as_mut_ptr().cast(),
+            FindExSearchNameMatch,
+            core::ptr::null(),
+            0,
+        )
+    };
+    if dirp == INVALID_HANDLE_VALUE {
+        return Err(last_error());
+    }
+    // SAFETY: the search handle and its first entry belong to this call.
+    unsafe { FindClose(dirp) };
+    Ok(described(&unsafe { data.assume_init() }))
 }
 
 fn listdir(path: &Path) -> Result<Option<WorkStream<WIN32_FIND_DATAW>>> {

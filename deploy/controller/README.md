@@ -12,7 +12,10 @@ file or the CI secret environment.
 | `WASM_DIRECT_MSIX_PUBLISHER` | Windows package Identity Publisher |
 | `WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME` | Windows publisher display name |
 | `WASM_DIRECT_PACKAGE_MAINTAINER` | Linux package maintainer |
-| `WASM_DIRECT_MACOS_IDENTIFIER` | macOS package and launch daemon identifier |
+| `WASM_DIRECT_MACOS_IDENTIFIER` | macOS package, launch daemon and code signing identifier |
+| `WASM_DIRECT_MACOS_SIGNING_IDENTITY` | macOS code signing identity (SHA-1 or name) |
+| `WASM_DIRECT_MACOS_SIGNING_KEYCHAIN` | macOS keychain holding the code signing identity |
+| `WASM_DIRECT_MACOS_SIGNING_PASSWORD` | Password that unlocks the macOS signing keychain |
 | `WASM_DIRECT_CONSOLE_ORIGIN` | Package homepage |
 | `WASM_DIRECT_RELEASE_ORIGIN` | Installer catalog and binary download origin |
 | `WASM_DIRECT_SUPPORT_EMAIL` | Private Store submission contact |

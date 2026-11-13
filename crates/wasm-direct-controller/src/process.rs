@@ -118,6 +118,27 @@ impl Processes {
                 })
                 .await
             }
+            all(target_os = "linux", feature = "host") => {
+                // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만
+                // 가능하며, OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+                // A child receives its standard streams alone. Every other
+                // descriptor of this resident closes at the child's exec, so
+                // an ended connection or tunnel socket leaves with its owner.
+                // SAFETY: The flag call changes descriptor flags alone.
+                if unsafe {
+                    libc::syscall(
+                        libc::SYS_close_range,
+                        3 as libc::c_uint,
+                        libc::c_uint::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC,
+                    )
+                } != 0
+                {
+                    return Err(wasm_direct_core::error::Error::last_os_error());
+                }
+                builtins::process::spawn(program, arguments, directory, stdout, stderr)
+                    .await
+            }
             _ => builtins::process::spawn(program, arguments, directory, stdout, stderr)
                 .await,
         }

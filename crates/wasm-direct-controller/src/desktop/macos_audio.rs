@@ -211,15 +211,18 @@ impl Tap {
     }
 }
 
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+// The desktop session owner holds the one tap and its aggregate device
+// beyond every reader, so concurrent sessions read the same system mix.
 pub(super) struct Capture {
-    // Drop the reader before destroying its private aggregate device and tap.
     pipeline: Pipeline,
-    _tap: Tap,
 }
 
 impl Capture {
     pub(super) async fn new(
         launch: &str,
+        source: &str,
         port: u16,
         stopping: impl FnOnce() -> bool,
     ) -> Result<Option<Self>> {
@@ -243,13 +246,9 @@ impl Capture {
         }
         let path = path.ok_or(ErrorKind::NotFound)?;
         let plugins = super::gstreamer::arguments(launch, &[]).await?;
-        let tap = Tap::new()?;
-        let args = super::gstreamer::audio_args(&tap.source(), port);
+        let args = super::gstreamer::audio_args(source, port);
         let pipeline = Pipeline::new(&path, &args[1..].join(" "), &plugins)?;
-        Ok(Some(Self {
-            pipeline,
-            _tap: tap,
-        }))
+        Ok(Some(Self { pipeline }))
     }
 
     pub(super) fn check(&self) -> Result<()> {

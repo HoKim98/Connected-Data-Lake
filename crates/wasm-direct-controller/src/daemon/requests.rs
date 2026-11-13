@@ -20,6 +20,7 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
+    futures::{self, FutureExt, future::FusedFuture},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -51,18 +52,26 @@ pub(super) struct Remote {
 
 impl Remote {
     async fn run(self, state: &Rc<State>) -> Result<Value> {
-        admit(state).await?;
-        state
-            .execute(&self.user, &self.path, &self.method, None, &self.body)
-            .await
+        admitted(
+            state,
+            state.execute(
+                &self.user,
+                &self.path,
+                &self.method,
+                None,
+                &self.body,
+            ),
+        )
+        .await?
+        .unwrap_or_else(|| Err(ErrorKind::Interrupted.into()))
     }
 }
 
 impl Operation {
     async fn run(self, state: &Rc<State>) -> Result<Vec<u8>> {
-        admit(state).await?;
         match self {
             Self::Stop => {
+                admit(state).await?;
                 state.settings.shutdown.request().await?;
                 Ok(serde_json::to_vec(&serde_json::json!({"shutdown": true}))?)
             }
@@ -72,13 +81,48 @@ impl Operation {
                 token,
                 body,
                 local,
-            } => {
-                state
-                    .dispatch_bytes(&path, &method, &token, &body, local)
-                    .await
-            }
+            } => admitted(
+                state,
+                state.dispatch_bytes(&path, &method, &token, &body, local),
+            )
+            .await?
+            .unwrap_or_else(|| Err(ErrorKind::Interrupted.into())),
         }
     }
+}
+
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// An admitted operation ends at the resident stop through its own stop
+// watch, so the stopping resident closes this owner at once and hands the
+// operation to its successor.
+pub(super) async fn admitted<F: Future>(
+    state: &Rc<State>,
+    operation: F,
+) -> Result<Option<F::Output>> {
+    let stop = crate::task::observe(
+        state.settings.diagnostics.as_ref(),
+        consts::ADMISSION,
+        state.settings.shutdown.watch(),
+    )
+    .await?;
+    let answer = {
+        let operation = operation.fuse();
+        let stopped = stop.wait().fuse();
+        futures::pin_mut!(operation, stopped);
+        let answer = futures::select_biased! {
+            _ = stopped => None,
+            answer = operation => Some(answer),
+        };
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+        // 예외는 없다."
+        // Settle the submitted stop wait before releasing its descriptor.
+        if !stopped.is_terminated() && stop.release().await.is_ok() {
+            let _ = stopped.await;
+        }
+        answer
+    };
+    let _ = stop.close().await;
+    Ok(answer)
 }
 
 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
@@ -332,6 +376,8 @@ pub(super) async fn run(
     let mut pending = Pending::default();
     let mut close = None;
     let mut answer = Ok(());
+    #[cfg(feature = "lifecycle-trace")]
+    let mut labels = BTreeMap::<u64, String>::new();
     loop {
         retiring.reap().await;
         match commands.rx.next().await {
@@ -363,6 +409,16 @@ pub(super) async fn run(
                 // 구성해 처리해야 한다."
                 // Lifecycle admission belongs to this request's task;
                 // the submission owner keeps receiving other requests.
+                #[cfg(feature = "lifecycle-trace")]
+                labels.insert(
+                    serial,
+                    match &operation {
+                        Operation::Stop => "execute stop".into(),
+                        Operation::Local { path, method, .. } => {
+                            alloc::format!("execute {method} {path}")
+                        }
+                    },
+                );
                 let state = state.clone();
                 start(
                     &mut workers,
@@ -392,6 +448,15 @@ pub(super) async fn run(
                         }
                         Entry::Vacant(entry) => {
                             entry.insert(alloc::vec![reply]);
+                            #[cfg(feature = "lifecycle-trace")]
+                            labels.insert(
+                                serial,
+                                alloc::format!(
+                                    "remote {key} {} {}",
+                                    operation.method,
+                                    operation.path
+                                ),
+                            );
                             let state = state.clone();
                             start(
                                 &mut workers,
@@ -444,6 +509,11 @@ pub(super) async fn run(
                         }
                         Entry::Vacant(entry) => {
                             entry.insert(alloc::vec![reply]);
+                            #[cfg(feature = "lifecycle-trace")]
+                            labels.insert(
+                                serial,
+                                alloc::format!("browser {key}"),
+                            );
                             let state = state.clone();
                             start(
                                 &mut workers,
@@ -462,12 +532,32 @@ pub(super) async fn run(
                 }
             }
             Ok(Command::Completed(id, value)) => {
+                #[cfg(feature = "lifecycle-trace")]
+                labels.remove(&id);
                 if let Some(work) = workers.remove(&id) {
                     retiring.push(async move { work.busy_join().await });
                 }
                 pending.finish(value, &mut retiring);
             }
-            Ok(Command::Close(reply)) => close = Some(reply),
+            Ok(Command::Close(reply)) => {
+                #[cfg(feature = "lifecycle-trace")]
+                {
+                    use wasm_direct_core::primitive::U64Primitive;
+                    for label in labels.values() {
+                        let line = alloc::format!(
+                            "controller close: open request {label}\n"
+                        );
+                        let _ = builtins::pipe::write(
+                            line.as_bytes(),
+                            2,
+                            line.len().to_u64(),
+                            false,
+                        )
+                        .await;
+                    }
+                }
+                close = Some(reply);
+            }
             Err(error) => {
                 answer = answer.and(Err(error));
                 break;

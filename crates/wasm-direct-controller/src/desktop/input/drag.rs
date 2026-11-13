@@ -10,12 +10,7 @@ pub async fn run(
     x: i32,
     y: i32,
 ) -> Result<()> {
-    let display = wasm_direct_x11::Display::discover(
-        environment.display.as_deref(),
-        environment.xauthority.as_deref(),
-    )
-    .await?
-    .ok_or(ErrorKind::NotFound)?;
+    let display = environment.x11().await?.ok_or(ErrorKind::NotFound)?;
     let mut uris = String::new();
     for path in paths {
         uris.push_str(&super::super::file_uri(path));

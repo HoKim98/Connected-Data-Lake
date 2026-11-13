@@ -330,6 +330,15 @@ impl Owner {
             peer.preshared_key = preshared_key;
             return Ok(());
         }
+        // 교시: "VPN 명세를 준수하라." A WireGuard allowed address belongs to
+        // one peer: the new key of a restarted controller takes its address
+        // over together with the outbound route.
+        if let Some(index) =
+            self.peers.iter().position(|peer| peer.address == address)
+        {
+            let holder = self.peers.swap_remove(index);
+            holder.socket.close().await?;
+        }
         let socket = udp(self.port, Some(endpoint))?;
         self.peers.push(Remote {
             public_key,

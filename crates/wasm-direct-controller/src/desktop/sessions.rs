@@ -13,7 +13,7 @@ use alloc::{
     vec::Vec,
 };
 use serde_json::{Value, json};
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use wasm_direct_console::desktop::Capabilities;
 #[cfg(target_os = "macos")]
 use wasm_direct_console::desktop::Encoder;
@@ -27,6 +27,7 @@ use wasm_direct_core::{
 };
 
 type Reply<T> = TypedTx<Result<T>>;
+type Control = (Signal, LocalJoinHandle<Result<()>>);
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
 // wasm-direct-core task spawn + pipe2 로"
@@ -53,19 +54,22 @@ struct Feeding {
 struct Active {
     owner: String,
     diagnostics: Option<crate::platform::Diagnostics>,
-    stop: Signal,
-    work: LocalJoinHandle<Result<()>>,
-    capture: LocalJoinHandle<Result<()>>,
+    stop: Option<Signal>,
+    stopping: bool,
+    session: LocalJoinHandle<(Result<()>, Option<Control>)>,
     stops: Vec<LocalJoinHandle<Result<()>>>,
     replies: Vec<Reply<Value>>,
 }
 
 enum Command {
     Start(Box<Request>, Reply<Value>),
-    #[cfg(any(target_os = "macos", windows))]
+    Prepared(String, Signal),
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Capabilities(Reply<Capabilities>),
     #[cfg(target_os = "macos")]
     Feed(String, Box<super::Feed>, u16, Reply<Encoder>),
+    #[cfg(target_os = "macos")]
+    Audio(Reply<String>),
     Stop(String, String, Reply<Value>),
     Stopped(String, Result<()>),
     Count(Reply<u32>),
@@ -85,7 +89,7 @@ impl Sessions {
             windows => {
                 let capabilities = super::capture::capabilities(settings).await?;
             }
-            target_os = "macos" => {
+            any(target_os = "linux", target_os = "macos") => {
                 let settings = settings.clone();
             }
             _ => {}
@@ -103,7 +107,7 @@ impl Sessions {
             };
             complete(started.tx, Ok(commands.tx.detach())).await;
             cfg_select! {
-                target_os = "macos" => {
+                any(target_os = "linux", target_os = "macos") => {
                     // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고
                     // 했을텐데?"
                     // The owner discovers installed encoders once while the
@@ -127,7 +131,7 @@ impl Sessions {
             }
             let answer = run(
                 commands,
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 capabilities,
             )
             .await;
@@ -162,7 +166,7 @@ impl Sessions {
                     super::capture::monitors(settings).await?;
                 Ok(serde_json::to_value(capabilities)?)
             }
-            target_os = "macos" => {
+            any(target_os = "linux", target_os = "macos") => {
                 let mut capabilities =
                     self.request(Command::Capabilities).await?;
                 capabilities.monitors =
@@ -224,6 +228,14 @@ impl Sessions {
             .await
     }
 
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+    // 한다."
+    // A macOS session reads the system audio tap held by this owner.
+    #[cfg(target_os = "macos")]
+    pub(super) async fn audio(&self) -> Result<String> {
+        self.request(Command::Audio).await
+    }
+
     pub(crate) async fn count(&self) -> Result<u32> {
         self.request(Command::Count).await
     }
@@ -246,33 +258,49 @@ pub(super) async fn complete<T: Send + Unpin>(
 }
 
 async fn finish(active: Active) -> Result<()> {
+    let Active {
+        diagnostics,
+        session,
+        stops,
+        replies,
+        ..
+    } = active;
     // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-    let mut captured = crate::task::observe(
-        active.diagnostics.as_ref(),
+    let (mut captured, control) = match crate::task::observe(
+        diagnostics.as_ref(),
         super::consts::CAPTURE_RETIREMENT,
-        active.capture.busy_join(),
+        async { Ok(session.busy_join().await) },
     )
-    .await;
-    for stop in active.stops {
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => (Err(error), None),
+    };
+    for stop in stops {
         captured = captured.and(stop.busy_join().await);
     }
-    let closed = crate::task::observe(
-        active.diagnostics.as_ref(),
-        super::consts::CONTROL_CLOSE,
-        active.stop.close(),
-    )
-    .await;
-    let joined = crate::task::observe(
-        active.diagnostics.as_ref(),
-        super::consts::CONTROL_RETIREMENT,
-        active.work.busy_join(),
-    )
-    .await;
-    let answer = captured.and(closed).and(joined);
+    let answer = match control {
+        Some((stop, work)) => {
+            let closed = crate::task::observe(
+                diagnostics.as_ref(),
+                super::consts::CONTROL_CLOSE,
+                stop.close(),
+            )
+            .await;
+            let joined = crate::task::observe(
+                diagnostics.as_ref(),
+                super::consts::CONTROL_RETIREMENT,
+                work.busy_join(),
+            )
+            .await;
+            captured.and(closed).and(joined)
+        }
+        None => captured,
+    };
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다." Capture completion owns each stop reply; accepting
     // the stop command alone does not release the encoder or native worker.
-    for reply in active.replies {
+    for reply in replies {
         complete(
             reply,
             answer
@@ -293,13 +321,32 @@ async fn end(current: Feeding) -> Result<()> {
     sent.and(current.work.busy_join().await)
 }
 
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// A stop awaits its control queue in its own task. A session that still
+// prepares its control queue receives the stop as soon as that queue opens.
+fn signal(current: &mut Active, id: String, completed: TypedTx<Command, RawFd>) {
+    match &current.stop {
+        Some(stop) => {
+            let stop = stop.clone();
+            current.stops.push(spawn_local(async move {
+                let result = stop.stop().await;
+                completed.send(Command::Stopped(id, result)).await
+            }));
+        }
+        None => current.stopping = true,
+    }
+}
+
 async fn run(
     commands: TypedPipe2<Command>,
-    #[cfg(any(target_os = "macos", windows))] capabilities: Capabilities,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    capabilities: Capabilities,
 ) -> Result<()> {
     let mut active = BTreeMap::<String, Active>::new();
     #[cfg(target_os = "macos")]
     let mut feeds = BTreeMap::<String, Feeding>::new();
+    #[cfg(target_os = "macos")]
+    let mut tap = None::<super::macos_audio::Tap>;
     let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
     let mut answer = Ok(());
@@ -325,81 +372,79 @@ async fn run(
                         };
                         retiring.complete(reply, value);
                     } else {
-                        let prepared = async {
-                            super::validate(&settings, &start).await?;
-                            // 교시: "트레이 아이콘이 컨트롤러여야 한다고"
-                            #[cfg(windows)]
-                            super::gstreamer::check_desktop()?;
-                            let (stop, work) = Signal::open(
-                                settings.diagnostics.clone(),
-                                #[cfg(windows)]
-                                settings.processes.clone(),
-                            )
-                            .await?;
-                            Ok::<_, wasm_direct_core::error::Error>((
-                                stop, work,
-                            ))
-                        }
-                        .await;
-                        match prepared {
-                            Ok((stop, work)) => {
-                                let id = start.session.clone();
-                                #[cfg(any(target_os = "macos", windows))]
-                                let capabilities = capabilities.clone();
-                                let completed = commands.tx.detach();
-                                let finished = id.clone();
-                                let owned = stop.clone();
-                                let owner = user.sub.clone();
-                                let diagnostics = settings.diagnostics.clone();
-                                #[cfg(target_os = "macos")]
-                                let sessions = Sessions {
-                                    commands: commands.tx.detach(),
-                                };
-                                // 교시: "wasm-direct-core task spawn + pipe2
-                                // 로"
-                                // The capture task reports its completed
-                                // socket and encoder lifetime to this owner.
-                                let capture = spawn_local(async move {
-                                    capture(
-                                        settings,
-                                        user.sub,
-                                        start,
-                                        owned,
-                                        relay,
-                                        reply,
-                                        #[cfg(any(
-                                            target_os = "macos",
-                                            windows
-                                        ))]
-                                        capabilities,
-                                        #[cfg(target_os = "macos")]
-                                        sessions,
-                                    )
-                                    .await;
-                                    completed
-                                        .send(Command::Completed(finished))
-                                        .await
-                                });
-                                active.insert(
-                                    id,
-                                    Active {
-                                        owner,
-                                        diagnostics,
-                                        stop,
-                                        work,
-                                        capture,
-                                        stops: Vec::new(),
-                                        replies: Vec::new(),
-                                    },
-                                );
-                            }
-                            Err(error) => retiring.complete(reply, Err(error)),
+                        let id = start.session.clone();
+                        let owner = user.sub.clone();
+                        let diagnostics = settings.diagnostics.clone();
+                        #[cfg(any(
+                            target_os = "linux",
+                            target_os = "macos",
+                            windows
+                        ))]
+                        let capabilities = capabilities.clone();
+                        #[cfg(target_os = "macos")]
+                        let sessions = Sessions {
+                            commands: commands.tx.detach(),
+                        };
+                        // 교시: "wasm-direct-core task spawn + pipe2 로"
+                        // The session task prepares its control queue, runs
+                        // the capture and reports each stage to this owner,
+                        // which awaits only its submission queue.
+                        let work = spawn_local(session(
+                            settings,
+                            user,
+                            start,
+                            relay,
+                            reply,
+                            commands.tx.detach(),
+                            #[cfg(any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                windows
+                            ))]
+                            capabilities,
+                            #[cfg(target_os = "macos")]
+                            sessions,
+                        ));
+                        active.insert(
+                            id,
+                            Active {
+                                owner,
+                                diagnostics,
+                                stop: None,
+                                stopping: false,
+                                session: work,
+                                stops: Vec::new(),
+                                replies: Vec::new(),
+                            },
+                        );
+                    }
+                }
+                Ok(Command::Prepared(id, stop)) => {
+                    if let Some(current) = active.get_mut(&id) {
+                        current.stop = Some(stop);
+                        if core::mem::take(&mut current.stopping) {
+                            signal(current, id, commands.tx.detach());
                         }
                     }
                 }
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Ok(Command::Capabilities(reply)) => {
                     retiring.complete(reply, Ok(capabilities.clone()));
+                }
+                #[cfg(target_os = "macos")]
+                Ok(Command::Audio(reply)) => {
+                    // 교시: "해당 작업담당자 task 를 전용으로 만들어"
+                    // The first session creates the tap and its aggregate
+                    // device; every later session reads that device.
+                    let source = match &tap {
+                        Some(current) => Ok(current.source()),
+                        None => super::macos_audio::Tap::new().map(|current| {
+                            let source = current.source();
+                            tap = Some(current);
+                            source
+                        }),
+                    };
+                    retiring.complete(reply, source);
                 }
                 #[cfg(target_os = "macos")]
                 Ok(Command::Feed(session, feed, port, reply)) => {
@@ -464,22 +509,20 @@ async fn run(
                         // The capture owner retains its stop reply while this
                         // catalog accepts requests for the other captures.
                         current.replies.push(reply);
-                        let stop = current.stop.clone();
-                        let completed = commands.tx.detach();
-                        current.stops.push(spawn_local(async move {
-                            let result = stop.stop().await;
-                            completed.send(Command::Stopped(id, result)).await
-                        }));
+                        signal(current, id, commands.tx.detach());
                     } else {
                         retiring.complete(reply, Ok(json!({"stopped":true})));
                     }
                 }
                 Ok(Command::Stopped(id, result)) => {
-                    if let Err(error) = result
-                        && let Some(current) = active.get_mut(&id)
-                    {
-                        for reply in core::mem::take(&mut current.replies) {
-                            retiring.complete(reply, Err(error.clone()));
+                    if let Err(error) = result {
+                        if closing.is_some() && answer.is_ok() {
+                            answer = Err(error.clone());
+                        }
+                        if let Some(current) = active.get_mut(&id) {
+                            for reply in core::mem::take(&mut current.replies) {
+                                retiring.complete(reply, Err(error.clone()));
+                            }
                         }
                     }
                 }
@@ -491,8 +534,8 @@ async fn run(
                 }
                 Ok(Command::Close(reply)) => {
                     closing = Some(reply);
-                    for current in active.values() {
-                        answer = answer.and(current.stop.stop().await);
+                    for (id, current) in active.iter_mut() {
+                        signal(current, id.clone(), commands.tx.detach());
                     }
                 }
                 Err(error) => {
@@ -523,6 +566,10 @@ async fn run(
                                 retiring.push(end(current));
                             }
                         }
+                        // The tap ends after the reader of the last session.
+                        if active.is_empty() {
+                            tap = None;
+                        }
                     }
                 }
             }
@@ -531,8 +578,14 @@ async fn run(
             }
         }
     }
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // The owner closes its receiving endpoint before any retirement wait, so
+    // every later submission completes at once with the pipe error.
+    let read = commands.rx.close().await;
     for current in active.values() {
-        answer = answer.and(current.stop.stop().await);
+        if let Some(stop) = &current.stop {
+            answer = answer.and(stop.stop().await);
+        }
     }
     for active in active.into_values() {
         retiring.push(finish(active));
@@ -552,9 +605,75 @@ async fn run(
         )
         .await;
     }
-    let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     answer.and(read).and(write)
+}
+
+// 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+// 식으로 작업 큐를 구성해 처리해야 한다."
+// The session task owns its control queue from preparation to capture end and
+// returns it to the owner's retirement, which closes it after every stop.
+#[allow(clippy::too_many_arguments)]
+async fn session(
+    settings: Settings,
+    user: User,
+    start: Start,
+    relay: super::http::Sessions,
+    reply: Reply<Value>,
+    completed: TypedTx<Command, RawFd>,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    capabilities: Capabilities,
+    #[cfg(target_os = "macos")] sessions: Sessions,
+) -> (Result<()>, Option<Control>) {
+    let id = start.session.clone();
+    let prepared = async {
+        super::validate(&settings, &start).await?;
+        // 교시: "트레이 아이콘이 컨트롤러여야 한다고"
+        #[cfg(windows)]
+        super::gstreamer::check_desktop()?;
+        Signal::open(
+            settings.diagnostics.clone(),
+            #[cfg(windows)]
+            settings.processes.clone(),
+        )
+        .await
+    }
+    .await;
+    let control = match prepared {
+        Ok((stop, work)) => {
+            match completed
+                .send(Command::Prepared(id.clone(), stop.clone()))
+                .await
+            {
+                Ok(()) => {
+                    capture(
+                        settings,
+                        user.sub,
+                        start,
+                        stop.clone(),
+                        relay,
+                        reply,
+                        #[cfg(any(
+                            target_os = "linux",
+                            target_os = "macos",
+                            windows
+                        ))]
+                        capabilities,
+                        #[cfg(target_os = "macos")]
+                        sessions,
+                    )
+                    .await;
+                }
+                Err(error) => complete(reply, Err(error)).await,
+            }
+            Some((stop, work))
+        }
+        Err(error) => {
+            complete(reply, Err(error)).await;
+            None
+        }
+    };
+    (completed.send(Command::Completed(id)).await, control)
 }
 
 async fn capture(
@@ -564,11 +683,12 @@ async fn capture(
     stop: Signal,
     relay: super::http::Sessions,
     reply: Reply<Value>,
-    #[cfg(any(target_os = "macos", windows))] mut capabilities: Capabilities,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    mut capabilities: Capabilities,
     #[cfg(target_os = "macos")] sessions: Sessions,
 ) {
     let result = async {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         {
             capabilities.monitors = super::capture::monitors(&settings).await?;
         }
@@ -583,7 +703,7 @@ async fn capture(
             &start,
             stop,
             &relay,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             &capabilities,
             #[cfg(target_os = "macos")]
             &sessions,

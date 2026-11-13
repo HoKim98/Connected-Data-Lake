@@ -41,8 +41,12 @@ pub enum Command {
         offset: u64,
         length: u64,
     },
+    // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
+    // 검증해야 하며"
+    // The creator's permission bits travel with the new file.
     Create {
         path: String,
+        mode: u32,
     },
     Write {
         path: String,
@@ -177,9 +181,15 @@ impl Filesystem {
         Ok(bytes)
     }
 
-    pub async fn create(&self, path: &str) -> Result<()> {
-        self.execute(Command::Create { path: path.into() }, &[])
-            .await
+    pub async fn create(&self, path: &str, mode: u32) -> Result<()> {
+        self.execute(
+            Command::Create {
+                path: path.into(),
+                mode,
+            },
+            &[],
+        )
+        .await
     }
 
     pub async fn replace(
@@ -310,8 +320,8 @@ pub async fn execute(
             bytes = filesystem.read(&path, offset, length).await?;
             Value::Null
         }
-        Command::Create { path } => {
-            filesystem.create(&path).await?;
+        Command::Create { path, mode } => {
+            filesystem.create(&path, mode).await?;
             Value::Null
         }
         Command::Write {

@@ -15,7 +15,7 @@ use serde_json::Value;
 use wasm_direct_console::{ResourceKind, User, model::Mount, storage};
 use wasm_direct_core::{
     builtins,
-    error::{ErrorKind, bail},
+    error::ErrorKind,
     fd::RawFd,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -236,12 +236,31 @@ impl Owner {
             request.target =
                 mount::destination(&resource, &request.path).await?;
         }
-        if self
+        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+        // 상황'을 원칙으로 하며"
+        // A running mount of the target answers its record; a target whose
+        // driver stopped takes the new driver in its place.
+        let present = self
             .mounts
-            .values()
-            .any(|live| live.record.target == request.target)
-        {
-            bail!(AlreadyExists, "target already has a controller mount");
+            .iter()
+            .find(|(_, live)| live.record.target == request.target)
+            .map(|(key, live)| (key.clone(), live.process));
+        if let Some((key, process)) = present {
+            let running = match process {
+                Some(process) => {
+                    state.settings.processes.status(process).await?
+                        == consts::RUNNING
+                }
+                None => true,
+            };
+            if let Some(live) = self.mounts.get_mut(&key) {
+                if running && live.record.error.is_none() {
+                    return Ok(serde_json::to_value(&live.record)?);
+                }
+                mount::stop(&state.settings, live, &ResourceKind::WasmDirectFs)
+                    .await?;
+            }
+            self.mounts.remove(&key);
         }
         let updated = state.configured(token, false).await?;
         let source = resource.details["sourceController"]

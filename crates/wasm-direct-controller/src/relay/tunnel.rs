@@ -90,12 +90,31 @@ struct Account {
 
 async fn retire(connection: Connection, shutdown: bool) -> Result<()> {
     let _ = connection.stop.send(shutdown).await;
+    #[cfg(feature = "lifecycle-trace")]
+    label(format!("retire sent {shutdown}")).await;
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     // Completion arrives on the owned CQ before polling the finished join.
     let _ = crate::task::receive(&connection.finished).await;
+    #[cfg(feature = "lifecycle-trace")]
+    label(format!("retire finished {shutdown}")).await;
     connection.work.busy_join().await;
+    #[cfg(feature = "lifecycle-trace")]
+    label(format!("retire joined {shutdown}")).await;
     let _ = connection.finished.close().await;
     Ok(())
+}
+
+// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+#[cfg(feature = "lifecycle-trace")]
+async fn label(stage: String) {
+    let message = format!("relay tunnel: {stage}\n");
+    let _ = builtins::pipe::write(
+        message.as_bytes(),
+        consts::STDERR,
+        message.len() as u64,
+        false,
+    )
+    .await;
 }
 
 async fn next_generation(
@@ -525,6 +544,8 @@ async fn resident(
                 let registration =
                     registration(&settings, &identity, &ledger, &user, &token)
                         .await?;
+                #[cfg(feature = "lifecycle-trace")]
+                label(format!("{serial} registration")).await;
                 #[cfg(feature = "accounts")]
                 let mut account = account::Credential::new(
                     &registration,
@@ -534,6 +555,8 @@ async fn resident(
                     },
                 )
                 .await?;
+                #[cfg(feature = "lifecycle-trace")]
+                label(format!("{serial} credential")).await;
                 let result = async {
                     let stop = stopped.next().fuse();
                     futures::pin_mut!(stop);
@@ -551,11 +574,15 @@ async fn resident(
                         futures::pin_mut!(opening);
                         let connected = match select(opening, &mut stop).await {
                             Either::Right((shutdown, opening)) => {
+                                #[cfg(feature = "lifecycle-trace")]
+                                label(format!("{serial} stop while opening")).await;
                                 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
                                 // 통해서만 가능하고, 예외는 없다."
                                 if let Ok(client) = opening.await {
                                     let _ = client.close().await;
                                 }
+                                #[cfg(feature = "lifecycle-trace")]
+                                label(format!("{serial} opening end")).await;
                                 return Ok(shutdown.unwrap_or(true));
                             }
                             Either::Left((connected, _)) => connected,
@@ -592,12 +619,18 @@ async fn resident(
                                             Either::Right((shutdown, running)) => {
                                                 let shutdown =
                                                     shutdown.unwrap_or(true);
+                                                #[cfg(feature = "lifecycle-trace")]
+                                                label(format!("{serial} stop while running {shutdown}")).await;
                                                 if shutdown {
                                                     let _ = link.stop().await;
                                                 } else {
                                                     let _ = link.retire().await;
                                                 }
+                                                #[cfg(feature = "lifecycle-trace")]
+                                                label(format!("{serial} link stopped")).await;
                                                 let _ = running.await;
+                                                #[cfg(feature = "lifecycle-trace")]
+                                                label(format!("{serial} running end")).await;
                                                 Some(shutdown)
                                             }
                                         }
@@ -608,6 +641,8 @@ async fn resident(
                                     }
                                 };
                                 let _ = client.close().await;
+                                #[cfg(feature = "lifecycle-trace")]
+                                label(format!("{serial} client closed")).await;
                                 if let Some(shutdown) = stopped {
                                     return Ok(shutdown);
                                 }
@@ -640,6 +675,8 @@ async fn resident(
                 result.map(|_| ())
             }
             .await;
+            #[cfg(feature = "lifecycle-trace")]
+            label(format!("{serial} resident end {}", result.is_ok())).await;
             if let Err(error) = result {
                 trace(&settings, error.kind()).await;
             }

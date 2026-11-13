@@ -4,6 +4,10 @@ pub(crate) const WRITE_PART: usize = 1 << 20;
 // 교시: "여기서 성능이란 대역폭과 지연시간을 의미한다."
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const BACKGROUND: usize = 32;
+// 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
+// 검증해야 하며"
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const MODE_BITS: u32 = 0o7777;
 #[cfg(target_os = "linux")]
 pub(crate) const FUSE_DEVICE: &str = "/dev/fuse";
 #[cfg(target_os = "linux")]

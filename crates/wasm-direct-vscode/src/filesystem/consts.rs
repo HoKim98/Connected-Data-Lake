@@ -7,3 +7,6 @@ pub const DEPTH: u16 = 16;
 pub const BYTES: u32 = 8 * 1024 * 1024;
 pub const REQUESTS: i32 = 64;
 pub const REPLIES: i32 = 1;
+// 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
+// 검증해야 하며"
+pub const CREATE_MODE: u32 = 0o644;

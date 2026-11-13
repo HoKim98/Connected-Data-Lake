@@ -1,21 +1,23 @@
 //! The LLVM frontend, whose source is LLVM IR and whose target LLVM carries.
 //!
 //! As a source it reads one LLVM module, in text or in bitcode, into PolyASM
-//! IR. Each function the module defines becomes a record in module order, and
-//! the function named `main` the entry. Each function it declares becomes an
-//! import, each global of address space 1 a global of PolyASM IR, and every
-//! other global a datum of linear memory from address 1024 on, followed by
-//! the stack its frames take. Integers narrower than their register hold zero
-//! upper bits, integers wider than 64 bits span 64-bit words from the low one
-//! on, as the code generation of WebAssembly breaks them down, a vector holds
-//! one register per element, the address of a function is its ordinal plus
-//! one, and calls of declarations named `polyasm.<row>` spell the rows of
-//! PolyASM IR beyond the LLVM intrinsics. An intrinsic beyond the instructions
-//! of WebAssembly reads as the call of its function of the C library, as
-//! WebAssembly calls it. A function whose attributes `polyasm-namespace` and
-//! `polyasm-name` name an extension function becomes the record of that
-//! function, its body the fallback, and the target direction writes such a
-//! record as a weak function with the same attributes.
+//! IR, once the scalar replacement of aggregates of LLVM holds in registers
+//! each part of a frame that loads and stores alone reach. Each function the
+//! module defines becomes a record in module order, and the function named
+//! `main` the entry. Each function it declares becomes an import, each global
+//! of address space 1 a global of PolyASM IR, and every other global a datum of
+//! linear memory from address 1024 on, followed by the stack its frames take.
+//! Integers narrower than their register hold zero upper bits, integers wider
+//! than 64 bits span 64-bit words from the low one on, as the code generation
+//! of WebAssembly breaks them down, a vector holds one register per element,
+//! the address of a function is its ordinal plus one, and calls of declarations
+//! named `polyasm.<row>` spell the rows of PolyASM IR beyond the LLVM
+//! intrinsics. An intrinsic beyond the instructions of WebAssembly reads as the
+//! call of its function of the C library, as WebAssembly calls it. A function
+//! whose attributes `polyasm-namespace` and `polyasm-name` name an extension
+//! function becomes the record of that function, its body the fallback, and the
+//! target direction writes such a record as a weak function with the same
+//! attributes.
 //!
 //! As a target it writes PolyASM IR as LLVM IR in the same spelling, runs the
 //! machine-neutral pipeline of LLVM over it with zero target machine, reads
@@ -27,9 +29,9 @@
 //! native spelling writes each record of the memory and the vector extension
 //! sets and each product, dot product and sum of the matrix set the machine
 //! accelerates as vector code that joins its callers, the binary32
-//! exponential of the math set as code over binary32 values, and each
-//! saturating truncation as the conversion and its selections. LLVM lives in
-//! this crate alone.
+//! exponential, sine and cosine of the math set as code over binary32 values,
+//! and each saturating truncation as the conversion and its selections. LLVM
+//! lives in this crate alone.
 
 #![feature(decl_macro)]
 #![no_std]
@@ -73,7 +75,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::error::{bail, error};
 
-use self::consts::{NATIVE_OPTIONS, NATIVE_PIPELINE, PIPELINE};
+use self::consts::{NATIVE_OPTIONS, NATIVE_PIPELINE, PIPELINE, PROMOTE};
 
 /// The Frontend of LLVM IR.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +89,7 @@ impl Frontend for LlvmFrontend {
     fn translate(&self, source: &[u8]) -> Result<Program> {
         let context = Context::create();
         let module = self::module(&context, source)?;
+        self::passes(&module, PROMOTE)?;
         read::read(module.as_mut_ptr(), Program::default())
     }
 
@@ -120,18 +123,7 @@ impl Frontend for LlvmFrontend {
         let context = Context::create();
         let text = write::write(compile.program, None)?;
         let module = self::module(&context, text.as_bytes())?;
-        let options = PassBuilderOptions::create();
-        let (pipeline, options) = (PIPELINE.as_ptr(), options.as_mut_ptr());
-        // SAFETY: the module and the options live across the call, and LLVM
-        // takes zero target machine as the machine-neutral pipeline.
-        let error = unsafe {
-            LLVMRunPasses(module.as_mut_ptr(), pipeline, null_mut(), options)
-        };
-        if !error.is_null() {
-            // SAFETY: the error stands unread, and the call releases it.
-            unsafe { LLVMConsumeError(error) };
-            bail!(InvalidData, "LLVM stops its pipeline over the program")
-        }
+        self::passes(&module, PIPELINE)?;
         let mut program = compile.program.clone();
         (program.records, program.hints) = (Vec::new(), Vec::new());
         let mut program = read::read(module.as_mut_ptr(), program)?;
@@ -161,6 +153,23 @@ fn module<'c>(context: &'c Context, source: &[u8]) -> Result<Module<'c>> {
         Ok(module) => Ok(module),
         Err(message) => bail!(InvalidData, "LLVM stops the source: {message}"),
     }
+}
+
+/// Runs the machine-neutral `pipeline` over `module`.
+fn passes(module: &Module<'_>, pipeline: &CStr) -> Result<()> {
+    let options = PassBuilderOptions::create();
+    let (pipeline, options) = (pipeline.as_ptr(), options.as_mut_ptr());
+    // SAFETY: the module and the options live across the call, and LLVM
+    // takes zero target machine as the machine-neutral pipeline.
+    let error = unsafe {
+        LLVMRunPasses(module.as_mut_ptr(), pipeline, null_mut(), options)
+    };
+    if !error.is_null() {
+        // SAFETY: the error stands unread, and the call releases it.
+        unsafe { LLVMConsumeError(error) };
+        bail!(InvalidData, "LLVM stops its pipeline over the program")
+    }
+    Ok(())
 }
 
 /// Answers the objects the code generation of LLVM writes for the processor

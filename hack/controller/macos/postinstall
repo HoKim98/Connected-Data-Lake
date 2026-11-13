@@ -20,5 +20,9 @@ if ! /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
     /bin/launchctl bootstrap system "$CDL_PLIST"
 fi
 CDL_CONSOLE_USER=$(/usr/bin/stat -f %u /dev/console)
+/usr/bin/security verify-cert -q -L -p codeSign -c "$CDL_ROOT/bin/code-signing.pem" ||
+    /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/security add-trusted-cert -d \
+        -r trustRoot -p codeSign -k /Library/Keychains/System.keychain \
+        "$CDL_ROOT/bin/code-signing.pem"
 /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/open \
     'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles'

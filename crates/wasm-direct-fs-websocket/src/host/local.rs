@@ -1,12 +1,16 @@
 //! Submission queues driven by the caller's existing native eDMA runtime.
 
-use super::{Client, Completion, Connection, Socket, bounded, connect};
-use alloc::{rc::Rc, vec::Vec};
-use core::cell::Cell;
+use super::{
+    Client, Completion, Connection, Socket, bounded, connect,
+    consts::{CONNECT_SECONDS, RECONNECT_MILLIS},
+    sleep,
+};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
+use core::{cell::Cell, mem, time::Duration};
 use serde_json::Value;
 use wasm_direct_core::{
-    error::{ErrorKind, bail},
-    futures::{StreamExt, stream::FuturesUnordered},
+    error::{Error, bail},
+    futures::future::select_all,
     result::Result,
 };
 
@@ -51,6 +55,7 @@ impl Remote {
 
 pub struct Session {
     sockets: Vec<Socket>,
+    connections: Vec<Connection>,
     remote: Remote,
 }
 
@@ -64,12 +69,12 @@ impl Session {
         }
         let mut sockets: Vec<Socket> = Vec::with_capacity(connections.len());
         let mut queues = Vec::with_capacity(connections.len());
-        for connection in connections {
+        for connection in &connections {
             let client = Client::with_namespace(
                 connection.parameters,
                 connection.namespace.clone(),
             )?;
-            let socket = match bounded(10, connect(&connection)).await {
+            let socket = match bounded(10, connect(connection)).await {
                 Ok((socket, _)) => socket,
                 Err(error) => {
                     for socket in sockets {
@@ -83,6 +88,7 @@ impl Session {
         }
         Ok(Self {
             sockets,
+            connections,
             remote: Remote {
                 shared: Rc::new(Shared {
                     queues,
@@ -97,16 +103,44 @@ impl Session {
     }
 
     pub async fn run(&mut self) -> Result<()> {
-        let mut pending = FuturesUnordered::new();
-        for (socket, client) in
-            self.sockets.iter_mut().zip(&self.remote.shared.queues)
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
+        // 없으면 스케줄러가 CPU를 할당하지 않고"
+        // eDMA wakes its owning core task. Every queue polls with that task's
+        // waker, so an idle queue's receive parks the driver.
+        let mut pending = Vec::with_capacity(self.sockets.len());
+        for ((socket, client), connection) in self
+            .sockets
+            .iter_mut()
+            .zip(&self.remote.shared.queues)
+            .zip(&self.connections)
         {
-            pending.push(async move {
-                let (mut receiver, sender) = socket.split();
-                client.run(&mut receiver, sender).await
-            });
+            pending.push(Box::pin(async move {
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                // A retained queue continues on the successor's connection.
+                loop {
+                    {
+                        let (mut receiver, sender) = socket.split();
+                        client.run(&mut receiver, sender).await?;
+                    }
+                    let successor = loop {
+                        match bounded(CONNECT_SECONDS, connect(connection))
+                            .await
+                        {
+                            Ok((socket, _)) => break socket,
+                            Err(_) => {
+                                sleep(Duration::from_millis(RECONNECT_MILLIS))
+                                    .await?
+                            }
+                        }
+                    };
+                    mem::replace(socket, successor).close().await?;
+                }
+                #[allow(unreachable_code)]
+                Ok::<(), Error>(())
+            }));
         }
-        pending.next().await.ok_or(ErrorKind::ConnectionAborted)?
+        select_all(pending).await.0
     }
 
     pub async fn close(self) -> Result<()> {

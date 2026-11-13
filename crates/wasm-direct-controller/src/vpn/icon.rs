@@ -3,12 +3,14 @@
 // 아이콘이 있는 모든 것에 이러한 조치를 수행하라."
 use super::consts::*;
 use crate::{Settings, platform::native_path};
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 use core::{
     ffi::c_void,
+    net::Ipv4Addr,
     ptr::{null, null_mut},
 };
 use std::path::PathBuf;
+use wasm_direct_controller_engine::package::firewall;
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
@@ -32,6 +34,7 @@ use windows_sys::Win32::{
 pub(super) struct Registration {
     directory: PathBuf,
     path: PathBuf,
+    rule: String,
 }
 
 // 교시: "VPN 장치 아이콘에도 드라이브와 같은 조치를 한다."
@@ -43,7 +46,11 @@ struct Installation {
 }
 
 impl Registration {
-    pub(super) async fn install(settings: &Settings, id: &str) -> Result<Self> {
+    pub(super) async fn install(
+        settings: &Settings,
+        id: &str,
+        address: Ipv4Addr,
+    ) -> Result<Self> {
         // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
         // 로그 파일밖에 없어야 한다."
         // Adapter artwork lives with its owner in temporary storage.
@@ -57,8 +64,18 @@ impl Registration {
         .join(format!("{ICON_DIRECTORY}-{id}"));
         builtins::fs::mkdir(&native_path(&directory)?, 0o755, true).await?;
         let path = directory.join(format!("{id}.{ICON_EXTENSION}"));
-        let registration = Self { directory, path };
-        if let Err(error) = registration.apply(id).await {
+        let rule = format!("{FIREWALL_RULE} {id}");
+        let registration = Self {
+            directory,
+            path,
+            rule,
+        };
+        // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
+        // 고성능 VPN 을 뚫어 사용하라고 했다." The tunnel address takes
+        // every inbound protocol, ICMP included, beside the adapter artwork.
+        if let Err(error) = registration.apply(id).await.and_then(|()| {
+            firewall::allow_address(&registration.rule, &address.to_string())
+        }) {
             let _ = registration.close().await;
             return Err(error);
         }
@@ -128,7 +145,8 @@ impl Registration {
     pub(super) async fn close(self) -> Result<()> {
         let removed = unlink(&self.path).await;
         let closed = builtins::fs::rmdir(&native_path(&self.directory)?).await;
-        removed.and(closed)
+        let ruled = firewall::remove(&self.rule);
+        removed.and(closed).and(ruled)
     }
 }
 

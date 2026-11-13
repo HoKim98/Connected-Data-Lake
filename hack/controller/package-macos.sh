@@ -55,6 +55,15 @@ case "$CDL_ORIGIN" in
     https://*) ;;
     *) fail 'WASM_DIRECT_RELEASE_ORIGIN must be an HTTPS origin in the environment or .env.' ;;
 esac
+# 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로 간주하여,
+# 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
+CDL_IDENTIFIER=${WASM_DIRECT_MACOS_IDENTIFIER:-}
+CDL_SIGNING_IDENTITY=${WASM_DIRECT_MACOS_SIGNING_IDENTITY:-}
+CDL_SIGNING_KEYCHAIN=${WASM_DIRECT_MACOS_SIGNING_KEYCHAIN:-}
+[ -n "$CDL_IDENTIFIER" ] || fail 'WASM_DIRECT_MACOS_IDENTIFIER must name the macOS bundle identifier in the environment or .env.'
+[ -n "$CDL_SIGNING_IDENTITY" ] || fail 'WASM_DIRECT_MACOS_SIGNING_IDENTITY must name the macOS code signing identity in the environment or .env.'
+[ -s "$CDL_SIGNING_KEYCHAIN" ] || fail 'WASM_DIRECT_MACOS_SIGNING_KEYCHAIN must name the keychain of the macOS code signing identity in the environment or .env.'
+security unlock-keychain -p "${WASM_DIRECT_MACOS_SIGNING_PASSWORD:-}" "$CDL_SIGNING_KEYCHAIN"
 
 [ -d "$CDL_BIN" ] || fail 'A native macOS binary directory is required.'
 [ -s "$CDL_CONFIG" ] || fail 'A public macOS configuration file is required.'
@@ -82,6 +91,10 @@ printf '[]\n' > "$CDL_MANIFEST"
 
 for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
+    # One signing identity gives every released binary one designated
+    # requirement, so the macOS privacy grants follow each rollout.
+    codesign --force --keychain "$CDL_SIGNING_KEYCHAIN" --sign "$CDL_SIGNING_IDENTITY" \
+        --identifier "$CDL_IDENTIFIER" "$CDL_BIN/$CDL_KIND"
     CDL_SHA256=$(openssl dgst -sha256 -r "$CDL_BIN/$CDL_KIND")
     CDL_SHA256=${CDL_SHA256%% *}
     CDL_FILE=$CDL_KIND-macos-$CDL_ARCH-$CDL_SHA256
@@ -95,6 +108,14 @@ for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct
         "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
     mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
 done
+# 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
+# 제공하는 것에 동의한 것이다."
+# The installer gives this certificate code signing trust, so the macOS
+# privacy grants bind to the designated requirement of every release.
+security find-certificate -a -Z -p "$CDL_SIGNING_KEYCHAIN" |
+    sed -n "/^SHA-1 hash: $CDL_SIGNING_IDENTITY\$/,/^-----END CERTIFICATE-----\$/{/^SHA-1 hash: /d;p;}" \
+    > "$CDL_ROOT/bin/code-signing.pem"
+[ -s "$CDL_ROOT/bin/code-signing.pem" ] || fail "WASM_DIRECT_MACOS_SIGNING_IDENTITY must name the SHA-1 hash of the code signing certificate."
 # 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
 # 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
 jq -c --slurpfile drivers "$CDL_MANIFEST" \

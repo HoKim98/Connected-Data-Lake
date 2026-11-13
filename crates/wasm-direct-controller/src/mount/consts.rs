@@ -20,6 +20,16 @@ pub(super) const MOUNT_METADATA_DIRECTORY: &str = "/run/mount";
 #[cfg(target_os = "linux")]
 pub(super) const MOUNT_METADATA: &str = "/run/mount/utab";
 #[cfg(target_os = "linux")]
+pub(super) const MOUNT_METADATA_PERMISSIONS: u32 = 0o644;
+#[cfg(target_os = "linux")]
+pub(super) const FUSE_KIND: &str = "fuse.wasm-direct-fs";
+#[cfg(target_os = "linux")]
+pub(super) const FUSE_CONNECTIONS: &str = "/sys/fs/fuse/connections";
+#[cfg(target_os = "linux")]
+pub(super) const FUSE_ABORT: &[u8] = b"1";
+#[cfg(target_os = "linux")]
+pub(super) const MINOR_BITS: u32 = 20;
+#[cfg(target_os = "linux")]
 pub(super) const GVFS_DAEMONS: [&str; 4] = [
     "/usr/libexec/gvfsd",
     "/usr/lib/gvfs/gvfsd",

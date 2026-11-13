@@ -106,7 +106,7 @@ function scheduleCredentials(delay) {
   },delay ?? Math.max(1000,identity.exp*1000-Date.now()-lifetime/2));
 }
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
-let backendBase = "", relayMachine = "", backendRequests;
+let backendBase = "", relayMachine = "", backendRequests, linking;
 let relayAccount = "", installRedirected = false;
 let localTelemetry, samplingLocal, telemetryQuery, telemetryError, workspaceError, nativeReply;
 let starting, startupTimer, controllerRetry, loadingDashboards, startupFailed=false, startupLogin=false;
@@ -757,6 +757,17 @@ function receivedNative(route) {
   if(nativeController() && route.base===backendBase && route.id===localId)nativeReply={origin:route.base,id:route.id,at:performance.now()};
 }
 
+// 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+// One link per local controller and account session precedes its bearer requests.
+function linkLocal(origin) {
+  const owner=accountOwner(tokens);
+  if(linking?.origin===origin && linking.owner===owner)return linking.done;
+  const current={origin,owner};
+  current.done=accounts.link(origin,tokens).catch(error=>{if(linking===current)linking=undefined;throw error;});
+  linking=current;
+  return current.done;
+}
+
 async function fetchRequest(url,method,body,timeout,signal,endpoint) {
   const route=endpoint || (backendBase && url.startsWith(backendBase+"/")?backendContext():null);
   // 교시: "또한, 시간 제한을 넘기거나 예기치 못한 대용량 전송이 오가는 경우에 강제로 연결을 끊으며, 이러한 설정과 임계치 등 일체를 helm values 로 설정한다."
@@ -774,6 +785,8 @@ async function fetchRequest(url,method,body,timeout,signal,endpoint) {
       const initial=takeLocalRead(route.base,route.id,path,!!tokens);
       if(initial)return initial;
     }
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+    if(config.accounts && tokens)await linkLocal(route.base);
     const value=await residentRequest(route.base,route.handoff,path,method,body,access,deadline);
     receivedNative(route);
     return value;
@@ -931,7 +944,7 @@ async function detect(credentials) {
     // 교시: "릴레이 접근이 먼저 성공해 원격 컨트롤러에 접속했더라도 로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
     if(replaced && user) {
       const origin=backendBase;
-      Promise.resolve(config.accounts && tokens?accounts.link(origin,tokens):undefined)
+      Promise.resolve(config.accounts && tokens?linkLocal(origin):undefined)
         .then(()=>origin===backendBase?loadWorkspace():undefined)
         .then(()=>{if(origin===backendBase){if(view==="files"&&fileRoute)return restoreRoute();render();}}).catch(error=>notice(error.message,true));
     }
@@ -2949,7 +2962,7 @@ async function start() {
       startupTimer=setTimeout(initialize,controllerRetry ?? 5000);return;
     }
     // 교시: "로컬 컨트롤러가 있으면 상식대로 동작할 것이다."
-    if(config.accounts && tokens && !relayMachine)await accounts.link(backendBase,tokens);
+    if(config.accounts && tokens && !relayMachine)await linkLocal(backendBase);
     // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
     // The local owner returns its current principal and resource ledger before
     // its independent collection of registered peer controllers completes.

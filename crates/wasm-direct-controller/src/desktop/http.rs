@@ -85,6 +85,7 @@ enum Command {
     Claim(String, bool, Reply<Claimed>),
     End(String, Option<RawFd>, Reply<()>),
     Remove(String, String, Reply<()>),
+    Viewed(String, Reply<bool>),
     Empty(Reply<bool>),
     Close(Reply<()>),
     Stop(Reply<()>),
@@ -536,6 +537,14 @@ impl Agent {
         self.queue.next().await
     }
 
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야
+    // 한다." The session owner answers whether a viewer claimed its side.
+    pub(crate) async fn viewed(&self) -> Result<bool> {
+        self.relay
+            .request(|reply| Command::Viewed(self.id.clone(), reply))
+            .await
+    }
+
     // The agent side ends its session, then closes its queue so a writer
     // into it ends.
     pub(crate) async fn close(self) -> Result<()> {
@@ -671,7 +680,8 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     Command::Attach(id, ..)
                     | Command::Claim(id, ..)
                     | Command::End(id, ..)
-                    | Command::Remove(_, id, _) => id,
+                    | Command::Remove(_, id, _)
+                    | Command::Viewed(id, _) => id,
                     _ => unreachable!(),
                 };
                 if let Some(session) = active.get(id) {
@@ -711,6 +721,9 @@ async fn absent(command: Command) {
         }
         Command::End(_, _, reply) | Command::Remove(_, _, reply) => {
             let _ = complete(reply, Ok(())).await;
+        }
+        Command::Viewed(_, reply) => {
+            let _ = complete(reply, Ok(false)).await;
         }
         _ => unreachable!(),
     }
@@ -777,6 +790,9 @@ async fn exchange(
                     Ok(())
                 };
                 retiring.complete(reply, answer);
+            }
+            Command::Viewed(_, reply) => {
+                retiring.complete(reply, Ok(session.viewer.queue.is_none()));
             }
             Command::Close(reply) => {
                 session.close(&mut retiring);

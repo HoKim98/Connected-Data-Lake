@@ -23,14 +23,21 @@ impl Capture {
         port: u16,
         name: &str,
         stop: &super::control::Signal,
+        #[cfg(target_os = "macos")] sessions: &super::Sessions,
     ) -> Result<Option<Self>> {
         cfg_select! {
             target_os = "macos" => {
                 let _ = (settings, source, name);
                 let stopped = super::stopping(settings, stop).await?;
-                Ok(super::macos_audio::Capture::new(launch, port, || stopped)
-                    .await?
-                    .map(|native| Self { native }))
+                let source = sessions.audio().await?;
+                Ok(super::macos_audio::Capture::new(
+                    launch,
+                    &source,
+                    port,
+                    || stopped,
+                )
+                .await?
+                .map(|native| Self { native }))
             }
             not(target_os = "macos") => {
                 let args = super::gstreamer::arguments(

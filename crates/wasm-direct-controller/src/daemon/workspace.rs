@@ -39,6 +39,28 @@ pub(super) enum Command {
     Close(TypedTx<bool>),
 }
 
+// 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+// 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Workspace documents keep their read-modify-write order in their own task
+// while the workspace owner answers credentials and reads at once.
+enum Operation {
+    Execute(User, String, String, Vec<u8>, TypedTx<Result<Value>>),
+    Label(User, Value, String, TypedTx<Result<Value>>),
+    #[cfg(feature = "accounts")]
+    Collected(User, Value),
+    Published(String),
+    Close,
+}
+
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// One subject's newest document and the label replies its publication
+// answers.
+struct Publication {
+    user: User,
+    document: Value,
+    replies: Vec<(TypedTx<Result<Value>>, String)>,
+}
+
 #[derive(Default)]
 struct Entry {
     document: Value,
@@ -433,6 +455,138 @@ async fn collection_error(
     }
 }
 
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// Each subject keeps one publication in flight; a newer document takes the
+// place of the queued one, so collection never outpaces durable writes.
+fn queue(
+    publishing: &mut BTreeMap<String, Option<Publication>>,
+    retiring: &mut crate::task::Retiring,
+    state: &Rc<State>,
+    completed: &TypedTx<Operation>,
+    publication: Publication,
+) {
+    match publishing.get_mut(&publication.user.sub) {
+        Some(Some(next)) => {
+            next.document = publication.document;
+            next.replies.extend(publication.replies);
+        }
+        Some(next) => *next = Some(publication),
+        None => start(publishing, retiring, state, completed, publication),
+    }
+}
+
+// 교시: "해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+// 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// The publication task answers its label replies and returns its subject
+// through the documents SQ.
+fn start(
+    publishing: &mut BTreeMap<String, Option<Publication>>,
+    retiring: &mut crate::task::Retiring,
+    state: &Rc<State>,
+    completed: &TypedTx<Operation>,
+    publication: Publication,
+) {
+    publishing.insert(publication.user.sub.clone(), None);
+    let state = state.clone();
+    let completed = completed.detach();
+    retiring.push(async move {
+        let Publication {
+            user,
+            document,
+            replies,
+        } = publication;
+        let result = publish(&state, &user, &document).await;
+        for (reply, label) in replies {
+            let answer = match &result {
+                Ok(()) => Ok(json!({"label":label})),
+                Err(error) => Err((*error.kind()).into()),
+            };
+            let _ = reply.send(answer).await;
+            let _ = reply.close().await;
+        }
+        #[cfg(feature = "accounts")]
+        if let Err(error) = result {
+            collection_error(&state, &user.sub, error).await;
+        }
+        completed.send(Operation::Published(user.sub)).await
+    });
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
+// 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// Each document operation completes before the next one reads its rows.
+async fn documents(
+    state: Rc<State>,
+    operations: TypedPipe2<Operation>,
+) -> Result<()> {
+    let mut retiring = crate::task::Retiring::new();
+    let mut publishing = BTreeMap::<String, Option<Publication>>::new();
+    let mut closing = false;
+    let result = async {
+        loop {
+            retiring.reap().await;
+            if closing && publishing.is_empty() {
+                return Ok(());
+            }
+            match operations.rx.next().await? {
+                Operation::Execute(user, path, method, body, reply) => {
+                    let result = crate::workspace::dispatch(
+                        &state.settings,
+                        &user,
+                        &path,
+                        &method,
+                        &body,
+                    )
+                    .await;
+                    retiring.complete(reply, result);
+                }
+                // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
+                // 콘솔은 stateless frontend 일 뿐이다."
+                Operation::Label(user, document, label, reply) => queue(
+                    &mut publishing,
+                    &mut retiring,
+                    &state,
+                    &operations.tx,
+                    Publication {
+                        user,
+                        document,
+                        replies: Vec::from([(reply, label)]),
+                    },
+                ),
+                #[cfg(feature = "accounts")]
+                Operation::Collected(user, document) => queue(
+                    &mut publishing,
+                    &mut retiring,
+                    &state,
+                    &operations.tx,
+                    Publication {
+                        user,
+                        document,
+                        replies: Vec::new(),
+                    },
+                ),
+                Operation::Published(subject) => {
+                    if let Some(Some(next)) = publishing.remove(&subject) {
+                        start(
+                            &mut publishing,
+                            &mut retiring,
+                            &state,
+                            &operations.tx,
+                            next,
+                        );
+                    }
+                }
+                Operation::Close => closing = true,
+            }
+        }
+    }
+    .await;
+    let retired = retiring.close().await;
+    let read = operations.rx.close().await;
+    let write = operations.tx.close().await;
+    result.and(retired).and(read).and(write)
+}
+
 // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
 // 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
 pub(super) async fn run(
@@ -442,6 +596,12 @@ pub(super) async fn run(
     let mut entries = BTreeMap::<String, Entry>::new();
     let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
+    let owner = state.clone();
+    let (documents, documents_work) =
+        crate::task::owner(consts::DOCUMENTS, move |operations| {
+            self::documents(owner, operations)
+        })
+        .await?;
     let result = async {
         for subject in state.ledger.snapshot().await?.documents.keys() {
             let (document, _) = storage::read::<Value>(
@@ -481,15 +641,11 @@ pub(super) async fn run(
             retiring.reap().await;
             match commands.rx.next().await? {
                 Command::Execute(user, path, method, body, reply) => {
-                    let result = crate::workspace::dispatch(
-                        &state.settings,
-                        &user,
-                        &path,
-                        &method,
-                        &body,
-                    )
-                    .await;
-                    retiring.complete(reply, result);
+                    documents
+                        .send(Operation::Execute(
+                            user, path, method, body, reply,
+                        ))
+                        .await?;
                 }
                 // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며,
                 // 콘솔은 stateless frontend 일 뿐이다."
@@ -503,10 +659,10 @@ pub(super) async fn run(
                     }
                     entry.document["controllers"][&id]["label"] =
                         label.clone().into();
-                    let result = publish(&state, &user, &entry.document)
-                        .await
-                        .map(|()| json!({"label":label}));
-                    retiring.complete(reply, result);
+                    let document = entry.document.clone();
+                    documents
+                        .send(Operation::Label(user, document, label, reply))
+                        .await?;
                 }
                 Command::Read(user, token, reply) => {
                     let entry = entries.entry(user.sub.clone()).or_default();
@@ -576,7 +732,12 @@ pub(super) async fn run(
                             }
                         }
                         Err(error) => {
-                            collection_error(&state, &user.sub, error).await
+                            let state = state.clone();
+                            let subject = user.sub.clone();
+                            retiring.push(async move {
+                                collection_error(&state, &subject, error).await;
+                                Ok(())
+                            });
                         }
                     }
                 }
@@ -621,14 +782,17 @@ pub(super) async fn run(
                             {
                                 controllers.remove(&id);
                             }
-                            collection_error(&state, &id, error).await;
+                            let state = state.clone();
+                            retiring.push(async move {
+                                collection_error(&state, &id, error).await;
+                                Ok(())
+                            });
                         }
                     }
-                    if let Err(error) =
-                        publish(&state, &user, &entry.document).await
-                    {
-                        collection_error(&state, &user.sub, error).await;
-                    }
+                    let document = entry.document.clone();
+                    documents
+                        .send(Operation::Collected(user, document))
+                        .await?;
                 }
                 Command::Close(reply) => closing = Some(reply),
             }
@@ -639,8 +803,15 @@ pub(super) async fn run(
         }
     }
     .await;
+    let documents_closed = documents.send(Operation::Close).await;
+    let documents_joined = documents_work.busy_join().await;
     let retired = retiring.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(retired).and(read).and(write)
+    result
+        .and(documents_closed)
+        .and(documents_joined)
+        .and(retired)
+        .and(read)
+        .and(write)
 }

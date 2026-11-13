@@ -21,8 +21,8 @@ pub async fn machine_id() -> String {
                 "MachineGuid".encode_utf16().chain(Some(0)).collect();
             let mut buffer = [0u16; 256];
             let mut length = 512u32;
-            // Native OS identity bootstrap; buffers remain live for the registry
-            // read.
+            // Native OS identity bootstrap; buffers remain live for the
+            // registry read.
             let status = unsafe {
                 RegGetValueW(
                     HKEY_LOCAL_MACHINE,
@@ -47,6 +47,22 @@ pub async fn machine_id() -> String {
             }
         }
         target_os = "linux" => {
+            // 교시: "식별가능하고 불변하며 고유한 물리적 값들을 활용해
+            // 재현가능한 UUID 를 사용하라."
+            // Every container of one image carries the image's
+            // /etc/machine-id, so a container answers its own container id.
+            if let Some(value) = polylogy_probe::sysfs::text(
+                super::consts::CONTAINER_IDENTITY_PATH,
+            )
+            .await
+                && let Some(container) = value.lines().find_map(|line| {
+                    line.strip_prefix(super::consts::CONTAINER_IDENTITY_FIELD)?
+                        .strip_suffix('"')
+                        .filter(|value| !value.is_empty())
+                })
+            {
+                return container.to_string();
+            }
             if let Some(identity) =
                 polylogy_probe::sysfs::text("/etc/machine-id").await
                 && !identity.trim().is_empty()
@@ -104,8 +120,12 @@ pub(crate) async fn machine_uuid() -> String {
         target_os = "macos" => {
             // The kernel answers the IOPlatformUUID of the host.
             let mut id = [0u8; 16];
-            let wait = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: gethostuuid writes the complete 16-byte uuid_t on success.
+            let wait = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: gethostuuid writes the complete 16-byte uuid_t on
+            // success.
             if unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0
                 && let Some(uuid) = identity::native(&wasm_direct_fs::hex(&id))
             {
@@ -141,7 +161,7 @@ pub fn volume_name(name: &str, mount: &str) -> String {
         return format!("{label} ({mount})");
     }
     if mount.is_empty() || mount == "/host" {
-        return String::from("시스템 볼륨 (/)");
+        return String::from("System volume (/)");
     }
     if name.trim().is_empty() {
         mount.into()

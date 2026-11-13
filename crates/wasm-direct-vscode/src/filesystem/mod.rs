@@ -478,7 +478,7 @@ async fn execute(
                 Err(error)
                     if *error.kind() == ErrorKind::NotFound && create =>
                 {
-                    filesystem.create(&path).await?
+                    filesystem.create(&path, consts::CREATE_MODE).await?
                 }
                 Err(error) => return Err(error),
             }

@@ -559,6 +559,13 @@ impl Session {
                 Ok(())
             }
             .await;
+            #[cfg(feature = "lifecycle-trace")]
+            super::label(alloc::format!(
+                "serving end ended={ended} streams={} workers={}",
+                streams.len(),
+                !workers.is_empty()
+            ))
+            .await;
             closed.await;
             // 교시: "VPN 설정은 컨트롤러 종료나 재부팅 혹은 컨테이너
             // 재시작 시 휘발되도록 보장되어야 한다."
@@ -567,11 +574,15 @@ impl Session {
             if !ended {
                 let _ = sender.close().await;
             }
+            #[cfg(feature = "lifecycle-trace")]
+            super::label("sender closed".into()).await;
             crate::http::shutdown(socket.as_raw_fd());
             let _ = socket.close().await;
             for (_, stream) in streams {
                 stream.close().await;
             }
+            #[cfg(feature = "lifecycle-trace")]
+            super::label("streams closed".into()).await;
             while !ended {
                 match command.as_mut().await {
                     Ok(Command::End) | Err(_) => ended = true,
@@ -579,6 +590,8 @@ impl Session {
                 }
                 command.set(incoming.next().fuse());
             }
+            #[cfg(feature = "lifecycle-trace")]
+            super::label("receive ended".into()).await;
             // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
             // Settle admitted stream replies while their completion pipes
             // finish. Only public Stop/Retire submissions can outlive them.
@@ -593,6 +606,8 @@ impl Session {
                     _ = workers.next().fuse() => {},
                 }
             }
+            #[cfg(feature = "lifecycle-trace")]
+            super::label("workers joined".into()).await;
             // Consume the final FIFO barrier before closing the receiver so
             // every owned frame and the pending receive have settled.
             let finished = queue.send(Command::End);

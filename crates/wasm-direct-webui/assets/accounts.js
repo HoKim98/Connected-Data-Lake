@@ -68,6 +68,9 @@ export class AccountWorkspace {
     const result = await this.json(`/api/auth/invites/${encodeURIComponent(saved.invite)}/token`, "POST", {
       code: query.get("code"), code_verifier: saved.verifier, nonce: saved.nonce,
     });
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
+    // This page hands the refresh token of a fresh sign-in to the local controller.
+    this.fresh = result.access_token;
     return {...result, invite: saved.invite, nonce: saved.nonce};
   }
 
@@ -92,8 +95,10 @@ export class AccountWorkspace {
 
   async link(origin, session) {
     await this.read(origin);
-    if (this.links.some(link => link.provider.providerId === session.provider.providerId && link.user.sub === session.user.sub)) return;
-    await this.json(`${origin}/v1/accounts/links`, "POST", {invite: session.invite, accessToken: session.access_token});
+    if (session.access_token !== this.fresh && this.links.some(link => link.provider.providerId === session.provider.providerId && link.user.sub === session.user.sub)) return;
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
+    // The sign-in hands its refresh token so the controller mints its own peer access tokens.
+    await this.json(`${origin}/v1/accounts/links`, "POST", {invite: session.invite, accessToken: session.access_token, refreshToken: session.refresh_token});
     await this.read(origin);
   }
 

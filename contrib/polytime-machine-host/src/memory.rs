@@ -24,9 +24,9 @@ use ::wasm_direct_core::{
 use crate::{
     Code, State,
     consts::{
-        BELOW, CLASS, FENCE, GUARD, PROT_READ, PROT_WRITE, REG_RIP, REG_RSP,
-        RESERVE, ROOM, SA_ONSTACK, SA_SIGINFO, SIG_DFL, SIG_IGN, SIGBUS,
-        SIGSEGV,
+        BELOW, CLASS, DISCARD, FENCE, GUARD, MADV_DONTNEED, PROT_READ,
+        PROT_WRITE, REG_RIP, REG_RSP, RESERVE, ROOM, SA_ONSTACK, SA_SIGINFO,
+        SIG_DFL, SIG_IGN, SIGBUS, SIGSEGV,
     },
 };
 
@@ -307,6 +307,34 @@ pub(crate) fn fence(bottom: usize, protection: c_int) -> bool {
     let at = ptr::with_exposed_provenance_mut::<c_void>(bottom);
     // SAFETY: the stack of the machine spans its guard pages.
     unsafe { ::libc::mprotect(at, FENCE, protection) == 0 }
+}
+
+/// Writes the low byte of `value` into the `length` bytes from `to` on as
+/// `memset` of the C library, where a fill of zero over `DISCARD` bytes or
+/// more hands each whole page of the host, `BELOW` bytes, of its region back
+/// to the kernel, whose next touch of the page reads zeros, and writes the
+/// bytes around them.
+pub(crate) unsafe extern "C" fn set(
+    to: *mut c_void,
+    value: c_int,
+    length: usize,
+) -> *mut c_void {
+    let start = to.addr().next_multiple_of(BELOW);
+    let end = (to.addr() + length) / BELOW * BELOW;
+    let (head, tail) = (start - to.addr(), to.addr() + length - end);
+    // SAFETY: the native code passes the `length` bytes from `to` on it
+    // writes, in private mappings that hold each page between them whole.
+    unsafe {
+        if value == 0
+            && length >= DISCARD
+            && ::libc::madvise(to.add(head), end - start, MADV_DONTNEED) == 0
+        {
+            ::libc::memset(to, 0, head);
+            ::libc::memset(to.add(end - to.addr()), 0, tail);
+            return to;
+        }
+        ::libc::memset(to, value, length)
+    }
 }
 
 /// Answers the address of the fault action.

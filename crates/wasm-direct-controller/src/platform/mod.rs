@@ -223,6 +223,12 @@ pub async fn hostname() -> Option<String> {
 static STOP: core::sync::atomic::AtomicPtr<core::sync::atomic::AtomicBool> =
     core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// The stop signal reaches the queue of the shutdown interrupt owner.
+#[cfg(all(unix, not(target_os = "macos")))]
+static INTERRUPTS: core::sync::atomic::AtomicI32 =
+    core::sync::atomic::AtomicI32::new(-1);
+
 #[cfg(unix)]
 fn request_stop() {
     let flag = STOP.load(core::sync::atomic::Ordering::Relaxed);
@@ -230,7 +236,29 @@ fn request_stop() {
     if let Some(flag) = unsafe { flag.as_ref() } {
         flag.store(true, core::sync::atomic::Ordering::Release);
     }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let queue = INTERRUPTS.load(core::sync::atomic::Ordering::Acquire);
+        if queue >= 0 {
+            // SAFETY: write is async-signal-safe, and the interrupt owner
+            // keeps the queue open while it publishes the descriptor.
+            unsafe {
+                libc::write(
+                    queue,
+                    consts::INTERRUPT.as_ptr().cast(),
+                    consts::INTERRUPT.len(),
+                );
+            }
+        }
+    }
     crate::http::closing();
+}
+
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+// The interrupt owner publishes its queue for the stop signal handler.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn interrupts(queue: wasm_direct_core::fd::RawFd) {
+    INTERRUPTS.store(queue, core::sync::atomic::Ordering::Release);
 }
 
 #[cfg(target_os = "macos")]

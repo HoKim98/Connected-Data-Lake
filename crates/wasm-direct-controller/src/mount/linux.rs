@@ -7,7 +7,7 @@ use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
     fd::AsRawFd,
-    fs::FileOptions,
+    fs::{File, FileOptions},
     path::PathBuf,
     result::Result,
 };
@@ -15,6 +15,52 @@ use wasm_direct_core::{
 // 교시: "모든 기능은 즉각적으로, 막힘없이, 무제한의 권한으로, 최고의 성능으로,
 // 최고의 디자인으로 동작해야 한다."
 pub(crate) async fn mounted(target: &str) -> Result<bool> {
+    Ok(entry(target).await?.is_some())
+}
+
+// 교시: "파일 마운트, VPN 등 일체는 컨트롤러 종료 시 자동으로 제거되도록
+// 하라."
+// The FUSE control file of the volume ends every request still waiting on
+// its ended driver, and the mount entry leaves the target.
+pub(super) async fn release(target: &str) -> Result<()> {
+    let Some(line) = entry(target).await? else {
+        return Ok(());
+    };
+    let mut fields = line.split_whitespace();
+    let device = fields.nth(2).ok_or(ErrorKind::InvalidData)?;
+    if fields.skip_while(|field| *field != "-").nth(1)
+        != Some(consts::FUSE_KIND)
+    {
+        return Ok(());
+    }
+    let (major, minor) =
+        device.split_once(':').ok_or(ErrorKind::InvalidData)?;
+    let major = major.parse::<u32>().map_err(|_| ErrorKind::InvalidData)?;
+    let minor = minor.parse::<u32>().map_err(|_| ErrorKind::InvalidData)?;
+    let control = format!(
+        "{}/{}/abort",
+        consts::FUSE_CONNECTIONS,
+        (major << consts::MINOR_BITS) | minor
+    );
+    match File::open(
+        &PathBuf::try_from(control.as_str())?,
+        FileOptions::default().write_only(),
+    )
+    .await
+    {
+        Ok(file) => {
+            let written = file.write_to(0, consts::FUSE_ABORT).await;
+            let closed = file.close().await;
+            written?;
+            closed?;
+        }
+        Err(error) if *error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    unmount(target).await
+}
+
+async fn entry(target: &str) -> Result<Option<String>> {
     let file = builtins::fs::open_file(
         &PathBuf::try_from("/proc/self/mountinfo")?,
         FileOptions::default().read_only(),
@@ -31,15 +77,20 @@ pub(crate) async fn mounted(target: &str) -> Result<bool> {
             .replace(' ', "\\040")
             .replace('\t', "\\011")
             .replace('\n', "\\012");
-        Ok::<_, Error>(String::from_utf8(bytes)?.lines().any(|line| {
-            line.split_whitespace().nth(4) == Some(encoded.as_str())
-        }))
+        Ok::<_, Error>(
+            String::from_utf8(bytes)?
+                .lines()
+                .find(|line| {
+                    line.split_whitespace().nth(4) == Some(encoded.as_str())
+                })
+                .map(String::from),
+        )
     }
     .await;
     let closed = file.close().await;
-    let mounted = result?;
+    let entry = result?;
     closed?;
-    Ok(mounted)
+    Ok(entry)
 }
 
 // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root) 혹은
@@ -160,15 +211,35 @@ async fn metadata(target: &str, options: Option<&str>) -> Result<()> {
     )
     .await?;
     wasm_direct_console::io::write(consts::MOUNT_METADATA, entries.as_bytes())
-        .await
+        .await?;
+    // 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야 한다."
+    // The desktop user's GVfs reads the mount metadata at the libmount mode
+    // in a container desktop that starts without it.
+    let file = builtins::fs::open_file(
+        &PathBuf::try_from(consts::MOUNT_METADATA)?,
+        FileOptions::default().read_only(),
+    )
+    .await?;
+    // SAFETY: the descriptor remains open for the native permission update.
+    let result = if unsafe {
+        libc::fchmod(file.as_raw_fd(), consts::MOUNT_METADATA_PERMISSIONS)
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(Error::last_os_error())
+    };
+    result.and(file.close().await)
 }
 
 pub(crate) async fn unmount(target: &str) -> Result<()> {
     let path = CString::new(target).map_err(|_| ErrorKind::InvalidInput)?;
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,
     // OS 의존성이 극도로 높은 경우 외엔 예외는 없다."
+    // 교시: "마운트 해제 등 관리는 모두 이 대시보드에서 할 수 있어야
+    // 한다." The mount leaves the table while a process still waits on it.
     // SAFETY: the Linux mount owner supplies its live terminated mount path.
-    if unsafe { libc::umount2(path.as_ptr(), 0) } != 0 {
+    if unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH) } != 0 {
         return Err(Error::last_os_error());
     }
     metadata(target, None).await

@@ -5,7 +5,7 @@ mod windows;
 
 use crate::task::LocalJoinHandle;
 use alloc::collections::BTreeMap;
-#[cfg(windows)]
+#[cfg(any(all(unix, not(target_os = "macos")), windows))]
 use wasm_direct_core::futures::{self, FutureExt};
 use wasm_direct_core::{
     builtins,
@@ -38,6 +38,7 @@ pub(crate) struct Watch {
     owner: Signal,
     key: RawFd,
     stopped: TypedRx<bool>,
+    released: core::sync::atomic::AtomicBool,
 }
 
 impl Watch {
@@ -51,11 +52,25 @@ impl Watch {
         windows::ready(self.stopped.as_raw_fd())
     }
 
-    pub async fn close(self) -> Result<()> {
-        let removed = self
-            .owner
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
+    // 예외는 없다."
+    // The owner closes the watched end once, so a submitted wait completes at
+    // that end and its caller settles it before the receiving end closes.
+    pub async fn release(&self) -> Result<()> {
+        if self
+            .released
+            .swap(true, core::sync::atomic::Ordering::AcqRel)
+        {
+            return Ok(());
+        }
+        self.owner
             .submit(|reply| Command::Unwatch(self.key, reply))
-            .await;
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn close(self) -> Result<()> {
+        let removed = self.release().await;
         let closed = self.stopped.close().await;
         removed?;
         closed
@@ -90,8 +105,19 @@ impl Signal {
     ) -> Result<bool> {
         let commands = self.commands.ok_or(ErrorKind::NotConnected)?;
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+        #[cfg(feature = "lifecycle-trace")]
+        label(alloc::format!(
+            "submit {} to {}",
+            reply.rx.as_raw_fd(),
+            commands.as_raw_fd()
+        ))
+        .await;
         let answer = match commands.send(command(reply.tx)).await {
-            Ok(()) => crate::task::receive(&reply.rx).await,
+            Ok(()) => {
+                #[cfg(feature = "lifecycle-trace")]
+                label(alloc::format!("sent {}", reply.rx.as_raw_fd())).await;
+                crate::task::receive(&reply.rx).await
+            }
             Err(error) => Err(error),
         };
         let closed = reply.rx.close().await;
@@ -148,6 +174,7 @@ impl Signal {
             owner: self.clone(),
             key,
             stopped: pipe.rx,
+            released: core::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -264,6 +291,127 @@ impl Deadline {
     }
 }
 
+// 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
+// 없으면 스케줄러가 CPU를 할당하지 않고"
+// A Unix stop signal reaches this owner's queue, and the owner submits the
+// stop request, so every stop watch of the resident completes at the signal.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) struct Interrupt {
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // A nonempty message keeps completion pending until the owner sends it.
+    finished: TypedTx<bool, RawFd>,
+    completed: TypedRx<Result<()>>,
+    work: LocalJoinHandle<Result<()>>,
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl Interrupt {
+    pub(crate) async fn open(signal: &Signal) -> Result<Self> {
+        let signal = signal.clone();
+        let completed = builtins::pipe::pipe2(consts::REPLIES).await?;
+        let queue = builtins::pipe::pipe2::<bool>(consts::REPLIES).await?;
+        // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+        // The stop signal, the stop watch and completion reach this owner.
+        let (finished, work) =
+            crate::task::owner(consts::REPLIES, move |done| async move {
+                crate::platform::interrupts(queue.tx.as_raw_fd());
+                let mut interrupt = alloc::vec::Vec::<u8>::new();
+                let received = builtins::pipe::read(
+                    queue.rx.as_raw_fd(),
+                    &mut interrupt,
+                    consts::INTERRUPT_BYTES,
+                    false,
+                )
+                .fuse();
+                futures::pin_mut!(received);
+                let answer = async {
+                    let watch = signal.watch().await?;
+                    let finished = done.rx.next().fuse();
+                    futures::pin_mut!(finished);
+                    let interrupted = {
+                        let stopped = watch.wait().fuse();
+                        futures::pin_mut!(stopped);
+                        let interrupted = signal
+                            .load(core::sync::atomic::Ordering::Acquire)
+                            || futures::select! {
+                                result = received => result.is_ok(),
+                                _ = stopped => false,
+                                _ = finished => false,
+                            };
+                        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를
+                        // 통해서만 가능하고, 예외는 없다."
+                        // Settle the submitted stop wait before releasing its
+                        // descriptor.
+                        if !futures::future::FusedFuture::is_terminated(
+                            &stopped,
+                        ) && watch.release().await.is_ok()
+                        {
+                            let _ = stopped.await;
+                        }
+                        interrupted
+                    };
+                    let requested = if interrupted {
+                        signal.request().await.map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    let unwatched = watch.close().await;
+                    let finished =
+                        if futures::future::FusedFuture::is_terminated(
+                            &finished,
+                        ) {
+                            Ok(())
+                        } else {
+                            finished.await.map(|_| ())
+                        };
+                    requested.and(unwatched).and(finished)
+                }
+                .await;
+                crate::platform::interrupts(-1);
+                let signals = queue.tx.close().await;
+                // Settle the submitted interrupt read before releasing its
+                // descriptor.
+                if !futures::future::FusedFuture::is_terminated(&received) {
+                    let _ = received.await;
+                }
+                let interrupts = queue.rx.close().await;
+                let read = done.rx.close().await;
+                let write = done.tx.close().await;
+                let answer = answer.and(interrupts).and(signals);
+                let sent = completed.tx.send(answer.and(read).and(write)).await;
+                let closed = completed.tx.close().await;
+                sent.and(closed)
+            })
+            .await?;
+        Ok(Self {
+            finished,
+            completed: completed.rx,
+            work,
+        })
+    }
+
+    pub(crate) async fn close(self) -> Result<()> {
+        let sent = self.finished.send(true).await;
+        let answer = self.completed.next().await;
+        let closed = self.completed.close().await;
+        let joined = self.work.busy_join().await;
+        sent.and(answer?).and(closed).and(joined)
+    }
+}
+
+// 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."
+#[cfg(feature = "lifecycle-trace")]
+async fn label(stage: alloc::string::String) {
+    let message = alloc::format!("shutdown owner: {stage}\n");
+    let _ = builtins::pipe::write(
+        message.as_bytes(),
+        consts::STDERR,
+        message.len() as u64,
+        false,
+    )
+    .await;
+}
+
 async fn complete(reply: TypedTx<bool>, value: bool) {
     let _ = reply.send(value).await;
     let _ = reply.close().await;
@@ -271,58 +419,62 @@ async fn complete(reply: TypedTx<bool>, value: bool) {
 
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut stopped = false;
-    let mut retiring = crate::task::Retiring::new();
     let mut watchers = BTreeMap::<RawFd, TypedTx<bool>>::new();
+    #[cfg(feature = "lifecycle-trace")]
+    label(alloc::format!(
+        "queue rx {} tx {}",
+        commands.rx.as_raw_fd(),
+        commands.tx.as_raw_fd()
+    ))
+    .await;
     let result = async {
         loop {
-            retiring.reap().await;
-            match commands.rx.next().await? {
+            #[cfg(feature = "lifecycle-trace")]
+            label(alloc::format!("next watchers {}", watchers.len())).await;
+            let command = commands.rx.next().await?;
+            #[cfg(feature = "lifecycle-trace")]
+            label(alloc::format!(
+                "{} watchers {}",
+                match &command {
+                    Command::Read(_) => "read",
+                    Command::Request(_) => "request",
+                    Command::Watch(..) => "watch",
+                    Command::Unwatch(..) => "unwatch",
+                    Command::Close(_) => "close",
+                },
+                watchers.len()
+            ))
+            .await;
+            match command {
                 Command::Read(reply) => {
                     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를
                     // 구성해 처리해야 한다."
-                    // A caller's completion owns its own write and close;
-                    // lifecycle admission continues on the stop owner's SQ.
-                    retiring.push(async move {
-                        complete(reply, stopped).await;
-                        Ok(())
-                    });
+                    // The owner writes and closes each one-shot CQ itself
+                    // before it receives its next SQ.
+                    complete(reply, stopped).await;
                 }
                 Command::Request(reply) => {
                     let previous = core::mem::replace(&mut stopped, true);
-                    let watched = core::mem::take(&mut watchers);
-                    retiring.push(async move {
-                        for (_, watched) in watched {
-                            complete(watched, true).await;
-                        }
-                        if let Some(reply) = reply {
-                            complete(reply, previous).await;
-                        }
-                        Ok(())
-                    });
+                    for (_, watched) in core::mem::take(&mut watchers) {
+                        complete(watched, true).await;
+                    }
+                    if let Some(reply) = reply {
+                        complete(reply, previous).await;
+                    }
                 }
                 Command::Watch(key, watched, reply) => {
                     if stopped {
-                        retiring.push(async move {
-                            complete(watched, true).await;
-                            Ok(())
-                        });
+                        complete(watched, true).await;
                     } else {
                         watchers.insert(key, watched);
                     }
-                    retiring.push(async move {
-                        complete(reply, true).await;
-                        Ok(())
-                    });
+                    complete(reply, true).await;
                 }
                 Command::Unwatch(key, reply) => {
-                    let watched = watchers.remove(&key);
-                    retiring.push(async move {
-                        if let Some(watched) = watched {
-                            let _ = watched.close().await;
-                        }
-                        complete(reply, true).await;
-                        Ok(())
-                    });
+                    if let Some(watched) = watchers.remove(&key) {
+                        let _ = watched.close().await;
+                    }
+                    complete(reply, true).await;
                 }
                 Command::Close(reply) => {
                     for (_, watched) in core::mem::take(&mut watchers) {
@@ -335,8 +487,13 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
         }
     }
     .await;
-    let retired = retiring.close().await;
+    #[cfg(feature = "lifecycle-trace")]
+    label(alloc::format!(
+        "exit {result:?} watchers {}",
+        watchers.len()
+    ))
+    .await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    result.and(retired).and(read).and(write)
+    result.and(read).and(write)
 }

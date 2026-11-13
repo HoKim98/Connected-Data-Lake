@@ -4,6 +4,11 @@ use core::time::Duration;
 
 pub(super) const REPLY_DEPTH: i32 = 1;
 pub(super) const REQUEST_DEPTH: i32 = 64;
+// 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
+// 검증해야 하며"
+// A file created from a Windows drive opens for every reader of its serving
+// machine.
+pub(super) const CREATE_MODE: u32 = 0o644;
 pub(super) const OWNER_THREADS: usize = 1;
 pub(super) const FIRST_FILE: u64 = 1;
 pub(super) const FILE_INCREMENT: u64 = 1;

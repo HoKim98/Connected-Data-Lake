@@ -19,7 +19,9 @@ export class DesktopSession {
     const failed=error=>{if(generation===this.generation&&!this.closed)this.fail(error);};
     try {
     if(!('VideoDecoder' in window))throw Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false});
-    if(options.audio){this.audioContext=new AudioContext({latencyHint:'interactive',sampleRate:48000});await this.audioContext.resume();this.nextAudio=0;}
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
+    // Audio plays from the page activation; the picture starts at once.
+    if(options.audio){this.audioContext=new AudioContext({latencyHint:'interactive',sampleRate:48000});this.audioContext.resume();this.nextAudio=0;}
     if(this.closed||generation!==this.generation)return;
     // A lost HTTP reply must resume the same durable request. A new capture
     // gets a new identifier only after that request has returned its session.
@@ -35,7 +37,6 @@ export class DesktopSession {
     if(session.closed){failed(Error('desktop-session-refresh'));return;}
     this.session=session.session;
     const ws=this.socket=new WebSocket(session.url);ws.binaryType='arraybuffer';
-    this.connectTimer=setTimeout(()=>failed(Error('Check the device screen connection.')),30000);
     ws.onopen=()=>{
       if(this.closed||generation!==this.generation)return;
       try{
@@ -110,7 +111,7 @@ export class DesktopSession {
   }
   connected(){
     if(!this.closed&&!this.displayed&&this.frameCount){
-      this.displayed=true;this.failures=0;this.sample={time:performance.now(),frames:this.frameCount,bytes:this.bytes};clearTimeout(this.connectTimer);this.onState({state:'connected',...this.ready});
+      this.displayed=true;this.failures=0;this.sample={time:performance.now(),frames:this.frameCount,bytes:this.bytes};this.onState({state:'connected',...this.ready});
     }
   }
   async configureVideo(bytes){
@@ -500,7 +501,7 @@ export class DesktopSession {
     if(pending)this.closing=Promise.allSettled([this.closing,pending.work]);
   }
   closeTransport(){
-    ++this.generation;clearTimeout(this.connectTimer);clearInterval(this.ping);clearInterval(this.clipboardTimer);clearTimeout(this.pasteTimer);
+    ++this.generation;clearInterval(this.ping);clearInterval(this.clipboardTimer);clearTimeout(this.pasteTimer);
     this.abort?.abort();this.abort=null;
     try{this.release();}catch{this.down.clear();this.buttons.clear();this.pointer=null;}
     this.unlockPointer();this.clipboard=null;

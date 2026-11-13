@@ -1,10 +1,10 @@
 //! The resident reads one small JSON configuration and the installed catalog.
+mod consts;
 mod owner;
 pub use owner::Owner;
 #[cfg(all(unix, feature = "lifecycle"))]
 pub mod package;
 
-use crate::consts;
 #[cfg(windows)]
 use alloc::string::ToString;
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
@@ -92,28 +92,28 @@ pub async fn load(path: &Path) -> Result<Loaded> {
             let Some(package) = &package else {
                 return Err(error);
             };
-            if &*package.state.join(consts::CONFIG) != path {
+            if &*package.state.join(crate::consts::CONFIG) != path {
                 return Err(error);
             }
             read(&package.template()).await?
         }
         Err(error) => return Err(error),
     };
-    if bytes.len() > consts::CONFIG_BYTES {
+    if bytes.len() > crate::consts::CONFIG_BYTES {
         bail!(InvalidData, "controller configuration exceeds 4 KiB");
     }
     let document: Document = serde_json::from_slice(&bytes)?;
     let mut fields = document.options;
     let update_secs = fields
-        .remove(consts::CONFIG_UPDATE_INTERVAL)
+        .remove(crate::consts::CONFIG_UPDATE_INTERVAL)
         .map(serde_json::from_value)
         .transpose()?
-        .unwrap_or(consts::UPDATE_SECONDS);
+        .unwrap_or(crate::consts::UPDATE_SECONDS);
     if update_secs == 0 {
         bail!(InvalidInput, "updateIntervalSeconds must be positive");
     }
     let logging: crate::platform::DiagnosticOptions = fields
-        .remove(consts::CONFIG_LOGGING)
+        .remove(crate::consts::CONFIG_LOGGING)
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
@@ -130,14 +130,15 @@ pub async fn load(path: &Path) -> Result<Loaded> {
                 .ok_or(ErrorKind::InvalidData)?;
             installation.state = package.state.to_string();
             installation.bin = package.installation.to_string();
-            config.data_root = package.state.join(consts::DATA).to_string();
+            config.data_root =
+                package.state.join(crate::consts::DATA).to_string();
         }
         let installation = config
             .controller_installation
             .as_ref()
             .ok_or(ErrorKind::InvalidData)?;
         let manifest = PathBuf::try_from(installation.bin.replace('\\', "/"))?
-            .join(consts::CONFIG_MANIFEST);
+            .join(crate::consts::CONFIG_MANIFEST);
         config.drivers = serde_json::from_slice(&fs::read(&manifest).await?)?;
         config
     };
@@ -161,7 +162,7 @@ pub(crate) async fn initialize(path: &Path) -> Result<()> {
             else {
                 return Err(error);
             };
-            if &*package.state.join(consts::CONFIG) != path {
+            if &*package.state.join(crate::consts::CONFIG) != path {
                 return Err(error);
             }
             let bytes = read(&package.template()).await?;
@@ -187,7 +188,7 @@ pub(crate) async fn change<T>(
         return Ok(result);
     }
     let mut bytes = serde_json::to_vec(&document)?;
-    if bytes.len() > consts::CONFIG_BYTES {
+    if bytes.len() > crate::consts::CONFIG_BYTES {
         bail!(InvalidData, "controller configuration exceeds 4 KiB");
     }
     bytes.resize(bytes.len().max(stored.len()), b' ');
@@ -236,12 +237,12 @@ pub(crate) async fn identity(path: &Path) -> Result<crate::relay::Identity> {
 pub(crate) async fn read(path: &Path) -> Result<Vec<u8>> {
     let file = File::open(path, FileOptions::default().read_only()).await?;
     let result = async {
-        if file.metadata.size > consts::CONFIG_BYTES as u64 {
+        if file.metadata.size > crate::consts::CONFIG_BYTES as u64 {
             bail!(InvalidData, "controller configuration exceeds 4 KiB");
         }
-        let mut bytes = Vec::with_capacity(consts::CONFIG_BYTES + 1);
+        let mut bytes = Vec::with_capacity(crate::consts::CONFIG_BYTES + 1);
         loop {
-            let remaining = consts::CONFIG_BYTES + 1 - bytes.len();
+            let remaining = crate::consts::CONFIG_BYTES + 1 - bytes.len();
             let count = builtins::pipe::pread(
                 file.as_raw_fd(),
                 bytes.len() as i64,
@@ -250,7 +251,7 @@ pub(crate) async fn read(path: &Path) -> Result<Vec<u8>> {
                 false,
             )
             .await?;
-            if bytes.len() > consts::CONFIG_BYTES {
+            if bytes.len() > crate::consts::CONFIG_BYTES {
                 bail!(InvalidData, "controller configuration exceeds 4 KiB");
             }
             if count == 0 {

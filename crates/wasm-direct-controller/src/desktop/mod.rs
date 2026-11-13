@@ -318,6 +318,41 @@ async fn process(
                     .chain(args.iter().cloned())
                     .collect::<Vec<_>>()
                 }}
+                target_os = "linux" => {{
+                    // 교시: "DGX Spark 37 등을 포함해 모든 타입과 아키텍처의
+                    // 운영체계가 모두 하나의 계정에 연결되어 네트워크,
+                    // 가상사설망, 파일시스템, 원격데스크톱 등이 동작해야 한다."
+                    // A system service inherits no DISPLAY, so the capture
+                    // takes the display and the Xauthority file of the X
+                    // server the seat runs.
+                    let seat = match settings.environment.display {
+                        Some(_) => None,
+                        None => settings.environment.x11().await?,
+                    };
+                    seat.into_iter()
+                        .flat_map(|display| {
+                            [
+                                String::from(consts::ENV),
+                                format!(
+                                    "{}={}",
+                                    crate::consts::ENV_DISPLAY,
+                                    display.name.text,
+                                ),
+                            ]
+                            .into_iter()
+                            .chain(
+                                display.xauthority.map(|path| {
+                                    format!(
+                                        "{}={path}",
+                                        crate::consts::ENV_XAUTHORITY,
+                                    )
+                                }),
+                            )
+                        })
+                        .chain(core::iter::once(String::from(program)))
+                        .chain(args.iter().cloned())
+                        .collect::<Vec<_>>()
+                }}
                 _ => core::iter::once(String::from(program))
                     .chain(args.iter().cloned())
                     .collect::<Vec<_>>(),
@@ -377,8 +412,23 @@ async fn start_video(
                 .cloned(),
         );
     }
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든
+    // 권한을 가져야 한다고 했을텐데?"
+    // macOS grants screen capture to a capture process started after the
+    // grant, so every macOS candidate keeps the start limit and the viewer's
+    // next session starts a fresh capture process. Elsewhere the hardware
+    // candidates keep the start limit, and the first software candidate keeps
+    // its first frame however slow the processor encodes it.
+    let last = cfg_select! {
+        target_os = "macos" => encoders.len(),
+        _ => encoders
+            .iter()
+            .position(|encoder| !encoder.gpu)
+            .unwrap_or(encoders.len() - 1),
+    };
     let mut failure = ErrorKind::NotFound.into();
-    for encoder in encoders {
+    for (index, encoder) in encoders.into_iter().enumerate() {
         if stopping(settings, stop).await? {
             return Ok(None);
         }
@@ -444,8 +494,13 @@ async fn start_video(
                         encoder_name
                     ));
                 }
-                if crate::tool::now_ms().await.saturating_sub(started)
-                    >= consts::ENCODER_START_MILLISECONDS
+                // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고"
+                // The start limit hands the session to the next candidate.
+                // Candidates from `last` keep their first frame until stop or
+                // exit.
+                if index < last
+                    && crate::tool::now_ms().await.saturating_sub(started)
+                        >= consts::ENCODER_START_MILLISECONDS
                 {
                     return Err(ErrorKind::TimedOut.into());
                 }
@@ -913,7 +968,8 @@ async fn run(
     start: &Start,
     stop: control::Signal,
     relay: &http::Sessions,
-    #[cfg(any(target_os = "macos", windows))] capabilities: &Capabilities,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    capabilities: &Capabilities,
     #[cfg(target_os = "macos")] sessions: &sessions::Sessions,
 ) -> Result<()> {
     let path = format!("desktop/{}/state.yaml", start.session);
@@ -932,7 +988,7 @@ async fn run(
         // and viewer input cross one pipe2 queue per direction.
         let agent = relay.agent(&start.session).await?;
         let result = stream(settings, owner, start, stop, &agent, &mut stage,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             capabilities,
             #[cfg(target_os = "macos")]
             sessions,
@@ -961,7 +1017,8 @@ async fn stream(
     stop: control::Signal,
     agent: &http::Agent,
     stage: &mut &'static str,
-    #[cfg(any(target_os = "macos", windows))] cap: &Capabilities,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    cap: &Capabilities,
     #[cfg(target_os = "macos")] sessions: &sessions::Sessions,
 ) -> Result<()> {
     if stopping(settings, &stop).await? {
@@ -971,13 +1028,13 @@ async fn stream(
     let (timing, timing_work) = trace::Trace::open().await?;
     let result = async {
     // 교시: "모든 클릭 행위가 0.1초 안에 반응해야 한다고 했을텐데?"
-    // Windows and macOS capture use the catalog already owned by the desktop
-    // task.
+    // Windows, Linux and macOS capture use the catalog already owned by the
+    // desktop task.
     cfg_select! {
         windows => {
             gstreamer::check_desktop()?;
         }
-        target_os = "macos" => {}
+        any(target_os = "linux", target_os = "macos") => {}
         _ => {
             let cap = capture::capabilities(&settings).await;
         }
@@ -988,14 +1045,14 @@ async fn stream(
         return Ok(());
     }
     cfg_select! {
-        any(target_os = "macos", windows) => {}
+        any(target_os = "linux", target_os = "macos", windows) => {}
         _ => {
-            let cap = cap?;
+            let cap = &cap?;
         }
     }
     *stage = "encoder";
     let encoder =
-        capture::select_encoder(&settings, &cap, &start.options).await;
+        capture::select_encoder(&settings, cap, &start.options).await;
     if stopping(settings, &stop).await? {
         return Ok(());
     }
@@ -1075,6 +1132,8 @@ async fn stream(
                 port,
                 &format!("{}-audio", start.session),
                 &stop,
+                #[cfg(target_os = "macos")]
+                sessions,
             )
             .await?;
             if audio_process.is_none() {
@@ -1290,9 +1349,21 @@ async fn stream(
                 Ok::<bool, wasm_direct_core::error::Error>(false)
             }.fuse();
             let watch = async {
+                // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
+                // 연결되어있어야 한다."
+                // The create requester claims the viewer side within its
+                // window; a requester that left before the claim ends the
+                // capture through its session owner.
+                let mut claim = consts::VIEWER_CLAIM_SECONDS * 1000 / consts::WATCH_TICK_MS;
                 loop {
                     if stopping(settings, &stop).await? {
                         return Ok(());
+                    }
+                    if claim > 0 {
+                        claim -= 1;
+                        if claim == 0 && !agent.viewed().await? {
+                            bail!(TimedOut, "desktop viewer left before its claim");
+                        }
                     }
                     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
                     // 일체 연결이 끊기지 않게 하는 것을 포함한다."

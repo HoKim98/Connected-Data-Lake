@@ -2,6 +2,7 @@
 
 use crate::{
     Parameters,
+    consts::{HANDOFF_ACK, HANDOFF_READY, HANDOFF_REQUEST},
     nvme::Namespace,
     wire::{Command, Completion, MAX_DATA, MAX_MESSAGE, Submission},
 };
@@ -41,6 +42,8 @@ struct Queue {
     head: u16,
     phase: bool,
     running: bool,
+    pausing: bool,
+    drained: bool,
     error: Option<Error>,
     space: Vec<Waker>,
     available: Option<Waker>,
@@ -82,6 +85,8 @@ impl Client {
                 head: 0,
                 phase: true,
                 running: false,
+                pausing: false,
+                drained: false,
                 error: None,
                 space: Vec::new(),
                 available: None,
@@ -222,7 +227,7 @@ impl Client {
     }
 
     fn complete(&self, completion: Completion) -> Result<()> {
-        let (pending, space) = {
+        let (pending, space, available) = {
             let mut queue = self.queue.borrow_mut();
             let entry = completion.entry;
             // The phase transition follows core's NVMe ring completion head.
@@ -245,16 +250,24 @@ impl Client {
                 .ok_or(ErrorKind::InvalidData)?;
             queue.head = (queue.head + 1) % queue.parameters.depth;
             queue.phase ^= queue.head == 0;
-            (pending, mem::take(&mut queue.space))
+            // A paused queue sends its drained answer after this CQ.
+            let available = if queue.pausing {
+                queue.available.take()
+            } else {
+                None
+            };
+            (pending, mem::take(&mut queue.space), available)
         };
         let _ = pending.result.send(Ok(completion));
-        for waker in space {
+        for waker in space.into_iter().chain(available) {
             waker.wake();
         }
         Ok(())
     }
 
     /// Drives both directions without waiting for earlier CIDs to complete.
+    /// Returns once the serving controller retains this queue for its
+    /// successor; the caller then runs it on the successor's connection.
     pub async fn run(
         &self,
         receiver: &mut Receiver<'_>,
@@ -273,26 +286,48 @@ impl Client {
         struct Active<'a>(&'a Client);
         impl Drop for Active<'_> {
             fn drop(&mut self) {
-                self.0.close();
+                if self.0.queue.borrow().running {
+                    self.0.close();
+                }
             }
         }
         let _active = Active(self);
         let send = async {
             loop {
-                let bytes = poll_fn(|cx| {
+                let (text, bytes) = poll_fn(|cx| {
                     let mut queue = self.queue.borrow_mut();
                     if let Some(error) = &queue.error {
                         return Poll::Ready(Err(error.clone()));
                     }
-                    if let Some((cid, bytes)) = queue.submissions.pop_front() {
+                    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                    // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                    // Only an acknowledged handoff reconnects a queue. No
+                    // submitted write is replayed: every sent CQ arrives
+                    // before the driver acknowledges the pause.
+                    if queue.pausing {
+                        if !queue.drained
+                            && !queue
+                                .pending
+                                .values()
+                                .any(|pending| pending.sent)
+                        {
+                            queue.drained = true;
+                            return Poll::Ready(Ok((
+                                true,
+                                HANDOFF_ACK.to_vec(),
+                            )));
+                        }
+                    } else if let Some((cid, bytes)) =
+                        queue.submissions.pop_front()
+                    {
                         queue.pending.get_mut(&cid).unwrap().sent = true;
-                        return Poll::Ready(Ok(bytes));
+                        return Poll::Ready(Ok((false, bytes)));
                     }
                     queue.available = Some(cx.waker().clone());
                     Poll::Pending
                 })
                 .await?;
-                sender.send(false, &bytes).await?;
+                sender.send(text, &bytes).await?;
                 yield_now().await;
             }
             #[allow(unreachable_code)]
@@ -305,6 +340,21 @@ impl Client {
                     .await?
                     .ok_or(ErrorKind::UnexpectedEof)?;
                 if message.text {
+                    let mut queue = self.queue.borrow_mut();
+                    if message.bytes == HANDOFF_REQUEST {
+                        // The queue keeps its CIDs paused until the
+                        // successor serves this queue.
+                        queue.pausing = true;
+                        let available = queue.available.take();
+                        drop(queue);
+                        if let Some(waker) = available {
+                            waker.wake();
+                        }
+                        continue;
+                    }
+                    if queue.drained && message.bytes == HANDOFF_READY {
+                        break Ok(());
+                    }
                     bail!(
                         InvalidData,
                         "filesystem queues require binary completions"
@@ -337,8 +387,17 @@ impl Client {
         let result = match select(pin!(transfer), pin!(stopping)).await {
             Either::Left((answer, _)) | Either::Right((answer, _)) => answer,
         };
-        if let Err(error) = &result {
-            self.fail(error.clone());
+        match &result {
+            Ok(()) => {
+                // The successor's queue starts at its first SQ slot.
+                let mut queue = self.queue.borrow_mut();
+                queue.head = 0;
+                queue.phase = true;
+                queue.running = false;
+                queue.pausing = false;
+                queue.drained = false;
+            }
+            Err(error) => self.fail(error.clone()),
         }
         result
     }
