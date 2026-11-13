@@ -11,7 +11,10 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::{
-    array::from_fn, f64::consts::PI, mem::offset_of, slice::from_ref,
+    array::from_fn,
+    f64::consts::{FRAC_1_SQRT_2, PI},
+    mem::offset_of,
+    slice::from_ref,
     str::FromStr,
 };
 
@@ -33,9 +36,10 @@ use ::wasm_direct_core::{error::bail, primitive::ShortPrimitive};
 use crate::{
     consts::{
         ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUNDS,
-        EXPONENTIAL, FAR, GLOBALS, HINT, INVERSE_PI, LANES, LINE, METADATA,
-        NAME, NAMESPACE, NARROW, NARROWEST, NATIVE, PACKED, PANEL, REACH, ROWS,
-        RUNS, SELF, SERIES, SHORT, SINE, WAVE, WAVES, WIDE,
+        EXPONENTIAL, FAR, GLOBALS, HINT, INVERSE_PI, LANES, LINE, LOGARITHM,
+        METADATA, NAME, NAMESPACE, NARROW, NARROWEST, NATIVE, PACKED, PANEL,
+        POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SHORT, SINE, WAVE,
+        WAVES, WIDE,
     },
     width,
 };
@@ -57,7 +61,9 @@ use crate::{
 /// products, dot products and sums of the matrix set the machine accelerates,
 /// which it writes as internal copies of vector code, and of the math set,
 /// which it writes as internal copies of their bodies, the binary32
-/// exponential, sine and cosine as code over binary32 values.
+/// exponential, sine and cosine as code over binary32 values and the binary32
+/// power as binary64 code over binary32 values, and keeps every variant of a
+/// function the vectorizer of LLVM calls.
 pub(crate) fn write(
     program: &Program,
     native: Option<Spelling<'_>>,
@@ -116,6 +122,7 @@ pub(crate) fn write(
                     math::Name::ExpF32
                         | math::Name::SinF32
                         | math::Name::CosF32
+                        | math::Name::PowF32
                 )
             ),
             product.and_then(self::product).is_some(),
@@ -167,6 +174,15 @@ pub(crate) fn write(
             &format!("@table = internal constant [{count} x ptr] [{table}]\n");
     }
     writer.rows.iter().for_each(|row| out += row);
+    if !writer.used.is_empty() {
+        let used: Vec<_> = writer.used.iter().cloned().collect();
+        out += &format!(
+            "@llvm.compiler.used = appending global [{} x ptr] [{}], \
+             section \"llvm.metadata\"\n",
+            used.len(),
+            used.join(", ")
+        );
+    }
     Ok(out + NATIVE + METADATA)
 }
 
@@ -201,9 +217,9 @@ struct Writer<'p> {
     /// or a product, a dot product or a sum of the matrix set the machine
     /// accelerates, which every caller holds an internal copy of.
     sets: Vec<bool>,
-    /// Whether each record calls the binary32 exponential, sine or cosine of
-    /// the math set the machine accelerates and zero products of the matrix
-    /// set, which LLVM writes in vectors of 512 bits.
+    /// Whether each record calls the binary32 exponential, sine, cosine or
+    /// power of the math set the machine accelerates and zero products of the
+    /// matrix set, which LLVM writes in vectors of 512 bits.
     widest: Vec<bool>,
     /// Whether the hardware of the machine traps every access of the program
     /// past the end of linear memory inside `REACH` bytes.
@@ -231,6 +247,9 @@ struct Writer<'p> {
     /// The declaration of each row the program calls, and the function each
     /// long dot product or sum of the matrix set calls.
     rows: BTreeSet<String>,
+    /// The variants of functions the vectorizer of LLVM calls, which the
+    /// module keeps.
+    used: BTreeSet<String>,
 }
 
 impl Writer<'_> {
@@ -266,6 +285,8 @@ impl Writer<'_> {
         let leaf = leaf || (exp && self.exponential(record));
         let leaf =
             leaf || function.is_some_and(|it| self.trigonometric(it, record));
+        let pow = function == Some(math::Name::PowF32);
+        let leaf = leaf || (pow && self.power(record));
         let engine = engine && (leaf || (spelled.is_none() && !math));
         if engine && !leaf {
             self.extend(k, record);
@@ -1290,7 +1311,58 @@ impl Writer<'_> {
             variants.join(","),
         );
         self.open = false;
-        self.rows.insert(self::reduction());
+        self.rows.insert(self::reduction(&mut self.used));
+        true
+    }
+
+    /// Writes the body of the record of the binary32 power of the math set as
+    /// binary64 code over binary32 values, and answers whether the record
+    /// takes two binary32 values and answers one, whose record otherwise runs
+    /// its body: an exponent of zero and a base of one answer one at once,
+    /// [`self::exponent`] answers `2^E`, `E = y · log2(x)`, and a base below
+    /// zero, infinite or NaN, an infinite or NaN exponent and `|E|` of
+    /// `POWERS[1]` or more the function [`self::special`] writes, which a
+    /// loop the vectorizer of LLVM writes in vectors calls for the lanes that
+    /// hold one.
+    fn power(&mut self, record: &Record) -> bool {
+        let (p, results) = (&record.parameters[..], &record.results[..]);
+        let binary32 = p.iter().all(|it| it.ty == Type::F32);
+        if p.len() != 2 || !binary32 || results != [Type::F32] {
+            return false;
+        }
+        let [x, y] = [p[0], p[1]].map(|it| self.get(it));
+        let variants = WAVES.map(|n| format!("_ZGV_LLVM_M{n}vv_p(p.{n})"));
+        let infinity = f32::INFINITY.to_bits();
+        self.text += &format!(
+            "  br label %pa0\npa0:\n  \
+             %py0 = fcmp oeq float {y}, 0.0\n  \
+             %px1 = fcmp oeq float {x}, 1.0\n  \
+             %pone = or i1 %py0, %px1\n  \
+             br i1 %pone, label %pj, label %pf\npf:\n{}  \
+             %pEb = bitcast double %pEn to i64\n  \
+             %pEa = and i64 %pEb, {}\n  \
+             %pin = icmp ult i64 %pEa, {}\n  \
+             %pxb = bitcast float {x} to i32\n  \
+             %pxin = icmp ult i32 %pxb, {infinity}\n  \
+             %pyb = bitcast float {y} to i32\n  \
+             %pya = and i32 %pyb, {}\n  \
+             %pyin = icmp ult i32 %pya, {infinity}\n  \
+             %pc0 = and i1 %pxin, %pyin\n  \
+             %pc = and i1 %pc0, %pin\n  \
+             br i1 %pc, label %pj, label %pl\npl:\n  \
+             %pv = call float @p(float {x}, float {y}) \
+             \"vector-function-abi-variant\"=\"{}\"\n  \
+             br label %pj\npj:\n  \
+             %pw = phi float [ 1.0, %pa0 ], [ %pz, %pf ], [ %pv, %pl ]\n  \
+             ret float %pw\n",
+            self::exponent(&x, &y, false),
+            i64::MAX,
+            POWERS[1].to_bits(),
+            i32::MAX,
+            variants.join(","),
+        );
+        self.open = false;
+        self.rows.insert(self::special(&mut self.used));
         true
     }
 
@@ -2864,9 +2936,10 @@ fn constant(value: Value) -> String {
     }
 }
 
-/// Answers the binary32 `value` in the hexadecimal spelling of LLVM.
-fn hex(value: f32) -> String {
-    format!("0x{:016X}", f64::from(value).to_bits())
+/// Answers the binary32 or binary64 `value` in the hexadecimal spelling of
+/// LLVM.
+fn hex(value: impl Into<f64>) -> String {
+    format!("0x{:016X}", value.into().to_bits())
 }
 
 /// Answers the lines that sum the series `SINE` of `sin(%qr)` in the order of
@@ -2901,16 +2974,13 @@ fn series(x: &str, cosine: bool) -> String {
 /// of `|x|` reaches on, times the significand of `|x|`, hold `|x| / π`
 /// modulo 2, for the cosine plus `1/2`, with 95 bits below its point; its
 /// nearest whole number `n` and the rest `f` take `r = f · π`, and
-/// [`self::series`] answers from `r`, infinity and NaN answering NaN. Each
-/// function `@t<c>.<lanes>`, the variant of `@t<c>` the vectorizer of LLVM
-/// calls over vectors of `WAVES` lanes under a mask, calls `@t<c>` on each
-/// lane where the mask holds a lane, and joins its caller.
-fn reduction() -> String {
+/// [`self::series`] answers from `r`, infinity and NaN answering NaN, each
+/// with the variants [`self::variants`] writes into `used`.
+fn reduction(used: &mut BTreeSet<String>) -> String {
     let [w0, w1, w2, w3] = INVERSE_PI;
     let (half, scale) = (1_u128 << 94, PI / 9_223_372_036_854_775_808.0);
     let (scale, mut text) =
         (format!("0x{:016X}", scale.to_bits()), String::new());
-    let mut used = Vec::new();
     for c in 0..2_u8 {
         let phase = half * u128::from(c);
         text += &format!(
@@ -2944,32 +3014,178 @@ fn reduction() -> String {
              ret float %qy\n}}\n",
             self::series("%qa", c == 1),
         );
-        for n in WAVES {
-            used.push(format!("ptr @t{c}.{n}"));
-            text += &format!(
-                "define internal <{n} x float> @t{c}.{n}(<{n} x float> %qx, \
-                 <{n} x i1> %qk) #1 {{\nqa:\n  \
-                 %qb = bitcast <{n} x i1> %qk to i{n}\n  \
-                 %qz = icmp eq i{n} %qb, 0\n  \
-                 br i1 %qz, label %qe, label %ql\nql:\n  \
-                 %qi = phi i32 [ 0, %qa ], [ %qj, %ql ]\n  \
-                 %qv = phi <{n} x float> [ %qx, %qa ], [ %qw, %ql ]\n  \
-                 %qy = extractelement <{n} x float> %qx, i32 %qi\n  \
-                 %qt = call float @t{c}(float %qy)\n  \
-                 %qw = insertelement <{n} x float> %qv, float %qt, i32 %qi\n  \
-                 %qj = add i32 %qi, 1\n  \
-                 %qd = icmp eq i32 %qj, {n}\n  \
-                 br i1 %qd, label %qe, label %ql\nqe:\n  \
-                 %qr = phi <{n} x float> [ %qx, %qa ], [ %qw, %ql ]\n  \
-                 ret <{n} x float> %qr\n}}\n"
-            );
-        }
+        text += &self::variants(&format!("t{c}"), 1, used);
     }
-    let count = used.len();
-    text + &format!(
-        "@llvm.compiler.used = appending global [{count} x ptr] [{}], \
-         section \"llvm.metadata\"\n",
-        used.join(", ")
+    text
+}
+
+/// Answers the variants `@<f>.<lanes>` of the function `@<f>` of `arity`
+/// binary32 values the vectorizer of LLVM calls over vectors of `WAVES`
+/// lanes under a mask, each kept in `used`: each calls `@<f>` on each lane
+/// where the mask holds a lane, and joins its caller.
+fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
+    let mut text = String::new();
+    for n in WAVES {
+        used.insert(format!("ptr @{f}.{n}"));
+        let v = format!("<{n} x float>");
+        let parameters: String =
+            (0..arity).map(|k| format!("{v} %qx{k}, ")).collect();
+        let lanes: String = (0..arity)
+            .map(|k| format!("  %qy{k} = extractelement {v} %qx{k}, i32 %qi\n"))
+            .collect();
+        let arguments: Vec<_> =
+            (0..arity).map(|k| format!("float %qy{k}")).collect();
+        text += &format!(
+            "define internal {v} @{f}.{n}({parameters}<{n} x i1> %qk) #1 \
+             {{\nqa:\n  \
+             %qb = bitcast <{n} x i1> %qk to i{n}\n  \
+             %qz = icmp eq i{n} %qb, 0\n  \
+             br i1 %qz, label %qe, label %ql\nql:\n  \
+             %qi = phi i32 [ 0, %qa ], [ %qj, %ql ]\n  \
+             %qv = phi {v} [ %qx0, %qa ], [ %qw, %ql ]\n{lanes}  \
+             %qt = call float @{f}({})\n  \
+             %qw = insertelement {v} %qv, float %qt, i32 %qi\n  \
+             %qj = add i32 %qi, 1\n  \
+             %qd = icmp eq i32 %qj, {n}\n  \
+             br i1 %qd, label %qe, label %ql\nqe:\n  \
+             %qr = phi {v} [ %qx0, %qa ], [ %qw, %ql ]\n  \
+             ret {v} %qr\n}}\n",
+            arguments.join(", ")
+        );
+    }
+    text
+}
+
+/// Answers the lines that take `2^E`, `E = y · log2(|x|)`, of the binary32
+/// values `x` and `y` into `%pz`, and `E` into `%pEn`: the significand `m` of
+/// `|x|` in binary64 from `sqrt(1/2)` below `sqrt(2)` and its exponent `e`,
+/// negative infinity for zero and, where `special` holds, infinity for
+/// infinity, `log2(|x|) = e + t · LOGARITHM(t)`, `t = m - 1`, `E` of NaN as
+/// zero, where `special` holds clamped to the bounds of `POWERS`, `E = k + f`
+/// with `k` whole, and `2^E = 2^k + f · 2^k · POWER(f)`, rounded once to
+/// binary32.
+fn exponent(x: &str, y: &str, special: bool) -> String {
+    let [shift, _, low, high] = POWERS.map(self::hex);
+    let (half, one) = (FRAC_1_SQRT_2.to_bits(), 1.0_f64.to_bits());
+    let (logarithm, q) = self::estrin("pq", "%pt", &LOGARITHM);
+    let (power, p) = self::estrin("pp", "%pg", &POWER);
+    let (e, infinity, bounds) = match special {
+        true => (
+            "%pei",
+            "  %pi = fcmp oeq float %pa, 0x7FF0000000000000\n  \
+             %pei = select i1 %pi, double 0x7FF0000000000000, double %pe0\n"
+                .to_string(),
+            format!(
+                "  %pEl = call double @llvm.maxnum.f64(double %pEn, \
+                 double {low})\n  \
+                 %pE = call double @llvm.minnum.f64(double %pEl, \
+                 double {high})\n"
+            ),
+        ),
+        false => ("%pe0", String::new(), String::new()),
+    };
+    let exponent = if special { "%pE" } else { "%pEn" };
+    format!(
+        "  %pa = call float @llvm.fabs.f32(float {x})\n  \
+         %pd = fpext float %pa to double\n  \
+         %pb = bitcast double %pd to i64\n  \
+         %ps = sub i64 %pb, {half}\n  \
+         %pk = ashr i64 %ps, 52\n  \
+         %ph = shl i64 %pk, 52\n  \
+         %pmb = sub i64 %pb, %ph\n  \
+         %pm = bitcast i64 %pmb to double\n  \
+         %pt = fadd double %pm, -1.0\n{logarithm}  \
+         %pkf = sitofp i64 %pk to double\n  \
+         %p0 = fcmp oeq float %pa, 0.0\n  \
+         %pe0 = select i1 %p0, double 0xFFF0000000000000, \
+         double %pkf\n{infinity}  \
+         %pl2 = call double @llvm.fma.f64(double %pt, double {q}, \
+         double {e})\n  \
+         %py = fpext float {y} to double\n  \
+         %pE0 = fmul double %py, %pl2\n  \
+         %pEo = fcmp ord double %pE0, 0.0\n  \
+         %pEn = select i1 %pEo, double %pE0, double 0.0\n{bounds}  \
+         %pn0 = fadd double {exponent}, {shift}\n  \
+         %pn = fsub double %pn0, {shift}\n  \
+         %pg = fsub double {exponent}, %pn\n{power}  \
+         %pnb = bitcast double %pn0 to i64\n  \
+         %pns = shl i64 %pnb, 52\n  \
+         %pnc = add i64 %pns, {one}\n  \
+         %psc = bitcast i64 %pnc to double\n  \
+         %pgs = fmul double %pg, %psc\n  \
+         %pzd = call double @llvm.fma.f64(double {p}, double %pgs, \
+         double %psc)\n  \
+         %pz = fptrunc double %pzd to float\n"
+    )
+}
+
+/// Answers the lines that sum the binary64 `series` at `x` from its lowest
+/// power on by the scheme of Estrin, each pair of terms first, then each pair
+/// of pairs over the square of `x` and upward, every value named after
+/// `name`, and the name of the sum.
+fn estrin(name: &str, x: &str, series: &[f64]) -> (String, String) {
+    let mut terms: Vec<_> = series.iter().copied().map(self::hex).collect();
+    let (mut text, mut power, mut level) = (String::new(), x.to_string(), 0);
+    while terms.len() > 1 {
+        let mut sums = Vec::new();
+        for (i, pair) in terms.chunks(2).enumerate() {
+            let [low, high] = pair else {
+                sums.push(pair[0].clone());
+                continue;
+            };
+            let sum = format!("%{name}{level}.{i}");
+            text += &format!(
+                "  {sum} = call double @llvm.fma.f64(double {high}, \
+                 double {power}, double {low})\n"
+            );
+            sums.push(sum);
+        }
+        if sums.len() > 1 {
+            let square = format!("%{name}{level}.s");
+            text += &format!("  {square} = fmul double {power}, {power}\n");
+            power = square;
+        }
+        (terms, level) = (sums, level + 1);
+    }
+    (text, terms.swap_remove(0))
+}
+
+/// Answers the function of the special arguments of the binary32 power,
+/// `@p`: [`self::exponent`] with infinity and the bounds of `E`, the sign of
+/// the answer flipped for a base whose sign bit stands and a whole odd
+/// exponent, and NaN for a finite base below zero and an exponent with a
+/// fraction, and for a NaN argument but an exponent of zero and a base of
+/// one, with the variants [`self::variants`] writes into `used`.
+fn special(used: &mut BTreeSet<String>) -> String {
+    let nan = self::hex(f32::NAN);
+    format!(
+        "define internal float @p(float %x, float %y) #3 {{\n{}  \
+         %tw = call float @llvm.trunc.f32(float %y)\n  \
+         %ty = fmul float %y, 0.5\n  \
+         %th = call float @llvm.trunc.f32(float %ty)\n  \
+         %whole = fcmp oeq float %tw, %y\n  \
+         %half = fcmp one float %th, %ty\n  \
+         %odd = and i1 %whole, %half\n  \
+         %xb = bitcast float %x to i32\n  \
+         %sign = icmp slt i32 %xb, 0\n  \
+         %flip = and i1 %sign, %odd\n  \
+         %zn = fneg float %pz\n  \
+         %z1 = select i1 %flip, float %zn, float %pz\n  \
+         %below = fcmp olt float %x, 0.0\n  \
+         %finite = fcmp ogt float %x, 0xFFF0000000000000\n  \
+         %part = fcmp une float %tw, %y\n  \
+         %g1 = and i1 %below, %finite\n  \
+         %g2 = and i1 %g1, %part\n  \
+         %g3 = fcmp uno float %x, %y\n  \
+         %g4 = fcmp une float %y, 0.0\n  \
+         %g5 = fcmp une float %x, 1.0\n  \
+         %g6 = and i1 %g3, %g4\n  \
+         %g7 = and i1 %g6, %g5\n  \
+         %g8 = or i1 %g2, %g7\n  \
+         %z = select i1 %g8, float {nan}, float %z1\n  \
+         ret float %z\n}}\n{}",
+        self::exponent("%x", "%y", true),
+        self::variants("p", 2, used),
     )
 }
 

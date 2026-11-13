@@ -386,7 +386,7 @@ pub async fn serve(
         // 순서대로 두어야 한다."
         // The deadline covers the resident tasks, release owner and engine
         // generations that end after a requested stop.
-        #[cfg(windows)]
+        #[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
         let deadline = task::initialize(
             settings.diagnostics.as_ref(),
             shutdown::Deadline::open(&shutdown, diagnostics.clone()),
@@ -425,7 +425,7 @@ pub async fn serve(
             }
             None => answer,
         };
-        #[cfg(windows)]
+        #[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
         let answer = answer.and(deadline.close().await);
         #[cfg(all(unix, not(target_os = "macos")))]
         let answer = answer.and(interrupt.close().await);

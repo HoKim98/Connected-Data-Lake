@@ -1206,11 +1206,43 @@ impl Owner {
             }
             _ => None,
         };
+        // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
+        // 고성능 VPN 을 뚫어 사용하라고 했다." A peer observed at our own
+        // public address shares our NAT, so its LAN endpoint nearest to our
+        // LAN endpoints takes the place of the hairpin public endpoint.
+        let public = active
+            .observed_endpoint
+            .as_deref()
+            .and_then(|value| value.parse::<SocketAddrV4>().ok())
+            .map(|value| *value.ip());
+        let lan = || {
+            active
+                .descriptor
+                .endpoints
+                .iter()
+                .filter_map(|value| value.parse::<SocketAddrV4>().ok())
+                .filter(|address| Some(*address.ip()) != public)
+        };
+        let shared = endpoints()
+            .next()
+            .filter(|address| Some(*address.ip()) == public)
+            .and_then(|_| {
+                endpoints()
+                    .filter(|address| Some(*address.ip()) != public)
+                    .min_by_key(|address| {
+                        lan()
+                            .map(|own| {
+                                own.ip().to_bits() ^ address.ip().to_bits()
+                            })
+                            .min()
+                    })
+            });
         let endpoint = endpoints()
             .find(|address| {
                 direct.is_some_and(|direct| direct.ip() == address.ip())
             })
             .or(restored)
+            .or(shared)
             .or_else(|| endpoints().next())
             .ok_or(ErrorKind::AddrNotAvailable)?;
         let saved = read_pair(active, settings, &id).await?;

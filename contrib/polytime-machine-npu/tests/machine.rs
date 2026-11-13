@@ -1,6 +1,6 @@
 #![allow(clippy::as_conversions)]
 
-use ::polyasm_plugin_math::__exp_f32;
+use ::polyasm_plugin_math::{__exp_f32, __pow_f32};
 use ::polyasm_plugin_matrix::{__gemm_f32, __sum_f32, Shape};
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
@@ -737,4 +737,39 @@ fn test_machine_extensions() {
         .enter(3, &[64, 6].map(Value::I32), &mut answer)
         .unwrap();
     assert_eq!(answer, [Value::F32(__sum_f32(&a).to_bits())]);
+}
+
+#[test]
+fn test_machine_power() {
+    // The vector unit answers the power of the math set over its two binary32
+    // values as the function of the set answers it.
+    let record = Record {
+        name: "record".into(),
+        extension: Some(Extension {
+            namespace: "math".into(),
+            name: "pow_f32".into(),
+        }),
+        parameters: vec![reg(0, Type::F32), reg(1, Type::F32)],
+        results: vec![Type::F32],
+        body: vec![Instruction::Trap],
+    };
+    let program = Program {
+        entry: Some(0),
+        records: vec![record],
+        pages: 1,
+        ..Program::default()
+    };
+    let mut machine = RngdMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    AotBackend.compile(compile).unwrap();
+    let mut answer = [Value::F32(0)];
+    let [x, y] = [1.5_f32, -2.25].map(|it| Value::F32(it.to_bits()));
+    machine.enter(0, &[x, y], &mut answer).unwrap();
+    assert_eq!(answer, [Value::F32(__pow_f32(1.5, -2.25).to_bits())]);
 }

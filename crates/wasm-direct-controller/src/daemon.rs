@@ -708,22 +708,46 @@ impl State {
                 Ok((user, token))
             })
             .await?;
-        for controller in peers {
-            // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-            // Each handed peer names itself in the lifecycle log.
-            if let Err(error) =
-                self.peer_address(&user, Some(&token), &controller).await
-                && let Some(diagnostics) = &self.settings.diagnostics
-            {
-                let _ = diagnostics
-                    .write(
-                        crate::platform::DiagnosticLevel::Error,
-                        format_args!(
-                            "controller VPN handoff {controller}: {error}"
-                        ),
-                    )
-                    .await;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A peer that answers during its own handover connects on a later
+        // round, and its tunnel route returns with that connection.
+        let mut peers = peers;
+        let mut round = 0;
+        while !peers.is_empty() {
+            if round > 0 {
+                if self.settings.shutdown.stopped().await? {
+                    break;
+                }
+                crate::time::sleep(Duration::from_secs(
+                    crate::consts::HANDOFF_RETRY_SECONDS,
+                ))
+                .await?;
             }
+            let mut pending = Vec::new();
+            for controller in peers {
+                // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                // Each handed peer names itself once in the lifecycle log.
+                if let Err(error) =
+                    self.peer_address(&user, Some(&token), &controller).await
+                {
+                    if round == 0
+                        && let Some(diagnostics) = &self.settings.diagnostics
+                    {
+                        let _ = diagnostics
+                            .write(
+                                crate::platform::DiagnosticLevel::Error,
+                                format_args!(
+                                    "controller VPN handoff {controller}: {error}"
+                                ),
+                            )
+                            .await;
+                    }
+                    pending.push(controller);
+                }
+            }
+            peers = pending;
+            round += 1;
         }
         Ok(())
     }

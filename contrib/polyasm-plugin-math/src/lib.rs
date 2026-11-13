@@ -1,5 +1,6 @@
 //! The math extension instruction set of PolyASM: the exponential, the
-//! softmax, the sine and the cosine over binary32 and binary64 values.
+//! softmax, the sine, the cosine and the power over binary32 and binary64
+//! values.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -19,12 +20,12 @@ use ::core::{f32::math as binary32, f64::math as binary64, str::FromStr};
 
 /// Declares the functions of this set over each element type, with its math,
 /// the integer type of its width, the bits of its significand, the bias of
-/// its exponent and the sine and the cosine of `libm` at its width: the
-/// variants of [`Name`] and the `extern "polyasm" fn` of each.
+/// its exponent and the sine, the cosine and the power of `libm` at its
+/// width: the variants of [`Name`] and the `extern "polyasm" fn` of each.
 macro_rules! math {
     ($(
         $ty:ident $Ty:ident $math:ident $int:ident
-            $digits:literal $bias:literal $sin:ident $cos:ident;
+            $digits:literal $bias:literal $sin:ident $cos:ident $pow:ident;
     )+) => {
         /// One function of this set.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -34,6 +35,7 @@ macro_rules! math {
                 ${concat(Softmax, $Ty)},
                 ${concat(Sin, $Ty)},
                 ${concat(Cos, $Ty)},
+                ${concat(Pow, $Ty)},
             )+
         }
 
@@ -55,6 +57,9 @@ macro_rules! math {
                         }
                         concat!("cos_", stringify!($ty)) => {
                             Ok(Self::${concat(Cos, $Ty)})
+                        }
+                        concat!("pow_", stringify!($ty)) => {
+                            Ok(Self::${concat(Pow, $Ty)})
                         }
                     )+
                     _ => Err(()),
@@ -123,11 +128,21 @@ macro_rules! math {
             pub extern "polyasm" fn ${concat(__cos_, $ty)}(value: $ty) -> $ty {
                 ::libm::$cos(value)
             }
+
+            /// Answers `base` raised to `exponent`.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(math, ${concat(pow_, $ty)})]
+            pub extern "polyasm" fn ${concat(__pow_, $ty)}(
+                base: $ty,
+                exponent: $ty,
+            ) -> $ty {
+                ::libm::$pow(base, exponent)
+            }
         )+
     };
 }
 
 math! {
-    f32 F32 binary32 i32 23 127 sinf cosf;
-    f64 F64 binary64 i64 52 1023 sin cos;
+    f32 F32 binary32 i32 23 127 sinf cosf powf;
+    f64 F64 binary64 i64 52 1023 sin cos pow;
 }

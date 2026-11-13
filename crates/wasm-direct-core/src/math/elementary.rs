@@ -403,48 +403,58 @@ impl Math for Portable {
     }
 
     fn pow(&mut self, base: f32, exponent: f32) -> f32 {
-        if exponent == F32_ZERO || base == F32_ONE {
-            return F32_ONE;
+        cfg_select! {
+            all(
+                not(feature = "polyasm-portable-math"),
+                target_abi = "polyasm"
+            ) => {
+                polyasm_plugin_math::__pow_f32(base, exponent)
+            }
+            _ => {
+                if exponent == F32_ZERO || base == F32_ONE {
+                    return F32_ONE;
+                }
+                if base.is_nan() || exponent.is_nan() {
+                    return f32::NAN;
+                }
+                let magnitude = base.abs();
+                if exponent.is_infinite() {
+                    if magnitude == F32_ONE {
+                        return F32_ONE;
+                    }
+                    return if (magnitude > F32_ONE) == (exponent > F32_ZERO) {
+                        f32::INFINITY
+                    } else {
+                        F32_ZERO
+                    };
+                }
+                let integral = exponent.abs() >= ELEMENTARY_SUBNORMAL_SCALE
+                    || exponent == (exponent as i32) as f32;
+                let odd = integral
+                    && exponent.abs() < ELEMENTARY_SUBNORMAL_SCALE
+                    && (exponent as i32 & ONE as i32) != ZERO as i32;
+                let negative = base.is_sign_negative() && odd;
+                let result = if magnitude == F32_ZERO {
+                    if exponent > F32_ZERO {
+                        F32_ZERO
+                    } else {
+                        f32::INFINITY
+                    }
+                } else if magnitude.is_infinite() {
+                    if exponent > F32_ZERO {
+                        f32::INFINITY
+                    } else {
+                        F32_ZERO
+                    }
+                } else {
+                    if base < F32_ZERO && !integral {
+                        return f32::NAN;
+                    }
+                    exponential(f64::from(exponent) * logarithm(magnitude))
+                };
+                if negative { -result } else { result }
+            }
         }
-        if base.is_nan() || exponent.is_nan() {
-            return f32::NAN;
-        }
-        let magnitude = base.abs();
-        if exponent.is_infinite() {
-            if magnitude == F32_ONE {
-                return F32_ONE;
-            }
-            return if (magnitude > F32_ONE) == (exponent > F32_ZERO) {
-                f32::INFINITY
-            } else {
-                F32_ZERO
-            };
-        }
-        let integral = exponent.abs() >= ELEMENTARY_SUBNORMAL_SCALE
-            || exponent == (exponent as i32) as f32;
-        let odd = integral
-            && exponent.abs() < ELEMENTARY_SUBNORMAL_SCALE
-            && (exponent as i32 & ONE as i32) != ZERO as i32;
-        let negative = base.is_sign_negative() && odd;
-        let result = if magnitude == F32_ZERO {
-            if exponent > F32_ZERO {
-                F32_ZERO
-            } else {
-                f32::INFINITY
-            }
-        } else if magnitude.is_infinite() {
-            if exponent > F32_ZERO {
-                f32::INFINITY
-            } else {
-                F32_ZERO
-            }
-        } else {
-            if base < F32_ZERO && !integral {
-                return f32::NAN;
-            }
-            exponential(f64::from(exponent) * logarithm(magnitude))
-        };
-        if negative { -result } else { result }
     }
 
     fn sin_cos(&mut self, angle: f32) -> (f32, f32) {

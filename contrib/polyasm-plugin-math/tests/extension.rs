@@ -1,6 +1,7 @@
 use ::polyasm_plugin_math::{
-    __cos_f32, __cos_f64, __exp_f32, __exp_f64, __sin_f32, __sin_f64,
-    __softmax_f32, __softmax_f64, Name, consts::NAMESPACE,
+    __cos_f32, __cos_f64, __exp_f32, __exp_f64, __pow_f32, __pow_f64,
+    __sin_f32, __sin_f64, __softmax_f32, __softmax_f64, Name,
+    consts::NAMESPACE,
 };
 
 #[test]
@@ -63,6 +64,30 @@ fn test_math_sin_cos() {
 }
 
 #[test]
+fn test_math_pow() {
+    for k in 0..=400_i16 {
+        for j in -100..=100_i16 {
+            let (x, y) = (f32::from(k) / 16.0, f32::from(j) / 8.0);
+            let (answer, pow) = (__pow_f32(x, y), x.powf(y));
+            let ulps = answer.to_bits().abs_diff(pow.to_bits());
+            assert!(ulps <= 1, "pow({x}, {y}) = {answer}, {pow}: {ulps}");
+            let (x, y) = (f64::from(x), f64::from(y));
+            let (answer, pow) = (__pow_f64(x, y), x.powf(y));
+            let ulps = answer.to_bits().abs_diff(pow.to_bits());
+            assert!(ulps <= 1, "pow({x}, {y}) = {answer}, {pow}: {ulps}");
+        }
+    }
+    let edges = [(0.0, 0.0), (-0.0, 3.0), (-2.0, 3.0), (f32::INFINITY, -1.0)];
+    let answers = edges.map(|(x, y)| __pow_f32(x, y).to_bits());
+    assert_eq!(answers, [1.0, -0.0, -8.0, 0.0].map(f32::to_bits));
+    assert!(__pow_f32(-2.0, 0.5).is_nan() && __pow_f64(f64::NAN, 2.0).is_nan());
+    assert_eq!(
+        (__pow_f32(1.0, f32::NAN), __pow_f64(-1.0, f64::INFINITY)),
+        (1.0, 1.0)
+    );
+}
+
+#[test]
 fn test_math_name() {
     let names = [
         ("exp_f32", Name::ExpF32),
@@ -73,6 +98,8 @@ fn test_math_name() {
         ("cos_f32", Name::CosF32),
         ("sin_f64", Name::SinF64),
         ("cos_f64", Name::CosF64),
+        ("pow_f32", Name::PowF32),
+        ("pow_f64", Name::PowF64),
     ];
     for (name, function) in names {
         assert_eq!(name.parse(), Ok(function));

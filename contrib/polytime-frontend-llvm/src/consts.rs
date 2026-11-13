@@ -163,8 +163,46 @@ pub(crate) const INVERSE_PI: [u64; 4] = [
 
 /// The lanes of each vector of binary32 values over which the vectorizer of
 /// LLVM calls the function of the large arguments of the binary32 sine and
-/// cosine.
+/// cosine and of the special arguments of the binary32 power.
 pub(crate) const WAVES: [u32; 3] = [4, 8, 16];
+
+/// The series the native spelling of the binary32 power sums for
+/// `log2(1 + t) / t`, `sqrt(1/2) - 1 <= t < sqrt(2) - 1`, from its lowest
+/// power on.
+pub(crate) const LOGARITHM: [f64; 11] = [
+    f64::from_bits(0x3ff7_1547_656a_33d0),
+    f64::from_bits(0xbfe7_1547_62ca_65d0),
+    f64::from_bits(0x3fde_c707_f015_7edb),
+    f64::from_bits(0xbfd7_1548_d347_c620),
+    f64::from_bits(0x3fd2_7808_3daa_651e),
+    f64::from_bits(0xbfce_c7b0_5481_54f6),
+    f64::from_bits(0x3fca_3ee6_a346_ec11),
+    f64::from_bits(0xbfc6_e5a2_e5f7_b6a3),
+    f64::from_bits(0x3fc6_04f1_be21_48e1),
+    f64::from_bits(0xbfc5_a7f5_19d9_7cd7),
+    f64::from_bits(0x3fb8_e4c9_4e91_5665),
+];
+
+/// The series the native spelling of the binary32 power sums for
+/// `(2^f - 1) / f`, `|f| <= 1/2`, from its lowest power on.
+pub(crate) const POWER: [f64; 6] = [
+    f64::from_bits(0x3fe6_2e43_02fc_cffa),
+    f64::from_bits(0x3fce_bfbe_045f_98f9),
+    f64::from_bits(0x3fac_6af6_cce0_b67b),
+    f64::from_bits(0x3f83_b2a1_b6c9_562b),
+    f64::from_bits(0x3f55_f089_6ef8_0855),
+    f64::from_bits(0x3f24_4400_3945_e4b6),
+];
+
+/// The binary64 values the native spelling of the binary32 power takes the
+/// exponent `E` of its answer apart with: `1.5 · 2^52`, whose sum with a
+/// value below `2^51` rounds that value to its nearest whole number `k` in
+/// the low bits of the sum; the bound of `|E|` below which the answer stays a
+/// normal binary32 value, from which on the function of the special
+/// arguments answers; and the bounds that function clamps `E` to, past which
+/// the answer rounds to zero and to infinity.
+pub(crate) const POWERS: [f64; 4] =
+    [6_755_399_441_055_744.0, 126.0, -160.0, 130.0];
 
 /// The function of the C library WebAssembly calls for the exponential of a
 /// 32-bit and of a 64-bit float.
@@ -197,9 +235,10 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// stays one function, and the pipeline forms zero calls of the C library
 /// from its loops, and each record of the memory set the native spelling
 /// writes as vector code and of the math set joins every caller, and each
-/// record that calls the binary32 exponential, sine or cosine and zero
+/// record that calls the binary32 exponential, sine, cosine or power and zero
 /// products prefers vectors of 512 bits; each function of the large arguments
-/// of the binary32 sine and cosine reads and writes zero memory; each frame
+/// of the binary32 sine and cosine and of the special arguments of the
+/// binary32 power reads and writes zero memory; each frame
 /// touches its pages in order, so a frame past the stack of the run reaches
 /// the guard pages of the machine first; the unwind table of each function
 /// carries a trap of the run out to its entry.

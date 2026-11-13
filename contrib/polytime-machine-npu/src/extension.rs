@@ -96,6 +96,8 @@ impl Function {
                 math::Name::CosF32 => call.unary(math::__cos_f32),
                 math::Name::SinF64 => call.unary(math::__sin_f64),
                 math::Name::CosF64 => call.unary(math::__cos_f64),
+                math::Name::PowF32 => call.binary(math::__pow_f32),
+                math::Name::PowF64 => call.binary(math::__pow_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
@@ -155,6 +157,16 @@ impl Call<'_> {
         f: extern "polyasm" fn(T) -> T,
     ) -> Result<()> {
         let answer = f(self.value(0)?);
+        self.answer(answer);
+        Ok(())
+    }
+
+    /// Answers `f` of the values of parameters 0 and 1.
+    fn binary<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(T, T) -> T,
+    ) -> Result<()> {
+        let answer = f(self.value(0)?, self.value(1)?);
         self.answer(answer);
         Ok(())
     }

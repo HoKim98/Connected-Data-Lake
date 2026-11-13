@@ -29,8 +29,9 @@
 //! native spelling writes each record of the memory and the vector extension
 //! sets and each product, dot product and sum of the matrix set the machine
 //! accelerates as vector code that joins its callers, the binary32
-//! exponential, sine and cosine of the math set as code over binary32 values,
-//! and each saturating truncation as the conversion and its selections. LLVM
+//! exponential, sine and cosine of the math set as code over binary32 values
+//! and its binary32 power as binary64 code over binary32 values, and each
+//! saturating truncation as the conversion and its selections. LLVM
 //! lives in this crate alone.
 
 #![feature(decl_macro)]

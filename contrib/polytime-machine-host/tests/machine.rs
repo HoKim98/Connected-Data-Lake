@@ -999,6 +999,12 @@ fn test_machine_extensions() {
         self::laid("math.exp_f64", &arguments, vec![Type::F64], Vec::new())
             .unwrap();
     assert_eq!(values, [self::f64(exp)]);
+    let pow = ::polyasm_plugin_math::__pow_f64(0.75, -2.5);
+    let arguments = [self::f64(0.75), self::f64(-2.5)];
+    let (values, _) =
+        self::laid("math.pow_f64", &arguments, vec![Type::F64], Vec::new())
+            .unwrap();
+    assert_eq!(values, [self::f64(pow)]);
     let words = |values: &[f32]| -> Vec<u8> {
         values.iter().flat_map(|each| each.to_le_bytes()).collect()
     };
@@ -2283,6 +2289,127 @@ fn test_machine_native_waves() {
                 let answer = f32::from_le_bytes(bytes);
                 assert!(near(answer, want), "{count} {i} {x}: {answer}");
             }
+        }
+    }
+}
+
+#[test]
+fn test_machine_native_power() {
+    // The native code of the LLVM frontend spells the binary32 power of the
+    // math set within one unit in the last place of the power of the host,
+    // alone and inside a loop over linear memory, over bases from zero past
+    // one and below zero, whole, odd and broken exponents, answers past the
+    // binary32 range, zero, infinity and NaN.
+    let [n, k, four, one, done, at] =
+        [0, 1, 2, 3, 4, 5].map(|it| self::at(it, Type::I32));
+    let [x, y, power] = [6, 7, 8].map(|it| self::at(it, Type::F32));
+    let access = |offset| self::access(at, offset, Bytes::Four, false);
+    let body = vec![
+        self::constant(k, Value::I32(0)),
+        self::constant(four, Value::I32(4)),
+        self::constant(one, Value::I32(1)),
+        Instruction::Label(Label(0)),
+        Instruction::Compare {
+            op: Compare::Eq,
+            to: done,
+            a: k,
+            b: n,
+        },
+        Instruction::Branch {
+            condition: done,
+            to: Label(1),
+        },
+        self::binary(Binary::Mul, at, k, four),
+        Instruction::Load {
+            to: x,
+            access: access(1024),
+            signed: false,
+        },
+        Instruction::Load {
+            to: y,
+            access: access(2048),
+            signed: false,
+        },
+        Instruction::Call {
+            record: 1,
+            arguments: vec![x, y],
+            results: vec![power],
+        },
+        Instruction::Store {
+            from: power,
+            access: access(3072),
+        },
+        self::binary(Binary::Add, k, k, one),
+        Instruction::Jump(Label(0)),
+        Instruction::Label(Label(1)),
+        Instruction::Return(Vec::new()),
+    ];
+    let trap = vec![Instruction::Trap];
+    let mut pow = self::record(vec![x, y], vec![Type::F32], trap);
+    pow.extension = Some(self::identity("math", "pow_f32"));
+    let mut program =
+        self::program(vec![self::record(vec![n], Vec::new(), body), pow]);
+    let (inf, nan) = (f32::INFINITY, f32::NAN);
+    let bases = [0.0, -0.0, 1e-40, 0.3, 1.0, -1.0, 2.0, 3.5, -2.0, 1e30];
+    let exponents = [0.0, 0.5, 3.0, -2.0, -0.5, 7.25, 150.0, -150.0, inf];
+    let pairs: Vec<_> = (bases.into_iter().chain([inf, -inf, nan]))
+        .flat_map(|a| {
+            exponents
+                .into_iter()
+                .chain([-inf, nan])
+                .map(move |b| (a, b))
+        })
+        .collect();
+    let laid = |side: fn(&(f32, f32)) -> f32| {
+        pairs.iter().map(side).flat_map(f32::to_le_bytes).collect()
+    };
+    program.data = vec![
+        Data {
+            at: 1024,
+            bytes: laid(|it| it.0),
+        },
+        Data {
+            at: 2048,
+            bytes: laid(|it| it.1),
+        },
+    ];
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let near = |answer: f32, want: f32| {
+        let ulps = answer.to_bits().abs_diff(want.to_bits());
+        ulps <= 1 || (answer.is_nan() && want.is_nan())
+    };
+    let grid = (0..=64_u8).flat_map(|a| {
+        (0..=32_u8)
+            .map(move |b| (f32::from(a) / 16.0, f32::from(b) / 4.0 - 4.0))
+    });
+    for (a, b) in grid.chain(pairs.iter().copied()) {
+        let mut values = [Value::I32(0)];
+        machine
+            .enter(1, &[self::f32(a), self::f32(b)], &mut values)
+            .unwrap();
+        let [Value::F32(bits)] = values else {
+            panic!("{values:?}")
+        };
+        let (answer, want) = (f32::from_bits(bits), a.powf(b));
+        assert!(near(answer, want), "pow({a}, {b}) = {answer}, {want}");
+    }
+    for count in [pairs.len(), 29] {
+        let arguments = [Value::I32(u32::try_from(count).unwrap())];
+        machine.enter(0, &arguments, &mut []).unwrap();
+        let memory = machine.memory();
+        for (i, &(a, b)) in pairs[..count].iter().enumerate() {
+            let at = 3072 + 4 * i;
+            let bytes = memory[at..at + 4].try_into().unwrap();
+            let answer = f32::from_le_bytes(bytes);
+            assert!(near(answer, a.powf(b)), "{count} pow({a}, {b}): {answer}");
         }
     }
 }

@@ -74,11 +74,14 @@ pub fn configure_environment() -> Result<()> {
         cfg_select! {
             windows => {
                 use windows_sys::Win32::System::Environment::SetEnvironmentVariableW;
-                let name = name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-                let value = value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                let name =
+                    name.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+                let value =
+                    value.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
                 // SAFETY: both terminated buffers remain live during the call.
-                if unsafe { SetEnvironmentVariableW(name.as_ptr(), value.as_ptr()) }
-                    == 0
+                if unsafe {
+                    SetEnvironmentVariableW(name.as_ptr(), value.as_ptr())
+                } == 0
                 {
                     return Err(wasm_direct_core::error::Error::last_os_error());
                 }
@@ -88,8 +91,11 @@ pub fn configure_environment() -> Result<()> {
                     .map_err(|_| ErrorKind::InvalidInput)?;
                 let value = alloc::ffi::CString::new(value)
                     .map_err(|_| ErrorKind::InvalidInput)?;
-                // SAFETY: startup calls this before runtime threads are created.
-                if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) } != 0 {
+                // SAFETY: startup calls this before runtime threads are
+                // created.
+                if unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), 1) }
+                    != 0
+                {
                     return Err(wasm_direct_core::error::Error::last_os_error());
                 }
             }
@@ -358,7 +364,8 @@ pub async fn capabilities(settings: &Settings) -> Result<Capabilities> {
             if available.contains(&"wasapi2src") {
                 // 교시: "모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고"
                 // WASAPI loopback produces buffers when sound is playing.
-                // Discover the installed source without waiting for audio frames.
+                // Discover the installed source without waiting for audio
+                // frames.
                 vec![
                     String::from("system-audio"),
                     String::from("system-loopback"),
@@ -638,7 +645,8 @@ async fn source(
                 bottom: monitor.y.saturating_add(monitor.height as i32),
             };
             // SAFETY: the rectangle comes from the active monitor enumeration.
-            let handle = unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
+            let handle =
+                unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) };
             if handle.is_null() {
                 bail!(NotFound, "selected monitor is no longer connected");
             }
@@ -656,8 +664,9 @@ async fn source(
             unsafe extern "C" {
                 fn CGRequestScreenCaptureAccess() -> bool;
             }
-            // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한 것이다."
-            // The request lists the controller in the Screen Recording pane.
+            // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든
+            // 권한을 제공하는 것에 동의한 것이다." The request lists the
+            // controller in the Screen Recording pane.
             unsafe { CGRequestScreenCaptureAccess() };
             vec![
                 "avfvideosrc".into(),
@@ -806,7 +815,8 @@ pub fn audio_args(source: &str, port: u16) -> Vec<String> {
             }
         }
         target_os = "macos" => {
-            // The private aggregate is created and read inside the same process.
+            // The private aggregate is created and read inside the same
+            // process.
             let device = source
                 .strip_prefix("coreaudio:")
                 .and_then(|value| value.parse::<u32>().ok())

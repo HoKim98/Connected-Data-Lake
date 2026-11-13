@@ -178,7 +178,7 @@ as_root() {
 case "$CDL_FORMAT" in
     deb)
         as_root apt-get update
-        as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall "$CDL_PACKAGE"
+        as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y --reinstall "$CDL_PACKAGE"
         ;;
     rpm)
         if [ "$CDL_FAMILY" = suse ]; then

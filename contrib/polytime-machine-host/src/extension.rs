@@ -113,6 +113,8 @@ impl Function {
                 math::Name::CosF32 => call.run1(math::__cos_f32),
                 math::Name::SinF64 => call.run1(math::__sin_f64),
                 math::Name::CosF64 => call.run1(math::__cos_f64),
+                math::Name::PowF32 => call.run2(math::__pow_f32),
+                math::Name::PowF64 => call.run2(math::__pow_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),

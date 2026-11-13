@@ -208,7 +208,7 @@ impl Signal {
 // A requested stop ends every owner, release and engine generation within
 // its deadline. Every mount driver observes its owner's exit and removes its
 // volume.
-#[cfg(windows)]
+#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
 pub(crate) struct Deadline {
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     // A nonempty message keeps completion pending until the owner sends it.
@@ -217,7 +217,7 @@ pub(crate) struct Deadline {
     work: LocalJoinHandle<Result<()>>,
 }
 
-#[cfg(windows)]
+#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
 impl Deadline {
     pub(crate) async fn open(
         signal: &Signal,
@@ -257,12 +257,25 @@ impl Deadline {
                         ),
                     )
                     .await;
-                        // SAFETY: the requested stop releases every native
-                        // owner with this process.
-                        unsafe {
-                            windows_sys::Win32::System::Threading::ExitProcess(
-                                crate::consts::STOP_EXIT_CODE,
-                            )
+                        cfg_select! {
+                            windows => {
+                                // SAFETY: the requested stop releases every
+                                // native owner with this process.
+                                unsafe {
+                                    windows_sys::Win32::System::Threading::ExitProcess(
+                                        crate::consts::STOP_EXIT_CODE,
+                                    )
+                                }
+                            }
+                            _ => {
+                                // SAFETY: the requested stop releases every
+                                // native owner with this process.
+                                unsafe {
+                                    libc::_exit(
+                                        crate::consts::STOP_EXIT_CODE as libc::c_int,
+                                    )
+                                }
+                            }
                         }
                     }
                     watch.close().await

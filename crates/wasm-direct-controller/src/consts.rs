@@ -17,8 +17,9 @@ pub const PROC: &str = "proc";
 pub const LISTEN_PORT: u16 = 17832;
 pub const LISTEN_BACKLOG: i32 = 128;
 pub const RESCAN_SECONDS: u64 = 60;
-// 교시: "컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
-pub const UPDATE_SECONDS: u64 = 30 * 60;
+// 교시: "물론 지금은 모든 기능의 구현과 최적화를 마치지 않았으므로, 30초
+// 단위로 버전을 확인하게 하는 등 빠른 무중단 롤아웃 환경을 구축할 수 있다."
+pub const UPDATE_SECONDS: u64 = 30;
 pub const ENV_UPDATE_SECONDS: &str = "WASM_DIRECT_CONTROLLER_UPDATE_SECONDS";
 pub const TOOL_POLL_MILLISECONDS: u64 = 25;
 // 교시: "아무런 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는
@@ -41,10 +42,19 @@ pub(crate) const TIMER_THREADS: usize = 1;
 pub(crate) const REQUEST_WAIT_SECONDS: u64 = 1;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
 // 순서대로 두어야 한다."
-#[cfg(windows)]
+#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
 pub(crate) const STOP_SECONDS: u64 = 30;
-#[cfg(windows)]
+#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
 pub(crate) const STOP_EXIT_CODE: u32 = 0;
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+// 않게 하는 것을 포함한다."
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    feature = "lifecycle",
+    feature = "vpn",
+    feature = "relay"
+))]
+pub(crate) const HANDOFF_RETRY_SECONDS: u64 = 5;
 pub const ENV_CONFIG: &str = "WASM_DIRECT_CONTROLLER_CONFIG";
 pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
 pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";

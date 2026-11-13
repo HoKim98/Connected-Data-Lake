@@ -1,6 +1,9 @@
 // Queue entries follow the controller's FS-over-WebSocket operation set.
 const SUBMISSION=64, COMPLETION=16, MAX_METADATA=512*1024, MAX_DATA=1024*1024;
 const MAX_MESSAGE=SUBMISSION+MAX_METADATA+MAX_DATA;
+// 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지 검증해야 하며"
+// An uploaded file carries the permission bits of a regular new file.
+const FILE_MODE=0o644;
 const encode=new TextEncoder(), decode=new TextDecoder('utf-8',{fatal:true});
 // 교시: "영어 사용을 원칙으로 한다."
 const reasons=new Map([[0x004,'Check the file action path and input.'],[0x10c,'The file failed to open.'],[0xe02,'File or folder missing.'],[0xe04,'An item with the same name exists.'],[0xe06,'Another file action is running. Run this one again shortly.'],[0xe08,'The file action connection expired.']]);
@@ -384,7 +387,7 @@ export class FilesystemSession {
           // uploads create their missing ancestors before the same creation.
           if(!values.overwrite)await this.unoccupied(queue,values.path);
           const staged=[...parts,`.wasm-direct-${transfer}.tmp`].join('/');
-          try{await queue.submit({command:'create',path:staged});}
+          try{await queue.submit({command:'create',path:staged,mode:FILE_MODE});}
           catch(error){
             if(error.status!==0xe02)throw error;
             const missing=[];
@@ -394,7 +397,7 @@ export class FilesystemSession {
               catch(error){if(error.status!==0xe02)throw error;missing.push(path);}
             }
             for(const path of missing.reverse())await queue.submit({command:'mkdir',path});
-            await queue.submit({command:'create',path:staged});
+            await queue.submit({command:'create',path:staged,mode:FILE_MODE});
           }
           this.uploads.set(transfer,{queue,path:values.path,staged,overwrite:values.overwrite,received:0});
           result={transfer,size:values.size,partSize:MAX_DATA,name:values.path.split('/').at(-1)};
