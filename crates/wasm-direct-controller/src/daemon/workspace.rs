@@ -70,6 +70,8 @@ struct Entry {
     catalog: BTreeMap<String, ControllerInfo>,
     #[cfg(feature = "accounts")]
     controllers: BTreeMap<String, LocalJoinHandle<()>>,
+    #[cfg(feature = "accounts")]
+    reported: BTreeMap<String, ErrorKind>,
 }
 
 impl Entry {
@@ -79,6 +81,17 @@ impl Entry {
             return false;
         }
         self.work.is_none()
+    }
+
+    // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+    // One record per controller and failing kind until it answers.
+    #[cfg(feature = "accounts")]
+    fn report(&mut self, id: &str, kind: ErrorKind) -> bool {
+        let fresh = self.reported.get(id) != Some(&kind);
+        if fresh {
+            self.reported.insert(id.into(), kind);
+        }
+        fresh
     }
 }
 
@@ -715,6 +728,7 @@ pub(super) async fn run(
                     }
                     match result {
                         Ok(controllers) => {
+                            entry.reported.remove(&user.sub);
                             for info in controllers {
                                 entry
                                     .catalog
@@ -731,7 +745,9 @@ pub(super) async fn run(
                                 }
                             }
                         }
-                        Err(error) => {
+                        Err(error)
+                            if entry.report(&user.sub, *error.kind()) =>
+                        {
                             let state = state.clone();
                             let subject = user.sub.clone();
                             retiring.push(async move {
@@ -739,6 +755,7 @@ pub(super) async fn run(
                                 Ok(())
                             });
                         }
+                        Err(_) => {}
                     }
                 }
                 #[cfg(feature = "accounts")]
@@ -757,6 +774,7 @@ pub(super) async fn run(
                     // controller; discovery and other peers keep their tasks.
                     match result {
                         Ok(mut controller) => {
+                            entry.reported.remove(&id);
                             if entry.document.is_null() {
                                 entry.document =
                                     serde_json::to_value(Document {
@@ -782,11 +800,13 @@ pub(super) async fn run(
                             {
                                 controllers.remove(&id);
                             }
-                            let state = state.clone();
-                            retiring.push(async move {
-                                collection_error(&state, &id, error).await;
-                                Ok(())
-                            });
+                            if entry.report(&id, *error.kind()) {
+                                let state = state.clone();
+                                retiring.push(async move {
+                                    collection_error(&state, &id, error).await;
+                                    Ok(())
+                                });
+                            }
                         }
                     }
                     let document = entry.document.clone();

@@ -135,7 +135,7 @@ pub(super) fn volume_id(path: &str) -> String {
     String::new()
 }
 
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub(super) struct Link {
     pub receive: Option<u64>,
     pub transmit: Option<u64>,

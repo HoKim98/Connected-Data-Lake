@@ -812,14 +812,15 @@ impl Call<'_> {
 /// Answers the offset in linear memory of the element (0, .., 0) of the
 /// operand of `record`, nothing where the row leaves the operand absent or
 /// reads it as malformed, or traps where an element the operand names lies
-/// outside the `bytes` of linear memory.
+/// outside the `bytes` of linear memory. Each encoding spans a power of two
+/// of elements per block, so a shift divides by it.
 fn operand(bytes: usize, record: &[u64]) -> Result<Option<usize>> {
     let rank = record[2].to_usize();
     if record[15] == role::ABSENT || rank > RANK {
         return Ok(None);
     }
     let (size, per) = op::element(record[1] & 0xff);
-    let [size, per] = [size, per].map(|it| i128::from(it.to_u64()));
+    let (size, shift) = (i128::from(size.to_u64()), per.trailing_zeros());
     let (mut low, mut high) = (0_i128, 0_i128);
     for axis in 0..rank {
         let extent = i128::from(record[3 + axis]);
@@ -832,10 +833,10 @@ fn operand(bytes: usize, record: &[u64]) -> Result<Option<usize>> {
         high = high.saturating_add(step.max(0));
     }
     let at = i128::from(record[0]);
-    let first = low.saturating_mul(size).div_euclid(per);
+    let first = low.saturating_mul(size) >> shift;
     let last = high.saturating_add(1).saturating_mul(size);
-    let last = last.saturating_add(per - 1);
-    let reach = [first, last.div_euclid(per)].map(|it| at.saturating_add(it));
+    let last = last.saturating_add((1 << shift) - 1);
+    let reach = [first, last >> shift].map(|it| at.saturating_add(it));
     if reach[0] < 0 || reach[1] > i128::from(bytes.to_u64()) {
         bail!(Interrupted, "an operand at {at} passes the end of memory")
     }

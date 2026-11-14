@@ -150,14 +150,24 @@ download() {
     fi
 }
 
-CDL_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/wasm-direct-install.XXXXXX") \
-    || fail 'Cannot create a temporary download directory.'
-trap 'rm -rf "$CDL_WORKDIR"' 0
-trap 'exit 1' 1 2 3 15
-CDL_PACKAGE=$CDL_WORKDIR/$CDL_NAME
-download "$CDL_URL" "$CDL_PACKAGE" \
-    || fail "Could not download $CDL_NAME from $CDL_URL."
-[ -s "$CDL_PACKAGE" ] || fail "The downloaded package $CDL_NAME is empty."
+case "$CDL_FORMAT" in
+    deb|rpm|pacman|apk|cask|pkg)
+        CDL_WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/wasm-direct-install.XXXXXX") \
+            || fail 'Cannot create a temporary download directory.'
+        trap 'rm -rf "$CDL_WORKDIR"' 0
+        trap 'exit 1' 1 2 3 15
+        CDL_PACKAGE=$CDL_WORKDIR/$CDL_NAME
+        download "$CDL_URL" "$CDL_PACKAGE" \
+            || fail "Could not download $CDL_NAME from $CDL_URL."
+        [ -s "$CDL_PACKAGE" ] || fail "The downloaded package $CDL_NAME is empty."
+        ;;
+    winget)
+        # WinGet downloads the package from the DataPond source.
+        ;;
+    *)
+        fail 'No installer is published for this platform.'
+        ;;
+esac
 
 ###########################################################
 #   Install the Published Package                        #
@@ -214,7 +224,10 @@ case "$CDL_FORMAT" in
         /usr/sbin/installer -pkg "$CDL_PACKAGE" -target / >&2
         ;;
     winget)
-        "$CDL_WINGET" install --manifest "$CDL_PACKAGE" \
+        "$CDL_WINGET" source add --name DataPond --arg "$CDL_ORIGIN/winget" \
+            --type Microsoft.Rest --accept-source-agreements \
+            --disable-interactivity
+        "$CDL_WINGET" install --id HoKim.DataPond --exact --source DataPond \
             --silent --accept-package-agreements --accept-source-agreements \
             --disable-interactivity
         ;;

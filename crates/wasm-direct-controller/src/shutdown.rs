@@ -1,7 +1,5 @@
 //! One core task owns the resident stop state and answers lifecycle requests.
 mod consts;
-#[cfg(windows)]
-mod windows;
 
 use crate::task::LocalJoinHandle;
 use alloc::collections::BTreeMap;
@@ -45,11 +43,6 @@ impl Watch {
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     pub async fn wait(&self) -> Result<()> {
         self.stopped.next().await.map(|_| ())
-    }
-
-    #[cfg(windows)]
-    pub fn ready(&self) -> bool {
-        windows::ready(self.stopped.as_raw_fd())
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,

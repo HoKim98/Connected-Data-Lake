@@ -1,9 +1,9 @@
 //! Every constant this crate defines.
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) const SHUT_RDWR: i32 = 2;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const _: () = const {
     assert!(SHUT_RDWR == ::libc::SHUT_RDWR);
 };

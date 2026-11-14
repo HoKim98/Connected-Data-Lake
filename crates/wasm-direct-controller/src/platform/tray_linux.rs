@@ -3,10 +3,10 @@ mod browser;
 mod consts;
 
 use crate::Settings;
-use core::time::Duration;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::ErrorKind,
+    fd::RawFd,
     futures::{self, FutureExt},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -22,7 +22,7 @@ enum Action {
 }
 
 enum Command {
-    Dispatch(TypedTx<Result<Action>>),
+    Dispatch,
     Stop,
 }
 
@@ -67,26 +67,33 @@ async fn dispatch(tray: &mut Tray) -> Result<Action> {
 async fn worker(
     settings: Settings,
     commands: TypedPipe2<Command>,
+    replies: TypedTx<Result<(Action, RawFd)>>,
 ) -> Result<()> {
-    let mut tray = None;
-    let mut retiring = crate::task::Retiring::new();
+    let mut tray = None::<Tray>;
     let answer = async {
-        while let Command::Dispatch(reply) = commands.rx.next().await? {
-            retiring.reap().await;
+        while let Command::Dispatch = commands.rx.next().await? {
             let result = async {
-                if tray.is_none() {
-                    tray = Some(
-                        crate::task::initialize(
-                            settings.diagnostics.as_ref(),
-                            open(&settings),
-                        )
-                        .await?,
-                    );
+                // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로
+                // 하는데, 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+                // The open tray's X11 receive is its queue: the owner sleeps
+                // in eDMA recv until the panel or pointer sends an event.
+                match tray.as_mut() {
+                    Some(tray) => tray.wait().await?,
+                    None => {
+                        tray = Some(
+                            crate::task::initialize(
+                                settings.diagnostics.as_ref(),
+                                open(&settings),
+                            )
+                            .await?,
+                        );
+                    }
                 }
-                dispatch(tray.as_mut().ok_or(ErrorKind::NotFound)?).await
+                let tray = tray.as_mut().ok_or(ErrorKind::NotFound)?;
+                Ok((dispatch(tray).await?, tray.raw_fd()))
             }
             .await;
-            retiring.complete(reply, result);
+            replies.send(result).await?;
         }
         Ok(())
     }
@@ -94,10 +101,10 @@ async fn worker(
     if let Some(tray) = tray {
         tray.close().await;
     }
-    let retired = retiring.close().await;
+    let replied = replies.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    answer.and(retired).and(read).and(write)
+    answer.and(replied).and(read).and(write)
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -106,29 +113,40 @@ pub(crate) async fn run(
     settings: Settings,
     _runtime: RuntimeBuilder,
 ) -> Result<()> {
+    let replies = builtins::pipe::pipe2(consts::REPLIES).await?;
     let owned = settings.clone();
+    let answers = replies.tx;
     let (commands, work) =
         crate::task::owner(consts::REPLIES, move |commands| {
-            worker(owned, commands)
+            worker(owned, commands, answers)
         })
         .await?;
     // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
-    // The tray awaits its tick and the stop watch together, so a stop ends
-    // the loop at once and each tick asks the stop owner nothing.
+    // The tray awaits its owner's event reply on the one reply queue and the
+    // stop watch together, so a stop ends the loop at once and an idle
+    // desktop costs no tick.
     let stop = settings.shutdown.watch().await?;
     let answer: Result<()> = async {
         let requested = stop.wait().fuse();
         futures::pin_mut!(requested);
+        let mut connection = None;
         loop {
-            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-            let result = match commands.send(Command::Dispatch(reply.tx)).await
-            {
-                Ok(()) => crate::task::receive(&reply.rx).await,
-                Err(error) => Err(error),
+            commands.send(Command::Dispatch).await?;
+            let received = replies.rx.next().fuse();
+            futures::pin_mut!(received);
+            let (action, fd) = futures::select! {
+                stopped = requested => {
+                    // Interrupt the X11 receive, then consume its eDMA
+                    // completion before the reply queue closes.
+                    if let Some(fd) = connection {
+                        crate::http::shutdown(fd);
+                    }
+                    let _ = received.await;
+                    return stopped;
+                }
+                received = received => received??,
             };
-            let closed = reply.rx.close().await;
-            let action = result??;
-            closed?;
+            connection = Some(fd);
             match action {
                 Action::Open => {
                     if let Err(error) = browser::open(
@@ -152,20 +170,12 @@ pub(crate) async fn run(
                 }
                 Action::None => (),
             }
-            let delay = crate::time::delay(Duration::from_millis(
-                consts::POLL_MILLISECONDS,
-            ))
-            .fuse();
-            futures::pin_mut!(delay);
-            futures::select! {
-                stopped = requested => return stopped,
-                delayed = delay => delayed?,
-            }
         }
     }
     .await;
     let unwatched = stop.close().await;
     let stopped = commands.send(Command::Stop).await;
     let joined = work.busy_join().await;
-    answer.and(unwatched).and(stopped).and(joined)
+    let read = replies.rx.close().await;
+    answer.and(unwatched).and(stopped).and(joined).and(read)
 }

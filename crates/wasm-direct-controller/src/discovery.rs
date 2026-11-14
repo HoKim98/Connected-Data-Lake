@@ -36,16 +36,60 @@ use wasm_direct_core::{error::ErrorKind, result::Result};
 
 pub use crate::platform::machine_id;
 
-pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// The native owner keeps the sysfs device walk with its graph, the route
+// table, the block inventory with its block identities and the interface
+// reading, each until a kernel event names it, and the machine identity
+// while its listeners run.
+pub(crate) type Kept = cfg_select! {
+    target_os = "linux" => {
+        (
+            Option<(Graph, polylogy_probe::Observation)>,
+            Option<Value>,
+            Option<(Value, BTreeMap<String, String>)>,
+            Option<(
+                Vec<crate::telemetry::linux::Interface>,
+                BTreeMap<String, String>,
+            )>,
+            Option<(String, Option<String>)>,
+        )
+    }
+    _ => {
+        (Option<Graph>, Option<Value>, Option<Value>)
+    }
+};
+
+pub(crate) async fn local(
+    settings: &Settings,
+    kept: &mut Kept,
+) -> Result<(Graph, Vec<Resource>, String)> {
     #[cfg(feature = "inventory-trace")]
     let mut trace = trace::Trace::new()?;
-    let machine = machine_id().await;
     cfg_select! {
         windows => {
+            let machine = machine_id().await;
             let snapshot = windows::read(settings).await?;
             let machine_uuid = snapshot.machine_uuid.clone();
         }
+        target_os = "linux" => {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The native owner reads the machine identity once while its
+            // kernel event listeners run.
+            let (machine, machine_uuid) = match kept.4.clone() {
+                Some(identity) => identity,
+                None => {
+                    let machine = machine_id().await;
+                    let machine_uuid = polylogy_probe::sysfs::text(
+                        "/sys/class/dmi/id/product_uuid",
+                    )
+                    .await
+                    .and_then(|value| uuid::native(&value));
+                    kept.4.insert((machine, machine_uuid)).clone()
+                }
+            };
+        }
         target_os = "macos" => {
+            let machine = machine_id().await;
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
             // The kernel answers the IOPlatformUUID of the host.
             let mut id = [0u8; 16];
@@ -57,6 +101,7 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
                 .and_then(|value| uuid::native(&value));
         }
         _ => {
+            let machine = machine_id().await;
             let machine_uuid =
                 polylogy_probe::sysfs::text("/sys/class/dmi/id/product_uuid")
                     .await
@@ -74,11 +119,40 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     let mut graph = Graph::default();
     cfg_select! {
         target_os = "linux" => {
-            if let Ok(observation) = polylogy_probe::observe().await {
-                graph = polylogy_probe::fragment::build(&observation);
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The native owner keeps this sysfs walk until a kernel event
+            // names it. One network reading per event serves the walk, the
+            // interface reading and the route table; a network event renews
+            // the network part of the kept walk alone.
+            let (devices, kept_topology, kept_blocks, kept_interfaces, _) =
+                kept;
+            let mut network = None;
+            if devices.is_none()
+                && let Ok(observation) = polylogy_probe::observe().await
+            {
+                network = Some(observation.network.clone());
+                *devices = Some((
+                    polylogy_probe::fragment::build(&observation),
+                    observation,
+                ));
+            }
+            if network.is_none()
+                && (kept_topology.is_none() || kept_interfaces.is_none())
+            {
+                let observed = polylogy_probe::net::discover().await;
+                if let Some((built, observation)) = devices {
+                    observation.network = observed.clone();
+                    *built = polylogy_probe::fragment::build(observation);
+                }
+                network = Some(observed);
+            }
+            if let Some((built, _)) = devices {
+                graph = built.clone();
             }
         }
-        _ => {}
+        _ => {
+            let _ = kept;
+        }
     }
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
     cfg_select! {
@@ -147,9 +221,21 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     trace.mark("node");
     cfg_select! {
         target_os = "linux" => {
-            let networks = crate::telemetry::linux::interfaces(settings).await?;
-            let network_identities =
-                identity::networks(&machine_uuid, &networks).await?;
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The native owner keeps the interface reading until a link or
+            // address event names it; each rescan reads the counters alone.
+            if kept_interfaces.is_none() {
+                let networks = crate::telemetry::linux::interfaces(
+                    network.as_ref().ok_or(ErrorKind::InvalidData)?,
+                )
+                .await?;
+                let identities =
+                    identity::networks(&machine_uuid, &networks).await?;
+                *kept_interfaces = Some((networks, identities));
+            }
+            let (networks, network_identities) =
+                kept_interfaces.as_ref().ok_or(ErrorKind::InvalidData)?;
+            let networks = crate::telemetry::linux::counted(networks).await?;
             let networks = networks
                 .into_iter()
                 .map(|network| {
@@ -275,11 +361,21 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }
     #[cfg(feature = "inventory-trace")]
     trace.mark("interfaces");
-    let disks = cfg_select! {
-        windows => snapshot.volumes,
-        target_os = "linux" => crate::telemetry::volumes(settings).await?,
-        _ => crate::telemetry::disks(settings).await?,
-    };
+    cfg_select! {
+        windows => {
+            let disks = snapshot.volumes;
+        }
+        target_os = "linux" => {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // One mount table reading serves the volumes and the block
+            // mount points of this rescan.
+            let mounts = crate::telemetry::volumes(settings).await?;
+            let disks = mounts.volumes;
+        }
+        _ => {
+            let disks = crate::telemetry::disks(settings).await?;
+        }
+    }
     #[cfg(feature = "inventory-trace")]
     trace.mark("storage");
     let mut volumes = BTreeMap::new();
@@ -330,18 +426,21 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
             // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
             // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
             // 않는다."
-            let network = polylogy_probe::net::discover().await;
-            Value::Array(
-                network
-                    .routes
-                    .into_iter()
-                    .map(|route| {
-                        json!({"dev": route.interface,
+            if kept_topology.is_none() {
+                let network = network.take().ok_or(ErrorKind::InvalidData)?;
+                *kept_topology = Some(Value::Array(
+                    network
+                        .routes
+                        .into_iter()
+                        .map(|route| {
+                            json!({"dev": route.interface,
                     "dst": format!("{}/{}", route.destination, route.prefix),
                     "gateway": route.gateway.map(|address| address.to_string())})
-                    })
-                    .collect(),
-            )
+                        })
+                        .collect(),
+                ));
+            }
+            kept_topology.clone().unwrap_or_default()
         }}
         _ => {{
             let reading = settings
@@ -364,7 +463,20 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
     }
     let blocks = cfg_select! {
         windows => Value::Array(snapshot.blocks),
-        target_os = "linux" => crate::telemetry::linux::blocks::read().await?,
+        target_os = "linux" => {{
+            if kept_blocks.is_none() {
+                *kept_blocks = Some((
+                    crate::telemetry::linux::blocks::read().await?,
+                    BTreeMap::new(),
+                ));
+            }
+            crate::telemetry::linux::blocks::mounted(
+                kept_blocks
+                    .as_ref()
+                    .map_or(&Value::Null, |(reading, _)| reading),
+                &mounts.devices,
+            )
+        }}
         _ => {{
             let reading = settings.tools().run(Job::new(
                 "lsblk",
@@ -407,8 +519,23 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
                 .unwrap_or_else(|| format!("PhysicalDrive{}", block["Number"]));
             let identity = format!("block:{machine}/{name}");
             // 교시: "고유 UUID 를 지원하는 경우 그 값을 그대로 사용하고"
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The kept block inventory holds each block identity until a
+            // block event renews the inventory.
             let block_uuid = cfg_select! {
-                target_os = "linux" => identity::block(&machine_uuid, &block).await?,
+                target_os = "linux" => {{
+                    let (_, identities) =
+                        kept_blocks.as_mut().ok_or(ErrorKind::InvalidData)?;
+                    match identities.get(&name) {
+                        Some(known) => known.clone(),
+                        None => {
+                            let known =
+                                identity::block(&machine_uuid, &block).await?;
+                            identities.insert(name.clone(), known.clone());
+                            known
+                        }
+                    }
+                }}
                 _ => block["uuid"]
                     .as_str()
                     .and_then(uuid::native)
@@ -548,7 +675,7 @@ pub async fn local(settings: &Settings) -> Result<(Graph, Vec<Resource>)> {
         trace.mark("graph");
         trace.save(settings).await?;
     }
-    Ok((graph, resources))
+    Ok((graph, resources, machine))
 }
 
 /// A physical device may also own the mounted system volume. Preserve its
@@ -1107,12 +1234,15 @@ pub(crate) struct NativeObservation {
 
 // 교시: "모두 즉각 반응하고" "작업담당자 task 를 전용으로 만들어"
 // Local resources are published before external cluster requests complete.
-pub(crate) async fn native(settings: &Settings) -> Result<Observation> {
-    let (graph, resources) = local(settings).await?;
+pub(crate) async fn native(
+    settings: &Settings,
+    kept: &mut Kept,
+) -> Result<Observation> {
+    let (graph, resources, machine) = local(settings, kept).await?;
     Ok(Observation::Native(NativeObservation {
         graph,
         resources,
-        machine: machine_id().await,
+        machine,
     }))
 }
 

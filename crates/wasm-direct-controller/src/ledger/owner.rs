@@ -8,7 +8,6 @@ use wasm_direct_core::{
     builtins,
     fd::RawFd,
     future::DynFuture,
-    futures::future::FusedFuture,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -244,7 +243,7 @@ async fn run(
     .await?;
     let result = async {
         loop {
-            completions.retain(|work| !work.is_terminated());
+            crate::task::reap(&mut completions).await;
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
                     #[cfg(feature = "lifecycle-trace")]

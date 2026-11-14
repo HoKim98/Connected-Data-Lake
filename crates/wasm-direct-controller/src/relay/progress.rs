@@ -119,6 +119,14 @@ impl Progress {
         Ok(snapshot)
     }
 
+    #[cfg(feature = "inventory")]
+    pub async fn answered(&self) -> Result<bool> {
+        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+        // The last report exchange reached the relay, or none began yet.
+        let snapshot = self.snapshot().await?;
+        Ok(snapshot.completed >= snapshot.started)
+    }
+
     pub async fn report(
         &self,
         identity: Identity,

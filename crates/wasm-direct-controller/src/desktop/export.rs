@@ -17,7 +17,7 @@ use wasm_direct_console::{
     Document, Resource, ResourceKind, User, control, storage,
 };
 use wasm_direct_core::{
-    builtins,
+    RuntimeBuilder, builtins,
     error::{ErrorKind, bail},
     fd::RawFd,
     futures::future::FusedFuture,
@@ -78,13 +78,14 @@ struct State {
 }
 
 impl State {
-    async fn new(_settings: &Settings) -> Self {
-        let gesture = cfg_select! {
-            target_os = "linux" => {
-                super::input::Gesture::new(_settings).await.ok()
-            }
-            windows => super::input::Gesture::new().ok(),
-        };
+    async fn new(_settings: &Settings, _runtime: RuntimeBuilder) -> Self {
+        let gesture =
+            cfg_select! {
+                target_os = "linux" => {
+                    super::input::Gesture::new(_settings).await.ok()
+                }
+                windows => super::input::Gesture::new(_runtime).await.ok(),
+            };
         Self {
             gesture,
             projections: BTreeMap::new(),
@@ -99,10 +100,11 @@ impl Exports {
     // move through its pipe; each reply has its own receiving endpoint.
     pub(crate) async fn open(
         settings: Settings,
+        runtime: RuntimeBuilder,
     ) -> Result<(Self, LocalJoinHandle<Result<()>>)> {
         let (commands, work) =
             crate::task::owner(EXPORT_REQUESTS, move |commands| {
-                run(settings, commands)
+                run(settings, runtime, commands)
             })
             .await?;
         Ok((Self { commands }, work))
@@ -164,8 +166,12 @@ async fn complete<T: Send + Unpin>(reply: TypedTx<T>, value: T) -> Result<()> {
     answer.and(closed)
 }
 
-async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
-    let mut state = State::new(&settings).await;
+async fn run(
+    settings: Settings,
+    runtime: RuntimeBuilder,
+    commands: TypedPipe2<Command>,
+) -> Result<()> {
+    let mut state = State::new(&settings, runtime).await;
     let mut retiring = crate::task::Retiring::new();
     let answer = loop {
         retiring.reap().await;
@@ -208,7 +214,6 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
         }
     };
     state.close(&settings, true).await;
-    #[cfg(target_os = "linux")]
     if let Some(gesture) = state.gesture.take() {
         gesture.close().await;
     }
@@ -220,23 +225,11 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
 
 impl State {
     async fn available(&mut self) -> bool {
-        if let Some(watch) = self.gesture.as_mut() {
-            let answer = cfg_select! {
-                target_os = "linux" => watch.update().await,
-                windows => watch.update(),
-            };
-            if answer.is_err() {
-                cfg_select! {
-                    target_os = "linux" => {
-                        if let Some(watch) = self.gesture.take() {
-                            watch.close().await;
-                        }
-                    }
-                    windows => {
-                        self.gesture = None;
-                    }
-                }
-            }
+        if let Some(watch) = self.gesture.as_mut()
+            && watch.update().await.is_err()
+            && let Some(watch) = self.gesture.take()
+        {
+            watch.close().await;
         }
         self.gesture.is_some()
     }
@@ -278,13 +271,10 @@ impl State {
         }
         let gesture = {
             let watch = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
-            let value = cfg_select! {
-                target_os = "linux" => watch.take().await?,
-                windows => watch.take()?,
-            };
+            let value = watch.take().await?;
             #[cfg(all(windows, feature = "desktop-trace"))]
             {
-                let message = watch.diagnostic();
+                let message = watch.diagnostic().await;
                 let _ = builtins::pipe::write(
                     message.as_bytes(),
                     2,
@@ -354,10 +344,7 @@ impl State {
             // A projection may take time to mount. A new click or Escape
             // during that work invalidates the original drop.
             let current = self.gesture.as_mut().ok_or(ErrorKind::NotFound)?;
-            let current = cfg_select! {
-                target_os = "linux" => current.current(gesture).await?,
-                windows => current.current(gesture)?,
-            };
+            let current = current.current(gesture).await?;
             if !current {
                 return Ok(json!({"accepted":false,"cancelled":true}));
             }

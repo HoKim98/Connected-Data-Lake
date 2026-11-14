@@ -4,21 +4,24 @@ mod consts;
 
 use crate::{engine::Generation, update::Updates};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
-use core::{cell::UnsafeCell, ptr, time::Duration};
+use core::{cell::UnsafeCell, ptr};
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{Error, ErrorKind},
     fd::{AsRawFd, RawFd},
-    futures,
+    futures::{self, FutureExt},
     pipe::{TypedRx, TypedTx},
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs},
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{
+        GetLastError, HWND, LPARAM, LRESULT, POINT, WAIT_FAILED, WPARAM,
+    },
     System::{
-        LibraryLoader::GetModuleHandleW, RemoteDesktop::ProcessIdToSessionId,
-        Threading::GetCurrentProcessId,
+        LibraryLoader::GetModuleHandleW,
+        RemoteDesktop::ProcessIdToSessionId,
+        Threading::{GetCurrentProcessId, INFINITE},
     },
     UI::{
         Shell::{
@@ -30,11 +33,13 @@ use windows_sys::Win32::{
             CREATESTRUCTW, ChangeWindowMessageFilterEx,
             CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW,
             DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW,
-            GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, HICON, HMENU,
-            MSGFLT_ALLOW, RegisterClassW, RegisterWindowMessageW,
-            SetWindowLongPtrW, UnregisterClassW, WM_CLOSE, WM_COMMAND,
-            WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONUP,
-            WM_NCCREATE, WM_QUERYENDSESSION, WM_UNINITMENUPOPUP, WNDCLASSW,
+            GWLP_USERDATA, GetCursorPos, GetPropW, GetWindowLongPtrW, HICON,
+            HMENU, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE,
+            MsgWaitForMultipleObjectsEx, PostMessageW, QS_ALLINPUT,
+            RegisterClassW, RegisterWindowMessageW, SetWindowLongPtrW,
+            UnregisterClassW, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+            WM_ENDSESSION, WM_LBUTTONUP, WM_NCCREATE, WM_NULL,
+            WM_QUERYENDSESSION, WM_UNINITMENUPOPUP, WNDCLASSW,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         },
     },
@@ -58,6 +63,7 @@ pub fn interactive() -> Result<bool> {
 struct State {
     notification: NOTIFYICONDATAW,
     recreated: u32,
+    published: bool,
     open: bool,
     menu: HMENU,
     menu_request: Option<POINT>,
@@ -99,8 +105,12 @@ impl State {
         // 교시: "Windows 에서 Data Pond (즉 컨트롤러) 는 항상 패널 아이콘이
         // 있어야 한다." Explorer publishes TaskbarCreated after rebuilding
         // the notification area; the resident window restores its icon.
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.notification) } == 0 {
-            return Err(Failure::last(consts::ADD));
+        // A logon start can precede the notification area, so the window
+        // adds its icon on each tick until Explorer takes it.
+        self.published =
+            unsafe { Shell_NotifyIconW(NIM_ADD, &self.notification) } != 0;
+        if !self.published {
+            return Ok(());
         }
         self.notification.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         if unsafe { Shell_NotifyIconW(NIM_SETVERSION, &self.notification) } == 0
@@ -262,6 +272,7 @@ impl Window {
             state: Box::new(UnsafeCell::new(State {
                 notification,
                 recreated,
+                published: false,
                 open: false,
                 menu: ptr::null_mut(),
                 menu_request: None,
@@ -331,6 +342,9 @@ impl Window {
         if !running {
             unsafe { (*self.state.get()).closed = true };
         }
+        if !unsafe { (*self.state.get()).published } {
+            unsafe { &mut *self.state.get() }.publish()?;
+        }
         // 교시: "모든 기능에 지연이 없어야 한다니까?"
         // Native callbacks finish before we release or create menu handles.
         // Windows tracks the standard popup on this dedicated tray worker.
@@ -364,6 +378,36 @@ impl Window {
             return Err(error);
         }
         Ok(core::mem::take(&mut state.open))
+    }
+
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The window thread sleeps in its own message queue until Explorer, the
+    // menu or the resident posts a message. The shell entry appears after
+    // the icon, so the wait keeps its tick only until the icon and its
+    // promotion hold.
+    fn wait(&self) -> core::result::Result<(), Failure> {
+        let window = unsafe { (*self.state.get()).notification.hWnd };
+        let published = unsafe { (*self.state.get()).published };
+        let promoted = wide(consts::PROMOTED);
+        let milliseconds = match published
+            && !unsafe { GetPropW(window, promoted.as_ptr()) }.is_null()
+        {
+            true => INFINITE,
+            false => consts::POLL_MILLISECONDS as u32,
+        };
+        let waited = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                0,
+                ptr::null(),
+                milliseconds,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if waited == WAIT_FAILED {
+            return Err(Failure::last(consts::WAIT));
+        }
+        Ok(())
     }
 
     fn close_menu(&mut self) {
@@ -440,7 +484,7 @@ async fn openings(
 async fn window(
     settings: crate::Settings,
     commands: TypedRx<Command>,
-    replies: TypedTx<Dispatched>,
+    replies: TypedTx<Notice>,
 ) -> Result<()> {
     let diagnostics = settings
         .diagnostics
@@ -451,12 +495,42 @@ async fn window(
         Ok(None) => return Ok(()),
         Err(error) => return Err(error.report(diagnostics).await),
     };
+    // 교시: "Windows 추가/제거 창에서 컨트롤러 '수정'이 아닌 '제거'를 눌렀을
+    // 경우, 별도의 창을 띄워 확인하지 않고 즉시 제거한다. 제거 과정엔 종료
+    // 과정이 당연히 포함된다."
+    // Package removal posts the tray Stop command to this window. The
+    // subscription ends before the window it addresses.
+    let _removal = match super::package::Removal::open(
+        unsafe { (*window.state.get()).notification.hWnd },
+        wasm_direct_controller_engine::TrayCommand::Stop as usize,
+    ) {
+        Ok(removal) => removal,
+        Err(error) => {
+            diagnostics
+                .write(
+                    super::DiagnosticLevel::Error,
+                    format_args!("Data Pond package removal notice: {error}"),
+                )
+                .await?;
+            None
+        }
+    };
     // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
     // 서브시스템이기도 하다."
     // This native thread owns only the window and its dispatch queue. The
     // resident submits engine generations and owns their subscriptions.
+    let handle = unsafe { (*window.state.get()).notification.hWnd } as usize;
     let answer = async {
+        let mut ready = true;
         loop {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The first notice runs the startup dispatch. Each later notice
+            // follows a message in this thread's queue.
+            if !ready && let Err(error) = window.wait() {
+                return Err(error.report(diagnostics).await);
+            }
+            ready = false;
+            replies.send(Notice::Input(handle)).await?;
             let Command::Dispatch(generation) = commands.next().await? else {
                 break;
             };
@@ -465,10 +539,14 @@ async fn window(
                 Err(error) => return Err(error.report(diagnostics).await),
             };
             let closed = unsafe { (*window.state.get()).closed };
-            replies.send(Dispatched { open, closed }).await?;
+            replies.send(Notice::Dispatched { open, closed }).await?;
             // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
             // The resident acknowledges Stop through this command queue
             // before the window worker releases its eDMA runtime.
+            if closed {
+                commands.next().await?;
+                break;
+            }
         }
         Ok(())
     }
@@ -481,7 +559,7 @@ async fn window(
 struct Start {
     settings: crate::Settings,
     started: TypedTx<Result<TypedTx<Command, RawFd>>>,
-    replies: TypedTx<Dispatched>,
+    replies: TypedTx<Notice>,
     complete: TypedTx<Result<()>>,
 }
 
@@ -490,9 +568,9 @@ enum Command {
     Stop,
 }
 
-struct Dispatched {
-    open: bool,
-    closed: bool,
+enum Notice {
+    Input(usize),
+    Dispatched { open: bool, closed: bool },
 }
 
 // 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
@@ -577,9 +655,40 @@ pub(crate) async fn run(
     // The resident admits one dispatch at a time through its eDMA queue.
     // Each submission acquires the current engine and retains that engine
     // through native menu completion. Window startup precedes acquisition.
+    let stop = settings.shutdown.watch().await?;
     let messages = async {
         let answer = async {
-            while !settings.shutdown.stopped().await? {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The resident awaits the window notice and the stop watch
+            // together through eDMA recv, so an idle tray takes zero ticks.
+            let requested = stop.wait().fuse();
+            futures::pin_mut!(requested);
+            let mut handle = 0;
+            loop {
+                let input = replies.rx.next().fuse();
+                futures::pin_mut!(input);
+                let stopping = futures::select! {
+                    stopped = requested => {
+                        stopped?;
+                        true
+                    }
+                    notice = input => {
+                        let Notice::Input(window) = notice? else {
+                            return Err(ErrorKind::InvalidData.into());
+                        };
+                        handle = window;
+                        false
+                    }
+                };
+                if stopping {
+                    // A posted message wakes the window thread, whose notice
+                    // completes this receive before Stop.
+                    if handle != 0 {
+                        unsafe { PostMessageW(handle as HWND, WM_NULL, 0, 0) };
+                    }
+                    input.await?;
+                    break;
+                }
                 let generation = match &updates {
                     Some(updates) => Some(
                         crate::task::observe(
@@ -592,16 +701,19 @@ pub(crate) async fn run(
                     None => None,
                 };
                 commands.send(Command::Dispatch(generation.clone())).await?;
-                let dispatched = crate::task::observe(
+                let Notice::Dispatched { open, closed } = crate::task::observe(
                     settings.diagnostics.as_ref(),
                     consts::DISPATCH_OWNER,
                     replies.rx.next(),
                 )
-                .await?;
-                if dispatched.open {
+                .await?
+                else {
+                    return Err(ErrorKind::InvalidData.into());
+                };
+                if open {
                     requests.send(Request::Open(generation.clone())).await?;
                 }
-                if dispatched.closed {
+                if closed {
                     // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기),
                     // \"About\", \"Stop\" 을 순서대로 두어야 한다."
                     // Publish Stop while the resident still drives every
@@ -614,10 +726,6 @@ pub(crate) async fn run(
                     .await?;
                     break;
                 }
-                crate::time::delay(Duration::from_millis(
-                    consts::POLL_MILLISECONDS,
-                ))
-                .await?;
             }
             Ok(())
         }
@@ -625,7 +733,8 @@ pub(crate) async fn run(
         let stopped = commands.send(Command::Stop).await;
         let read = replies.rx.close().await;
         let opening = requests.send(Request::Stop).await;
-        answer.and(stopped).and(read).and(opening)
+        let unwatched = stop.close().await;
+        answer.and(stopped).and(read).and(opening).and(unwatched)
     };
     let (messages, work) = futures::join!(messages, work);
     let result = crate::task::observe(

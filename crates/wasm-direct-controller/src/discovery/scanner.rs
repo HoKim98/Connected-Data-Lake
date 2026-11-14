@@ -1,7 +1,9 @@
 //! The scanner owns native observations while the ledger keeps serving data.
 mod consts;
+#[cfg(target_os = "linux")]
+mod linux;
 
-use super::{Observation, native, observe};
+use super::{Kept, Observation, native, observe};
 use crate::Settings;
 use crate::task::LocalJoinHandle;
 use alloc::vec::Vec;
@@ -20,6 +22,11 @@ pub(crate) struct Scanner {
 
 enum Command {
     Observe(Option<Vec<Cluster>>, TypedTx<Result<Observation>>),
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
+    // A kernel event listener reports the kept reads one event names, or
+    // none as it ends.
+    #[cfg(target_os = "linux")]
+    Changed(Option<linux::Named>),
     Close(TypedTx<bool>),
 }
 
@@ -86,16 +93,45 @@ impl Scanner {
 }
 
 async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
+    let mut kept = Kept::default();
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The first native request opens the kernel event listeners; the kept
+    // sysfs reads live while every listener runs.
+    #[cfg(target_os = "linux")]
+    let mut events = None;
+    #[cfg(target_os = "linux")]
+    let mut listening = false;
     let result = async {
         loop {
             match commands.rx.next().await? {
                 Command::Observe(known, reply) => {
                     let answer = match known {
                         Some(known) => observe(&settings, known).await,
-                        None => native(&settings).await,
+                        None => {
+                            #[cfg(target_os = "linux")]
+                            if events.is_none() {
+                                let opened =
+                                    linux::Events::open(commands.tx.detach())
+                                        .await;
+                                listening = opened.is_ok();
+                                events = Some(opened.ok());
+                            }
+                            #[cfg(target_os = "linux")]
+                            if !listening {
+                                kept = Kept::default();
+                            }
+                            native(&settings, &mut kept).await
+                        }
                     };
                     let _ = reply.send(answer).await;
                     let _ = reply.close().await;
+                }
+                #[cfg(target_os = "linux")]
+                Command::Changed(Some(named)) => named.end(&mut kept),
+                #[cfg(target_os = "linux")]
+                Command::Changed(None) => {
+                    kept = Kept::default();
+                    listening = false;
                 }
                 Command::Close(reply) => {
                     let _ = reply.send(true).await;
@@ -107,6 +143,10 @@ async fn run(settings: Settings, commands: TypedPipe2<Command>) -> Result<()> {
     }
     .await;
     let read = commands.rx.close().await;
+    #[cfg(target_os = "linux")]
+    if let Some(Some(events)) = events {
+        events.close().await;
+    }
     let write = commands.tx.close().await;
     result.and(read).and(write)
 }

@@ -6,6 +6,8 @@ use crate::Settings;
 use crate::task::LocalJoinHandle;
 use alloc::vec::Vec;
 #[cfg(not(target_os = "linux"))]
+use alloc::{boxed::Box, collections::BTreeMap, string::String};
+#[cfg(not(target_os = "linux"))]
 use sysinfo::{Disks, Networks, System};
 #[cfg(not(target_os = "linux"))]
 use wasm_direct_console::telemetry::Network;
@@ -18,10 +20,15 @@ use wasm_direct_core::{
     result::Result,
 };
 
+/// The OS counters travel to the resident probe worker for each reading and
+/// come back with its link speeds and volumes.
 #[cfg(not(target_os = "linux"))]
-struct Counters {
+#[derive(Debug)]
+pub(crate) struct Counters {
     system: System,
     networks: Networks,
+    links: BTreeMap<String, native::Link>,
+    disks: Vec<Disk>,
     at: u64,
     last: Sample,
 }
@@ -174,6 +181,8 @@ async fn sample(
         *counters = Some(Counters {
             system,
             networks,
+            links: BTreeMap::new(),
+            disks: Vec::new(),
             at: native::now().ok_or(ErrorKind::InvalidData)?,
             last: Sample::default(),
         });
@@ -181,32 +190,45 @@ async fn sample(
         // on the existing eDMA timer while other controller works run.
         crate::time::delay(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL).await?;
     }
-    let counters = counters.as_mut().ok_or(ErrorKind::InvalidData)?;
+    let last = counters.as_ref().ok_or(ErrorKind::InvalidData)?;
     let now = native::now().ok_or(ErrorKind::InvalidData)?;
-    if now.saturating_sub(counters.at) < consts::NANOSECONDS
-        && counters.last.sampled_at > 0
+    if now.saturating_sub(last.at) < consts::NANOSECONDS
+        && last.last.sampled_at > 0
     {
-        let mut sample = counters.last.clone();
+        let mut sample = last.last.clone();
         sample.desktop_sessions = desktop_sessions;
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할
         // 수 없다." Drive letters reflect the current OS mount state.
         sample.mount_locations = crate::mount::locations().await?;
         return Ok(sample);
     }
-    counters.system.refresh_cpu_usage();
-    counters.system.refresh_memory();
-    counters.networks.refresh(true);
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는
+    // 식으로 작업 큐를 구성해 처리해야 한다."
+    // PDH, IP Helper and volume queries hold their thread until the OS
+    // answers. The resident probe worker holds that wait and hands the
+    // refreshed counters back through its reply.
+    let reading = counters.take().ok_or(ErrorKind::InvalidData)?;
+    let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
+    let probed = settings
+        .tools()
+        .probe(crate::tool::Probe::Counters(Box::new(reading), reply.tx))
+        .await;
+    let answer = match probed {
+        Ok(_) => crate::task::receive(&reply.rx).await,
+        Err(error) => Err(error),
+    };
+    let closed = reply.rx.close().await;
+    let mut reading = answer?;
+    closed?;
     let at = native::now().ok_or(ErrorKind::InvalidData)?;
-    let elapsed = at.saturating_sub(counters.at);
-    let disks = disks(settings).await?;
-    let names = counters.networks.keys().cloned().collect::<Vec<_>>();
-    let links = native::links(&names).await;
-    let mut networks = counters
+    let elapsed = at.saturating_sub(reading.at);
+    let disks = core::mem::take(&mut reading.disks);
+    let mut networks = reading
         .networks
         .iter()
         .filter(|(name, _)| !matches!(name.as_str(), "lo" | "lo0"))
         .map(|(name, network)| {
-            let link = links.get(name).copied().unwrap_or_default();
+            let link = reading.links.get(name).copied().unwrap_or_default();
             Network {
                 name: name.clone(),
                 received_bytes_per_second: rate(network.received(), elapsed),
@@ -225,19 +247,33 @@ async fn sample(
     networks.sort_by(|a, b| a.name.cmp(&b.name));
     let sample = Sample {
         sampled_at: builtins::clock::wall_clock_now().await?.as_second(),
-        cpu_count: u32::try_from(counters.system.cpus().len())
+        cpu_count: u32::try_from(reading.system.cpus().len())
             .unwrap_or(u32::MAX),
-        cpu_percent: counters.system.global_cpu_usage(),
-        total_memory_bytes: counters.system.total_memory(),
-        available_memory_bytes: counters.system.available_memory(),
+        cpu_percent: reading.system.global_cpu_usage(),
+        total_memory_bytes: reading.system.total_memory(),
+        available_memory_bytes: reading.system.available_memory(),
         disks,
         networks,
         desktop_sessions,
         mount_locations: crate::mount::locations().await?,
     };
-    counters.at = at;
-    counters.last = sample.clone();
+    reading.at = at;
+    reading.last = sample.clone();
+    *counters = Some(*reading);
     Ok(sample)
+}
+
+/// Only the resident probe worker reads the OS counters. PDH, IP Helper and
+/// volume queries wait on the OS while the resident runtime keeps serving.
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn refresh(mut counters: Box<Counters>) -> Box<Counters> {
+    counters.system.refresh_cpu_usage();
+    counters.system.refresh_memory();
+    counters.networks.refresh(true);
+    let names = counters.networks.keys().cloned().collect::<Vec<_>>();
+    counters.links = native::links(&names).await;
+    counters.disks = disk_snapshot();
+    counters
 }
 
 /// Only the resident probe worker calls OS volume queries. A FUSE volume may
@@ -263,15 +299,17 @@ pub fn disk_snapshot() -> Vec<Disk> {
 #[cfg(target_os = "linux")]
 pub(crate) async fn volumes(
     settings: &Settings,
-) -> Result<Vec<super::linux::Volume>> {
+) -> Result<super::linux::Mounts> {
     observations(settings).await
 }
 
+#[cfg(not(windows))]
 pub(crate) async fn disks(settings: &Settings) -> Result<Vec<Disk>> {
     cfg_select! {
         target_os = "linux" => {
             Ok(volumes(settings)
                 .await?
+                .volumes
                 .into_iter()
                 .map(|volume| volume.disk)
                 .collect())
@@ -280,6 +318,7 @@ pub(crate) async fn disks(settings: &Settings) -> Result<Vec<Disk>> {
     }
 }
 
+#[cfg(not(windows))]
 async fn observations<T: serde::de::DeserializeOwned>(
     settings: &Settings,
 ) -> Result<T> {

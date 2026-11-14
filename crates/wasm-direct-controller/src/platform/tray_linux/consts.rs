@@ -8,7 +8,6 @@ pub(super) const DESCRIPTION: [&str; 3] = [
 ];
 pub(super) const CLOSE: &str = "Close";
 pub(super) const MENU: [&str; 3] = ["Open", "About", "Stop"];
-pub(super) const POLL_MILLISECONDS: u64 = 50;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const PROCESS_ROOT: &str = "/proc";
 // The Google Chrome launchers keep their own name as the browser's argv[0].

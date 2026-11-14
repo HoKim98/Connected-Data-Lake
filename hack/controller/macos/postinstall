@@ -24,5 +24,10 @@ CDL_CONSOLE_USER=$(/usr/bin/stat -f %u /dev/console)
     /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/security add-trusted-cert -d \
         -r trustRoot -p codeSign -k /Library/Keychains/System.keychain \
         "$CDL_ROOT/bin/code-signing.pem"
-/bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/open \
-    'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles'
+# 교시: "컨트롤러 설치, 설치 마법사 등 대체불가능한 작업은 화면 사용을 허가한다."
+# The privacy pane opens on the screen of the signed-in console user; a Mac at
+# its login window completes the package with the controller running.
+if [ "$CDL_CONSOLE_USER" != 0 ]; then
+    /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/open \
+        'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles'
+fi

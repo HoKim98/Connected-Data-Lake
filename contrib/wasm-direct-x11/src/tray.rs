@@ -5,6 +5,7 @@ use alloc::{format, string::String, vec::Vec};
 
 use wasm_direct_core::{
     error::{ErrorKind, bail},
+    fd::RawFd,
     result::Result,
 };
 
@@ -12,7 +13,10 @@ use crate::{
     consts::{session::*, tray::*},
     desktop::{atom, connect, property, property_u32},
     display::Display,
-    wire::{Conn, Setup, Visual, i16_at, pad4, u16_at, u32_at},
+    wire::{
+        Conn, ERROR, Setup, Visual, describe_error, i16_at, pad4, u16_at,
+        u32_at,
+    },
 };
 
 /// Tray pixels and labels supplied by its application.
@@ -274,6 +278,35 @@ impl Tray {
         self.conn.reply(self.conn.seq).await?;
         if self.conn.errors != 0 {
             bail!(InvalidData, "X11 tray: {}", self.conn.notes.join("; "));
+        }
+        Ok(())
+    }
+
+    /// Answers the tray connection's socket descriptor, for a shutdown that
+    /// wakes [`Tray::wait`] from its owner's stop.
+    #[inline]
+    pub fn raw_fd(&self) -> RawFd {
+        self.conn.raw_fd()
+    }
+
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    /// Awaits the next native packet of the tray connection through its eDMA
+    /// receive, so an idle panel and pointer leave the owning task asleep.
+    pub async fn wait(&mut self) -> Result<()> {
+        if !self.conn.events.is_empty() {
+            return Ok(());
+        }
+        self.conn.flush().await?;
+        let packet = self.conn.packet().await?;
+        if packet[0] == ERROR {
+            self.conn.errors += 1;
+            if self.conn.errors <= 8 {
+                self.conn.notes.push(describe_error(&packet));
+            }
+        } else {
+            let mut event = [0u8; 32];
+            event.copy_from_slice(&packet[..32]);
+            self.conn.events.push(event);
         }
         Ok(())
     }

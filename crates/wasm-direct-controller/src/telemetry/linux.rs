@@ -96,7 +96,7 @@ pub(crate) async fn kernel() -> Result<String> {
     sysfs::read_text(consts::KERNEL).await
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Interface {
     pub name: String,
     pub mac: String,
@@ -128,20 +128,23 @@ async fn traffic() -> Result<BTreeMap<String, (u64, u64)>> {
 }
 
 // 교시: "인지가능한 모든 리소스를 등록해야 하므로"
-pub(crate) async fn interfaces(_settings: &Settings) -> Result<Vec<Interface>> {
+pub(crate) async fn interfaces(
+    observed: &polylogy_probe::net::Network,
+) -> Result<Vec<Interface>> {
     // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
     // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지
     // 않는다." Kernel attributes and address tables are read through core
     // eDMA.
-    let observed = polylogy_probe::net::discover().await;
     let mut traffic = traffic().await?;
     let mut interfaces = observed
         .interfaces
-        .into_iter()
+        .iter()
         .map(|row| {
-            let name = row.name;
-            let mac =
-                row.address.unwrap_or_else(|| consts::EMPTY_MAC.to_string());
+            let name = row.name.clone();
+            let mac = row
+                .address
+                .clone()
+                .unwrap_or_else(|| consts::EMPTY_MAC.to_string());
             let addresses = row
                 .ipv4
                 .iter()
@@ -198,6 +201,24 @@ pub(crate) async fn interfaces(_settings: &Settings) -> Result<Vec<Interface>> {
         });
     }
     Ok(interfaces)
+}
+
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// The kept interface reading takes fresh traffic counters on each rescan.
+pub(crate) async fn counted(kept: &[Interface]) -> Result<Vec<Interface>> {
+    let mut traffic = traffic().await?;
+    Ok(kept
+        .iter()
+        .map(|interface| {
+            let (received, transmitted) =
+                traffic.remove(&interface.name).unwrap_or_default();
+            Interface {
+                received,
+                transmitted,
+                ..interface.clone()
+            }
+        })
+        .collect())
 }
 
 pub(super) struct Counters {
@@ -304,17 +325,37 @@ pub(crate) struct Volume {
     pub directory: bool,
 }
 
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// One mount table reading serves the volumes and the mount points of every
+// block device.
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Mounts {
+    pub volumes: Vec<Volume>,
+    pub devices: BTreeMap<String, Vec<String>>,
+}
+
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고"
-pub(crate) async fn disks(_tools: &Tools) -> Result<Vec<Volume>> {
-    let source = sysfs::read_text(consts::MOUNTS).await?;
-    let mut disks = Vec::new();
+pub(crate) async fn disks(_tools: &Tools) -> Result<Mounts> {
+    let source = sysfs::read_text(consts::MOUNT_INFO).await?;
+    let mut mounts = Mounts::default();
     for line in source.lines() {
-        let mut fields = line.split_whitespace();
-        let name = unescape(fields.next().ok_or(ErrorKind::InvalidData)?);
+        let (mount, source) = line
+            .split_once(consts::MOUNT_INFO_SEPARATOR)
+            .ok_or(ErrorKind::InvalidData)?;
+        let mut fields = mount.split_whitespace();
+        let device = fields.nth(2).ok_or(ErrorKind::InvalidData)?;
         let mount_point =
-            unescape(fields.next().ok_or(ErrorKind::InvalidData)?);
+            unescape(fields.nth(1).ok_or(ErrorKind::InvalidData)?);
+        let mount_options = fields.next().ok_or(ErrorKind::InvalidData)?;
+        mounts
+            .devices
+            .entry(device.to_string())
+            .or_default()
+            .push(mount_point.clone());
+        let mut fields = source.split_whitespace();
         let filesystem =
             fields.next().ok_or(ErrorKind::InvalidData)?.to_string();
+        let name = unescape(fields.next().ok_or(ErrorKind::InvalidData)?);
         if consts::PSEUDO_FILESYSTEMS.contains(&filesystem.as_str())
             || mount_point.starts_with("/sys")
             || mount_point.starts_with("/proc")
@@ -324,7 +365,10 @@ pub(crate) async fn disks(_tools: &Tools) -> Result<Vec<Volume>> {
         {
             continue;
         }
-        let options = fields.next().ok_or(ErrorKind::InvalidData)?;
+        let options = format!(
+            "{mount_options},{}",
+            fields.next().ok_or(ErrorKind::InvalidData)?
+        );
         let disk = Disk {
             name,
             mount_point,
@@ -332,15 +376,15 @@ pub(crate) async fn disks(_tools: &Tools) -> Result<Vec<Volume>> {
             ..Disk::default()
         };
         let credentials =
-            credentials::Credentials::enter(&disk.filesystem, options)?;
+            credentials::Credentials::enter(&disk.filesystem, &options)?;
         let observed = volume(disk).await;
         let restored =
             credentials.map(credentials::Credentials::close).transpose();
         let observed = observed?;
         restored?;
-        disks.push(observed);
+        mounts.volumes.push(observed);
     }
-    Ok(disks)
+    Ok(mounts)
 }
 
 async fn volume(mut disk: Disk) -> Result<Volume> {

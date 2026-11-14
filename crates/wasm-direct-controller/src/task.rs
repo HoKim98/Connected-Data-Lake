@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
 use core::{
     cell::OnceCell,
-    future::Future,
+    future::{Future, poll_fn},
     pin::Pin,
     task::{Context, Poll},
 };
@@ -12,7 +12,7 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
-    futures::{Stream, future::FusedFuture},
+    futures::Stream,
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
 };
@@ -61,18 +61,30 @@ impl Retiring {
         });
     }
 
+    // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
+    // 처리해야 한다." Each reap polls every admitted join once in the owner's
+    // turn, so every finished completion leaves the list on that reap.
     pub(crate) async fn reap(&mut self) {
-        let mut index = 0;
-        while index < self.entries.len() {
-            if self.entries[index].is_terminated() {
-                if let Err(error) = self.entries.swap_remove(index).await
-                    && self.answer.is_ok()
-                {
-                    self.answer = Err(error);
+        let entries = &mut self.entries;
+        let answer = poll_fn(|context| {
+            let mut answer = Ok(());
+            let mut index = 0;
+            while index < entries.len() {
+                match Pin::new(&mut entries[index]).poll(context) {
+                    Poll::Ready(result) => {
+                        drop(entries.swap_remove(index));
+                        answer = answer.and(result);
+                    }
+                    Poll::Pending => index += 1,
                 }
-            } else {
-                index += 1;
             }
+            Poll::Ready(answer)
+        })
+        .await;
+        if let Err(error) = answer
+            && self.answer.is_ok()
+        {
+            self.answer = Err(error);
         }
     }
 
@@ -120,6 +132,17 @@ impl<F: Future> Stream for Pending<F> {
             Poll::Pending
         }
     }
+}
+
+// 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+// Each reap polls every admitted join once in the owner's turn, so every
+// finished completion leaves the list on that reap.
+pub(crate) async fn reap(entries: &mut Vec<LocalJoinHandle<()>>) {
+    poll_fn(|context| {
+        entries.retain_mut(|work| Pin::new(work).poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
 }
 
 // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
@@ -288,8 +311,8 @@ where
 }
 
 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
-// A delayed owner keeps its admitted request and eDMA storage while the
-// resident records the operation awaiting its completion.
+// An owner keeps its admitted request and eDMA storage until it answers, and
+// the resident records the error that answer carries.
 pub(crate) async fn observe<F, T>(
     diagnostics: Option<&crate::platform::Diagnostics>,
     operation: &str,
@@ -300,49 +323,20 @@ where
 {
     // 교시: "작업을 비동기 제출+대기하는 식으로 작업 큐를 구성해
     // 처리해야 한다."
-    // Linux retires an operation only after its submitted I/O completes.
-    // Diagnostics retain the returned error without a competing timer SQE.
-    cfg_select! {
-        windows => {
-            use core::{pin::pin, time::Duration};
-            use wasm_direct_core::futures::future::{Either, select};
-
-            let future = pin!(future);
-            let deadline = pin!(crate::time::delay(Duration::from_secs(
-                crate::consts::REQUEST_WAIT_SECONDS,
-            )));
-            match select(future, deadline).await {
-                Either::Left((result, _)) => result,
-                Either::Right((_, future)) => {
-                    if let Some(diagnostics) = diagnostics {
-                        let _ = diagnostics
-                            .write(
-                                crate::platform::DiagnosticLevel::Error,
-                                format_args!(
-                                    "controller response awaiting {operation}"
-                                ),
-                            )
-                            .await;
-                    }
-                    future.await
-                }
-            }
-        }
-        _ => {
-            let result = future.await;
-            if let Err(error) = &result
-                && let Some(diagnostics) = diagnostics
-            {
-                let _ = diagnostics
-                    .write(
-                        crate::platform::DiagnosticLevel::Error,
-                        format_args!("controller operation {operation}: {error}"),
-                    )
-                    .await;
-            }
-            result
-        }
+    // Every OS retires an operation once its owner answers. Diagnostics
+    // retain the returned error without a competing timer SQE.
+    let result = future.await;
+    if let Err(error) = &result
+        && let Some(diagnostics) = diagnostics
+    {
+        let _ = diagnostics
+            .write(
+                crate::platform::DiagnosticLevel::Error,
+                format_args!("controller operation {operation}: {error}"),
+            )
+            .await;
     }
+    result
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라

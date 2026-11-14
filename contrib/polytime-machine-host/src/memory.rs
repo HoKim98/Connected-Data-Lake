@@ -7,7 +7,7 @@
 
 use ::core::{
     cell::{Cell, SyncUnsafeCell, UnsafeCell},
-    mem::{MaybeUninit, transmute, zeroed},
+    mem::{MaybeUninit, size_of, transmute, zeroed},
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     slice,
@@ -15,7 +15,11 @@ use ::core::{
 };
 
 use ::libc::{c_int, c_void, sigaction, siginfo_t, ucontext_t};
-use ::polytime_core::{Result, consts::PAGE, machine::Native};
+use ::polytime_core::{
+    Result,
+    consts::{GAP, PAGE},
+    machine::Native,
+};
 use ::wasm_direct_core::{
     error::bail,
     primitive::{ShortPrimitive, U64Primitive},
@@ -69,10 +73,11 @@ unsafe extern "C-unwind" {
     fn _Unwind_RaiseException(exception: *mut Exception) -> c_int;
 }
 
-/// Linear memory: the bytes of one mapping past its first `BELOW` bytes, which
-/// end in the [`Native`] words, the mapping spanning the capacity linear
-/// memory grows in and `GUARD` bytes past it, every byte past the end of
-/// linear memory open to zero accesses.
+/// Linear memory: the bytes of one mapping past its first pages, which end in
+/// the [`Native`] words and hold the bits of the globals `GAP` bytes below
+/// them, the mapping spanning the capacity linear memory grows in and `GUARD`
+/// bytes past it, every byte past the end of linear memory open to zero
+/// accesses.
 #[derive(Debug, Default)]
 pub(crate) struct Linear {
     /// The mapping.
@@ -81,20 +86,26 @@ pub(crate) struct Linear {
     length: usize,
     /// The bytes linear memory grows to at most.
     capacity: usize,
+    /// The bytes of the mapping below linear memory, whole pages of `BELOW`
+    /// bytes.
+    below: usize,
 }
 
 impl Linear {
     /// Maps linear memory of `bytes` bytes, which grows in place up to the
-    /// greater of `bytes` and `RESERVE`.
-    pub(crate) fn map(bytes: usize) -> Result<Self> {
+    /// greater of `bytes` and `RESERVE`, below it the bits of `globals`
+    /// globals.
+    pub(crate) fn map(bytes: usize, globals: usize) -> Result<Self> {
         let capacity = bytes.max(RESERVE);
-        let Some(length) = capacity.checked_add(GUARD + BELOW) else {
+        let below = self::held(globals).next_multiple_of(BELOW);
+        let Some(length) = capacity.checked_add(GUARD + below) else {
             bail!(OutOfMemory, "{bytes} bytes pass the memory of the host")
         };
         let mut linear = Self {
             mapping: Some(crate::reserve(length)?),
             length: 0,
             capacity,
+            below,
         };
         if linear.open(bytes).is_none() {
             bail!(OutOfMemory, "the host maps zero pages for {bytes} bytes")
@@ -114,29 +125,44 @@ impl Linear {
     /// Answers the bytes of the mapping, past which every access stays
     /// outside linear memory.
     pub(crate) fn reach(&self) -> u64 {
-        let reach = self.mapping.as_ref().map(|each| each.length - BELOW);
+        let reach = self.mapping.as_ref().map(|each| each.length - self.below);
         reach.unwrap_or(0).to_u64()
+    }
+
+    /// Answers the bits of the `count` globals, which end `GAP` bytes below
+    /// the [`Native`] words.
+    pub(crate) fn bits(&mut self, count: usize) -> &mut [u64] {
+        if self.mapping.is_none() {
+            return &mut [];
+        }
+        // SAFETY: the mapping opens its bytes below linear memory to reads
+        // and writes, the bits of `count` globals among them, on a bound of
+        // eight bytes.
+        unsafe {
+            let at = self.at().sub(self::held(count)).cast();
+            slice::from_raw_parts_mut(at, count)
+        }
     }
 
     /// Writes `native` into the words right below linear memory.
     pub(crate) fn hold(&mut self, native: Native) {
         if self.mapping.is_some() {
-            // SAFETY: the mapping opens the page below linear memory to reads
+            // SAFETY: the mapping opens the pages below linear memory to reads
             // and writes, the words aligned at its end.
             unsafe { self.at().cast::<Native>().sub(1).write(native) };
         }
     }
 
     /// Opens `extra` bytes past the end to reads and writes, inside the
-    /// capacity, and the page below linear memory with the first bytes.
+    /// capacity, and the pages below linear memory with the first bytes.
     fn open(&mut self, extra: usize) -> Option<()> {
         let total = self.length.checked_add(extra)?;
-        let at = self.mapping.as_ref()?.at + BELOW + self.length;
+        let at = self.mapping.as_ref()?.at + self.below + self.length;
         if total > self.capacity {
             return None;
         }
         let (at, extra) = match self.length {
-            0 => (at - BELOW, extra + BELOW),
+            0 => (at - self.below, extra + self.below),
             _ => (at, extra),
         };
         let place = ptr::with_exposed_provenance_mut::<c_void>(at);
@@ -150,11 +176,17 @@ impl Linear {
 
     /// Answers the address of the first byte.
     fn at(&self) -> *mut u8 {
-        let at = self.mapping.as_ref().map(|each| each.at + BELOW);
+        let at = self.mapping.as_ref().map(|each| each.at + self.below);
         at.map_or(NonNull::dangling().as_ptr(), |at| {
             ptr::with_exposed_provenance_mut(at)
         })
     }
+}
+
+/// Answers the bytes below linear memory the [`Native`] words and the bits of
+/// `globals` globals `GAP` bytes below them span.
+fn held(globals: usize) -> usize {
+    size_of::<Native>() + GAP.to_usize() + 8 * globals
 }
 
 /// Reads the bytes of linear memory.

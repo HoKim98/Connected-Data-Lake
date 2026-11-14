@@ -15,7 +15,15 @@ pub(super) const CREDIT: u8 = 5;
 #[cfg(target_os = "linux")]
 pub(super) const HANDOFF: u8 = 6;
 pub(super) const RETRY_MILLISECONDS: u64 = 1000;
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// Each failing generic relay connection doubles its reconnect delay up to this
+// limit, and the first connection returns it to RETRY_MILLISECONDS.
+pub(super) const RETRY_LIMIT_MILLISECONDS: u64 = 8000;
 pub(super) const RETRY_SECONDS: u64 = 1;
+// 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+// Each failing relay round doubles the reconnect delay up to this limit, and
+// the first answer returns it to RETRY_SECONDS.
+pub(super) const RETRY_LIMIT_SECONDS: u64 = 8;
 pub(super) const CREDENTIAL_MILLISECONDS: u64 = 1000;
 #[cfg(feature = "lifecycle-trace")]
 pub(super) const STDERR: i32 = 2;

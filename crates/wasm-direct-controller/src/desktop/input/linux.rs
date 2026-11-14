@@ -3,7 +3,11 @@
 mod consts;
 use crate::Settings;
 use alloc::{string::String, vec::Vec};
-use wasm_direct_core::{error::ErrorKind, result::Result};
+use wasm_direct_core::{
+    error::ErrorKind,
+    futures::{self, FutureExt, future::FusedFuture},
+    result::Result,
+};
 
 #[path = "drag.rs"]
 pub(super) mod drag;
@@ -45,6 +49,29 @@ impl ClipboardWatch {
 
     pub async fn dispatch(&mut self) -> Result<()> {
         self.clipboard.dispatch().await
+    }
+
+    // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데,
+    // 작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    /// Awaits the served selection's next X11 packet and `wake` together.
+    /// When `wake` completes first, the selection connection sends the
+    /// clipboard window a client message and the clipboard receive takes that
+    /// packet, so the clipboard connection keeps zero receives in flight.
+    pub async fn wait<F: FusedFuture + Unpin>(
+        &mut self,
+        wake: &mut F,
+    ) -> Result<Option<F::Output>> {
+        let window = self.clipboard.window();
+        let waited = self.clipboard.wait().fuse();
+        futures::pin_mut!(waited);
+        futures::select! {
+            waited = waited => waited.map(|()| None),
+            woken = &mut *wake => {
+                self.selection.wake(window).await?;
+                waited.await?;
+                Ok(Some(woken))
+            }
+        }
     }
 
     pub async fn read(&mut self) -> Result<super::Clipboard> {

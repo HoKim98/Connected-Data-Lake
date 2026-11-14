@@ -171,9 +171,14 @@ case "$CDL_QEMU" in
     qemu-system-x86_64) set -- -machine "q35,accel=$CDL_ACCEL" ;;
     qemu-system-aarch64)
         [ -e "$CDL_ROOT/OVMF_VARS.fd" ] || cp /usr/share/AAVMF/AAVMF_VARS.fd "$CDL_ROOT/OVMF_VARS.fd"
+        # 교시: "두 가상머신 간 상호작용, 즉 가상 데스크톱과 가상사설망 연결,
+        # 파일 교환 등이 가능한지 확인한다."
+        # The virt machine carries a GPU for the display manager seat, the
+        # way q35 carries its VGA.
         set -- -machine "virt,accel=$CDL_ACCEL,gic-version=3" \
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
-            -drive "if=pflash,format=raw,file=$CDL_ROOT/OVMF_VARS.fd"
+            -drive "if=pflash,format=raw,file=$CDL_ROOT/OVMF_VARS.fd" \
+            -device virtio-gpu-pci
         ;;
     *) fail 'Use an x86_64 or aarch64 VM host.' ;;
 esac

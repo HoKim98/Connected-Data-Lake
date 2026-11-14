@@ -347,6 +347,8 @@ async fn run(
     let mut feeds = BTreeMap::<String, Feeding>::new();
     #[cfg(target_os = "macos")]
     let mut tap = None::<super::macos_audio::Tap>;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut capabilities = capabilities;
     let mut retiring = crate::task::Retiring::new();
     let mut closing = None;
     let mut answer = Ok(());
@@ -375,6 +377,19 @@ async fn run(
                         let id = start.session.clone();
                         let owner = user.sub.clone();
                         let diagnostics = settings.diagnostics.clone();
+                        // 교시: "내가 보는 화면에선 모든 기능이 정상
+                        // 작동하고, 모두 즉각 반응하고, 모든 창이 즉시
+                        // 띄워지고, 모든 기능이 바로 수행되고"
+                        // An empty encoder catalog (a probe that ran before
+                        // the desktop session came up) takes a fresh probe at
+                        // the next session start; a found catalog stays.
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        if capabilities.encoders.is_empty()
+                            && let Ok(probed) =
+                                super::capture::capabilities(&settings).await
+                        {
+                            capabilities = probed;
+                        }
                         #[cfg(any(
                             target_os = "linux",
                             target_os = "macos",

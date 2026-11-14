@@ -463,6 +463,54 @@ impl Plan {
     }
 
     // 교시: "공동 저장 공간 자체의 관리는 제어 평면이므로 대표가 함"
+    // A live control term grows from every term its group published. Every
+    // stored generation above it belongs to a retired group, so the current
+    // representative removes those selectors and publications first.
+    pub(crate) async fn retire(root: &str, term: u64) -> Result<()> {
+        let control = PathBuf::try_from(format!(
+            "{}/{}",
+            root.trim_end_matches('/'),
+            consts::SHARED_CONTROL
+        ))?;
+        for directory in [Self::selectors(root)?, control] {
+            let mut entries = match builtins::fs_stream::listdir(&directory)
+                .await
+            {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == &ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            while let Some(entry) = entries.try_next().await? {
+                let previous =
+                    entry.name().map_err(|_| ErrorKind::InvalidData)?;
+                let previous =
+                    previous.to_str().map_err(|_| ErrorKind::InvalidData)?;
+                if previous.ends_with(consts::JSON_SUFFIX)
+                    && [consts::PLAN_PREFIX, consts::ELECTORS_PREFIX]
+                        .into_iter()
+                        .filter_map(|prefix| previous.strip_prefix(prefix))
+                        .filter_map(|stored| stored.split('-').next())
+                        .filter_map(|stored| stored.parse::<u64>().ok())
+                        .any(|stored| stored > term)
+                {
+                    match builtins::fs::unlink(&PathBuf::try_from(format!(
+                        "{}/{}",
+                        &directory[..],
+                        previous,
+                    ))?)
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == &ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // 교시: "공동 저장 공간 자체의 관리는 제어 평면이므로 대표가 함"
     pub async fn publish(&self, root: &str) -> Result<()> {
         shared::Shared::initialize(root).await?;
         for pool in &self.pools {

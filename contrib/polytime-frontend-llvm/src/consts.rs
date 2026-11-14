@@ -47,6 +47,13 @@ pub(crate) const CHAINS: u64 = 2;
 /// cache in a function of its own, which reads every run from whole lines.
 pub(crate) const FAR: u64 = 4096;
 
+/// The runs of `BLOCK` bytes of a row of `c` from which on the native spelling
+/// of a product of the matrix set of fewer than `PACKED` rows over rows of `b`
+/// it reads in place copies each band of `a` into the frame in rows of `PANEL`
+/// elements, from which the rows of a group read at steps known at compile
+/// time.
+pub(crate) const LIFTED: u64 = 4;
+
 /// The columns of `c` below which the native spelling of a product of the
 /// matrix set sums each cell alone rather than a run of `BLOCK` bytes.
 pub(crate) const NARROW: u64 = 4;
@@ -74,10 +81,31 @@ pub(crate) const ROWS: [u64; 3] = [8, 4, 1];
 /// of the matrix set of fewer than `SHORT` rows sums at once.
 pub(crate) const RUNS: u64 = 4;
 
+/// The bytes whose multiples part the rows of `b` of a product of the matrix
+/// set onto two sets of the first-level cache at most, at which the native
+/// spelling copies each panel of a `b` off the bounds of lines into the frame,
+/// where the rows of `a` read it from whole lines in order.
+pub(crate) const SETS: u64 = 2048;
+
+/// The runs of a band of the native spelling of a product of the matrix set
+/// of fewer than `PACKED` rows from which on its first run ends on the bound
+/// of a line of `b`, so every later run reads whole lines.
+pub(crate) const SHIFTED: u64 = 8;
+
 /// The rows of `c` below which the native spelling of a product of the matrix
 /// set over more than one run of `BLOCK` bytes sums each row straight over the
 /// rows of `b`, `RUNS` runs at once.
 pub(crate) const SHORT: u64 = 4;
+
+/// The rows of `b` each pass of a product of the matrix set of fewer than
+/// `SHORT` rows over `STREAMED` bytes of `b` or more sums into the runs of
+/// `c`, so the pass reads each of them in order and `c` stays in the cache.
+pub(crate) const STREAM: u64 = 8;
+
+/// The bytes of `b` from which on a product of the matrix set of fewer than
+/// `SHORT` rows sums `STREAM` rows of `b` a pass, past the second level of
+/// the cache.
+pub(crate) const STREAMED: u64 = 1 << 21;
 
 /// The bytes one vector of the native spelling of the memory set holds, and
 /// one run of the pairs past the last run of `BLOCK` bytes of a dot product
@@ -214,7 +242,9 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 /// the short haystacks of `find_substring`, `!6`, which stays scalar, of
 /// the depth of a product of the matrix set, `!8`, four steps at once, and of
 /// the last runs and pairs of a dot product of the matrix set, `!10`, which
-/// stay one step at a time.
+/// stay one step at a time, and of each loop of a record, `!12`, whose scalar
+/// loop behind the vector loop the vectorizer of LLVM writes stays one step
+/// at a time.
 ///
 /// [`Native`]: ::polytime_core::machine::Native
 pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
@@ -223,7 +253,11 @@ pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
     !6 = distinct !{!6, !7}\n\
     !7 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n\
     !8 = distinct !{!8, !9}\n!9 = !{!\"llvm.loop.unroll.count\", i32 4}\n\
-    !10 = distinct !{!10, !7, !11}\n!11 = !{!\"llvm.loop.unroll.disable\"}\n";
+    !10 = distinct !{!10, !7, !11}\n!11 = !{!\"llvm.loop.unroll.disable\"}\n\
+    !12 = distinct !{!12, !13}\n\
+    !13 = !{!\"llvm.loop.vectorize.followup_epilogue\", !14, !15}\n\
+    !14 = !{!\"llvm.loop.isvectorized\", i32 1}\n\
+    !15 = !{!\"llvm.loop.unroll.runtime.disable\"}\n";
 
 /// The attribute that holds the name of an extension function.
 pub(crate) const NAME: &str = "polyasm-name";
@@ -256,12 +290,19 @@ pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
 /// store, and the unswitching of each loop over every condition that holds
 /// through it whose copies of the loop cost five at most, so the passes of a
 /// loop that do nothing under one value of the condition leave the code under
-/// that value and every larger loop stays one loop.
-pub(crate) const NATIVE_OPTIONS: [&CStr; 4] = [
+/// that value and every larger loop stays one loop, each branch, fused or
+/// alone, inside one block of 32 bytes, so the branches of a short loop end
+/// in the blocks of 32 bytes the predictor of branches reads apart, and a
+/// vector epilogue for each vectorized loop of 8 elements a step or more, so
+/// counts below the minimum count of its main loop run in vectors too.
+pub(crate) const NATIVE_OPTIONS: [&CStr; 7] = [
     c"polytime",
     c"-memdep-block-scan-limit=500",
     c"-enable-nontrivial-unswitch",
     c"-unswitch-threshold=5",
+    c"-x86-align-branch-boundary=32",
+    c"-x86-align-branch=fused+jcc+jmp",
+    c"-epilogue-vectorization-minimum-VF=8",
 ];
 
 /// The pipeline LLVM runs over the native spelling: the machine-neutral

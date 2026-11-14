@@ -83,19 +83,17 @@ impl Host for Local<'_> {
             let value = match serde_json::from_slice(&request)? {
                 Call::Info => {
                     let drag = cfg_select! {
-                        feature = "desktop" => {
-                            match &state.exports {
-                                Some(exports) => {
-                                    crate::task::observe(
-                                        state.settings.diagnostics.as_ref(),
-                                        "desktop export owner",
-                                        exports.available(),
-                                    )
-                                    .await?
-                                }
-                                None => false,
+                        feature = "desktop" => match &state.exports {
+                            Some(exports) => {
+                                crate::task::observe(
+                                    state.settings.diagnostics.as_ref(),
+                                    "desktop export owner",
+                                    exports.available(),
+                                )
+                                .await?
                             }
-                        }
+                            None => false,
+                        },
                         _ => false,
                     };
                     let release = match &state.updates {

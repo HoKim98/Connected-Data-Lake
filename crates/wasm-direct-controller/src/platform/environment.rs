@@ -28,6 +28,11 @@ pub struct Environment {
     #[cfg(target_os = "linux")]
     #[arg(long = "host-xauthority", env = consts::ENV_XAUTHORITY, hide = true)]
     pub xauthority: Option<String>,
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    #[cfg(target_os = "linux")]
+    #[arg(long = "host-notify-socket", env = consts::ENV_NOTIFY_SOCKET, hide = true)]
+    pub notify_socket: Option<String>,
     #[arg(long = "host-wayland-display", env = consts::ENV_WAYLAND_DISPLAY, hide = true)]
     pub wayland_display: Option<String>,
     #[arg(long = "host-ssh-connection", env = consts::ENV_SSH_CONNECTION, hide = true)]

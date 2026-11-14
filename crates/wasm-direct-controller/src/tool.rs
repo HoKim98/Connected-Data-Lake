@@ -41,7 +41,14 @@ pub use probes::Probes;
 ))]
 #[derive(Debug)]
 pub(crate) enum Probe {
-    #[cfg(feature = "inventory")]
+    #[cfg(all(feature = "inventory", not(target_os = "linux")))]
+    Counters(
+        alloc::boxed::Box<crate::telemetry::Counters>,
+        wasm_direct_core::pipe::TypedTx<
+            alloc::boxed::Box<crate::telemetry::Counters>,
+        >,
+    ),
+    #[cfg(all(feature = "inventory", not(windows)))]
     Disks {
         #[cfg(target_os = "linux")]
         tools: Tools,

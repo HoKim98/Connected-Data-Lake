@@ -560,6 +560,13 @@ async fn resident(
                 let result = async {
                     let stop = stopped.next().fuse();
                     futures::pin_mut!(stop);
+                    // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+                    // One record per failing kind until the relay answers.
+                    let mut reported = String::new();
+                    // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+                    // A relay that keeps failing gets doubled delays up to the
+                    // limit.
+                    let mut retry = consts::RETRY_SECONDS;
                     loop {
                         let opening = async {
                             // 교시: "이 정보는 로컬 컨트롤러에 있다."
@@ -589,6 +596,8 @@ async fn resident(
                         };
                         match connected {
                             Ok(mut client) => {
+                                reported.clear();
+                                retry = consts::RETRY_SECONDS;
                                 let _ = owner.registered(&user.sub, serial).await;
                                 let stopped = match Session::open().await {
                                     Ok(session) => {
@@ -648,15 +657,19 @@ async fn resident(
                                 }
                             }
                             Err(error) => {
-                                trace(&settings, error.kind()).await;
+                                let message = format!("{:?}", error.kind());
+                                if message != reported {
+                                    trace(&settings, error.kind()).await;
+                                    reported = message;
+                                }
                             }
                         }
-                        let retry = crate::time::delay(Duration::from_secs(
-                            consts::RETRY_SECONDS,
-                        ));
-                        futures::pin_mut!(retry);
+                        let delay =
+                            crate::time::delay(Duration::from_secs(retry));
+                        retry = (retry * 2).min(consts::RETRY_LIMIT_SECONDS);
+                        futures::pin_mut!(delay);
                         if let Either::Right((shutdown, _)) =
-                            select(retry, &mut stop).await
+                            select(delay, &mut stop).await
                         {
                             return Ok(shutdown.unwrap_or(true));
                         }

@@ -11,6 +11,7 @@ use core::{
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::bail,
+    futures::{self, FutureExt},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -98,7 +99,7 @@ enum Action {
 }
 
 enum Command {
-    Dispatch(TypedTx<Result<Action>>),
+    Dispatch,
     Stop,
 }
 
@@ -356,12 +357,11 @@ fn browse(origin: &str) -> Result<()> {
 async fn worker(
     settings: Settings,
     commands: TypedPipe2<Command>,
+    replies: TypedTx<Result<Action>>,
 ) -> Result<()> {
     let mut tray = None;
-    let mut retiring = crate::task::Retiring::new();
     let answer = async {
-        while let Command::Dispatch(reply) = commands.rx.next().await? {
-            retiring.reap().await;
+        while let Command::Dispatch = commands.rx.next().await? {
             let result = async {
                 if tray.is_none() {
                     tray = crate::task::initialize(
@@ -376,16 +376,16 @@ async fn worker(
                 }
             }
             .await;
-            retiring.complete(reply, result);
+            replies.send(result).await?;
         }
         Ok(())
     }
     .await;
     drop(tray);
-    let retired = retiring.close().await;
+    let replied = replies.close().await;
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
-    answer.and(retired).and(read).and(write)
+    answer.and(replied).and(read).and(write)
 }
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -394,24 +394,25 @@ pub(crate) async fn run(
     settings: Settings,
     _runtime: RuntimeBuilder,
 ) -> Result<()> {
+    let replies = builtins::pipe::pipe2(consts::REPLIES).await?;
     let owned = settings.clone();
+    let answers = replies.tx;
     let (commands, work) =
         crate::task::owner(consts::REPLIES, move |commands| {
-            worker(owned, commands)
+            worker(owned, commands, answers)
         })
         .await?;
+    let stop = settings.shutdown.watch().await?;
     let answer = async {
-        while !settings.shutdown.stopped().await? {
-            let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
-            let result = match commands.send(Command::Dispatch(reply.tx)).await
-            {
-                Ok(()) => crate::task::receive(&reply.rx).await,
-                Err(error) => Err(error),
-            };
-            let closed = reply.rx.close().await;
-            let action = result??;
-            closed?;
-            match action {
+        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+        // Each tick takes its menu events through the one reply queue, and
+        // the resident awaits the tick and the stop watch together through
+        // eDMA recv.
+        let requested = stop.wait().fuse();
+        futures::pin_mut!(requested);
+        loop {
+            commands.send(Command::Dispatch).await?;
+            match replies.rx.next().await?? {
                 Action::Open => {
                     if let Err(error) = browse(&settings.config.console_origin)
                     {
@@ -431,15 +432,25 @@ pub(crate) async fn run(
                 }
                 Action::None => (),
             }
-            crate::time::delay(Duration::from_millis(
+            let tick = crate::time::delay(Duration::from_millis(
                 consts::POLL_MILLISECONDS,
             ))
-            .await?;
+            .fuse();
+            futures::pin_mut!(tick);
+            futures::select! {
+                stopped = requested => {
+                    stopped?;
+                    break;
+                }
+                ticked = tick => ticked?,
+            }
         }
         Ok(())
     }
     .await;
     let stopped = commands.send(Command::Stop).await;
     let joined = work.busy_join().await;
-    answer.and(stopped).and(joined)
+    let read = replies.rx.close().await;
+    let unwatched = stop.close().await;
+    answer.and(stopped).and(joined).and(read).and(unwatched)
 }

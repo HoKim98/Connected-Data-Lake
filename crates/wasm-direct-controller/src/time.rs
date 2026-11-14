@@ -53,18 +53,14 @@ mod timer {
     use super::{Duration, Poll, builtins, poll_fn};
     use crate::consts::{
         TASK_COMPLETIONS, TIMER_QUEUE_EMPTY, TIMER_QUEUE_OPENING,
-        TIMER_REQUESTS, TIMER_SLICE_MILLISECONDS, TIMER_THREADS,
+        TIMER_REQUESTS, TIMER_SLEEPS, TIMER_THREADS,
     };
     use alloc::vec::Vec;
-    use core::{
-        pin::pin,
-        sync::atomic::{AtomicI32, Ordering},
-    };
+    use core::sync::atomic::{AtomicI32, Ordering};
     use wasm_direct_core::{
         RuntimeBuilder,
         default::TryDefault,
         fd::{AsRawFd, FromRawFd, RawFd},
-        futures::future::{Either, select},
         pipe::TypedTx,
         result::Result,
         thread::pool::{PoolBuilder, ThreadArgs},
@@ -73,11 +69,22 @@ mod timer {
     // The owner publishes its submission descriptor once for the process.
     static QUEUE: AtomicI32 = AtomicI32::new(TIMER_QUEUE_EMPTY);
 
-    struct Start(TypedTx<Result<TypedTx<Wait, RawFd>>>);
+    struct Start(TypedTx<Result<TypedTx<Message, RawFd>>>);
 
     struct Wait {
         duration: Duration,
         reply: TypedTx<Result<()>>,
+    }
+
+    enum Message {
+        Wait(Wait),
+        Elapsed(usize),
+    }
+
+    struct Sleeper {
+        index: usize,
+        owner: TypedTx<Message, RawFd>,
+        started: TypedTx<Result<TypedTx<Duration, RawFd>>>,
     }
 
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
@@ -103,10 +110,10 @@ mod timer {
         let queue = queue().await?;
         let reply = builtins::pipe::pipe2(TASK_COMPLETIONS).await?;
         let answer = match queue
-            .send(Wait {
+            .send(Message::Wait(Wait {
                 duration,
                 reply: reply.tx,
-            })
+            }))
             .await
         {
             Ok(()) => crate::task::receive(&reply.rx).await,
@@ -117,7 +124,7 @@ mod timer {
         closed
     }
 
-    async fn queue() -> Result<TypedTx<Wait, RawFd>> {
+    async fn queue() -> Result<TypedTx<Message, RawFd>> {
         loop {
             match QUEUE.compare_exchange(
                 TIMER_QUEUE_EMPTY,
@@ -156,7 +163,7 @@ mod timer {
         }
     }
 
-    async fn open() -> Result<TypedTx<Wait, RawFd>> {
+    async fn open() -> Result<TypedTx<Message, RawFd>> {
         let started = builtins::pipe::pipe2(TASK_COMPLETIONS).await?;
         // The owner serves every deadline of the process, so its worker
         // thread stays attached until the process ends.
@@ -179,9 +186,10 @@ mod timer {
 
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
     // 없으면 스케줄러가 CPU를 할당하지 않고"
-    // Between the eDMA receives of new waits the owner sleeps on its own
-    // thread until the earliest deadline, one slice at most, and answers each
-    // passed deadline through its reply.
+    // The owner rests on the eDMA receive of its queue alone. Each earlier
+    // deadline takes one sleeper thread that sleeps until it and wakes the
+    // owner through the same queue, and the owner answers each passed
+    // deadline through its reply.
     async fn run(args: ThreadArgs<Start>) -> Result<()> {
         let Start(started) = args.signal.next().await?;
         let requests = builtins::pipe::pipe2(TIMER_REQUESTS).await;
@@ -191,7 +199,24 @@ mod timer {
         let requests = requests?;
         sent.and(closed)?;
         let mut waits = Vec::<(i128, TypedTx<Result<()>>)>::new();
+        // Each sleeper holds the deadline it sleeps toward while it sleeps.
+        let mut sleepers =
+            Vec::<(Option<i128>, TypedTx<Duration, RawFd>)>::new();
         loop {
+            match requests.rx.next().await? {
+                Message::Wait(Wait { duration, reply }) => {
+                    let deadline = clock().await?.saturating_add(
+                        i128::try_from(duration.as_nanos())
+                            .unwrap_or(i128::MAX),
+                    );
+                    waits.push((deadline, reply));
+                }
+                Message::Elapsed(index) => {
+                    if let Some((deadline, _)) = sleepers.get_mut(index) {
+                        *deadline = None;
+                    }
+                }
+            }
             let now = clock().await?;
             let mut index = 0;
             while let Some(&(deadline, _)) = waits.get(index) {
@@ -204,31 +229,90 @@ mod timer {
                     index += 1;
                 }
             }
-            let slice = waits.iter().fold(
-                Duration::from_millis(TIMER_SLICE_MILLISECONDS),
-                |slice, &(deadline, _)| {
-                    slice.min(Duration::from_nanos(
-                        u64::try_from(deadline.saturating_sub(now))
-                            .unwrap_or(u64::MAX),
-                    ))
-                },
-            );
-            match select(
-                pin!(requests.rx.next()),
-                pin!(builtins::time::sleep(slice)),
-            )
-            .await
-            {
-                Either::Left((wait, _)) => {
-                    let Wait { duration, reply } = wait?;
-                    let deadline = clock().await?.saturating_add(
-                        i128::try_from(duration.as_nanos())
-                            .unwrap_or(i128::MAX),
-                    );
-                    waits.push((deadline, reply));
-                }
-                Either::Right((slept, _)) => slept?,
+            let Some(earliest) =
+                waits.iter().map(|&(deadline, _)| deadline).min()
+            else {
+                continue;
+            };
+            // A sleeper toward the same or an earlier deadline wakes the
+            // owner in time for this one.
+            if sleepers.iter().any(|&(deadline, _)| {
+                deadline.is_some_and(|deadline| deadline <= earliest)
+            }) {
+                continue;
             }
+            let index = match sleepers
+                .iter()
+                .position(|(deadline, _)| deadline.is_none())
+            {
+                Some(index) => index,
+                None => {
+                    let sleeps =
+                        sleeper(requests.tx.detach(), sleepers.len()).await?;
+                    sleepers.push((None, sleeps));
+                    sleepers.len() - 1
+                }
+            };
+            let (deadline, sleeps) = &mut sleepers[index];
+            *deadline = Some(earliest);
+            sleeps
+                .send(Duration::from_nanos(
+                    u64::try_from(earliest.saturating_sub(now))
+                        .unwrap_or(u64::MAX),
+                ))
+                .await?;
+        }
+    }
+
+    async fn sleeper(
+        owner: TypedTx<Message, RawFd>,
+        index: usize,
+    ) -> Result<TypedTx<Duration, RawFd>> {
+        let started = builtins::pipe::pipe2(TASK_COMPLETIONS).await?;
+        // The sleeper serves the deadlines of the process, so its thread
+        // stays attached until the process ends.
+        let worker = core::mem::ManuallyDrop::new(
+            PoolBuilder {
+                cpu_affinity: false,
+                max_local_threads: TIMER_THREADS,
+                rt: RuntimeBuilder::try_default()?,
+            }
+            .build(sleep)
+            .await?,
+        );
+        worker
+            .send(Sleeper {
+                index,
+                owner,
+                started: started.tx,
+            })
+            .await?;
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let sleeps = answer??;
+        closed?;
+        Ok(sleeps)
+    }
+
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The Darwin eDMA kind sleeps on its calling thread, so each sleeper
+    // sleeps on its own thread between the eDMA receives of its queue and
+    // wakes the owner once its deadline passes.
+    async fn sleep(args: ThreadArgs<Sleeper>) -> Result<()> {
+        let Sleeper {
+            index,
+            owner,
+            started,
+        } = args.signal.next().await?;
+        let sleeps = builtins::pipe::pipe2(TIMER_SLEEPS).await;
+        let endpoint = sleeps.as_ref().map(|queue| queue.tx.detach());
+        let sent = started.send(endpoint.map_err(Clone::clone)).await;
+        let closed = started.close().await;
+        let sleeps = sleeps?;
+        sent.and(closed)?;
+        loop {
+            builtins::time::sleep(sleeps.rx.next().await?).await?;
+            owner.send(Message::Elapsed(index)).await?;
         }
     }
 

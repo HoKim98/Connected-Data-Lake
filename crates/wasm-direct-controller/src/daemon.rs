@@ -856,6 +856,17 @@ impl State {
                 "",
             )
             .await;
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // The service manager takes the successor as its main process while
+        // this resident still holds that role, so the successor keeps the
+        // service and its failure starts the service again.
+        #[cfg(target_os = "linux")]
+        if let (Ok(process), Some(socket)) =
+            (&spawned, &self.settings.environment.notify_socket)
+        {
+            result = result.and(crate::process::follow(socket, *process).await);
+        }
         result.and(spawned.map(|_| ()))
     }
 
@@ -1506,15 +1517,35 @@ impl State {
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
 #[cfg(feature = "relay")]
-async fn bridge_pause(state: &State, ticks: usize) -> Result<()> {
-    for _ in 0..ticks {
-        if state.settings.shutdown.stopped().await? {
-            break;
+async fn bridge_pause(
+    state: &State,
+    pause: core::time::Duration,
+) -> Result<()> {
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The pause awaits its delay and the stop watch together through eDMA
+    // recv, so a failed relay round costs one wake.
+    let stop = state.settings.shutdown.watch().await?;
+    let answer = {
+        let requested = stop.wait().fuse();
+        futures::pin_mut!(requested);
+        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+        // 상황'을 원칙으로 하며"
+        // A signal that interrupts the pause gives the bridge the same pause
+        // again, so the relay owner keeps its connection.
+        loop {
+            let delay = crate::time::delay(pause).fuse();
+            futures::pin_mut!(delay);
+            match futures::select! {
+                stopped = requested => break stopped,
+                delayed = delay => delayed,
+            } {
+                Err(error) if *error.kind() == ErrorKind::Interrupted => {}
+                delayed => break delayed,
+            }
         }
-        wasm_direct_core::future::yield_now().await;
-        crate::time::sleep(Duration::from_millis(100)).await?;
-    }
-    Ok(())
+    };
+    let unwatched = stop.close().await;
+    answer.and(unwatched)
 }
 
 #[cfg(feature = "relay")]
@@ -1522,15 +1553,42 @@ async fn command_interval(
     state: &State,
     finished: &crate::shutdown::Signal,
 ) -> Result<()> {
-    for _ in 0..consts::COMMAND_TICKS {
-        if finished.stopped().await?
-            || state.settings.shutdown.stopped().await?
-        {
-            break;
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The keepalive awaits its interval, the command completion and the stop
+    // watch together through eDMA recv, so a running command costs one wake
+    // per interval.
+    let complete = finished.watch().await?;
+    let stop = match state.settings.shutdown.watch().await {
+        Ok(stop) => stop,
+        Err(error) => {
+            let _ = complete.close().await;
+            return Err(error);
         }
-        crate::time::delay(consts::TICK).await?;
-    }
-    Ok(())
+    };
+    let answer = {
+        let completed = complete.wait().fuse();
+        let requested = stop.wait().fuse();
+        futures::pin_mut!(completed, requested);
+        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+        // 상황'을 원칙으로 하며"
+        // A signal that interrupts the interval gives the keepalive the same
+        // interval again, so the running command keeps its report.
+        loop {
+            let delay = crate::time::delay(consts::COMMAND_INTERVAL).fuse();
+            futures::pin_mut!(delay);
+            match futures::select! {
+                completed = completed => break completed,
+                stopped = requested => break stopped,
+                delayed = delay => delayed,
+            } {
+                Err(error) if *error.kind() == ErrorKind::Interrupted => {}
+                delayed => break delayed,
+            }
+        }
+    };
+    let finished = complete.close().await;
+    let unwatched = stop.close().await;
+    answer.and(finished).and(unwatched)
 }
 
 #[cfg(feature = "relay")]
@@ -1543,9 +1601,13 @@ async fn publish_report(
     let reporting = state.reporting.as_ref().ok_or(ErrorKind::NotConnected)?;
     reporting.stage("identity").await?;
     let telemetry = cfg_select! {
+        // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+        // Counters are read for a relay link that answers; the
+        // report after a failed exchange reaches the relay
+        // with the empty sample.
         feature = "inventory" => match &state.telemetry {
-            Some(_) => state.sample().await?,
-            None => wasm_direct_console::telemetry::Sample::default(),
+            Some(_) if reporting.answered().await? => state.sample().await?,
+            _ => wasm_direct_console::telemetry::Sample::default(),
         },
         _ => wasm_direct_console::telemetry::Sample::default(),
     };
@@ -1688,6 +1750,9 @@ fn watch_commands(
     spawn_local(async move {
         let mut sequence = 0;
         let mut connection = relay::Connection::default();
+        // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+        // A relay that keeps failing gets doubled pauses up to the limit.
+        let mut pause = consts::BRIDGE_PAUSE;
         while !cancelled.stopped().await.unwrap_or(true)
             && !state.settings.shutdown.stopped().await.unwrap_or(true)
         {
@@ -1702,6 +1767,7 @@ fn watch_commands(
             .await
             {
                 Ok(next) => {
+                    pause = consts::BRIDGE_PAUSE;
                     if next != sequence {
                         sequence = next;
                         let _ = state.wake.notify().await;
@@ -1711,9 +1777,10 @@ fn watch_commands(
                     if *error.kind() == ErrorKind::PermissionDenied {
                         break;
                     }
-                    if bridge_pause(&state, 10).await.is_err() {
+                    if bridge_pause(&state, pause).await.is_err() {
                         break;
                     }
+                    pause = (pause * 2).min(consts::BRIDGE_PAUSE_LIMIT);
                 }
             }
         }
@@ -1730,6 +1797,7 @@ async fn bridge(state: Rc<State>) -> Result<()> {
     let result = async {
         loop {
             let mut completed = false;
+            let mut answered = false;
             if state.settings.shutdown.stopped().await? {
                 return Ok(());
             }
@@ -1804,6 +1872,7 @@ async fn bridge(state: Rc<State>) -> Result<()> {
                         .await
                     {
                         Ok(reply) => {
+                            answered = true;
                             state
                                 .enrollments
                                 .report(user.sub.clone(), generation, Ok(()))
@@ -1896,9 +1965,13 @@ async fn bridge(state: Rc<State>) -> Result<()> {
             }
             // A completed command is published on the next pass. The idle
             // report interval does not delay its result or the next command.
+            // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+            // A pass that reaches no relay lengthens the report cadence, and
+            // a notification still wakes the next pass at once.
             if completed {
                 wasm_direct_core::future::yield_now().await;
             } else {
+                state.wake.pace(answered).await?;
                 state.wake.next().await?;
             }
         }
@@ -2260,63 +2333,132 @@ async fn supervise(state: Rc<State>) -> Result<()> {
 
 async fn ticks(state: &Rc<State>, stop: &crate::shutdown::Watch) -> Result<()> {
     let mut elapsed = 0;
+    let mut steps = consts::SUPERVISION_STEPS;
+    #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
+    let mut gesture = true;
     #[cfg(feature = "lifecycle")]
     let mut next_update = 0;
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The release owner answers a poll when its preparation lands, so the
+    // drivers of a landed release reach the catalog at that answer alone.
+    let mut polling: Option<
+        core::pin::Pin<
+            alloc::boxed::Box<
+                dyn Future<
+                    Output = Result<Vec<wasm_direct_console::config::Driver>>,
+                >,
+            >,
+        >,
+    > = None;
     let requested = stop.wait().fuse();
-    futures::pin_mut!(requested);
+    let delay = crate::time::delay(consts::SUPERVISION_DELAY).fuse();
+    futures::pin_mut!(requested, delay);
     loop {
         wasm_direct_core::future::yield_now().await;
 
-        let delay = crate::time::delay(Duration::from_millis(100)).fuse();
-        futures::pin_mut!(delay);
-        let delayed = futures::select! {
-            stopped = requested => return stopped,
-            delayed = delay => delayed,
+        // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
+        // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
+        #[cfg(feature = "lifecycle")]
+        if polling.is_none()
+            && let Some(updates) = &state.updates
+        {
+            let now = crate::tool::now_ms().await;
+            if now >= next_update {
+                let updates = updates.clone();
+                let settings = state.settings.clone();
+                polling = Some(alloc::boxed::Box::pin(async move {
+                    Ok(updates.poll(&settings).await?.drivers)
+                }));
+                next_update = now.saturating_add(
+                    state.settings.update_secs.saturating_mul(1000),
+                );
+            }
+        }
+
+        let delayed = {
+            let polled = async {
+                match polling.as_mut() {
+                    Some(polled) => polled.await,
+                    None => core::future::pending().await,
+                }
+            }
+            .fuse();
+            futures::pin_mut!(polled);
+            futures::select! {
+                stopped = requested => return stopped,
+                delayed = delay => futures::future::Either::Left(delayed),
+                drivers = polled => futures::future::Either::Right(drivers),
+            }
         };
+        let delayed = match delayed {
+            futures::future::Either::Left(delayed) => delayed,
+            // The release owner writes a failed rollout to the diagnostics
+            // log, and the next poll lands the next release.
+            futures::future::Either::Right(drivers) => {
+                polling = None;
+                if let Ok(drivers) = drivers {
+                    let _ = crate::task::observe(
+                        state.settings.diagnostics.as_ref(),
+                        consts::SUPERVISION_TICK,
+                        state.publish_drivers(&drivers),
+                    )
+                    .await;
+                }
+                continue;
+            }
+        };
+        elapsed += steps;
+        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+        // The next tick lands at the next due owner: each second while the
+        // gesture watch stands, else at the export clean and mount observation.
+        steps = cfg_select! {
+            all(feature = "desktop", any(target_os = "linux", windows)) => {
+                if gesture {
+                    consts::SUPERVISION_STEPS
+                } else {
+                    consts::SUPERVISION_OBSERVE
+                        - elapsed % consts::SUPERVISION_OBSERVE
+                }
+            }
+            _ => {
+                consts::SUPERVISION_OBSERVE
+                    - elapsed % consts::SUPERVISION_OBSERVE
+            }
+        };
+        delay.set(
+            crate::time::delay(core::time::Duration::from_millis(
+                consts::SUPERVISION_STEP_MS * steps,
+            ))
+            .fuse(),
+        );
         match delayed {
             Ok(()) => (),
             Err(error) if *error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
-        elapsed += 1;
         // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
         // 상황'을 원칙으로 하며"
         // A tick error lands in the diagnostics log and the next tick runs
         // the same owners again, so the resident keeps serving.
         let tick = async {
-            // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분
-            // 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
-            #[cfg(feature = "lifecycle")]
-            if let Some(updates) = &state.updates {
-                let now = crate::tool::now_ms().await;
-                if now >= next_update {
-                    updates.poll(&state.settings).await?;
-                    next_update = now.saturating_add(
-                        state.settings.update_secs.saturating_mul(1000),
-                    );
-                }
-                if elapsed % 10 == 0 {
-                    let release = updates.read().await?;
-                    state.publish_drivers(&release.drivers).await?;
-                }
-            }
-
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // The export owner ends its gesture watch once and keeps it ended,
+            // so the tick asks that owner only while the watch stands.
             #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-            if (cfg_select! {
-                windows => true,
-                _ => elapsed % 10 == 0,
-            }) && let Some(exports) = &state.exports
+            if gesture
+                && elapsed % 10 == 0
+                && let Some(exports) = &state.exports
             {
-                exports.available().await?;
+                gesture = exports.available().await?;
             }
             #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
-            if elapsed % 50 == 0
+            if elapsed % consts::SUPERVISION_OBSERVE == 0
                 && let Some(exports) = &state.exports
             {
                 exports.clean().await?;
             }
             #[cfg(feature = "filesystem")]
-            if elapsed % 50 == 0
+            if elapsed % consts::SUPERVISION_OBSERVE == 0
                 && let Some(mounts) = &state.mounts
             {
                 mounts.observe().await?;
@@ -2518,7 +2660,10 @@ async fn serve_owned(
     let (exports, exports_work) = if settings.subsystems.desktop() {
         let (exports, work) = crate::task::initialize(
             settings.diagnostics.as_ref(),
-            crate::desktop::export::Exports::open(settings.clone()),
+            crate::desktop::export::Exports::open(
+                settings.clone(),
+                runtime.clone(),
+            ),
         )
         .await?;
         (Some(exports), Some(work))

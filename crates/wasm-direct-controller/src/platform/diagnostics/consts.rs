@@ -6,7 +6,6 @@ pub(super) const BYTE_CEILING: usize = 1 << 20;
 pub(super) const DIRECTORY: &str = "logs";
 pub(super) const DIRECTORY_MODE: u32 = 0o700;
 pub(super) const RECORD_BYTES: usize = 4096;
-pub(super) const PADDING_BYTES: usize = 1024;
 pub(super) const PADDING_BYTE: u8 = b' ';
 pub(super) const CONTROL_CHARACTER: char = ' ';
 pub(super) const RECORD_END: char = '\n';

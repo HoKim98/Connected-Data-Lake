@@ -27,7 +27,13 @@ struct Resolved {
 #[cfg(unix)]
 fn components(value: &str) -> impl Iterator<Item = &str> {
     value
-        .split(|ch| ch == '/' || cfg_select! { windows => ch == '\\', _ => false })
+        .split(|ch| {
+            ch == '/'
+                || cfg_select! {
+                    windows => ch == '\\',
+                    _ => false,
+                }
+        })
         .filter(|part| !part.is_empty())
 }
 

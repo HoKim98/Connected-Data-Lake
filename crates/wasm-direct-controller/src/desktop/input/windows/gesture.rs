@@ -2,19 +2,24 @@
 //! intercepting input. Only the drop point and cancellation state are kept.
 use super::consts::{
     GESTURE_BUTTON_DOWN, GESTURE_CLASS, GESTURE_KEYBOARD, GESTURE_MESSAGES,
-    GESTURE_MOUSE, GESTURE_RELEASE_MS, GESTURE_USAGE_PAGE,
+    GESTURE_MOUSE, GESTURE_RELEASE_MS, GESTURE_REPLIES, GESTURE_USAGE_PAGE,
+    GESTURE_WAKE, GESTURE_WORKERS,
 };
 use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ptr};
 use wasm_direct_core::{
-    error::{ErrorKind, bail},
+    RuntimeBuilder, builtins,
+    error::bail,
+    fd::RawFd,
+    pipe::{TypedRx, TypedTx},
     result::Result,
+    thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WAIT_FAILED, WPARAM},
     System::{
         LibraryLoader::GetModuleHandleW, SystemInformation::GetTickCount,
-        Threading::GetCurrentThreadId,
+        Threading::INFINITE,
     },
     UI::{
         Input::{KeyboardAndMouse::VK_ESCAPE, *},
@@ -31,6 +36,7 @@ struct State {
     point: POINT,
     message: POINT,
     failed: bool,
+    requests: usize,
 }
 
 unsafe extern "system" fn procedure(
@@ -75,21 +81,22 @@ unsafe extern "system" fn procedure(
                     state.point = state.message;
                 }
             }
+        } else if message == GESTURE_WAKE && !state.is_null() {
+            (*state).requests += 1;
         }
         // DefWindowProc also releases the system's foreground raw-input data.
         DefWindowProcW(window, message, wparam, lparam)
     }
 }
 
-pub struct Gesture {
+struct Window {
     window: HWND,
-    thread: u32,
     class: Vec<u16>,
     state: Box<State>,
 }
 
-impl Gesture {
-    pub fn new() -> Result<Self> {
+impl Window {
+    fn open() -> Result<Self> {
         let mut point = POINT { x: 0, y: 0 };
         if unsafe { GetCursorPos(&mut point) } == 0 {
             bail!(PermissionDenied, "the desktop pointer is unavailable");
@@ -97,7 +104,6 @@ impl Gesture {
         let class = GESTURE_CLASS.encode_utf16().chain([0]).collect::<Vec<_>>();
         let mut value = Self {
             window: ptr::null_mut(),
-            thread: unsafe { GetCurrentThreadId() },
             class,
             state: Box::new(State {
                 revision: 0,
@@ -108,9 +114,10 @@ impl Gesture {
                 point,
                 message: point,
                 failed: false,
+                requests: 0,
             }),
         };
-        // The local runtime owns this window and all its message dispatch.
+        // The gesture thread owns this window and all its message dispatch.
         // State remains pinned until after the window has been destroyed.
         unsafe {
             let instance = GetModuleHandleW(ptr::null());
@@ -170,35 +177,50 @@ impl Gesture {
         Ok(value)
     }
 
-    pub fn update(&mut self) -> Result<()> {
-        if unsafe { GetCurrentThreadId() } != self.thread {
-            bail!(
-                PermissionDenied,
-                "desktop gestures belong to their local runtime"
-            );
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // The gesture thread sleeps in its own message queue until raw input or
+    // a resident request arrives, so an idle pointer takes zero ticks.
+    fn wait(&self) -> Result<()> {
+        let waited = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                0,
+                ptr::null(),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        if waited == WAIT_FAILED {
+            bail!(Other, "the desktop gesture queue could not be awaited");
         }
+        Ok(())
+    }
+
+    // Each wake dispatches at most one batch, then answers the requests that
+    // were posted to this window during that batch.
+    fn drain(&mut self) -> usize {
         unsafe {
             let mut message: MSG = mem::zeroed();
             for _ in 0..GESTURE_MESSAGES {
                 if PeekMessageW(&mut message, self.window, 0, 0, PM_REMOVE) == 0
                 {
-                    if self.state.failed {
-                        bail!(
-                            Other,
-                            "the desktop gesture event could not be read"
-                        );
-                    }
-                    return Ok(());
+                    break;
                 }
                 self.state.message = message.pt;
                 DispatchMessageW(&message);
             }
         }
-        self.state.cancelled = true;
-        Err(ErrorKind::WouldBlock.into())
+        mem::take(&mut self.state.requests)
     }
 
-    pub fn take(&mut self) -> Result<Option<u64>> {
+    fn update(&self) -> Result<()> {
+        if self.state.failed {
+            bail!(Other, "the desktop gesture event could not be read");
+        }
+        Ok(())
+    }
+
+    fn take(&mut self) -> Result<Option<(u64, (i32, i32))>> {
         self.update()?;
         if self.state.held
             || self.state.cancelled
@@ -209,22 +231,21 @@ impl Gesture {
             return Ok(None);
         }
         self.state.consumed = true;
-        Ok(Some(self.state.revision))
+        Ok(Some((
+            self.state.revision,
+            (self.state.point.x, self.state.point.y),
+        )))
     }
 
-    pub fn current(&mut self, revision: u64) -> Result<bool> {
+    fn current(&self, revision: u64) -> Result<bool> {
         self.update()?;
         Ok(revision == self.state.revision
             && !self.state.held
             && !self.state.cancelled)
     }
 
-    pub fn position(&self) -> (i32, i32) {
-        (self.state.point.x, self.state.point.y)
-    }
-
     #[cfg(feature = "desktop-trace")]
-    pub fn diagnostic(&self) -> alloc::string::String {
+    fn diagnostic(&self) -> alloc::string::String {
         let mut cursor = POINT { x: 0, y: 0 };
         let mut physical = POINT { x: 0, y: 0 };
         unsafe {
@@ -249,7 +270,7 @@ impl Gesture {
     }
 }
 
-impl Drop for Gesture {
+impl Drop for Window {
     fn drop(&mut self) {
         unsafe {
             if !self.window.is_null() {
@@ -271,5 +292,179 @@ impl Drop for Gesture {
                 GetModuleHandleW(ptr::null()),
             );
         }
+    }
+}
+
+struct Start {
+    started: TypedTx<Result<(usize, TypedTx<Command, RawFd>)>>,
+    complete: TypedTx<Result<()>>,
+}
+
+enum Command {
+    Update(TypedTx<Result<()>>),
+    Take(TypedTx<Result<Option<(u64, (i32, i32))>>>),
+    Current(u64, TypedTx<Result<bool>>),
+    #[cfg(feature = "desktop-trace")]
+    Diagnostic(TypedTx<alloc::string::String>),
+    Stop,
+}
+
+async fn complete<T: Send + Unpin>(reply: TypedTx<T>, value: T) -> Result<()> {
+    let answer = reply.send(value).await;
+    let closed = reply.close().await;
+    answer.and(closed)
+}
+
+// 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로"
+// The window thread dispatches raw input on its own and receives one
+// resident request per posted wake through its eDMA queue.
+async fn serve(window: &mut Window, commands: &TypedRx<Command>) -> Result<()> {
+    loop {
+        window.wait()?;
+        for _ in 0..window.drain() {
+            match commands.next().await? {
+                Command::Update(reply) => {
+                    complete(reply, window.update()).await?;
+                }
+                Command::Take(reply) => {
+                    complete(reply, window.take()).await?;
+                }
+                Command::Current(revision, reply) => {
+                    complete(reply, window.current(revision)).await?;
+                }
+                #[cfg(feature = "desktop-trace")]
+                Command::Diagnostic(reply) => {
+                    complete(reply, window.diagnostic()).await?;
+                }
+                Command::Stop => return Ok(()),
+            }
+        }
+    }
+}
+
+// 교시: "각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+// 서브시스템이기도 하다."
+async fn worker(args: ThreadArgs<Start>) -> Result<()> {
+    let Start { started, complete } = args.signal.next().await?;
+    let opened = match Window::open() {
+        Ok(window) => builtins::pipe::pipe2(GESTURE_REPLIES)
+            .await
+            .map(|commands| (window, commands)),
+        Err(error) => Err(error),
+    };
+    let endpoint = opened.as_ref().map(|(window, commands)| {
+        (window.window as usize, commands.tx.detach())
+    });
+    let sent = started.send(endpoint.map_err(Clone::clone)).await;
+    let closed = started.close().await;
+    let (mut window, commands) = opened?;
+    sent.and(closed)?;
+    let result = serve(&mut window, &commands.rx).await;
+    drop(window);
+    let read = commands.rx.close().await;
+    let write = commands.tx.close().await;
+    let closed = args.signal.close().await;
+    let sent = complete.send(result.and(read).and(write).and(closed)).await;
+    let closed = complete.close().await;
+    sent.and(closed)
+}
+
+pub struct Gesture {
+    commands: TypedTx<Command, RawFd>,
+    window: usize,
+    point: (i32, i32),
+    complete: TypedRx<Result<()>>,
+    _pool: ThreadPool<Start>,
+}
+
+impl Gesture {
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    // A dedicated core worker owns the raw input window, so the resident
+    // awaits gesture answers through eDMA recv and never drains a queue.
+    pub async fn new(runtime: RuntimeBuilder) -> Result<Self> {
+        let complete = builtins::pipe::pipe2(GESTURE_REPLIES).await?;
+        let started = builtins::pipe::pipe2(GESTURE_REPLIES).await?;
+        let pool = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: GESTURE_WORKERS,
+            rt: runtime,
+        }
+        .build(|args| Box::pin(worker(args)))
+        .await?;
+        pool.send(Start {
+            started: started.tx,
+            complete: complete.tx,
+        })
+        .await?;
+        let answer = crate::task::receive(&started.rx).await;
+        let closed = started.rx.close().await;
+        let (window, commands) = answer??;
+        closed?;
+        Ok(Self {
+            commands,
+            window,
+            point: (0, 0),
+            complete: complete.rx,
+            _pool: pool,
+        })
+    }
+
+    async fn request<T: Send + Unpin>(
+        &self,
+        command: impl FnOnce(TypedTx<T>) -> Command,
+    ) -> Result<T> {
+        let reply = builtins::pipe::pipe2(GESTURE_REPLIES).await?;
+        let answer = match self.commands.send(command(reply.tx)).await {
+            Ok(()) => {
+                // The posted wake follows the queued request, so the window
+                // thread receives it in the same batch.
+                unsafe {
+                    PostMessageW(self.window as HWND, GESTURE_WAKE, 0, 0)
+                };
+                crate::task::receive(&reply.rx).await
+            }
+            Err(error) => Err(error),
+        };
+        let closed = reply.rx.close().await;
+        let answer = answer?;
+        closed?;
+        Ok(answer)
+    }
+
+    pub async fn update(&mut self) -> Result<()> {
+        self.request(Command::Update).await?
+    }
+
+    pub async fn take(&mut self) -> Result<Option<u64>> {
+        let taken = self.request(Command::Take).await??;
+        Ok(taken.map(|(revision, point)| {
+            self.point = point;
+            revision
+        }))
+    }
+
+    pub async fn current(&mut self, revision: u64) -> Result<bool> {
+        self.request(|reply| Command::Current(revision, reply))
+            .await?
+    }
+
+    pub fn position(&self) -> (i32, i32) {
+        self.point
+    }
+
+    #[cfg(feature = "desktop-trace")]
+    pub async fn diagnostic(&self) -> alloc::string::String {
+        self.request(Command::Diagnostic).await.unwrap_or_default()
+    }
+
+    // The window thread destroys its window before it reports completion.
+    pub async fn close(self) {
+        if self.commands.send(Command::Stop).await.is_ok() {
+            unsafe { PostMessageW(self.window as HWND, GESTURE_WAKE, 0, 0) };
+        }
+        let _ = self.commands.close().await;
+        let _ = crate::task::receive(&self.complete).await;
+        let _ = self.complete.close().await;
     }
 }

@@ -18,7 +18,8 @@ pub async fn executable() -> Result<String> {
         windows => {
             use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
             let mut path = [0u16; 32768];
-            // SAFETY: the buffer belongs to this call; NULL names this executable.
+            // SAFETY: the buffer belongs to this call; NULL names this
+            // executable.
             let count = unsafe {
                 GetModuleFileNameW(
                     core::ptr::null_mut(),
@@ -42,8 +43,9 @@ pub async fn executable() -> Result<String> {
             let mut path = [0u8; 16384];
             let mut size = path.len() as u32;
             // SAFETY: dyld writes at most the declared size, including the NUL.
-            if unsafe { _NSGetExecutablePath(path.as_mut_ptr().cast(), &mut size) }
-                != 0
+            if unsafe {
+                _NSGetExecutablePath(path.as_mut_ptr().cast(), &mut size)
+            } != 0
             {
                 bail!(InvalidData, "capture executable path is too long");
             }

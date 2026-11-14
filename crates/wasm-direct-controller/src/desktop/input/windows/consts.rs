@@ -22,6 +22,10 @@ pub(super) const GESTURE_MOUSE: u16 = 2;
 pub(super) const GESTURE_KEYBOARD: u16 = 6;
 pub(super) const GESTURE_USAGE_PAGE: u16 = 1;
 pub(super) const GESTURE_BUTTON_DOWN: u16 = 0x155;
+pub(super) const GESTURE_WAKE: u32 =
+    windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+pub(super) const GESTURE_REPLIES: i32 = 1;
+pub(super) const GESTURE_WORKERS: usize = 1;
 pub(super) const WHEEL_DELTA: i32 = 120;
 pub(super) const CLIPBOARD_CLASS: &str = "STATIC\0";
 pub(super) const FUNCTION_KEYS: u16 = 24;

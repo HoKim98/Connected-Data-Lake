@@ -246,6 +246,9 @@ pub fn wasm_direct_controller_relay<'a>(
         .await?;
         let result: Result<bool> = async {
             let mut reported = String::new();
+            // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+            // A relay that keeps failing gets doubled delays up to the limit.
+            let mut retry = consts::RETRY_MILLISECONDS;
             loop {
                 let connected = {
                     let opening = connect(host, &context);
@@ -267,6 +270,7 @@ pub fn wasm_direct_controller_relay<'a>(
                 let outcome = match connected {
                     Ok(client) => {
                         reported.clear();
+                        retry = consts::RETRY_MILLISECONDS;
                         let session = Session::open().await?;
                         let link = session.link();
                         let serving = serve(client, &context, session);
@@ -300,12 +304,11 @@ pub fn wasm_direct_controller_relay<'a>(
                 // 교시: "이 정보는 로컬 컨트롤러에 있다."
                 // A reconnect retains the admitted context, including an opaque
                 // stored credential. Credential changes arrive as a new call.
-                let retry = crate::time::delay(Duration::from_millis(
-                    consts::RETRY_MILLISECONDS,
-                ));
-                futures::pin_mut!(retry);
+                let delay = crate::time::delay(Duration::from_millis(retry));
+                retry = (retry * 2).min(consts::RETRY_LIMIT_MILLISECONDS);
+                futures::pin_mut!(delay);
                 if let Either::Right((shutdown, _)) =
-                    select(retry, stop.as_mut()).await
+                    select(delay, stop.as_mut()).await
                 {
                     return Ok(shutdown.unwrap_or(true));
                 }

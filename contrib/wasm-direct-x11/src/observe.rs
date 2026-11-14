@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
 use crate::{
-    consts::observe::*,
+    consts::{observe::*, session::CLIENT_MESSAGE},
     desktop::{atom, connect},
     display::Display,
     keysym::ESCAPE,
@@ -82,6 +82,23 @@ impl Selection {
             }
         }
         Ok(self.revision)
+    }
+
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    /// Sends `window` a client message, which completes the eDMA receive of
+    /// the connection that created `window`.
+    pub async fn wake(&mut self, window: u32) -> Result<()> {
+        self.conn.begin(25, 0, 44);
+        self.conn.u32(window);
+        self.conn.u32(0);
+        self.conn.u8(CLIENT_MESSAGE);
+        self.conn.u8(32);
+        self.conn.u16(0);
+        self.conn.u32(window);
+        for word in [0u32; 6] {
+            self.conn.u32(word);
+        }
+        self.conn.flush().await
     }
 
     pub async fn close(self) {

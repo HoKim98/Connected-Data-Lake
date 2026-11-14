@@ -130,9 +130,17 @@ impl Gateway {
                 path.rsplit_once('/').ok_or(ErrorKind::InvalidInput)?.0,
             )
         } else if status == consts::HTTP_OK {
+            // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
+            // A live control term grows from every term its group published.
+            // A fence of a greater term belongs to a retired group, so the
+            // current representative reconciles that resource as its own.
             if current["metadata"]["annotations"][consts::GATEWAY_FENCE]
                 .as_str()
-                .is_some_and(|previous| previous > fence.as_str())
+                .is_some_and(|previous| {
+                    previous > fence.as_str()
+                        && previous.split('-').next()
+                            == fence.split('-').next()
+                })
             {
                 return Err(ErrorKind::Interrupted.into());
             }

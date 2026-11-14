@@ -19,7 +19,6 @@ use wasm_direct_core::{
     builtins,
     error::ErrorKind,
     fd::RawFd,
-    futures::future::FusedFuture,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -630,47 +629,50 @@ async fn run(
     let mut completions = Vec::<LocalJoinHandle<()>>::new();
     let result = async {
         loop {
-            completions.retain(|work| !work.is_terminated());
+            crate::task::reap(&mut completions).await;
             match commands.rx.next().await? {
                 Command::Authenticate(token, reply) => {
-                    cfg_select! {
-                        all(windows, feature = "lifecycle") => {
-                            let result = implementation::invoke(
-                                &mut owner,
-                                &_processes,
-                                implementation::Operation::Authenticate(token),
-                            )
-                            .await
-                            .and_then(|value| {
-                                serde_json::from_value(value)
-                                    .map_err(Into::into)
-                            });
-                            completions
-                                .push(spawn_local(answer(reply, result)));
-                        }
-                        _ => {
-                            let mut snapshot = owner.clone();
-                            let cached = commands.tx.detach();
-                            completions.push(spawn_local(async move {
-                                let fresh =
-                                    !snapshot.sessions.contains_key(&token);
-                                let result =
-                                    snapshot.authenticate(&token).await;
-                                let session = snapshot
-                                    .sessions
-                                    .remove(&token)
-                                    .filter(|_| fresh)
-                                    .map(|session| (token, session));
-                                let _ = cached
-                                    .send(Command::Cached {
-                                        keys: snapshot.keys,
-                                        session,
+                    let mut snapshot = owner.clone();
+                    let cached = commands.tx.detach();
+                    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고,
+                    // 여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가 자동으로
+                    // busy-poll 을 하므로"
+                    // A generation operation runs in its own task as well, so
+                    // a provider round trip holds only its own caller.
+                    let _processes = _processes.clone();
+                    completions.push(spawn_local(async move {
+                        let fresh = !snapshot.sessions.contains_key(&token);
+                        let result =
+                            cfg_select! {
+                                all(windows, feature = "lifecycle") => {
+                                    implementation::invoke(
+                                        &mut snapshot,
+                                        &_processes,
+                                        implementation::Operation::Authenticate(
+                                            token.clone(),
+                                        ),
+                                    )
+                                    .await
+                                    .and_then(|value| {
+                                        serde_json::from_value(value)
+                                            .map_err(Into::into)
                                     })
-                                    .await;
-                                answer(reply, result).await;
-                            }));
-                        }
-                    }
+                                }
+                                _ => snapshot.authenticate(&token).await,
+                            };
+                        let session = snapshot
+                            .sessions
+                            .remove(&token)
+                            .filter(|_| fresh)
+                            .map(|session| (token, session));
+                        let _ = cached
+                            .send(Command::Cached {
+                                keys: snapshot.keys,
+                                session,
+                            })
+                            .await;
+                        answer(reply, result).await;
+                    }));
                 }
                 Command::Request {
                     local,
@@ -680,50 +682,66 @@ async fn run(
                     body,
                     reply,
                 } => {
-                    cfg_select! {
-                        all(windows, feature = "lifecycle") => {
-                            let result = implementation::invoke(
-                                &mut owner,
-                                &_processes,
-                                implementation::Operation::Request {
-                                    local,
-                                    user,
-                                    path,
-                                    method,
-                                    body,
-                                },
-                            )
-                            .await;
-                            completions
-                                .push(spawn_local(answer(reply, result)));
-                        }
-                        _ => {
-                            // 교시: "token 이 일치하면 동일한 사용자 접근으로
-                            // 간주한다."
-                            // Relay credentials change this owner's session
-                            // table, so their registration stays in the loop.
-                            let retained = cfg_select! {
-                                feature = "relay" => path == consts::RELAY,
-                                _ => false,
-                            };
-                            if retained {
-                                let result = owner
+                    // 교시: "token 이 일치하면 동일한 사용자 접근으로
+                    // 간주한다."
+                    // Relay credentials change this owner's session
+                    // table, so their registration stays in the loop.
+                    let retained = cfg_select! {
+                        feature = "relay" => path == consts::RELAY,
+                        _ => false,
+                    };
+                    if retained {
+                        let result = cfg_select! {
+                            all(windows, feature = "lifecycle") => {
+                                implementation::invoke(
+                                    &mut owner,
+                                    &_processes,
+                                    implementation::Operation::Request {
+                                        local,
+                                        user,
+                                        path,
+                                        method,
+                                        body,
+                                    },
+                                )
+                                .await
+                            }
+                            _ => {
+                                owner
                                     .request(local, user, &path, &method, &body)
-                                    .await;
-                                completions
-                                    .push(spawn_local(answer(reply, result)));
-                            } else {
-                                let mut snapshot = owner.clone();
-                                completions.push(spawn_local(async move {
-                                    let result = snapshot
+                                    .await
+                            }
+                        };
+                        completions.push(spawn_local(answer(reply, result)));
+                    } else {
+                        let mut snapshot = owner.clone();
+                        let _processes = _processes.clone();
+                        completions.push(spawn_local(async move {
+                            let result = cfg_select! {
+                                all(windows, feature = "lifecycle") => {
+                                    implementation::invoke(
+                                        &mut snapshot,
+                                        &_processes,
+                                        implementation::Operation::Request {
+                                            local,
+                                            user,
+                                            path,
+                                            method,
+                                            body,
+                                        },
+                                    )
+                                    .await
+                                }
+                                _ => {
+                                    snapshot
                                         .request(
                                             local, user, &path, &method, &body,
                                         )
-                                        .await;
-                                    answer(reply, result).await;
-                                }));
-                            }
-                        }
+                                        .await
+                                }
+                            };
+                            answer(reply, result).await;
+                        }));
                     }
                 }
                 Command::Cached { keys, session } => {

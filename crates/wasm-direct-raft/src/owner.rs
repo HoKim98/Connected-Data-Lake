@@ -1016,6 +1016,22 @@ impl<A: Application, P: Placement> Owner<A, P> {
                 && self.scans.values().all(|scan| scan.complete))
         {
             self.members = members;
+            // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
+            // 구조다."
+            // A record restored at a reused Pod address keeps the membership
+            // of a retired cohort. Recovery starts that partition from the
+            // live cohort once no quorum of its voters stands in discovery.
+            if !self.ready {
+                let live: Vec<_> =
+                    self.members.iter().map(|member| member.id).collect();
+                self.nodes.retain(|_, node| {
+                    node.record
+                        .configuration()
+                        .is_ok_and(|configuration| {
+                            configuration.has_quorum(&live)
+                        })
+                });
+            }
             self.scan();
         }
         // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록
@@ -1138,7 +1154,16 @@ impl<A: Application, P: Placement> Owner<A, P> {
             .cloned()
             .or_else(|| self.drain.as_ref().map(|drain| drain.member.clone()))
             .ok_or(ErrorKind::NotFound)?;
+        let live: Vec<_> =
+            self.members.iter().map(|member| member.id).collect();
         for entry in entries {
+            // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는
+            // 구조다."
+            // A catalog of a retired cohort stays with its durable directory;
+            // recovery follows the memberships whose quorum stands live.
+            if !entry.bootstrap.configuration.has_quorum(&live) {
+                continue;
+            }
             let id = entry.bootstrap.partition;
             // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
             // Retired catalogs retain their durable election records. Their

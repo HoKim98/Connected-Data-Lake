@@ -182,7 +182,8 @@ impl Environment for HostMachine {
 
     fn globals(&mut self) -> &mut [Value] {
         let state = &mut self.state;
-        for (value, &cell) in state.globals.iter_mut().zip(&state.bits) {
+        let bits = state.linear.bits(state.globals.len());
+        for (value, &cell) in state.globals.iter_mut().zip(&*bits) {
             *value = engine::value(value.ty(), cell);
         }
         state.handed = true;
@@ -487,7 +488,7 @@ impl HostMachine {
         let Some(bytes) = bytes else {
             bail!(OutOfMemory, "{pages} pages pass the memory of the host")
         };
-        let mut linear = Linear::map(bytes)?;
+        let mut linear = Linear::map(bytes, program.globals.len())?;
         for data in &program.data {
             let start = usize::try_from(data.at).ok();
             let span = |at: usize| Some(at..at.checked_add(data.bytes.len())?);
@@ -506,7 +507,6 @@ impl HostMachine {
         self.state = State {
             linear,
             globals: program.globals.clone(),
-            bits: program.globals.iter().copied().map(engine::bits).collect(),
             table: vec![absent.at; count],
             services: vec![Vec::new(); count],
             engines: vec![None; count],
@@ -515,6 +515,7 @@ impl HostMachine {
         };
         self.state.native.limit = stack.at + ROOM;
         self.state.top = stack.at + stack.length;
+        self.state.take();
         self.state.refresh();
         self.laid = repeat_with(|| None).take(count).collect();
         let door = |each: &Record| Door {
@@ -556,11 +557,9 @@ struct State {
     /// The addresses of the native code the machine loads, from the first
     /// byte to the end.
     code: (usize, usize),
-    /// The globals.
+    /// The globals, whose bits linear memory holds below the [`Native`]
+    /// words, where the native code reads and writes them during a run.
     globals: Vec<Value>,
-    /// The bits of each global, which the native code reads and writes during
-    /// a run.
-    bits: Vec<u64>,
     /// Whether the consumer holds the globals, whose values the next run
     /// takes into the bits.
     handed: bool,
@@ -591,7 +590,8 @@ impl State {
     #[cold]
     fn take(&mut self) {
         self.handed = false;
-        for (cell, &value) in self.bits.iter_mut().zip(&self.globals) {
+        let bits = self.linear.bits(self.globals.len());
+        for (cell, &value) in bits.iter_mut().zip(&self.globals) {
             *cell = engine::bits(value);
         }
     }
@@ -625,7 +625,8 @@ impl State {
         native.memory = self.linear.as_mut_ptr().expose_provenance();
         native.bytes = self.linear.len().to_u64();
         native.words = self.passed.as_mut_ptr().expose_provenance();
-        native.globals = self.bits.as_mut_ptr().expose_provenance();
+        let bits = self.linear.bits(self.globals.len());
+        native.globals = bits.as_mut_ptr().expose_provenance();
         let raise: extern "C-unwind" fn(*mut Native) = memory::raise;
         // SAFETY: native code alone calls the trap entry, whose unwind it
         // carries out to the entry of the run.

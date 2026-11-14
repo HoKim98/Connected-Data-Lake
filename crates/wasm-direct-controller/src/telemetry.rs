@@ -11,8 +11,12 @@ mod sampler;
 #[cfg(feature = "inventory")]
 pub use sampler::Sampler;
 #[cfg(all(feature = "inventory", not(target_os = "linux")))]
-pub use sampler::disk_snapshot;
+pub(crate) use sampler::Counters;
 #[cfg(all(feature = "inventory", not(target_os = "linux")))]
+pub use sampler::disk_snapshot;
+#[cfg(all(feature = "inventory", not(any(target_os = "linux", windows))))]
 pub(crate) use sampler::disks;
+#[cfg(all(feature = "inventory", not(target_os = "linux")))]
+pub(crate) use sampler::refresh;
 #[cfg(all(feature = "inventory", target_os = "linux"))]
 pub(crate) use sampler::volumes;

@@ -2,8 +2,14 @@
 mod consts;
 
 use super::{State, filesystem_connections};
-use crate::{mount, platform::native_path, relay};
+use crate::{
+    mount,
+    platform::native_path,
+    relay,
+    task::{LocalJoinHandle, spawn_local},
+};
 use alloc::{
+    boxed::Box,
     collections::BTreeMap,
     format,
     rc::Rc,
@@ -12,7 +18,9 @@ use alloc::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use wasm_direct_console::{ResourceKind, User, model::Mount, storage};
+use wasm_direct_console::{
+    Resource, ResourceKind, User, model::Mount, storage,
+};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -27,6 +35,7 @@ pub(super) struct Mounts {
 
 pub(super) enum Command {
     Mount(User, Option<String>, mount::Request, TypedTx<Result<Value>>),
+    Opened(Box<Opening>, Result<Value>, TypedTx<Result<Value>>),
     Unmount(User, String, TypedTx<Result<Value>>),
     Observe(TypedTx<Result<()>>),
     Empty(TypedTx<bool>),
@@ -59,6 +68,22 @@ pub(crate) struct Detached {
     owner: String,
     record: Mount,
     control: String,
+}
+
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고, 여러 작업이 동시에
+// 닥쳐 바쁠 땐 스케줄러가 자동으로 busy-poll 을 하므로"
+// A mount whose session round trip runs in its own task while this owner
+// serves the next command; drive allocation stays with the owner.
+pub(super) struct Opening {
+    user: User,
+    token: Option<String>,
+    request: mount::Request,
+    resource: Resource,
+}
+
+enum Mounting {
+    Present(Value),
+    Opening(Box<Opening>),
 }
 
 struct Owner {
@@ -153,13 +178,37 @@ pub(super) async fn run(
     commands: TypedPipe2<Command>,
 ) -> Result<()> {
     let mut owner = Owner { state, mounts };
+    let mut completions = Vec::<LocalJoinHandle<()>>::new();
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로"
     let result = async {
         loop {
+            crate::task::reap(&mut completions).await;
             match commands.rx.next().await? {
                 Command::Mount(user, token, request, reply) => {
-                    let answer =
-                        owner.mount(&user, token.as_deref(), request).await;
+                    match owner.mount(user, token, request).await {
+                        Ok(Mounting::Present(record)) => {
+                            complete(reply, Ok(record)).await;
+                        }
+                        Ok(Mounting::Opening(opening)) => {
+                            let state = owner.state.clone();
+                            let opened = commands.tx.detach();
+                            completions.push(spawn_local(async move {
+                                let session = opening.session(&state).await;
+                                let _ = opened
+                                    .send(Command::Opened(
+                                        opening, session, reply,
+                                    ))
+                                    .await;
+                            }));
+                        }
+                        Err(error) => complete(reply, Err(error)).await,
+                    }
+                }
+                Command::Opened(opening, session, reply) => {
+                    let answer = match session {
+                        Ok(session) => owner.mounted(*opening, session).await,
+                        Err(error) => Err(error),
+                    };
                     complete(reply, answer).await;
                 }
                 Command::Unmount(user, id, reply) => {
@@ -194,6 +243,9 @@ pub(super) async fn run(
                     complete(reply, answer).await;
                 }
                 Command::Close(reply) => {
+                    for work in completions.drain(..) {
+                        work.busy_join().await;
+                    }
                     let answer = owner.close().await;
                     complete(reply, answer).await;
                     return Ok(());
@@ -202,19 +254,57 @@ pub(super) async fn run(
         }
     }
     .await;
+    for work in completions {
+        work.busy_join().await;
+    }
     let read = commands.rx.close().await;
     let write = commands.tx.close().await;
     result.and(read).and(write)
+}
+
+impl Opening {
+    // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+    async fn session(&self, state: &State) -> Result<Value> {
+        let updated = state.configured(self.token.as_deref(), false).await?;
+        let source = self.resource.details["sourceController"]
+            .as_str()
+            .unwrap_or(&state.identity.id);
+        if source == state.identity.id {
+            state
+                .files()?
+                .mount(
+                    &updated,
+                    state.ledger.document(&self.user).await?,
+                    &self.user,
+                    &self.request.resource,
+                    &self.request.path,
+                    self.request.read_only,
+                    true,
+                )
+                .await
+        } else {
+            state
+                .peer_filesystem(
+                    &self.user,
+                    self.token.as_deref(),
+                    source,
+                    &self.request.resource,
+                    &self.request.path,
+                    self.request.read_only,
+                )
+                .await
+        }
+    }
 }
 
 impl Owner {
     // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
     async fn mount(
         &mut self,
-        user: &User,
-        token: Option<&str>,
+        user: User,
+        token: Option<String>,
         mut request: mount::Request,
-    ) -> Result<Value> {
+    ) -> Result<Mounting> {
         let state = &self.state;
         state.files()?;
         let resource = if let Some(resource) = &request.source {
@@ -222,7 +312,7 @@ impl Owner {
         } else {
             state
                 .ledger
-                .document(user)
+                .document(&user)
                 .await?
                 .resources
                 .get(&request.resource)
@@ -232,18 +322,32 @@ impl Owner {
         request.read_only |= resource.details["ro"].as_bool() == Some(true)
             || resource.details["IsReadOnly"].as_bool() == Some(true);
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-        if request.target.is_empty() {
-            request.target =
-                mount::destination(&resource, &request.path).await?;
+        let target = if request.target.is_empty() {
+            mount::destination(&resource, &request.path).await?
+        } else {
+            request.target.clone()
+        };
+        if let Some(record) = self.present(&target).await? {
+            return Ok(Mounting::Present(record));
         }
-        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
-        // 상황'을 원칙으로 하며"
-        // A running mount of the target answers its record; a target whose
-        // driver stopped takes the new driver in its place.
+        Ok(Mounting::Opening(Box::new(Opening {
+            user,
+            token,
+            request,
+            resource,
+        })))
+    }
+
+    // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+    // 상황'을 원칙으로 하며"
+    // A running mount of the target answers its record; a target whose
+    // driver stopped takes the new driver in its place.
+    async fn present(&mut self, target: &str) -> Result<Option<Value>> {
+        let state = &self.state;
         let present = self
             .mounts
             .iter()
-            .find(|(_, live)| live.record.target == request.target)
+            .find(|(_, live)| live.record.target == target)
             .map(|(key, live)| (key.clone(), live.process));
         if let Some((key, process)) = present {
             let running = match process {
@@ -255,42 +359,39 @@ impl Owner {
             };
             if let Some(live) = self.mounts.get_mut(&key) {
                 if running && live.record.error.is_none() {
-                    return Ok(serde_json::to_value(&live.record)?);
+                    return Ok(Some(serde_json::to_value(&live.record)?));
                 }
                 mount::stop(&state.settings, live, &ResourceKind::WasmDirectFs)
                     .await?;
             }
             self.mounts.remove(&key);
         }
-        let updated = state.configured(token, false).await?;
-        let source = resource.details["sourceController"]
-            .as_str()
-            .unwrap_or(&state.identity.id);
-        let session = if source == state.identity.id {
-            state
-                .files()?
-                .mount(
-                    &updated,
-                    state.ledger.document(user).await?,
-                    user,
-                    &request.resource,
-                    &request.path,
-                    request.read_only,
-                    true,
-                )
-                .await?
-        } else {
-            state
-                .peer_filesystem(
-                    user,
-                    token,
-                    source,
-                    &request.resource,
-                    &request.path,
-                    request.read_only,
-                )
-                .await?
-        };
+        Ok(None)
+    }
+
+    // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
+    // The owner allocates the target and starts the native mount once the
+    // session of the opening arrives.
+    async fn mounted(
+        &mut self,
+        opening: Opening,
+        session: Value,
+    ) -> Result<Value> {
+        let Opening {
+            user,
+            token,
+            mut request,
+            resource,
+        } = opening;
+        if request.target.is_empty() {
+            request.target =
+                mount::destination(&resource, &request.path).await?;
+        }
+        if let Some(record) = self.present(&request.target).await? {
+            return Ok(record);
+        }
+        let state = &self.state;
+        let updated = state.configured(token.as_deref(), false).await?;
         let connections = filesystem_connections(&session)?;
         request.connections =
             serde_json::from_value(serde_json::to_value(&connections)?)?;

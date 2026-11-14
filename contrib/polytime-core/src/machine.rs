@@ -49,7 +49,11 @@ pub struct Native {
     pub words: usize,
     /// The lowest stack address a frame of a run reaches.
     pub limit: usize,
-    /// The address of the bits of the globals, eight bytes each.
+    /// The address of the bits of the globals, eight bytes each, which end
+    /// [`GAP`] bytes below these words, so native code reaches each global at
+    /// one place from the address of linear memory.
+    ///
+    /// [`GAP`]: crate::consts::GAP
     pub globals: usize,
     /// The entry that leaves the run as a trap.
     pub trap: Option<extern "C" fn(*mut Native)>,

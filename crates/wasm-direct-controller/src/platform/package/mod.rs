@@ -6,7 +6,13 @@
 //! 트레이 아이콘을 가져야 한다."
 
 mod consts;
+// 교시: "Windows 추가/제거 창에서 컨트롤러 '수정'이 아닌 '제거'를 눌렀을
+// 경우, 별도의 창을 띄워 확인하지 않고 즉시 제거한다."
+#[cfg(feature = "lifecycle")]
+mod removal;
 mod user;
+#[cfg(feature = "lifecycle")]
+pub(crate) use removal::Removal;
 #[cfg(feature = "lifecycle")]
 pub use wasm_direct_controller_engine::package::install;
 

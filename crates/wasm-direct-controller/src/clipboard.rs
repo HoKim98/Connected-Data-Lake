@@ -101,33 +101,31 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut state = State::default();
     let (answer, closing) = loop {
         let command = cfg_select! {
-            target_os = "linux" => if state
-                .watch
-                .as_ref()
-                .is_some_and(|watch| watch.native.serving())
-            {
-                use wasm_direct_core::futures::future::{Either, select};
-                match select(
-                    Box::pin(commands.rx.next()),
-                    Box::pin(crate::time::delay(
-                        core::time::Duration::from_millis(NATIVE_TICK_MS),
-                    )),
-                )
-                .await
-                {
-                    Either::Left((command, _)) => command,
-                    Either::Right((_, _)) => {
-                        if let Some(watch) = state.watch.as_mut() {
+            target_os = "linux" => {{
+                // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+                // A served selection answers other clients from its X11
+                // receive beside the command queue, with zero ticks.
+                let received = commands.rx.next().fuse();
+                futures::pin_mut!(received);
+                loop {
+                    let Some(watch) = state
+                        .watch
+                        .as_mut()
+                        .filter(|watch| watch.native.serving())
+                    else {
+                        break received.as_mut().await;
+                    };
+                    match watch.native.wait(&mut received).await {
+                        Ok(Some(command)) => break command,
+                        Ok(None) => {
                             if let Err(error) = watch.native.dispatch().await {
-                                break (Err(error), None);
+                                break Err(error);
                             }
                         }
-                        continue;
+                        Err(error) => break Err(error),
                     }
                 }
-            } else {
-                commands.rx.next().await
-            },
+            }},
             _ => commands.rx.next().await,
         };
         match command {
@@ -821,16 +819,14 @@ impl State {
 
 pub(crate) async fn maintain(settings: &Settings) -> Result<()> {
     // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
-    // The maintenance tick and the stop watch share one wait, so each tick
-    // asks the stop owner nothing.
+    // The maintenance delay and the stop watch share one wait, so the
+    // resident wakes once per maintenance pass and at its stop.
     let stop = settings.shutdown.watch().await?;
     let answer: Result<()> = async {
         let requested = stop.wait().fuse();
         futures::pin_mut!(requested);
-        let mut elapsed = 0;
         loop {
-            if elapsed == 0
-                && let Err(error) = collect(settings).await
+            if let Err(error) = collect(settings).await
                 && let Some(diagnostics) = &settings.diagnostics
             {
                 let _ = diagnostics
@@ -841,15 +837,25 @@ pub(crate) async fn maintain(settings: &Settings) -> Result<()> {
                     .await;
             }
             let waited = crate::time::delay(core::time::Duration::from_secs(
-                MAINTAIN_TICK_SECONDS,
+                MAINTAIN_SECONDS,
             ))
             .fuse();
             futures::pin_mut!(waited);
-            futures::select! {
+            let waited = futures::select! {
                 stopped = requested => return stopped,
-                waited = waited => waited?,
+                waited = waited => waited,
+            };
+            // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+            // 상황'을 원칙으로 하며"
+            // A signal that interrupts the wait ends this pass alone, so the
+            // owner runs its next pass and waits again.
+            match waited {
+                Ok(()) => (),
+                Err(error) if *error.kind() == ErrorKind::Interrupted => {
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
-            elapsed = (elapsed + 1) % MAINTAIN_SECONDS;
         }
     }
     .await;

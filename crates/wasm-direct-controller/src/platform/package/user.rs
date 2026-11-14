@@ -15,13 +15,13 @@ use wasm_direct_core::{
 };
 use windows_sys::{Win32::Foundation::RPC_E_CHANGED_MODE, core::GUID};
 
-type Object = *mut c_void;
+pub(super) type Object = *mut c_void;
 
 #[link(name = "runtimeobject")]
 unsafe extern "system" {
     fn RoInitialize(kind: u32) -> i32;
     fn RoUninitialize();
-    fn RoGetActivationFactory(
+    pub(super) fn RoGetActivationFactory(
         name: Object,
         iid: *const GUID,
         factory: *mut Object,
@@ -32,12 +32,14 @@ unsafe extern "system" {
         value: *mut Object,
     ) -> i32;
     fn WindowsDeleteString(value: Object) -> i32;
-    fn WindowsGetStringRawBuffer(value: Object, length: *mut u32)
-    -> *const u16;
+    pub(super) fn WindowsGetStringRawBuffer(
+        value: Object,
+        length: *mut u32,
+    ) -> *const u16;
 }
 
 #[repr(C)]
-struct Inspectable {
+pub(super) struct Inspectable {
     query: unsafe extern "system" fn(Object, *const GUID, *mut Object) -> i32,
     _add_ref: unsafe extern "system" fn(Object) -> u32,
     release: unsafe extern "system" fn(Object) -> u32,
@@ -84,10 +86,10 @@ impl Drop for Apartment {
     }
 }
 
-struct Text(Object);
+pub(super) struct Text(pub(super) Object);
 
 impl Text {
-    fn new(value: &str) -> Result<Self> {
+    pub(super) fn new(value: &str) -> Result<Self> {
         let wide: Vec<u16> = value.encode_utf16().collect();
         let length =
             u32::try_from(wide.len()).map_err(|_| ErrorKind::InvalidInput)?;
@@ -118,10 +120,12 @@ impl Drop for Text {
     }
 }
 
-struct Interface(Object);
+pub(super) struct Interface(pub(super) Object);
 
 impl Interface {
-    fn acquire(call: impl FnOnce(*mut Object) -> i32) -> Result<Self> {
+    pub(super) fn acquire(
+        call: impl FnOnce(*mut Object) -> i32,
+    ) -> Result<Self> {
         let mut value = Self(null_mut());
         check(call(&mut value.0))?;
         if value.0.is_null() {
@@ -130,7 +134,7 @@ impl Interface {
         Ok(value)
     }
 
-    unsafe fn table<T>(&self) -> &T {
+    pub(super) unsafe fn table<T>(&self) -> &T {
         unsafe { &**self.0.cast::<*const T>() }
     }
 
@@ -149,7 +153,7 @@ impl Drop for Interface {
     }
 }
 
-fn check(status: i32) -> Result<()> {
+pub(super) fn check(status: i32) -> Result<()> {
     if status < 0 {
         return Err(Error::from_raw_os_error(status));
     }

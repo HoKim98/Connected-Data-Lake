@@ -1,10 +1,12 @@
 //! Report notifications and their cadence belong to one queue owner.
 use super::consts;
 use crate::task::{LocalJoinHandle, spawn_local};
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
+use core::{cell::Cell, time::Duration};
 use wasm_direct_core::{
     builtins,
     fd::RawFd,
+    futures::{self, FutureExt},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -16,6 +18,7 @@ pub(super) struct Wake {
 
 enum Command {
     Notify,
+    Pace(bool),
     Wait(TypedTx<bool>),
     Close(TypedTx<bool>),
 }
@@ -33,23 +36,41 @@ impl Wake {
                 let wake = Self {
                     commands: commands.tx.detach(),
                 };
+                // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+                // The owner sets the report pause from each pass, and the
+                // cadence takes it at its next delay.
+                let pause = Rc::new(Cell::new(consts::REPORT));
+                let paced = pause.clone();
                 let cadence = spawn_local(async move {
                     let result = async {
-                        loop {
-                            for _ in 0..consts::REPORT_TICKS {
-                                if shutdown.stopped().await? {
-                                    return Ok(());
+                        // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+                        // The cadence awaits its report delay and the stop
+                        // watch together through eDMA recv, so an idle
+                        // resident wakes once per report.
+                        let stop = shutdown.watch().await?;
+                        let answer = async {
+                            let requested = stop.wait().fuse();
+                            futures::pin_mut!(requested);
+                            loop {
+                                let delay =
+                                    crate::time::delay(paced.get()).fuse();
+                                futures::pin_mut!(delay);
+                                futures::select! {
+                                    stopped = requested => return stopped,
+                                    delayed = delay => delayed?,
                                 }
-                                crate::time::delay(consts::TICK).await?;
+                                wake.notify().await?;
                             }
-                            wake.notify().await?;
                         }
+                        .await;
+                        let unwatched = stop.close().await;
+                        answer.and(unwatched)
                     }
                     .await;
                     let notified = wake.notify().await;
                     result.and(notified)
                 });
-                run(commands, cadence).await
+                run(commands, cadence, pause).await
             })
             .await?;
         Ok((Self { commands }, work))
@@ -57,6 +78,10 @@ impl Wake {
 
     pub async fn notify(&self) -> Result<()> {
         self.commands.send(Command::Notify).await
+    }
+
+    pub async fn pace(&self, answered: bool) -> Result<()> {
+        self.commands.send(Command::Pace(answered)).await
     }
 
     async fn submit(
@@ -90,6 +115,7 @@ async fn complete(reply: TypedTx<bool>, value: bool) {
 async fn run(
     commands: TypedPipe2<Command>,
     cadence: LocalJoinHandle<Result<()>>,
+    pause: Rc<Cell<Duration>>,
 ) -> Result<()> {
     let mut notified = false;
     let mut pending = Vec::<TypedTx<bool>>::new();
@@ -102,6 +128,10 @@ async fn run(
                         complete(reply, true).await;
                     }
                 }
+                Command::Pace(answered) => pause.set(match answered {
+                    true => consts::REPORT,
+                    false => (pause.get() * 2).min(consts::REPORT_LIMIT),
+                }),
                 Command::Wait(reply) => {
                     if core::mem::take(&mut notified) {
                         complete(reply, true).await;

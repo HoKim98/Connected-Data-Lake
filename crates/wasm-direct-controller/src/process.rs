@@ -13,6 +13,11 @@ use wasm_direct_controller_engine::process::{
 #[cfg(not(windows))]
 use wasm_direct_core::builtins;
 use wasm_direct_core::result::Result;
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+use wasm_direct_core::{
+    error::{Error, ErrorKind},
+    fd::{AsRawFd, FromRawFd, OwnedFd},
+};
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
 // 끊기지 않게 하는 것을 포함한다."
@@ -196,4 +201,61 @@ impl Processes {
             _ => builtins::process::release(process).await,
         }
     }
+}
+
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+// The service manager follows the successor as the main process of the
+// service through its notification socket, so a resident that fails after
+// its handover starts the service again. The native socket bootstrap
+// transfers one descriptor to the eDMA owner.
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+pub(crate) async fn follow(socket: &str, process: u64) -> Result<()> {
+    // SAFETY: Unix datagram socket construction has no borrowed memory.
+    let raw = unsafe {
+        libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0)
+    };
+    if raw < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: The new descriptor has one owner until its eDMA close.
+    let descriptor: OwnedFd = unsafe { FromRawFd::from_raw_fd(raw)? };
+    let result = async {
+        // SAFETY: Zero initializes the complete native socket address.
+        let mut address: libc::sockaddr_un = unsafe { core::mem::zeroed() };
+        address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        let path = socket.as_bytes();
+        if path.len() >= address.sun_path.len() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        for (slot, byte) in address.sun_path.iter_mut().zip(path) {
+            *slot = *byte as libc::c_char;
+        }
+        // An abstract socket name starts with '@'.
+        if path.first() == Some(&b'@') {
+            address.sun_path[0] = 0;
+        }
+        let length =
+            core::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len();
+        // SAFETY: The address remains live for the native socket bootstrap.
+        if unsafe {
+            libc::connect(
+                raw,
+                (&raw const address).cast(),
+                length as libc::socklen_t,
+            )
+        } != 0
+        {
+            return Err(Error::last_os_error());
+        }
+        let message =
+            alloc::format!("{}{process}", crate::consts::NOTIFY_MAIN_PROCESS);
+        builtins::socket::send_exact(message.as_bytes(), descriptor.as_raw_fd())
+            .await
+            .map(|_| ())
+    }
+    .await;
+    let closed = descriptor.close().await;
+    result?;
+    closed
 }

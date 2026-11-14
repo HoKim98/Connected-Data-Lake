@@ -25,9 +25,10 @@ RestartSec=3
 KillMode=control-group
 # 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 # 무중단 배포하라."
-# The service lives while its control group holds the successor resident
-# the stopping resident starts.
-ExitType=cgroup
+# The stopping resident names its successor as the main process through
+# the notification socket, so the service follows each successor and a
+# resident that fails starts the service again.
+NotifyAccess=main
 UMask=0077
 # 교시: "컨트롤러가 무제한의 모든 권한을 가지고 있다."
 # Every owner task holds its pipe2 queues; the kernel lowers this

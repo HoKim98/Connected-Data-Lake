@@ -1209,7 +1209,9 @@ impl Owner {
         // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
         // 고성능 VPN 을 뚫어 사용하라고 했다." A peer observed at our own
         // public address shares our NAT, so its LAN endpoint nearest to our
-        // LAN endpoints takes the place of the hairpin public endpoint.
+        // LAN endpoints takes the place of the hairpin public endpoint. An
+        // address one of our own interfaces carries names this host, so the
+        // choice takes the peer's other LAN endpoints.
         let public = active
             .observed_endpoint
             .as_deref()
@@ -1229,6 +1231,7 @@ impl Owner {
             .and_then(|_| {
                 endpoints()
                     .filter(|address| Some(*address.ip()) != public)
+                    .filter(|address| lan().all(|own| own.ip() != address.ip()))
                     .min_by_key(|address| {
                         lan()
                             .map(|own| {

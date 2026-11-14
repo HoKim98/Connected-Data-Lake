@@ -13,9 +13,9 @@ use windows_sys::Win32::{
     System::{
         IO::DeviceIoControl,
         Registry::{
-            HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY,
-            REG_EXPAND_SZ, REG_OPTION_VOLATILE, REG_SZ, REG_VALUE_TYPE,
-            RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegSetValueExW,
+            HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_EXPAND_SZ,
+            REG_OPTION_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+            RegCreateKeyExW, RegDeleteKeyExW, RegSetValueExW,
         },
     },
     UI::Shell::{

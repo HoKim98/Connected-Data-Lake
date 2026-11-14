@@ -1,5 +1,5 @@
 //! Linux block inventory reads the kernel and native device metadata.
-use super::{consts, unescape};
+use super::consts;
 use alloc::{
     collections::BTreeMap,
     format,
@@ -13,7 +13,6 @@ use wasm_direct_core::{builtins, path::PathBuf, result::Result};
 // 교시: "컨트롤러가 ip 등 외부 프로그램 실행을 실행하는 역겨운 행위는
 // gst-launch-1.0 등 내가 친히 명시적 허가한 것들 외에 절대 허가하지 않는다."
 pub(crate) async fn read() -> Result<Value> {
-    let mounts = sysfs::read_text(consts::MOUNT_INFO).await?;
     let mut native = BTreeMap::<String, Value>::new();
     for (directory, field) in consts::BLOCK_UUID_LINKS {
         for name in sysfs::names(directory).await {
@@ -61,14 +60,6 @@ pub(crate) async fn read() -> Result<Value> {
             .await
             .unwrap_or_default()
             != 0;
-        let mountpoints = mounts
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
-                (fields.nth(2)? == device).then_some(())?;
-                fields.nth(1).map(unescape)
-            })
-            .collect::<Vec<_>>();
         let model = match properties.get("ID_MODEL") {
             Some(value) => Some((*value).to_string()),
             None => sysfs::text(&format!("{root}/device/model")).await,
@@ -92,7 +83,7 @@ pub(crate) async fn read() -> Result<Value> {
             "uuid": properties.get("ID_FS_UUID"),
             "partuuid": properties.get("ID_PART_ENTRY_UUID"),
             "ptuuid": properties.get("ID_PART_TABLE_UUID"),
-            "mountpoints": mountpoints,
+            "maj:min": device,
             "log-sec": sysfs::number::<u64>(
                 &format!("{root}/queue/logical_block_size")).await,
             "phy-sec": sysfs::number::<u64>(
@@ -106,4 +97,22 @@ pub(crate) async fn read() -> Result<Value> {
         blocks.push(block);
     }
     Ok(json!({"blockdevices": blocks}))
+}
+
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+// The kept block inventory takes the mount points of the one mount table
+// reading of each rescan, since mounts change without a kernel device event.
+pub(crate) fn mounted(
+    blocks: &Value,
+    devices: &BTreeMap<String, Vec<String>>,
+) -> Value {
+    let mut blocks = blocks.clone();
+    for block in blocks["blockdevices"].as_array_mut().into_iter().flatten() {
+        let mountpoints = devices
+            .get(block["maj:min"].as_str().unwrap_or_default())
+            .cloned()
+            .unwrap_or_default();
+        block["mountpoints"] = json!(mountpoints);
+    }
+    blocks
 }

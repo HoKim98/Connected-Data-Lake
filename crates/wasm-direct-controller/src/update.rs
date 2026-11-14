@@ -51,7 +51,7 @@ pub(crate) struct Updates {
 }
 
 enum Command {
-    Poll(Box<Settings>, Reply<()>),
+    Poll(Box<Settings>, Reply<Release>),
     Refresh(Box<Settings>, Reply<Release>),
     Acquire(Reply<Arc<Generation>>),
     Follow(TypedTx<Arc<Generation>>, Reply<()>),
@@ -222,7 +222,10 @@ impl Updates {
         Ok(answer)
     }
 
-    pub(crate) async fn poll(&self, settings: &Settings) -> Result<()> {
+    // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+    // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+    // The owner answers a poll with the release its preparation lands.
+    pub(crate) async fn poll(&self, settings: &Settings) -> Result<Release> {
         self.request(|reply| Command::Poll(Box::new(settings.clone()), reply))
             .await
     }
@@ -392,8 +395,8 @@ async fn run(mut state: State, commands: TypedPipe2<Command>) -> Result<()> {
             };
             match event {
                 Event::Command(Ok(Command::Poll(settings, reply))) => {
+                    state.replies.push(reply);
                     state.prepare(*settings, true);
-                    deliver(&mut completions, reply, Ok(()));
                 }
                 Event::Command(Ok(Command::Refresh(settings, reply))) => {
                     state.queued.push_back((*settings, reply));

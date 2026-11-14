@@ -79,7 +79,18 @@ impl Probes {
 
 async fn observe(probe: Probe) -> Result<Exit> {
     let stdout = match probe {
-        #[cfg(feature = "inventory")]
+        // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+        // 제출+대기" The OS counter reading waits here while the resident
+        // runtime keeps serving, and its counters return through the reply.
+        #[cfg(all(feature = "inventory", not(target_os = "linux")))]
+        Probe::Counters(counters, reply) => {
+            let sent =
+                reply.send(crate::telemetry::refresh(counters).await).await;
+            let closed = reply.close().await;
+            sent.and(closed)?;
+            alloc::string::String::new()
+        }
+        #[cfg(all(feature = "inventory", not(windows)))]
         Probe::Disks {
             #[cfg(target_os = "linux")]
             tools,

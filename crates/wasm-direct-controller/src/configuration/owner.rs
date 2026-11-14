@@ -7,7 +7,6 @@ use wasm_direct_core::{
     builtins,
     fd::RawFd,
     future::DynFuture,
-    futures::future::FusedFuture,
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -67,6 +66,19 @@ impl Owner {
                     let result = if persist {
                         let mut pending = state.clone();
                         match function(&mut pending) {
+                            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지
+                            // 않고" A change that leaves the preferences as
+                            // they stand keeps the stored file.
+                            Ok(result)
+                                if serde_json::to_value(&pending).is_ok_and(
+                                    |value| {
+                                        serde_json::to_value(&*state)
+                                            .is_ok_and(|stored| stored == value)
+                                    },
+                                ) =>
+                            {
+                                Ok(result)
+                            }
                             Ok(result) => {
                                 match saves
                                     .send(Persist::Save(pending.clone()))
@@ -155,7 +167,7 @@ async fn run(
             .await?;
     let result = async {
         loop {
-            completions.retain(|work| !work.is_terminated());
+            crate::task::reap(&mut completions).await;
             match commands.rx.next().await? {
                 Command::Execute(operation) => {
                     #[cfg(feature = "lifecycle-trace")]

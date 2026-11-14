@@ -35,7 +35,7 @@ pub(crate) const TIMER_QUEUE_OPENING: i32 = -2;
 #[cfg(target_os = "macos")]
 pub(crate) const TIMER_REQUESTS: i32 = 16;
 #[cfg(target_os = "macos")]
-pub(crate) const TIMER_SLICE_MILLISECONDS: u64 = 10;
+pub(crate) const TIMER_SLEEPS: i32 = 1;
 #[cfg(target_os = "macos")]
 pub(crate) const TIMER_THREADS: usize = 1;
 #[cfg(windows)]
@@ -74,6 +74,8 @@ pub(crate) const ARGUMENT_CONFIG: &str = "--config";
 pub(crate) const ARGUMENT_STATE: &str = "--state";
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) const COMMAND_DAEMON: &str = "daemon";
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+pub(crate) const NOTIFY_MAIN_PROCESS: &str = "MAINPID=";
 // 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
 // 설치된다."
 pub const STATE_WINDOWS: &str = r"wasm-direct\Data Pond";
@@ -87,6 +89,8 @@ pub const ENV_SESSION: &str = "SESSIONNAME";
 pub const ENV_DISPLAY: &str = "DISPLAY";
 #[cfg(target_os = "linux")]
 pub const ENV_XAUTHORITY: &str = "XAUTHORITY";
+#[cfg(target_os = "linux")]
+pub const ENV_NOTIFY_SOCKET: &str = "NOTIFY_SOCKET";
 pub const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 pub const ENV_SSH_CONNECTION: &str = "SSH_CONNECTION";
 pub const ENV_PROGRAM_FILES: &str = "ProgramFiles";

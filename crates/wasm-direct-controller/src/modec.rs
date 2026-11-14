@@ -26,7 +26,7 @@ use wasm_direct_core::{
     futures::{
         FutureExt,
         channel::oneshot,
-        future::{FusedFuture, Shared},
+        future::Shared,
         lock::Mutex,
     },
     result::Result,
@@ -461,9 +461,9 @@ impl Sessions {
         let active = self.active.clone();
         let publishing = self.publishing.clone();
         let owner = subject.to_string();
-        self.workers
-            .borrow_mut()
-            .retain(|work| !work.is_terminated());
+        let mut workers = self.workers.take();
+        crate::task::reap(&mut workers).await;
+        *self.workers.borrow_mut() = workers;
         let work = spawn_local(async move {
             let error =
                 service.serve().await.err().map(|error| error.to_string());

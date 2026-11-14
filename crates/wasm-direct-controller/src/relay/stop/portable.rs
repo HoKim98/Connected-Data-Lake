@@ -55,7 +55,11 @@ impl<'a> Stop<'a> {
                 // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
                 // Each deadline slice awaits the stop watches together, so a
                 // stop or a cancel ends the timer at once and each slice asks
-                // the stop owner nothing.
+                // the stop owner nothing. Each slice doubles the one before
+                // it: a request that waits on its peer wakes a few times
+                // across its deadline, and the slice a finished request
+                // leaves behind stays within the time that request ran.
+                let mut span = consts::HALT_MILLISECONDS;
                 let ended = {
                     let stopped = shutdown.wait().fuse();
                     let cancel = async {
@@ -82,9 +86,10 @@ impl<'a> Stop<'a> {
                             break true;
                         }
                         let slice = crate::time::sleep(Duration::from_millis(
-                            rest.min(consts::HALT_MILLISECONDS),
+                            rest.min(span),
                         ))
                         .fuse();
+                        span = span.saturating_mul(2);
                         futures::pin_mut!(slice);
                         futures::select! {
                             () = done => break false,

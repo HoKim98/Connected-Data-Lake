@@ -62,9 +62,9 @@ case "${1-}" in
     supervise)
         # 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야 한다.
         # 물론 난 정식 설치법만 따를 것이다."
-        # The Restart=on-failure and ExitType=cgroup form of the systemd
-        # unit: a resident that fails starts again after 3 seconds, and the
-        # successor resident it starts keeps the service while it runs.
+        # The Restart=on-failure form of the systemd unit: a resident that
+        # fails starts again after 3 seconds, and the successor resident it
+        # starts keeps the service while it runs.
         while :; do
             CDL_STATUS=0
             "$CDL_DAEMON" \

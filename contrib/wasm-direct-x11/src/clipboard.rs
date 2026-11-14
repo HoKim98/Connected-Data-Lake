@@ -10,7 +10,7 @@ use crate::{
     desktop::{atom, connect, property},
     display::Display,
     observe::events,
-    wire::{Conn, Setup, u32_at},
+    wire::{Conn, ERROR, Setup, u32_at},
 };
 
 struct Transfer {
@@ -92,6 +92,32 @@ impl Clipboard {
 
     pub fn serving(&self) -> bool {
         !self.owned.is_empty() || !self.transfers.is_empty()
+    }
+
+    /// Answers the selection window, the destination that wakes
+    /// [`Clipboard::wait`] through another connection.
+    #[inline]
+    pub fn window(&self) -> u32 {
+        self.window
+    }
+
+    // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+    /// Awaits the next native packet of the clipboard connection through its
+    /// eDMA receive, so a served selection leaves the owning task asleep.
+    pub async fn wait(&mut self) -> Result<()> {
+        if !self.conn.events.is_empty() {
+            return Ok(());
+        }
+        self.conn.flush().await?;
+        let packet = self.conn.packet().await?;
+        if packet[0] == ERROR {
+            self.conn.errors += 1;
+        } else {
+            let mut event = [0u8; 32];
+            event.copy_from_slice(&packet[..32]);
+            self.conn.events.push(event);
+        }
+        Ok(())
     }
 
     pub async fn dispatch(&mut self) -> Result<()> {

@@ -355,27 +355,26 @@ async fn run(
 async fn persist(path: &Path, records: &VecDeque<String>) -> Result<()> {
     let file = File::open(path, FileOptions::default().write_only()).await?;
     let result = async {
-        let mut offset = 0;
+        // 교시: "느긋할 땐 자원을 절약하고 바쁠 땐 DPDK 가 되는"
+        // One buffer carries every record and the padding over the earlier
+        // length, so each record costs one write submission.
+        let mut buffer = Vec::new();
         for record in records {
-            let mut bytes = record.as_bytes();
-            while !bytes.is_empty() {
-                let written = file.write_to(offset, bytes).await? as usize;
-                if written == 0 {
-                    return Err(ErrorKind::WriteZero.into());
-                }
-                offset += written as i64;
-                bytes = &bytes[written..];
-            }
+            buffer.extend_from_slice(record.as_bytes());
         }
-        let padding = [PADDING_BYTE; PADDING_BYTES];
-        while (offset as u64) < file.metadata.size {
-            let count = (file.metadata.size - offset as u64)
-                .min(padding.len() as u64) as usize;
-            let written = file.write_to(offset, &padding[..count]).await?;
+        let length = file.metadata.size as usize;
+        if buffer.len() < length {
+            buffer.resize(length, PADDING_BYTE);
+        }
+        let mut offset = 0;
+        let mut bytes = buffer.as_slice();
+        while !bytes.is_empty() {
+            let written = file.write_to(offset, bytes).await? as usize;
             if written == 0 {
                 return Err(ErrorKind::WriteZero.into());
             }
             offset += written as i64;
+            bytes = &bytes[written..];
         }
         file.flush().await
     }

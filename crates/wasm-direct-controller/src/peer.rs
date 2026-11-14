@@ -697,6 +697,12 @@ impl Halt for Deadline {
 
     fn halting(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
         Box::pin(async move {
+            // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+            // Each slice doubles the one before it: a request that waits on
+            // its peer wakes a few times across its deadline, and the slice
+            // a finished request leaves behind stays within the time that
+            // request ran.
+            let mut span = DEADLINE_SLICE_MS;
             loop {
                 let remaining =
                     self.at.saturating_sub(crate::tool::now_ms().await);
@@ -704,13 +710,14 @@ impl Halt for Deadline {
                     break;
                 }
                 if crate::time::sleep(Duration::from_millis(
-                    remaining.min(DEADLINE_SLICE_MS),
+                    remaining.min(span),
                 ))
                 .await
                 .is_err()
                 {
                     break;
                 }
+                span = span.saturating_mul(2);
             }
         })
     }
