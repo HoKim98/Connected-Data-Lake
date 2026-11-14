@@ -332,6 +332,11 @@ impl<P: Preferences> Owner<P> {
         if providers.is_empty() {
             return Ok(None);
         }
+        // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
+        // 상황'을 원칙으로 하며"
+        // A provider round trip that failed answers its own kind and cause, so
+        // the console keeps its sign-in and the log names the provider fault.
+        let mut unreached = None;
         for provider in providers {
             let user = match self.account(provider, token).await {
                 Ok(user) => user,
@@ -342,6 +347,9 @@ impl<P: Preferences> Owner<P> {
                         "account {}: {cause}",
                         provider.provider_id
                     );
+                    if *cause.kind() != ErrorKind::PermissionDenied {
+                        unreached = Some(cause);
+                    }
                     continue;
                 }
             };
@@ -364,7 +372,7 @@ impl<P: Preferences> Owner<P> {
                 return Ok(Some(user));
             }
         }
-        Err(ErrorKind::PermissionDenied.into())
+        Err(unreached.unwrap_or_else(|| ErrorKind::PermissionDenied.into()))
     }
 
     async fn request(

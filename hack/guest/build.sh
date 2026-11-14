@@ -35,7 +35,7 @@ case "${1-}" in
         fi
         set -- "$GUEST_CARGO" build --offline \
             --config "resolver.lockfile-path=\"$GUEST_LOCKFILE\"" \
-            -j 4 -p "wasm-direct-$GUEST_COMPONENT" -p polyasm \
+            -j 8 -p "wasm-direct-$GUEST_COMPONENT" -p polyasm \
             --lib --no-default-features \
             --features "$GUEST_FEATURES,polyasm/skip-verify" \
             --target polyasm32-unknown-unknown --release \

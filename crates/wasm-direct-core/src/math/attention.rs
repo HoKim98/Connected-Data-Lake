@@ -39,11 +39,31 @@ impl Bfloat16 {
 /// Scalar representation used by a decoder cache.
 pub trait CacheScalar: Copy {
     fn to_f32(self) -> f32;
+
+    /// Answers the values of `tokens` in their order as binary32 values,
+    /// where the cache holds binary32 values.
+    fn binary32<const HEADS: usize, const WIDTH: usize>(
+        _tokens: &[KeyValue<HEADS, WIDTH, Self>],
+    ) -> Option<&[f32]> {
+        None
+    }
 }
 
 impl CacheScalar for f32 {
     fn to_f32(self) -> f32 {
         self
+    }
+
+    fn binary32<const HEADS: usize, const WIDTH: usize>(
+        tokens: &[KeyValue<HEADS, WIDTH, Self>],
+    ) -> Option<&[f32]> {
+        let count = size_of_val(tokens) / size_of::<f32>();
+        // SAFETY: a token is `repr(C)` and holds two arrays of `f32` alone,
+        // so `tokens` is `count` values of `f32` with no padding, aligned for
+        // `f32`.
+        Some(unsafe {
+            ::core::slice::from_raw_parts(tokens.as_ptr().cast(), count)
+        })
     }
 }
 
@@ -54,6 +74,7 @@ impl CacheScalar for Bfloat16 {
 }
 
 /// One token's key/value heads; keys have already been normalized and rotated.
+#[repr(C)]
 #[derive(Copy, Clone, Debug)]
 pub struct KeyValue<const HEADS: usize, const WIDTH: usize, T = f32> {
     pub key: [[T; WIDTH]; HEADS],
@@ -221,6 +242,32 @@ where
         exp: impl FnMut(f32) -> f32,
     ) -> Option<()> {
         let tokens = self.tokens();
+        cfg_select! {
+            all(
+                not(feature = "polyasm-portable-math"),
+                target_abi = "polyasm"
+            ) => {
+                if let Some(cache) = T::binary32(tokens)
+                    && tokens.len() > ONE
+                {
+                    return attend_blocks::<HEADS, WIDTH, QUERIES>(
+                        tokens.len(),
+                        query,
+                        scale,
+                        output,
+                        exp,
+                        Some(cache),
+                        |index, head, column| {
+                            tokens[index].key[head][column].to_f32()
+                        },
+                        |index, head, column| {
+                            tokens[index].value[head][column].to_f32()
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
         attend_cache_into::<HEADS, WIDTH, QUERIES>(
             tokens.len(),
             query,
@@ -268,6 +315,19 @@ fn attend_cache_into<
     {
         return None;
     }
+    cfg_select! {
+        all(
+            not(feature = "polyasm-portable-math"),
+            target_abi = "polyasm"
+        ) => {
+            if length > ONE {
+                return attend_blocks::<HEADS, WIDTH, QUERIES>(
+                    length, query, scale, output, exp, None, key, value,
+                );
+            }
+        }
+        _ => {}
+    }
     let group = QUERIES / HEADS;
     for row in output.iter_mut() {
         row.fill(F32_ZERO);
@@ -305,6 +365,130 @@ fn attend_cache_into<
                 if !answer.is_finite() {
                     return None;
                 }
+            }
+            maximum = Some(next);
+        }
+        if !sum.is_finite() || sum <= F32_ZERO {
+            return None;
+        }
+        let reciprocal = F32_ONE / sum;
+        for answer in &mut output[head] {
+            *answer *= reciprocal;
+            if !answer.is_finite() {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// Carries [`attend_cache_into`] on PolyASM over two tokens or more: the
+/// tokens of each query head run in blocks of `ATTENTION_TOKENS`, whose
+/// scores and weighted values are products of the matrix extension set, over
+/// the key and value rows of `cache` in place where it holds the values of a
+/// binary32 cache, and whose exponentials run in one loop.
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+fn attend_blocks<
+    const HEADS: usize,
+    const WIDTH: usize,
+    const QUERIES: usize,
+>(
+    length: usize,
+    query: &[[f32; WIDTH]; QUERIES],
+    scale: f32,
+    output: &mut [[f32; WIDTH]; QUERIES],
+    mut exp: impl FnMut(f32) -> f32,
+    cache: Option<&[f32]>,
+    mut key: impl FnMut(usize, usize, usize) -> f32,
+    mut value: impl FnMut(usize, usize, usize) -> f32,
+) -> Option<()> {
+    let group = QUERIES / HEADS;
+    let stride = cache.map_or(ZERO, |cache| cache.len() / length);
+    let mut block = [F32_ZERO; super::consts::ATTENTION_TOKENS];
+    let mut rows = [[F32_ZERO; WIDTH]; super::consts::ATTENTION_TOKENS];
+    let mut sums = [F32_ZERO; WIDTH];
+    for row in output.iter_mut() {
+        row.fill(F32_ZERO);
+    }
+    for (head, query) in query.iter().enumerate() {
+        if query.iter().any(|value| !value.is_finite()) {
+            return None;
+        }
+        let kv = head / group;
+        let mut maximum: Option<f32> = None;
+        let mut sum = F32_ZERO;
+        for first in (ZERO..length).step_by(block.len()) {
+            let count = block.len().min(length - first);
+            let scores = &mut block[..count];
+            let lines = &mut rows[..count];
+            let span = (count - ONE) * stride + WIDTH;
+            let (keys, across) = match cache {
+                Some(cache) => {
+                    let start = first * stride + kv * WIDTH;
+                    (&cache[start..][..span], stride)
+                }
+                None => {
+                    for (token, row) in (first..).zip(lines.iter_mut()) {
+                        *row = core::array::from_fn(|at| key(token, kv, at));
+                    }
+                    (lines.as_flattened(), WIDTH)
+                }
+            };
+            let shape = polyasm_plugin_matrix::Shape {
+                rows: count,
+                columns: ONE,
+                depth: WIDTH,
+                strides: [across, ONE, ONE],
+            };
+            polyasm_plugin_matrix::__gemm_f32(shape, keys, query, scores);
+            for score in scores.iter_mut() {
+                *score *= scale;
+            }
+            if scores.iter().any(|value| !value.is_finite()) {
+                return None;
+            }
+            let lowest = maximum.unwrap_or(f32::NEG_INFINITY);
+            let next = scores.iter().copied().fold(lowest, f32::max);
+            let previous = maximum.map_or(F32_ZERO, |value| exp(value - next));
+            for score in scores.iter_mut() {
+                *score = exp(*score - next);
+            }
+            let kept = scores
+                .iter()
+                .filter(|weight| weight.is_finite() && **weight >= F32_ZERO);
+            if kept.count() < count
+                || !previous.is_finite()
+                || previous < F32_ZERO
+            {
+                return None;
+            }
+            sum = scores
+                .iter()
+                .fold(sum * previous, |total, weight| total + weight);
+            let (values, down) = match cache {
+                Some(cache) => {
+                    let start = first * stride + (HEADS + kv) * WIDTH;
+                    (&cache[start..][..span], stride)
+                }
+                None => {
+                    for (token, row) in (first..).zip(lines.iter_mut()) {
+                        *row = core::array::from_fn(|at| value(token, kv, at));
+                    }
+                    (lines.as_flattened(), WIDTH)
+                }
+            };
+            let shape = polyasm_plugin_matrix::Shape {
+                rows: ONE,
+                columns: WIDTH,
+                depth: count,
+                strides: [count, down, WIDTH],
+            };
+            polyasm_plugin_matrix::__gemm_f32(shape, scores, values, &mut sums);
+            for (answer, &part) in output[head].iter_mut().zip(&sums) {
+                *answer = *answer * previous + part;
+            }
+            if output[head].iter().any(|answer| !answer.is_finite()) {
+                return None;
             }
             maximum = Some(next);
         }

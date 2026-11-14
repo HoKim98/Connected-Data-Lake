@@ -105,14 +105,7 @@ async fn reconcile(
     // 선출하고 임기를 부여하는 역할"
     // Publish replacement candidates first. Ordinary joint consensus must
     // establish those exact voters before placement can release readiness.
-    // 교시: "Deployment 의 Pod 들이 자동으로 샤딩과 RAFT 를 이루는 구조다."
-    // A live control term grows from every term its group published. A
-    // stored generation above it belongs to a retired group, so the current
-    // representative publishes its own first generation.
-    Plan::retire(&config.storage, leadership.term).await?;
-    let electors = Electors::current(&config.storage)
-        .await?
-        .filter(|electors| electors.generation.term <= leadership.term);
+    let electors = Electors::current(&config.storage).await?;
     if electors.as_ref().is_none_or(|electors| {
         electors.generation.term != leadership.term
             || electors.members != cohort
@@ -157,9 +150,7 @@ async fn reconcile(
     {
         return Err(ErrorKind::Interrupted.into());
     }
-    let current = Plan::current(&config.storage)
-        .await?
-        .filter(|plan| plan.generation.term <= leadership.term);
+    let current = Plan::current(&config.storage).await?;
     let changed = current.as_ref().is_none_or(|plan| {
         plan.instances != instances
             || plan.pools != pools

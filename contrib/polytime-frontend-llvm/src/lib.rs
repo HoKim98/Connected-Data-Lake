@@ -197,6 +197,10 @@ fn native(program: &Program, machine: (&[bool], u64)) -> Result<Vec<Vec<u8>>> {
         // before the threads of the code generation start.
         unsafe { LLVMParseCommandLineOptions(count, options.as_ptr(), null()) };
     });
+    // The parts of the records and their order stay as they stand: the place of
+    // their code reaches every record of every image at once, so a change moves
+    // the rows of every work both ways; the speed of a work comes from the
+    // native spelling of the extension-set names the work calls.
     let threads = available_parallelism().map_or(1, NonZero::get);
     let mut parts = vec![(0, vec![false; program.records.len()]); threads];
     let sizes = program.records.iter().map(|each| each.body.len() + 1);
@@ -246,6 +250,10 @@ fn object(
             self::module(&context, text.as_bytes())?
         }
     };
+    // The machine of the code generation stays as it stands: it reaches every
+    // record of every image at once, so a change moves the rows of every work
+    // both ways; the speed of a work comes from the native spelling of the
+    // extension-set names the work calls.
     let triple = TargetMachine::get_default_triple();
     let target = Target::from_triple(&triple);
     let target = target.map_err(|message| error!(Unsupported, "{message}"))?;

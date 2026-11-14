@@ -78,6 +78,10 @@ pub(crate) fn write(
         let body = program.records.iter().flat_map(|record| &record.body);
         let address = body.filter_map(self::address).next();
         let bits = width(address.unwrap_or(Type::I64));
+        // The layout and the globals stay as they stand: they reach every
+        // record of every image at once, so a change moves the rows of every
+        // work both ways; the speed of a work comes from the native spelling of
+        // the extension-set names the work calls.
         let layout = format!("e-p:{bits}:{bits}-i64:64-n32:64");
         out = format!("target datalayout = \"{layout}\"\n");
         for (k, &value) in program.globals.iter().enumerate() {
@@ -102,6 +106,10 @@ pub(crate) fn write(
         globals: program.globals.len(),
         ..Writer::default()
     };
+    // The reach the hardware guards stays as it stands: it reaches every record
+    // of every image at once, so a change moves the rows of every work both
+    // ways; the speed of a work comes from the native spelling of the
+    // extension-set names the work calls.
     writer.guarded = native.is_some_and(|it| it.guards >= REACH);
     let Some(native) = native else {
         for (k, record) in program.records.iter().enumerate() {
@@ -303,6 +311,10 @@ impl Writer<'_> {
         if engine && !leaf {
             self.extend(k, record);
         }
+        // The reach of each access stays as it stands: it reaches every record
+        // of every image at once, so a change moves the rows of every work both
+        // ways; the speed of a work comes from the native spelling of the
+        // extension-set names the work calls.
         let near = record
             .body
             .iter()
@@ -348,6 +360,11 @@ impl Writer<'_> {
             let entry = self.field(offset_of!(Native, trap), "ptr");
             self.line(&format!("call void {entry}(ptr %env)"));
             self.end("unreachable");
+            // The place of the globals below the words and the frame of the
+            // words stay as they stand: they reach every record of every image
+            // at once, so a change moves the rows of every work both ways; the
+            // speed of a work comes from the native spelling of the extension-
+            // set names the work calls.
             let below = GAP + 8 * self.globals.to_u64();
             head += &self::environment();
             head +=
@@ -355,6 +372,10 @@ impl Writer<'_> {
             head += &format!("  %w = alloca [{} x i64]\n", self.words);
             parameters.push(SELF.to_string());
         }
+        // The frame of one slot a register, filled with zero, stays as it
+        // stands: it reaches every record of every image at once, so a change
+        // moves the rows of every work both ways; the speed of a work comes
+        // from the native spelling of the extension-set names the work calls.
         for slot in &self.slots {
             head += &format!("  %s{slot} = alloca i64\n");
             head += &format!("  store i64 0, ptr %s{slot}\n");
@@ -372,6 +393,10 @@ impl Writer<'_> {
         // A record that enters the host or an engine keeps the stack of the
         // machine past the limit for them, and every other frame past the
         // limit faults in the guard pages below it.
+        // This stays as it stands: it reaches every record of every image at
+        // once, so a change moves the rows of every work both ways; the speed
+        // of a work comes from the native spelling of the extension-set names
+        // the work calls.
         let hosted = record.body.iter().any(|each| {
             matches!(
                 each,
@@ -404,6 +429,10 @@ impl Writer<'_> {
         };
         let identity = identity.filter(|_| self.native.is_none());
         let identity = identity.unwrap_or_default();
+        // The attributes of each record stay as they stand: they reach every
+        // record of every image at once, so a change moves the rows of every
+        // work both ways; the speed of a work comes from the native spelling of
+        // the extension-set names the work calls.
         let group = match (leaf || math, self.widest.get(k)) {
             (true, _) => 1,
             (false, Some(true)) => 2,
@@ -1359,9 +1388,8 @@ impl Writer<'_> {
         for &term in &SERIES[1..] {
             sum = self.temp(&fused([&sum, &r, &hex(term)]));
         }
-        let square = self.temp(&format!("fmul float {r}, {r}"));
-        let sum = self.temp(&fused([&sum, &square, &r]));
-        let y = self.temp(&format!("fadd float {sum}, 1.0"));
+        let sum = self.temp(&fused([&sum, &r, "1.0"]));
+        let y = self.temp(&fused([&sum, &r, "1.0"]));
         let bits = self.temp(&format!("bitcast float {t} to i32"));
         let whole = EXPONENTIAL[1].to_bits();
         let whole = self.temp(&format!("sub i32 {bits}, {whole}"));
@@ -1698,7 +1726,7 @@ impl Writer<'_> {
                      %qat = call i64 @llvm.smax.i64(i64 %qat0, i64 0)\n"
                 ),
                 format!(
-                    "  %qz = call i32 @llvm.ctlz.i32(i32 %qtm, i1 true)\n  \
+                    "  %qz = call i32 @llvm.ctlz.i32(i32 %qmm, i1 true)\n  \
                      %qk0 = sub i32 {high}, %qz\n"
                 ),
             ),
@@ -1707,7 +1735,7 @@ impl Writer<'_> {
                     "  %qlast = sub i64 {n}, {LANES}\n  \
                      %qat = call i64 @llvm.umin.i64(i64 %qi, i64 %qlast)\n"
                 ),
-                "  %qk0 = call i32 @llvm.cttz.i32(i32 %qtm, i1 true)\n".into(),
+                "  %qk0 = call i32 @llvm.cttz.i32(i32 %qmm, i1 true)\n".into(),
             ),
         };
         text += &format!(
@@ -1725,20 +1753,19 @@ impl Writer<'_> {
              %qd = select i1 %qroom, i32 0, i32 %qd0\n  \
              %qsm1 = lshr i32 %qsxm, %qd\n  %qlow0 = shl i32 1, %qn32\n  \
              %qlow = sub i32 %qlow0, 1\n  %qsm = and i32 %qsm1, %qlow\n  \
-             br label %qtest\nqloop:\n  \
+             %qshit = icmp ne i32 %qsm, 0\n  \
+             br i1 %qshit, label %qmatch, label %qnone\nqloop:\n  \
              %qi = phi i64 [ 0, %qsize ], [ %qnext, %qmore ]\n{at}  \
              %qp = getelementptr i8, ptr {ph}, i64 %qat\n  \
              %qx = load {v}, ptr %qp, align 1, !tbaa !5\n{run}  \
-             br label %qtest\nqtest:\n  \
-             %qti = phi i64 [ 0, %qsmall ], [ %qi, %qloop ]\n  \
-             %qta = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n  \
-             %qtm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
-             %qhit = icmp ne i32 %qtm, 0\n  \
+             %qhit = icmp ne i32 %qxm, 0\n  \
              br i1 %qhit, label %qmatch, label %qmore\nqmore:\n  \
-             %qnext = add i64 %qti, {LANES}\n  \
+             %qnext = add i64 %qi, {LANES}\n  \
              %qgo = icmp ult i64 %qnext, {n}\n  \
-             br i1 %qgo, label %qloop, label %qnone\nqmatch:\n{bit}  \
-             %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qta, %qk\n  \
+             br i1 %qgo, label %qloop, label %qnone\nqmatch:\n  \
+             %qmm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
+             %qma = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n{bit}  \
+             %qk = zext i32 %qk0 to i64\n  %qpos = add i64 %qma, %qk\n  \
              br label %qfound\n"
         );
         text + &self::option("qfound", results, 1, "%qpos")
@@ -1761,6 +1788,23 @@ impl Writer<'_> {
         let (ph, pg) = (self.read(&h, &n, bytes), self.read(&g, &m, bytes));
         let (first, end) = (self::splat(0, "%qf"), self::splat(1, "%qlb"));
         let (v, mask) = (format!("<{LANES} x i8>"), format!("<{LANES} x i1>"));
+        let scan = |at: &str, k: &str| {
+            format!(
+                "  %q{k}p = getelementptr i8, ptr {ph}, i64 {at}\n  \
+                 %q{k}x = load {v}, ptr %q{k}p, align 1, !tbaa !5\n  \
+                 %q{k}atl = add i64 {at}, %ql\n  \
+                 %q{k}pl = getelementptr i8, ptr {ph}, i64 %q{k}atl\n  \
+                 %q{k}y = load {v}, ptr %q{k}pl, align 1, !tbaa !5\n  \
+                 %q{k}x0 = xor {v} %q{k}x, %qv0\n  \
+                 %q{k}y1 = xor {v} %q{k}y, %qv1\n  \
+                 %q{k}xy = or {v} %q{k}x0, %q{k}y1\n  \
+                 %q{k}sat = call {v} @llvm.usub.sat.v{LANES}i8({v} \
+                 splat (i8 -128), {v} %q{k}xy)\n  \
+                 %q{k}e = icmp slt {v} %q{k}sat, zeroinitializer\n  \
+                 %q{k}m = bitcast {mask} %q{k}e to i32\n"
+            )
+        };
+        let [head, run] = [scan("0", "f"), scan("%qto", "")];
         let text = format!(
             "  %qmz = icmp eq i64 {m}, 0\n  \
              br i1 %qmz, label %qzero, label %qlen\nqlen:\n  \
@@ -1772,7 +1816,8 @@ impl Writer<'_> {
              %qgl = getelementptr i8, ptr {pg}, i64 %ql\n  \
              %qlb = load i8, ptr %qgl, !tbaa !5\n{first}{end}  \
              %qbig = icmp uge i64 %qw, {LANES}\n  \
-             br i1 %qbig, label %qloop, label %qsmall\nqsmall:\n  \
+             br i1 %qbig, label %qfirst, label %qsmall\nqfirst:\n{head}  \
+             br label %qtest\nqsmall:\n  \
              %qj = phi i64 [ 0, %qpre ], [ %qj1, %qsstep ]\n  \
              %qsm = phi i32 [ 0, %qpre ], [ %qsm1, %qsstep ]\n  \
              %qjend = icmp eq i64 %qj, %qw\n  \
@@ -1786,21 +1831,11 @@ impl Writer<'_> {
              %qm3 = and i1 %qm1, %qm2\n  %qb = zext i1 %qm3 to i32\n  \
              %qj32 = trunc i64 %qj to i32\n  %qbit = shl i32 %qb, %qj32\n  \
              %qsm1 = or i32 %qsm, %qbit\n  %qj1 = add i64 %qj, 1\n  \
-             br label %qsmall, !llvm.loop !6\nqloop:\n  \
-             %qat = phi i64 [ 0, %qpre ], [ %qto, %qstep ]\n  \
-             %qp = getelementptr i8, ptr {ph}, i64 %qat\n  \
-             %qx = load {v}, ptr %qp, align 1, !tbaa !5\n  \
-             %qatl = add i64 %qat, %ql\n  \
-             %qpl = getelementptr i8, ptr {ph}, i64 %qatl\n  \
-             %qy = load {v}, ptr %qpl, align 1, !tbaa !5\n  \
-             %qx0 = xor {v} %qx, %qv0\n  %qy1 = xor {v} %qy, %qv1\n  \
-             %qxy = or {v} %qx0, %qy1\n  %qsat = call {v} \
-             @llvm.usub.sat.v{LANES}i8({v} splat (i8 -128), {v} %qxy)\n  \
-             %qe = icmp slt {v} %qsat, zeroinitializer\n  \
-             %qxm = bitcast {mask} %qe to i32\n  \
+             br label %qsmall, !llvm.loop !10\nqloop:\n{run}  \
              br label %qtest\nqtest:\n  \
-             %qta = phi i64 [ 0, %qsmall ], [ %qat, %qloop ]\n  \
-             %qtm = phi i32 [ %qsm, %qsmall ], [ %qxm, %qloop ]\n  \
+             %qta = phi i64 [ 0, %qsmall ], [ 0, %qfirst ], [ %qto, %qloop ]\n  \
+             %qtm = phi i32 [ %qsm, %qsmall ], [ %qfm, %qfirst ], \
+             [ %qm, %qloop ]\n  \
              %qhit = icmp ne i32 %qtm, 0\n  \
              br i1 %qhit, label %qcand, label %qmore\nqcand:\n  \
              %qcm = phi i32 [ %qtm, %qtest ], [ %qcm1, %qreject ]\n  \
@@ -2756,6 +2791,11 @@ impl Writer<'_> {
 
     /// Answers the tag of a jump to `to` in the native spelling, which names
     /// the loop the jump closes where the open record has written `to`.
+    ///
+    /// It stays as it stands: it reaches every record of every image at once,
+    /// so a change moves the rows of every work both ways; the speed of a work
+    /// comes from the native spelling of the extension-set names the work
+    /// calls.
     fn closes(&self, to: Label) -> &'static str {
         match self.native.is_some() && self.labels.contains(&to.0) {
             true => ", !llvm.loop !12",

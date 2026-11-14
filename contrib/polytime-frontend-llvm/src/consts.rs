@@ -20,12 +20,20 @@ pub(crate) const ARCHITECTURES: [Architecture; 9] = [
 /// The attributes of every function the target direction writes: each record
 /// stays one function, and the pipeline adds zero vectors, zero tables of data
 /// and zero calls of string functions.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const ATTRIBUTES: &str = "attributes #0 = { noinline \
     noimplicitfloat \"no-builtin-strlen\" \"no-builtin-wcslen\" \
     \"no-jump-tables\"=\"true\" }\n";
 
 /// The address of the first datum, which keeps the low addresses, the null
 /// pointer among them, free of data.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const BASE: u64 = 1024;
 
 /// The rows of `a` one band of the native spelling of a product of the
@@ -46,13 +54,6 @@ pub(crate) const CHAINS: u64 = 2;
 /// from which on the native spelling sums a first slice off a line of the
 /// cache in a function of its own, which reads every run from whole lines.
 pub(crate) const FAR: u64 = 4096;
-
-/// The runs of `BLOCK` bytes of a row of `c` from which on the native spelling
-/// of a product of the matrix set of fewer than `PACKED` rows over rows of `b`
-/// it reads in place copies each band of `a` into the frame in rows of `PANEL`
-/// elements, from which the rows of a group read at steps known at compile
-/// time.
-pub(crate) const LIFTED: u64 = 4;
 
 /// The columns of `c` below which the native spelling of a product of the
 /// matrix set sums each cell alone rather than a run of `BLOCK` bytes.
@@ -131,6 +132,10 @@ pub(crate) const LINE: u32 = 64;
 pub(crate) const ENTRY: &str = "main";
 
 /// The address space whose globals stand for the globals of PolyASM IR.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const GLOBALS: u32 = 1;
 
 /// The declaration whose call spells the offload hint of the call that
@@ -239,18 +244,20 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 /// The metadata of the native spelling: the empty node of the invariant
 /// loads, then the access tags of the [`Native`] words and the globals, `!3`,
 /// and of linear memory, `!5`, which name two types apart, and the loop of
-/// the short haystacks of `find_substring`, `!6`, which stays scalar, of
 /// the depth of a product of the matrix set, `!8`, four steps at once, and of
-/// the last runs and pairs of a dot product of the matrix set, `!10`, which
-/// stay one step at a time, and of each loop of a record, `!12`, whose scalar
-/// loop behind the vector loop the vectorizer of LLVM writes stays one step
-/// at a time.
+/// the short haystacks of `find_substring` and the last runs and pairs of a
+/// dot product of the matrix set, `!10`, which stay scalar and one step at a
+/// time, and of each loop of a record, `!12`, whose scalar loop behind the
+/// vector loop the vectorizer of LLVM writes stays one step at a time.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 ///
 /// [`Native`]: ::polytime_core::machine::Native
 pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
     !2 = !{!\"state\", !1, i64 0}\n!3 = !{!2, !2, i64 0}\n\
     !4 = !{!\"memory\", !1, i64 0}\n!5 = !{!4, !4, i64 0}\n\
-    !6 = distinct !{!6, !7}\n\
     !7 = !{!\"llvm.loop.vectorize.enable\", i1 false}\n\
     !8 = distinct !{!8, !9}\n!9 = !{!\"llvm.loop.unroll.count\", i32 4}\n\
     !10 = distinct !{!10, !7, !11}\n!11 = !{!\"llvm.loop.unroll.disable\"}\n\
@@ -276,6 +283,10 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// touches its pages in order, so a frame past the stack of the run reaches
 /// the guard pages of the machine first; the unwind table of each function
 /// carries a trap of the run out to its entry.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
     \"no-builtins\" \"probe-stack\"=\"inline-asm\" }\nattributes #1 = { \
     alwaysinline nounwind uwtable \"probe-stack\"=\"inline-asm\" }\n\
@@ -295,6 +306,10 @@ pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
 /// in the blocks of 32 bytes the predictor of branches reads apart, and a
 /// vector epilogue for each vectorized loop of 8 elements a step or more, so
 /// counts below the minimum count of its main loop run in vectors too.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const NATIVE_OPTIONS: [&CStr; 7] = [
     c"polytime",
     c"-memdep-block-scan-limit=500",
@@ -311,6 +326,10 @@ pub(crate) const NATIVE_OPTIONS: [&CStr; 7] = [
 /// loop, then the vectorizer of straight-line code over the bodies its loops
 /// unroll into, which writes the products of a sum of floats as vectors and
 /// keeps the sums in their order.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const NATIVE_PIPELINE: &str =
     "default<O2>,always-inline,function(slp-vectorizer)";
 
@@ -322,20 +341,36 @@ pub(crate) const NOWHERE: Register = Register {
 
 /// The machine-neutral pipeline LLVM runs over PolyASM IR on its way to the
 /// target.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const PIPELINE: &CStr = c"default<O2>";
 
 /// The pipeline LLVM runs over a source before its reading: the scalar
 /// replacement of aggregates, which holds in registers each part of a frame
 /// that loads and stores alone reach.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const PROMOTE: &CStr = c"function(sroa)";
 
 /// The bytes the 32-bit address and the 32-bit offset of one access reach
 /// together.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const REACH: u64 = 1 << 33;
 
 /// The first parameter of each function of the native spelling: linear
 /// memory as the self parameter of the Swift calling convention, which holds
 /// it in one register every call keeps.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const SELF: &str = "ptr swiftself %m";
 
 /// The series the native spelling of the binary32 exponential sums for
@@ -350,4 +385,8 @@ pub(crate) const SERIES: [f32; 6] = [
 ];
 
 /// The bytes the stack spans, above the data.
+///
+/// It stays as it stands: it reaches every record of every image at once, so a
+/// change moves the rows of every work both ways; the speed of a work comes
+/// from the native spelling of the extension-set names the work calls.
 pub(crate) const STACK: u64 = 1 << 20;

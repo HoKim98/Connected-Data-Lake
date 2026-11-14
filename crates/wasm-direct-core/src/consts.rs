@@ -578,6 +578,8 @@ pub(crate) mod math {
         pub const DYNAMIC: Option<usize> = None;
         /// A conservative default tile edge; callers may specialize it.
         pub const TILE_EDGE: usize = 4;
+        /// The tokens one block of the attention on PolyASM scores at once.
+        pub const ATTENTION_TOKENS: usize = 32;
 
         /// Benchmark matrix/cube edge and linear buffer size.
         pub const BENCH_EDGE: usize = 8;
