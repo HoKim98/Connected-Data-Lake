@@ -374,7 +374,7 @@ async fn start_with(
         }
     };
     let answer = async {
-        for _ in 0..consts::POLLS {
+        for _ in 0..consts::APPEARANCE_POLLS {
             if mounted(settings, &request.target).await? {
                 // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run
                 // (root) 혹은 /run/user/<uid> (user) 등에서 적절한 하위

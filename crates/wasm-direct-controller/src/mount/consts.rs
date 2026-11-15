@@ -7,6 +7,12 @@ pub(super) const CACHE_PERMISSIONS: u32 = 0o700;
 pub(super) const DRIVE_LENGTH: usize = 2;
 pub(super) const RUNNING: i32 = -1;
 pub(super) const POLLS: usize = 100;
+// 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
+// 검증해야 하며"
+// The driver connects every queue before the volume appears and ends at its
+// own 30 s queue connect deadline, so the appearance window spans that
+// deadline and the native mount after it.
+pub(super) const APPEARANCE_POLLS: usize = 400;
 pub(super) const INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);

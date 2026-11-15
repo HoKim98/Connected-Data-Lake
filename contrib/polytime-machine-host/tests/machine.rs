@@ -2887,6 +2887,97 @@ fn test_machine_native_matrix_stream() {
 }
 
 #[test]
+fn test_machine_native_matrix_tiles() {
+    // The native code of the LLVM frontend spells a product of floats of the
+    // matrix set of four to fewer than 64 rows over columns of four vectors of
+    // a line or more, its `b` and `c` on the bounds of lines, through its
+    // narrow and wide tiles: bands of eight, four, two and one rows, whole
+    // runs and the masked last run, near and far (`b` of 1 MiB or more, its
+    // rows one place), and each writes the bits of the fallback over values
+    // whose sums stay exact in every order.
+    use ::polyasm_plugin_matrix::{__gemm_f32, __gemm_f64, Shape};
+
+    let parameters: Vec<_> = (0..7).map(|k| self::at(k, Type::I32)).collect();
+    let products = ["gemm_f32", "gemm_f64"].map(|name| {
+        let trap = vec![Instruction::Trap];
+        let mut record = self::record(parameters.clone(), vec![], trap);
+        record.extension = Some(self::identity("matrix", name));
+        record
+    });
+    let shapes = [
+        [15, 100, 20, 20, 100, 100],
+        [9, 64, 7, 7, 64, 64],
+        [8, 200, 2700, 0, 0, 200],
+        [12, 40, 5, 5, 40, 40],
+        [12, 50, 5, 5, 50, 50],
+    ];
+    let words = shapes
+        .iter()
+        .flatten()
+        .map(|&it| u32::try_from(it).unwrap());
+    let a: Vec<_> = (0..2700_u16).map(|k| f32::from(k % 9) - 4.0).collect();
+    let b: Vec<_> = (0..2000_u16).map(|k| 3.0 - f32::from(k % 7)).collect();
+    let x: Vec<_> = a[..60].iter().map(|&it| f64::from(it)).collect();
+    let y: Vec<_> = b[..250].iter().map(|&it| f64::from(it)).collect();
+    let bytes = |values: Vec<Vec<u8>>| values.concat();
+    let le = |it: &f32| it.to_le_bytes().to_vec();
+    let wide = |it: &f64| it.to_le_bytes().to_vec();
+    let mut program = self::program(products.to_vec());
+    program.data = [
+        (
+            512,
+            bytes(words.map(|it| it.to_le_bytes().to_vec()).collect()),
+        ),
+        (1024, bytes(a.iter().map(le).collect())),
+        (16384, bytes(b.iter().map(le).collect())),
+        (40960, bytes(x.iter().map(wide).collect())),
+        (45056, bytes(y.iter().map(wide).collect())),
+    ]
+    .map(|(at, bytes)| Data { at, bytes })
+    .to_vec();
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let (mut expected, mut wider) = (vec![0.0_f32; 1600], vec![0.0_f64; 600]);
+    for (k, [rows, columns, depth, across, down, to]) in (0..).zip(shapes) {
+        let shape = Shape {
+            rows,
+            columns,
+            depth,
+            strides: [across, down, to],
+        };
+        let at = 512 + 24 * k;
+        let (record, arguments) = match k {
+            3 | 4 => (1, [at, 40960, 60, 45056, 250, 49152, 600]),
+            _ => (0, [at, 1024, 2700, 16384, 2000, 28672, 1600]),
+        };
+        machine
+            .enter(record, &arguments.map(Value::I32), &mut [])
+            .unwrap();
+        let memory = machine.memory();
+        if record == 1 {
+            __gemm_f64(shape, &x, &y, &mut wider);
+            let held = memory[49152..53952].chunks(8);
+            let held =
+                held.map(|it| u64::from_le_bytes(it.try_into().unwrap()));
+            assert!(held.eq(wider.iter().map(|it| it.to_bits())), "{k}");
+        } else {
+            __gemm_f32(shape, &a, &b, &mut expected);
+            let held = memory[28672..35072].chunks(4);
+            let held =
+                held.map(|it| u32::from_le_bytes(it.try_into().unwrap()));
+            assert!(held.eq(expected.iter().map(|it| it.to_bits())), "{k}");
+        }
+    }
+}
+
+#[test]
 fn test_machine_native_dot() {
     // The native code of the LLVM frontend spells each dot product of the
     // matrix set as vector code, alone and inside a record that calls it,

@@ -266,6 +266,39 @@ impl Deadline {
                     ),
                 );
             }
+            all(target_os = "linux", feature = "lifecycle") => {
+                let subsystems: alloc::vec::Vec<alloc::string::String> =
+                    serde_json::from_value(serde_json::to_value(
+                        &settings.subsystems,
+                    )?)?;
+                let start = (
+                    settings.processes.clone(),
+                    alloc::vec![
+                        alloc::format!(
+                            "{}={}",
+                            crate::consts::ARGUMENT_SUBSYSTEMS,
+                            subsystems.join(",")
+                        ),
+                        alloc::format!(
+                            "{}={}",
+                            crate::consts::ARGUMENT_CONFIG,
+                            settings.config_path.to_string()
+                        ),
+                        alloc::format!(
+                            "{}={}",
+                            crate::consts::ARGUMENT_STATE,
+                            settings.state.to_string_lossy()
+                        ),
+                        alloc::string::String::from(
+                            crate::consts::COMMAND_DAEMON,
+                        ),
+                    ],
+                    alloc::string::String::from(
+                        settings.state.to_string_lossy(),
+                    ),
+                    settings.environment.notify_socket.clone(),
+                );
+            }
             _ => {
                 let _ = settings;
             }
@@ -351,12 +384,72 @@ impl Deadline {
                                 // 자동 업데이트 기능으로 컨트롤러를 무중단
                                 // 배포하라."
                                 // A release stop that reaches its deadline
+                                // starts the successor its release owner
+                                // named and hands the service over to it,
+                                // so the machine keeps its resident on the
+                                // new release. A stop that keeps the service
                                 // ends with the failure status, so the
                                 // service starts its resident again.
                                 let code = match signal.successor().await {
-                                    Ok(Some(_)) => {
-                                        crate::consts::RELEASE_STOP_EXIT_CODE
-                                    }
+                                    Ok(Some(program)) => cfg_select! {
+                                        feature = "lifecycle" => {{
+                                            let (
+                                                processes,
+                                                arguments,
+                                                directory,
+                                                socket,
+                                            ) = &start;
+                                            if crate::process::successor(
+                                                &program,
+                                            )
+                                            .await
+                                            .is_err()
+                                            {
+                                                let arguments = arguments
+                                                    .iter()
+                                                    .map(alloc::string::String::as_str)
+                                                    .collect::<alloc::vec::Vec<_>>();
+                                                let started = processes
+                                                    .spawn(
+                                                        &program,
+                                                        &arguments,
+                                                        directory,
+                                                        "",
+                                                        "",
+                                                    )
+                                                    .fuse();
+                                                let waited = crate::time::delay(
+                                                    core::time::Duration::from_secs(
+                                                        consts::SUCCESSOR_SECONDS,
+                                                    ),
+                                                )
+                                                .fuse();
+                                                futures::pin_mut!(started, waited);
+                                                futures::select! {
+                                                    _ = started => {}
+                                                    _ = waited => {}
+                                                }
+                                            }
+                                            match socket {
+                                                Some(socket)
+                                                    if crate::process::follow(
+                                                        socket, &program,
+                                                    )
+                                                    .await
+                                                    .is_ok() =>
+                                                {
+                                                    crate::consts::STOP_EXIT_CODE
+                                                }
+                                                _ => {
+                                                    crate::consts::RELEASE_STOP_EXIT_CODE
+                                                }
+                                            }
+                                        }}
+                                        _ => {{
+                                            let _ = program;
+                                            crate::consts::RELEASE_STOP_EXIT_CODE
+                                        }}
+                                    },
                                     _ => crate::consts::STOP_EXIT_CODE,
                                 };
                                 // SAFETY: the requested stop releases every

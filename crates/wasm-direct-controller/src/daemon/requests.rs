@@ -515,17 +515,22 @@ pub(super) async fn run(
                                 alloc::format!("browser {key}"),
                             );
                             let state = state.clone();
+                            // 교시: "여러 작업이 동시에 닥쳐 바쁠 땐 스케줄러가
+                            // 자동으로 busy-poll 을 하므로"
+                            // The browser operation counts as a served request
+                            // until it completes, so the resident turns run at
+                            // once while a resumed browser request works.
                             start(
                                 &mut workers,
                                 &mut serial,
                                 commands.tx.detach(),
-                                async move {
+                                crate::http::request(async move {
                                     let answer = handoff::execute(
                                         &state, &token, request, local,
                                     )
                                     .await;
                                     Completed::Browser { key, answer }
-                                },
+                                }),
                             );
                         }
                     }

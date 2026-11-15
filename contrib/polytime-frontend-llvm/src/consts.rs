@@ -4,6 +4,10 @@ use ::core::{f32::consts::LOG2_E, ffi::CStr};
 
 use ::polytime_core::ir::{Architecture, Register, Type};
 
+/// The rows of `b` ahead of its loads whose lines each far tile of the tiled
+/// path of a product of floats of the matrix set fetches.
+pub(crate) const AHEAD: u64 = 8;
+
 /// The architectures a hint names, by ordinal.
 pub(crate) const ARCHITECTURES: [Architecture; 9] = [
     Architecture::Current,
@@ -54,6 +58,10 @@ pub(crate) const CHAINS: u64 = 2;
 /// from which on the native spelling sums a first slice off a line of the
 /// cache in a function of its own, which reads every run from whole lines.
 pub(crate) const FAR: u64 = 4096;
+
+/// The bytes of `b` from which on the tiled path of a product of floats of
+/// the matrix set runs its far tiles.
+pub(crate) const FETCHED: u64 = 1 << 20;
 
 /// The columns of `c` below which the native spelling of a product of the
 /// matrix set sums each cell alone rather than a run of `BLOCK` bytes.
@@ -112,6 +120,12 @@ pub(crate) const STREAM: u64 = 8;
 /// `SHORT` rows sums `STREAM` rows of `b` a pass, past the second level of
 /// the cache.
 pub(crate) const STREAMED: u64 = 1 << 21;
+
+/// The rows of `c` and the vectors of `LINE` bytes of its columns one tile of
+/// the tiled path of a product of floats of the matrix set sums at once, the
+/// narrow tile, then the wide one, the rows past the last whole band in bands
+/// of half as many rows down to one.
+pub(crate) const TILE: [[u64; 2]; 2] = [[4, 4], [8, 3]];
 
 /// The depth from which on a product of the matrix set over folded columns of
 /// `ROWS[0]` rows or more turns `b` into the frame of the panels, where each

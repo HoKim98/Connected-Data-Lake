@@ -264,26 +264,34 @@ pub(crate) async fn follow(socket: &str, program: &str) -> Result<()> {
 // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 // 무중단 배포하라."
 // The service manager takes the operating system id of the successor: the
-// child of this resident whose executable is the staged program.
+// child of this resident whose executable is the staged program. Every
+// runtime thread spawns children, so each task lists its own.
 #[cfg(all(target_os = "linux", feature = "lifecycle"))]
-async fn successor(program: &str) -> Result<u32> {
+pub(crate) async fn successor(program: &str) -> Result<u32> {
     let (tasks, children) = crate::consts::PROCESS_CHILDREN;
     let (processes, executable) = crate::consts::PROCESS_EXECUTABLE;
-    let listed = wasm_direct_console::io::read(&alloc::format!(
-        "{tasks}{}{children}",
-        std::process::id()
-    ))
-    .await?;
-    let listed =
-        core::str::from_utf8(&listed).map_err(|_| ErrorKind::InvalidData)?;
-    for child in listed.split_ascii_whitespace() {
-        let link = alloc::format!("{processes}{child}{executable}");
-        let target = builtins::fs::read_link(
-            &wasm_direct_core::path::PathBuf::try_from(link.as_str())?,
-        )
-        .await;
-        if target.is_ok_and(|target| target.to_string() == program) {
-            return child.parse().map_err(|_| ErrorKind::InvalidData.into());
+    for task in polylogy_probe::sysfs::list(tasks).await? {
+        let Ok(listed) = wasm_direct_console::io::read(&alloc::format!(
+            "{tasks}{}{children}",
+            task.name
+        ))
+        .await
+        else {
+            continue;
+        };
+        let listed = core::str::from_utf8(&listed)
+            .map_err(|_| ErrorKind::InvalidData)?;
+        for child in listed.split_ascii_whitespace() {
+            let link = alloc::format!("{processes}{child}{executable}");
+            let target = builtins::fs::read_link(
+                &wasm_direct_core::path::PathBuf::try_from(link.as_str())?,
+            )
+            .await;
+            if target.is_ok_and(|target| target.to_string() == program) {
+                return child
+                    .parse()
+                    .map_err(|_| ErrorKind::InvalidData.into());
+            }
         }
     }
     Err(ErrorKind::NotFound.into())
