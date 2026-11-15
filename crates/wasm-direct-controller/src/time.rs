@@ -53,7 +53,7 @@ mod timer {
     use super::{Duration, Poll, builtins, poll_fn};
     use crate::consts::{
         TASK_COMPLETIONS, TIMER_QUEUE_EMPTY, TIMER_QUEUE_OPENING,
-        TIMER_REQUESTS, TIMER_SLEEPS, TIMER_THREADS,
+        TIMER_REQUESTS, TIMER_SLEEPS, TIMER_SLICE_MILLISECONDS, TIMER_THREADS,
     };
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicI32, Ordering};
@@ -78,11 +78,10 @@ mod timer {
 
     enum Message {
         Wait(Wait),
-        Elapsed(usize),
+        Elapsed,
     }
 
     struct Sleeper {
-        index: usize,
         owner: TypedTx<Message, RawFd>,
         started: TypedTx<Result<TypedTx<Duration, RawFd>>>,
     }
@@ -186,10 +185,12 @@ mod timer {
 
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데, 작업이
     // 없으면 스케줄러가 CPU를 할당하지 않고"
-    // The owner rests on the eDMA receive of its queue alone. Each earlier
-    // deadline takes one sleeper thread that sleeps until it and wakes the
-    // owner through the same queue, and the owner answers each passed
-    // deadline through its reply.
+    // The owner rests on the eDMA receive of its queue alone. One sleeper
+    // thread sleeps toward the earliest deadline in slices of at most
+    // TIMER_SLICE_MILLISECONDS and wakes the owner through the same queue
+    // after each slice, so a deadline that arrives during a slice waits for
+    // that slice at most and the process keeps one sleeper thread. The owner
+    // answers each passed deadline through its reply.
     async fn run(args: ThreadArgs<Start>) -> Result<()> {
         let Start(started) = args.signal.next().await?;
         let requests = builtins::pipe::pipe2(TIMER_REQUESTS).await;
@@ -199,9 +200,8 @@ mod timer {
         let requests = requests?;
         sent.and(closed)?;
         let mut waits = Vec::<(i128, TypedTx<Result<()>>)>::new();
-        // Each sleeper holds the deadline it sleeps toward while it sleeps.
-        let mut sleepers =
-            Vec::<(Option<i128>, TypedTx<Duration, RawFd>)>::new();
+        // The sleeper stays busy while it sleeps one slice.
+        let mut worker = None::<(bool, TypedTx<Duration, RawFd>)>;
         loop {
             match requests.rx.next().await? {
                 Message::Wait(Wait { duration, reply }) => {
@@ -211,9 +211,9 @@ mod timer {
                     );
                     waits.push((deadline, reply));
                 }
-                Message::Elapsed(index) => {
-                    if let Some((deadline, _)) = sleepers.get_mut(index) {
-                        *deadline = None;
+                Message::Elapsed => {
+                    if let Some((busy, _)) = worker.as_mut() {
+                        *busy = false;
                     }
                 }
             }
@@ -234,39 +234,31 @@ mod timer {
             else {
                 continue;
             };
-            // A sleeper toward the same or an earlier deadline wakes the
-            // owner in time for this one.
-            if sleepers.iter().any(|&(deadline, _)| {
-                deadline.is_some_and(|deadline| deadline <= earliest)
-            }) {
+            // A sleeping slice wakes the owner within one slice.
+            if worker.as_ref().is_some_and(|&(busy, _)| busy) {
                 continue;
             }
-            let index = match sleepers
-                .iter()
-                .position(|(deadline, _)| deadline.is_none())
-            {
-                Some(index) => index,
-                None => {
-                    let sleeps =
-                        sleeper(requests.tx.detach(), sleepers.len()).await?;
-                    sleepers.push((None, sleeps));
-                    sleepers.len() - 1
-                }
+            if worker.is_none() {
+                worker = Some((false, sleeper(requests.tx.detach()).await?));
+            }
+            let Some((busy, sleeps)) = worker.as_mut() else {
+                continue;
             };
-            let (deadline, sleeps) = &mut sleepers[index];
-            *deadline = Some(earliest);
+            *busy = true;
             sleeps
-                .send(Duration::from_nanos(
-                    u64::try_from(earliest.saturating_sub(now))
-                        .unwrap_or(u64::MAX),
-                ))
+                .send(
+                    Duration::from_nanos(
+                        u64::try_from(earliest.saturating_sub(now))
+                            .unwrap_or(u64::MAX),
+                    )
+                    .min(Duration::from_millis(TIMER_SLICE_MILLISECONDS)),
+                )
                 .await?;
         }
     }
 
     async fn sleeper(
         owner: TypedTx<Message, RawFd>,
-        index: usize,
     ) -> Result<TypedTx<Duration, RawFd>> {
         let started = builtins::pipe::pipe2(TASK_COMPLETIONS).await?;
         // The sleeper serves the deadlines of the process, so its thread
@@ -282,7 +274,6 @@ mod timer {
         );
         worker
             .send(Sleeper {
-                index,
                 owner,
                 started: started.tx,
             })
@@ -295,15 +286,11 @@ mod timer {
     }
 
     // 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
-    // The Darwin eDMA kind sleeps on its calling thread, so each sleeper
+    // The Darwin eDMA kind sleeps on its calling thread, so the sleeper
     // sleeps on its own thread between the eDMA receives of its queue and
-    // wakes the owner once its deadline passes.
+    // wakes the owner once its slice passes.
     async fn sleep(args: ThreadArgs<Sleeper>) -> Result<()> {
-        let Sleeper {
-            index,
-            owner,
-            started,
-        } = args.signal.next().await?;
+        let Sleeper { owner, started } = args.signal.next().await?;
         let sleeps = builtins::pipe::pipe2(TIMER_SLEEPS).await;
         let endpoint = sleeps.as_ref().map(|queue| queue.tx.detach());
         let sent = started.send(endpoint.map_err(Clone::clone)).await;
@@ -312,7 +299,7 @@ mod timer {
         sent.and(closed)?;
         loop {
             builtins::time::sleep(sleeps.rx.next().await?).await?;
-            owner.send(Message::Elapsed(index)).await?;
+            owner.send(Message::Elapsed).await?;
         }
     }
 

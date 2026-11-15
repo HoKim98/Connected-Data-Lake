@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
+    fd::AsRawFd,
     fs::{self, File, FileOptions},
     path::PathBuf,
     result::Result,
@@ -613,13 +614,22 @@ impl Shared {
                     // durable extent is a position hint, never application
                     // state. Read the complete shared record on every use;
                     // compaction and failed appends clear this hint first.
+                    // The descriptor opened before these appends, so the
+                    // positional read covers the extent this queue wrote.
                     let length = journal.bytes - start;
                     let mut bytes = Vec::with_capacity(length);
                     while bytes.len() < length {
                         let offset = i64::try_from(start + bytes.len())
                             .map_err(|_| ErrorKind::InvalidData)?;
                         let count = (length - bytes.len()) as u64;
-                        if append.file.read_buf(&mut bytes, offset, count).await?
+                        if builtins::pipe::pread(
+                            append.file.as_raw_fd(),
+                            offset,
+                            &mut bytes,
+                            count,
+                            false,
+                        )
+                        .await?
                             == 0
                         {
                             return Err(ErrorKind::UnexpectedEof.into());

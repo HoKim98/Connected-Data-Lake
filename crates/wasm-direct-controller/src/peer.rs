@@ -422,10 +422,18 @@ async fn request_stopping(
     // A peer call reaches the peer's strong authentication.
     // The stored refresh token mints a real access token the peer validates;
     // the derivable account subject never becomes that peer authority.
-    let bearer = if peer_call
-        && wasm_direct_console::oidc::account_hint(token).is_err()
-    {
-        minted_bearer(settings, token).await
+    // 교시: "그 어떤 거부, 대기, 금지, 미지원, 권한부족 따위가 코드 수준에서
+    // 존재할 수 없다."
+    // A browser bearer serves the peer until its expiry; past it, the same
+    // account mints a fresh token, so every peer receives a live bearer.
+    let now = crate::tool::now_ms().await / 1000;
+    let live = wasm_direct_console::oidc::claims(token).is_ok_and(|claims| {
+        claims["exp"].as_u64().is_some_and(|expiry| expiry > now)
+    });
+    let bearer = if peer_call && !live {
+        let account = wasm_direct_console::oidc::account_hint(token)
+            .unwrap_or_else(|_| token.to_string());
+        minted_bearer(settings, &account).await?
     } else {
         token.to_string()
     };
@@ -485,20 +493,25 @@ async fn request_stopping(
 // 이 정보는 로컬 컨트롤러에 있다."
 // The local account link holds the console sign-in refresh token. Each peer
 // call mints a Keycloak access token from it, which the peer validates with
-// the realm keys. A build without stored credentials keeps the account
-// subject, which the peer rejects as a non-JWT bearer.
+// the realm keys. An account without a live refresh token answers its caller
+// with the mint cause at once, so every peer receives real tokens alone.
 cfg_select! {
     feature = "accounts" => {
-        async fn minted_bearer(settings: &crate::Settings, token: &str) -> String {
-            match mint(settings, token).await {
-                Ok(Some(access)) => access,
-                _ => token.to_string(),
-            }
+        async fn minted_bearer(
+            settings: &crate::Settings,
+            token: &str,
+        ) -> Result<String> {
+            mint(settings, token)
+                .await?
+                .ok_or_else(|| ErrorKind::PermissionDenied.into())
         }
     }
     _ => {
-        async fn minted_bearer(_settings: &crate::Settings, token: &str) -> String {
-            token.to_string()
+        async fn minted_bearer(
+            _settings: &crate::Settings,
+            token: &str,
+        ) -> Result<String> {
+            Ok(token.to_string())
         }
     }
 }
@@ -686,8 +699,8 @@ async fn discover(
     Ok(entries)
 }
 
-struct Deadline {
-    at: u64,
+pub(crate) struct Deadline {
+    pub(crate) at: u64,
 }
 
 impl Halt for Deadline {

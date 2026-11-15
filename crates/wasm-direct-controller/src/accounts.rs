@@ -277,11 +277,19 @@ impl<P: Preferences> Owner<P> {
                 .is_none_or(|(fetched, _)| {
                     now < *fetched || now - *fetched >= consts::KEYS_SECONDS
                 });
+        // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+        // Every provider round trip of this account ends at one deadline, so
+        // a stalled provider answers this caller and releases its socket.
+        let deadline = crate::peer::Deadline {
+            at: crate::tool::now_ms()
+                .await
+                .saturating_add(consts::PROVIDER_MS),
+        };
         if stale {
             // 교시: "모든 기능, 분기, 예외 처리는 항상 '작동이 되어야 하는
             // 상황'을 원칙으로 하며"
             // A failed refetch keeps the cached keys of this provider.
-            let keys = match provider.keys().await {
+            let keys = match provider.keys(&deadline).await {
                 Ok(keys) => keys,
                 Err(error) => {
                     self.keys.remove(&provider.provider_id).ok_or(error)?.1
@@ -294,7 +302,7 @@ impl<P: Preferences> Owner<P> {
             Ok(user) => Ok(user),
             Err(error) => {
                 // A signing-key rotation refreshes discovery within this owner.
-                let keys = provider.keys().await?;
+                let keys = provider.keys(&deadline).await?;
                 let user = provider
                     .authenticate(token, &keys, now)
                     .map_err(|_| error)?;

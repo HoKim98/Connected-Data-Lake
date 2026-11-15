@@ -182,6 +182,11 @@ pub const ENV_CREDENTIALS: &str = "WASM_DIRECT_SHARD_CREDENTIALS";
 pub const PLAN_PREFIX: &str = "placement-";
 // 교시: "물론 이 역할은 제어 평면이므로 대표가 함"
 pub const ELECTORS_PREFIX: &str = "electors-";
+// 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+pub const GENERATION_DIGITS: usize = 20;
+// 교시: "언제든지 다른 인스턴스가 생성 혹은 삭제되어 업무 공간이
+// 달라지더라도 즉시 새로운 업무를 맡을 수 있도록"
+pub const INCARNATION_FILE: &str = "incarnation";
 pub const DEPLOYMENT_KIND: &str = "Deployment";
 pub const REPLICA_SET_KIND: &str = "ReplicaSet";
 pub const DEPLOYMENT_REVISION: &str = "deployment.kubernetes.io/revision";

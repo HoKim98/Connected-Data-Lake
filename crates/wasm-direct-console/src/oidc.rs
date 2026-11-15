@@ -15,7 +15,7 @@ use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
-use wasm_direct_tls::Request;
+use wasm_direct_tls::{Halt, Request};
 
 // 교시: "Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을
 // 등록한다." "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
@@ -283,14 +283,20 @@ impl Provider {
         Ok(())
     }
 
-    pub async fn discover(&self) -> Result<Metadata> {
+    fn discovery(&self) -> Result<String> {
         self.check()?;
-        let url = format!(
+        Ok(format!(
             "{}{}",
             self.issuer.trim_end_matches('/'),
             consts::DISCOVERY
-        );
-        let metadata: Metadata = serde_json::from_slice(&get(&url).await?)?;
+        ))
+    }
+
+    pub async fn discover(&self) -> Result<Metadata> {
+        self.matching(serde_json::from_slice(&get(&self.discovery()?).await?)?)
+    }
+
+    fn matching(&self, metadata: Metadata) -> Result<Metadata> {
         if metadata.issuer != self.issuer
             || !https(&metadata.authorization_endpoint)
             || !https(&metadata.token_endpoint)
@@ -304,12 +310,17 @@ impl Provider {
         Ok(metadata)
     }
 
-    pub async fn keys(&self) -> Result<Vec<auth::Key>> {
-        let metadata = self.discover().await?;
-        Ok(
-            serde_json::from_slice::<Keys>(&get(&metadata.jwks_uri).await?)?
-                .keys,
-        )
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // A signing-key refetch ends both of its round trips at the caller's
+    // halt, so a stalled provider answers its caller and closes its socket.
+    pub async fn keys(&self, halt: &impl Halt) -> Result<Vec<auth::Key>> {
+        let url = self.discovery()?;
+        let metadata =
+            self.matching(serde_json::from_slice(&halting(&url, halt).await?)?)?;
+        Ok(serde_json::from_slice::<Keys>(
+            &halting(&metadata.jwks_uri, halt).await?,
+        )?
+        .keys)
     }
 
     // 교시: "두 관계는 다대다 관계이자 독립이다."
@@ -400,6 +411,23 @@ async fn get(url: &str) -> Result<Vec<u8>> {
         body: &[],
     })
     .await?;
+    if response.status != 200 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    Ok(response.body)
+}
+
+// A round trip that meets its halt first answers TimedOut.
+async fn halting(url: &str, halt: &impl Halt) -> Result<Vec<u8>> {
+    let response = Request {
+        method: "GET",
+        url,
+        headers: &[],
+        body: &[],
+    }
+    .halting(halt)
+    .await?
+    .ok_or(ErrorKind::TimedOut)?;
     if response.status != 200 {
         return Err(ErrorKind::NotFound.into());
     }

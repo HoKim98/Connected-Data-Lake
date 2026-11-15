@@ -274,6 +274,31 @@ pub async fn recover(path: &str, allow_unsigned: bool) -> Result<()> {
     deploy_options(path, allow_unsigned, false, true).await
 }
 
+// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+// 수동 업데이트를 허가한다."
+// A recovery follows a resident that ended before its stop completed. The
+// elevated children it left keep the package identity beyond the reach of
+// the deployment's target shutdown, so the elevated installer ends every
+// remaining process of the package family before the Add.
+pub async fn release(full_name: &str) -> wasm_direct_core::result::Result<()> {
+    let mut result = Ok(());
+    for process in crate::lifecycle::members(full_name)? {
+        let retirement = Retirement(process);
+        if unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(
+                core::ptr::without_provenance_mut(process),
+                consts::RELEASE_EXIT_CODE,
+            )
+        } == 0
+        {
+            result = result.and(Err(Error::last_os_error()));
+            continue;
+        }
+        result = result.and(retirement.wait().await);
+    }
+    result
+}
+
 async fn deploy_options(
     path: &str,
     allow_unsigned: bool,

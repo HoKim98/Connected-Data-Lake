@@ -383,27 +383,6 @@ impl Sessions {
                 // 교시: "파일시스템에서 마운트가능한 디렉토리 및 장치는 우측
                 // 탭에 '열기' 뿐만 아니라 '마운트' 버튼도 추가한다."
                 let prefix = input["path"].as_str().unwrap_or_default();
-                if !prefix.is_empty() {
-                    let metadata = json!({"command":"stat","path":prefix});
-                    let directory = match &queue {
-                        Some(queue) => queue.execute(&metadata, &[]).await?,
-                        None => {
-                            operations
-                                .execute(
-                                    &settings,
-                                    &user,
-                                    &document,
-                                    Some(&location),
-                                    &metadata,
-                                    &[],
-                                )
-                                .await?
-                        }
-                    };
-                    if directory.metadata["directory"] != true {
-                        return Err(ErrorKind::NotADirectory.into());
-                    }
-                }
                 let owner = Owner {
                     settings: settings.clone(),
                     document,
@@ -418,8 +397,46 @@ impl Sessions {
                         .map(|session| (session.remote(), namespace)),
                     transport,
                 };
-                owner.validate().await?;
-                Ok(owner)
+                // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
+                // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+                // A prepared queue, block or transport leaves through its own
+                // close on every answer, so its core workers retire before
+                // their pools leave the resident's scheduler.
+                let checked: Result<()> = async {
+                    if !prefix.is_empty() {
+                        let metadata = json!({"command":"stat","path":prefix});
+                        let directory = match &owner.queue {
+                            Some(queue) => {
+                                queue.execute(&metadata, &[]).await?
+                            }
+                            None => {
+                                owner
+                                    .operations
+                                    .execute(
+                                        &settings,
+                                        &user,
+                                        &owner.document,
+                                        Some(&location),
+                                        &metadata,
+                                        &[],
+                                    )
+                                    .await?
+                            }
+                        };
+                        if directory.metadata["directory"] != true {
+                            return Err(ErrorKind::NotADirectory.into());
+                        }
+                    }
+                    owner.validate().await
+                }
+                .await;
+                match checked {
+                    Ok(()) => Ok(owner),
+                    Err(error) => {
+                        let _ = owner.close().await;
+                        Err(error)
+                    }
+                }
             }
         };
         let (backend, namespace) = Backend::open(prepared).await?;

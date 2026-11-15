@@ -13,7 +13,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub struct Retirement(usize);
+pub struct Retirement(pub(super) usize);
 
 impl Retirement {
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며,

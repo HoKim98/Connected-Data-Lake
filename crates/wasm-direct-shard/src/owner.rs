@@ -1,6 +1,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
+    format,
     rc::Rc,
     string::{String, ToString},
     sync::Arc,
@@ -30,7 +31,7 @@ use crate::{
     application::{Departure, Submission},
     consts, coordinator, lookup,
     plan::{Connection, Plan, Reader},
-    shared::Shared,
+    shared::{self, Shared},
     topology, wire,
 };
 
@@ -131,7 +132,8 @@ pub(crate) async fn run<A: Application>(
     )?
     .trim()
     .to_string();
-    let local = discovery.local().await?.id;
+    let replica = discovery.local().await?;
+    let local = replica.id;
     let endpoint = SocketAddr::new(
         shard.member.parse().map_err(|_| ErrorKind::InvalidInput)?,
         shard.request_port,
@@ -139,6 +141,7 @@ pub(crate) async fn run<A: Application>(
     let listener = builtins::socket::bind_tcp(endpoint).await?;
     builtins::socket::listen(listener.as_raw_fd(), config.queue_capacity)
         .await?;
+    adopt(&config.storage, replica.endpoint, &incarnation).await?;
     let (voter, control) = Control::open(config.clone(), discovery).await?;
     let stopping = builtins::pipe::pipe2(consts::REPLY_CAPACITY).await?;
     let settled = builtins::pipe::pipe2(consts::REPLY_CAPACITY).await?;
@@ -220,6 +223,50 @@ pub(crate) async fn run<A: Application>(
     Ok(Departure {
         replies: Vec::new(),
     })
+}
+
+// 교시: "언제든지 다른 인스턴스가 생성 혹은 삭제되어 업무 공간이
+// 달라지더라도 즉시 새로운 업무를 맡을 수 있도록 하는 것을 원칙으로 함"
+// A pod on a reused address opens its own election journal. A journal that
+// an earlier pod left at this address leaves before the election opens.
+async fn adopt(
+    storage: &str,
+    endpoint: SocketAddr,
+    incarnation: &str,
+) -> Result<()> {
+    let root = format!("{}/{}", storage.trim_end_matches('/'), endpoint);
+    builtins::fs::mkdir(
+        &PathBuf::try_from(root.as_str())?,
+        wasm_direct_raft::consts::DIRECTORY_MODE,
+        true,
+    )
+    .await?;
+    let marker =
+        PathBuf::try_from(format!("{}/{}", root, consts::INCARNATION_FILE))?;
+    match fs::read(&marker).await {
+        Ok(bytes) if bytes.trim_ascii() == incarnation.as_bytes() => {
+            return Ok(());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == &ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    for name in [
+        wasm_direct_raft::consts::JOURNAL_FILE,
+        wasm_direct_raft::consts::JOURNAL_PENDING,
+    ] {
+        match builtins::fs::unlink(&PathBuf::try_from(format!(
+            "{}/{}",
+            root, name,
+        ))?)
+        .await
+        {
+            Ok(()) => {}
+            Err(error) if error.kind() == &ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    shared::publish(&marker, incarnation.as_bytes()).await
 }
 
 async fn serve<A: Application>(

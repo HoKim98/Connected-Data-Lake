@@ -1,5 +1,6 @@
 //! The cipher extension instruction set of PolyASM: the rounds of the AES block
-//! cipher of FIPS 197 and of the ChaCha stream cipher of RFC 8439.
+//! cipher of FIPS 197 and of the ChaCha stream cipher of RFC 8439, and the
+//! CRC-32 of ISO-HDLC.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -16,8 +17,8 @@ pub mod consts;
 use ::core::{array, str::FromStr};
 
 use self::consts::{
-    INVERSE_MIX_COLUMNS, INVERSE_SUBSTITUTION, MIX_COLUMNS, QUARTER_ROUNDS,
-    SUBSTITUTION,
+    CRC32, INVERSE_MIX_COLUMNS, INVERSE_SUBSTITUTION, MIX_COLUMNS,
+    QUARTER_ROUNDS, SUBSTITUTION,
 };
 
 /// The sixteen bytes of one AES state or round key.
@@ -125,6 +126,16 @@ cipher! {
             }
         }
         state
+    }
+
+    /// The state of CRC-32/ISO-HDLC after `bytes` from the state `crc`: one
+    /// step of [`CRC32`] for each byte in its order, the inversions of the
+    /// first and of the last state left to the caller.
+    Crc32 = fn crc32(crc: u32, bytes: &[u8]) -> u32 {
+        bytes.iter().fold(crc, |crc, &byte| {
+            let [low, ..] = crc.to_le_bytes();
+            CRC32[usize::from(low ^ byte)] ^ (crc >> 8)
+        })
     }
 }
 

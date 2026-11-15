@@ -27,6 +27,9 @@ pub(super) const WORKERS: usize = 1;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const COMPLETION_END_BYTES: u64 = 1;
 pub(super) const RETIREMENT_MILLISECONDS: u64 = 10;
+// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+// 수동 업데이트를 허가한다."
+pub(super) const RELEASE_EXIT_CODE: u32 = 1;
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
 // 트레이 아이콘을 가져야 한다." The logon task registration reaches Windows
 // through the Task Scheduler COM apartment.

@@ -325,6 +325,11 @@ fn attend_cache_into<
                     length, query, scale, output, exp, None, key, value,
                 );
             }
+            if length == ONE {
+                return attend_one::<HEADS, WIDTH, QUERIES>(
+                    query, scale, output, exp, key, value,
+                );
+            }
         }
         _ => {}
     }
@@ -386,7 +391,9 @@ fn attend_cache_into<
 /// tokens of each query head run in blocks of `ATTENTION_TOKENS`, whose
 /// scores and weighted values are products of the matrix extension set, over
 /// the key and value rows of `cache` in place where it holds the values of a
-/// binary32 cache, and whose exponentials run in one loop.
+/// binary32 cache, and whose exponentials run in one loop, the scores of a
+/// block of `ATTENTION_TOKENS` or `ATTENTION_PART` tokens through
+/// [`soften`] over that fixed count.
 #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
 fn attend_blocks<
     const HEADS: usize,
@@ -411,7 +418,8 @@ fn attend_blocks<
         row.fill(F32_ZERO);
     }
     for (head, query) in query.iter().enumerate() {
-        if query.iter().any(|value| !value.is_finite()) {
+        let finite = query.iter().fold(true, |all, x| all & x.is_finite());
+        if !finite {
             return None;
         }
         let kv = head / group;
@@ -441,30 +449,41 @@ fn attend_blocks<
                 strides: [across, ONE, ONE],
             };
             polyasm_plugin_matrix::__gemm_f32(shape, keys, query, scores);
-            for score in scores.iter_mut() {
-                *score *= scale;
-            }
-            if scores.iter().any(|value| !value.is_finite()) {
-                return None;
-            }
-            let lowest = maximum.unwrap_or(f32::NEG_INFINITY);
-            let next = scores.iter().copied().fold(lowest, f32::max);
-            let previous = maximum.map_or(F32_ZERO, |value| exp(value - next));
-            for score in scores.iter_mut() {
-                *score = exp(*score - next);
-            }
-            let kept = scores
-                .iter()
-                .filter(|weight| weight.is_finite() && **weight >= F32_ZERO);
-            if kept.count() < count
-                || !previous.is_finite()
-                || previous < F32_ZERO
-            {
-                return None;
-            }
-            sum = scores
-                .iter()
-                .fold(sum * previous, |total, weight| total + weight);
+            let (next, previous) = if count == super::consts::ATTENTION_TOKENS {
+                let whole = &mut scores[..super::consts::ATTENTION_TOKENS];
+                soften(whole, scale, maximum, &mut sum, &mut exp)?
+            } else if count == super::consts::ATTENTION_PART {
+                let part = &mut scores[..super::consts::ATTENTION_PART];
+                soften(part, scale, maximum, &mut sum, &mut exp)?
+            } else {
+                for score in scores.iter_mut() {
+                    *score *= scale;
+                }
+                let finite =
+                    scores.iter().fold(true, |all, x| all & x.is_finite());
+                if !finite {
+                    return None;
+                }
+                let lowest = maximum.unwrap_or(f32::NEG_INFINITY);
+                let next = scores
+                    .iter()
+                    .fold(lowest, |best, &x| if x > best { x } else { best });
+                let previous =
+                    maximum.map_or(F32_ZERO, |value| exp(value - next));
+                for score in scores.iter_mut() {
+                    *score = exp(*score - next);
+                }
+                let kept = scores.iter().fold(true, |all, weight| {
+                    all & weight.is_finite() & (*weight >= F32_ZERO)
+                });
+                if !kept || !previous.is_finite() || previous < F32_ZERO {
+                    return None;
+                }
+                sum = scores
+                    .iter()
+                    .fold(sum * previous, |total, weight| total + weight);
+                (next, previous)
+            };
             let (values, down) = match cache {
                 Some(cache) => {
                     let start = first * stride + (HEADS + kv) * WIDTH;
@@ -487,7 +506,8 @@ fn attend_blocks<
             for (answer, &part) in output[head].iter_mut().zip(&sums) {
                 *answer = *answer * previous + part;
             }
-            if output[head].iter().any(|answer| !answer.is_finite()) {
+            let answers = output[head].iter();
+            if !answers.fold(true, |all, answer| all & answer.is_finite()) {
                 return None;
             }
             maximum = Some(next);
@@ -498,9 +518,107 @@ fn attend_blocks<
         let reciprocal = F32_ONE / sum;
         for answer in &mut output[head] {
             *answer *= reciprocal;
-            if !answer.is_finite() {
-                return None;
-            }
+        }
+        let answers = output[head].iter();
+        if !answers.fold(true, |all, answer| all & answer.is_finite()) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+/// Takes one block of [`attend_blocks`] over `scores`: scales each score,
+/// checks them and takes their peak past `maximum` in one loop, then replaces
+/// each score with its exponential past the peak, checks it and adds it into
+/// `sum`, rescaled by the exponential of `maximum` past the peak, in another;
+/// answers the peak and that exponential.
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[inline(always)]
+fn soften(
+    scores: &mut [f32],
+    scale: f32,
+    maximum: Option<f32>,
+    sum: &mut f32,
+    exp: &mut impl FnMut(f32) -> f32,
+) -> Option<(f32, f32)> {
+    let mut finite = true;
+    let mut next = maximum.unwrap_or(f32::NEG_INFINITY);
+    for score in scores.iter_mut() {
+        *score *= scale;
+        finite &= score.is_finite();
+        next = if *score > next { *score } else { next };
+    }
+    if !finite {
+        return None;
+    }
+    let previous = maximum.map_or(F32_ZERO, |value| exp(value - next));
+    let mut kept = true;
+    *sum *= previous;
+    for score in scores.iter_mut() {
+        *score = exp(*score - next);
+        kept &= score.is_finite() & (*score >= F32_ZERO);
+        *sum += *score;
+    }
+    if !kept || !previous.is_finite() || previous < F32_ZERO {
+        return None;
+    }
+    Some((next, previous))
+}
+
+/// Carries [`attend_cache_into`] on PolyASM over one token: the scores of
+/// the query heads sum their products side by side, column after column,
+/// each in the order of its columns, and the answers of each head take their
+/// checks in one fold.
+#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+fn attend_one<const HEADS: usize, const WIDTH: usize, const QUERIES: usize>(
+    query: &[[f32; WIDTH]; QUERIES],
+    scale: f32,
+    output: &mut [[f32; WIDTH]; QUERIES],
+    mut exp: impl FnMut(f32) -> f32,
+    mut key: impl FnMut(usize, usize, usize) -> f32,
+    mut value: impl FnMut(usize, usize, usize) -> f32,
+) -> Option<()> {
+    let group = QUERIES / HEADS;
+    for row in output.iter_mut() {
+        row.fill(F32_ZERO);
+    }
+    let queries = query.as_flattened().iter();
+    if !queries.fold(true, |all, x| all & x.is_finite()) {
+        return None;
+    }
+    let mut scores = [F32_ZERO; QUERIES];
+    for column in ZERO..WIDTH {
+        for (head, score) in scores.iter_mut().enumerate() {
+            *score += query[head][column] * key(ZERO, head / group, column);
+        }
+    }
+    for (head, mut score) in scores.into_iter().enumerate() {
+        score *= scale;
+        if !score.is_finite() {
+            return None;
+        }
+        let previous = F32_ZERO;
+        let weight = exp(score - score);
+        if !weight.is_finite() || weight < F32_ZERO {
+            return None;
+        }
+        let sum = F32_ZERO * previous + weight;
+        let mut finite = true;
+        for (column, answer) in output[head].iter_mut().enumerate() {
+            *answer =
+                *answer * previous + weight * value(ZERO, head / group, column);
+            finite &= answer.is_finite();
+        }
+        if !finite || !sum.is_finite() || sum <= F32_ZERO {
+            return None;
+        }
+        let reciprocal = F32_ONE / sum;
+        for answer in &mut output[head] {
+            *answer *= reciprocal;
+            finite &= answer.is_finite();
+        }
+        if !finite {
+            return None;
         }
     }
     Some(())

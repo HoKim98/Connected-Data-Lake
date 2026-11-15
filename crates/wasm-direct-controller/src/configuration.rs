@@ -213,21 +213,38 @@ pub(crate) async fn change<T>(
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가
 // 즉각 가능하게 한다." The console registers 64-digit controller channel
 // ids; the machine UUID travels in the controller information.
+// 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는
+// 경우 그 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한
+// 물리적 값들을 활용해 재현가능한 UUID 를 사용하라."
+// The channel id follows from the machine UUID, so a reinstall on the same
+// machine answers the same controller; the credential stays with the state.
 pub(crate) async fn identity(path: &Path) -> Result<crate::relay::Identity> {
+    let machine = cfg_select! {
+        any(target_os = "linux", target_os = "macos") => {
+            crate::platform::machine_uuid().await
+        }
+        _ => crate::platform::machine_id().await,
+    };
+    let id = wasm_direct_console::control::digest(
+        alloc::format!("{}{machine}", crate::consts::CONTROLLER_IDENTITY_KIND)
+            .as_bytes(),
+    );
     if let Some(identity) = state(path).await?.identity
-        && wasm_direct_console::control::valid_id(&identity.id)
+        && identity.id == id
+        && wasm_direct_console::control::valid_id(&identity.secret)
     {
         return Ok(identity);
     }
-    let mut random = [0u8; 64];
+    let mut random = [0u8; 32];
     builtins::clock::fill_random(&mut random).await?;
     let identity = crate::relay::Identity {
-        id: wasm_direct_fs::hex(&random[..32]),
-        secret: wasm_direct_fs::hex(&random[32..]),
+        id,
+        secret: wasm_direct_fs::hex(&random),
     };
     change(path, move |state| {
         let stored = state.identity.take().filter(|stored| {
-            wasm_direct_console::control::valid_id(&stored.id)
+            stored.id == identity.id
+                && wasm_direct_console::control::valid_id(&stored.secret)
         });
         Ok(state.identity.insert(stored.unwrap_or(identity)).clone())
     })

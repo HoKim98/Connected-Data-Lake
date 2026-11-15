@@ -696,25 +696,43 @@ impl State {
         feature = "relay"
     ))]
     async fn reconnect(&self, peers: Vec<String>) -> Result<()> {
-        let (user, token) = self
+        let Some((user, token)) = self
             .ledger
             .read(|ledger| {
-                let user = ledger.active.clone().ok_or(ErrorKind::NotFound)?;
-                let token = ledger
-                    .relay_bindings
-                    .get(&user.sub)
-                    .cloned()
-                    .ok_or(ErrorKind::NotFound)?;
-                Ok((user, token))
+                Ok(ledger.active.clone().and_then(|user| {
+                    let token =
+                        ledger.relay_bindings.get(&user.sub).cloned()?;
+                    Some((user, token))
+                }))
             })
-            .await?;
+            .await?
+        else {
+            return Ok(());
+        };
+        // 교시: "하나의 계정이 그 자체로 하나의 클러스터가 되는 것이다."
+        // Every live controller of the account joins the tunnel when this
+        // resident starts, so a start without a handover reaches each peer.
+        let mut peers = peers;
+        let settings = self.configured(Some(&token), false).await?;
+        if let Ok(catalog) = crate::peer::controllers(&settings, &token).await {
+            // A handed peer that the live catalog no longer lists has left
+            // the account, and a peer in its own handover joins this tunnel
+            // from its successor's start.
+            peers.retain(|peer| catalog.iter().any(|info| info.id == *peer));
+            for info in catalog {
+                if info.id != self.identity.id && !peers.contains(&info.id) {
+                    peers.push(info.id);
+                }
+            }
+        }
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // A peer that answers during its own handover connects on a later
-        // round, and its tunnel route returns with that connection.
-        let mut peers = peers;
+        // round, and its tunnel route returns with that connection. The rounds
+        // end within the first minutes of this resident, so a later stop
+        // proceeds at once; a peer still apart connects on its next call.
         let mut round = 0;
-        while !peers.is_empty() {
+        while !peers.is_empty() && round < crate::consts::HANDOFF_ROUNDS {
             if round > 0 {
                 if self.settings.shutdown.stopped().await? {
                     break;
@@ -724,13 +742,28 @@ impl State {
                 ))
                 .await?;
             }
-            let mut pending = Vec::new();
+            // 교시: "모두 즉각 반응하고"
+            // Every peer of a round negotiates at once, so the round lasts
+            // as long as its slowest peer and each route returns with its own
+            // answer.
+            let user = &user;
+            let token = &token;
+            let connect = |controller: String| async move {
+                let result =
+                    self.peer_address(user, Some(token), &controller).await;
+                (controller, result)
+            };
+            let mut connections = crate::task::Pending::new();
             for controller in peers {
+                connections.push(connect(controller));
+            }
+            let mut pending = Vec::new();
+            while let Some((controller, result)) =
+                futures::StreamExt::next(&mut connections).await
+            {
                 // 교시: "오류 등 중요 진단 정보만 포함해야 한다."
                 // Each handed peer names itself once in the lifecycle log.
-                if let Err(error) =
-                    self.peer_address(&user, Some(&token), &controller).await
-                {
+                if let Err(error) = result {
                     if round == 0
                         && let Some(diagnostics) = &self.settings.diagnostics
                     {
@@ -845,27 +878,37 @@ impl State {
         arguments.push(crate::consts::COMMAND_DAEMON.into());
         let arguments =
             arguments.iter().map(String::as_str).collect::<Vec<_>>();
-        let spawned = self
-            .settings
-            .processes
-            .spawn(
-                program,
-                &arguments,
-                &self.settings.state.to_string_lossy(),
-                "",
-                "",
-            )
-            .await;
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // launchd keeps the process it started, so a macOS successor takes
+        // this resident's process in place.
+        let spawned: Result<u64> = cfg_select! {
+            target_os = "macos" => {
+                Err(crate::process::replace(program, &arguments))
+            }
+            _ => {
+                self.settings
+                    .processes
+                    .spawn(
+                        program,
+                        &arguments,
+                        &self.settings.state.to_string_lossy(),
+                        "",
+                        "",
+                    )
+                    .await
+            }
+        };
         // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
         // 컨트롤러를 무중단 배포하라."
         // The service manager takes the successor as its main process while
         // this resident still holds that role, so the successor keeps the
         // service and its failure starts the service again.
         #[cfg(target_os = "linux")]
-        if let (Ok(process), Some(socket)) =
+        if let (Ok(_), Some(socket)) =
             (&spawned, &self.settings.environment.notify_socket)
         {
-            result = result.and(crate::process::follow(socket, *process).await);
+            result = result.and(crate::process::follow(socket, program).await);
         }
         result.and(spawned.map(|_| ()))
     }
@@ -1532,7 +1575,7 @@ async fn bridge_pause(
         // 상황'을 원칙으로 하며"
         // A signal that interrupts the pause gives the bridge the same pause
         // again, so the relay owner keeps its connection.
-        loop {
+        let answer = loop {
             let delay = crate::time::delay(pause).fuse();
             futures::pin_mut!(delay);
             match futures::select! {
@@ -1542,7 +1585,16 @@ async fn bridge_pause(
                 Err(error) if *error.kind() == ErrorKind::Interrupted => {}
                 delayed => break delayed,
             }
+        };
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+        // 가능하고, 예외는 없다."
+        // Settle the submitted stop wait before releasing its descriptor.
+        if !futures::future::FusedFuture::is_terminated(&requested)
+            && stop.release().await.is_ok()
+        {
+            let _ = requested.await;
         }
+        answer
     };
     let unwatched = stop.close().await;
     answer.and(unwatched)
@@ -1573,7 +1625,7 @@ async fn command_interval(
         // 상황'을 원칙으로 하며"
         // A signal that interrupts the interval gives the keepalive the same
         // interval again, so the running command keeps its report.
-        loop {
+        let answer = loop {
             let delay = crate::time::delay(consts::COMMAND_INTERVAL).fuse();
             futures::pin_mut!(delay);
             match futures::select! {
@@ -1584,7 +1636,21 @@ async fn command_interval(
                 Err(error) if *error.kind() == ErrorKind::Interrupted => {}
                 delayed => break delayed,
             }
+        };
+        // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+        // 가능하고, 예외는 없다."
+        // Settle each submitted wait before releasing its descriptor.
+        if !futures::future::FusedFuture::is_terminated(&completed)
+            && complete.release().await.is_ok()
+        {
+            let _ = completed.await;
         }
+        if !futures::future::FusedFuture::is_terminated(&requested)
+            && stop.release().await.is_ok()
+        {
+            let _ = requested.await;
+        }
+        answer
     };
     let finished = complete.close().await;
     let unwatched = stop.close().await;
@@ -2332,7 +2398,12 @@ async fn supervise(state: Rc<State>) -> Result<()> {
 }
 
 async fn ticks(state: &Rc<State>, stop: &crate::shutdown::Watch) -> Result<()> {
-    let mut elapsed = 0;
+    // 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터 등록이나
+    // 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는
+    // 경우가 없어야 한다."
+    // A started resident, a successor included, takes its native census at
+    // the first tick, so every peer reads its resources from that census on.
+    let mut elapsed = state.settings.rescan_secs.saturating_mul(10);
     let mut steps = consts::SUPERVISION_STEPS;
     #[cfg(all(feature = "desktop", any(target_os = "linux", windows)))]
     let mut gesture = true;
@@ -2851,7 +2922,8 @@ async fn serve_owned(
     };
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
     // 않게 하는 것을 포함한다."
-    // The handed tunnel peers connect again while this resident starts.
+    // The handed tunnel peers and every live controller of the account
+    // connect while this resident starts.
     #[cfg(all(
         any(windows, target_os = "linux", target_os = "macos"),
         feature = "lifecycle",
@@ -2859,7 +2931,7 @@ async fn serve_owned(
         feature = "vpn",
         feature = "relay"
     ))]
-    let reconnection = (!peers.is_empty()).then(|| {
+    let reconnection = Some({
         let state = state.clone();
         spawn_local(async move {
             if let Err(error) = state.reconnect(peers).await

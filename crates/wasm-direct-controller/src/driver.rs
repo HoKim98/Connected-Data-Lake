@@ -37,13 +37,23 @@ pub fn valid_hash(bytes: &[u8], expected: &str) -> bool {
 // 주기로 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은
 // 당연하겠지만 콘솔에 하드코딩해선 안 된다."
 pub async fn refresh(settings: &Settings) -> Result<Settings> {
-    let response = wasm_direct_tls::request(Request {
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // The manifest round trip ends at its deadline, so a stalled server
+    // answers the release owner and its next poll runs.
+    let deadline = crate::peer::Deadline {
+        at: crate::tool::now_ms()
+            .await
+            .saturating_add(consts::MANIFEST_MS),
+    };
+    let response = Request {
         method: "GET",
         url: &settings.config.release_manifest,
         headers: &[],
         body: &[],
-    })
-    .await?;
+    }
+    .halting(&deadline)
+    .await?
+    .ok_or(ErrorKind::TimedOut)?;
     if response.status != 200 {
         bail!(
             ConnectionAborted,
@@ -145,6 +155,28 @@ async fn materialize(
     }
     #[cfg(unix)]
     executable(settings, &path).await?;
+    // 교시: "사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
+    // macOS binds Screen Recording, Accessibility and Full Disk Access to
+    // the installed executable path, so a release of an installed executable
+    // takes that path and the resident keeps every grant.
+    #[cfg(target_os = "macos")]
+    if let Some(installed) = settings
+        .config
+        .controller_installation
+        .as_ref()
+        .map(|installation| PathBuf::from(&installation.bin).join(&filename))
+        && installed != path
+        && wasm_direct_core::builtins::fs::statx(&native_path(&installed)?)
+            .await
+            .is_ok()
+    {
+        wasm_direct_core::builtins::fs::rename(
+            &native_path(&path)?,
+            &native_path(&installed)?,
+        )
+        .await?;
+        return Ok(installed);
+    }
     if driver.format == "msi" {
         if !cfg!(windows) {
             bail!(InvalidInput, "MSI release does not match this platform");
@@ -205,27 +237,37 @@ async fn executable(settings: &Settings, path: &std::path::Path) -> Result<()> {
 // 한다." The same eDMA transfer supplies native drivers and the MSIX.
 pub(crate) async fn download(url: &str) -> Result<wasm_direct_tls::Response> {
     let mut url = url.to_string();
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // Every redirect of one download ends at one deadline, so a stalled
+    // transfer answers the release owner and its next poll runs.
+    let deadline = crate::peer::Deadline {
+        at: crate::tool::now_ms()
+            .await
+            .saturating_add(consts::DOWNLOAD_MS),
+    };
     for _ in 0..consts::REDIRECTS {
         if !url.starts_with("https://")
             || url.bytes().any(|byte| byte <= 32 || byte == 127)
         {
             bail!(InvalidInput, "driver download requires HTTPS");
         }
-        let response = wasm_direct_tls::request_bounded(
-            Request {
-                method: "GET",
-                url: &url,
-                headers: &[],
-                body: &[],
-            },
-            wasm_direct_tls::Credentials {
+        let response = Request {
+            method: "GET",
+            url: &url,
+            headers: &[],
+            body: &[],
+        }
+        .halting_bounded_with_credentials(
+            &wasm_direct_tls::Credentials {
                 ca_pem: &[],
                 client_cert_pem: &[],
                 client_key_pem: &[],
             },
+            &deadline,
             consts::RELEASE_BYTES,
         )
-        .await?;
+        .await?
+        .ok_or(ErrorKind::TimedOut)?;
         if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }

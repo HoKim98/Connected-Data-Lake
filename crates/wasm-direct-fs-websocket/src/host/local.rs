@@ -1,8 +1,7 @@
 //! Submission queues driven by the caller's existing native eDMA runtime.
 
 use super::{
-    Client, Completion, Connection, Socket, bounded, connect,
-    consts::{CONNECT_SECONDS, RECONNECT_MILLIS},
+    Client, Completion, Connection, Socket, connect, consts::RECONNECT_MILLIS,
     sleep,
 };
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
@@ -74,7 +73,7 @@ impl Session {
                 connection.parameters,
                 connection.namespace.clone(),
             )?;
-            let socket = match bounded(10, connect(connection)).await {
+            let socket = match connect(connection).await {
                 Ok((socket, _)) => socket,
                 Err(error) => {
                     for socket in sockets {
@@ -124,9 +123,7 @@ impl Session {
                         client.run(&mut receiver, sender).await?;
                     }
                     let successor = loop {
-                        match bounded(CONNECT_SECONDS, connect(connection))
-                            .await
-                        {
+                        match connect(connection).await {
                             Ok((socket, _)) => break socket,
                             Err(_) => {
                                 sleep(Duration::from_millis(RECONNECT_MILLIS))

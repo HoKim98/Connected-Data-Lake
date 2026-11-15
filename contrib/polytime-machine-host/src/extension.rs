@@ -159,6 +159,7 @@ impl Function {
                 cipher::Name::ChachaDoubleRound => {
                     call.run1(cipher::__chacha_double_round)
                 }
+                cipher::Name::Crc32 => call.crc(cipher::__crc32),
             },
             Self::Vector(name) => self::vectors(&mut call, name),
             Self::Memory(name) => call.memory(name),
@@ -534,6 +535,12 @@ impl Call<'_> {
     ) -> Result<()> {
         let operation = Passed::take(self, 0)?;
         f(operation, T::take(self, 1)?, &self.slice(2)?).give(self)
+    }
+
+    /// Answers `f` of the value of parameter 0 and the bytes of parameters 1
+    /// and 2.
+    fn crc(&mut self, f: extern "polyasm" fn(u32, &[u8]) -> u32) -> Result<()> {
+        f(Passed::take(self, 0)?, self.bytes(1)?).give(self)
     }
 
     /// Writes into the slice of parameter 0 `f` of the slice of parameter 2.

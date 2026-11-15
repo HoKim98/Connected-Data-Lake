@@ -74,3 +74,23 @@ pub(crate) const QUARTER_ROUNDS: [[usize; 4]; 8] = [
     [2, 7, 8, 13],
     [3, 4, 9, 14],
 ];
+
+/// The table of CRC-32/ISO-HDLC: entry `i` holds the state the reflected
+/// polynomial `0xedb88320` leaves after eight zero bits from the state `i`.
+pub const CRC32: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut entry = 0_u32;
+    let mut index = 0;
+    while index < table.len() {
+        let mut word = entry;
+        let mut bit = 0;
+        while bit < 8 {
+            word = (word >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(word & 1));
+            bit += 1;
+        }
+        table[index] = word;
+        entry += 1;
+        index += 1;
+    }
+    table
+};

@@ -10,19 +10,16 @@ use crate::{
     },
     wire,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use consts::*;
-use core::{future::Future, pin::pin, time::Duration};
+use core::{future::Future, pin::Pin, time::Duration};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::{Error, ErrorKind, bail},
     fd::RawFd,
-    futures::{
-        FutureExt,
-        future::{Either, select},
-    },
+    futures::FutureExt,
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
@@ -377,19 +374,6 @@ async fn route(
     result.and(read).and(write)
 }
 
-async fn bounded<T>(
-    seconds: u64,
-    work: impl Future<Output = Result<T>>,
-) -> Result<T> {
-    match select(pin!(work), pin!(sleep(Duration::from_secs(seconds)))).await {
-        Either::Left((result, _)) => result,
-        Either::Right((result, _)) => {
-            result?;
-            Err(ErrorKind::TimedOut.into())
-        }
-    }
-}
-
 // 교시: "니놈 새끼는 영구히 작업을 멈추거나 블로킹 이지랄 할 권한이 없다."
 async fn sleep(duration: Duration) -> Result<()> {
     cfg_select! {
@@ -611,25 +595,59 @@ mod timer {
     }
 }
 
+// 교시: "니놈 새끼는 영구히 작업을 멈추거나 블로킹 이지랄 할 권한이 없다."
+// One deadline spans every phase of a queue connection. A phase that meets
+// it interrupts its socket and retires the admitted receive, so the queue
+// worker ends with zero operations in flight and its pool joins at once.
+struct Deadline {
+    at: u64,
+}
+
+impl wasm_direct_tls::Halt for Deadline {
+    fn halted(&self) -> bool {
+        false
+    }
+
+    fn halting(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+        Box::pin(async move {
+            let remaining = self.at.saturating_sub(now_ms().await);
+            let _ = sleep(Duration::from_millis(remaining)).await;
+        })
+    }
+}
+
+async fn now_ms() -> u64 {
+    builtins::clock::wall_clock_now()
+        .await
+        .map(|now| u64::try_from(now.as_millisecond()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
 async fn connect(connection: &Connection) -> Result<(Socket, Option<u32>)> {
+    let deadline = Deadline {
+        at: now_ms().await.saturating_add(CONNECT_MILLIS),
+    };
     let origin = connection.origin.as_deref().map(|origin| [(ORIGIN, origin)]);
-    let mut socket = Socket::connect_with_headers(
+    let mut socket = Socket::connect_with_headers_halting(
         &connection.url,
         None,
         origin.as_ref().map_or(&[][..], |headers| &headers[..]),
+        &deadline,
     )
-    .await?;
+    .await?
+    .ok_or(ErrorKind::TimedOut)?;
     let result = async {
-        let (mut receiver, sender) = socket.split();
+        let (_, sender) = socket.split();
         // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
         let mut authentication = connection.authentication.clone();
         authentication[HANDOFF_FIELD] = Value::Bool(true);
         sender
             .send(true, &serde_json::to_vec(&authentication)?)
             .await?;
-        let message = receiver
-            .recv_limit(MAX_AUTHENTICATION)
+        let message = socket
+            .recv_limit_halting(MAX_AUTHENTICATION, &deadline)
             .await?
+            .ok_or(ErrorKind::TimedOut)?
             .ok_or(ErrorKind::UnexpectedEof)?;
         let reply: Value = serde_json::from_slice(&message.bytes)?;
         if !message.text
@@ -876,7 +894,7 @@ async fn run_queue(
             Ok(true) => {
                 socket.close().await?;
                 socket = loop {
-                    match bounded(CONNECT_SECONDS, connect(&connection)).await {
+                    match connect(&connection).await {
                         Ok((socket, owner)) => {
                             if let Some(lifetime) = &lifetime {
                                 lifetime.send(Lifetime::Resumed(owner)).await?;
@@ -918,7 +936,7 @@ async fn worker(args: ThreadArgs<Start>) -> Result<()> {
         finished,
         lifetime,
     } = args.signal.next().await?;
-    let socket = match bounded(CONNECT_SECONDS, connect(&connection)).await {
+    let socket = match connect(&connection).await {
         Ok((socket, _)) => socket,
         Err(error) => {
             ready.send((index, Err(error))).await?;

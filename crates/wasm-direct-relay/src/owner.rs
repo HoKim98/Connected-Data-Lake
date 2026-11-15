@@ -1107,9 +1107,16 @@ async fn list_entry(
             None => Ok(false),
         }
     };
-    let (current, alive) =
-        futures::join!(registry::get(client, &token, &key), alive);
-    let current = current?;
+    // 교시: "Relay 는 항상 20 쓰레드에서 60초간 무한한 동시 부하 요청에서도
+    // 90% 가 30ms 내에, 99% 가 60ms 내에, 최악의 경우가 240ms 내에 반응할
+    // 수 있도록 실시간성을 보장해라."
+    // A live session of the listed committed generation answers the listing;
+    // the fresh per-key generation is read once that session has ended.
+    let alive = alive.await;
+    if matches!(alive, Ok(true)) {
+        return Ok(Some(key));
+    }
+    let current = registry::get(client, &token, &key).await?;
     let live = match &current {
         Some(record)
             if listed.is_some_and(|listed| {

@@ -7,6 +7,8 @@ pub const CONFIG: &str = "config.json";
 pub const CONFIG_BYTES: usize = 4 * 1024;
 pub const CONFIG_UPDATE_INTERVAL: &str = "updateIntervalSeconds";
 pub const CONFIG_LOGGING: &str = "logging";
+// 교시: "해당 UUID 는 당연히 머신별 고유값이어야 한다."
+pub const CONTROLLER_IDENTITY_KIND: &str = "wasm-direct/controller/";
 #[cfg(windows)]
 pub const CONFIG_MANIFEST: &str = "manifest.json";
 pub const STATE_MACOS: &str = "Library/Application Support";
@@ -36,16 +38,23 @@ pub(crate) const TIMER_QUEUE_OPENING: i32 = -2;
 pub(crate) const TIMER_REQUESTS: i32 = 16;
 #[cfg(target_os = "macos")]
 pub(crate) const TIMER_SLEEPS: i32 = 1;
+// 교시: "작업이 없으면 스케줄러가 CPU를 할당하지 않고"
+#[cfg(target_os = "macos")]
+pub(crate) const TIMER_SLICE_MILLISECONDS: u64 = 10;
 #[cfg(target_os = "macos")]
 pub(crate) const TIMER_THREADS: usize = 1;
 #[cfg(windows)]
 pub(crate) const REQUEST_WAIT_SECONDS: u64 = 1;
 // 교시: "트레이 메뉴는 \"Open\" (콘솔 열기), \"About\", \"Stop\" 을
 // 순서대로 두어야 한다."
-#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
+#[cfg(any(all(feature = "host", unix), windows))]
 pub(crate) const STOP_SECONDS: u64 = 30;
-#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
+#[cfg(any(all(feature = "host", unix), windows))]
 pub(crate) const STOP_EXIT_CODE: u32 = 0;
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+#[cfg(all(feature = "host", target_os = "linux"))]
+pub(crate) const RELEASE_STOP_EXIT_CODE: u32 = 1;
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
 // 않게 하는 것을 포함한다."
 #[cfg(all(
@@ -55,6 +64,13 @@ pub(crate) const STOP_EXIT_CODE: u32 = 0;
     feature = "relay"
 ))]
 pub(crate) const HANDOFF_RETRY_SECONDS: u64 = 5;
+#[cfg(all(
+    any(windows, target_os = "linux", target_os = "macos"),
+    feature = "lifecycle",
+    feature = "vpn",
+    feature = "relay"
+))]
+pub(crate) const HANDOFF_ROUNDS: usize = 24;
 pub const ENV_CONFIG: &str = "WASM_DIRECT_CONTROLLER_CONFIG";
 pub const ENV_STATE: &str = "WASM_DIRECT_CONTROLLER_STATE";
 pub const ENV_LISTEN: &str = "WASM_DIRECT_CONTROLLER_LISTEN";
@@ -76,6 +92,11 @@ pub(crate) const ARGUMENT_STATE: &str = "--state";
 pub(crate) const COMMAND_DAEMON: &str = "daemon";
 #[cfg(all(target_os = "linux", feature = "lifecycle"))]
 pub(crate) const NOTIFY_MAIN_PROCESS: &str = "MAINPID=";
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+pub(crate) const PROCESS_CHILDREN: (&str, &str) =
+    ("/proc/self/task/", "/children");
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+pub(crate) const PROCESS_EXECUTABLE: (&str, &str) = ("/proc/", "/exe");
 // 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
 // 설치된다."
 pub const STATE_WINDOWS: &str = r"wasm-direct\Data Pond";

@@ -29,6 +29,7 @@ use crate::{
 use crate::{
     engine::{
         Bootstrap, Command, Failure, Node, Outcome, Record, RequestId, Role,
+        membership,
     },
     service::{Departure, Submission},
     storage::Storage,
@@ -1659,10 +1660,64 @@ impl<A: Application, P: Placement> Owner<A, P> {
                         if partition.id != id {
                             return Err(ErrorKind::InvalidData.into());
                         }
+                        // 교시: "언제든지 다른 인스턴스가 생성 혹은 삭제되어
+                        // 업무 공간이 달라지더라도 즉시 새로운 업무를 맡을 수
+                        // 있도록 하는 것을 원칙으로 함"
+                        // A configuration whose discovered voters hold no
+                        // quorum has lost every owner able to commit it. The
+                        // current cohort opens the partition again from its
+                        // placement and keeps the durable term.
+                        let present: Vec<_> = self
+                            .members
+                            .iter()
+                            .map(|member| member.id)
+                            .collect();
                         let node = self
                             .nodes
                             .get_mut(&id)
                             .ok_or(ErrorKind::NotFound)?;
+                        if !node.record.configuration()?.has_quorum(&present) {
+                            let mut record = Record::from_bootstrap(
+                                Bootstrap {
+                                    partition: id,
+                                    namespace: node
+                                        .record
+                                        .bootstrap
+                                        .namespace
+                                        .clone(),
+                                    key: node.record.bootstrap.key.clone(),
+                                    configuration: membership(
+                                        &partition.replicas,
+                                        Vec::new(),
+                                    )?,
+                                    replicas: partition.replicas.clone(),
+                                },
+                                self.initial.clone(),
+                            )?;
+                            record.hard.term = node.record.hard.term;
+                            let local =
+                                local_id(&record.bootstrap, self.endpoint);
+                            let mut fresh = Node::new(
+                                local,
+                                record,
+                                election(&self.config).await?,
+                            )?;
+                            fresh.dirty = true;
+                            if fresh.record.configuration()?.incoming().first()
+                                == Some(&fresh.id)
+                                && self.handoff.is_none()
+                                && self.drain.is_none()
+                            {
+                                fresh.campaign()?;
+                            }
+                            self.expected.remove(&id);
+                            self.catalogued.remove(&id);
+                            if let Some(startup) = &mut self.startup {
+                                startup.remove(&id);
+                            }
+                            self.nodes.insert(id, fresh);
+                            continue;
+                        }
                         if node.desired != partition.replicas {
                             node.dirty |=
                                 node.record.merge(&partition.replicas)?;

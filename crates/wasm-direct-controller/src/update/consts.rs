@@ -18,6 +18,9 @@ pub(super) const PACKAGE_MANIFEST: &str = cfg_select! {
     target_arch = "aarch64" => "controller-windows-aarch64.json",
     _ => "controller-windows.json",
 };
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+#[cfg(windows)]
+pub(super) const PACKAGE_MANIFEST_MS: u64 = 10_000;
 #[cfg(windows)]
 pub(super) const PACKAGE_DOWNLOAD: &str = "update.msix";
 #[cfg(windows)]

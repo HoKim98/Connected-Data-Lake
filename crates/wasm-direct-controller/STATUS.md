@@ -79,8 +79,8 @@
 | B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B39     | Modec and channel integration                                            | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | -                     | -                        |
 | B40 | Clippy-clean configuration and ledger owners | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| B41 | Container desktop environments (DGX Spark 37) | 관계없음 | ☐ 구현중 | 관계없음 | controller_worker | - |
-| B42 | One account cluster across every OS | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B41 | Container desktop environments (DGX Spark 37) | 관계없음 | ☐ 부재 | 관계없음 | - | - |
+| B42 | One account cluster across every OS | ☐ 구현중 | ☐ 구현중 | ☐ 구현중 | controller_worker | 2026-11-14T15:57:00Z |
 | D01     | Working release/catalog consistency                                      | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:15:46.091Z |
 | D02     | All eight Store README requirements and Data Pond name                   | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:01:28.043Z |
 | D03     | Unsigned package, fallback EXE and installation identity                 | ☑ 실행가능 | 관계없음   | 관계없음   | -                     | 2026-10-30T16:57:40Z     |

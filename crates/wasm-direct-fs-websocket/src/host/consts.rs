@@ -6,7 +6,7 @@ pub(super) const ROUTER_THREADS: usize = 1;
 pub(super) const MAX_QUEUES: usize = 64;
 pub(super) const MAX_URL: usize = 4096;
 pub(super) const MAX_AUTHENTICATION: usize = 32768;
-pub(super) const CONNECT_SECONDS: u64 = 10;
+pub(super) const CONNECT_MILLIS: u64 = 10_000;
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 pub(super) const RECONNECT_MILLIS: u64 = 100;
 // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"

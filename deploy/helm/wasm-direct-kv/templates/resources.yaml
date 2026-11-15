@@ -194,6 +194,8 @@ spec:
             - /opt/wasm-direct/modules
             - --max-local-threads
             - {{ $kv.workers | quote }}
+            - --log-level
+            - {{ $kv.logLevel | quote }}
           env:
             - name: LD_LIBRARY_PATH
               value: /opt/wasm-direct/lib

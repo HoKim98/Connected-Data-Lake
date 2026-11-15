@@ -65,7 +65,7 @@ pub trait Halt {
 }
 
 /// The halt of a request that runs to its answer.
-struct Endless;
+pub(crate) struct Endless;
 
 impl Halt for Endless {
     fn halted(&self) -> bool {
@@ -122,7 +122,7 @@ impl<W: Future + Unpin> Future for Race<'_, W> {
 
 /// A native Linux halt interrupts an owned socket and retires the submitted
 /// completion before releasing its buffer. The caller retains socket closure.
-async fn settle<'a, T>(
+pub(crate) async fn settle<'a, T>(
     work: Pin<Box<dyn Future<Output = T> + 'a>>,
     halt: &dyn Halt,
     socket: RawFd,
@@ -209,7 +209,7 @@ pub(crate) async fn recv_exact(
 
 /// Opens TCP while retaining an admitted connection attempt through its
 /// native completion. A halted attempt releases its returned descriptor.
-async fn connect_halting(
+pub(crate) async fn connect_halting(
     address: SocketAddr,
     halt: &dyn Halt,
 ) -> Result<Option<OwnedFd>> {
@@ -332,6 +332,15 @@ pub async fn request_bounded(
 /// Resolves a name to one IPv4 address.
 pub async fn resolve(host: &str) -> Result<Ipv4Addr> {
     answered(lookup::resolve(host, &Endless).await?)
+}
+
+/// Resolves a name as [`resolve`] does, or answers `Ok(None)` when `halt`
+/// ends the lookup first.
+pub(crate) async fn resolve_halting(
+    host: &str,
+    halt: &dyn Halt,
+) -> Result<Option<Ipv4Addr>> {
+    lookup::resolve(host, halt).await
 }
 
 impl Request<'_> {

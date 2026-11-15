@@ -506,6 +506,25 @@ impl<const R: usize, T, B: AsRef<[T]>, S: Shape<R>> Tensor<R, T, B, S> {
             return None;
         }
         if self.dimensions() == right.dimensions() {
+            cfg_select! {
+                target_abi = "polyasm" => {
+                    let lanes = super::consts::ZIP_LANES;
+                    if self.len < 2 * lanes
+                        && self.strides == output.strides
+                        && right.strides == output.strides
+                    {
+                        if self.len == ZERO {
+                            return Some(());
+                        }
+                        let a = self.as_slice().get(..self.len)?;
+                        let b = right.as_slice().get(..self.len)?;
+                        let c = output.storage.as_mut().get_mut(..self.len)?;
+                        zip_short(a, b, c, &mut f);
+                        return Some(());
+                    }
+                }
+                _ => {}
+            }
             for index in ZERO..self.len {
                 *output.get_linear_mut(index)? =
                     f(self.get_linear(index)?, right.get_linear(index)?);
@@ -534,6 +553,35 @@ impl<const R: usize, T, B: AsRef<[T]>, S: Shape<R>> Tensor<R, T, B, S> {
                 f(self.get_linear(linear)?, right.as_slice().get(offset)?);
         }
         Some(())
+    }
+}
+
+/// Writes `f` of each pair of `a` and `b` into `c` for a short zip of
+/// [`Tensor::zip_into`] on PolyASM: `ZIP_LANES` pairs in one fixed-count step,
+/// then half as many, each step once at most for the fewer than
+/// 2 x `ZIP_LANES` pairs it takes, then one at a time.
+#[cfg(target_abi = "polyasm")]
+#[inline(always)]
+fn zip_short<T, U, V>(
+    a: &[T],
+    b: &[U],
+    c: &mut [V],
+    f: &mut impl FnMut(&T, &U) -> V,
+) {
+    let (whole, a) = a.as_chunks::<{ super::consts::ZIP_LANES }>();
+    let (pairs, b) = b.as_chunks::<{ super::consts::ZIP_LANES }>();
+    let (lanes, c) = c.as_chunks_mut::<{ super::consts::ZIP_LANES }>();
+    if let ([x], [y], [z]) = (whole, pairs, lanes) {
+        *z = core::array::from_fn(|at| f(&x[at], &y[at]));
+    }
+    let (whole, a) = a.as_chunks::<{ super::consts::ZIP_LANES / 2 }>();
+    let (pairs, b) = b.as_chunks::<{ super::consts::ZIP_LANES / 2 }>();
+    let (lanes, c) = c.as_chunks_mut::<{ super::consts::ZIP_LANES / 2 }>();
+    if let ([x], [y], [z]) = (whole, pairs, lanes) {
+        *z = core::array::from_fn(|at| f(&x[at], &y[at]));
+    }
+    for ((x, y), z) in a.iter().zip(b).zip(c) {
+        *z = f(x, y);
     }
 }
 

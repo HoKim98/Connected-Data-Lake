@@ -19,6 +19,11 @@ esac
 if ! /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
     /bin/launchctl bootstrap system "$CDL_PLIST"
 fi
+# 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이 일절 없어야 한다."
+# A loaded job whose resident ended starts again, so the one install command
+# always completes with the controller running.
+/bin/launchctl print "system/$CDL_IDENTIFIER" | /usr/bin/grep -q 'state = running' ||
+    /bin/launchctl kickstart "system/$CDL_IDENTIFIER"
 CDL_CONSOLE_USER=$(/usr/bin/stat -f %u /dev/console)
 /usr/bin/security verify-cert -q -L -p codeSign -c "$CDL_ROOT/bin/code-signing.pem" ||
     /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/security add-trusted-cert -d \

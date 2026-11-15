@@ -588,9 +588,10 @@ impl State {
         let package = self.package.clone();
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let resident = self.resident.clone();
+        let shutdown = settings.shutdown.clone();
         // 교시: "작업담당자 task 를 전용으로 만들어 작업을 비동기
         // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
-        let operation = move || async move {
+        let preparation = move || async move {
             let settings = if discover {
                 driver::refresh(&settings).await?
             } else {
@@ -656,15 +657,13 @@ impl State {
                         )
                         .await?
                     }
-                    _ => {
-                        if discover {
-                            driver::ensure(&settings, KIND).await?
-                        } else {
-                            driver::bundled(&settings, KIND).await?
-                        }
-                        .to_string_lossy()
-                        .into_owned()
+                    _ => if discover {
+                        driver::ensure(&settings, KIND).await?
+                    } else {
+                        driver::bundled(&settings, KIND).await?
                     }
+                    .to_string_lossy()
+                    .into_owned(),
                 };
                 Ok((
                     Some(Generation::open(&source, &release.sha256).await?),
@@ -679,7 +678,11 @@ impl State {
                 let _ = package::remove(directory).await;
             }
             let (process, successor) = loaded?;
-            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+            #[cfg(not(any(
+                windows,
+                target_os = "linux",
+                target_os = "macos"
+            )))]
             let _ = successor;
             Ok(Prepared {
                 process,
@@ -694,12 +697,46 @@ impl State {
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
+        // The preparation awaits its download and the stop watch together
+        // through eDMA recv, so a stop ends it at once and the release owner
+        // closes within the stop; the next resident prepares the release.
+        let operation = move || async move {
+            let stop = shutdown.watch().await?;
+            let answer = {
+                let requested = stop.wait().fuse();
+                let prepared = preparation().fuse();
+                futures::pin_mut!(requested, prepared);
+                let answer = futures::select! {
+                    stopped = requested => stopped
+                        .and(Err(ErrorKind::Interrupted.into())),
+                    prepared = prepared => prepared,
+                };
+                // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
+                // 가능하고, 예외는 없다."
+                // Settle the submitted stop wait before releasing its
+                // descriptor.
+                if !futures::future::FusedFuture::is_terminated(&requested)
+                    && stop.release().await.is_ok()
+                {
+                    let _ = requested.await;
+                }
+                answer
+            };
+            let unwatched = stop.close().await;
+            let prepared = answer?;
+            unwatched?;
+            Ok(prepared)
+        };
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
         // Download, package staging and module loading belong to one core
         // worker. The resident release owner keeps accepting connection calls.
         cfg_select! {
             windows => {
-                self.work =
-                    Some(Box::pin(worker::submit(self.runtime.clone(), operation)));
+                self.work = Some(Box::pin(worker::submit(
+                    self.runtime.clone(),
+                    operation,
+                )));
             }
             not(windows) => {
                 self.work = Some(Box::pin(crate::task::run(operation())));
@@ -748,9 +785,17 @@ impl State {
             crate::relay::trace(alloc::format!(
                 "controller successor: {successor}"
             ));
+            #[cfg(any(windows, target_os = "linux"))]
+            let program = successor.clone();
             self.successor = Some(successor);
             let shutdown = self.settings.shutdown.clone();
             completions.push(Box::pin(async move {
+                // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트
+                // 기능으로 컨트롤러를 무중단 배포하라."
+                // The stop deadline starts this successor when the stop
+                // overruns.
+                #[cfg(any(windows, target_os = "linux"))]
+                let _ = shutdown.succeed(program).await;
                 let _ = shutdown.request().await;
             }));
         }

@@ -438,6 +438,61 @@ impl Plan {
         ))
     }
 
+    // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+    // Records above the quorum-confirmed term come from a retired election
+    // history of this shared volume. The confirmed representative removes
+    // them, selectors first, so its own term publishes the next records.
+    pub(crate) async fn retire(root: &str, term: u64) -> Result<()> {
+        let control = PathBuf::try_from(format!(
+            "{}/{}",
+            root.trim_end_matches('/'),
+            consts::SHARED_CONTROL
+        ))?;
+        for directory in [Self::selectors(root)?, control] {
+            let mut entries =
+                match builtins::fs_stream::listdir(&directory).await {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == &ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+            while let Some(entry) = entries.try_next().await? {
+                let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
+                let name = name.to_str().map_err(|_| ErrorKind::InvalidData)?;
+                let Some(prefix) =
+                    [consts::PLAN_PREFIX, consts::ELECTORS_PREFIX]
+                        .into_iter()
+                        .find(|prefix| name.starts_with(prefix))
+                else {
+                    continue;
+                };
+                if name.ends_with(consts::JSON_SUFFIX)
+                    && name
+                        .get(
+                            prefix.len()
+                                ..prefix.len() + consts::GENERATION_DIGITS,
+                        )
+                        .and_then(|digits| digits.parse::<u64>().ok())
+                        .is_some_and(|retired| retired > term)
+                {
+                    match builtins::fs::unlink(&PathBuf::try_from(format!(
+                        "{}/{}",
+                        &directory[..],
+                        name,
+                    ))?)
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == &ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn newest(path: &PathBuf, prefix: &str) -> Result<Option<String>> {
         let mut entries = match builtins::fs_stream::listdir(&path).await {
             Ok(entries) => entries,

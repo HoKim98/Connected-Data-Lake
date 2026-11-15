@@ -130,9 +130,18 @@ impl Gateway {
                 path.rsplit_once('/').ok_or(ErrorKind::InvalidInput)?.0,
             )
         } else if status == consts::HTTP_OK {
+            // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+            // A later sequence of this term belongs to a delayed write of this
+            // term. A fence above this term comes from a retired election
+            // history: routes follow a fresh quorum confirmation of this term,
+            // inside the election timeout before any later term begins.
             if current["metadata"]["annotations"][consts::GATEWAY_FENCE]
                 .as_str()
-                .is_some_and(|previous| previous > fence.as_str())
+                .is_some_and(|previous| {
+                    previous > fence.as_str()
+                        && previous.get(..consts::GENERATION_DIGITS)
+                            == fence.get(..consts::GENERATION_DIGITS)
+                })
             {
                 return Err(ErrorKind::Interrupted.into());
             }

@@ -27,6 +27,7 @@ linked = ["inkwell/llvm23-1-prefer-static"]
 [dependencies]
 inkwell = { workspace = true, features = ["llvm23-1"] }
 llvm-sys = { workspace = true }
+polyasm-plugin-cipher = { workspace = true }
 polyasm-plugin-math = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-memory = { workspace = true }

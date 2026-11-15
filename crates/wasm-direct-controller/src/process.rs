@@ -210,7 +210,8 @@ impl Processes {
 // its handover starts the service again. The native socket bootstrap
 // transfers one descriptor to the eDMA owner.
 #[cfg(all(target_os = "linux", feature = "lifecycle"))]
-pub(crate) async fn follow(socket: &str, process: u64) -> Result<()> {
+pub(crate) async fn follow(socket: &str, program: &str) -> Result<()> {
+    let process = successor(program).await?;
     // SAFETY: Unix datagram socket construction has no borrowed memory.
     let raw = unsafe {
         libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0)
@@ -258,4 +259,106 @@ pub(crate) async fn follow(socket: &str, process: u64) -> Result<()> {
     let closed = descriptor.close().await;
     result?;
     closed
+}
+
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+// The service manager takes the operating system id of the successor: the
+// child of this resident whose executable is the staged program.
+#[cfg(all(target_os = "linux", feature = "lifecycle"))]
+async fn successor(program: &str) -> Result<u32> {
+    let (tasks, children) = crate::consts::PROCESS_CHILDREN;
+    let (processes, executable) = crate::consts::PROCESS_EXECUTABLE;
+    let listed = wasm_direct_console::io::read(&alloc::format!(
+        "{tasks}{}{children}",
+        std::process::id()
+    ))
+    .await?;
+    let listed =
+        core::str::from_utf8(&listed).map_err(|_| ErrorKind::InvalidData)?;
+    for child in listed.split_ascii_whitespace() {
+        let link = alloc::format!("{processes}{child}{executable}");
+        let target = builtins::fs::read_link(
+            &wasm_direct_core::path::PathBuf::try_from(link.as_str())?,
+        )
+        .await;
+        if target.is_ok_and(|target| target.to_string() == program) {
+            return child.parse().map_err(|_| ErrorKind::InvalidData.into());
+        }
+    }
+    Err(ErrorKind::NotFound.into())
+}
+
+// 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+// 무중단 배포하라."
+// launchd follows the process it started, so the successor takes this
+// resident's process in place and the job keeps it: a successor that fails
+// starts the job again. The standard streams stay; every other descriptor
+// of this resident closes at that exec.
+#[cfg(all(target_os = "macos", feature = "lifecycle"))]
+pub(crate) fn replace(
+    program: &str,
+    arguments: &[&str],
+) -> wasm_direct_core::error::Error {
+    use alloc::{ffi::CString, vec::Vec};
+    use wasm_direct_core::error::{Error, ErrorKind};
+
+    let Ok(program) = CString::new(program) else {
+        return ErrorKind::InvalidInput.into();
+    };
+    let Ok(arguments) = arguments
+        .iter()
+        .map(|argument| CString::new(*argument))
+        .collect::<core::result::Result<Vec<_>, _>>()
+    else {
+        return ErrorKind::InvalidInput.into();
+    };
+    let mut vector: Vec<*mut libc::c_char> =
+        Vec::with_capacity(arguments.len() + 2);
+    vector.push(program.as_ptr().cast_mut());
+    vector.extend(
+        arguments
+            .iter()
+            .map(|argument| argument.as_ptr().cast_mut()),
+    );
+    vector.push(core::ptr::null_mut());
+    // SAFETY: Zero initializes the opaque spawn attribute and action
+    // handles before their native initialization.
+    let mut attributes: libc::posix_spawnattr_t =
+        unsafe { core::mem::zeroed() };
+    // SAFETY: As above.
+    let mut actions: libc::posix_spawn_file_actions_t =
+        unsafe { core::mem::zeroed() };
+    // SAFETY: Every pointer names a live handle, string or vector of this
+    // frame; a successful call replaces the process image and never returns.
+    let code = unsafe {
+        libc::posix_spawnattr_init(&raw mut attributes);
+        libc::posix_spawnattr_setflags(
+            &raw mut attributes,
+            (libc::POSIX_SPAWN_SETEXEC | libc::POSIX_SPAWN_CLOEXEC_DEFAULT)
+                as libc::c_short,
+        );
+        libc::posix_spawn_file_actions_init(&raw mut actions);
+        for descriptor in
+            [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO]
+        {
+            libc::posix_spawn_file_actions_adddup2(
+                &raw mut actions,
+                descriptor,
+                descriptor,
+            );
+        }
+        let code = libc::posix_spawn(
+            core::ptr::null_mut(),
+            program.as_ptr(),
+            &raw const actions,
+            &raw const attributes,
+            vector.as_ptr(),
+            *libc::_NSGetEnviron(),
+        );
+        libc::posix_spawn_file_actions_destroy(&raw mut actions);
+        libc::posix_spawnattr_destroy(&raw mut attributes);
+        code
+    };
+    Error::from_raw_os_error(code)
 }

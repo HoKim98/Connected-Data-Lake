@@ -2,6 +2,9 @@
 // 한다." Release packages include their offline runtime dependencies.
 pub(super) const RELEASE_BYTES: usize = usize::MAX;
 pub(super) const REDIRECTS: usize = 6;
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+pub(super) const MANIFEST_MS: u64 = 10_000;
+pub(super) const DOWNLOAD_MS: u64 = 900_000;
 #[cfg(unix)]
 pub(super) const EXECUTABLE_BIT: u32 = 0o100;
 #[cfg(windows)]

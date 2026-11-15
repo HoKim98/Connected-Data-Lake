@@ -5,6 +5,9 @@ fullnameOverride: ""
 replicaCount: 24
 # 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 workers: 8
+# 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
+# The gateway records warnings and errors alone.
+logLevel: WARN
 # 교시: "고가용성(샤딩)과 견고성(RAFT)"
 termination:
   graceSeconds: 600

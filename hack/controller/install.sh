@@ -217,7 +217,7 @@ case "$CDL_FORMAT" in
         NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 brew update
         NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 \
             HOMEBREW_DEVELOPER=1 \
-            brew install --cask "$CDL_PACKAGE"
+            brew reinstall --cask "$CDL_PACKAGE"
         ;;
     pkg)
         # The macOS installer writes its progress to stderr beside every message.
@@ -225,8 +225,8 @@ case "$CDL_FORMAT" in
         ;;
     winget)
         "$CDL_WINGET" source add --name DataPond --arg "$CDL_ORIGIN/winget" \
-            --type Microsoft.Rest --accept-source-agreements \
-            --disable-interactivity
+            --type Microsoft.Rest --trust-level trusted \
+            --accept-source-agreements --disable-interactivity
         "$CDL_WINGET" install --id HoKim.DataPond --exact --source DataPond \
             --silent --accept-package-agreements --accept-source-agreements \
             --disable-interactivity

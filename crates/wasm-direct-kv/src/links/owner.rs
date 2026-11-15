@@ -159,7 +159,10 @@ async fn connection(
             }
             let answer = match replies.rx.next().await {
                 Ok(Ok(answer)) => answer,
-                Ok(Err(_)) => break,
+                Ok(Err(error)) => {
+                    diagnostic(&error).await;
+                    break;
+                }
                 Err(_) => {
                     reusable = false;
                     break;
@@ -530,4 +533,24 @@ async fn put(
             payload: serde_json::to_vec(&mutation)?,
         }))
         .await
+}
+
+// 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+// A failed request leaves one plain line on the resident's error stream.
+async fn diagnostic(error: &wasm_direct_core::error::Error) {
+    let message = format!("{}{}\n", consts::REQUEST_DIAGNOSTIC, error);
+    let mut bytes = message.as_bytes();
+    while !bytes.is_empty() {
+        match builtins::pipe::write(
+            bytes,
+            consts::DIAGNOSTIC_FD,
+            bytes.len() as u64,
+            false,
+        )
+        .await
+        {
+            Ok(0) | Err(_) => break,
+            Ok(count) => bytes = &bytes[count as usize..],
+        }
+    }
 }

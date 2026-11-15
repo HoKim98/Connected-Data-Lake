@@ -83,7 +83,41 @@ pub async fn monitors(settings: &Settings) -> Result<Vec<Monitor>> {
                 fn CGDisplayBounds(display: u32) -> Rect;
                 fn CGMainDisplayID() -> u32;
             }
+            #[link(name = "SystemConfiguration", kind = "framework")]
+            unsafe extern "C" {
+                fn SCDynamicStoreCopyConsoleUser(
+                    store: *const core::ffi::c_void,
+                    uid: *mut u32,
+                    gid: *mut u32,
+                ) -> *const core::ffi::c_void;
+            }
+            #[link(name = "CoreFoundation", kind = "framework")]
+            unsafe extern "C" {
+                fn CFRelease(value: *const core::ffi::c_void);
+            }
             let _ = settings;
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+            // 환경에서는 트레이 아이콘을 가져야 한다."
+            // The window server admits the resident once a console user
+            // signs in, and a display query before that leaves the process
+            // without a window server connection for its whole life. The
+            // listing starts with the console user's session, so the tray
+            // and every capture open on the one live connection.
+            let mut uid = 0;
+            let user = unsafe {
+                SCDynamicStoreCopyConsoleUser(
+                    core::ptr::null(),
+                    &mut uid,
+                    core::ptr::null_mut(),
+                )
+            };
+            if user.is_null() {
+                return Ok(Vec::new());
+            }
+            unsafe { CFRelease(user) };
+            if uid == 0 {
+                return Ok(Vec::new());
+            }
             let mut ids = [0u32; 64];
             let mut total = 0;
             unsafe {

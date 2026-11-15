@@ -8,7 +8,7 @@ mod linux;
 #[cfg(windows)]
 mod owner;
 
-use alloc::{format, rc::Rc, vec::Vec};
+use alloc::{boxed::Box, format, rc::Rc, vec::Vec};
 #[cfg(windows)]
 use core::future::Future;
 use core::net::{Ipv4Addr, SocketAddr};
@@ -434,6 +434,26 @@ impl Client {
         credentials: Option<&Credentials<'_>>,
         headers: &[(&str, &str)],
     ) -> Result<Self> {
+        client::answered(
+            Self::connect_with_headers_halting(
+                url,
+                credentials,
+                headers,
+                &client::Endless,
+            )
+            .await?,
+        )
+    }
+
+    /// Opens a WebSocket as [`Client::connect_with_headers`] does, or answers
+    /// `Ok(None)` when `halt` ends the opening first. A halted opening
+    /// interrupts its socket and retires every admitted operation.
+    pub async fn connect_with_headers_halting(
+        url: &str,
+        credentials: Option<&Credentials<'_>>,
+        headers: &[(&str, &str)],
+        halt: &dyn client::Halt,
+    ) -> Result<Option<Self>> {
         let url = if let Some(rest) = url.strip_prefix("wss://") {
             format!("https://{rest}")
         } else if let Some(rest) = url.strip_prefix("ws://") {
@@ -453,18 +473,26 @@ impl Client {
         let address = if host.eq_ignore_ascii_case("localhost") {
             Ipv4Addr::LOCALHOST
         } else {
-            client::resolve(host).await?
+            match client::resolve_halting(host, halt).await? {
+                Some(address) => address,
+                None => return Ok(None),
+            }
         };
-        let socket =
-            builtins::socket::connect_tcp(SocketAddr::from((address, port)))
-                .await?;
+        let Some(socket) =
+            client::connect_halting(SocketAddr::from((address, port)), halt)
+                .await?
+        else {
+            return Ok(None);
+        };
         let fd = socket.as_raw_fd();
         let mut connection = cfg_select! {
             windows => Self::new(fd, true).await?,
             _ => Self::new(fd, true),
         };
         connection.socket = Some(socket);
-        let answer = async {
+        // 교시: "니놈 새끼는 영구히 작업을 멈추거나 블로킹 이지랄 할 권한이
+        // 없다." The handshake and upgrade receives retire at the halt.
+        let answer = client::settle(Box::pin(async {
             if secure {
                 let session = handshake::connect(fd, host, credentials).await?;
                 connection.reader.as_mut().unwrap().protection = Some(session.server);
@@ -520,14 +548,32 @@ impl Client {
                 if pending.len() > 16384 { bail!(InvalidData, "the WebSocket response head exceeds its bound"); }
                 if !reader.fill(pending.len() + 1, &connection.writer).await? { bail!(UnexpectedEof, "the peer closed during its WebSocket upgrade"); }
             }
-        }.await;
+        }), halt, fd).await;
         match answer {
-            Ok(()) => Ok(connection),
-            Err(error) => {
+            Some(Ok(())) => Ok(Some(connection)),
+            Some(Err(error)) => {
                 connection.close().await?;
                 Err(error)
             }
+            None => {
+                connection.close().await?;
+                Ok(None)
+            }
         }
+    }
+
+    /// Receives one message as [`Receiver::recv_limit`] does, or answers
+    /// `Ok(None)` when `halt` ends the receive first. A halted receive
+    /// interrupts the socket and retires its admitted operation.
+    pub async fn recv_limit_halting(
+        &mut self,
+        limit: usize,
+        halt: &dyn client::Halt,
+    ) -> Result<Option<Option<Message>>> {
+        let fd = self.reader.as_ref().unwrap().fd;
+        let (mut receiver, _) = self.split();
+        let receive = Box::pin(async move { receiver.recv_limit(limit).await });
+        client::settle(receive, halt, fd).await.transpose()
     }
 
     /// Splits receive state from the serialized sender.

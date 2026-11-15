@@ -357,6 +357,12 @@ async fn process(
                     .chain(args.iter().cloned())
                     .collect::<Vec<_>>(),
             };
+            // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+            // macOS replayd keys a screen capture client by its executable
+            // path, so a capture process an earlier resident left to launchd
+            // ends before this capture starts.
+            #[cfg(target_os = "macos")]
+            end_departed(program);
             let args =
                 command[1..].iter().map(String::as_str).collect::<Vec<_>>();
             // 교시: "원격 데스크톱을 눌렀더니 터미널 창이 켜지는 형편없는 일이
@@ -376,6 +382,51 @@ async fn process(
         }
     }
 }
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
+// A resident that ends past its stop deadline leaves its capture process to
+// launchd. Two replayd clients of one executable path stall every later
+// capture, so the departed process ends with SIGKILL.
+#[cfg(target_os = "macos")]
+fn end_departed(program: &str) {
+    let mut pids = alloc::vec![0 as libc::c_int; consts::PROCESS_SLOTS];
+    // SAFETY: the buffer holds `PROCESS_SLOTS` process identifiers.
+    let count = unsafe {
+        libc::proc_listallpids(
+            pids.as_mut_ptr().cast(),
+            (pids.len() * size_of::<libc::c_int>()) as libc::c_int,
+        )
+    };
+    let mut path = alloc::vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    for &pid in pids.iter().take(count.max(0) as usize) {
+        // SAFETY: proc_bsdinfo is plain data with an all-zero form.
+        let mut info = unsafe { core::mem::zeroed::<libc::proc_bsdinfo>() };
+        // SAFETY: `info` holds one proc_bsdinfo record.
+        let size = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut info).cast(),
+                size_of::<libc::proc_bsdinfo>() as libc::c_int,
+            )
+        };
+        if size as usize != size_of::<libc::proc_bsdinfo>()
+            || info.pbi_ppid != 1
+        {
+            continue;
+        }
+        // SAFETY: `path` holds PROC_PIDPATHINFO_MAXSIZE bytes.
+        let length = unsafe {
+            libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
+        };
+        if length > 0 && &path[..length as usize] == program.as_bytes() {
+            // SAFETY: the departed capture process serves no session of this
+            // resident.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
 async fn send_json(sender: &http::Agent, value: &Value) -> Result<()> {
     sender.send(true, &serde_json::to_vec(value)?).await
 }

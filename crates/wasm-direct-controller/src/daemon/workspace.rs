@@ -794,11 +794,26 @@ pub(super) async fn run(
                                 serde_json::to_value(controller)?;
                         }
                         Err(error) => {
-                            entry.catalog.remove(&id);
-                            if let Some(controllers) =
-                                entry.document["controllers"].as_object_mut()
-                            {
-                                controllers.remove(&id);
+                            // 교시: "하나의 계정이 그 자체로 하나의 클러스터가
+                            // 되는 것이다." A sample that passes its deadline
+                            // or loses its connection keeps the controller's
+                            // last row; the next round samples that controller
+                            // again.
+                            if !matches!(
+                                error.kind(),
+                                ErrorKind::TimedOut
+                                    | ErrorKind::UnexpectedEof
+                                    | ErrorKind::ConnectionAborted
+                                    | ErrorKind::ConnectionReset
+                                    | ErrorKind::BrokenPipe
+                            ) {
+                                entry.catalog.remove(&id);
+                                if let Some(controllers) =
+                                    entry.document["controllers"]
+                                        .as_object_mut()
+                                {
+                                    controllers.remove(&id);
+                                }
                             }
                             if entry.report(&id, *error.kind()) {
                                 let state = state.clone();

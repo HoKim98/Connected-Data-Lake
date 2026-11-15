@@ -1680,6 +1680,91 @@ fn test_frontend_target_native_math() {
 }
 
 #[test]
+fn test_frontend_target_native_crc() {
+    // A byte loop of a table CRC over a table in the data equal to the table
+    // of CRC-32/ISO-HDLC stands as the CRC-32 of the cipher set in the object
+    // of a machine of the processor running the process, and over another
+    // table as its loop.
+    let [c, p, end, b, low, x, scaled, at, t, high, next, step, done] =
+        ::std::array::from_fn(|k| self::int(u32::try_from(k).unwrap()));
+    let [mask, two, base, eight, one] = [20, 21, 22, 23, 24].map(self::int);
+    let constants = [(mask, 255), (two, 2), (base, 1024), (eight, 8), (one, 1)];
+    let mut body: Vec<_> = (constants.into_iter())
+        .map(|(to, value)| Instruction::Const {
+            to,
+            value: Value::I32(value),
+        })
+        .collect();
+    let access = |address, bytes| Access {
+        address,
+        offset: 0,
+        bytes,
+        atomic: false,
+    };
+    let binary = |op, to, a, b| Instruction::Binary { op, to, a, b };
+    body.extend([
+        Instruction::Label(Label(0)),
+        Instruction::Load {
+            to: b,
+            access: access(p, Bytes::One),
+            signed: false,
+        },
+        binary(Binary::And, low, c, mask),
+        binary(Binary::Xor, x, low, b),
+        binary(Binary::Shl, scaled, x, two),
+        binary(Binary::Add, at, scaled, base),
+        Instruction::Load {
+            to: t,
+            access: access(at, Bytes::Four),
+            signed: false,
+        },
+        binary(Binary::ShrU, high, c, eight),
+        binary(Binary::Xor, next, t, high),
+        binary(Binary::Add, step, p, one),
+        Instruction::Compare {
+            op: Compare::Eq,
+            to: done,
+            a: step,
+            b: end,
+        },
+        Instruction::Branch {
+            condition: done,
+            to: Label(1),
+        },
+        Instruction::Move { to: c, from: next },
+        Instruction::Move { to: p, from: step },
+        Instruction::Jump(Label(0)),
+        Instruction::Label(Label(1)),
+        Instruction::Return(vec![next]),
+    ]);
+    let table = ::polyasm_plugin_cipher::consts::CRC32;
+    let table: Vec<_> = table.into_iter().flat_map(u32::to_le_bytes).collect();
+    for (bytes, folds) in
+        [(table.clone(), true), ([&[1], &table[1..]].concat(), false)]
+    {
+        let record =
+            self::record("crc", vec![c, p, end], vec![Type::I32], body.clone());
+        let program = Program {
+            records: vec![record],
+            data: vec![Data { at: 1024, bytes }],
+            ..Program::default()
+        };
+        let mut loader = Loader::default();
+        let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+        let compile = Compile {
+            program: &program,
+            guard: &(),
+            placement: &(),
+            machines: &mut machines,
+        };
+        LlvmFrontend.target(&AotBackend, compile).unwrap();
+        let name = b"cipher.crc32.fold";
+        let named = loader.object.windows(name.len()).any(|it| it == name);
+        assert_eq!(named, folds);
+    }
+}
+
+#[test]
 fn test_frontend_target_native_vector() {
     // A machine of the processor running the process that accelerates the
     // vector set takes one object in which the record of a function of the

@@ -39,13 +39,23 @@ pub(super) async fn prepare(
         .rsplit_once('/')
         .ok_or(ErrorKind::InvalidInput)?;
     let url = format!("{origin}/{}", consts::PACKAGE_MANIFEST);
-    let response = wasm_direct_tls::request(Request {
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // The manifest round trip ends at its deadline, so a stalled server
+    // answers the release owner and its next poll runs.
+    let deadline = crate::peer::Deadline {
+        at: crate::tool::now_ms()
+            .await
+            .saturating_add(consts::PACKAGE_MANIFEST_MS),
+    };
+    let response = Request {
         method: "GET",
         url: &url,
         headers: &[],
         body: &[],
-    })
-    .await?;
+    }
+    .halting(&deadline)
+    .await?
+    .ok_or(ErrorKind::TimedOut)?;
     if response.status != 200 {
         bail!(
             ConnectionAborted,

@@ -1078,6 +1078,14 @@ fn test_machine_extensions() {
         self::laid("cipher.aes_encrypt_round", &arguments, Vec::new(), data)
             .unwrap();
     assert_eq!(memory[128..144], round);
+    let data = vec![Data {
+        at: 64,
+        bytes: b"123456789".to_vec(),
+    }];
+    let arguments = [u32::MAX, 64, 9].map(Value::I32);
+    let (values, _) =
+        self::laid("cipher.crc32", &arguments, vec![Type::I32], data).unwrap();
+    assert_eq!(values, [Value::I32(!0xcbf4_3926)]);
     // A slice past the end of linear memory traps.
     let arguments = [65_530, 4, 64, 4].map(Value::I32);
     let stop =

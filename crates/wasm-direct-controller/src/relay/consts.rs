@@ -3,7 +3,7 @@
 pub(super) const REQUESTS: i32 = 32;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const LEASE_SECONDS: i64 = 3660;
-pub(super) const REQUEST_SECONDS: u64 = 30;
+pub(super) const REQUEST_SECONDS: u64 = 120;
 pub(super) const RESPONSE_BYTES: usize = 32 << 20;
 pub(super) const HALT_MILLISECONDS: u64 = 100;
 pub(crate) const CONTROLLER_AUTHORIZATION: &str = "X-Controller-Authorization";

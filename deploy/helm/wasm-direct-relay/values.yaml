@@ -19,7 +19,11 @@ runtime:
   httpPort: 9000
   workers: 8
   # Arguments accepted by the wasm-direct gateway.
-  extraArgs: []
+  # 교시: "Relay 는 항상 20 쓰레드에서 60초간 무한한 동시 부하 요청에서도 90% 가 30ms 내에, 99% 가 60ms 내에, 최악의 경우가 240ms 내에 반응할 수 있도록 실시간성을 보장해라."
+  # The gateway records warnings and errors alone.
+  extraArgs:
+    - --log-level
+    - WARN
 service:
   port: 80
 # 교시: "token 값은 자유롭지만, 길이에 제한이 있고 1자 이상의 값이어야 한다."

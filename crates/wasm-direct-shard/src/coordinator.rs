@@ -106,6 +106,18 @@ async fn reconcile(
     // Publish replacement candidates first. Ordinary joint consensus must
     // establish those exact voters before placement can release readiness.
     let electors = Electors::current(&config.storage).await?;
+    // 교시: "대표가 사라졌을 때 즉시 재선출하는 역할만 맡는다."
+    // A fresh quorum read confirms this term. A record above it belongs to
+    // a retired election history and leaves before the next round.
+    if electors
+        .as_ref()
+        .is_some_and(|electors| electors.generation.term > leadership.term)
+    {
+        if voter.current().await? == leadership {
+            Plan::retire(&config.storage, leadership.term).await?;
+        }
+        return Err(ErrorKind::Interrupted.into());
+    }
     if electors.as_ref().is_none_or(|electors| {
         electors.generation.term != leadership.term
             || electors.members != cohort
@@ -151,6 +163,15 @@ async fn reconcile(
         return Err(ErrorKind::Interrupted.into());
     }
     let current = Plan::current(&config.storage).await?;
+    if current
+        .as_ref()
+        .is_some_and(|plan| plan.generation.term > leadership.term)
+    {
+        if voter.established(&voters).await? == leadership {
+            Plan::retire(&config.storage, leadership.term).await?;
+        }
+        return Err(ErrorKind::Interrupted.into());
+    }
     let changed = current.as_ref().is_none_or(|plan| {
         plan.instances != instances
             || plan.pools != pools

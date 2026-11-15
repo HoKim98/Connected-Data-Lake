@@ -3,7 +3,11 @@ mod consts;
 
 use crate::task::LocalJoinHandle;
 use alloc::collections::BTreeMap;
-#[cfg(any(all(unix, not(target_os = "macos")), windows))]
+#[cfg(any(
+    all(feature = "host", unix),
+    all(unix, not(target_os = "macos")),
+    windows
+))]
 use wasm_direct_core::futures::{self, FutureExt};
 use wasm_direct_core::{
     builtins,
@@ -23,6 +27,10 @@ pub struct Signal {
 enum Command {
     Read(TypedTx<bool>),
     Request(Option<TypedTx<bool>>),
+    #[cfg(any(windows, target_os = "linux"))]
+    Succeed(alloc::string::String, TypedTx<bool>),
+    #[cfg(any(windows, target_os = "linux"))]
+    Successor(TypedTx<Option<alloc::string::String>>),
     Watch(RawFd, TypedTx<bool>, TypedTx<bool>),
     Unwatch(RawFd, TypedTx<bool>),
     Close(TypedTx<bool>),
@@ -92,10 +100,10 @@ impl Signal {
         Ok((signal, work))
     }
 
-    async fn submit(
+    async fn submit<T: Send + Unpin>(
         &self,
-        command: impl FnOnce(TypedTx<bool>) -> Command,
-    ) -> Result<bool> {
+        command: impl FnOnce(TypedTx<T>) -> Command,
+    ) -> Result<T> {
         let commands = self.commands.ok_or(ErrorKind::NotConnected)?;
         let reply = builtins::pipe::pipe2(consts::REPLIES).await?;
         #[cfg(feature = "lifecycle-trace")]
@@ -153,6 +161,25 @@ impl Signal {
         self.submit(Command::Close).await.map(|_| ())
     }
 
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+    // 컨트롤러를 무중단 배포하라."
+    // The release owner names its successor before it requests the stop, so
+    // a stop that reaches its deadline still starts that successor.
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) async fn succeed(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<()> {
+        self.submit(|reply| Command::Succeed(program, reply))
+            .await
+            .map(|_| ())
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    async fn successor(&self) -> Result<Option<alloc::string::String>> {
+        self.submit(Command::Successor).await
+    }
+
     pub(crate) async fn watch(&self) -> Result<Watch> {
         let pipe = builtins::pipe::pipe2(consts::REPLIES).await?;
         let key = pipe.tx.as_raw_fd();
@@ -201,7 +228,7 @@ impl Signal {
 // A requested stop ends every owner, release and engine generation within
 // its deadline. Every mount driver observes its owner's exit and removes its
 // volume.
-#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
+#[cfg(any(all(feature = "host", unix), windows))]
 pub(crate) struct Deadline {
     // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
     // A nonempty message keeps completion pending until the owner sends it.
@@ -210,13 +237,39 @@ pub(crate) struct Deadline {
     work: LocalJoinHandle<Result<()>>,
 }
 
-#[cfg(any(all(feature = "host", unix, not(target_os = "macos")), windows))]
+#[cfg(any(all(feature = "host", unix), windows))]
 impl Deadline {
     pub(crate) async fn open(
         signal: &Signal,
         diagnostics: crate::platform::Diagnostics,
+        settings: &crate::Settings,
     ) -> Result<Self> {
         let signal = signal.clone();
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // The successor runs the subsystems and state of this resident.
+        cfg_select! {
+            windows => {
+                let subsystems: alloc::vec::Vec<alloc::string::String> =
+                    serde_json::from_value(serde_json::to_value(
+                        &settings.subsystems,
+                    )?)?;
+                let start = (
+                    settings.processes.clone(),
+                    alloc::format!(
+                        "{}={}",
+                        crate::consts::ARGUMENT_SUBSYSTEMS,
+                        subsystems.join(",")
+                    ),
+                    alloc::string::String::from(
+                        settings.state.to_string_lossy(),
+                    ),
+                );
+            }
+            _ => {
+                let _ = settings;
+            }
+        }
         let completed = builtins::pipe::pipe2(consts::REPLIES).await?;
         // 교시: "전용 task 는 SQ 비동기 대기를 eDMA 의 recv 로 하는데"
         // Both stop and completion waits originate in this deadline owner.
@@ -252,6 +305,39 @@ impl Deadline {
                     .await;
                         cfg_select! {
                             windows => {
+                                // 교시: "자동 업데이트 기능 구현 후에는
+                                // 자동 업데이트 기능으로 컨트롤러를 무중단
+                                // 배포하라."
+                                // A release stop that reaches its deadline
+                                // starts the successor its release owner
+                                // named, so the machine keeps its resident.
+                                if let Ok(Some(program)) =
+                                    signal.successor().await
+                                {
+                                    let (processes, subsystems, directory) =
+                                        &start;
+                                    let arguments = [
+                                        subsystems.as_str(),
+                                        crate::consts::COMMAND_DAEMON,
+                                    ];
+                                    let started = processes
+                                        .spawn(
+                                            &program, &arguments, directory,
+                                            "", "",
+                                        )
+                                        .fuse();
+                                    let waited = crate::time::delay(
+                                        core::time::Duration::from_secs(
+                                            consts::SUCCESSOR_SECONDS,
+                                        ),
+                                    )
+                                    .fuse();
+                                    futures::pin_mut!(started, waited);
+                                    futures::select! {
+                                        _ = started => {}
+                                        _ = waited => {}
+                                    }
+                                }
                                 // SAFETY: the requested stop releases every
                                 // native owner with this process.
                                 unsafe {
@@ -259,6 +345,23 @@ impl Deadline {
                                         crate::consts::STOP_EXIT_CODE,
                                     )
                                 }
+                            }
+                            target_os = "linux" => {
+                                // 교시: "자동 업데이트 기능 구현 후에는
+                                // 자동 업데이트 기능으로 컨트롤러를 무중단
+                                // 배포하라."
+                                // A release stop that reaches its deadline
+                                // ends with the failure status, so the
+                                // service starts its resident again.
+                                let code = match signal.successor().await {
+                                    Ok(Some(_)) => {
+                                        crate::consts::RELEASE_STOP_EXIT_CODE
+                                    }
+                                    _ => crate::consts::STOP_EXIT_CODE,
+                                };
+                                // SAFETY: the requested stop releases every
+                                // native owner with this process.
+                                unsafe { libc::_exit(code as libc::c_int) }
                             }
                             _ => {
                                 // SAFETY: the requested stop releases every
@@ -426,6 +529,8 @@ async fn complete(reply: TypedTx<bool>, value: bool) {
 async fn run(commands: TypedPipe2<Command>) -> Result<()> {
     let mut stopped = false;
     let mut watchers = BTreeMap::<RawFd, TypedTx<bool>>::new();
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut successor = None;
     #[cfg(feature = "lifecycle-trace")]
     label(alloc::format!(
         "queue rx {} tx {}",
@@ -444,6 +549,10 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                 match &command {
                     Command::Read(_) => "read",
                     Command::Request(_) => "request",
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Command::Succeed(..) => "succeed",
+                    #[cfg(any(windows, target_os = "linux"))]
+                    Command::Successor(_) => "successor",
                     Command::Watch(..) => "watch",
                     Command::Unwatch(..) => "unwatch",
                     Command::Close(_) => "close",
@@ -467,6 +576,16 @@ async fn run(commands: TypedPipe2<Command>) -> Result<()> {
                     if let Some(reply) = reply {
                         complete(reply, previous).await;
                     }
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                Command::Succeed(program, reply) => {
+                    successor = Some(program);
+                    complete(reply, true).await;
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                Command::Successor(reply) => {
+                    let _ = reply.send(successor.clone()).await;
+                    let _ = reply.close().await;
                 }
                 Command::Watch(key, watched, reply) => {
                     if stopped {

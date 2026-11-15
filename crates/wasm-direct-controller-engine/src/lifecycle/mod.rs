@@ -8,11 +8,14 @@ use serde_json::{Value, json};
 use wasm_direct_core::{error::Error, result::Result};
 use windows_sys::Win32::{
     Foundation::{
-        CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HANDLE,
+        CloseHandle, ERROR_NO_MORE_FILES, ERROR_SUCCESS, GetLastError, HANDLE,
         INVALID_HANDLE_VALUE, POINT,
     },
     Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    },
+    Storage::Packaging::Appx::{
+        GetPackageFamilyName, PackageFamilyNameFromFullName,
     },
     System::{
         RemoteDesktop::ProcessIdToSessionId,
@@ -23,7 +26,7 @@ use windows_sys::Win32::{
         },
         Threading::{
             GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
-            OpenProcessToken,
+            OpenProcess, OpenProcessToken,
         },
     },
     UI::WindowsAndMessaging::{
@@ -116,6 +119,61 @@ fn instances() -> Result<Vec<u32>> {
     })();
     unsafe { CloseHandle(snapshot) };
     result
+}
+
+// 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+// 수동 업데이트를 허가한다."
+// The native snapshot opens every other process that carries the package
+// family of this full name. The caller owns each returned handle.
+pub(crate) fn members(full_name: &str) -> Result<Vec<usize>> {
+    let name: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+    let mut family = [0u16; consts::FAMILY_NAME_UNITS];
+    let mut length = family.len() as u32;
+    let status = unsafe {
+        PackageFamilyNameFromFullName(
+            name.as_ptr(),
+            &mut length,
+            family.as_mut_ptr(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(Error::from_raw_os_error(status as i32));
+    }
+    let snapshot =
+        unsafe { CreateToolhelp32Snapshot(consts::PROCESS_SNAPSHOT, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(Error::last_os_error());
+    }
+    let current = unsafe { GetCurrentProcessId() };
+    let mut members = Vec::new();
+    // The ABI record contains integer fields and an owned UTF-16 buffer.
+    let mut entry: ProcessEntry = unsafe { mem::zeroed() };
+    entry.size = mem::size_of::<ProcessEntry>() as u32;
+    let mut found = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while found != 0 {
+        let process = match entry.process == current {
+            true => ptr::null_mut(),
+            false => unsafe {
+                OpenProcess(consts::MEMBER_ACCESS, 0, entry.process)
+            },
+        };
+        if !process.is_null() {
+            let mut name = [0u16; consts::FAMILY_NAME_UNITS];
+            let mut length = name.len() as u32;
+            let status = unsafe {
+                GetPackageFamilyName(process, &mut length, name.as_mut_ptr())
+            };
+            match status == ERROR_SUCCESS && name == family {
+                true => members.push(process.addr()),
+                false => unsafe {
+                    CloseHandle(process);
+                },
+            }
+        }
+        found = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    unsafe { CloseHandle(snapshot) };
+    Ok(members)
 }
 
 // 교시: "직접 화면과 로그를 보면서 제어하는 방식만 허용한다."

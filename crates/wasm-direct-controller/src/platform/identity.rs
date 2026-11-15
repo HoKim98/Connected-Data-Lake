@@ -65,9 +65,49 @@ pub async fn machine_id() -> String {
             }
             if let Some(identity) =
                 polylogy_probe::sysfs::text("/etc/machine-id").await
-                && !identity.trim().is_empty()
+                && wasm_direct_console::identity::native(&identity).is_some()
             {
                 return identity.trim().to_string();
+            }
+            // 교시: "해당 UUID 는 당연히 머신별 고유값이어야 한다."
+            // An image that ships a placeholder /etc/machine-id names every
+            // container of that image alike, so the addresses of the
+            // machine's physical network devices name the machine.
+            let mut addresses = Vec::new();
+            for name in
+                polylogy_probe::sysfs::names(super::consts::NETWORK_DEVICES)
+                    .await
+            {
+                let device = polylogy_probe::sysfs::join(
+                    super::consts::NETWORK_DEVICES,
+                    &name,
+                );
+                if polylogy_probe::sysfs::exists(&polylogy_probe::sysfs::join(
+                    &device,
+                    super::consts::NETWORK_DEVICE_LINK,
+                ))
+                .await
+                    && let Some(address) = polylogy_probe::sysfs::text(
+                        &polylogy_probe::sysfs::join(
+                            &device,
+                            super::consts::NETWORK_DEVICE_ADDRESS,
+                        ),
+                    )
+                    .await
+                {
+                    addresses.push(address.trim().to_string());
+                }
+            }
+            if !addresses.is_empty() {
+                addresses.sort();
+                addresses.dedup();
+                let components: Vec<&str> =
+                    addresses.iter().map(String::as_str).collect();
+                return wasm_direct_console::identity::hardware(
+                    super::consts::MACHINE_KIND,
+                    &components,
+                )
+                .replace('-', "");
             }
         }
         _ => {}

@@ -2,6 +2,8 @@
 pub(super) const REQUESTS: i32 = 32;
 pub(super) const REPLIES: i32 = 1;
 pub(super) const KEYS_SECONDS: i64 = 300;
+// 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+pub(super) const PROVIDER_MS: u64 = 10_000;
 pub(super) const SESSION_SECONDS: i64 = 30;
 pub(super) const SESSION_COUNT: usize = 64;
 pub(super) const TOKEN_BYTES: usize = 16_384;

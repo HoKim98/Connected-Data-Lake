@@ -28,6 +28,15 @@ pub(super) const CONTAINER_IDENTITY_PATH: &str = "/run/.containerenv";
 pub(super) const CONTAINER_IDENTITY_FIELD: &str = "id=\"";
 #[cfg(target_os = "linux")]
 pub(super) const CONTAINER_IDENTITY_KIND: &str = "container";
+// 교시: "해당 UUID 는 당연히 머신별 고유값이어야 한다."
+#[cfg(target_os = "linux")]
+pub(super) const NETWORK_DEVICES: &str = "/sys/class/net";
+#[cfg(target_os = "linux")]
+pub(super) const NETWORK_DEVICE_LINK: &str = "device";
+#[cfg(target_os = "linux")]
+pub(super) const NETWORK_DEVICE_ADDRESS: &str = "address";
+#[cfg(target_os = "linux")]
+pub(super) const MACHINE_KIND: &str = "machine";
 // 교시: "DGX Spark 37 등을 포함해 모든 타입과 아키텍처의 운영체계가 모두
 // 하나의 계정에 연결되어 네트워크, 가상사설망, 파일시스템, 원격데스크톱 등이
 // 동작해야 한다."

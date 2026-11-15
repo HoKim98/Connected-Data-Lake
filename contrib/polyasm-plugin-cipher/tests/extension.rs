@@ -3,7 +3,7 @@ use ::core::array;
 use ::polyasm_plugin_cipher::{
     __aes_decrypt_last, __aes_decrypt_round, __aes_encrypt_last,
     __aes_encrypt_round, __aes_inverse_mix_columns, __aes_key_assist,
-    __chacha_double_round, __chacha_quarter_round, Block, Name,
+    __chacha_double_round, __chacha_quarter_round, __crc32, Block, Name,
     consts::NAMESPACE,
 };
 
@@ -85,6 +85,14 @@ fn test_cipher_chacha() {
 }
 
 #[test]
+fn test_cipher_crc32() {
+    // The check value of CRC-32/ISO-HDLC, and a state carried across a split.
+    assert_eq!(!__crc32(u32::MAX, b"123456789"), 0xcbf4_3926);
+    assert_eq!(__crc32(__crc32(u32::MAX, b"1234"), b"56789"), !0xcbf4_3926);
+    assert_eq!(__crc32(7, b""), 7);
+}
+
+#[test]
 fn test_cipher_name() {
     let names = [
         ("aes_encrypt_round", Name::AesEncryptRound),
@@ -95,6 +103,7 @@ fn test_cipher_name() {
         ("aes_key_assist", Name::AesKeyAssist),
         ("chacha_quarter_round", Name::ChachaQuarterRound),
         ("chacha_double_round", Name::ChachaDoubleRound),
+        ("crc32", Name::Crc32),
     ];
     for (name, function) in names {
         let every = match function {
@@ -105,6 +114,7 @@ fn test_cipher_name() {
             | Name::AesInverseMixColumns
             | Name::AesKeyAssist => "aes",
             Name::ChachaQuarterRound | Name::ChachaDoubleRound => "chacha",
+            Name::Crc32 => "crc",
         };
         assert!(name.starts_with(every));
         assert_eq!(name.parse(), Ok(function));

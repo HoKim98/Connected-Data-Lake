@@ -222,11 +222,24 @@ async fn install(options: &Options) -> Result<u32> {
         let running =
             !unsafe { FindWindowW(consts::TRAY_CLASS, core::ptr::null()) }
                 .is_null();
+        // 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+        // 수동 업데이트를 허가한다."
+        // A package without its resident recovers: Windows ends the
+        // processes the ended resident left in this package before the Add.
+        let recover = options.recover || !running;
+        // 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만
+        // 수동 업데이트를 허가한다."
+        // The elevated children an ended resident left stay beyond the
+        // deployment's target shutdown; this elevated installer ends them.
+        if recover {
+            wasm_direct_controller_engine::package::release(&package.full_name)
+                .await?;
+        }
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
         // 연결이 끊기지 않게 하는 것을 포함한다."
         let deployed = cfg_select! {
             feature = "controller-inactive" => {
-                if options.recover {
+                if recover {
                     wasm_direct_controller_engine::package::recover(
                         &path.to_string(),
                         true,
@@ -244,8 +257,8 @@ async fn install(options: &Options) -> Result<u32> {
             _ => wasm_direct_controller_engine::package::deploy_uri(
                 &package.source,
                 true,
-                running && !options.recover,
-                options.recover,
+                running && !recover,
+                recover,
             )
             .await,
         };
@@ -269,7 +282,7 @@ async fn install(options: &Options) -> Result<u32> {
         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고"
         wasm_direct_controller_engine::package::task::register(
             consts::TASK_ARGUMENTS,
-            !running || options.recover,
+            recover,
         )?;
         Ok(result)
     }

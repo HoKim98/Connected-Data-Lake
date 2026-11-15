@@ -580,6 +580,11 @@ pub(crate) mod math {
         pub const TILE_EDGE: usize = 4;
         /// The tokens one block of the attention on PolyASM scores at once.
         pub const ATTENTION_TOKENS: usize = 32;
+        /// The tokens of a part block whose scores the attention on PolyASM
+        /// takes over a fixed count.
+        pub const ATTENTION_PART: usize = 8;
+        /// The pairs of one fixed-count step of a short zip on PolyASM.
+        pub const ZIP_LANES: usize = 8;
 
         /// Benchmark matrix/cube edge and linear buffer size.
         pub const BENCH_EDGE: usize = 8;

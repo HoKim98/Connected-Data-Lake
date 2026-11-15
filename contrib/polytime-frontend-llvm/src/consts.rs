@@ -98,6 +98,11 @@ pub(crate) const SHIFTED: u64 = 8;
 /// rows of `b`, `RUNS` runs at once.
 pub(crate) const SHORT: u64 = 4;
 
+/// The chains of sums each row of a product of the matrix set of at most
+/// `ROWS[0]` rows within one vector of columns keeps apart over the rows of
+/// `b`, so the fused steps of the chains overlap.
+pub(crate) const STRANDS: u64 = 4;
+
 /// The rows of `b` each pass of a product of the matrix set of fewer than
 /// `SHORT` rows over `STREAMED` bytes of `b` or more sums into the runs of
 /// `c`, so the pass reads each of them in order and `c` stays in the cache.
@@ -107,6 +112,11 @@ pub(crate) const STREAM: u64 = 8;
 /// `SHORT` rows sums `STREAM` rows of `b` a pass, past the second level of
 /// the cache.
 pub(crate) const STREAMED: u64 = 1 << 21;
+
+/// The depth from which on a product of the matrix set over folded columns of
+/// `ROWS[0]` rows or more turns `b` into the frame of the panels, where each
+/// column stands as one run, and sums each cell as a dot product.
+pub(crate) const TURNED: u64 = 128;
 
 /// The bytes one vector of the native spelling of the memory set holds, and
 /// one run of the pairs past the last run of `BLOCK` bytes of a dot product
@@ -146,9 +156,10 @@ pub(crate) const HINT: &str = "polyasm.hint";
 /// The attribute that holds the name a declaration imports under.
 pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
 
-/// The bounds of the argument of the binary32 exponential of the math set,
-/// below which it answers zero and above which infinity.
-pub(crate) const EXP_BOUNDS: [f32; 2] = [-104.0, 89.0];
+/// The bound of the size of the argument of the binary32 exponential of the
+/// math set, past which it answers zero for a negative argument and infinity
+/// for a positive one.
+pub(crate) const EXP_BOUND: f32 = 104.0;
 
 /// The binary32 values the native spelling of the binary32 exponential
 /// reduces its argument with: `log2(e)`; `1.5 · 2^23`, whose sum with a value
@@ -192,6 +203,20 @@ pub(crate) const INVERSE_PI: [u64; 4] = [
     0xfe13_abe8_fa9a_6ee0,
     0x6db1_4acc_9e21_c820,
     0xff28_b1d5_ef5d_e2b0,
+];
+
+/// The factors of the carry-less folding of CRC-32/ISO-HDLC, reflected, each
+/// `x^k mod P` of the polynomial `P`: the factors that fold the low and the
+/// high 64 bits of a run of 16 bytes onto the next run, the factor of the low
+/// 64 bits that folds 128 bits into 96, the factor of the low 32 bits that
+/// folds 96 bits into 64, and the quotient `x^64 / P` and the polynomial `P`
+/// of the reduction of Barrett from 64 bits to the state.
+pub(crate) const FOLDS: [u64; 5] = [
+    0x1_7519_97d0,
+    0xccaa_009e,
+    0x1_63cd_6124,
+    0x1_f701_1641,
+    0x1_db71_0641,
 ];
 
 /// The lanes of each vector of binary32 values over which the vectorizer of
@@ -245,9 +270,10 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 /// loads, then the access tags of the [`Native`] words and the globals, `!3`,
 /// and of linear memory, `!5`, which name two types apart, and the loop of
 /// the depth of a product of the matrix set, `!8`, four steps at once, and of
-/// the short haystacks of `find_substring` and the last runs and pairs of a
-/// dot product of the matrix set, `!10`, which stay scalar and one step at a
-/// time, and of each loop of a record, `!12`, whose scalar loop behind the
+/// the short haystacks of `find_substring`, the last runs and pairs of a dot
+/// product of the matrix set and the bytes of the CRC-32 of the cipher set
+/// past its runs, `!10`, which stay scalar and one step at a time, and of
+/// each loop of a record, `!12`, whose scalar loop behind the
 /// vector loop the vectorizer of LLVM writes stays one step at a time.
 ///
 /// It stays as it stands: it reaches every record of every image at once, so a
@@ -374,14 +400,14 @@ pub(crate) const REACH: u64 = 1 << 33;
 pub(crate) const SELF: &str = "ptr swiftself %m";
 
 /// The series the native spelling of the binary32 exponential sums for
-/// `(e^r - 1 - r) / r^2`, `|r| <= ln(2) / 2`, from its highest power on.
-pub(crate) const SERIES: [f32; 6] = [
-    0.000_198_756_91,
-    0.001_398_199_9,
-    0.008_333_452,
-    0.041_665_796,
-    0.166_666_66,
-    0.5,
+/// `(e^r - 1 - r) / r^2`, `|r| <= ln(2) / 2`, from its highest power on: the
+/// series of degree 4 of least greatest relative error over that range.
+pub(crate) const SERIES: [f32; 5] = [
+    0.001_381_454,
+    0.008_368_745,
+    0.041_668_39,
+    0.166_665_21,
+    0.499_999_94,
 ];
 
 /// The bytes the stack spans, above the data.

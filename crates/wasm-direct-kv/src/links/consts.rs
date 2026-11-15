@@ -79,3 +79,6 @@ pub const LINK_CONFLICT: &str = "Link key already exists";
 pub const LINK_CAPACITY: &str = "Link capacity reached";
 pub const ASCII_DELETE: u8 = 127;
 pub const MEMORY_FRAME_DIVISOR: usize = 2;
+// 교시: "오류 등 중요 진단 정보만 포함해야 한다."
+pub const DIAGNOSTIC_FD: i32 = 2;
+pub const REQUEST_DIAGNOSTIC: &str = "KV request: ";
