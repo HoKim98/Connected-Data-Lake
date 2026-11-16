@@ -88,12 +88,14 @@ mkdir -p "$CDL_PAYLOAD/opt/wasm-direct/bin" \
     "$CDL_PAYLOAD/etc/wasm-direct" "$CDL_PAYLOAD/usr/lib/systemd/system" \
     "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller" "$CDL_OUT/downloads"
 CDL_MANIFEST=$CDL_OUT/linux-drivers-$CDL_ARCH.json
-printf '[]\n' > "$CDL_MANIFEST"
+CDL_DRIVERS=
 
 ###########################################################
 #   Assemble Installed Files                              #
 ###########################################################
 
+# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
+# The driver catalog holds one JSON row per line, written by printf.
 for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     CDL_SHA256=$(sha256sum "$CDL_BIN/$CDL_KIND")
@@ -101,14 +103,12 @@ for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct
     CDL_FILE=$CDL_KIND-linux-$CDL_ARCH-$CDL_SHA256
     install -m 755 "$CDL_BIN/$CDL_KIND" "$CDL_PAYLOAD/opt/wasm-direct/bin/$CDL_KIND"
     install -m 644 "$CDL_BIN/$CDL_KIND" "$CDL_OUT/downloads/$CDL_FILE"
-    jq --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
-        --arg version "$CDL_VERSION" --arg sha256 "$CDL_SHA256" \
-        --arg url "${CDL_ORIGIN%/}/downloads/$CDL_FILE" \
-        '. + [{kind: $kind, platform: "linux", arch: $arch, version: $version,
-               url: $url, sha256: $sha256, format: "binary"}]' \
-        "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
-    mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
+    CDL_ROW=$(printf '{"kind":"%s","platform":"linux","arch":"%s","version":"%s","url":"%s","sha256":"%s","format":"binary"}' \
+        "$CDL_KIND" "$CDL_ARCH" "$CDL_VERSION" "${CDL_ORIGIN%/}/downloads/$CDL_FILE" "$CDL_SHA256")
+    CDL_DRIVERS=${CDL_DRIVERS:+$CDL_DRIVERS,
+}$CDL_ROW
 done
+printf '[\n%s\n]\n' "$CDL_DRIVERS" > "$CDL_MANIFEST"
 # 교시: "kubectl 사용을 금한다. wasm-direct-tls 가 있는데 감히?"
 # Native cluster access uses the controller's TLS/eDMA transport.
 if [ -n "$CDL_RUNTIME" ]; then
@@ -135,16 +135,19 @@ if [ "$CDL_FORMAT" = apk ]; then
 fi
 # 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
 # 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
-jq -c --slurpfile drivers "$CDL_MANIFEST" \
-    '{consoleOrigin, issuer, clientId, controllerUrl, releaseManifest,
-      updateIntervalSeconds, logging, vpn,
-      dataRoot: "/var/lib/wasm-direct-controller/data",
-      controllerInstallation: {
-        name: "wasm-direct-controller", state: "/var/lib/wasm-direct-controller",
-        bin: "/opt/wasm-direct/bin",
-        subsystems: ["accounts", "lifecycle", "inventory", "filesystem", "desktop", "vpn", "relay"]
-      }, drivers: $drivers[0]} | with_entries(select(.value != null))' \
-    "$CDL_CONFIG" > "$CDL_CONFIG_TARGET"
+# The public configuration object, compact or one member per line, gains
+# the installation fields and the driver rows.
+CDL_PUBLIC=$(sed -e 's/^[[:space:]]*//' -e 's/^\("[^"]*"\): /\1:/' "$CDL_CONFIG" \
+    | tr -d '\r\n' | sed -e 's/[[:space:]]*}[[:space:]]*$//')
+case "$CDL_PUBLIC" in
+    '{"'*) ;;
+    *) fail 'The public configuration must be one JSON object.' ;;
+esac
+printf '%s,"dataRoot":"%s","controllerInstallation":{"name":"%s","state":"%s","bin":"%s","subsystems":[%s]},"drivers":[%s]}\n' \
+    "$CDL_PUBLIC" /var/lib/wasm-direct-controller/data wasm-direct-controller \
+    /var/lib/wasm-direct-controller /opt/wasm-direct/bin \
+    '"accounts","lifecycle","inventory","filesystem","desktop","vpn","relay"' \
+    "$(printf '%s' "$CDL_DRIVERS" | tr -d '\n')" > "$CDL_CONFIG_TARGET"
 CDL_CONFIG_SIZE=$(wc -c < "$CDL_CONFIG_TARGET")
 [ "$CDL_CONFIG_SIZE" -le 4096 ] || fail 'The installed configuration exceeds 4 KiB.'
 

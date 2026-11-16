@@ -101,9 +101,15 @@ mapped_file() {
 
 # 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
 # Windows reads the installed driver catalog separately from user settings.
-jq -ce 'if type == "object" then del(.drivers)
-    else error("Expected a controller configuration object") end' \
-    "$CDL_SOURCE/configuration.json" > "$CDL_STAGING/configuration.json"
+# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
+# The configuration object and every driver row stand on one line each.
+CDL_CONFIGURATION=$(tr -d '\r\n' < "$CDL_SOURCE/configuration.json" \
+    | sed -e 's/,"drivers":\[[^]]*\]//' -e 's/"drivers":\[[^]]*\],\{0,1\}//')
+case "$CDL_CONFIGURATION" in
+    '{"'*'}') ;;
+    *) fail 'Expected a controller configuration object' ;;
+esac
+printf '%s\n' "$CDL_CONFIGURATION" > "$CDL_STAGING/configuration.json"
 [ "$(wc -c < "$CDL_STAGING/configuration.json")" -le 4096 ] \
     || fail 'Controller configuration exceeds 4 KiB.'
 printf '"%s" "%s"\r\n' \
@@ -114,14 +120,15 @@ for CDL_KIND in \
     wasm-direct-controller wasm-direct-controller-engine \
     wasm-direct-fs-driver wireguard winfsp $CDL_BLOCK_KINDS
 do
-    CDL_ENTRY=$(jq -er --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
-        '[.[] | select(.kind == $kind and .platform == "windows" and .arch == $arch)]
-        | if length == 1 then .[0] | [.url, .sha256, .format] | @tsv
-          else error("Expected one Windows release per kind") end' \
-        "$CDL_SOURCE/manifest.json")
-    IFS="$(printf '\t')" read -r CDL_URL CDL_SHA256 CDL_FORMAT <<EOF
-$CDL_ENTRY
-EOF
+    CDL_ENTRY=$(grep -F "\"kind\":\"$CDL_KIND\"" "$CDL_SOURCE/manifest.json" \
+        | grep -F '"platform":"windows"' | grep -F "\"arch\":\"$CDL_ARCH\"" || :)
+    case "$CDL_ENTRY" in
+        ''|*'
+'*) fail "Expected one Windows release per kind: $CDL_KIND" ;;
+    esac
+    CDL_URL=$(printf '%s' "$CDL_ENTRY" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+    CDL_SHA256=$(printf '%s' "$CDL_ENTRY" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')
+    CDL_FORMAT=$(printf '%s' "$CDL_ENTRY" | sed -n 's/.*"format":"\([^"]*\)".*/\1/p')
     CDL_FILENAME=${CDL_URL##*/}
     case "$CDL_FILENAME" in
         ''|.*|*[!a-zA-Z0-9._-]*) fail "Invalid artifact filename: $CDL_FILENAME" ;;
@@ -241,10 +248,8 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     [ "${#CDL_PUBLISHER_ID}" = 13 ] || fail 'Cannot derive the Windows publisher ID.'
     CDL_FULL_NAME=${CDL_IDENTITY}_${CDL_VERSION}_${CDL_PACKAGE_ARCH}__${CDL_PUBLISHER_ID}
     CDL_METADATA=$(dirname -- "$CDL_OUTPUT")/$CDL_METADATA_NAME
-    jq -cn --arg fullName "$CDL_FULL_NAME" \
-        --arg url "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")" \
-        --arg sha256 "$CDL_PACKAGE_SHA" \
-        '{fullName:$fullName,url:$url,sha256:$sha256,allowUnsigned:true}' \
+    printf '{"fullName":"%s","url":"%s","sha256":"%s","allowUnsigned":true}\n' "$CDL_FULL_NAME" \
+        "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")" "$CDL_PACKAGE_SHA" \
         > "$CDL_METADATA"
     # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
     # 교시: "설치 패키지는 나도 친히 설치할 것이다."
@@ -266,9 +271,16 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     CDL_CATALOG_TEMP=$(mktemp "${CDL_CATALOG}.XXXXXX")
     trap 'rm -f "$CDL_CATALOG_TEMP"' 0
     if [ -f "$CDL_CATALOG" ]; then
-        awk -F '\t' -v arch="$CDL_ARCH" \
-            '$1 != "windows" || $2 != "windows" || $3 != "11" || $4 != arch || ($5 != "msix" && $5 != "exe" && $5 != "winget")' \
-            "$CDL_CATALOG" > "$CDL_CATALOG_TEMP"
+        CDL_TAB=$(printf '\t')
+        CDL_KEY="windows${CDL_TAB}windows${CDL_TAB}11${CDL_TAB}${CDL_ARCH}${CDL_TAB}"
+        while IFS= read -r CDL_LINE || [ -n "$CDL_LINE" ]; do
+            case $CDL_LINE in
+                "${CDL_KEY}msix" | "${CDL_KEY}msix${CDL_TAB}"* | \
+                    "${CDL_KEY}exe" | "${CDL_KEY}exe${CDL_TAB}"* | \
+                    "${CDL_KEY}winget" | "${CDL_KEY}winget${CDL_TAB}"*) ;;
+                *) printf '%s\n' "$CDL_LINE" ;;
+            esac
+        done < "$CDL_CATALOG" > "$CDL_CATALOG_TEMP"
     fi
     printf 'windows\twindows\t11\t%s\tmsix\t%s\t%s\n' \
         "$CDL_ARCH" "$CDL_PACKAGE_SHA" "$(basename -- "$CDL_OUTPUT")" \

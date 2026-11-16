@@ -37,7 +37,10 @@ case "$(basename -- "$CDL_OUTPUT")" in
     *) printf 'Use the canonical Windows EXE file name.\n' >&2; exit 2 ;;
 esac
 
-CDL_FULL_NAME=$(jq -er '.fullName' "$CDL_RELEASE")
+# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
+# The release metadata carries one JSON object on one line.
+CDL_FULL_NAME=$(sed -n 's/.*"fullName":"\([A-Za-z0-9._]*\)".*/\1/p' "$CDL_RELEASE")
+[ -n "$CDL_FULL_NAME" ] || { printf 'The release metadata names no fullName.\n' >&2; exit 2; }
 # The WinGet catalog and installed package use the same release identity.
 CDL_VERSION=${CDL_FULL_NAME#*_}
 CDL_VERSION=${CDL_VERSION%%_*}
@@ -45,9 +48,8 @@ CDL_FAMILY=${CDL_FULL_NAME%%_*}_${CDL_FULL_NAME##*_}
 CDL_BYTES=$(wc -c < "$CDL_PACKAGE" | tr -d ' ')
 CDL_PACKAGE_SHA=$(sha256sum "$CDL_PACKAGE")
 CDL_PACKAGE_SHA=${CDL_PACKAGE_SHA%% *}
-CDL_METADATA=$(jq -cn --argjson bytes "$CDL_BYTES" --arg fullName "$CDL_FULL_NAME" \
-    --arg source "${CDL_ORIGIN%/}/downloads/blobs/$CDL_PACKAGE_SHA.blob" \
-    '{bytes:$bytes,fullName:$fullName,source:$source}')
+CDL_METADATA=$(printf '{"bytes":%s,"fullName":"%s","source":"%s"}' "$CDL_BYTES" "$CDL_FULL_NAME" \
+    "${CDL_ORIGIN%/}/downloads/blobs/$CDL_PACKAGE_SHA.blob")
 mkdir -p "$(dirname -- "$CDL_OUTPUT")"
 cat "$CDL_BOOTSTRAP" "$CDL_PACKAGE" > "$CDL_OUTPUT"
 printf '%s%016x%s' "$CDL_METADATA" "${#CDL_METADATA}" 'DataPondPackage!' >> "$CDL_OUTPUT"
@@ -55,7 +57,7 @@ CDL_SHA=$(sha256sum "$CDL_OUTPUT")
 CDL_SHA=${CDL_SHA%% *}
 
 yaml_replacement() {
-    printf '%s' "$1" | jq -Rs . | sed -e 's/[\\&|]/\\&/g'
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"]/\\&/g')" | sed -e 's/[\\&|]/\\&/g'
 }
 CDL_WINGET=${CDL_OUTPUT%.exe}.winget
 manifest() {

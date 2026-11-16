@@ -29,6 +29,6 @@ pub mod x25519;
 mod x509;
 
 pub use self::client::{
-    Credentials, Halt, Request, Response, request, request_bounded,
+    Connection, Credentials, Halt, Request, Response, request, request_bounded,
     request_with_credentials, resolve,
 };

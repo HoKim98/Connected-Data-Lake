@@ -633,3 +633,105 @@ async fn exchange_once(
     .await;
     close(socket, response).await
 }
+
+/// One https connection that carries consecutive requests to its origin: the
+/// handshake runs once at [`Connection::open_halting`] and every later
+/// request costs its own exchange alone.
+pub struct Connection {
+    socket: OwnedFd,
+    session: Session,
+    authority: String,
+}
+
+impl Connection {
+    /// Resolves, connects and completes the handshake toward the origin of
+    /// `url`, anchored in the authorities of `credentials`, or answers
+    /// `Ok(None)` when `halt` ends it first.
+    pub async fn open_halting(
+        url: &str,
+        credentials: &Credentials<'_>,
+        halt: &impl Halt,
+    ) -> Result<Option<Self>> {
+        let (secure, host, port, _) = split_target(url)?;
+        if !secure {
+            bail!(InvalidInput, "a kept connection requires an https URL");
+        }
+        let authority = if port == default_port(secure) {
+            String::from(host)
+        } else {
+            format!("{host}:{port}")
+        };
+        let Some(address) = lookup::resolve(host, halt).await? else {
+            return Ok(None);
+        };
+        if halt.halted() {
+            return Ok(None);
+        }
+        let Some(socket) =
+            connect_halting(SocketAddr::from((address, port)), halt).await?
+        else {
+            return Ok(None);
+        };
+        let fd = socket.as_raw_fd();
+        let connect = Box::pin(handshake::connect(fd, host, Some(credentials)));
+        match settle(connect, halt, fd).await {
+            Some(Ok(session)) => Ok(Some(Self {
+                socket,
+                session,
+                authority,
+            })),
+            Some(Err(error)) => close(socket, Err(error)).await,
+            None => close(socket, Ok(None)).await,
+        }
+    }
+
+    /// Sends one request to this connection's origin and reads its framed
+    /// answer, or answers `Ok(None)` when `halt` ends it first; the answer
+    /// carries the head alone once the decoded body grows past `limit`.
+    pub async fn exchange_halting(
+        &mut self,
+        request: Request<'_>,
+        halt: &impl Halt,
+        limit: usize,
+    ) -> Result<Option<Response>> {
+        let (_, _, _, path) = split_target(request.url)?;
+        let mut head = format!(
+            "{} {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n",
+            request.method,
+            self.authority,
+            request.body.len()
+        );
+        for (name, value) in request.headers {
+            if name.is_empty()
+                || name
+                    .bytes()
+                    .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'-')
+                || value
+                    .bytes()
+                    .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+            {
+                bail!(InvalidInput, "invalid request header");
+            }
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str("\r\n");
+        let mut wire = head.into_bytes();
+        wire.extend_from_slice(request.body);
+        let fd = self.socket.as_raw_fd();
+        for slice in wire.chunks(HALT_SLICE) {
+            if halt.halted() {
+                return Ok(None);
+            }
+            self.session
+                .client
+                .send_message(fd, record::APPLICATION, slice)
+                .await?;
+        }
+        read_response(fd, &mut self.session, halt, Some(limit)).await
+    }
+
+    /// Closes this connection's socket.
+    pub async fn close(self) -> Result<()> {
+        self.socket.close().await
+    }
+}

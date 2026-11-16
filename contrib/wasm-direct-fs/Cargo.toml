@@ -16,52 +16,10 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[lib]
-bench = false
-test = false
-
+# 교시: "wasm-direct-fs 도 원칙을 준수하도록 처음부터 다시 구현해라. trash 로 옮기고."
 [features]
 default = []
-# 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core task spawn + pipe2"
-memory = ["wasm-direct-core/runtime"]
-# `clap`: the command-line options a host process names the default root of
-# `store::attached_or_default` with (`store::StoreBuilder`).
-clap = ["dep:clap", "store"]
-# Host builds: `std` links `std`, and `wasm-direct-core` hands `panic_impl`
-# and the allocator to it. The polyasm32 guest build leaves it off.
-std = [
-    "base64?/std",
-    "serde-json/std",
-    "sha2/std",
-    "wasm-direct-core/std",
-]
-# `store`: a blocking handle on one root for host code (`store::Store`) and
-# the root a host process attaches (`store::attach`, `store::attached`).
-store = ["std", "wasm-direct-core/edma-blocking", "wasm-direct-core/runtime"]
-# The works (`put`, `read`, `read-range`, `list`, `metadata`, `columns`,
-# `rename`, `remove`, `import`, `collect`) read one JSON request from standard input and answer
-# on standard output; a cdylib build of the library carries them
-# (`cargo rustc --crate-type cdylib --features works`).
-works = [
-    "dep:base64",
-    "wasm-direct-core/builtins-pipe",
-    "wasm-direct-core/macros",
-]
-
-[dependencies]
-base64 = { workspace = true, optional = true, features = ["alloc"] }
-clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
-serde-json = { workspace = true, features = ["alloc"] }
-# `compress` exposes `compress256`, the compression function of SHA-256.
-sha2 = { workspace = true, features = ["compress"] }
-spin = { workspace = true, features = ["mutex", "spin_mutex"] }
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-clock",
-    "builtins-fs",
-    "builtins-pipe",
-    "builtins-time",
-    "serde-json",
-] }
+clap = []
+# 교시: "wasm-direct-fs std feature 는 아무 역할 없는 dummy feature 로 한다"
+std = []
+store = []

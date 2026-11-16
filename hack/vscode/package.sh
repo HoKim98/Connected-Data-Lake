@@ -33,8 +33,10 @@ esac
     || { printf 'Staging path already exists\n' >&2; exit 2; }
 mkdir -p "$CDL_STAGING/extension/assets" "$(dirname -- "$CDL_OUTPUT")"
 CDL_SOURCE=$CDL_ROOT/crates/wasm-direct-vscode
-CDL_VERSION=$(jq -er '.version' "$CDL_SOURCE/package.json")
-CDL_ENGINE=$(jq -er '.engines.vscode' "$CDL_SOURCE/package.json")
+CDL_VERSION=$(sed -n 's/^  "version": *"\([^"]*\)".*/\1/p' "$CDL_SOURCE/package.json")
+CDL_ENGINE=$(sed -n 's/^  "engines": *{ *"vscode": *"\([^"]*\)".*/\1/p' "$CDL_SOURCE/package.json")
+[ -n "$CDL_VERSION" ] && [ -n "$CDL_ENGINE" ] \
+    || { printf 'Missing version or engines.vscode in package.json\n' >&2; exit 2; }
 CDL_OUTPUT=$(CDPATH= cd -- "$(dirname -- "$CDL_OUTPUT")" && pwd)/$(basename -- "$CDL_OUTPUT")
 cp "$CDL_NATIVE" "$CDL_STAGING/extension/data-pond.node"
 cp "$CDL_SOURCE/package.json" "$CDL_SOURCE/extension.js" "$CDL_SOURCE/README.md" "$CDL_STAGING/extension/"

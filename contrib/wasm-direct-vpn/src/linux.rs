@@ -73,18 +73,7 @@ impl Interface {
         exchange(libc::NETLINK_ROUTE, 16, CREATE_EXCLUSIVE, &message).await?;
         let host_index = self::host_index(&name).await?;
         let inner_index = namespace_index(&namespace, INNER_LINK).await?;
-        let mut query = vec![3, 1, 0, 0];
-        attribute(&mut query, 2, b"wireguard\0");
-        let replies = namespace.generic(16, 0, &query).await?;
-        let family = replies
-            .iter()
-            .find_map(|(_, body)| {
-                attributes(body.get(4..)?).find_map(|(kind, value)| {
-                    (kind == 1 && value.len() == 2)
-                        .then(|| u16::from_ne_bytes([value[0], value[1]]))
-                })
-            })
-            .ok_or(ErrorKind::InvalidData)?;
+        let family = self::family(&namespace).await?;
         let native = Self {
             index,
             host_index,
@@ -124,31 +113,7 @@ impl Interface {
                 &address_message(host_index, address),
             )
             .await?;
-            // 교시: "VPN 명세를 준수하라."
-            // WG_CMD_GET_DEVICE returns a multipart dump ending in NLMSG_DONE.
-            let replies = native
-                .namespace
-                .generic(family, libc::NLM_F_DUMP as u16, &native.device(0))
-                .await?;
-            let mut public_key = None;
-            let mut actual_port = None;
-            for (_, message) in replies {
-                for (kind, value) in
-                    attributes(message.get(4..).ok_or(ErrorKind::InvalidData)?)
-                {
-                    if kind == 4 {
-                        public_key = value.try_into().ok()
-                    }
-                    if kind == 6 && value.len() == 2 {
-                        actual_port =
-                            Some(u16::from_ne_bytes([value[0], value[1]]))
-                    }
-                }
-            }
-            Ok((
-                public_key.ok_or(ErrorKind::InvalidData)?,
-                actual_port.ok_or(ErrorKind::InvalidData)?,
-            ))
+            native.state().await
         }
         .await;
         match result {
@@ -158,6 +123,87 @@ impl Interface {
                 Err(error)
             }
         }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // The successor takes the predecessor's namespace with its WireGuard
+    // device, key, port, peers, addresses and routes as they stand.
+    pub(super) fn hold(path: &str) -> Result<i32> {
+        let path = CString::new(path).map_err(|_| ErrorKind::InvalidInput)?;
+        Namespace::hold(&path)
+    }
+
+    pub(super) async fn adopt(
+        name: &str,
+        held: i32,
+    ) -> Result<(Self, [u8; 32], u16)> {
+        let name = CString::new(name).map_err(|_| ErrorKind::InvalidInput)?;
+        let namespace = Namespace::adopt(held).await?;
+        let adopted = async {
+            Ok((
+                namespace_index(&namespace, INNER_WIREGUARD).await?,
+                self::host_index(&name).await?,
+                namespace_index(&namespace, INNER_LINK).await?,
+                self::family(&namespace).await?,
+            ))
+        }
+        .await;
+        let (index, host_index, inner_index, family) = match adopted {
+            Ok(indices) => indices,
+            Err(error) => {
+                let _ = namespace.close().await;
+                return Err(error);
+            }
+        };
+        let native = Self {
+            index,
+            host_index,
+            inner_index,
+            family,
+            namespace,
+        };
+        match native.state().await {
+            Ok((key, port)) => Ok((native, key, port)),
+            Err(error) => {
+                let _ = native.namespace.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    // 교시: "VPN 명세를 준수하라."
+    // WG_CMD_GET_DEVICE returns a multipart dump ending in NLMSG_DONE.
+    async fn state(&self) -> Result<([u8; 32], u16)> {
+        let replies = self
+            .namespace
+            .generic(self.family, libc::NLM_F_DUMP as u16, &self.device(0))
+            .await?;
+        let mut public_key = None;
+        let mut actual_port = None;
+        for (_, message) in replies {
+            for (kind, value) in
+                attributes(message.get(4..).ok_or(ErrorKind::InvalidData)?)
+            {
+                if kind == 4 {
+                    public_key = value.try_into().ok()
+                }
+                if kind == 6 && value.len() == 2 {
+                    actual_port = Some(u16::from_ne_bytes([value[0], value[1]]))
+                }
+            }
+        }
+        Ok((
+            public_key.ok_or(ErrorKind::InvalidData)?,
+            actual_port.ok_or(ErrorKind::InvalidData)?,
+        ))
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // The namespace descriptor a successor opens through procfs.
+    pub(super) fn namespace(&self) -> RawFd {
+        self.namespace.descriptor.as_raw_fd()
     }
 
     fn device(&self, command: u8) -> Vec<u8> {
@@ -247,6 +293,29 @@ impl Interface {
         let closed = self.namespace.close().await;
         removed.and(wireguard).map(|_| ()).and(closed)
     }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A handed tunnel keeps its devices for the successor that holds the
+    // namespace; this resident releases its descriptors alone.
+    pub(super) async fn leave(self) -> Result<()> {
+        self.namespace.close().await
+    }
+}
+
+async fn family(namespace: &Namespace) -> Result<u16> {
+    let mut query = vec![3, 1, 0, 0];
+    attribute(&mut query, 2, b"wireguard\0");
+    let replies = namespace.generic(16, 0, &query).await?;
+    replies
+        .iter()
+        .find_map(|(_, body)| {
+            attributes(body.get(4..)?).find_map(|(kind, value)| {
+                (kind == 1 && value.len() == 2)
+                    .then(|| u16::from_ne_bytes([value[0], value[1]]))
+            })
+        })
+        .ok_or(ErrorKind::InvalidData.into())
 }
 
 async fn host_index(name: &CStr) -> Result<u32> {

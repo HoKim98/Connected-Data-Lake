@@ -172,8 +172,8 @@ impl Function {
 /// Runs the function of the vector set `name` names over `call`, each name
 /// with the form of its arguments: `run1` to `run3` for the arrays and the
 /// scalars, `extract` and `replace` for a lane of the vector of the lanes
-/// they name, `shuffle` for lanes of two vectors, and `elements`, `pairs` and
-/// `fold` for slices.
+/// they name, `shuffle` for lanes of two vectors, `elements`, `pairs` and
+/// `fold` for slices, and `gather` for the elements of indices.
 macro_rules! vector {
     ($(
         $variant:ident = $name:ident: $form:ident $(($lanes:literal))?;
@@ -408,6 +408,7 @@ vector! {
     ZipF64 = zip_f64: pairs;
     ReduceF32 = reduce_f32: fold;
     ReduceF64 = reduce_f64: fold;
+    GatherU32 = gather_u32: gather;
 }
 
 /// The engine of one extension record: the function it runs, the registers
@@ -535,6 +536,24 @@ impl Call<'_> {
     ) -> Result<()> {
         let operation = Passed::take(self, 0)?;
         f(operation, T::take(self, 1)?, &self.slice(2)?).give(self)
+    }
+
+    /// Writes into the slice of parameter 0 `f` of the slices of parameters
+    /// 2 and 4, or traps where an index of parameter 4 passes the slice of
+    /// parameter 2.
+    fn gather<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(&mut [T], &[T], &[u32]),
+    ) -> Result<()> {
+        let (mut to, from) = (self.slice(0)?, self.slice(2)?);
+        let indices: Vec<u32> = self.slice(4)?;
+        let count = from.len().to_u64();
+        let past = indices.iter().find(|&&it| u64::from(it) >= count);
+        if let Some(&index) = past {
+            bail!(Interrupted, "index {index} passes the {count} elements")
+        }
+        f(&mut to, &from, &indices);
+        self.write(0, &to)
     }
 
     /// Answers `f` of the value of parameter 0 and the bytes of parameters 1

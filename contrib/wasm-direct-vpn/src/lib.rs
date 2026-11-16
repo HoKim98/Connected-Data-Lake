@@ -80,15 +80,8 @@ impl Tunnel {
         cfg_select! {
             target_os = "linux" => {
                 let _ = library;
-                let alias = alloc::format!(
-                    "wd{}",
-                    name.chars()
-                        .filter(|ch| *ch != '-')
-                        .take(12)
-                        .collect::<alloc::string::String>()
-                );
                 let (native, public_key, port) = linux::Interface::open(
-                    &alias,
+                    &alias(name),
                     private_key,
                     port,
                     address,
@@ -135,6 +128,45 @@ impl Tunnel {
                 })
             }
         }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A successor resident takes the tunnel its predecessor hands over
+    // through the namespace descriptor it holds from its start.
+    #[cfg(target_os = "linux")]
+    pub fn hold(namespace: &str) -> Result<i32> {
+        linux::Interface::hold(namespace)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn adopt(
+        name: &str,
+        held: i32,
+        address: Ipv4Addr,
+    ) -> Result<Self> {
+        let (native, public_key, port) =
+            linux::Interface::adopt(&alias(name), held).await?;
+        Ok(Self {
+            native,
+            public_key,
+            port,
+            address,
+        })
+    }
+
+    // The namespace descriptor of this tunnel, named in a handover.
+    #[cfg(target_os = "linux")]
+    pub fn namespace(&self) -> i32 {
+        self.native.namespace() as i32
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A handed tunnel keeps every device and peer for its successor.
+    #[cfg(target_os = "linux")]
+    pub async fn leave(self) -> Result<()> {
+        self.native.leave().await
     }
 
     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해
@@ -223,4 +255,18 @@ impl Tunnel {
             }
         }
     }
+}
+
+// 교시: "이렇게 생성한 인터페이스는 Windows/Linux/맥에서 네트워크
+// 인터페이스로 인식될 수 있어야 하며"
+// The host interface name of a tunnel: its identity within IFNAMSIZ.
+#[cfg(target_os = "linux")]
+fn alias(name: &str) -> alloc::string::String {
+    alloc::format!(
+        "wd{}",
+        name.chars()
+            .filter(|ch| *ch != '-')
+            .take(12)
+            .collect::<alloc::string::String>()
+    )
 }

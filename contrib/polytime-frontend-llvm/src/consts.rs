@@ -77,6 +77,11 @@ pub(crate) const NARROWEST: u64 = 2;
 /// the most `ROWS` rows read it at least.
 pub(crate) const PACKED: u64 = 64;
 
+/// The rows of `c` the paths a binary32 product of the matrix set keeps
+/// inline sum at once, each over the same loads of the panel, the most that
+/// fit first: the counts of `ROWS` and two.
+pub(crate) const PAIRED: [u64; 4] = [8, 4, 2, 1];
+
 /// The rows of `b` one panel of the native spelling of a product of the
 /// matrix set holds: the run of `BLOCK` bytes of each, copied in order into
 /// the frame, where the rows of `a` read it from the first level of the cache.
@@ -132,14 +137,18 @@ pub(crate) const TILE: [[u64; 2]; 2] = [[4, 4], [8, 3]];
 /// column stands as one run, and sums each cell as a dot product.
 pub(crate) const TURNED: u64 = 128;
 
+/// The indices one pass of the native gather of the vector set sums before it
+/// tests its count of passes again.
+pub(crate) const INDICES: u64 = 4;
+
 /// The bytes one vector of the native spelling of the memory set holds, and
 /// one run of the pairs past the last run of `BLOCK` bytes of a dot product
 /// of the matrix set.
 pub(crate) const LANES: u32 = 32;
 
 /// The bytes one run of the native comparison of the memory set reads
-/// before it tests them: four vectors of `LANES` bytes.
-pub(crate) const WIDE: u32 = 128;
+/// before it tests them: four vectors of `LINE` bytes.
+pub(crate) const WIDE: u32 = 256;
 
 /// The bytes below which the native spelling moves a copy or a fill of twice
 /// `LANES` bytes or more, apart from its source, in vectors of its own, and
@@ -148,8 +157,8 @@ pub(crate) const BULK: u64 = 2048;
 
 /// The bytes of one line of the cache of the processor, from whose bounds
 /// every run of the native comparison of the memory set but the first reads
-/// its first region, and of one vector of the second copy of the paths of a
-/// product of the matrix set.
+/// its first region, of each vector of its runs of `WIDE` bytes, and of one
+/// vector of the second copy of the paths of a product of the matrix set.
 pub(crate) const LINE: u32 = 64;
 
 /// The name of the function a run enters.
@@ -282,12 +291,13 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 
 /// The metadata of the native spelling: the empty node of the invariant
 /// loads, then the access tags of the [`Native`] words and the globals, `!3`,
-/// and of linear memory, `!5`, which name two types apart, and the loop of
-/// the depth of a product of the matrix set, `!8`, four steps at once, and of
-/// the short haystacks of `find_substring`, the last runs and pairs of a dot
-/// product of the matrix set and the bytes of the CRC-32 of the cipher set
-/// past its runs, `!10`, which stay scalar and one step at a time, and of
-/// each loop of a record, `!12`, whose scalar loop behind the
+/// and of linear memory, `!5`, which name two types apart, and the loops of
+/// the depth of a product of the matrix set and of the `reduce_f64` over the
+/// `zip_f64` of the vector set, `!8`, four steps at once, and of
+/// the short haystacks of `find_substring`, the runs, last runs and pairs of
+/// a dot product or a sum of the matrix set and the bytes of the CRC-32 of
+/// the cipher set past its runs, `!10`, which stay scalar and one step at a
+/// time, and of each loop of a record, `!12`, whose scalar loop behind the
 /// vector loop the vectorizer of LLVM writes stays one step at a time.
 ///
 /// It stays as it stands: it reaches every record of every image at once, so a

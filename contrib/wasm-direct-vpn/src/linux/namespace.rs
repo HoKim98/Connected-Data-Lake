@@ -3,6 +3,7 @@
 use super::{exchange_on, socket};
 use crate::consts::linux::*;
 use alloc::vec::Vec;
+use core::ffi::CStr;
 use wasm_direct_core::{
     builtins,
     error::Error,
@@ -79,6 +80,59 @@ impl Namespace {
         written?;
         closed?;
         Ok(namespace)
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    // A successor resident opens its predecessor's namespace descriptor
+    // through procfs at its start, so the WireGuard device, its peers and
+    // both veth endpoints stay in the kernel across the handover.
+    pub(super) fn hold(path: &CStr) -> Result<i32> {
+        // SAFETY: Opening a namespace file reads no borrowed memory beyond
+        // the path, and the descriptor transfers once to its adopter.
+        let raw = unsafe {
+            libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC)
+        };
+        if raw < 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(raw)
+    }
+
+    pub(super) async fn adopt(held: i32) -> Result<Self> {
+        // SAFETY: The held descriptor transfers here exactly once.
+        let descriptor = unsafe { owned(held)? };
+        // SAFETY: Namespace entry and descriptor bootstrap are a single
+        // synchronous OS operation. The original thread namespace is restored
+        // before any eDMA submission or cooperative scheduler yield.
+        let original = unsafe {
+            owned(libc::open(
+                CURRENT_NETNS.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            ))?
+        };
+        if unsafe {
+            libc::setns(descriptor.as_raw_fd() as i32, libc::CLONE_NEWNET)
+        } != 0
+        {
+            return Err(Error::last_os_error());
+        }
+        let opened: Result<(OwnedFd, OwnedFd)> = (|| {
+            Ok((socket(libc::NETLINK_ROUTE)?, socket(libc::NETLINK_GENERIC)?))
+        })();
+        let restored = unsafe {
+            libc::setns(original.as_raw_fd() as i32, libc::CLONE_NEWNET)
+        };
+        if restored != 0 {
+            return Err(Error::last_os_error());
+        }
+        original.close().await?;
+        let (route, generic) = opened?;
+        Ok(Self {
+            descriptor,
+            route,
+            generic,
+        })
     }
 
     pub(super) async fn route(

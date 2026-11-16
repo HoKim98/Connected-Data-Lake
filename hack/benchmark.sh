@@ -67,7 +67,6 @@ function start_object_store() {
                 'gateway'
                 '--addr' "${BENCHMARK_IP}:${BENCHMARK_PORT}"
                 '--cpu-affinity'
-                '--edma-kind' 'io-uring'
                 '--watcher-dir' './target/experiments'
             )
             ;;

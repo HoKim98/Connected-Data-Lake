@@ -97,6 +97,13 @@ publish() {
         >> "$CDL_STAGE/installers.tsv"
 }
 
+# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
+# Prints the installer object of one architecture from a WinGet REST
+# manifest in the deploy/controller/windows/winget-rest.json layout.
+installer() {
+    sed -n "/^        \"Architecture\": \"$2\",\$/,/^      }/p" "$1" | sed -e '$d'
+}
+
 ###########################################################
 #   Include the Controller Release                        #
 ###########################################################
@@ -171,9 +178,20 @@ for CDL_GROUP in "$CDL_SOURCE"/*/*/*/*/*; do
         # 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
         # One WinGet package version lists the installer of every architecture.
         if [ -s "$CDL_STAGE/winget.json" ]; then
-            jq --slurpfile next "$CDL_GROUP/winget.json" \
-                '.Manifest.Versions[0].Installers = ([$next[0].Manifest.Versions[0].Installers[], .Manifest.Versions[0].Installers[]] | unique_by(.Architecture))' \
-                "$CDL_STAGE/winget.json" > "$CDL_STAGE/winget.next.json"
+            {
+                sed -n '1,/^      "Installers": \[{$/p' "$CDL_STAGE/winget.json"
+                CDL_SEPARATOR=
+                for CDL_INSTALLER_ARCH in arm64 x64; do
+                    CDL_INSTALLER=$(installer "$CDL_GROUP/winget.json" "$CDL_INSTALLER_ARCH")
+                    [ -n "$CDL_INSTALLER" ] \
+                        || CDL_INSTALLER=$(installer "$CDL_STAGE/winget.json" "$CDL_INSTALLER_ARCH")
+                    [ -n "$CDL_INSTALLER" ] || continue
+                    printf '%s%s\n' "$CDL_SEPARATOR" "$CDL_INSTALLER"
+                    CDL_SEPARATOR='      }, {
+'
+                done
+                sed -n '/^      }]$/,$p' "$CDL_STAGE/winget.json"
+            } > "$CDL_STAGE/winget.next.json"
             cp -f "$CDL_STAGE/winget.next.json" "$CDL_STAGE/winget.json"
         else
             cp -f "$CDL_GROUP/winget.json" "$CDL_STAGE/winget.json"

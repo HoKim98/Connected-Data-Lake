@@ -24,9 +24,7 @@ default = []
 accounts = ["wasm-direct-console/oidc"]
 desktop-trace = []
 std = [
-    "wasm-direct-console/std",
     "wasm-direct-core/std",
-    "wasm-direct-fs/std",
     "wasm-direct-http/std",
     "wasm-direct-tls/std",
 ]

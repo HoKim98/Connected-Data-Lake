@@ -83,12 +83,14 @@ trap 'exit 1' 1 2 3 15
 CDL_ROOT="$CDL_PAYLOAD/Library/Application Support/Data Pond"
 mkdir -p "$CDL_ROOT/bin" "$CDL_ROOT/licenses" "$CDL_OUT/downloads"
 CDL_MANIFEST=$CDL_OUT/macos-drivers-$CDL_ARCH.json
-printf '[]\n' > "$CDL_MANIFEST"
+CDL_DRIVERS=
 
 ###########################################################
 #   Assemble Installed Files                              #
 ###########################################################
 
+# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
+# The driver catalog holds one JSON row per line, written by printf.
 for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     # One signing identity gives every released binary one designated
@@ -100,14 +102,12 @@ for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct
     CDL_FILE=$CDL_KIND-macos-$CDL_ARCH-$CDL_SHA256
     install -m 755 "$CDL_BIN/$CDL_KIND" "$CDL_ROOT/bin/$CDL_KIND"
     install -m 644 "$CDL_BIN/$CDL_KIND" "$CDL_OUT/downloads/$CDL_FILE"
-    jq --arg kind "$CDL_KIND" --arg arch "$CDL_ARCH" \
-        --arg version "$CDL_VERSION" --arg sha256 "$CDL_SHA256" \
-        --arg url "${CDL_ORIGIN%/}/downloads/$CDL_FILE" \
-        '. + [{kind: $kind, platform: "macos", arch: $arch, version: $version,
-               url: $url, sha256: $sha256, format: "binary"}]' \
-        "$CDL_MANIFEST" > "$CDL_MANIFEST.next"
-    mv "$CDL_MANIFEST.next" "$CDL_MANIFEST"
+    CDL_ROW=$(printf '{"kind":"%s","platform":"macos","arch":"%s","version":"%s","url":"%s","sha256":"%s","format":"binary"}' \
+        "$CDL_KIND" "$CDL_ARCH" "$CDL_VERSION" "${CDL_ORIGIN%/}/downloads/$CDL_FILE" "$CDL_SHA256")
+    CDL_DRIVERS=${CDL_DRIVERS:+$CDL_DRIVERS,
+}$CDL_ROW
 done
+printf '[\n%s\n]\n' "$CDL_DRIVERS" > "$CDL_MANIFEST"
 # 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
 # 제공하는 것에 동의한 것이다."
 # The installer gives this certificate code signing trust, so the macOS
@@ -118,16 +118,19 @@ security find-certificate -a -Z -p "$CDL_SIGNING_KEYCHAIN" |
 [ -s "$CDL_ROOT/bin/code-signing.pem" ] || fail "WASM_DIRECT_MACOS_SIGNING_IDENTITY must name the SHA-1 hash of the code signing certificate."
 # 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
 # 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
-jq -c --slurpfile drivers "$CDL_MANIFEST" \
-    '{consoleOrigin, issuer, clientId, controllerUrl, releaseManifest,
-      updateIntervalSeconds, logging, vpn,
-      dataRoot: "/Library/Application Support/Data Pond/data",
-      controllerInstallation: {
-        name: "wasm-direct-controller", state: "/Library/Application Support/Data Pond",
-        bin: "/Library/Application Support/Data Pond/bin",
-        subsystems: ["accounts", "lifecycle", "inventory", "filesystem", "desktop", "vpn", "relay"]
-      }, drivers: $drivers[0]} | with_entries(select(.value != null))' \
-    "$CDL_CONFIG" > "$CDL_ROOT/controller.json"
+# The public configuration object, compact or one member per line, gains
+# the installation fields and the driver rows.
+CDL_PUBLIC=$(sed -e 's/^[[:space:]]*//' -e 's/^\("[^"]*"\): /\1:/' "$CDL_CONFIG" \
+    | tr -d '\r\n' | sed -e 's/[[:space:]]*}[[:space:]]*$//')
+case "$CDL_PUBLIC" in
+    '{"'*) ;;
+    *) fail 'The public configuration must be one JSON object.' ;;
+esac
+printf '%s,"dataRoot":"%s","controllerInstallation":{"name":"%s","state":"%s","bin":"%s","subsystems":[%s]},"drivers":[%s]}\n' \
+    "$CDL_PUBLIC" '/Library/Application Support/Data Pond/data' wasm-direct-controller \
+    '/Library/Application Support/Data Pond' '/Library/Application Support/Data Pond/bin' \
+    '"accounts","lifecycle","inventory","filesystem","desktop","vpn","relay"' \
+    "$(printf '%s' "$CDL_DRIVERS" | tr -d '\n')" > "$CDL_ROOT/controller.json"
 chmod 600 "$CDL_ROOT/controller.json"
 install -m 644 "$CDL_DIRECTORY/../../LICENSE" "$CDL_ROOT/licenses/LICENSE"
 if [ -n "$CDL_RUNTIME" ]; then

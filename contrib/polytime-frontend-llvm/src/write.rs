@@ -42,11 +42,11 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{
         AHEAD, ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUND,
-        EXPONENTIAL, FAR, FETCHED, FOLDS, GLOBALS, HINT, INVERSE_PI, LANES,
-        LINE, LOGARITHM, METADATA, NAME, NAMESPACE, NARROW, NARROWEST, NATIVE,
-        PACKED, PANEL, POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SETS,
-        SHIFTED, SHORT, SINE, STRANDS, STREAM, STREAMED, TILE, TURNED, WAVE,
-        WAVES, WIDE,
+        EXPONENTIAL, FAR, FETCHED, FOLDS, GLOBALS, HINT, INDICES, INVERSE_PI,
+        LANES, LINE, LOGARITHM, METADATA, NAME, NAMESPACE, NARROW, NARROWEST,
+        NATIVE, PACKED, PAIRED, PANEL, POWER, POWERS, REACH, ROWS, RUNS, SELF,
+        SERIES, SETS, SHIFTED, SHORT, SINE, STRANDS, STREAM, STREAMED, TILE,
+        TURNED, WAVE, WAVES, WIDE,
     },
     width,
 };
@@ -278,22 +278,50 @@ struct Writer<'p> {
     used: BTreeSet<String>,
 }
 
-/// One byte loop of a table CRC of a record, which the native spelling writes
-/// as the CRC-32 of the cipher set.
-#[derive(Copy, Clone, Debug)]
-struct Crc {
+/// One loop of a record, which the native spelling writes as a function of an
+/// extension set.
+#[derive(Clone, Debug)]
+struct Looped {
     /// The index of the jump back that closes the loop.
     last: usize,
     /// The landing of the loop and the landing its one branch leaves to.
     labels: [Label; 2],
-    /// The state, the address of the next byte and the address past the last
-    /// byte, which the loop reads.
+    /// The state, the step of the next element and the step past the last
+    /// element, which the loop reads.
     reads: [Register; 3],
-    /// The next state and the next address, which the code past the loop
-    /// reads.
+    /// The next state and the next step, which the code past the loop reads.
     writes: [Register; 2],
-    /// The offset of each read of a byte from its address.
-    offset: u64,
+    /// The path to the landing the branch leaves to, past the call.
+    leave: Vec<Instruction>,
+    /// The function of the set the loop runs.
+    function: Function,
+}
+
+/// The function of an extension set one loop of a record runs.
+#[derive(Clone, Debug)]
+enum Function {
+    /// The CRC-32 of the cipher set over the bytes from the address the step
+    /// holds on, each read `offset` past its address.
+    Crc32 { offset: u64 },
+    /// The `reduce_f64` of the vector set by addition over the `zip_f64` by
+    /// multiplication of two runs of binary64 elements, from the state on:
+    /// element `i` of run `k` read `offsets[k]` past the 32-bit address
+    /// `bases[k] + 8 i`, for each index `i` from the step on.
+    Products {
+        bases: [Register; 2],
+        offsets: [u64; 2],
+    },
+    /// The `sum_i32` of the matrix set over the `gather_u32` of the vector
+    /// set, from the state on: the 32-bit index at the address the step holds
+    /// read `offsets[0]` past it, the element it names below the count
+    /// `bases[1]` at the 32-bit address `bases[0] + 4 index` read
+    /// `offsets[1]` past it, and an index of the count or more running the
+    /// instructions `stop` of the record, which end in its trap.
+    Gather {
+        bases: [Register; 2],
+        offsets: [u64; 2],
+        stop: Vec<Instruction>,
+    },
 }
 
 impl Writer<'_> {
@@ -645,7 +673,7 @@ impl Writer<'_> {
     /// slices, whose record otherwise enters the engine. A slice past the end
     /// of linear memory and a shape whose cells reach past their slices trap
     /// before the product runs, as the engine traps. A product of floats of
-    /// `SHORT` to fewer than `PACKED` rows, of columns that fill the vectors of
+    /// `SHORT` rows or more, of columns that fill the vectors of
     /// `LINE` bytes of the narrow tile of `TILE` or more, under `STREAMED`
     /// bytes of `b`, of rows of `c` apart and of `b` and `c` on the bounds of
     /// lines calls the function [`self::tiled`] answers. Each panel of `PANEL`
@@ -661,7 +689,8 @@ impl Writer<'_> {
     /// sums them; a product of fewer than `SHORT` rows over more than one run,
     /// or of rows that share cells of `c`, sums each row in that order straight
     /// over the rows of `b`, `RUNS` runs at once, or half as many where they
-    /// cover the columns left, the rows in order, over `STREAMED` bytes of `b`
+    /// cover the columns left, the rows in order, two rows that share zero
+    /// cells at once over the same loads of `b`, over `STREAMED` bytes of `b`
     /// or more `STREAM` rows of `b` a pass, each pass after the first reading
     /// its runs of `c` back. A product of `NARROWEST` to fewer than `NARROW`
     /// columns copies each column of `b` apart from its next element into the
@@ -683,12 +712,13 @@ impl Writer<'_> {
     /// floats joins its sum in one fused multiply-add. A product of one column,
     /// fewer rows than the first count of `ROWS` and a depth of `BLOCK` bytes
     /// or more whose rows of `b` follow each other calls the function
-    /// [`self::dots`] answers. Every other product of binary64 elements calls
-    /// the function `@z` of the module, which holds the frame of the panels and
-    /// every path past the one product, so a caller of the record carries
-    /// neither that frame nor the setup of those paths; the products of the
-    /// other types keep these paths inline, where a caller in a loop computes
-    /// their setup once.
+    /// [`self::dots`] answers. Every other product of binary64 or integer
+    /// elements calls the function `@z` of its element type, which holds the
+    /// frame of the panels and every path past the one product, so a caller
+    /// of the record carries neither that frame nor the setup of those paths;
+    /// the binary32 products keep these paths inline, where a caller in a
+    /// loop computes their setup once, and sum the rows of `c` in the groups
+    /// of `PAIRED` in place of `ROWS`.
     fn matrix(&mut self, name: matrix::Name, record: &Record) -> bool {
         let p = &record.parameters[..];
         let Some(ty) = self::product(name) else {
@@ -701,7 +731,7 @@ impl Writer<'_> {
         let (size, word) = (u64::from(width(ty) / 8), self::name(p[0].ty));
         let v = format!("<{} x {e}>", BLOCK / size);
         let panel = format!("%zpanel = alloca [{PANEL} x {v}], align 64");
-        let outlined = ty == Type::F64;
+        let outlined = ty != Type::F32;
         if !outlined {
             self.line(&panel);
         }
@@ -801,6 +831,7 @@ impl Writer<'_> {
                 false => names,
             };
         let few = u64::from(LINE) / size;
+        let sizes: &[u64] = if outlined { &ROWS } else { &PAIRED };
         let fit = self.temp(&format!("icmp ule i64 {columns}, {few}"));
         let pair = self.temp(&format!("sub i64 {columns}, {NARROWEST}"));
         let span = NARROW - NARROWEST;
@@ -873,7 +904,7 @@ impl Writer<'_> {
             };
             let [mut groups, mut thin] = [const { String::new() }; 2];
             let [mut x, mut y, mut xg, mut yg] = [const { String::new() }; 4];
-            for (g, count) in (0..).zip(ROWS) {
+            for (g, count) in (0..).zip(sizes.iter().copied()) {
                 let [mut head, mut start, mut vectors, mut lines] =
                     [const { String::new() }; 4];
                 let [mut sums, mut narrow, mut puts, mut keep] =
@@ -991,7 +1022,7 @@ impl Writer<'_> {
                     .replace("\nx", &format!("\ny{g}"));
                 x += &format!(", [ %x{g}r1, %x{g}put ]");
                 y += &format!(", [ %y{g}r1, %y{g}put ]");
-                let last = g + 1 == ROWS.len();
+                let last = g + 1 == sizes.len();
                 for (text, z, r, end, it) in [
                     (&mut xg, 'z', "zr", "%zilast", 'x'),
                     (&mut yg, 'n', "nr", rows.as_str(), 'y'),
@@ -1007,12 +1038,26 @@ impl Writer<'_> {
                     );
                 }
             }
-            let block = |count: u64, q: &str| {
+            let block = |count: u64, q: &str, pair: bool| {
                 let [mut runs, mut accs, mut loads, mut stores] =
                     [const { String::new() }; 4];
-                let mut olds = String::new();
+                let [mut olds, mut second] = [const { String::new() }; 2];
+                if pair {
+                    second = format!(
+                        "  %s{q}bai = add i64 %sra2, %s{q}i\n  \
+                         %s{q}bab = mul i64 %s{q}bai, {size}\n  \
+                         %s{q}bap = getelementptr i8, ptr {pa}, \
+                         i64 %s{q}bab\n  \
+                         %s{q}ba = load {e}, ptr %s{q}bap, align 1, \
+                         !tbaa !5\n  \
+                         %s{q}bs = insertelement {v} poison, {e} %s{q}ba, \
+                         i64 0\n  \
+                         %s{q}bv = shufflevector {v} %s{q}bs, {v} poison, \
+                         {splat}\n"
+                    );
+                }
                 for u in 0..count {
-                    let (acc, at) = (format!("%s{q}acc{u}"), u * lanes);
+                    let at = u * lanes;
                     runs += &format!(
                         "  %s{q}j{u} = add i64 %sj, {at}\n  \
                          %s{q}left{u} = call i64 @llvm.usub.sat.i64(\
@@ -1020,19 +1065,6 @@ impl Writer<'_> {
                     );
                     let m = format!("%s{q}mask{u}");
                     runs += &bits(&m, &format!("%s{q}left{u}"));
-                    accs += &format!(
-                        "  {acc} = phi {v} [ zeroinitializer, %s{q}block ], \
-                         [ %s{q}c{u}, %s{q}old ], [ {acc}1, %s{q}sum ]\n"
-                    );
-                    olds += &format!(
-                        "  %s{q}oi{u} = add i64 %src, %s{q}j{u}\n  \
-                         %s{q}ob{u} = mul i64 %s{q}oi{u}, {size}\n  \
-                         %s{q}op{u} = getelementptr i8, ptr {pc}, \
-                         i64 %s{q}ob{u}\n  \
-                         %s{q}c{u} = call {v} @llvm.masked.load.{masked}(ptr \
-                         align 1 %s{q}op{u}, {mask} {m}, \
-                         {v} zeroinitializer), !tbaa !5\n"
-                    );
                     loads += &format!(
                         "  %s{q}bi{u} = add i64 %s{q}br, %s{q}j{u}\n  \
                          %s{q}bb{u} = mul i64 %s{q}bi{u}, {size}\n  \
@@ -1043,15 +1075,40 @@ impl Writer<'_> {
                          {v} zeroinitializer), !tbaa !5\n"
                     );
                     let b = format!("%s{q}b{u}");
-                    loads += &add(&v, &vector, [&format!("%s{q}av"), &b, &acc]);
-                    stores += &format!(
-                        "  %s{q}ci{u} = add i64 %src, %s{q}j{u}\n  \
-                         %s{q}cb{u} = mul i64 %s{q}ci{u}, {size}\n  \
-                         %s{q}cp{u} = getelementptr i8, ptr {pc}, \
-                         i64 %s{q}cb{u}\n  \
-                         call void @llvm.masked.store.{masked}({v} {acc}, ptr \
-                         align 1 %s{q}cp{u}, {mask} {m}), !tbaa !5\n"
-                    );
+                    let sides = [
+                        ("acc", 'c', 'o', 'c', "src", "av"),
+                        ("bcc", 'd', 'd', 'e', "src2", "bv"),
+                    ];
+                    let lines = sides.into_iter().take(1 + usize::from(pair));
+                    for (acc, c, o, w, row, av) in lines {
+                        let acc = format!("%s{q}{acc}{u}");
+                        accs += &format!(
+                            "  {acc} = phi {v} [ zeroinitializer, \
+                             %s{q}block ], [ %s{q}{c}{u}, %s{q}old ], \
+                             [ {acc}1, %s{q}sum ]\n"
+                        );
+                        olds += &format!(
+                            "  %s{q}{o}i{u} = add i64 %{row}, %s{q}j{u}\n  \
+                             %s{q}{o}b{u} = mul i64 %s{q}{o}i{u}, {size}\n  \
+                             %s{q}{o}p{u} = getelementptr i8, ptr {pc}, \
+                             i64 %s{q}{o}b{u}\n  \
+                             %s{q}{c}{u} = call {v} \
+                             @llvm.masked.load.{masked}(ptr align 1 \
+                             %s{q}{o}p{u}, {mask} {m}, {v} zeroinitializer), \
+                             !tbaa !5\n"
+                        );
+                        let av = format!("%s{q}{av}");
+                        loads += &add(&v, &vector, [&av, &b, &acc]);
+                        stores += &format!(
+                            "  %s{q}{w}i{u} = add i64 %{row}, %s{q}j{u}\n  \
+                             %s{q}{w}b{u} = mul i64 %s{q}{w}i{u}, {size}\n  \
+                             %s{q}{w}p{u} = getelementptr i8, ptr {pc}, \
+                             i64 %s{q}{w}b{u}\n  \
+                             call void @llvm.masked.store.{masked}({v} \
+                             {acc}, ptr align 1 %s{q}{w}p{u}, {mask} {m}), \
+                             !tbaa !5\n"
+                        );
+                    }
                 }
                 format!(
                     "s{q}block:\n{runs}  \
@@ -1067,14 +1124,54 @@ impl Writer<'_> {
                      %s{q}aa = load {e}, ptr %s{q}ap, align 1, !tbaa !5\n  \
                      %s{q}as = insertelement {v} poison, {e} %s{q}aa, i64 0\n  \
                      %s{q}av = shufflevector {v} %s{q}as, {v} poison, \
-                     {splat}\n  %s{q}br = mul i64 %s{q}i, {down}\n{loads}  \
+                     {splat}\n{second}  \
+                     %s{q}br = mul i64 %s{q}i, {down}\n{loads}  \
                      %s{q}i1 = add i64 %s{q}i, 1\n  \
                      br label %s{q}k, !llvm.loop !8\ns{q}put:\n{stores}  \
                      %s{q}next = add i64 %sj, {}\n  br label %scol\n",
                     count * lanes
                 )
             };
-            let (wide, half) = (block(RUNS, ""), block(RUNS / 2, "q"));
+            let [wide, half, pwide, phalf] = [
+                (RUNS, "", false),
+                (RUNS / 2, "q", false),
+                (RUNS, "p", true),
+                (RUNS / 2, "v", true),
+            ]
+            .map(|(count, q, pair)| match pair && !outlined {
+                true => String::new(),
+                false => block(count, q, pair),
+            });
+            let [pairs, joins, fork, step] = match outlined {
+                true => [
+                    format!(
+                        "  %sra2 = add i64 %sra, {across}\n  \
+                         %src2 = add i64 %src, {to}\n  \
+                         %sr2 = add i64 %sr, 2\n  \
+                         %spair0 = icmp ule i64 %sr2, {rows}\n  \
+                         %spair = select i1 %zshare, i1 false, i1 %spair0\n"
+                    ),
+                    String::from(", [ %spnext, %spput ], [ %svnext, %svput ]"),
+                    String::from(
+                        "br i1 %spair, label %spfit, label %ssfit\nssfit:\n  \
+                         br i1 %shalf, label %sqblock, label %sblock\n\
+                         spfit:\n  \
+                         br i1 %shalf, label %svblock, label %spblock\n",
+                    ),
+                    String::from(
+                        "%srstep = select i1 %spair, i64 2, i64 1\n  \
+                         %sr1 = add i64 %sr, %srstep",
+                    ),
+                ],
+                false => [
+                    String::new(),
+                    String::new(),
+                    String::from(
+                        "br i1 %shalf, label %sqblock, label %sblock\n",
+                    ),
+                    String::from("%sr1 = add i64 %sr, 1"),
+                ],
+            };
             let zbits = bits("%zmask", "%zleft");
             let (band, entry) =
                 [("zkb", "zsome"), ("zrowed", "zrowed")][usize::from(copy)];
@@ -1104,7 +1201,7 @@ impl Writer<'_> {
                  %srend = icmp uge i64 %sr, {rows}\n  \
                  br i1 %srend, label %zdone, label %sline\nsline:\n  \
                  %sra = mul i64 %sr, {across}\n  \
-                 %src = mul i64 %sr, {to}\n  \
+                 %src = mul i64 %sr, {to}\n{pairs}  \
                  br label %schunk\nschunk:\n  \
                  %sfrom = phi i64 [ 0, %sline ], [ %sstop, %scols ]\n  \
                  %sfirst = icmp eq i64 %sfrom, 0\n  \
@@ -1112,16 +1209,15 @@ impl Writer<'_> {
                  %sstop = call i64 @llvm.umin.i64(i64 %supto, i64 {depth})\n  \
                  br label %scol\nscol:\n  \
                  %sj = phi i64 [ 0, %schunk ], [ %snext, %sput ], \
-                 [ %sqnext, %sqput ]\n  \
+                 [ %sqnext, %sqput ]{joins}\n  \
                  %sjend = icmp uge i64 %sj, {columns}\n  \
                  br i1 %sjend, label %scols, label %sfit\nsfit:\n  \
                  %sfree = sub i64 {columns}, %sj\n  \
                  %shalf = icmp ule i64 %sfree, {}\n  \
-                 br i1 %shalf, label %sqblock, label %sblock\n{wide}{half}\
-                 scols:\n  \
+                 {fork}{wide}{half}{pwide}{phalf}scols:\n  \
                  %smore = icmp ult i64 %sstop, {depth}\n  \
                  br i1 %smore, label %schunk, label %srows\nsrows:\n  \
-                 %sr1 = add i64 %sr, 1\n  br label %srow\nncol:\n  \
+                 {step}\n  br label %srow\nncol:\n  \
                  %nm = phi i64 [ 0, %{into} ], [ %nm1, %nchunks ]\n  \
                  %nmend = icmp uge i64 %nm, {columns}\n  \
                  br i1 %nmend, label %zdone, label %nkb\nnkb:\n  \
@@ -1242,8 +1338,7 @@ impl Writer<'_> {
                          %zto = or i64 %ztb, %ztc\n  \
                          %ztl = and i64 %zto, {}\n  \
                          %ztd = icmp eq i64 %ztl, 0\n  \
-                         %ztr0 = sub i64 {rows}, {SHORT}\n  \
-                         %ztr = icmp ult i64 %ztr0, {}\n  \
+                         %ztr = icmp uge i64 {rows}, {SHORT}\n  \
                          %ztw = icmp uge i64 {columns}, {}\n  \
                          %zts0 = add i64 %sspan, -1\n  \
                          %zts = icmp ult i64 %zts0, {}\n  \
@@ -1252,7 +1347,6 @@ impl Writer<'_> {
                          %ztiles = and i1 %zt1, %zts\n  \
                          br i1 %ztiles, label %tcall, label %zsome\n",
                         LINE - 1,
-                        PACKED - SHORT,
                         TILE[0][1] * few,
                         STREAMED / size - 1
                     );
@@ -1307,14 +1401,14 @@ impl Writer<'_> {
     /// of linear memory traps before the sum runs, as the engine traps. The
     /// pairs of the shorter slice sum in order where they fill less than one
     /// run of `LANES` bytes, and otherwise in `CHAINS` chains of runs of
-    /// `BLOCK` bytes, the pairs past the last such run in one chain of runs
-    /// of `LANES` bytes and the last ones in order, each chain summing its
-    /// lanes once; each product of floats joins its sum in one fused
-    /// multiply-add, and each element of a sum stands in the place of a
-    /// product. A shorter slice of `FAR` bytes or more whose first slice
-    /// starts off a line of `LINE` bytes sums in a function of its own, whose
-    /// first chain starts from the pairs before the next bound of a line, so
-    /// every run after them reads whole lines.
+    /// `BLOCK` bytes, one run of each chain a step, the pairs past the last
+    /// such run in one chain of runs of `LANES` bytes and the last ones in
+    /// order, each chain summing its lanes once; each product of floats
+    /// joins its sum in one fused multiply-add, and each element of a sum
+    /// stands in the place of a product. A shorter slice of `FAR` bytes or
+    /// more whose first slice starts off a line of `LINE` bytes sums in a
+    /// function of its own, whose first chain starts from the pairs before
+    /// the next bound of a line, so every run after them reads whole lines.
     fn dot(&mut self, (ty, slices): (Type, usize), record: &Record) -> bool {
         let p = &record.parameters[..];
         if p.len() != 2 * slices || record.results[..] != [ty] {
@@ -1396,7 +1490,7 @@ impl Writer<'_> {
                  %dend = icmp eq i64 %di, %dmain\n  \
                  br i1 %dend, label %dlong, label %dsum\ndsum:\n{runs}  \
                  %di1 = add i64 %di, {step}\n  \
-                 br label %dk\ndlong:\n{joins}  \
+                 br label %dk, !llvm.loop !10\ndlong:\n{joins}  \
                  %dlr = call {flags}{e} @llvm.vector.reduce.{sum}.{long}(\
                  {seed}{v} {total})\n  \
                  br label %dmid\ndmid:\n  \
@@ -1609,7 +1703,7 @@ impl Writer<'_> {
              float %qr1)\n{}  \
              %qg = fcmp uge float %qx, {range}\n  \
              br i1 %qg, label %ql, label %qe\nql:\n  \
-             %qt = call float @t{c}(float {x}) \
+             %qt = call preserve_mostcc float @t{c}(float {x}) \
              \"vector-function-abi-variant\"=\"{}\"\n  \
              br label %qe\nqe:\n  \
              %qy = phi float [ {small}, %qa ], [ %qz, %qf ], [ %qt, %ql ]\n  \
@@ -1657,7 +1751,7 @@ impl Writer<'_> {
              %pc0 = and i1 %pxin, %pyin\n  \
              %pc = and i1 %pc0, %pin\n  \
              br i1 %pc, label %pj, label %pl\npl:\n  \
-             %pv = call float @p(float {x}, float {y}) \
+             %pv = call preserve_mostcc float @p(float {x}, float {y}) \
              \"vector-function-abi-variant\"=\"{}\"\n  \
              br label %pj\npj:\n  \
              %pw = phi float [ 1.0, %pa0 ], [ %pz, %pf ], [ %pv, %pl ]\n  \
@@ -1673,20 +1767,57 @@ impl Writer<'_> {
         true
     }
 
-    /// Writes the byte loop of a table CRC `crc` as the call of the CRC-32 of
-    /// the cipher set over the bytes from its address on to its end, the
-    /// bytes past the end of linear memory and the whole range of 64-bit
-    /// addresses a loop entered at its end walks trapping before the call,
-    /// then lands past the loop with the state of the call and the end.
-    fn crc(&mut self, crc: &Crc) -> Result<()> {
-        let Crc {
+    /// Writes the loop `crc` as the call of the function of its set, then
+    /// lands past the loop with the state of the call and the end, the path
+    /// to that landing the loop holds following the call.
+    ///
+    /// The byte loop of a table CRC calls the CRC-32 of the cipher set over
+    /// the bytes from its address on to its end, the bytes past the end of
+    /// linear memory and the whole range of 64-bit addresses a loop entered at
+    /// its end walks trapping before the call; the gather writes its code in
+    /// the record, where an index past the count runs the stop instructions
+    /// of the loop.
+    fn crc(&mut self, crc: &Looped) -> Result<()> {
+        let Looped {
             labels: [head, exit],
             reads: [state, at, end],
             writes: [next, past],
-            offset,
+            ref leave,
+            ref function,
             ..
         } = *crc;
         self.instruction(&Instruction::Label(head))?;
+        let offset = match *function {
+            Function::Crc32 { offset } => offset,
+            Function::Products { bases, offsets } => {
+                let value = self.products(state, [at, end], bases, offsets);
+                let to = self.get(end);
+                self.set(next, &value);
+                self.set(past, &to);
+                self.instruction(&Instruction::Jump(exit))?;
+                return leave.iter().try_for_each(|it| self.instruction(it));
+            }
+            Function::Gather {
+                bases,
+                offsets,
+                ref stop,
+            } => {
+                let (value, from, to) =
+                    (self.get(state), self.get(at), self.get(end));
+                let [base, count] = bases.map(|it| self.get(it));
+                let k = self.number();
+                let read = [&value, &from, &to, &base, &count];
+                self.end(&format!("br label %ja{k}"));
+                self.text += &self::gathered(k, read, offsets);
+                self.open = true;
+                self.set(next, &format!("%j{k}r"));
+                self.set(past, &to);
+                self.instruction(&Instruction::Jump(exit))?;
+                self.text += &format!("jx{k}:\n");
+                self.open = true;
+                return stop.iter().try_for_each(|it| self.instruction(it));
+            }
+        };
         let (ty, from, to) = (self::name(at.ty), self.get(at), self.get(end));
         let span = self.temp(&format!("sub {ty} {to}, {from}"));
         let less = self.temp(&format!("add {ty} {span}, -1"));
@@ -1706,7 +1837,54 @@ impl Writer<'_> {
         self.rows.insert(self::crc32());
         self.set(next, &value);
         self.set(past, &to);
-        self.instruction(&Instruction::Jump(exit))
+        self.instruction(&Instruction::Jump(exit))?;
+        leave.iter().try_for_each(|it| self.instruction(it))
+    }
+
+    /// Answers the call of the `reduce_f64` of the vector set by addition over
+    /// the `zip_f64` by multiplication of the two runs of binary64 elements a
+    /// loop over the indices from `at` on to `end` reads, element `i` of run
+    /// `k` `offsets[k]` past the address `bases[k] + 8 i`, folded into
+    /// `state`: the runs past the end of linear memory and the whole range of
+    /// indices a loop entered at its end walks trap before the call.
+    fn products(
+        &mut self,
+        state: Register,
+        [at, end]: [Register; 2],
+        bases: [Register; 2],
+        offsets: [u64; 2],
+    ) -> String {
+        let (ty, from, to) = (self::name(at.ty), self.get(at), self.get(end));
+        let n = self.temp(&format!("sub {ty} {to}, {from}"));
+        let n = self.word(at.ty, &n);
+        let whole = self.temp(&format!("icmp eq i64 {n}, 0"));
+        self.guard(&whole);
+        let far = self.temp(&format!("icmp ugt i64 {n}, {}", REACH >> 3));
+        self.guard(&far);
+        let span = self.temp(&format!("shl i64 {n}, 3"));
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let mut pointers = Vec::new();
+        for (base, offset) in bases.into_iter().zip(offsets) {
+            let index = match (at.ty, base.ty) {
+                (Type::I64, Type::I32) => {
+                    self.temp(&format!("trunc i64 {from} to i32"))
+                }
+                _ => from.clone(),
+            };
+            let (ty, value) = (self::name(base.ty), self.get(base));
+            let scaled = self.temp(&format!("shl {ty} {index}, 3"));
+            let address = self.temp(&format!("add {ty} {value}, {scaled}"));
+            let first = self.word(base.ty, &address);
+            let first = self.temp(&format!("add i64 {first}, {offset}"));
+            pointers.push(self.read(&first, &span, &bytes));
+        }
+        let value = self.get(state);
+        self.rows.insert(self::zipped());
+        self.temp(&format!(
+            "call double @{VECTOR}.reduce_f64.zip_f64(double {value}, ptr {}, \
+             ptr {}, i64 {n})",
+            pointers[0], pointers[1]
+        ))
     }
 
     /// Writes the copy of the `n` bytes from the pointer `from` on to the
@@ -1793,32 +1971,32 @@ impl Writer<'_> {
     fn comparison(&mut self, p: &[Register], bytes: &str) -> String {
         let (a, b, n) = (self.wide(p[0]), self.wide(p[1]), self.wide(p[2]));
         let (pa, pb) = (self.read(&a, &n, bytes), self.read(&b, &n, bytes));
-        let (v, bits) = (format!("<{LANES} x i8>"), 8 * LANES);
-        let mask = format!("<{LANES} x i1>");
+        let (v, w) = (format!("<{LANES} x i8>"), format!("<{LINE} x i8>"));
+        let (mask, bits) = (format!("<{LANES} x i1>"), 8 * LINE);
         let load = format!("call {v} @llvm.masked.load.v{LANES}i8.p0(ptr");
         let run = |q: &str, at: &str, next: &str| {
             let mut text = String::new();
-            for k in 0..WIDE / LANES {
+            for k in 0..WIDE / LINE {
                 text += &format!(
                     "  {q}{k}o = add i64 {at}, {}\n  \
                      {q}{k}x = getelementptr i8, ptr {pa}, i64 {q}{k}o\n  \
                      {q}{k}y = getelementptr i8, ptr {pb}, i64 {q}{k}o\n  \
-                     {q}{k}a = load {v}, ptr {q}{k}x, align 1, !tbaa !5\n  \
-                     {q}{k}b = load {v}, ptr {q}{k}y, align 1, !tbaa !5\n  \
-                     {q}{k}d = xor {v} {q}{k}a, {q}{k}b\n",
-                    k * LANES
+                     {q}{k}a = load {w}, ptr {q}{k}x, align 1, !tbaa !5\n  \
+                     {q}{k}b = load {w}, ptr {q}{k}y, align 1, !tbaa !5\n  \
+                     {q}{k}d = xor {w} {q}{k}a, {q}{k}b\n",
+                    k * LINE
                 );
                 if k > 0 {
                     let prior = match k {
                         1 => format!("{q}0d"),
                         _ => format!("{q}o{}", k - 1),
                     };
-                    text += &format!("  {q}o{k} = or {v} {prior}, {q}{k}d\n");
+                    text += &format!("  {q}o{k} = or {w} {prior}, {q}{k}d\n");
                 }
             }
-            let any = format!("{q}o{}", WIDE / LANES - 1);
+            let any = format!("{q}o{}", WIDE / LINE - 1);
             text + &format!(
-                "  {q}m = bitcast {v} {any} to i{bits}\n  \
+                "  {q}m = bitcast {w} {any} to i{bits}\n  \
                  {q}hit = icmp ne i{bits} {q}m, 0\n  \
                  br i1 {q}hit, label %qloop, label {next}\n"
             )
@@ -3195,21 +3373,28 @@ fn unguarded(body: &[Instruction], once: &BTreeSet<u32>) -> Vec<Instruction> {
     out
 }
 
-/// Answers each byte loop of a table CRC of `body`, by the index of its
-/// landing: a loop from a landing to the jump back to it whose instructions
-/// before its one branch out stand pure with two loads among them, and whose
-/// moves after it carry the state `c` and the address `p` of the next byte,
-/// where the branch leaves at `p + 1` equal to an end the loop keeps and `c`
-/// takes `t[(c & 0xff) ^ b] ^ (c >> 8)` of the byte `b` at `p` from a table
-/// `t` in `data` equal to the table of CRC-32/ISO-HDLC, and where the code
-/// past the loop reads only its next state and its next address of the
-/// registers the loop writes and reaches only its first landing. `once` holds
-/// the registers the record writes once.
+/// Answers each loop of `body` that runs a function of an extension set, by
+/// the index of its landing: a loop from a landing to the jump back to it
+/// whose instructions before its one branch out stand pure with two loads
+/// among them, and whose moves after it, past the path to the landing it
+/// leaves to where that path of moves and one jump out stands first, carry
+/// the state `c` and the step `p` of the next element, where the branch
+/// leaves at `p + 1` equal to an end the loop keeps, and where the code
+/// past the loop reads only its next state and its next step of the
+/// registers the loop writes and reaches only its first landing. Each loop
+/// runs one function as [`self::looped`] reads it:
+/// the byte loop of a table CRC, where `c` takes `t[(c & 0xff) ^ b] ^ (c >>
+/// 8)` of the byte `b` at the address `p` from a table `t` in `data` equal to
+/// the table of CRC-32/ISO-HDLC, and the ordered sum of products, where the
+/// binary64 `c` takes `c + x · y` of the binary64 elements `x` and `y` at the
+/// addresses `a + 8 p` and `b + 8 p` of two bases the loop keeps; a loop of
+/// two branches out runs the gather as [`self::indexed`] reads it. `once`
+/// holds the registers the record writes once.
 fn crcs(
     body: &[Instruction],
     once: &BTreeSet<u32>,
     data: &[Data],
-) -> BTreeMap<usize, Crc> {
+) -> BTreeMap<usize, Looped> {
     let (mut defs, mut landings) = (BTreeMap::new(), BTreeMap::new());
     for (i, each) in body.iter().enumerate() {
         if let Instruction::Label(Label(label)) = *each {
@@ -3232,21 +3417,278 @@ fn crcs(
             });
     let loops = jumps.filter(|&[first, last]| first < last);
     let found = loops.filter_map(|span| {
-        Some((span[0], self::looped(body, span, &defs, data)?))
+        let looped = self::looped(body, span, &defs, data);
+        Some((
+            span[0],
+            looped.or_else(|| self::indexed(body, span, &defs))?,
+        ))
     });
     found.collect()
 }
 
-/// Answers the byte loop of a table CRC from the landing at `first` to the
-/// jump back at `last` of `body`, as [`self::crcs`] reads it, where `defs`
-/// holds the index and the instruction of each register the record writes
-/// once.
+/// Answers the loop of the `sum_i32` of the matrix set over the `gather_u32`
+/// of the vector set from the landing at `first` to the jump back at `last` of
+/// `body`: a loop whose instructions before its first branch, from the landing
+/// that branch leaves to up to its second branch and the moves after that one
+/// stand as [`self::crcs`] reads them, the first branch reading the 32-bit
+/// index `i` at the 32-bit address `p` below a count the loop keeps, the
+/// instructions it passes ending in the trap, and the second branch leaving
+/// at `p + 4` equal to an end the loop keeps, where the 32-bit `c` takes `c +
+/// v` of the 32-bit element `v` at the address `b + 4 i` of a base the loop
+/// keeps. `defs` holds the index and the instruction of each register the
+/// record writes once.
+fn indexed(
+    body: &[Instruction],
+    [first, last]: [usize; 2],
+    defs: &BTreeMap<u32, (usize, &Instruction)>,
+) -> Option<Looped> {
+    let span = &body[first..=last];
+    let branch = |it: &Instruction| matches!(it, Instruction::Branch { .. });
+    let at = span.iter().position(branch)?;
+    let (
+        Instruction::Label(head),
+        &Instruction::Branch {
+            condition: inside,
+            to: fine,
+        },
+    ) = (&span[0], &span[at])
+    else {
+        return None;
+    };
+    let fine = Instruction::Label(fine);
+    let landing = at + 1 + span[at + 1..].iter().position(|it| *it == fine)?;
+    let out = landing + span[landing..].iter().position(branch)?;
+    let Instruction::Branch {
+        condition,
+        to: exit,
+    } = span[out]
+    else {
+        return None;
+    };
+    let pure = |(each, next): (&Instruction, &Instruction)| match *each {
+        Instruction::Label(_)
+        | Instruction::Const { .. }
+        | Instruction::Move { .. }
+        | Instruction::Select { .. }
+        | Instruction::Compare { .. }
+        | Instruction::MemorySize { .. } => true,
+        Instruction::Jump(to) => *next == Instruction::Label(to),
+        Instruction::Binary { .. } => {
+            !each.families().contains(Families::DIVIDE)
+        }
+        Instruction::Convert { op, .. } => {
+            matches!(op, Convert::Wrap | Convert::ExtendS | Convert::ExtendU)
+        }
+        Instruction::Load { access, .. } => !access.atomic,
+        _ => false,
+    };
+    let stop = &span[at + 1..landing];
+    let calls = stop
+        .iter()
+        .filter(|it| matches!(it, Instruction::Call { .. }));
+    let stops = matches!(stop.last(), Some(Instruction::Trap))
+        && calls.count() == 1
+        && stop.iter().zip(&stop[1..]).all(|(each, next)| match *each {
+            Instruction::Label(_)
+            | Instruction::Const { .. }
+            | Instruction::Call { .. } => true,
+            Instruction::Jump(to) => *next == Instruction::Label(to),
+            _ => false,
+        });
+    let steps = span[..at].iter().zip(&span[1..at + 1]);
+    let further = span[landing..out].iter().zip(&span[landing + 1..out + 1]);
+    let loads = |it: &[Instruction]| {
+        it.iter()
+            .filter(|each| matches!(each, Instruction::Load { .. }))
+            .count()
+    };
+    let mut latch = Vec::new();
+    for (each, next) in span[out + 1..].iter().zip(&span[out + 2..]) {
+        match *each {
+            Instruction::Label(_) | Instruction::Move { .. } => {}
+            Instruction::Jump(to) if *next == Instruction::Label(to) => {}
+            _ => return None,
+        }
+        if let Instruction::Move { to, from } = *each
+            && !defs.contains_key(&to.index)
+        {
+            latch.push((to, from));
+        }
+    }
+    let shaped = loads(&span[..at]) == 1 && loads(&span[landing..out]) == 1;
+    let mut steps = steps.chain(further);
+    if !stops || !shaped || latch.len() != 2 || !steps.all(pure) {
+        return None;
+    }
+    let def = |r: Register| defs.get(&r.index).map(|&(_, it)| it);
+    let step = |r: Register| {
+        let &(i, it) = defs.get(&r.index)?;
+        let inner = (first..first + at).contains(&i)
+            || (first + landing..first + out).contains(&i);
+        inner.then_some(it)
+    };
+    let source = |mut r: Register| {
+        for _ in body {
+            match def(r) {
+                Some(
+                    Instruction::Move { from, .. }
+                    | Instruction::Convert {
+                        op: Convert::ExtendU,
+                        from,
+                        ..
+                    },
+                ) => r = *from,
+                _ => break,
+            }
+        }
+        r
+    };
+    let number = |r: Register| match def(source(r)) {
+        Some(&Instruction::Const {
+            value: Value::I32(bits),
+            ..
+        }) => Some(u64::from(bits)),
+        Some(&Instruction::Const {
+            value: Value::I64(bits),
+            ..
+        }) => Some(bits),
+        _ => None,
+    };
+    // `x` of `r = x op k` for the constant `k`, which an addition also takes
+    // on the left.
+    let by = |r: Register, op: Binary, k: u64| match *step(source(r))? {
+        Instruction::Binary { op: o, a, b, .. }
+            if o == op && number(b) == Some(k) =>
+        {
+            Some(source(a))
+        }
+        Instruction::Binary { op: o, a, b, .. }
+            if o == op && number(a) == Some(k) && op == Binary::Add =>
+        {
+            Some(source(b))
+        }
+        _ => None,
+    };
+    let increments = |&(to, from): &(Register, Register)| {
+        by(from, Binary::Add, 4) == Some(to)
+    };
+    let &(p, pn) = latch.iter().find(|&it| increments(it))?;
+    let &(c, cn) = latch.iter().find(|&it| !increments(it))?;
+    let (cn, pn) = (source(cn), source(pn));
+    // The register `x` and the offset of `r = load u32 [x + offset]`.
+    let word = |r: Register| match *step(source(r))? {
+        Instruction::Load {
+            to,
+            access:
+                Access {
+                    address,
+                    offset,
+                    bytes: Bytes::Four,
+                    atomic: false,
+                },
+            signed: false,
+        } if to.ty == Type::I32 => Some((source(address), offset)),
+        _ => None,
+    };
+    let Instruction::Compare {
+        op: Compare::Eq,
+        a,
+        b,
+        ..
+    } = *step(source(condition))?
+    else {
+        return None;
+    };
+    let mut ends = [(a, b), (b, a)].into_iter();
+    let end = ends.find(|&(x, _)| source(x) == source(pn))?.1;
+    let Instruction::Compare {
+        op: Compare::LtU,
+        a: index,
+        b: count,
+        ..
+    } = *step(source(inside))?
+    else {
+        return None;
+    };
+    let Instruction::Binary {
+        op: Binary::Add,
+        a,
+        b,
+        ..
+    } = *step(cn)?
+    else {
+        return None;
+    };
+    let mut pairs = [(a, b), (b, a)].into_iter();
+    let value = pairs.find(|&(s, _)| source(s) == c)?.1;
+    let (at_index, near) = word(index)?;
+    let (address, far) = word(value)?;
+    let Instruction::Binary {
+        op: Binary::Add,
+        a,
+        b,
+        ..
+    } = *step(address)?
+    else {
+        return None;
+    };
+    let mut pairs = [(a, b), (b, a)].into_iter();
+    let base =
+        pairs.find(|&(x, _)| by(x, Binary::Shl, 2) == Some(source(index)));
+    let base = base?.1;
+    let label = |each: &Instruction| match *each {
+        Instruction::Label(Label(label)) => Some(label),
+        _ => None,
+    };
+    let inner: BTreeSet<_> = span[1..].iter().filter_map(label).collect();
+    let written = span.iter().flat_map(self::writes).map(|it| it.index);
+    let kept = |r: Register| written.clone().all(|it| it != r.index);
+    let past: BTreeSet<_> = written
+        .clone()
+        .filter(|&it| it != cn.index && it != pn.index)
+        .collect();
+    let mut outside = body[..first].iter().chain(&body[last + 1..]);
+    let alone = outside.all(|each| {
+        let read = self::reads(each);
+        let reached = self::targets(each);
+        read.iter().all(|it| !past.contains(&it.index))
+            && reached.iter().all(|it| !inner.contains(it))
+    });
+    let typed = [c, cn, p, pn, end, base, count]
+        .iter()
+        .all(|it| it.ty == Type::I32);
+    let found = typed
+        && at_index == p
+        && kept(end)
+        && kept(base)
+        && kept(count)
+        && alone
+        && !inner.contains(&exit.0);
+    let function = Function::Gather {
+        bases: [base, count],
+        offsets: [near, far],
+        stop: stop.to_vec(),
+    };
+    found.then_some(Looped {
+        last,
+        labels: [*head, exit],
+        reads: [c, p, end],
+        writes: [cn, pn],
+        leave: Vec::new(),
+        function,
+    })
+}
+
+/// Answers the loop of a function of an extension set from the landing at
+/// `first` to the jump back at `last` of `body`, as [`self::crcs`] reads it,
+/// where `defs` holds the index and the instruction of each register the
+/// record writes once.
 fn looped(
     body: &[Instruction],
     [first, last]: [usize; 2],
     defs: &BTreeMap<u32, (usize, &Instruction)>,
     data: &[Data],
-) -> Option<Crc> {
+) -> Option<Looped> {
     let span = &body[first..=last];
     let at = span
         .iter()
@@ -3266,6 +3708,7 @@ fn looped(
         Instruction::Label(_)
         | Instruction::Const { .. }
         | Instruction::Move { .. }
+        | Instruction::Select { .. }
         | Instruction::Compare { .. }
         | Instruction::MemorySize { .. } => true,
         Instruction::Jump(to) => *next == Instruction::Label(to),
@@ -3280,8 +3723,26 @@ fn looped(
     };
     let loads = span[..at].iter();
     let loads = loads.filter(|it| matches!(it, Instruction::Load { .. }));
+    // The path to the landing the branch leaves to where it stands between the
+    // branch and the latch: its landing, its moves and its jump out of the
+    // loop, which the spelling writes past the call.
+    let (mut back, mut leave) = (at + 1, Vec::new());
+    if let (Some(&Instruction::Jump(rest)), Some(&Instruction::Label(out))) =
+        (span.get(at + 1), span.get(at + 2))
+        && out == *exit
+        && rest != out
+    {
+        let jump = |it: &Instruction| matches!(it, Instruction::Jump(_));
+        let end = at + 2 + span[at + 2..].iter().position(jump)?;
+        (back, leave) = (end + 1, span[at + 2..=end].to_vec());
+        let mut moves = leave[1..leave.len() - 1].iter();
+        let moves = moves.all(|it| matches!(it, Instruction::Move { .. }));
+        if !moves || span.get(back) != Some(&Instruction::Label(rest)) {
+            return None;
+        }
+    }
     let mut latch = Vec::new();
-    for (each, next) in span[at + 1..].iter().zip(&span[at + 2..]) {
+    for (each, next) in span[back..].iter().zip(&span[back + 1..]) {
         match *each {
             Instruction::Label(_) | Instruction::Move { .. } => {}
             Instruction::Jump(to) if *next == Instruction::Label(to) => {}
@@ -3363,6 +3824,107 @@ fn looped(
     };
     let mut ends = [(a, b), (b, a)].into_iter();
     let end = ends.find(|&(x, _)| source(x) == source(pn))?.1;
+    let label = |each: &Instruction| match *each {
+        Instruction::Label(Label(label)) => Some(label),
+        _ => None,
+    };
+    let inner: BTreeSet<_> = span[1..].iter().filter_map(label).collect();
+    let looping = span[..=at].iter().chain(&span[back..]);
+    let written = looping.flat_map(self::writes).map(|it| it.index);
+    let kept = |r: Register| written.clone().all(|it| it != r.index);
+    let past: BTreeSet<_> = written
+        .clone()
+        .filter(|&it| it != cn.index && it != pn.index)
+        .collect();
+    let outside = body[..first].iter().chain(&body[last + 1..]);
+    let alone = outside.chain(&leave).all(|each| {
+        let read = self::reads(each);
+        let reached = self::targets(each);
+        read.iter().all(|it| !past.contains(&it.index))
+            && reached.iter().all(|it| !inner.contains(it))
+    });
+    let left = leave.is_empty() && inner.contains(&exit.0);
+    if !kept(end) || !alone || left || pn.ty != p.ty {
+        return None;
+    }
+    let (labels, reads, writes) = ([*head, *exit], [c, p, end], [cn, pn]);
+    if c.ty == Type::F64 {
+        let Instruction::Binary {
+            op: Binary::Add,
+            a,
+            b,
+            ..
+        } = *step(cn)?
+        else {
+            return None;
+        };
+        let mut pairs = [(a, b), (b, a)].into_iter();
+        let product = pairs.find(|&(s, _)| source(s) == c)?.1;
+        let Instruction::Binary {
+            op: Binary::Mul,
+            a,
+            b,
+            ..
+        } = *step(source(product))?
+        else {
+            return None;
+        };
+        // The base and the offset of a binary64 element at `base + 8 p`.
+        let element = |r: Register| {
+            let Instruction::Load {
+                to,
+                access:
+                    Access {
+                        address,
+                        offset,
+                        bytes: Bytes::Eight,
+                        atomic: false,
+                    },
+                ..
+            } = *step(source(r))?
+            else {
+                return None;
+            };
+            let Instruction::Binary {
+                op: Binary::Add,
+                a,
+                b,
+                ..
+            } = *step(source(address))?
+            else {
+                return None;
+            };
+            let scaled = |(x, base): (Register, Register)| {
+                let index = by(x, Binary::Shl, 3)?;
+                let wrapped = match step(index) {
+                    Some(&Instruction::Convert {
+                        op: Convert::Wrap,
+                        from,
+                        ..
+                    }) => from == p && p.ty == Type::I64,
+                    _ => false,
+                };
+                let typed = wrapped || (index == p && p.ty == base.ty);
+                (typed && base.ty == x.ty && kept(base)).then_some(base)
+            };
+            let base = [(a, b), (b, a)].into_iter().find_map(scaled)?;
+            (to.ty == Type::F64).then_some((base, offset))
+        };
+        let ((x, left), (y, right)) = (element(a)?, element(b)?);
+        let function = Function::Products {
+            bases: [x, y],
+            offsets: [left, right],
+        };
+        let found = Looped {
+            last,
+            labels,
+            reads,
+            writes,
+            leave,
+            function,
+        };
+        return (cn.ty == Type::F64).then_some(found);
+    }
     let Instruction::Binary {
         op: Binary::Xor,
         a,
@@ -3431,37 +3993,17 @@ fn looped(
         each.bytes.get(from..from.checked_add(size)?)
     })?;
     let crc32 = cipher::consts::CRC32.iter().flat_map(|it| it.to_le_bytes());
-    let label = |each: &Instruction| match *each {
-        Instruction::Label(Label(label)) => Some(label),
-        _ => None,
-    };
-    let inner: BTreeSet<_> = span[1..].iter().filter_map(label).collect();
-    let written = span.iter().flat_map(self::writes).map(|it| it.index);
-    let kept = written.clone().all(|it| it != end.index);
-    let written: BTreeSet<_> = written
-        .filter(|&it| it != cn.index && it != pn.index)
-        .collect();
-    let mut outside = body[..first].iter().chain(&body[last + 1..]);
-    let alone = outside.all(|each| {
-        let read = self::reads(each);
-        let reached = self::targets(each);
-        read.iter().all(|it| !written.contains(&it.index))
-            && reached.iter().all(|it| !inner.contains(it))
-    });
     let found = c.ty == Type::I32
         && cn.ty == Type::I32
-        && pn.ty == p.ty
         && source(from) == p
-        && kept
-        && alone
-        && !inner.contains(&exit.0)
         && table.iter().copied().eq(crc32);
-    found.then_some(Crc {
+    found.then_some(Looped {
         last,
-        labels: [*head, *exit],
-        reads: [c, p, end],
-        writes: [cn, pn],
-        offset: skew,
+        labels,
+        reads,
+        writes,
+        leave,
+        function: Function::Crc32 { offset: skew },
     })
 }
 
@@ -3706,7 +4248,8 @@ fn series(x: &str, cosine: bool) -> String {
 /// modulo 2, for the cosine plus `1/2`, with 95 bits below its point; its
 /// nearest whole number `n` and the rest `f` take `r = f · π`, and
 /// [`self::series`] answers from `r`, infinity and NaN answering NaN, each
-/// with the variants [`self::variants`] writes into `used`.
+/// with the variants [`self::variants`] writes into `used` and keeping the
+/// general registers of its callers.
 fn reduction(used: &mut BTreeSet<String>) -> String {
     let [w0, w1, w2, w3] = INVERSE_PI;
     let (half, scale) = (1_u128 << 94, PI / 9_223_372_036_854_775_808.0);
@@ -3715,7 +4258,8 @@ fn reduction(used: &mut BTreeSet<String>) -> String {
     for c in 0..2_u8 {
         let phase = half * u128::from(c);
         text += &format!(
-            "define internal float @t{c}(float %qa) #3 {{\n  \
+            "define internal preserve_mostcc float @t{c}(float %qa) #3 \
+             {{\n  \
              %qx = call float @llvm.fabs.f32(float %qa)\n  \
              %qb = bitcast float %qx to i32\n  \
              %qe = lshr i32 %qb, 23\n  \
@@ -3752,8 +4296,9 @@ fn reduction(used: &mut BTreeSet<String>) -> String {
 
 /// Answers the variants `@<f>.<lanes>` of the function `@<f>` of `arity`
 /// binary32 values the vectorizer of LLVM calls over vectors of `WAVES`
-/// lanes under a mask, each kept in `used`: each calls `@<f>` on each lane
-/// where the mask holds a lane, and joins its caller.
+/// lanes under a mask, each kept in `used`: each calls `@<f>`, which keeps
+/// the general registers of its callers, on each lane where the mask holds
+/// a lane, and joins its caller.
 fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
     let mut text = String::new();
     for n in WAVES {
@@ -3774,7 +4319,7 @@ fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
              br i1 %qz, label %qe, label %ql\nql:\n  \
              %qi = phi i32 [ 0, %qa ], [ %qj, %ql ]\n  \
              %qv = phi {v} [ %qx0, %qa ], [ %qw, %ql ]\n{lanes}  \
-             %qt = call float @{f}({})\n  \
+             %qt = call preserve_mostcc float @{f}({})\n  \
              %qw = insertelement {v} %qv, float %qt, i32 %qi\n  \
              %qj = add i32 %qi, 1\n  \
              %qd = icmp eq i32 %qj, {n}\n  \
@@ -3886,11 +4431,13 @@ fn estrin(name: &str, x: &str, series: &[f64]) -> (String, String) {
 /// the answer flipped for a base whose sign bit stands and a whole odd
 /// exponent, and NaN for a finite base below zero and an exponent with a
 /// fraction, and for a NaN argument but an exponent of zero and a base of
-/// one, with the variants [`self::variants`] writes into `used`.
+/// one, with the variants [`self::variants`] writes into `used`; the
+/// function keeps the general registers of its callers.
 fn special(used: &mut BTreeSet<String>) -> String {
     let nan = self::hex(f32::NAN);
     format!(
-        "define internal float @p(float %x, float %y) #3 {{\n{}  \
+        "define internal preserve_mostcc float @p(float %x, float %y) #3 \
+         {{\n{}  \
          %tw = call float @llvm.trunc.f32(float %y)\n  \
          %ty = fmul float %y, 0.5\n  \
          %th = call float @llvm.trunc.f32(float %ty)\n  \
@@ -4806,6 +5353,147 @@ fn crc32() -> String {
         clmul("%q2", "%a2", narrow),
         clmul("%q3", "%a3", quotient),
         clmul("%q4", "%a4", polynomial),
+    )
+}
+
+/// Answers the `reduce_f64` of the vector set by addition over the `zip_f64`
+/// by multiplication of the `n` binary64 elements, one or more, from `%a` on
+/// and from `%b` on, folded into `%s` in order: one product and one sum an
+/// element in order, the loop unrolled by four.
+fn zipped() -> String {
+    format!(
+        "define internal double @{VECTOR}.reduce_f64.zip_f64(double %s, ptr \
+         %a, ptr %b, i64 %n) #1 {{\nstart:\n  br label %step\nstep:\n  \
+         %i = phi i64 [ 0, %start ], [ %i1, %step ]\n  \
+         %c = phi double [ %s, %start ], [ %c1, %step ]\n  \
+         %pa = getelementptr double, ptr %a, i64 %i\n  \
+         %x = load double, ptr %pa, align 1, !tbaa !5\n  \
+         %pb = getelementptr double, ptr %b, i64 %i\n  \
+         %y = load double, ptr %pb, align 1, !tbaa !5\n  \
+         %p = fmul double %x, %y\n  %c1 = fadd double %c, %p\n  \
+         %i1 = add nuw i64 %i, 1\n  %more = icmp ult i64 %i1, %n\n  \
+         br i1 %more, label %step, label %done, !llvm.loop !8\ndone:\n  \
+         ret double %c1\n}}\n"
+    )
+}
+
+/// Answers the code of block `ja{k}` on of the `sum_i32` of the matrix set
+/// over the `gather_u32` of the vector set, folded into `s`, of the 32-bit
+/// indices from the 32-bit address `p` on to `e`, four bytes apart, over the
+/// elements from the 32-bit address `b` on, each read `offsets` past its
+/// address in the memory `%m`: where the indices and the `l` elements stand
+/// below the end of 32-bit addresses, the loop walks both through 64-bit
+/// pointers, one index a pass for fewer than `INDICES` indices, and one a pass
+/// up to a multiple of `INDICES` left and `INDICES` a pass past it for more,
+/// and otherwise it runs over 32-bit addresses as the record runs it; the
+/// sum lands in `%j{k}r` of the open block `jd{k}`, and an index of `l` or
+/// more branches to the block `jx{k}`.
+fn gathered(
+    k: u32,
+    [s, p, e, b, l]: [&String; 5],
+    [oi, ov]: [u64; 2],
+) -> String {
+    let wide = 1_u64 << 32;
+    let mut lanes = String::new();
+    for i in 0..INDICES {
+        let (sum, from) = (format!("%j{k}bc{}", i + 1), format!("%j{k}bc{i}"));
+        lanes += &format!(
+            "  %j{k}i{i}p = add i64 %j{k}bk, {i}\n  \
+             %j{k}i{i}a = getelementptr i32, ptr %j{k}pi, i64 %j{k}i{i}p\n  \
+             %j{k}i{i} = load i32, ptr %j{k}i{i}a, align 1, !tbaa !5\n  \
+             %j{k}i{i}in = icmp ult i32 %j{k}i{i}, {l}\n  \
+             br i1 %j{k}i{i}in, label %jb{k}l{i}, label %jx{k}\n\
+             jb{k}l{i}:\n  %j{k}v{i}z = zext i32 %j{k}i{i} to i64\n  \
+             %j{k}v{i}a = getelementptr i32, ptr %j{k}pv, i64 %j{k}v{i}z\n  \
+             %j{k}v{i} = load i32, ptr %j{k}v{i}a, align 1, !tbaa !5\n  \
+             {sum} = add i32 %j{k}v{i}, {from}\n"
+        );
+    }
+    let last = format!("jb{k}l{}", INDICES - 1);
+    format!(
+        "ja{k}:\n  %j{k}span = sub i32 {e}, {p}\n  \
+         %j{k}odd = and i32 %j{k}span, 3\n  \
+         %j{k}some = icmp ne i32 %j{k}span, 0\n  \
+         %j{k}even = icmp eq i32 %j{k}odd, 0\n  \
+         %j{k}pz = zext i32 {p} to i64\n  \
+         %j{k}sz = zext i32 %j{k}span to i64\n  \
+         %j{k}top = add i64 %j{k}pz, %j{k}sz\n  \
+         %j{k}low = icmp ule i64 %j{k}top, {wide}\n  \
+         %j{k}bz = zext i32 {b} to i64\n  %j{k}lz = zext i32 {l} to i64\n  \
+         %j{k}lb = shl i64 %j{k}lz, 2\n  \
+         %j{k}vtop = add i64 %j{k}bz, %j{k}lb\n  \
+         %j{k}vlow = icmp ule i64 %j{k}vtop, {wide}\n  \
+         %j{k}f0 = and i1 %j{k}some, %j{k}even\n  \
+         %j{k}f1 = and i1 %j{k}f0, %j{k}low\n  \
+         %j{k}flat = and i1 %j{k}f1, %j{k}vlow\n  \
+         br i1 %j{k}flat, label %jf{k}, label %jw{k}\njf{k}:\n  \
+         %j{k}ia = add i64 %j{k}pz, {oi}\n  \
+         %j{k}pi = getelementptr i8, ptr %m, i64 %j{k}ia\n  \
+         %j{k}va = add i64 %j{k}bz, {ov}\n  \
+         %j{k}pv = getelementptr i8, ptr %m, i64 %j{k}va\n  \
+         %j{k}n = lshr i64 %j{k}sz, 2\n  \
+         %j{k}h = and i64 %j{k}n, {}\n  \
+         %j{k}few = icmp ult i64 %j{k}n, {INDICES}\n  \
+         %j{k}fewx = call i1 @llvm.expect.i1(i1 %j{k}few, i1 true)\n  \
+         br i1 %j{k}fewx, label %jq{k}, label %jh{k}\njq{k}:\n  \
+         %j{k}qk = phi i64 [ 0, %jf{k} ], [ %j{k}qk1, %jr{k} ]\n  \
+         %j{k}qc = phi i32 [ {s}, %jf{k} ], [ %j{k}qc1, %jr{k} ]\n  \
+         %j{k}qia = getelementptr i32, ptr %j{k}pi, i64 %j{k}qk\n  \
+         %j{k}qi = load i32, ptr %j{k}qia, align 1, !tbaa !5\n  \
+         %j{k}qin = icmp ult i32 %j{k}qi, {l}\n  \
+         br i1 %j{k}qin, label %jr{k}, label %jx{k}\njr{k}:\n  \
+         %j{k}qiz = zext i32 %j{k}qi to i64\n  \
+         %j{k}qva = getelementptr i32, ptr %j{k}pv, i64 %j{k}qiz\n  \
+         %j{k}qv = load i32, ptr %j{k}qva, align 1, !tbaa !5\n  \
+         %j{k}qc1 = add i32 %j{k}qv, %j{k}qc\n  \
+         %j{k}qk1 = add nuw i64 %j{k}qk, 1\n  \
+         %j{k}qmore = icmp ult i64 %j{k}qk1, %j{k}n\n  \
+         br i1 %j{k}qmore, label %jq{k}, label %jd{k}\njh{k}:\n  \
+         %j{k}none = icmp eq i64 %j{k}h, 0\n  \
+         br i1 %j{k}none, label %jt{k}, label %js{k}\njs{k}:\n  \
+         %j{k}k = phi i64 [ 0, %jh{k} ], [ %j{k}k1, %jn{k} ]\n  \
+         %j{k}c = phi i32 [ {s}, %jh{k} ], [ %j{k}c1, %jn{k} ]\n  \
+         %j{k}fia = getelementptr i32, ptr %j{k}pi, i64 %j{k}k\n  \
+         %j{k}fi = load i32, ptr %j{k}fia, align 1, !tbaa !5\n  \
+         %j{k}fin = icmp ult i32 %j{k}fi, {l}\n  \
+         br i1 %j{k}fin, label %jn{k}, label %jx{k}\njn{k}:\n  \
+         %j{k}fiz = zext i32 %j{k}fi to i64\n  \
+         %j{k}fva = getelementptr i32, ptr %j{k}pv, i64 %j{k}fiz\n  \
+         %j{k}fv = load i32, ptr %j{k}fva, align 1, !tbaa !5\n  \
+         %j{k}c1 = add i32 %j{k}fv, %j{k}c\n  \
+         %j{k}k1 = add nuw i64 %j{k}k, 1\n  \
+         %j{k}more = icmp ult i64 %j{k}k1, %j{k}h\n  \
+         br i1 %j{k}more, label %js{k}, label %jt{k}\njt{k}:\n  \
+         %j{k}t = phi i64 [ 0, %jh{k} ], [ %j{k}h, %jn{k} ]\n  \
+         %j{k}tc = phi i32 [ {s}, %jh{k} ], [ %j{k}c1, %jn{k} ]\n  \
+         br label %jb{k}\njb{k}:\n  \
+         %j{k}bk = phi i64 [ %j{k}t, %jt{k} ], [ %j{k}bk1, %{last} ]\n  \
+         %j{k}bc0 = phi i32 [ %j{k}tc, %jt{k} ], \
+         [ %j{k}bc{INDICES}, %{last} ]\n{lanes}  \
+         %j{k}bk1 = add nuw i64 %j{k}bk, {INDICES}\n  \
+         %j{k}bmore = icmp ult i64 %j{k}bk1, %j{k}n\n  \
+         br i1 %j{k}bmore, label %jb{k}, label %jd{k}\njw{k}:\n  \
+         %j{k}q = phi i32 [ {p}, %ja{k} ], [ %j{k}q1, %jv{k} ]\n  \
+         %j{k}d = phi i32 [ {s}, %ja{k} ], [ %j{k}d1, %jv{k} ]\n  \
+         %j{k}wqz = zext i32 %j{k}q to i64\n  \
+         %j{k}wia = add i64 %j{k}wqz, {oi}\n  \
+         %j{k}wpi = getelementptr i8, ptr %m, i64 %j{k}wia\n  \
+         %j{k}wi = load i32, ptr %j{k}wpi, align 1, !tbaa !5\n  \
+         %j{k}win = icmp ult i32 %j{k}wi, {l}\n  \
+         br i1 %j{k}win, label %jv{k}, label %jx{k}\njv{k}:\n  \
+         %j{k}wsh = shl i32 %j{k}wi, 2\n  \
+         %j{k}wad = add i32 {b}, %j{k}wsh\n  \
+         %j{k}waz = zext i32 %j{k}wad to i64\n  \
+         %j{k}wva = add i64 %j{k}waz, {ov}\n  \
+         %j{k}wpv = getelementptr i8, ptr %m, i64 %j{k}wva\n  \
+         %j{k}wv = load i32, ptr %j{k}wpv, align 1, !tbaa !5\n  \
+         %j{k}d1 = add i32 %j{k}wv, %j{k}d\n  \
+         %j{k}q1 = add i32 %j{k}q, 4\n  \
+         %j{k}wend = icmp eq i32 %j{k}q1, {e}\n  \
+         br i1 %j{k}wend, label %jd{k}, label %jw{k}\njd{k}:\n  \
+         %j{k}r = phi i32 [ %j{k}qc1, %jr{k} ], \
+         [ %j{k}bc{INDICES}, %{last} ], [ %j{k}d1, %jv{k} ]\n",
+        INDICES - 1,
     )
 }
 

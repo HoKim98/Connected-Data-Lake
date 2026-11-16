@@ -2431,8 +2431,8 @@ fn test_machine_native_memory() {
     // the end of linear memory, a region past the end traps, and the copies,
     // the fill and the comparison write and answer as the fallbacks do, the
     // copies and the fill over short and long regions, the comparison over
-    // runs of 128 bytes, the last run over bytes before it, and their rest as
-    // well.
+    // runs of 256 bytes, the ones between the first and the last among them,
+    // the last run over bytes before it, and their rest as well.
     use ::polyasm_plugin_memory::{
         __compare, __find, __find_last, __find_last_three, __find_last_two,
         __find_substring, __find_three, __find_two,
@@ -2575,6 +2575,9 @@ fn test_machine_native_memory() {
         (2048, 4096, 300),
         (2048, 4096, 291),
         (2048, 4096, 290),
+        (2048, 2560, 600),
+        (2048, 2560, 812),
+        (2051, 2563, 710),
     ];
     let pairs = pairs.into_iter().chain(runs);
     for (a, b, length) in pairs.chain([(tail + 4, 70, 16), (64, 70, 0)]) {
@@ -2889,7 +2892,7 @@ fn test_machine_native_matrix_stream() {
 #[test]
 fn test_machine_native_matrix_tiles() {
     // The native code of the LLVM frontend spells a product of floats of the
-    // matrix set of four to fewer than 64 rows over columns of four vectors of
+    // matrix set of four rows or more over columns of four vectors of
     // a line or more, its `b` and `c` on the bounds of lines, through its
     // narrow and wide tiles: bands of eight, four, two and one rows, whole
     // runs and the masked last run, near and far (`b` of 1 MiB or more, its
@@ -2910,6 +2913,7 @@ fn test_machine_native_matrix_tiles() {
         [8, 200, 2700, 0, 0, 200],
         [12, 40, 5, 5, 40, 40],
         [12, 50, 5, 5, 50, 50],
+        [66, 64, 5, 5, 64, 64],
     ];
     let words = shapes
         .iter()
@@ -2935,6 +2939,7 @@ fn test_machine_native_matrix_tiles() {
     ]
     .map(|(at, bytes)| Data { at, bytes })
     .to_vec();
+    program.pages = 2;
     let mut machine = HostMachine::try_from(&program).unwrap();
     let mut machines: [&mut dyn Machine; 1] = [&mut machine];
     let compile = Compile {
@@ -2944,7 +2949,7 @@ fn test_machine_native_matrix_tiles() {
         machines: &mut machines,
     };
     LlvmFrontend.target(&(), compile).unwrap();
-    let (mut expected, mut wider) = (vec![0.0_f32; 1600], vec![0.0_f64; 600]);
+    let (mut expected, mut wider) = (vec![0.0_f32; 4224], vec![0.0_f64; 600]);
     for (k, [rows, columns, depth, across, down, to]) in (0..).zip(shapes) {
         let shape = Shape {
             rows,
@@ -2955,7 +2960,7 @@ fn test_machine_native_matrix_tiles() {
         let at = 512 + 24 * k;
         let (record, arguments) = match k {
             3 | 4 => (1, [at, 40960, 60, 45056, 250, 49152, 600]),
-            _ => (0, [at, 1024, 2700, 16384, 2000, 28672, 1600]),
+            _ => (0, [at, 1024, 2700, 16384, 2000, 65536, 4224]),
         };
         machine
             .enter(record, &arguments.map(Value::I32), &mut [])
@@ -2969,7 +2974,7 @@ fn test_machine_native_matrix_tiles() {
             assert!(held.eq(wider.iter().map(|it| it.to_bits())), "{k}");
         } else {
             __gemm_f32(shape, &a, &b, &mut expected);
-            let held = memory[28672..35072].chunks(4);
+            let held = memory[65536..82432].chunks(4);
             let held =
                 held.map(|it| u32::from_le_bytes(it.try_into().unwrap()));
             assert!(held.eq(expected.iter().map(|it| it.to_bits())), "{k}");
@@ -3231,6 +3236,266 @@ fn test_machine_native_ordered_sum() {
     assert_eq!(values, [self::f64(ordered)]);
     machine.enter(1, &[Value::I32(1024)], &mut values).unwrap();
     assert_eq!(values, [self::f64(ordered)]);
+}
+
+#[test]
+fn test_machine_native_ordered_products() {
+    // The native code of the LLVM frontend runs a loop over a 64-bit index
+    // whose two binary64 elements stand at 32-bit addresses eight bytes an
+    // index apart, as a compiler of 32-bit addresses writes the ordered sum of
+    // their products, and answers the bits Rust folds in that order, over
+    // bases the call passes, from the first index and from the second on,
+    // with the path out of the loop past the latch and between the branch
+    // and the latch alike; a run past the end of linear memory traps.
+    let [a, b, three, w, scaled, x_at, y_at] =
+        [0, 1, 2, 3, 4, 5, 6].map(|k| self::at(k, Type::I32));
+    let [i, n, one, next, wide_x, wide_y] =
+        [7, 8, 9, 10, 11, 12].map(|k| self::at(k, Type::I64));
+    let [s, x, y, product, sum] =
+        [13, 14, 15, 16, 17].map(|k| self::at(k, Type::F64));
+    let done = self::at(18, Type::I32);
+    let (top, end) = (Label(0), Label(1));
+    let load = |to, address| Instruction::Load {
+        to,
+        access: self::access(address, 0, Bytes::Eight, false),
+        signed: false,
+    };
+    let convert = |op, to, from| Instruction::Convert { op, to, from };
+    let body = vec![
+        self::constant(n, Value::I64(64)),
+        self::constant(three, Value::I32(3)),
+        self::constant(one, Value::I64(1)),
+        self::constant(s, self::f64(0.0)),
+        Instruction::Label(top),
+        self::binary(Binary::Add, next, i, one),
+        convert(Convert::Wrap, w, i),
+        self::binary(Binary::Shl, scaled, w, three),
+        self::binary(Binary::Add, x_at, a, scaled),
+        convert(Convert::ExtendU, wide_x, x_at),
+        load(x, wide_x),
+        self::binary(Binary::Add, y_at, b, scaled),
+        convert(Convert::ExtendU, wide_y, y_at),
+        load(y, wide_y),
+        self::binary(Binary::Mul, product, x, y),
+        self::binary(Binary::Add, sum, s, product),
+        Instruction::Compare {
+            op: Compare::Eq,
+            to: done,
+            a: next,
+            b: n,
+        },
+        Instruction::Branch {
+            condition: done,
+            to: end,
+        },
+        Instruction::Move { to: s, from: sum },
+        Instruction::Move { to: i, from: next },
+        Instruction::Jump(top),
+        Instruction::Label(end),
+        Instruction::Return(vec![sum]),
+    ];
+    let branch = body
+        .iter()
+        .position(|it| matches!(it, Instruction::Branch { .. }));
+    let (latch, after, out) = (Label(2), Label(3), self::at(19, Type::F64));
+    let mut apart = body[..=branch.unwrap()].to_vec();
+    apart.extend([
+        Instruction::Jump(latch),
+        Instruction::Label(end),
+        Instruction::Move { to: out, from: sum },
+        Instruction::Jump(after),
+        Instruction::Label(latch),
+        Instruction::Move { to: s, from: sum },
+        Instruction::Move { to: i, from: next },
+        Instruction::Jump(top),
+        Instruction::Label(after),
+        Instruction::Return(vec![out]),
+    ]);
+    let parameters = vec![a, b, i];
+    let record = self::record(parameters.clone(), vec![Type::F64], body);
+    let apart = self::record(parameters, vec![Type::F64], apart);
+    let scales = [1.0, 1.0e16];
+    let left: Vec<_> = (0..64_u8)
+        .map(|k| (f64::from(k) - 31.5) * scales[usize::from(k % 2)])
+        .collect();
+    let right: Vec<_> = (0..64_u8).map(|k| 1.0 + f64::from(k) / 64.0).collect();
+    let mut program = self::program(vec![record, apart]);
+    program.data = [(1024, &left), (1536, &right)]
+        .map(|(at, values)| Data {
+            at,
+            bytes: values.iter().flat_map(|it| it.to_le_bytes()).collect(),
+        })
+        .to_vec();
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let products: Vec<_> =
+        left.iter().zip(&right).map(|(x, y)| x * y).collect();
+    for first in [0, 1] {
+        let ordered = products[first..].iter().fold(0.0, |sum, it| sum + it);
+        let pairs = products[first..]
+            .chunks(2)
+            .fold(0.0, |sum, it| sum + it.iter().sum::<f64>());
+        assert_ne!(ordered.to_bits(), pairs.to_bits());
+        let arguments = [
+            Value::I32(1024),
+            Value::I32(1536),
+            Value::I64(first.try_into().unwrap()),
+        ];
+        for record in [0, 1] {
+            let mut values = [Value::F64(0)];
+            machine.enter(record, &arguments, &mut values).unwrap();
+            assert_eq!(values, [self::f64(ordered)], "{record} {first}");
+        }
+    }
+    let past = [Value::I32(65280), Value::I32(1536), Value::I64(0)];
+    let mut values = [Value::F64(0)];
+    assert!(machine.enter(0, &past, &mut values).is_err());
+}
+
+#[test]
+fn test_machine_native_gather() {
+    // The native code of the LLVM frontend runs a loop that sums the 32-bit
+    // elements its 32-bit indices four bytes apart name, each index checked
+    // against a count whose failure calls a record and traps, as a compiler of
+    // 32-bit addresses writes it, and answers the wrapping sum of one to eight
+    // indices, over a count whose elements stand below the end of 32-bit
+    // addresses and over one past it; an index of the count or more traps.
+    let [p, end, count, base, s, index, inside, two, scaled] =
+        [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|k| self::at(k, Type::I32));
+    let [at, four, next, value, sum, done, zero] =
+        [9, 10, 11, 12, 13, 14, 15].map(|k| self::at(k, Type::I32));
+    let [wide_p, wide_at] = [16, 17].map(|k| self::at(k, Type::I64));
+    let (top, end_label, fine) = (Label(0), Label(1), Label(2));
+    let load = |to, address| Instruction::Load {
+        to,
+        access: self::access(address, 0, Bytes::Four, false),
+        signed: false,
+    };
+    let extend = |to, from| Instruction::Convert {
+        op: Convert::ExtendU,
+        to,
+        from,
+    };
+    let body = vec![
+        self::constant(two, Value::I32(2)),
+        self::constant(four, Value::I32(4)),
+        self::constant(s, Value::I32(0)),
+        Instruction::Label(top),
+        extend(wide_p, p),
+        load(index, wide_p),
+        Instruction::Compare {
+            op: Compare::LtU,
+            to: inside,
+            a: index,
+            b: count,
+        },
+        Instruction::Branch {
+            condition: inside,
+            to: fine,
+        },
+        self::constant(zero, Value::I32(0)),
+        Instruction::Call {
+            record: 1,
+            arguments: vec![zero],
+            results: vec![],
+        },
+        Instruction::Trap,
+        Instruction::Label(fine),
+        self::binary(Binary::Shl, scaled, index, two),
+        self::binary(Binary::Add, at, base, scaled),
+        self::binary(Binary::Add, next, p, four),
+        extend(wide_at, at),
+        load(value, wide_at),
+        self::binary(Binary::Add, sum, value, s),
+        Instruction::Compare {
+            op: Compare::Eq,
+            to: done,
+            a: next,
+            b: end,
+        },
+        Instruction::Branch {
+            condition: done,
+            to: end_label,
+        },
+        Instruction::Move { to: s, from: sum },
+        Instruction::Move { to: p, from: next },
+        Instruction::Jump(top),
+        Instruction::Label(end_label),
+        Instruction::Return(vec![sum]),
+    ];
+    let record = self::record(vec![p, end, count, base], vec![Type::I32], body);
+    let called =
+        self::record(vec![zero], vec![], vec![Instruction::Return(vec![])]);
+    let values: Vec<_> = (0..16_u32)
+        .map(|k| 0x9e37_79b9_u32.wrapping_mul(k + 1))
+        .collect();
+    let indices: Vec<_> = (0..8_u32).map(|k| (5 * k + 3) % 16).collect();
+    let mut program = self::program(vec![record, called]);
+    program.data = [(1024, &values), (2048, &indices)]
+        .map(|(at, words)| Data {
+            at,
+            bytes: words.iter().flat_map(|it| it.to_le_bytes()).collect(),
+        })
+        .to_vec();
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    for (n, past) in (1..=8).zip((2052..).step_by(4)) {
+        let total = indices[..n].iter().fold(0_u32, |sum, &k| {
+            sum.wrapping_add(values[usize::try_from(k).unwrap()])
+        });
+        for bound in [16, 1 << 30] {
+            let arguments = [2048, past, bound, 1024].map(Value::I32);
+            let mut answer = [Value::I32(0)];
+            machine.enter(0, &arguments, &mut answer).unwrap();
+            assert_eq!(answer, [Value::I32(total)], "{n} {bound}");
+        }
+    }
+    let arguments = [2048, 2080, 8, 1024].map(Value::I32);
+    let mut answer = [Value::I32(0)];
+    assert!(machine.enter(0, &arguments, &mut answer).is_err());
+}
+
+#[test]
+fn test_machine_vector_gather() {
+    // The machine accelerates the gather of the vector set: each element it
+    // writes holds the element of the values its index names, and an index
+    // past the values traps.
+    let from: Vec<u32> = (0..16_u32)
+        .map(|k| 0x9e37_79b9_u32.wrapping_mul(k + 1))
+        .collect();
+    let indices: Vec<u32> = (0..8_u32).map(|k| (5 * k + 3) % 16).collect();
+    let words = |values: &[u32]| -> Vec<u8> {
+        values.iter().flat_map(|it| it.to_le_bytes()).collect()
+    };
+    let data = vec![Data {
+        at: 64,
+        bytes: [words(&from), words(&indices)].concat(),
+    }];
+    let arguments = [256, 8, 64, 16, 128, 8].map(Value::I32);
+    let (_, memory) =
+        self::laid("vector.gather_u32", &arguments, Vec::new(), data.clone())
+            .unwrap();
+    let gathered: Vec<u32> = (indices.iter())
+        .map(|&k| from[usize::try_from(k).unwrap()])
+        .collect();
+    assert_eq!(memory[256..288], words(&gathered));
+    let arguments = [256, 8, 64, 4, 128, 8].map(Value::I32);
+    let past = self::laid("vector.gather_u32", &arguments, Vec::new(), data);
+    assert!(past.is_err());
 }
 
 #[test]

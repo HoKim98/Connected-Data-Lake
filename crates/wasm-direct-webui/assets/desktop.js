@@ -106,6 +106,9 @@ export class DesktopSession {
       if(arrived!==undefined){this.processing.push(performance.now()-arrived);if(this.processing.length>240)this.processing.shift();}
       for(const timestamp of this.arrivals.keys())if(timestamp<=frame.timestamp)this.arrivals.delete(timestamp);
       this.frameCount++;
+      // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+      // The stream owner keeps its video within reach of this decoded picture.
+      this.send({type:'seen',time:frame.timestamp});
       this.connected();
     }finally{frame.close?.();}
   }
