@@ -23,3 +23,16 @@ clap = []
 # 교시: "wasm-direct-fs std feature 는 아무 역할 없는 dummy feature 로 한다"
 std = []
 store = []
+
+[dependencies]
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "ring"] }
+
+[dev-dependencies]
+# A binary that links `std` takes `panic_impl` and the allocator from it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtime"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-windows"] }

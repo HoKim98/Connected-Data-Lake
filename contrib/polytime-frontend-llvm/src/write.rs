@@ -675,8 +675,8 @@ impl Writer<'_> {
     /// before the product runs, as the engine traps. A product of floats of
     /// `SHORT` rows or more, of columns that fill the vectors of
     /// `LINE` bytes of the narrow tile of `TILE` or more, under `STREAMED`
-    /// bytes of `b`, of rows of `c` apart and of `b` and `c` on the bounds of
-    /// lines calls the function [`self::tiled`] answers. Each panel of `PANEL`
+    /// bytes of `b`, of rows of `c` apart calls the function [`self::tiled`]
+    /// answers. Each panel of `PANEL`
     /// rows of the depth copies the runs of `BLOCK` bytes of `b` into the frame
     /// for a product of `PACKED` rows or more, over `STREAMED` bytes of `b` or
     /// more or of rows of `b` off the bounds of lines and a multiple of `SETS`
@@ -917,6 +917,8 @@ impl Writer<'_> {
                              %xra{q} = mul i64 %xq{q}, {across}\n  \
                              %xrc{q} = mul i64 %xq{q}, {to}\n  \
                              %xab{q} = add i64 %xra{q}, %{k}\n  \
+                             %xap{q} = getelementptr {e}, ptr {pa}, \
+                             i64 %xab{q}\n  \
                              %xci{q} = add i64 %xrc{q}, %{j}\n  \
                              %xcb{q} = mul i64 %xci{q}, {size}\n  \
                              %xcp{q} = getelementptr i8, ptr {pc}, \
@@ -941,9 +943,8 @@ impl Writer<'_> {
                          [ {acc}1, %xsum ]\n"
                     );
                     let at = format!(
-                        "  %xii{q} = add i64 %xab{q}, %xi\n  \
-                         %xib{q} = mul i64 %xii{q}, {size}\n  \
-                         %xip{q} = getelementptr i8, ptr {pa}, i64 %xib{q}\n"
+                        "  %xip{q} = getelementptr {e}, ptr %xap{q}, \
+                         i64 %xi\n"
                     );
                     sums += &(at.clone()
                         + &format!(
@@ -1060,16 +1061,16 @@ impl Writer<'_> {
                     let at = u * lanes;
                     runs += &format!(
                         "  %s{q}j{u} = add i64 %sj, {at}\n  \
+                         %s{q}bq{u} = getelementptr {e}, ptr {pb}, \
+                         i64 %s{q}j{u}\n  \
                          %s{q}left{u} = call i64 @llvm.usub.sat.i64(\
                          i64 {columns}, i64 %s{q}j{u})\n"
                     );
                     let m = format!("%s{q}mask{u}");
                     runs += &bits(&m, &format!("%s{q}left{u}"));
                     loads += &format!(
-                        "  %s{q}bi{u} = add i64 %s{q}br, %s{q}j{u}\n  \
-                         %s{q}bb{u} = mul i64 %s{q}bi{u}, {size}\n  \
-                         %s{q}bp{u} = getelementptr i8, ptr {pb}, \
-                         i64 %s{q}bb{u}\n  \
+                        "  %s{q}bp{u} = getelementptr {e}, ptr %s{q}bq{u}, \
+                         i64 %s{q}br\n  \
                          %s{q}b{u} = call {v} @llvm.masked.load.{masked}(ptr \
                          align 1 %s{q}bp{u}, {mask} {m}, \
                          {v} zeroinitializer), !tbaa !5\n"
@@ -1333,20 +1334,13 @@ impl Writer<'_> {
                     self.rows.insert(self::tiled(few, (e, suffix, size)));
                     let fork = format!(
                         "label %ztile\nztile:\n  \
-                         %ztb = ptrtoint ptr {pb} to i64\n  \
-                         %ztc = ptrtoint ptr {pc} to i64\n  \
-                         %zto = or i64 %ztb, %ztc\n  \
-                         %ztl = and i64 %zto, {}\n  \
-                         %ztd = icmp eq i64 %ztl, 0\n  \
                          %ztr = icmp uge i64 {rows}, {SHORT}\n  \
                          %ztw = icmp uge i64 {columns}, {}\n  \
                          %zts0 = add i64 %sspan, -1\n  \
                          %zts = icmp ult i64 %zts0, {}\n  \
-                         %zt0 = and i1 %ztd, %ztr\n  \
-                         %zt1 = and i1 %zt0, %ztw\n  \
+                         %zt1 = and i1 %ztr, %ztw\n  \
                          %ztiles = and i1 %zt1, %zts\n  \
                          br i1 %ztiles, label %tcall, label %zsome\n",
-                        LINE - 1,
                         TILE[0][1] * few,
                         STREAMED / size - 1
                     );
@@ -5144,9 +5138,7 @@ fn rowed(
     let step = |r: u64, t: &str, k: &str, acc: &str| {
         let at = format!("{r}{t}");
         format!(
-            "  %l{q}ai{at} = add i64 %l{q}ra{r}, {k}\n  \
-             %l{q}ab{at} = mul i64 %l{q}ai{at}, {size}\n  \
-             %l{q}ap{at} = getelementptr i8, ptr {pa}, i64 %l{q}ab{at}\n  \
+            "  %l{q}ap{at} = getelementptr {e}, ptr %l{q}rp{r}, i64 {k}\n  \
              %l{q}aa{at} = load {e}, ptr %l{q}ap{at}, align 1, !tbaa !5\n  \
              %l{q}as{at} = insertelement {v} poison, {e} %l{q}aa{at}, i64 0\n  \
              %l{q}av{at} = shufflevector {v} %l{q}as{at}, {v} poison, \
@@ -5168,7 +5160,10 @@ fn rowed(
     }
     ones += &row("r", &format!("%l{q}j"));
     for r in 0..count {
-        heads += &format!("  %l{q}ra{r} = mul i64 {across}, {r}\n");
+        heads += &format!(
+            "  %l{q}ra{r} = mul i64 {across}, {r}\n  \
+             %l{q}rp{r} = getelementptr {e}, ptr {pa}, i64 %l{q}ra{r}\n"
+        );
         let mut total = format!("%l{q}x{r}");
         for t in 0..chains {
             let acc = format!("%l{q}acc{r}t{t}");

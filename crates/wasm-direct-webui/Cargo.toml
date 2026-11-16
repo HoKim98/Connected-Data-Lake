@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "assets/*"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -16,32 +16,6 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
+# 교시: "wasm-direct-store, wasm-direct-tls, wasm-direct-webui 도 다 니놈들이 만든 것이다. 원칙을 적용하도록 처음부터 다시 작성해라."
 [features]
 default = []
-# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
-accounts = ["wasm-direct-console/oidc"]
-desktop-trace = []
-std = [
-    "wasm-direct-core/std",
-    "wasm-direct-http/std",
-    "wasm-direct-tls/std",
-]
-# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
-winget = ["wasm-direct-http/serde-urlencoded"]
-
-[dependencies]
-base64 = { workspace = true, features = ["alloc"] }
-serde = { workspace = true, features = ["alloc", "derive"] }
-serde-json = { workspace = true, features = ["alloc", "raw_value"] }
-spin = { workspace = true, features = ["mutex", "once", "spin_mutex"] }
-wasm-direct-console = { workspace = true }
-wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
-wasm-direct-fs = { workspace = true }
-wasm-direct-fs-websocket = { workspace = true }
-wasm-direct-http = { workspace = true, features = ["macros", "serde-json"] }
-wasm-direct-tls = { workspace = true }
-
-[lib]
-crate-type = ["cdylib", "rlib"]

@@ -1,0 +1,42 @@
+[package]
+name = "wasm-direct-webui"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs", "assets/*"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+accounts = []
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다."
+winget = ["wasm-direct-http/serde-urlencoded"]
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+wasm-direct-console = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-fs",
+    "macros",
+    "serde-json",
+] }
+wasm-direct-fs = { workspace = true }
+wasm-direct-http = { workspace = true, features = ["macros", "serde-json"] }
+
+[lib]
+crate-type = ["cdylib", "rlib"]

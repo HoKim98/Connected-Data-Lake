@@ -16,55 +16,8 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[lib]
-bench = false
-test = false
-
+# 교시: "wasm-direct-store, wasm-direct-tls, wasm-direct-webui 도 다 니놈들이 만든 것이다. 원칙을 적용하도록 처음부터 다시 작성해라."
 [features]
 default = []
-# Host builds: `std` links `std`, and `wasm-direct-core` hands `panic_impl`
-# and the allocator to it. The polyasm32 guest build leaves it off.
-std = [
-    "base64/std",
-    "sha2/std",
-    "wasm-direct-core/std",
-    "wasm-direct-http/std",
-]
-# The `request` work reads one JSON request from standard input and answers
-# on standard output; a cdylib build of the library carries it
-# (`cargo rustc --crate-type cdylib --features works`).
-works = [
-    "dep:serde-json",
-    "wasm-direct-core/macros",
-    "wasm-direct-core/serde-json",
-]
-
-[dependencies]
-aes-gcm = { workspace = true, features = ["aes"] }
-base64 = { workspace = true, features = ["alloc"] }
-chacha20poly1305 = { workspace = true }
-hmac = { workspace = true }
-p256 = { workspace = true, features = ["ecdh", "ecdsa", "pkcs8"] }
-p384 = { workspace = true, features = ["ecdsa", "pkcs8"] }
-rand-chacha = { workspace = true }
-rsa = { workspace = true, features = ["sha2"] }
-serde-json = { workspace = true, optional = true, features = ["alloc"] }
-sha1 = { workspace = true }
-sha2 = { workspace = true, features = ["oid"] }
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-clock",
-    "builtins-fs",
-    "builtins-pipe",
-    "builtins-socket",
-] }
-wasm-direct-http = { workspace = true }
-zeroize = { workspace = true, features = ["alloc"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-libc = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security_Cryptography"] }
+# 교시: "wasm-direct-fs std feature 는 아무 역할 없는 dummy feature 로 한다"
+std = []

@@ -2893,11 +2893,11 @@ fn test_machine_native_matrix_stream() {
 fn test_machine_native_matrix_tiles() {
     // The native code of the LLVM frontend spells a product of floats of the
     // matrix set of four rows or more over columns of four vectors of
-    // a line or more, its `b` and `c` on the bounds of lines, through its
-    // narrow and wide tiles: bands of eight, four, two and one rows, whole
-    // runs and the masked last run, near and far (`b` of 1 MiB or more, its
-    // rows one place), and each writes the bits of the fallback over values
-    // whose sums stay exact in every order.
+    // a line or more, its `b` and `c` on the bounds of lines or one element
+    // past them, through its narrow and wide tiles: bands of eight, four, two
+    // and one rows, whole runs and the masked last run, near and far (`b` of
+    // 1 MiB or more, its rows one place), and each writes the bits of the
+    // fallback over values whose sums stay exact in every order.
     use ::polyasm_plugin_matrix::{__gemm_f32, __gemm_f64, Shape};
 
     let parameters: Vec<_> = (0..7).map(|k| self::at(k, Type::I32)).collect();
@@ -2914,6 +2914,7 @@ fn test_machine_native_matrix_tiles() {
         [12, 40, 5, 5, 40, 40],
         [12, 50, 5, 5, 50, 50],
         [66, 64, 5, 5, 64, 64],
+        [15, 100, 19, 20, 100, 100],
     ];
     let words = shapes
         .iter()
@@ -2960,6 +2961,7 @@ fn test_machine_native_matrix_tiles() {
         let at = 512 + 24 * k;
         let (record, arguments) = match k {
             3 | 4 => (1, [at, 40960, 60, 45056, 250, 49152, 600]),
+            6 => (0, [at, 1024, 2700, 16388, 1999, 65540, 4223]),
             _ => (0, [at, 1024, 2700, 16384, 2000, 65536, 4224]),
         };
         machine
@@ -2973,7 +2975,8 @@ fn test_machine_native_matrix_tiles() {
                 held.map(|it| u64::from_le_bytes(it.try_into().unwrap()));
             assert!(held.eq(wider.iter().map(|it| it.to_bits())), "{k}");
         } else {
-            __gemm_f32(shape, &a, &b, &mut expected);
+            let off = usize::from(k == 6);
+            __gemm_f32(shape, &a, &b[off..], &mut expected[off..]);
             let held = memory[65536..82432].chunks(4);
             let held =
                 held.map(|it| u32::from_le_bytes(it.try_into().unwrap()));

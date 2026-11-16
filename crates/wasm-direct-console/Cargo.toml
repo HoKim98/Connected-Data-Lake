@@ -19,4 +19,18 @@ workspace = true
 # 교시: "다시 처음부터 만들어라"
 [features]
 default = []
-oidc = []
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "ring", "serde-json"] }
+wasm-direct-fs = { workspace = true }
+
+[dev-dependencies]
+# A binary that links `std` takes `panic_impl` and the allocator from it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtime"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-windows"] }

@@ -16,24 +16,6 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[lib]
-bench = false
-test = false
-
+# 교시: "wasm-direct-store, wasm-direct-tls, wasm-direct-webui 도 다 니놈들이 만든 것이다. 원칙을 적용하도록 처음부터 다시 작성해라."
 [features]
 default = []
-# Host builds: `std` links `std`, and `wasm-direct-core` hands `panic_impl`
-# and the allocator to it. The polyasm32 guest build leaves it off.
-std = ["serde-json/std", "wasm-direct-core/std", "wasm-direct-fs/std"]
-
-[dependencies]
-serde-json = { workspace = true, features = ["alloc"] }
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-clock",
-    "builtins-time",
-    "serde-json",
-] }
-wasm-direct-fs = { workspace = true }
