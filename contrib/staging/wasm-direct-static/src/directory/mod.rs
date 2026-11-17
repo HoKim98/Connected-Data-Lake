@@ -181,9 +181,9 @@ mod cases {
     fn files_of_a_directory() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_311));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_311));
         runtime.block_on(async {
-            let root = PathBuf::try_new(env!("CARGO_MANIFEST_DIR")).unwrap();
+            let root = PathBuf::try_new(".").unwrap();
             let manifest = fs::read(&root.join("Cargo.toml")).await.unwrap();
             let consts = root.join("src/directory/consts.rs");
             let consts = fs::read(&consts).await.unwrap();

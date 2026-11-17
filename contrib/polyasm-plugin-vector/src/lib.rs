@@ -1,7 +1,7 @@
 //! The vector extension instruction set of PolyASM: the 128-bit vector
 //! instructions of WebAssembly over lanes, the element-wise map, zip and
 //! reduce over binary32 and binary64 slices, and the gather of 32-bit
-//! elements through 32-bit indices.
+//! elements through 32-bit indices, into a slice or summed.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -384,6 +384,21 @@ macro_rules! vector {
             }
         }
     };
+    (@summed ($t:ty) $name:ident) => {
+        /// Answers `start` plus, wrapping, the element of `from` each index
+        /// of `indices` names, in order.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            start: $t,
+            from: &[$t],
+            indices: &[u32],
+        ) -> $t {
+            indices.iter().fold(start, |sum, &index| {
+                let at = usize::try_from(index).unwrap_or(usize::MAX);
+                sum.wrapping_add(from[at])
+            })
+        }
+    };
 }
 
 vector! {
@@ -637,6 +652,7 @@ vector! {
     ReduceF32 = reduce_f32: fold(f32);
     ReduceF64 = reduce_f64: fold(f64);
     GatherU32 = gather_u32: gather(u32);
+    GatherSumU32 = gather_sum_u32: summed(u32);
 }
 
 /// Answers in each lane `f` over the lanes of `a` and `b`.

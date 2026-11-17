@@ -1,6 +1,6 @@
 //! The math extension instruction set of PolyASM: the exponential, the
 //! softmax, the sine, the cosine and the power over binary32 and binary64
-//! values.
+//! values, and the power over the elements of slices.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -36,6 +36,7 @@ macro_rules! math {
                 ${concat(Sin, $Ty)},
                 ${concat(Cos, $Ty)},
                 ${concat(Pow, $Ty)},
+                ${concat(Powers, $Ty)},
             )+
         }
 
@@ -60,6 +61,9 @@ macro_rules! math {
                         }
                         concat!("pow_", stringify!($ty)) => {
                             Ok(Self::${concat(Pow, $Ty)})
+                        }
+                        concat!("powers_", stringify!($ty)) => {
+                            Ok(Self::${concat(Powers, $Ty)})
                         }
                     )+
                     _ => Err(()),
@@ -137,6 +141,20 @@ macro_rules! math {
                 exponent: $ty,
             ) -> $ty {
                 ::libm::$pow(base, exponent)
+            }
+
+            /// Writes into each element of `to` the element of `base` at its
+            /// place raised to the element of `exponent` at its place.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(math, ${concat(powers_, $ty)})]
+            pub extern "polyasm" fn ${concat(__powers_, $ty)}(
+                to: &mut [$ty],
+                base: &[$ty],
+                exponent: &[$ty],
+            ) {
+                for ((to, &x), &y) in to.iter_mut().zip(base).zip(exponent) {
+                    *to = ${concat(__pow_, $ty)}(x, y);
+                }
             }
         )+
     };

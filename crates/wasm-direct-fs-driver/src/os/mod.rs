@@ -1,0 +1,8 @@
+//! The os mod: the external items of the operating system that `Fuse` must
+//! use, each defined for its platform alone with its ground.
+
+cfg_select! {
+    target_os = "linux" => {
+        pub(crate) mod linux;
+    }
+}

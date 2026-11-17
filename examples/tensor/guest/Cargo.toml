@@ -24,7 +24,13 @@ default = []
 unwind = ["wasm-direct-core/unwind"]
 # The works this guest publishes. A host that links the library for its
 # kernels and names builds it without them.
-works = ["wasm-direct-core/macros"]
+works = [
+    "dep:polyasm-plugin-math",
+    "dep:polyasm-plugin-vector",
+    "wasm-direct-core/macros",
+]
 
 [dependencies]
+polyasm-plugin-math = { workspace = true, optional = true }
+polyasm-plugin-vector = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

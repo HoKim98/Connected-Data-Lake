@@ -94,10 +94,10 @@ stands as its own unit beside them.
 | `rustfmt --edition 2024 --check`                               | 0        |
 | `cargo clippy` x86_64 Linux, every target, `-D warnings`       | 0        |
 | the `query` cases, x86_64 Linux                                | 2 passed |
-| the `query` cases, x86_64 Windows 11 VM and macOS 15 VM        | 2 passed, open: the async Darwin eDMA kind of wasm-direct-core |
+| the `query` cases, x86_64 Windows 11 VM and macOS 15 VM        | 2 passed, 2 passed on edma-kqueue |
 | the lib cases with `resolver`, x86_64 Linux io_uring           | 4 passed in 10.02 s (the silent server answers `TimedOut` after 5 s, the next server answers) |
 | the lib cases with `resolver`, x86_64 Windows 11 VM edma-windows | 4 passed in 10.04 s |
-| the lib cases with `resolver`, x86_64 macOS 15 VM              | open: the async Darwin eDMA kind of wasm-direct-core |
+| the lib cases with `resolver`, x86_64 macOS 15 VM              | 4 passed in 15.00 s on edma-kqueue |
 | the lib cases at the freeze of `resolver`, x86_64 Linux io_uring and Windows 11 VM edma-windows | 4 passed in 10.01 s, 4 passed in 10.03 s |
 | `cargo clippy --lib` x86_64 Windows and macOS, `-D warnings`   | 0, 0     |
 | `cargo tree -e normal`, Linux, Windows and macOS: `spin`       | 0, 0, 0  |

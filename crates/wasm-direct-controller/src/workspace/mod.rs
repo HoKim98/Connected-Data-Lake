@@ -274,7 +274,7 @@ impl Workspace {
         };
         let body = match body {
             Ok(body) => body,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
@@ -304,7 +304,7 @@ mod cases {
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
-        RuntimeBuilder, default::TryDefault, fd::AsRawFd,
+        RuntimeBuilder, builtins, default::TryDefault, fd::AsRawFd,
         futures::future::join, serde::BytesSerialize,
     };
     use wasm_direct_dns::resolver::Resolver;
@@ -320,15 +320,19 @@ mod cases {
         consts::{INFO, TELEMETRY},
     };
 
-    /// No account answers an empty workspace; under the token of a case
-    /// account the workspace lists the one controller the case registers at
-    /// the relay, with the identity its local HTTP owner sends through
-    /// `Http::ok` as the controller does (`close` for each relay request)
-    /// and without telemetry, since that owner answers 404 with `close`
-    /// there; the case serves its two local connections to the end in
-    /// place, so the proxy in front of the relay keeps zero connections
-    /// behind its answers, and the session ends through `Relay::session`
-    /// once the workspace arrived, so every eDMA read of it completes.
+    /// No account answers an empty workspace; under the token of the case
+    /// account of this run (its subject ends with 8 random bytes drawn
+    /// through eDMA, so each parallel or consecutive run and the relay case
+    /// hold tokens of their own) the workspace lists the one controller the
+    /// case registers at the relay, with the identity its local HTTP owner
+    /// sends from a port of its own (the http and relay cases bind theirs
+    /// beside it on the parallel harness) through `Http::ok` as the
+    /// controller does (`close` for each relay request) and without
+    /// telemetry, since that owner answers 404 with `close` there; the case
+    /// serves its two local connections to the end in place, so the proxy in
+    /// front of the relay keeps zero connections behind its answers, and the
+    /// session ends through `Relay::session` once the workspace arrived, so
+    /// every eDMA read of it completes.
     #[test]
     fn workspace_of_an_account() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -341,15 +345,18 @@ mod cases {
             let trust = Trust::open().await.unwrap();
             let none = Workspace::document(&resolver, &trust, None).await;
             assert!(none.unwrap().controllers.is_empty());
+            let mut run = 0_u64.to_ne_bytes();
+            builtins::clock::fill_random(&mut run).await.unwrap();
+            let run = u64::from_ne_bytes(run);
             let user = User {
                 email: None,
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
                 name: None,
-                sub: format!("workspace-case-{key}"),
+                sub: format!("workspace-case-{key}-{run:016x}"),
                 username: None,
             };
             let router = StaticHttpRouter::<&str>::default();
-            let local = SocketAddr::from(([127, 0, 0, 1], 17_832));
+            let local = SocketAddr::from(([127, 0, 0, 1], 17_328));
             let mut server = HttpServer::bind_with_router(local, 8, router)
                 .await
                 .unwrap();
@@ -381,7 +388,7 @@ mod cases {
                 server.close().await
             };
             let document = Workspace::document(&resolver, &trust, Some(&user));
-            let relayed = Relay::session(wss, document);
+            let relayed = Relay::session(wss, local, document);
             let (served, document) = join(serving, relayed).await;
             served.unwrap();
             let document = document.unwrap().unwrap();

@@ -136,7 +136,7 @@ mod cases {
     fn identity_in_json() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_321));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_321));
         runtime.block_on(async {
             let identity = Identity::read().await.unwrap();
             let info = identity.info().clone();

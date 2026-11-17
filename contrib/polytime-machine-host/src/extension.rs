@@ -115,6 +115,8 @@ impl Function {
                 math::Name::CosF64 => call.run1(math::__cos_f64),
                 math::Name::PowF32 => call.run2(math::__pow_f32),
                 math::Name::PowF64 => call.run2(math::__pow_f64),
+                math::Name::PowersF32 => call.powers(math::__powers_f32),
+                math::Name::PowersF64 => call.powers(math::__powers_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
@@ -173,7 +175,8 @@ impl Function {
 /// with the form of its arguments: `run1` to `run3` for the arrays and the
 /// scalars, `extract` and `replace` for a lane of the vector of the lanes
 /// they name, `shuffle` for lanes of two vectors, `elements`, `pairs` and
-/// `fold` for slices, and `gather` for the elements of indices.
+/// `fold` for slices, `gather` for the elements of indices and `summed` for
+/// their sum.
 macro_rules! vector {
     ($(
         $variant:ident = $name:ident: $form:ident $(($lanes:literal))?;
@@ -409,6 +412,7 @@ vector! {
     ReduceF32 = reduce_f32: fold;
     ReduceF64 = reduce_f64: fold;
     GatherU32 = gather_u32: gather;
+    GatherSumU32 = gather_sum_u32: summed;
 }
 
 /// The engine of one extension record: the function it runs, the registers
@@ -556,6 +560,23 @@ impl Call<'_> {
         self.write(0, &to)
     }
 
+    /// Answers `f` of the value of parameter 0 and the slices of parameters
+    /// 1 and 3, or traps where an index of parameter 3 passes the slice of
+    /// parameter 1.
+    fn summed(
+        &mut self,
+        f: extern "polyasm" fn(u32, &[u32], &[u32]) -> u32,
+    ) -> Result<()> {
+        let (from, indices): (Vec<u32>, Vec<u32>) =
+            (self.slice(1)?, self.slice(3)?);
+        let count = from.len().to_u64();
+        let past = indices.iter().find(|&&it| u64::from(it) >= count);
+        if let Some(&index) = past {
+            bail!(Interrupted, "index {index} passes the {count} elements")
+        }
+        f(Passed::take(self, 0)?, &from, &indices).give(self)
+    }
+
     /// Answers `f` of the value of parameter 0 and the bytes of parameters 1
     /// and 2.
     fn crc(&mut self, f: extern "polyasm" fn(u32, &[u8]) -> u32) -> Result<()> {
@@ -569,6 +590,17 @@ impl Call<'_> {
     ) -> Result<()> {
         let (mut to, from) = (self.slice(0)?, self.slice(2)?);
         f(&mut to, &from);
+        self.write(0, &to)
+    }
+
+    /// Writes into the slice of parameter 0 `f` of the slices of parameters
+    /// 2 and 4.
+    fn powers<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(&mut [T], &[T], &[T]),
+    ) -> Result<()> {
+        let (mut to, a, b) = (self.slice(0)?, self.slice(2)?, self.slice(4)?);
+        f(&mut to, &a, &b);
         self.write(0, &to)
     }
 

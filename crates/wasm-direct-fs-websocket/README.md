@@ -21,6 +21,7 @@ Each mod exposes one struct:
 | --------- | --------- | ----------------------------------------------------------- |
 | `command` | `Command` | One file command: the NVMe submission entry, its path and its data in one binary message |
 | `completion` | `Completion` | The completion of one file command: the NVMe completion entry and its data in one binary message |
+| `controller` | `Controller` | The controller side of a mount: each command answered through the eDMA file works of wasm-direct-core, its completion appended to one binary message |
 | `record`  | `Record`  | One file or directory: the metadata of wasm-direct-core and its name, the data of a stat and of a listing |
 
 `Command::new(opcode, cid, path, offset, length, data)` writes the NVMe
@@ -56,6 +57,21 @@ the data and answers the data after it. The completion of a stat carries one
 record with an empty name, and the completion of a listing carries one
 record per entry, one after another, so a mount lists a directory with the
 metadata of every entry in one exchange.
+
+`Controller::answer(message, completion)` answers one command message the
+way an NVMe controller answers an entry of its submission queue: it decodes
+the `Command`, runs its work through the eDMA file works of wasm-direct-core
+(`File::create`, `File::open` with `read_buf`, `write_to` and `flush`,
+`builtins::fs::mkdir`, `rename`, `rmdir`, `unlink` and `statx`, and the
+`listdir` stream with one `statx` per entry) and appends the `Completion`
+with its data. A read appends the bytes of the file straight after the
+entry, a failed work leaves its fault alone, and a message out of form
+answers its error with nothing appended, so the side that serves the mount
+ends the connection. `RESIZE` sets the size of the file through the one os
+item of its platform (ftruncate(2) on Linux and macOS,
+`SetFileInformationByHandle` with `FileEndOfFileInfo` on Windows) on the
+descriptor of `File::open`, since wasm-direct-core holds no work that sets
+the size of a file; a size past `i64::MAX` answers `InvalidInput`.
 
 The ten commands take the opcode of the NVMe command of the same purpose
 where one exists, and four opcodes of their own above `CustomCommandBase`,
@@ -95,19 +111,22 @@ command share one form on the wire.
 | the `zerocopy` re-export (`FromBytes::read_from_prefix`, `IntoBytes::as_bytes`) | the entry as the 64 bytes at the head of a message |
 | `error::bail` and `result::Result`                             | every fault of a message with its kind           |
 | `RuntimeBuilder::try_default` and the eDMA backend of each platform | the case binary on the shipped runtime      |
+| `fs::File::open` with `FileOptions`, `read_buf`, `write_to`, `flush` and `close`; `builtins::fs` (`mkdir`, `rename`, `rmdir`, `unlink`, `statx`) and the `listdir` stream | the work of every command of a mount |
+| `fd::AsRawFd` of `fs::File`, the Windows descriptor as the bits of its `HANDLE` | the descriptor the os item of `RESIZE` sets the size of |
 
 ## Principles kept
 
 - `#![no_std]` with `alloc`; zero `std` paths, zero locks, zero atomics.
-- One dependency, `wasm-direct-core`, with its feature `alloc`; the cases add
+- One dependency, `wasm-direct-core`, with its features `alloc`,
+  `builtins-fs` and `builtins-pipe`; the cases add
   `foreign-lang-items` and `runtime` with the eDMA backend each target ships
   (`edma-io-uring` on Linux, `edma-windows` on Windows), since the case
   binary links `std` beneath its harness; the macOS cases run on the async
   Darwin eDMA kind of wasm-direct-core.
 - Every literal stands in the `consts.rs` of its mod; the opcodes of the
   NVMe commands come from wasm-direct-core by name.
-- `command`, `completion` and `record` hold no task, timer or poll, so the
-  crate spends zero CPU at rest.
+- `command`, `completion`, `controller` and `record` hold no task, timer or
+  poll, so the crate spends zero CPU at rest.
 - Each mod stands frozen after its review: its files and its directory carry
   zero write bits.
 
@@ -117,9 +136,9 @@ command share one form on the wire.
 | -------------------------------------------------------------- | -------- |
 | `rustfmt --edition 2024 --check`                               | 0        |
 | `cargo clippy` x86_64 Linux, every target, `-D warnings`       | 0        |
-| the lib cases, x86_64 Linux io_uring                           | 8 passed |
-| the lib cases, x86_64 Windows 11 VM edma-windows               | 8 passed |
-| the lib cases, x86_64 macOS 15 VM                              | open: the async Darwin eDMA kind of wasm-direct-core |
+| the lib cases, x86_64 Linux io_uring                           | 9 passed |
+| the lib cases, x86_64 Windows 11 VM edma-windows               | 9 passed |
+| the lib cases, x86_64 macOS 15 VM                              | 9 passed on edma-kqueue |
 | `cargo clippy --lib` x86_64 Windows and macOS, `-D warnings`   | 0, 0     |
 | `cargo tree -e normal`, Linux, Windows and macOS: `spin`       | 0, 0, 0  |
 
@@ -160,3 +179,17 @@ command share one form on the wire.
 - Both mods hold zero platform code: the layout follows `repr(C)` of the
   wasm-direct-core entries and the byte order of the machine, the same on
   x86_64 Linux, Windows and macOS and on aarch64.
+- `controller`: every command opens what it works on and closes it through
+  `close` on every path, so zero descriptors stay to a drop; a failed work
+  answers the fault of its kind with zero data, an absent path `NotFound`
+  from its open. `RESIZE` cuts a file and extends it with zeros on the
+  descriptor of a write open, and a size past `i64::MAX` answers
+  `InvalidInput` (ftruncate answers `EINVAL`, SetFileInformationByHandle
+  zero). Its one user, the mount route of the controller, hands each binary
+  message to `Controller::answer` and sends back the completion it appends.
+- `os`: one item for each platform, each with its order, the routes of
+  wasm-direct-core it measured and their numbers above it: a start of
+  truncate(1) or fsutil costs a process start for each resize (1,560 us on
+  Linux, 5,000 us on macOS, 21,988 us on Windows), and the rewrite of the
+  kept head carries the whole head through memory (96,974 us and 32 MiB for
+  64 MiB set to 32 MiB on Linux), against 28 us for the call on Linux.

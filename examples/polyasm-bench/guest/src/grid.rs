@@ -16,13 +16,16 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
+use polyasm_plugin_cipher as cipher;
+use polyasm_plugin_matrix as matrix;
+use polyasm_plugin_memory as memory;
+use polyasm_plugin_vector as vector;
 use regex::bytes::Regex;
-use wasm_direct_core::{export, primitive::ShortPrimitive, result::Result};
+use wasm_direct_core::{export, result::Result};
 
 use crate::consts::{
-    ALIGN, CRC_TABLE, DOT_LEFT_PERIOD, DOT_RIGHT_PERIOD, GATHER_MULTIPLIER,
-    GATHER_OFFSET, GATHER_START, GATHER_STRIDE, HAYSTACK_LINE, PATTERN, REPEAT,
-    SEED,
+    ALIGN, DOT_LEFT_PERIOD, DOT_RIGHT_PERIOD, GATHER_MULTIPLIER, GATHER_OFFSET,
+    GATHER_START, GATHER_STRIDE, HAYSTACK_LINE, PATTERN, REPEAT, SEED,
 };
 
 /// The word every arriving value joins.
@@ -105,21 +108,24 @@ fn word(index: usize) -> u32 {
     u32::from_le_bytes([a, b, c, d])
 }
 
-/// Copies `bytes` bytes `times` times from the first block to the second,
-/// `skew` bytes past their boundaries, and answers the last byte copied.
+/// Copies `bytes` bytes `times` times from the first block to the second
+/// through the copy of the memory set, `skew` bytes past their boundaries,
+/// and answers the last byte copied.
 fn copy(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let (from, to) = (row.block(0, bytes, byte), row.block(1, bytes, |_| 0));
     // SAFETY: two blocks of this row, each built for `bytes` bytes.
     let (from, to) =
         unsafe { (view(from, skew, bytes), view(to, skew, bytes)) };
     for _ in 0..times {
-        to.copy_from_slice(from);
+        // SAFETY: two regions of `bytes` bytes each, in two blocks apart.
+        unsafe { memory::__copy(to.as_mut_ptr(), from.as_ptr(), bytes) };
     }
     to.last().copied().map_or(0, u64::from)
 }
 
-/// Compares `bytes` equal bytes of two blocks `times` times, `skew` bytes
-/// past their boundaries, and answers how many compares found them equal.
+/// Compares `bytes` equal bytes of two blocks `times` times through the
+/// comparison of the memory set, `skew` bytes past their boundaries, and
+/// answers how many compares found them equal.
 fn compare(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let (left, right) = (row.block(0, bytes, byte), row.block(1, bytes, byte));
     // SAFETY: two blocks of this row, each built for `bytes` bytes.
@@ -128,7 +134,11 @@ fn compare(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let (mut drift, mut equal) = (0, 0);
     for _ in 0..times {
         let at = skew + drift;
-        let same = left[at..][..bytes] == right[at..][..bytes];
+        let (left, right) = (&left[at..][..bytes], &right[at..][..bytes]);
+        // SAFETY: two regions of `bytes` bytes each.
+        let order =
+            unsafe { memory::__compare(left.as_ptr(), right.as_ptr(), bytes) };
+        let same = order == 0;
         drift = usize::from(!same);
         equal += usize::from(same);
     }
@@ -136,41 +146,38 @@ fn compare(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
 }
 
 /// Answers CRC-32/ISO-HDLC of `bytes` bytes `skew` bytes past the boundary
-/// of a byte block, read `times` times in a row.
+/// of a byte block, read `times` times in a row through the CRC-32 of the
+/// cipher set.
 fn crc(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
     // SAFETY: a block of this row built for `bytes` bytes.
     let input = unsafe { view(row.block(0, bytes, byte), skew, bytes) };
     let mut crc = u32::MAX;
     for _ in 0..times {
-        for &byte in input.iter() {
-            let [low, ..] = crc.to_le_bytes();
-            crc = CRC_TABLE[usize::from(low ^ byte)] ^ (crc >> 8);
-        }
+        crc = cipher::__crc32(crc, input);
     }
     u64::from(!crc)
 }
 
 /// Answers the binary64 dot product of `count` elements `skew` elements
-/// past the boundaries of two periodic blocks, summed `times` times in a row.
+/// past the boundaries of two periodic blocks, summed `times` times in a row
+/// through the dot product of the matrix set; each product and each sum is
+/// exact in binary64, so the order of the sums leaves the answer as it is.
 fn dot(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let left = row.block(0, count, |i| periodic(i, DOT_LEFT_PERIOD));
     let right = row.block(1, count, |i| periodic(i, DOT_RIGHT_PERIOD));
     // SAFETY: two blocks of this row, each built for `count` elements.
     let (left, right) =
         unsafe { (view(left, skew, count), view(right, skew, count)) };
-    let pairs = left.iter().zip(right.iter());
     let mut sum = 0.0;
     for _ in 0..times {
-        for (&left, &right) in pairs.clone() {
-            sum += left * right;
-        }
+        sum += matrix::__dot_f64(left, right);
     }
     sum.to_bits()
 }
 
 /// Answers the wrapping sum of `count` values gathered through the stride
 /// permutation of `count`, `skew` elements past the block boundaries, summed
-/// `times` times in a row.
+/// `times` times in a row through the summed gather of the vector set.
 fn gather(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let values = row.block(0, count, |i| {
         word(i)
@@ -187,9 +194,7 @@ fn gather(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
         unsafe { (view(values, skew, count), view(indices, skew, count)) };
     let mut sum = 0_u32;
     for _ in 0..times {
-        for &index in indices.iter() {
-            sum = sum.wrapping_add(values[index.to_usize()]);
-        }
+        sum = vector::__gather_sum_u32(sum, values, indices);
     }
     u64::from(sum)
 }

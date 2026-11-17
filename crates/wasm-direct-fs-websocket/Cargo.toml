@@ -21,7 +21,7 @@ workspace = true
 default = []
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "builtins-pipe"] }
 
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.
@@ -29,6 +29,9 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtim
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-windows"] }

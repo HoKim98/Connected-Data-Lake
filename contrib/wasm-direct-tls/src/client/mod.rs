@@ -551,7 +551,7 @@ mod cases {
     fn connections_of_a_server() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_302));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_302));
         runtime.block_on(async {
             let listener = socket::bind_tcp(address).await.unwrap();
             let listener = listener.into_raw_fd();

@@ -1,7 +1,7 @@
 use ::polyasm_plugin_math::{
     __cos_f32, __cos_f64, __exp_f32, __exp_f64, __pow_f32, __pow_f64,
-    __sin_f32, __sin_f64, __softmax_f32, __softmax_f64, Name,
-    consts::NAMESPACE,
+    __powers_f32, __powers_f64, __sin_f32, __sin_f64, __softmax_f32,
+    __softmax_f64, Name, consts::NAMESPACE,
 };
 
 #[test]
@@ -88,6 +88,23 @@ fn test_math_pow() {
 }
 
 #[test]
+fn test_math_powers() {
+    // The power over slices writes the power of each element of the base at
+    // its place over the elements both slices hold.
+    let base: [f32; 5] = [0.0, 1.5, 2.0, 0.25, 9.0];
+    let exponent: [f32; 4] = [0.0, -2.25, 3.0, 0.5];
+    let mut to = [7.0_f32; 5];
+    __powers_f32(&mut to, &base, &exponent);
+    let powers: [f32; 4] =
+        core::array::from_fn(|k| __pow_f32(base[k], exponent[k]));
+    assert_eq!(to[..4], powers);
+    assert_eq!(to[4], 7.0);
+    let mut to = [0.0_f64; 3];
+    __powers_f64(&mut to, &[2.0, 3.0, 0.0], &[10.0, 0.5, 0.0]);
+    assert_eq!(to, [1024.0, __pow_f64(3.0, 0.5), 1.0]);
+}
+
+#[test]
 fn test_math_name() {
     let names = [
         ("exp_f32", Name::ExpF32),
@@ -100,6 +117,8 @@ fn test_math_name() {
         ("cos_f64", Name::CosF64),
         ("pow_f32", Name::PowF32),
         ("pow_f64", Name::PowF64),
+        ("powers_f32", Name::PowersF32),
+        ("powers_f64", Name::PowersF64),
     ];
     for (name, function) in names {
         assert_eq!(name.parse(), Ok(function));

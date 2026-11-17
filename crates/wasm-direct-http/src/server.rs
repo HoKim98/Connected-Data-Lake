@@ -229,6 +229,23 @@ where
             return HttpResponse { _private: () };
         }
 
+        // Commit
+        if let Ok(builder) = self.response(Self::status_of(&error)).await
+            && let Err(error) = builder.send().await
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to send an error response: {error}"
+            );
+        }
+
+        // Complete
+        HttpResponse { _private: () }
+    }
+
+    /// Answers the status code of the response [`Self::handle_error`]
+    /// sends for `error`.
+    #[inline]
+    pub fn status_of(error: &Error) -> u16 {
         // Infer a status code
         let status_code = match error.kind() {
             ErrorKind::AlreadyExists
@@ -277,17 +294,7 @@ where
             }
         };
 
-        // Commit
-        if let Ok(builder) = self.response(status_code.into()).await
-            && let Err(error) = builder.send().await
-        {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to send an error response: {error}"
-            );
-        }
-
-        // Complete
-        HttpResponse { _private: () }
+        status_code.into()
     }
 
     /// Returns a path.

@@ -65,6 +65,8 @@ pub(crate) const EVFILT_WRITE: i16 = -2;
 #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
 pub(crate) const EV_ADD: u16 = 0x1;
 #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EV_DELETE: u16 = 0x2;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
 pub(crate) const EV_ONESHOT: u16 = 0x10;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const F_GETPIPE_SZ: i32 = 1032;
@@ -207,6 +209,8 @@ pub(crate) const S_IFMT: cfg_select! {
 pub(crate) const SFD_CLOEXEC: i32 = 0x8_0000;
 #[cfg(target_os = "linux")]
 pub(crate) const SFD_NONBLOCK: i32 = 2048;
+#[cfg(unix)]
+pub(crate) const SHUT_RDWR: i32 = 2;
 #[cfg(target_os = "linux")]
 pub(crate) const SIG_BLOCK: i32 = 0;
 #[cfg(target_os = "linux")]
@@ -373,6 +377,7 @@ const _: () = const {
     assert!(RLIMIT_STACK == ::libc::RLIMIT_STACK);
     assert!(S_IFDIR == ::libc::S_IFDIR);
     assert!(S_IFMT == ::libc::S_IFMT);
+    assert!(SHUT_RDWR == ::libc::SHUT_RDWR);
     assert!(SO_KEEPALIVE == ::libc::SO_KEEPALIVE);
     assert!(SO_RCVBUF == ::libc::SO_RCVBUF);
     assert!(SO_REUSEADDR == ::libc::SO_REUSEADDR);
@@ -478,6 +483,7 @@ const _: () = const {
     assert!(EVFILT_TIMER == ::libc::EVFILT_TIMER);
     assert!(EVFILT_WRITE == ::libc::EVFILT_WRITE);
     assert!(EV_ADD == ::libc::EV_ADD);
+    assert!(EV_DELETE == ::libc::EV_DELETE);
     assert!(EV_ONESHOT == ::libc::EV_ONESHOT);
     assert!(NOTE_NSECONDS == ::libc::NOTE_NSECONDS);
 };

@@ -87,7 +87,7 @@ mod cases {
             document,
             installation,
             releases: String::new(),
-            root: String::from(env!("CARGO_MANIFEST_DIR")),
+            root: String::from("."),
             symbols: String::new(),
             winget: String::new(),
         };
@@ -111,9 +111,9 @@ mod cases {
     fn sites_of_deployments() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_312));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_312));
         runtime.block_on(async {
-            let root = PathBuf::try_new(env!("CARGO_MANIFEST_DIR")).unwrap();
+            let root = PathBuf::try_new(".").unwrap();
             let manifest = fs::read(&root.join("Cargo.toml")).await;
             let lib = fs::read(&root.join("src/lib.rs")).await.unwrap();
             let router = StaticHttpRouter::<()>::default();

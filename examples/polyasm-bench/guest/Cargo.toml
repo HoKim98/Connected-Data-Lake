@@ -25,6 +25,7 @@ default = ["export"]
 # and kernels builds it without the works, which import the host interface
 # the benchmarker supplies.
 export = [
+    "dep:polyasm-plugin-memory",
     "dep:regex",
     "wasm-direct-core/alloc",
     "wasm-direct-core/builtins-time",
@@ -34,5 +35,9 @@ export = [
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
+polyasm-plugin-cipher = { workspace = true }
+polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-memory = { workspace = true, optional = true }
+polyasm-plugin-vector = { workspace = true }
 regex = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true }

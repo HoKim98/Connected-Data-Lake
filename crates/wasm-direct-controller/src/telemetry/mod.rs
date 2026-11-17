@@ -38,7 +38,7 @@ impl Telemetry {
     async fn send(handle: HttpHandle) -> Result<HttpResponse> {
         let body = match Self::sample().await {
             Ok(body) => body,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
@@ -109,7 +109,7 @@ mod cases {
     fn telemetry_in_json() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_322));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_322));
         runtime.block_on(async {
             let start = builtins::clock::wall_clock_now().await.unwrap();
             let router = StaticHttpRouter::<()>::default();

@@ -44,7 +44,10 @@ use wasm_direct_core::{
     pipe::{self, Pipe2},
     result::Result,
 };
-use wasm_direct_fs::Filesystem;
+use wasm_direct_fs::{
+    filesystem::Filesystem, listing::Listing, name::Name,
+    object_path::ObjectPath, row_path::RowPath, stat::Stat,
+};
 
 use crate::watcher::module_type;
 
@@ -110,7 +113,7 @@ struct Served {
 
 /// The deployments one gateway serves.
 pub(crate) struct Deployer {
-    fs: Filesystem,
+    root: String,
     directory: String,
     address: SocketAddr,
     served: BTreeMap<String, Served>,
@@ -133,12 +136,9 @@ impl Builder {
         let Some(root) = fs_root else { return Ok(None) };
         std::fs::create_dir_all(&root)?;
         let root = root.canonicalize()?;
-        // The runtime, the compiler and the AOT lane of this process keep
-        // their artifacts, telemetry and tuning in this root as well.
-        let store = ::wasm_direct_fs::store::attach(
-            root.to_str().ok_or(ErrorKind::InvalidInput)?,
-        );
-        let table = PathBuf::from(store.filesystem().table_path(&deployments));
+        let store = String::from(root.to_str().ok_or(ErrorKind::InvalidInput)?);
+        let table = RowPath::new(&store, &Name::new(&deployments)?)?;
+        let table = PathBuf::from(&*table);
         std::fs::create_dir_all(&table)?;
 
         let Pipe2 { rx, tx } = builtins::pipe::pipe2(64).await?;
@@ -183,7 +183,7 @@ impl Builder {
             other => other,
         };
         let deployer = Deployer {
-            fs: store.filesystem(),
+            root: store,
             directory: deployments,
             address,
             served: BTreeMap::new(),
@@ -194,27 +194,28 @@ impl Builder {
 
 /// Every record name below `directory`, depth first.
 async fn names(
-    fs: &Filesystem,
+    root: &str,
     directory: &str,
     prefix: &str,
     out: &mut Vec<String>,
 ) {
-    let Ok(entries) = fs.list(directory).await else {
+    let Ok(listing) = Listing::of(root, directory).await else {
         return;
     };
-    for entry in entries {
-        let Some(name) = entry.get("name").and_then(Value::as_str) else {
-            continue;
-        };
-        let leaf = name.rsplit('/').next().unwrap_or(name);
+    for (leaf, is_directory) in listing.entries() {
         let relative = if prefix.is_empty() {
             String::from(leaf)
         } else {
             format!("{prefix}/{leaf}")
         };
-        if entry.get("directory").and_then(Value::as_bool) == Some(true) {
-            Box::pin(names(fs, &format!("{directory}/{leaf}"), &relative, out))
-                .await;
+        if is_directory {
+            Box::pin(names(
+                root,
+                &format!("{directory}/{leaf}"),
+                &relative,
+                out,
+            ))
+            .await;
         } else {
             out.push(relative);
         }
@@ -309,25 +310,20 @@ fn replay(
 impl Deployer {
     /// The host path of the object behind the fs file `name`.
     async fn object(&self, name: &str) -> Result<PathBuf> {
-        let stat = self.fs.stat(name).await?;
-        match self.fs.object_path(&stat.object) {
-            Some(path) => Ok(PathBuf::from(path)),
-            None => ::wasm_direct_core::error::bail!(
-                NotFound,
-                "{name} lives in its table row, apart from objects",
-            ),
-        }
+        let stat = Stat::of(&self.root, name).await?;
+        let path = ObjectPath::new(&self.root, stat.key())?.object()?;
+        Ok(PathBuf::from(&**path))
     }
 
     /// The request envelopes recorded for `name`.
     async fn recorded(&self, name: &str) -> Vec<(String, String, Vec<u8>)> {
         let mut found = Vec::new();
-        names(&self.fs, &format!("requests/{name}"), "", &mut found).await;
+        names(&self.root, &format!("requests/{name}"), "", &mut found).await;
         found.sort();
+        let fs = Filesystem::new(&self.root);
         let mut envelopes = Vec::new();
         for file in found {
-            let Ok(bytes) =
-                self.fs.read(&format!("requests/{name}/{file}")).await
+            let Ok(bytes) = fs.read(&format!("requests/{name}/{file}")).await
             else {
                 continue;
             };
@@ -365,7 +361,7 @@ impl Deployer {
         Fut: Future<Output = Result<()>>,
     {
         let mut current = Vec::new();
-        names(&self.fs, &self.directory, "", &mut current).await;
+        names(&self.root, &self.directory, "", &mut current).await;
         let gone: Vec<String> = self
             .served
             .keys()
@@ -382,13 +378,13 @@ impl Deployer {
         }
         for name in current {
             let file = format!("{}/{name}", self.directory);
-            let Ok(stat) = self.fs.stat(&file).await else {
+            let Ok(stat) = Stat::of(&self.root, &file).await else {
                 continue;
             };
             if self
                 .served
                 .get(&name)
-                .is_some_and(|served| served.record == stat.object)
+                .is_some_and(|served| served.record == stat.key())
             {
                 continue;
             }
@@ -400,7 +396,7 @@ impl Deployer {
                     self.served.insert(
                         name.clone(),
                         Served {
-                            record: stat.object,
+                            record: stat.key().into(),
                             key,
                         },
                     );
@@ -441,7 +437,8 @@ impl Deployer {
         ) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        let record: Value = serde_json::from_slice(&self.fs.read(file).await?)?;
+        let record = Filesystem::new(&self.root).read(file).await?;
+        let record: Value = serde_json::from_slice(&record)?;
         let module = record
             .get("module")
             .and_then(Value::as_str)

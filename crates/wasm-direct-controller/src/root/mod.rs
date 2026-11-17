@@ -47,6 +47,14 @@ impl Root {
     pub async fn run(&self) -> Result<()> {
         self.queue.rx.next().await?
     }
+
+    // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+    /// Closes both ends of the pipe through one eDMA work each, so the root
+    /// owner ends with zero descriptors of its own left to a drop.
+    pub async fn close(self) -> Result<()> {
+        let closed = self.queue.rx.close().await;
+        closed.and(self.queue.tx.close().await)
+    }
 }
 
 #[cfg(test)]
@@ -70,6 +78,7 @@ mod cases {
             let (outcome, sent) = join(root.run(), tx.send(Ok(()))).await;
             sent.unwrap();
             assert!(outcome.is_ok());
+            root.close().await.unwrap();
 
             let root = Root::new().await.unwrap();
             let tx = root.sender();
@@ -77,6 +86,7 @@ mod cases {
             let (outcome, sent) = join(root.run(), tx.send(failure)).await;
             sent.unwrap();
             assert_eq!(*outcome.unwrap_err().kind(), ErrorKind::TimedOut);
+            root.close().await.unwrap();
         })
     }
 }

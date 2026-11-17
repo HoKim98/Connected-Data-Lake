@@ -101,4 +101,10 @@ impl crate::builtins::socket::Socket for super::LocalTokio {
         })
         .await
     }
+
+    #[inline]
+    async fn shutdown(&self, fd: fd::RawFd) -> Result<()> {
+        super::spawn_local(crate::edma::blocking::socket::shutdown(fd))
+            .await
+    }
 }

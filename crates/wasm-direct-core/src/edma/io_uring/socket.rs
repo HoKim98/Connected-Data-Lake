@@ -360,4 +360,13 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
             .repeat(handle)
             .await
     }
+
+    #[inline]
+    async fn shutdown(&self, fd: fd::RawFd) -> Result<()> {
+        let fd = types::Fd(crate::fd::validate(fd)?);
+        let entry = opcode::Shutdown::new(fd, consts::SHUT_RDWR).build();
+        let ret = super::try_block_on(entry).await?;
+        debug_assert_eq!(ret, 0); // SUCCESS
+        Ok(())
+    }
 }

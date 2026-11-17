@@ -118,7 +118,7 @@ mod cases {
     fn deleted_files() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.deletes");
+        let root = ".deletes";
         let (deleter, writer) = (Deleter::new(root), Writer::new(root));
         runtime.block_on(async {
             for name in ["lake", "lake/orders", "lake/x/y", "manifest.json"] {

@@ -70,9 +70,10 @@ pub(super) const OK: u16 = 200;
 /// CORS protocol), and the value of `vary` that names it.
 pub(super) const ORIGIN: &str = "origin";
 
-/// The stops the pipe of the owner holds at once: the one stop the root
-/// owner hands it.
-pub(super) const STOPS: i32 = 1;
+/// The orders the pipe of the owner holds at once: the end of each
+/// connection and the two stops of the root owner (the worker pipe of
+/// wasm-direct-core `thread::pool` holds 64 signals).
+pub(super) const QUEUE: i32 = 64;
 
 /// The value of `access-control-allow-private-network` that allows it.
 pub(super) const TRUE: &str = "true";

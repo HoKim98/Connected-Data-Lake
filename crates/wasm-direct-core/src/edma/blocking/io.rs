@@ -81,6 +81,8 @@ impl AsyncPipeBuilder {
             handle,
             output: PhantomData,
             state: options,
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            waker: None,
         }
     }
 }
@@ -91,6 +93,23 @@ pub(super) struct AsyncPipe<F, FR> {
     handle: F,
     output: PhantomData<FR>,
     state: AsyncPipeState,
+    /// The waker a kqueue module of this local thread holds for the
+    /// readiness of the descriptor, past the asyncify of one poll.
+    #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+    waker: Option<::core::task::Waker>,
+}
+
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+impl<F, FR> Drop for AsyncPipe<F, FR> {
+    #[inline]
+    fn drop(&mut self) {
+        // Forget the wait of a work that ends before the descriptor is ready
+        if let (Some(waker), Some((fd, events))) =
+            (self.waker.take(), self.asyncify.readiness_of())
+        {
+            crate::edma::kqueue::forget_readiness(fd, events, &waker);
+        }
+    }
 }
 
 impl<F, FR> Future for AsyncPipe<F, FR>
@@ -111,12 +130,20 @@ where
             panic!("double poll")
         }
 
+        // Hold the waker of a readiness wait past the asyncify of this poll
+        #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+        {
+            self.waker = Some(cx.waker().clone());
+        }
+
         // Asyncify
         let handle = || (self.handle)(&self.state);
         let mut asyncify = self.asyncify.repeat(handle);
 
         // Call
         let poll = Pin::new(&mut asyncify).poll(cx);
+        #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+        let _ = asyncify.take_waker();
         let progress = match poll {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Ok(progress)) => progress,

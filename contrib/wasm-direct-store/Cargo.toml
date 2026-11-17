@@ -21,7 +21,7 @@ workspace = true
 default = []
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "clap-derive"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs"] }
 wasm-direct-fs = { workspace = true }
 
 [dev-dependencies]
@@ -30,6 +30,9 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtim
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-windows"] }

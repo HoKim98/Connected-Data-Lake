@@ -86,7 +86,7 @@ mod cases {
         }
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let home = concat!(env!("CARGO_MANIFEST_DIR"), "/.cases");
+        let home = ".cases";
         let root = DefaultRoot::new(None, Some(home)).unwrap();
         runtime.block_on(async {
             for _ in 0..2 {

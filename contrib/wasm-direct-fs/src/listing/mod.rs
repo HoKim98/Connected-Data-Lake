@@ -104,7 +104,7 @@ mod cases {
     fn entries_of_directories() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.lists");
+        let root = ".lists";
         let writer = Writer::new(root);
         runtime.block_on(async {
             for name in ["b", "a/c", ".d.parquet"] {

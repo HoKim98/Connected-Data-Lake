@@ -9,6 +9,8 @@ use alloc::format;
 use wasm_direct_controller::account::Account;
 #[cfg(feature = "filesystem")]
 use wasm_direct_controller::filesystem::Filesystem;
+#[cfg(feature = "mount")]
+use wasm_direct_controller::mount::Mount;
 #[cfg(feature = "relay")]
 use wasm_direct_controller::relay::Relay;
 #[cfg(feature = "share")]
@@ -22,7 +24,7 @@ use wasm_direct_controller::{
 use wasm_direct_controller::{
     http::Http, identity::Identity, stop::Stop, telemetry::Telemetry,
 };
-#[cfg(any(feature = "account", feature = "share"))]
+#[cfg(any(feature = "account", feature = "mount", feature = "share"))]
 use wasm_direct_core::future::spawn_local;
 #[cfg(feature = "http")]
 use wasm_direct_core::futures::future::OptionFuture;
@@ -49,6 +51,10 @@ async fn main() -> Result<()> {
                 _ => command,
             };
             let command = cfg_select! {
+                feature = "mount" => Mount::switch(command),
+                _ => command,
+            };
+            let command = cfg_select! {
                 feature = "relay" => Relay::switch(command),
                 _ => command,
             };
@@ -67,19 +73,42 @@ async fn main() -> Result<()> {
     let settings = Settings::load(&args.settings).await?;
     let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     let ended = async move {
+        let root = Root::new().await?;
         let outcome = async {
-            let root = Root::new().await?;
             cfg_select! {
                 feature = "http" => {
                     let mut http = Http::bind(&switches).await?;
+                    // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
+                    let mount = cfg_select! {
+                        feature = "mount" => Mount::open(&switches).await?,
+                        _ => None::<()>,
+                    };
                     if let Some(http) = &mut http {
                         Identity::read().await?.register(http);
                         Stop::register(http, root.sender());
                         Telemetry::register(http);
+                        // 교시: "내가 보는 화면에선 모든 기능이 정상
+                        // 작동하고, 모두 즉각 반응하고"
                         cfg_select! {
-                            feature = "filesystem" => {
-                                Filesystem::register(http, &switches);
-                            }
+                            feature = "filesystem" => cfg_select! {
+                                feature = "mount" => match &mount {
+                                    Some(mount) => Filesystem::register(
+                                        http,
+                                        &switches,
+                                        mount.reach(),
+                                    ),
+                                    None => Filesystem::register(
+                                        http,
+                                        &switches,
+                                        async |path| Ok(path),
+                                    ),
+                                },
+                                _ => Filesystem::register(
+                                    http,
+                                    &switches,
+                                    async |path| Ok(path),
+                                ),
+                            },
                             _ => {}
                         }
                     }
@@ -188,23 +217,53 @@ async fn main() -> Result<()> {
                             )>
                         }
                     };
+                    let mounted = cfg_select! {
+                        feature = "mount" => mount.map(|mount| {
+                            if let Some(http) = &mut http {
+                                mount.register(http);
+                            }
+                            let stop = mount.stop();
+                            (stop, spawn_local(mount.run(root.sender())))
+                        }),
+                        _ => mount.map(|()| {
+                            (
+                                ::core::future::ready(Ok(())),
+                                ::core::future::ready(Ok(())),
+                            )
+                        }),
+                    };
                     let stop = http.as_ref().map(Http::stop);
                     let served = http.map(|http| http.run(root.sender()));
                     let served = OptionFuture::from(served);
                     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+                    // The first stop of the local HTTP owner closes its
+                    // listening socket, so the subsystem owners end with
+                    // zero new connections; each mount takes its closing
+                    // frame beside the end of the other owners, and the
+                    // second stop shuts down every connection still live,
+                    // the one of a mount whose client keeps it against the
+                    // closing frame among them.
                     let rooted = async {
                         let outcome = root.run().await;
-                        match stop {
-                            Some(stop) => outcome.and(stop.send(Ok(())).await),
+                        let outcome = match &stop {
+                            Some(stop) => outcome.and(stop.send(None).await),
                             None => outcome,
-                        }
+                        };
+                        let ended = async {
+                            let ended = end(owned).await;
+                            let ended = ended.and(end(relayed).await);
+                            let ended = ended.and(end(shared).await);
+                            let ended = ended.and(end(workspaced).await);
+                            match &stop {
+                                Some(stop) => ended.and(stop.send(None).await),
+                                None => ended,
+                            }
+                        };
+                        let (mounted, ended) = join(end(mounted), ended).await;
+                        outcome.and(ended).and(mounted)
                     };
                     let (outcome, served) = join(rooted, served).await;
-                    let ended = end(owned).await;
-                    let ended = ended.and(end(relayed).await);
-                    let ended = ended.and(end(shared).await);
-                    let ended = ended.and(end(workspaced).await);
-                    outcome.and(served.unwrap_or(Ok(()))).and(ended)
+                    outcome.and(served.unwrap_or(Ok(())))
                 }
                 _ => {
                     drop(switches);
@@ -212,7 +271,7 @@ async fn main() -> Result<()> {
                 }
             }
         };
-        let outcome = outcome.await;
+        let outcome = outcome.await.and(root.close().await);
         if let Err(error) = &outcome {
             tx.send(format!("{error}")).await?;
         }

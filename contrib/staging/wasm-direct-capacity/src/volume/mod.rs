@@ -9,14 +9,19 @@ use wasm_direct_core::result::Result;
 // 교시: "내 Windows PC 에서 브라우저로 console 에 접속하면 로컬/원격의 모든
 // 등록된 디스크를 드라이브 문자 형태로 마운트할 수 있어야 한다." and
 // "인지가능한 모든 리소스를 등록해야 하므로, 클러스터 등록이나 파일시스템 등록,
-// 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
-/// One volume of the machine a program runs on: the name of its device, the
-/// directory it stands at, and its total and free bytes. The volumes are the
-/// mounts of devices on Linux, one per device, the local volumes the system
-/// shows on macOS, and the drives of fixed disks on Windows.
+// 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다." and
+// "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는 경우 그
+// 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한 물리적
+// 값들을 활용해 재현가능한 UUID 를 사용하라."
+/// One volume of the machine a program runs on: the identity of its file
+/// system, the name of its device, the directory it stands at, and its total
+/// and free bytes. The volumes are the mounts of devices with an identity on
+/// Linux, one per device, the local volumes the system shows on macOS, and
+/// the drives of fixed disks on Windows.
 #[derive(Clone, Debug)]
 pub struct Volume {
     available: u64,
+    id: u128,
     mount_point: String,
     name: String,
     total: u64,
@@ -31,6 +36,14 @@ impl Volume {
     /// The bytes of the volume free for the program.
     pub const fn available(&self) -> u64 {
         self.available
+    }
+
+    /// The identity of the volume, the 128 bits of its UUID: the UUID of
+    /// its file system on Linux (a shorter serial such as that of FAT or
+    /// NTFS in its low bits) and on macOS, the GUID of its volume on
+    /// Windows.
+    pub const fn id(&self) -> u128 {
+        self.id
     }
 
     /// The directory the volume stands at, such as `/` or `C:\`.
@@ -53,10 +66,11 @@ impl Volume {
 cfg_select! {
     target_os = "linux" => {
         use wasm_direct_core::{
-            builtins::pipe,
-            error::bail,
+            builtins::{self, pipe},
+            error::{Error, ErrorKind, bail},
             fd::AsRawFd,
-            fs::{File, FileOptions},
+            fs::{File, FileOptions, FileType},
+            futures::TryStreamExt,
             path::PathBuf,
             primitive::U64Primitive,
         };
@@ -64,16 +78,18 @@ cfg_select! {
         use crate::os::linux::statfs;
 
         use self::consts::{
-            AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, MOUNTS, PAGE,
-            WORDS,
+            AVAILABLE, BLOCKS, DASH, DEVICE, ESCAPES, FIELD, FRAGMENT,
+            IDENTITIES, MOUNTS, PAGE, RADIX, WORDS,
         };
 
         impl Volume {
             /// Answers the first mount of each device in
-            /// `/proc/self/mounts` with the space statfs(2) answers for its
+            /// `/proc/self/mounts` that carries an identity in
+            /// `/dev/disk/by-uuid`, with the space statfs(2) answers for its
             /// mount point.
             async fn machine() -> Result<Vec<Self>> {
                 let mounts = Self::mounts().await?;
+                let identities = Self::identities().await?;
                 let mut volumes = Vec::<Self>::new();
                 for line in mounts.lines() {
                     let mut fields = line.split(FIELD);
@@ -84,6 +100,10 @@ cfg_select! {
                     if volumes.iter().any(|volume| volume.name == name) {
                         continue;
                     }
+                    let Some(id) = Self::identity(source, &identities).await?
+                    else {
+                        continue;
+                    };
                     let point = String::from(fields.next().unwrap_or_default());
                     let point = ESCAPES.iter().fold(point, |point, escape| {
                         point.replace(escape.0, escape.1)
@@ -101,12 +121,82 @@ cfg_select! {
                     let block = status[FRAGMENT];
                     volumes.push(Self {
                         available: status[AVAILABLE].saturating_mul(block),
+                        id,
                         mount_point: point,
                         name: String::from(name),
                         total: status[BLOCKS].saturating_mul(block),
                     });
                 }
                 Ok(volumes)
+            }
+
+            /// Answers each link of `/dev/disk/by-uuid` as the device it
+            /// names and its own name, the identity of the file system of
+            /// that device; a machine without `/dev/disk/by-uuid`, such as a
+            /// container without udev, answers zero links.
+            async fn identities() -> Result<Vec<(String, String)>> {
+                let directory = PathBuf::try_new(IDENTITIES)?;
+                let listed =
+                    match builtins::fs_stream::listdir(&directory).await {
+                        Ok(entries) => entries.try_collect().await,
+                        Err(error) => Err(error),
+                    };
+                let entries: Vec<_> = match listed {
+                    Ok(entries) => entries,
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::NotFound) =>
+                    {
+                        return Ok(Vec::new());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let mut identities = Vec::with_capacity(entries.len());
+                for entry in &entries {
+                    if !matches!(entry.ty(), FileType::Symlink) {
+                        continue;
+                    }
+                    let name = entry.name().unwrap_or_default();
+                    let name = name.to_string_lossy().into_owned();
+                    let link = directory.join(&name);
+                    let device = builtins::fs::read_link(&link).await?;
+                    let device = device.file_name().unwrap_or_default();
+                    identities.push((String::from(device), name));
+                }
+                Ok(identities)
+            }
+
+            /// Answers the 128 bits of the hexadecimal digits of the identity
+            /// of the device `source` names, the device itself or the one
+            /// its link names (`/dev/mapper/<name>`), a UUID of 32 digits as
+            /// it stands and a shorter serial (FAT, NTFS) in its low bits, or
+            /// `None` for a device without an identity, such as the loop
+            /// device of a squashfs image.
+            async fn identity(
+                source: &str,
+                identities: &[(String, String)],
+            ) -> Result<Option<u128>> {
+                let path = PathBuf::try_new(source)?;
+                let device = match builtins::fs::read_link(&path).await {
+                    Ok(target) => {
+                        String::from(target.file_name().unwrap_or_default())
+                    }
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::InvalidInput) =>
+                    {
+                        String::from(path.file_name().unwrap_or_default())
+                    }
+                    Err(error) => return Err(error),
+                };
+                let found = identities.iter().find(|(name, _)| *name == device);
+                let Some((_, identity)) = found else {
+                    return Ok(None);
+                };
+                let digits = identity.replace(DASH, "");
+                let id = u128::from_str_radix(&digits, RADIX);
+                let id = id.map_err(|error| {
+                    Error::InvalidData(format_args!("{identity:?}: {error}"))
+                })?;
+                Ok(Some(id))
             }
 
             /// Reads the whole of `/proc/self/mounts` through eDMA reads of
@@ -139,18 +229,19 @@ cfg_select! {
         use alloc::vec;
         use core::{ffi::c_int, ptr};
 
-        use wasm_direct_core::error::bail;
+        use wasm_direct_core::{error::bail, path::PathBuf};
 
-        use crate::os::macos::getfsstat;
+        use crate::os::macos::{getattrlist, getfsstat};
 
         use self::consts::{
-            AVAILABLE, BLOCKS, BROWSE, BSIZE, DEVICE, FLAGS, FROM, LOCAL, LOW,
-            NOWAIT, ON, WORDS,
+            ATTRIBUTES, AVAILABLE, BLOCKS, BROWSE, BSIZE, DEVICE, FLAGS, FROM,
+            IDENTITY, LOCAL, LOW, NOWAIT, ON, REPLY, WORDS,
         };
 
         impl Volume {
             /// Answers the local volumes that the system shows, out of every
-            /// mounted file system that getfsstat(2) answers.
+            /// mounted file system that getfsstat(2) answers, each with the
+            /// UUID of its volume that getattrlist(2) answers.
             async fn machine() -> Result<Vec<Self>> {
                 // SAFETY: a null buffer asks for the count alone.
                 let count = unsafe { getfsstat(ptr::null_mut(), 0, NOWAIT) };
@@ -178,9 +269,30 @@ cfg_select! {
                     let from = Self::text(&record[FROM])?;
                     let name = from.strip_prefix(DEVICE).unwrap_or(&from);
                     let block = record[BSIZE] & LOW;
+                    let point = Self::text(&record[ON])?;
+                    let path = PathBuf::try_new(point.as_str())?;
+                    let mut list = ATTRIBUTES;
+                    let mut reply = [0_u8; REPLY];
+                    // SAFETY: `path` ends in NUL, `list` holds a `struct
+                    // attrlist` and `reply` holds `REPLY` bytes.
+                    let stated = unsafe {
+                        getattrlist(
+                            path.as_ptr(),
+                            &mut list,
+                            reply.as_mut_ptr().cast(),
+                            REPLY,
+                            0,
+                        )
+                    };
+                    if stated != 0 {
+                        bail!(NotFound, "volume {point:?}, status {stated}");
+                    }
+                    let mut id = [0; size_of::<u128>()];
+                    id.copy_from_slice(&reply[IDENTITY]);
                     volumes.push(Self {
                         available: record[AVAILABLE].saturating_mul(block),
-                        mount_point: Self::text(&record[ON])?,
+                        id: u128::from_be_bytes(id),
+                        mount_point: point,
                         name: String::from(name),
                         total: record[BLOCKS].saturating_mul(block),
                     });
@@ -197,17 +309,30 @@ cfg_select! {
         }
     }
     windows => {
-        use wasm_direct_core::error::bail;
+        use alloc::vec;
+
+        use wasm_direct_core::{
+            error::{Error, bail},
+            primitive::ShortPrimitive,
+        };
 
         use crate::os::windows::{
             GetDiskFreeSpaceExA, GetDriveTypeA, GetLogicalDrives,
+            GetVolumeNameForVolumeMountPointA,
         };
 
-        use self::consts::{FIXED, LETTER, LETTERS, NAME, POINT, ROOT};
+        use self::consts::{
+            DASH, FIXED, GUID, LETTER, LETTERS, NAME, POINT, RADIX, ROOT,
+            VOLUME,
+        };
 
         impl Volume {
             /// Answers each drive of a fixed disk with the space that
-            /// GetDiskFreeSpaceExA answers for its root directory.
+            /// GetDiskFreeSpaceExA answers for its root directory and the
+            /// GUID of its volume that GetVolumeNameForVolumeMountPointA
+            /// answers; a drive that names no volume of its own, such as a
+            /// drive of `subst` over a directory of another drive, stays out
+            /// of the list.
             async fn machine() -> Result<Vec<Self>> {
                 // SAFETY: the call takes no pointer.
                 let drives = unsafe { GetLogicalDrives() };
@@ -221,6 +346,16 @@ cfg_select! {
                     let at = root.as_ptr().cast();
                     // SAFETY: `root` ends in NUL.
                     if unsafe { GetDriveTypeA(at) } != FIXED {
+                        continue;
+                    }
+                    let mut volume = vec![0_u8; VOLUME.to_usize()];
+                    let named = volume.as_mut_ptr().cast();
+                    // SAFETY: `root` ends in NUL and `volume` holds `VOLUME`
+                    // bytes.
+                    if unsafe {
+                        GetVolumeNameForVolumeMountPointA(at, named, VOLUME)
+                    } == 0
+                    {
                         continue;
                     }
                     let (mut available, mut total, mut free) = (0, 0, 0);
@@ -238,10 +373,17 @@ cfg_select! {
                         let letter = char::from(letter);
                         bail!(NotFound, "drive {letter}, status {stated}");
                     }
+                    let guid = String::from_utf8(volume[GUID].to_vec())?;
+                    let digits = guid.replace(DASH, "");
+                    let id = u128::from_str_radix(&digits, RADIX);
+                    let id = id.map_err(|error| {
+                        Error::InvalidData(format_args!("{guid:?}: {error}"))
+                    })?;
                     let point = String::from_utf8(root[..POINT].to_vec())?;
                     let name = String::from(&point[..NAME]);
                     volumes.push(Self {
                         available,
+                        id,
                         mount_point: point,
                         name,
                         total,
@@ -262,8 +404,9 @@ mod cases {
     use super::Volume;
 
     /// On every platform the machine holds at least one volume, each named
-    /// once, standing at a directory, with some bytes and at most those
-    /// bytes free, and a second read answers the same volumes.
+    /// once with an identity of its own, standing at a directory, with some
+    /// bytes and at most those bytes free, and a second read answers the
+    /// same volumes with the same identities.
     #[test]
     fn volumes_of_this_machine() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -274,16 +417,19 @@ mod cases {
             for volume in &volumes {
                 assert!(!volume.name().is_empty());
                 assert!(!volume.mount_point().is_empty());
+                assert_ne!(volume.id(), 0);
                 assert_ne!(volume.total(), 0);
                 assert!(volume.available() <= volume.total());
                 let named =
                     volumes.iter().filter(|v| v.name() == volume.name());
                 assert_eq!(named.count(), 1);
+                let known = volumes.iter().filter(|v| v.id() == volume.id());
+                assert_eq!(known.count(), 1);
             }
             let names = |volumes: &[Volume]| {
                 let names = volumes.iter().map(|volume| {
                     let name = String::from(volume.name());
-                    (name, String::from(volume.mount_point()))
+                    (name, String::from(volume.mount_point()), volume.id())
                 });
                 names.collect::<Vec<_>>()
             };

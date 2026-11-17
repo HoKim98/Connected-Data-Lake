@@ -1,0 +1,130 @@
+use core::ffi::c_char;
+
+use crate::{
+    fd::RawFd,
+    fs::{File, FileMetadata, FileOptions},
+    result::Result,
+};
+
+impl crate::builtins::fs::Filesystem for super::LocalKqueue {
+    #[inline]
+    async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
+        crate::edma::blocking::fs::flock(fd, operation).await
+    }
+
+    #[inline]
+    async fn fsync(&self, fd: RawFd) -> Result<()> {
+        crate::edma::blocking::fs::fsync(fd).await
+    }
+
+    #[inline]
+    async unsafe fn mkdir_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+        mode: u32,
+        recursive: bool,
+    ) -> Result<()> {
+        unsafe {
+            crate::edma::blocking::fs::mkdir_raw(
+                path_ptr, path_len, mode, recursive,
+            )
+        }
+        .await
+    }
+
+    #[inline]
+    async unsafe fn open_file_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+        options: FileOptions,
+    ) -> Result<RawFd> {
+        unsafe {
+            crate::edma::blocking::fs::open_file_raw(
+                path_ptr, path_len, options,
+            )
+        }
+        .await
+    }
+
+    #[inline]
+    async unsafe fn open_file_with_statx_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+        options: FileOptions,
+    ) -> Result<File<RawFd>> {
+        unsafe {
+            crate::edma::blocking::fs::open_file_with_statx_raw(
+                path_ptr, path_len, options,
+            )
+        }
+        .await
+    }
+
+    #[inline]
+    async unsafe fn read_link_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+        dst_ptr: *mut c_char,
+        dst_len: u64,
+    ) -> Result<u64> {
+        unsafe {
+            crate::edma::blocking::fs::read_link_raw(
+                path_ptr, path_len, dst_ptr, dst_len,
+            )
+        }
+        .await
+    }
+
+    #[inline]
+    async unsafe fn rename_raw(
+        &self,
+        source_ptr: *const c_char,
+        source_len: u64,
+        destination_ptr: *const c_char,
+        destination_len: u64,
+    ) -> Result<()> {
+        unsafe {
+            crate::edma::blocking::fs::rename_raw(
+                source_ptr,
+                source_len,
+                destination_ptr,
+                destination_len,
+            )
+        }
+        .await
+    }
+
+    #[inline]
+    async unsafe fn rmdir_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<()> {
+        unsafe { crate::edma::blocking::fs::rmdir_raw(path_ptr, path_len) }
+            .await
+    }
+
+    #[inline]
+    async unsafe fn statx_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<FileMetadata> {
+        unsafe { crate::edma::blocking::fs::statx_raw(path_ptr, path_len) }
+            .await
+    }
+
+    #[inline]
+    async unsafe fn unlink_raw(
+        &self,
+        path_ptr: *const c_char,
+        path_len: u64,
+    ) -> Result<()> {
+        unsafe { crate::edma::blocking::fs::unlink_raw(path_ptr, path_len) }
+            .await
+    }
+}

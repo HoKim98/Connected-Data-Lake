@@ -28,6 +28,10 @@ pub mod identity;
 // plain 으로 저장해야 하고, 용량이 MiB 로 가는 일이 없어야 하며, 오류 등 중요
 // 진단 정보만 포함해야 한다."
 pub mod log;
+// 교시: "Windows/Linux 에서의 마운트 빨리 구현해라. 마운트 드라이버는
+// NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고, 예외는 없다."
+#[cfg(feature = "mount")]
+pub mod mount;
 // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다."
 #[cfg(feature = "relay")]
 pub mod relay;

@@ -18,7 +18,7 @@ Each mod exposes one struct:
 | Mod        | Struct     | Role                                                                 |
 | ---------- | ---------- | -------------------------------------------------------------------- |
 | `capacity` | `Capacity` | The logical cores and the bytes of the memory of the machine          |
-| `volume`   | `Volume`   | One volume: the name of its device, its directory, its total and free bytes |
+| `volume`   | `Volume`   | One volume: the identity of its file system, the name of its device, its directory, its total and free bytes |
 
 `Capacity::read().await` reads both values at each call:
 
@@ -37,13 +37,21 @@ manages.
 
 | Platform | Volumes                                                                  | Space                                      |
 | -------- | ------------------------------------------------------------------------ | ------------------------------------------ |
-| Linux    | the first mount of each device of `/proc/self/mounts`, read through eDMA | statfs(2) of its mount point               |
+| Linux    | the first mount of each device of `/proc/self/mounts` with a link in `/dev/disk/by-uuid`, read through eDMA | statfs(2) of its mount point               |
 | macOS    | the local volumes the system shows, out of getfsstat(2)                  | the `struct statfs` of the same call       |
 | Windows  | the drives of fixed disks, out of `GetLogicalDrives` and `GetDriveTypeA` | `GetDiskFreeSpaceExA` of its root directory |
 
 `name()` answers the device of the volume (`nvme0n1p2`, `disk1s1`, `C:`),
 `mount_point()` the directory it stands at (`/`, `/Volumes/Data`, `C:\`),
 `total()` its bytes and `available()` its bytes free for the program.
+`id()` answers the 128 bits of the UUID of the volume, the resource UUID that
+names its mounts: on Linux the name of the `/dev/disk/by-uuid` link of its
+device, the device itself or the one its `/dev/mapper` link names, read
+through the eDMA `listdir` and `read_link` (a shorter serial such as that of
+FAT or NTFS in its low bits; a device without such a link, such as the loop
+device of a squashfs image, stays out of the list), on macOS the volume UUID
+that getattrlist(2) answers, on Windows the GUID of the volume that
+`GetVolumeNameForVolumeMountPointA` answers.
 
 The os mod `os` holds the external items of the platform that `Capacity` and
 `Volume` must use, each defined with its ground right above it, and nothing
@@ -51,11 +59,13 @@ else; `capacity` and `volume` reach the platform through it alone:
 
 | Platform | Item                                                              | Library   | Ground                                                                                          |
 | -------- | ----------------------------------------------------------------- | --------- | ----------------------------------------------------------------------------------------------- |
-| Linux    | `statfs(2)`                                                       | libc      | no procfs or sysfs file holds the free bytes; `df` 2,162 us against 615 us for an empty start    |
+| Linux    | `statfs(2)`                                                       | libc      | no procfs or sysfs file holds the free bytes; `df` 2,162 us against 615 us for an empty start; `statfs` 9-22 us a call |
 | macOS    | `sysctlbyname(3)`                                                 | libSystem | no file holds either value; `sysctl` 5.01 ms through the process builtins                       |
 | macOS    | `getfsstat(2)`                                                    | libSystem | no file lists the mounts; `df` 5.81 ms against 4.29 ms for an empty start                        |
-| Windows  | `GetActiveProcessorCount`, `GlobalMemoryStatusEx`                 | kernel32  | no file or registry value holds them; `systeminfo` 3,552 ms per start, the memory rounded to MB |
-| Windows  | `GetLogicalDrives`, `GetDriveTypeA`, `GetDiskFreeSpaceExA`        | kernel32  | no file or registry value holds the free bytes; `fsutil` 23 ms per start and drive               |
+| macOS    | `getattrlist(2)`                                                  | libSystem | no file holds the volume UUID; `diskutil info` 111-164 ms per start                               |
+| Windows  | `GetActiveProcessorCount`, `GlobalMemoryStatusEx`                 | kernel32  | no file or registry value holds them; `systeminfo` 3,552 ms per start, the memory rounded to MB; the whole telemetry read in process 1.56-12.84 ms |
+| Windows  | `GetLogicalDrives`, `GetDriveTypeA`, `GetDiskFreeSpaceExA`        | kernel32  | no file or registry value holds the free bytes; `fsutil` 23 ms per start and drive; the whole telemetry read in process 1.56-12.84 ms |
+| Windows  | `GetVolumeNameForVolumeMountPointA`                               | kernel32  | no file holds the GUID of a volume and the registry keeps it in binary values; `mountvol` 8.4-20.2 ms per start and drive |
 
 ## Why it stands as a crate
 
@@ -77,6 +87,8 @@ where it keeps them in the kernel alone.
 | `fs::File::open` with `FileOptions::read_only`               | the sysfs CPU list and the procfs memory file           |
 | `builtins::pipe::pread` of a count over `fd::AsRawFd`        | the eDMA read of each kernel file, whose statx size leaves the read to its count |
 | `fs::File::close`                                            | the close of each kernel file before the parse          |
+| `builtins::fs_stream::listdir` with `futures::TryStreamExt`  | the links of `/dev/disk/by-uuid` as one streaming work  |
+| `builtins::fs::read_link` with `path::Path::file_name`       | the device each link names, the form of `sys/bus/pci/driver.rs:29-35` |
 | `path::PathBuf::try_new`                                     | the sysfs and procfs paths                              |
 | `error::Error::InvalidData`, `error::bail!`                  | a value out of form, a system call that answers a failure |
 | `RuntimeBuilder::try_default()`, `build_local()`, `block_on` | the mod-local cases on the default eDMA runtime         |

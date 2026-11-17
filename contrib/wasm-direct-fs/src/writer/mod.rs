@@ -98,7 +98,7 @@ mod cases {
     fn written_files() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.writes");
+        let root = ".writes";
         let (store, writer) = (Filesystem::new(root), Writer::new(root));
         let object = [1; 4_097];
         runtime.block_on(async {

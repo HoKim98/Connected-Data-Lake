@@ -235,7 +235,10 @@ mod cases {
 
     /// Serves one TLS 1.3 handshake of `LEAF` on `fd`, answers the request of
     /// the client with the application data `answers` and the closing alert,
-    /// and answers the request it received.
+    /// and answers the request it received. A client that holds a whole
+    /// response closes over that unread alert, and Windows discards the
+    /// closing alert of the client at the reset of that close, so the server
+    /// ends at its own alert; the client case reads the alert of the client.
     async fn serve(fd: RawFd, answers: &[&[u8]]) -> Result<Vec<u8>> {
         let hello = read(fd).await?;
         let hello = &hello[5..];
@@ -311,8 +314,6 @@ mod cases {
             socket::send_exact(sealer.seal(23, answer)?, fd).await?;
         }
         socket::send_exact(sealer.seal(21, &[1, 0])?, fd).await?;
-        let mut record = read(fd).await?;
-        assert_eq!(opener.open(&mut record)?, (21, &[1, 0][..]));
         Ok(request)
     }
 
@@ -320,7 +321,7 @@ mod cases {
     fn responses_of_a_server() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_303));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_303));
         runtime.block_on(async {
             let listener = socket::bind_tcp(address).await.unwrap();
             let listener = listener.into_raw_fd();

@@ -5,12 +5,13 @@
 //! data and a measured work spends its time in the kernel alone. The
 //! runner's `kernel-data` command writes the same inputs.
 
-use wasm_direct_core::primitive::ShortPrimitive;
+use polyasm_plugin_cipher as cipher;
+use polyasm_plugin_matrix as matrix;
+use polyasm_plugin_vector as vector;
 
 use crate::consts::{
-    CRC_BYTES, CRC_POLYNOMIAL, CRC_TABLE, ELEMENTS, GATHER_ELEMENTS,
-    GATHER_MULTIPLIER, GATHER_OFFSET, GATHER_START, GATHER_STRIDE,
-    HAYSTACK_BYTES,
+    CRC_BYTES, CRC_POLYNOMIAL, ELEMENTS, GATHER_ELEMENTS, GATHER_MULTIPLIER,
+    GATHER_OFFSET, GATHER_START, GATHER_STRIDE, HAYSTACK_BYTES,
 };
 
 /// Answers `line` repeated until the haystack is full, its last copy cut
@@ -69,15 +70,10 @@ pub const fn crc_table() -> [u32; 256] {
     table
 }
 
-/// Answers CRC-32/ISO-HDLC of `bytes`: reflected, with the initial value and
-/// the final XOR both `0xffffffff`.
+/// Answers CRC-32/ISO-HDLC of `bytes` through the CRC-32 of the cipher set:
+/// reflected, with the initial value and the final XOR both `0xffffffff`.
 pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &byte in bytes {
-        let [low, ..] = crc.to_le_bytes();
-        crc = CRC_TABLE[usize::from(low ^ byte)] ^ (crc >> 8);
-    }
-    !crc
+    !cipher::__crc32(u32::MAX, bytes)
 }
 
 /// Answers `i mod period` for every element `i`, as binary64.
@@ -100,13 +96,10 @@ pub const fn periodic(period: f64) -> [f64; ELEMENTS] {
     values
 }
 
-/// Answers the binary64 dot product of `left` and `right`.
+/// Answers the binary64 dot product of `left` and `right` through the dot
+/// product of the matrix set.
 pub fn dot(left: &[f64], right: &[f64]) -> f64 {
-    let mut sum = 0.0;
-    for (&left, &right) in left.iter().zip(right) {
-        sum += left * right;
-    }
-    sum
+    matrix::__dot_f64(left, right)
 }
 
 /// Answers the gather values: element `i` is `0x9e3779b9 i + 0x7f4a7c15`,
@@ -141,11 +134,8 @@ pub const fn gather_indices() -> [u32; ELEMENTS] {
     indices
 }
 
-/// Answers the wrapping sum of `values` read in the order `indices` names.
+/// Answers the wrapping sum of `values` read in the order `indices` names,
+/// through the summed gather of the vector set.
 pub fn gather(values: &[u32], indices: &[u32]) -> u32 {
-    let mut sum = 0_u32;
-    for &index in indices {
-        sum = sum.wrapping_add(values[index.to_usize()]);
-    }
-    sum
+    vector::__gather_sum_u32(0, values, indices)
 }

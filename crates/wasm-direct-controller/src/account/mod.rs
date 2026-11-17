@@ -201,7 +201,7 @@ impl Account {
         };
         let body = match body {
             Ok(body) => body,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
@@ -308,7 +308,7 @@ mod cases {
 
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_325));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_325));
         // The working directory of the case: the crate under cargo, the home
         // directory of the user in a virtual machine.
         let path = PathBuf::try_from(".account-case.json").unwrap();

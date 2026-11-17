@@ -71,7 +71,7 @@ mod cases {
     fn stop_reaches_the_root() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_324));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_324));
         runtime.block_on(async {
             let queue = pipe::pipe2::<Result<()>>(1).await.unwrap();
             let root = queue.tx.detach();
@@ -93,6 +93,8 @@ mod cases {
             server.unwrap();
             assert_eq!(status.unwrap(), 200);
             assert!(queue.rx.next().await.unwrap().is_ok());
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
         })
     }
 }

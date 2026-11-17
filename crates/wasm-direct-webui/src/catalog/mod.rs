@@ -68,7 +68,7 @@ mod cases {
     const PATHS: [&str; 2] = ["/downloads/", "/downloads/?absent"];
 
     /// The release store of the case.
-    const RELEASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.catalog");
+    const RELEASES: &str = ".catalog";
 
     /// Answers each request with the catalog of the release store, or with
     /// the catalog of an absent store under the query `absent`.
@@ -102,7 +102,7 @@ mod cases {
     fn catalog_of_releases() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_316));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_316));
         runtime.block_on(async {
             let writer = Writer::new(RELEASES);
             writer.write("downloads/b.deb", b"de").await.unwrap();

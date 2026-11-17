@@ -191,7 +191,7 @@ mod cases {
     use super::Winget;
 
     /// The release store of the case.
-    const RELEASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.winget");
+    const RELEASES: &str = ".winget";
 
     /// The WinGet manifest row of the case.
     const ROW: &str = concat!(
@@ -260,7 +260,7 @@ mod cases {
     fn sources_of_releases() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_315));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_315));
         runtime.block_on(async {
             let writer = Writer::new(RELEASES);
             let row = ROW.as_bytes();

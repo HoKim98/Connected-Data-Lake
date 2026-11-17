@@ -230,29 +230,30 @@ comes from `builtins::clock::fill_random` directly.
 | `cargo clippy -p wasm-direct-tls --lib -- -D warnings`, Windows and macOS, with `trust` | 0 and 0 |
 | `cargo tree -p wasm-direct-tls -e normal`, `spin` lines, Linux, Windows, macOS | 0, 0 and 0 |
 | `trust::cases`, Windows 11 VM DataPond-VM, edma-windows  | 1 passed in 0.01 s |
-| `trust::cases`, macOS 15 VM                              | open: the async Darwin eDMA kind of wasm-direct-core |
+| `trust::cases`, macOS 15 VM                              | passed, 13 lib cases on edma-kqueue |
 | the lib cases of `wasm-direct-tls`, Linux io_uring, with the halves of `client` and `wss` | 12 passed |
 | `cargo clippy -p wasm-direct-tls -- -D warnings`, Linux all targets, Windows and macOS lib, with the halves | 0, 0 and 0 |
 | `rustfmt --edition 2024 --check`, with the key kinds of `certificate` | 0 |
 | `cargo clippy -p wasm-direct-tls -- -D warnings`, Linux all targets, Windows and macOS lib, with the key kinds | 0, 0 and 0 |
 | the lib cases of `wasm-direct-tls`, Linux io_uring, with the key kinds | 13 passed |
 | `certificate::` and `trust::` cases, Windows 11 VM DataPond-VM, edma-windows, with the key kinds | 3 passed in 0.01 s |
-| `certificate::` and `trust::` cases, macOS 15 VM, with the key kinds | open: the async Darwin eDMA kind of wasm-direct-core |
+| `certificate::` and `trust::` cases, macOS 15 VM, with the key kinds | passed, 13 lib cases on edma-kqueue |
 | `cargo tree -p wasm-direct-tls -e normal`, `spin` lines, Linux, Windows, macOS, with the key kinds | 0, 0 and 0 |
 | the release controller of every subsystem on node 1: sign-in, `GET /v1/workspace` through the relay, stop | 200 in 0.8 ms, 200 in 18.2 ms, zero `another issuer` and zero `foreign kind` lines (318 before) |
 | `cargo tree -p wasm-direct-tls -e normal`, `spin` lines, Linux, Windows, macOS, with the halves | 0, 0 and 0 |
 | `client::` and `wss::` cases, Windows 11 VM DataPond-VM, edma-windows | 3 passed in 0.01 s |
-| `client::` and `wss::` cases, macOS 15 VM | open: the async Darwin eDMA kind of wasm-direct-core |
+| `client::` and `wss::` cases, macOS 15 VM | passed, 13 lib cases on edma-kqueue |
 | the lib cases of `wasm-direct-tls`, Linux io_uring, with the closing frame apart from the closing alert (`Sender::end`, `Sender::close`) | 13 passed |
 | `cargo clippy -p wasm-direct-tls -- -D warnings`, Linux all targets, Windows and macOS lib, with the closing frame apart | 0, 0 and 0 |
 | `client::` and `wss::` cases, Windows 11 VM DataPond-VM, edma-windows, with the closing frame apart | 3 passed in 0.01 s |
-| `client::` and `wss::` cases, macOS 15 VM, with the closing frame apart | open: the async Darwin eDMA kind of wasm-direct-core |
+| `client::` and `wss::` cases, macOS 15 VM, with the closing frame apart | passed, 13 lib cases on edma-kqueue |
 | `rustfmt --edition 2024 --check`, with `pem`, `websocket` and `wss` on the `base64` and the `WebSocketFrame` of wasm-direct-http | 0 |
 | `cargo clippy -p wasm-direct-tls -- -D warnings`, Linux all targets, Windows and macOS lib, on the items of wasm-direct-http | 0, 0 and 0 |
 | the lib cases of `wasm-direct-tls`, Linux io_uring, on the items of wasm-direct-http | 13 passed |
 | `pem::`, `websocket::` and `wss::` cases, Windows 11 VM DataPond-VM, edma-windows, on the items of wasm-direct-http | 4 passed in 0.02 s |
 | `cargo tree -p wasm-direct-tls -e normal`, `spin` lines, Linux, Windows, macOS, on the items of wasm-direct-http | 0, 0 and 0 |
 | `trust::` cases at the freeze of `trust`, x86_64 Linux io_uring and Windows 11 VM DataPond-VM, edma-windows | 1 passed in 0.05 s, 1 passed in 0.01 s |
+| the lib cases of `wasm-direct-tls` on the case ports 17_301-17_305 with the server of `response` ending at its own closing alert: Linux io_uring, Windows 11 VM DataPond-VM edma-windows, macOS 15 VM edma-kqueue, each twice inside a fresh crate tree | 13 passed in each run |
 
 ## Review
 
@@ -428,6 +429,11 @@ the RSA 2048 certificate `CN=b` for relay.example under the authority `CN=a`:
   chunked response and a close-delimited response split across two records
   answer their status and their whole body; the close-delimited body ends at
   the closing alert of the server.
+- The server of the case ends at its own closing alert: a client that holds
+  a whole response closes over that unread alert, and Windows discards the
+  closing alert of the client at the reset of that close (RFC 8446 clause 6.1
+  lets a party close without the alert of its peer); the `client` case reads
+  the closing alert of the client.
 - A body over its length answers `InvalidData` from the decoder; a body short
   of its length up to the closing alert answers `UnexpectedEof`.
 - A header that wasm-direct-http reserves for its own framing answers

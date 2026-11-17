@@ -76,12 +76,18 @@ impl Log {
     }
 
     /// Waits on the eDMA recv of the pipe and appends each line until every
-    /// sending end closes, then closes the log file.
+    /// sending end closes, then closes its receiving end and the log file,
+    /// each through one eDMA work, on every path.
     pub async fn run(mut self) -> Result<()> {
-        while let Ok(line) = self.rx.next().await {
-            self.append(line).await?;
-        }
-        self.file.close().await
+        let appended = async {
+            while let Ok(line) = self.rx.next().await {
+                self.append(line).await?;
+            }
+            Result::Ok(())
+        };
+        let appended = appended.await;
+        let closed = appended.and(self.rx.close().await);
+        closed.and(self.file.close().await)
     }
 
     /// Appends `line` after its wall clock instant through one eDMA write

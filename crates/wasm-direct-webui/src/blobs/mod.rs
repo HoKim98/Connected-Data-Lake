@@ -107,7 +107,7 @@ mod cases {
     use super::Blobs;
 
     /// The release store of the case.
-    const RELEASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.blobs");
+    const RELEASES: &str = ".blobs";
 
     /// Answers each request with the blobs of the release store.
     async fn answer(handle: HttpHandle) -> Result<HttpResponse> {
@@ -137,7 +137,7 @@ mod cases {
     fn blobs_of_releases() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_314));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_314));
         runtime.block_on(async {
             let writer = Writer::new(RELEASES);
             let carried = b"abc".to_vec();

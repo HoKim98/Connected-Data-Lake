@@ -915,4 +915,21 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .repeat(handle)
             .await
     }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
+    async fn shutdown(&self, fd: fd::RawFd) -> Result<()> {
+        let fd = crate::fd::validate(fd)?;
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::shutdown(fd, consts::SHUT_RDWR)
+        };
+        super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_ok()
+            .block_once()
+    }
 }

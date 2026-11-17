@@ -155,7 +155,7 @@ mod cases {
     fn messages_of_a_connection() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_301));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_301));
         let frames = [
             masked(&[0x81, 0x83], b"abc"),
             masked(&[0x89, 0x80], b""),

@@ -2,15 +2,18 @@
 
 mod consts;
 
+use alloc::collections::BTreeMap;
 use core::pin::pin;
 
 use wasm_direct_core::{
-    builtins::pipe,
+    builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
-    fd::RawFd,
+    error::Error,
+    fd::{AsRawFd, RawFd},
     futures::future::{Either, select},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
+    runtime,
 };
 use wasm_direct_http::{
     HttpHandle, HttpMethod, HttpResponse, HttpResponseBuilder,
@@ -20,7 +23,7 @@ use wasm_direct_http::{
 use self::consts::{
     ABSENT, ADDRESS, ALLOW_HEADERS, ALLOW_METHODS, ALLOW_ORIGIN,
     ALLOW_PRIVATE_NETWORK, ANY, BACKLOG, CLOSE, CONNECTION, CONSOLE, ENV,
-    EVERY, FORBIDDEN, ID, NOT_FOUND, OK, ORIGIN, STOPS, TRUE, VARY,
+    EVERY, FORBIDDEN, ID, NOT_FOUND, OK, ORIGIN, QUEUE, TRUE, VARY,
 };
 
 /// The server of the owner and its routes, keyed by their patterns.
@@ -34,13 +37,16 @@ type Server = HttpServer<StaticHttpRouter<&'static str>>;
 /// The local HTTP owner of the controller: the server of wasm-direct-http at
 /// the `controllerUrl` of the console, `http://127.0.0.1:17832`, that waits
 /// on the eDMA accept of its listening socket and serves each connection in a
-/// task of its own through the routes the subsystem owners register. The
-/// switch `--http` turns it on; the stop of the root owner on the pipe of
-/// the owner, or the failure of the listening socket, ends it: the owner
-/// closes the listening socket and its pipe through their own eDMA works
-/// and hands that outcome to the root owner.
+/// work of its own through the routes the subsystem owners register. The
+/// owner holds the socket of each live connection, and each work hands its
+/// descriptor back on the pipe of the owner at its end, so the owner closes
+/// it. The switch `--http` turns it on; the first stop of the root owner on
+/// the pipe of the owner closes the listening socket, the second shuts down
+/// each connection still live through its eDMA work, and the owner waits for
+/// the end of each connection work, closes its pipe through its own eDMA
+/// works and hands that outcome to the root owner.
 pub struct Http {
-    queue: TypedPipe2<Result<()>>,
+    queue: TypedPipe2<Option<RawFd>>,
     server: Server,
 }
 
@@ -63,18 +69,20 @@ impl Http {
         let router = StaticHttpRouter::default();
         let server =
             HttpServer::bind_with_router(ADDRESS, BACKLOG, router).await?;
-        let queue = pipe::pipe2(STOPS).await?;
+        let queue = pipe::pipe2(QUEUE).await?;
         let mut http = Self { queue, server };
         http.route(ABSENT, EVERY, || Some(Self::absent));
         Ok(Some(http))
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
-    /// A sending end of the pipe of the owner for the root owner: the
-    /// outcome it sends ends `run`. The owner holds the owning end until
-    /// `run` closes it, so this end closes nothing when it drops.
+    /// A sending end of the pipe of the owner for the root owner: the first
+    /// `None` it sends closes the listening socket, so the subsystem owners
+    /// end with zero new connections, and the second ends every live
+    /// connection and `run`. The owner holds the owning end until `run`
+    /// closes it, so this end closes nothing when it drops.
     #[inline]
-    pub fn stop(&self) -> TypedTx<Result<()>, RawFd> {
+    pub fn stop(&self) -> TypedTx<Option<RawFd>, RawFd> {
         self.queue.tx.detach()
     }
 
@@ -142,6 +150,20 @@ impl Http {
         Self::start(handle, NOT_FOUND).await?.send().await
     }
 
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // and "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계."
+    /// Answers `handle` with the status that wasm-direct-http names for
+    /// `error` (`HttpHandle::status_of`, `server.rs:248`) and the headers
+    /// of `ok`, so the console page reads the status of a failed request
+    /// and every error answer names `close`, as the relay asks.
+    pub async fn fault(
+        handle: HttpHandle,
+        error: Error,
+    ) -> Result<HttpResponse> {
+        let status = <HttpHandle>::status_of(&error);
+        Self::start(handle, status).await?.send().await
+    }
+
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다." and "모든 기능이 바로
     // 수행되고"
     /// Starts the answer of `handle` with `status` and the headers of `ok`.
@@ -183,36 +205,110 @@ impl Http {
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
-    /// Serves every connection until the stop of the root owner or the
-    /// failure of the listening socket, closes the listening socket and the
-    /// pipe of the owner inside the work of the owner, then hands the
-    /// outcome to the root owner through `root`.
+    /// Serves every connection until the two stops of the root owner and
+    /// the end of each connection work, then closes the pipe of the owner
+    /// inside the work of the owner and hands the outcome to the root owner
+    /// through `root`; a failure of the listening socket reaches the root
+    /// owner at once, so the root owner sends the stops.
     pub async fn run(self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
-        let Self { queue, mut server } = self;
-        let outcome = Self::serve(&mut server, &queue).await;
-        let closed = server.close().await;
-        let closed = closed.and(queue.rx.close().await);
+        let Self { queue, server } = self;
+        let outcome = Self::serve(server, &queue, &root).await;
+        let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
         root.send(outcome.and(closed)).await
     }
 
-    /// Serves every connection of `server` until the stop on the pipe
-    /// `queue` arrives or the listening socket fails, and answers that
-    /// outcome; the read of the pipe runs to its completion either way,
-    /// since its slot lives in its future.
+    // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+    // wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당
+    // 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로
+    // 작업 큐를 구성해 처리해야 한다." and "제거 과정엔 종료 과정이 당연히
+    // 포함된다."
+    /// Accepts each connection of `server` beside the read of the pipe
+    /// `queue` and serves it in a work of its own through
+    /// `HttpServer::handle_raw_many`, the work handing its descriptor back on
+    /// `queue` as its last act and the owner closing the socket on that
+    /// message, as `handle_spawned` of wasm-direct-http closes it after
+    /// `handle_many` (`server.rs:1790-1840`); the first stop closes the
+    /// listening socket, and the second shuts down each connection still
+    /// live through `builtins::socket::shutdown`, so the eDMA read of its
+    /// work ends at the end of the stream and the work ends; the owner reads
+    /// its pipe on until the last work hands its descriptor back. The read
+    /// of the pipe waits beside every accept, so each read runs to its
+    /// completion.
     async fn serve(
-        server: &mut Server,
-        queue: &TypedPipe2<Result<()>>,
+        server: Server,
+        queue: &TypedPipe2<Option<RawFd>>,
+        root: &TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
-        let served = pin!(server.try_loop_forever());
-        let stopped = pin!(queue.rx.next());
-        match select(served, stopped).await {
-            Either::Left((outcome, stopped)) => {
-                queue.tx.send(Ok(())).await?;
-                stopped.await??;
-                outcome
+        let mut listening = Some(server);
+        let mut live = BTreeMap::new();
+        let mut stopped = false;
+        let mut ending = false;
+        let mut ordered = pin!(queue.rx.next());
+        loop {
+            let event = match &mut listening {
+                Some(server) => {
+                    let accepted = pin!(server.accept());
+                    match select(accepted, ordered.as_mut()).await {
+                        Either::Left((accepted, _)) => Either::Left(accepted),
+                        Either::Right((order, _)) => Either::Right(order),
+                    }
+                }
+                None => Either::Right(ordered.as_mut().await),
+            };
+            match (event, &listening) {
+                (Either::Left(Ok(Some(fd))), Some(server)) => {
+                    let id = fd.as_raw_fd();
+                    let handled = server.handle_raw_many(id);
+                    let queue = queue.tx.detach();
+                    runtime::spawn_local(async move {
+                        handled.await;
+                        if let Err(error) = queue.send(Some(id)).await {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to end a connection: {error}"
+                            );
+                        }
+                    });
+                    live.insert(id, fd);
+                }
+                (Either::Left(accepted), _) => {
+                    if let Some(server) = listening.take() {
+                        let closed = server.close().await;
+                        root.send(accepted.map(drop).and(closed)).await?;
+                    }
+                }
+                (Either::Right(order), _) => {
+                    match order? {
+                        Some(id) => {
+                            if let Some(fd) = live.remove(&id) {
+                                fd.close().await?;
+                            }
+                        }
+                        None if !stopped => {
+                            stopped = true;
+                            if let Some(server) = listening.take() {
+                                server.close().await?;
+                            }
+                        }
+                        None => {
+                            ending = true;
+                            for fd in live.values() {
+                                let shut = socket::shutdown(fd.as_raw_fd());
+                                if let Err(error) = shut.await {
+                                    ::wasm_direct_core::tracing::warn!(
+                                        "failed to shut a connection down: \
+                                         {error}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if ending && live.is_empty() {
+                        break Ok(());
+                    }
+                    ordered.set(queue.rx.next());
+                }
             }
-            Either::Right((stopped, _)) => stopped?,
         }
     }
 }
@@ -226,7 +322,8 @@ mod cases {
         builtins::{pipe, socket},
         clap::Command,
         default::TryDefault,
-        fd::AsRawFd,
+        error::ErrorKind,
+        fd::{AsRawFd, OwnedFd},
         future::spawn_local,
         futures::future::join,
         pipe::TypedPipe2,
@@ -322,18 +419,46 @@ mod cases {
         Ok((status, allowed))
     }
 
+    /// Asks `path` over one connection that the client keeps after the whole
+    /// answer against the `close` of the request, as `nc` keeps it, and
+    /// answers its socket.
+    async fn kept(path: &str) -> Result<OwnedFd> {
+        let request = HttpRequest {
+            method: "GET",
+            host: "127.0.0.1",
+            path,
+            headers: &[],
+            body: &[],
+        };
+        let bytes = wire::encode(request)?;
+        let fd = socket::connect_tcp(ADDRESS).await?;
+        socket::send_exact(bytes, fd.as_raw_fd()).await?;
+        let mut decoder = ResponseDecoder::new();
+        loop {
+            let mut bytes = Vec::new();
+            socket::recv(fd.as_raw_fd(), &mut bytes, 4_096, true).await?;
+            if decoder.push(&bytes)? {
+                break Ok(fd);
+            }
+        }
+    }
+
     /// The owner stays off without its switch, binds the address of the
     /// local controller with it, and over four connections side by side
     /// answers a registered route with its body again and again on one
-    /// connection, an unregistered one with 404 again and again on one
+    /// connection, an unregistered one with 404 and a route that fails
+    /// with `InvalidInput` with 400 through `fault` again and again on one
     /// connection, and the preflight of a route with 204; the console
     /// origin takes the headers that let it read the answer and allow every
     /// method, request header and the private network, and another origin
     /// takes zero such headers and a preflight answer of 403; every answer
     /// names `close` in `connection`, a request that asks for the close of
     /// its connection, as the relay asks, and the 404 of an unregistered
-    /// route among them; the stop ends the owner, which hands `Ok(())` to
-    /// the root owner.
+    /// route and the 400 of `fault` among them; the first stop closes the
+    /// listening socket, the second shuts down the connection a client keeps
+    /// against `close` while that client waits on the owner, and the owner
+    /// ends and hands `Ok(())` to the root owner; the client then reads the
+    /// end of the stream.
     #[test]
     fn switch_routes_and_address() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -349,14 +474,25 @@ mod cases {
                     Http::ok(handle).await?.body(b"info".to_vec()).await
                 })
             });
+            http.register("^/v1/fault$", || {
+                Some(|handle: HttpHandle| async move {
+                    Http::fault(handle, ErrorKind::InvalidInput.into()).await
+                })
+            });
             let stop = http.stop();
             let queue: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             // The requests run as a task of their own, so the scheduler
             // polls them apart from the owner, which stays in the work that
             // started its accept (`HttpServer::from_bound_socket`).
             let asked = spawn_local(async move {
-                let paths =
-                    ["/v1/info", "/v1/absent", "/v1/info", "/v1/absent"];
+                let paths = [
+                    "/v1/info",
+                    "/v1/absent",
+                    "/v1/fault",
+                    "/v1/info",
+                    "/v1/absent",
+                    "/v1/fault",
+                ];
                 let fetched =
                     join(fetch(&paths, CONSOLE), fetch(&paths, OTHER));
                 let info = "/v1/info";
@@ -366,10 +502,14 @@ mod cases {
                 );
                 let closes = async {
                     let closed = wired("GET", info, CONSOLE).await;
-                    (closed, wired("GET", "/v1/absent", CONSOLE).await)
+                    let gone = wired("GET", "/v1/absent", CONSOLE).await;
+                    (closed, gone, wired("GET", "/v1/fault", CONSOLE).await)
                 };
                 let asked = join(join(fetched, preflights), closes).await;
-                stop.send(Ok(())).await.map(|()| asked)
+                let kept = kept(info).await?;
+                stop.send(None).await?;
+                stop.send(None).await?;
+                Result::Ok((asked, kept))
             });
             let served = http.run(queue.tx.detach());
             let (served, asked) = join(served, asked).await;
@@ -377,17 +517,38 @@ mod cases {
             assert!(queue.rx.next().await.unwrap().is_ok());
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
-            let (((console, other), (allowed, denied)), (closed, gone)) =
-                asked.unwrap();
+            let (asked, kept) = asked.unwrap();
+            let (((console, other), (allowed, denied)), (closed, gone, fault)) =
+                asked;
+            let mut bytes = Vec::<u8>::new();
+            let read = socket::recv(kept.as_raw_fd(), &mut bytes, 4_096, true);
+            assert_eq!(read.await.unwrap(), 0);
+            kept.close().await.unwrap();
             let allow = Some(String::from(CONSOLE));
             let ends = Some(String::from(CLOSE));
             let read = (200, allow.clone(), ends.clone(), b"info".to_vec());
-            let absent = (404, allow, ends.clone(), Vec::new());
-            let answers = [read.clone(), absent.clone(), read, absent];
+            let absent = (404, allow.clone(), ends.clone(), Vec::new());
+            let failed = (400, allow, ends.clone(), Vec::new());
+            let answers = [
+                read.clone(),
+                absent.clone(),
+                failed.clone(),
+                read,
+                absent,
+                failed,
+            ];
             assert_eq!(console.unwrap(), answers);
             let unread = (200, None, ends.clone(), b"info".to_vec());
-            let absent = (404, None, ends, Vec::new());
-            let answers = [unread.clone(), absent.clone(), unread, absent];
+            let absent = (404, None, ends.clone(), Vec::new());
+            let failed = (400, None, ends, Vec::new());
+            let answers = [
+                unread.clone(),
+                absent.clone(),
+                failed.clone(),
+                unread,
+                absent,
+                failed,
+            ];
             assert_eq!(other.unwrap(), answers);
             let all = [
                 ("access-control-allow-headers", "*"),
@@ -403,7 +564,8 @@ mod cases {
             let origin = all[2].clone();
             let headers = [origin, close].to_vec();
             assert_eq!(closed.unwrap(), (200, headers.clone()));
-            assert_eq!(gone.unwrap(), (404, headers));
+            assert_eq!(gone.unwrap(), (404, headers.clone()));
+            assert_eq!(fault.unwrap(), (400, headers));
         })
     }
 }

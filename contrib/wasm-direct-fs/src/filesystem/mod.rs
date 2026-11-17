@@ -65,7 +65,7 @@ mod cases {
     fn stored_files() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.cases");
+        let root = ".cases";
         let store = Filesystem::new(root);
         let key = &"0a".repeat(32);
         let object = [1; 4_098];

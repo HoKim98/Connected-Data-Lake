@@ -210,7 +210,7 @@ mod cases {
     fn owned_commands() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.stores");
+        let root = ".stores";
         let busy = Some(ErrorKind::ResourceBusy);
         runtime.block_on(async {
             let (store, owner) = Store::new(root).await.unwrap();

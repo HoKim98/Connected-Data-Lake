@@ -278,7 +278,7 @@ macro_rules! check {
 
 check! {
     others: I8x16Shuffle, I8x16Swizzle, V128Bitselect, MapF32, MapF64, ZipF32,
-        ZipF64, ReduceF32, ReduceF64, GatherU32;
+        ZipF64, ReduceF32, ReduceF64, GatherU32, GatherSumU32;
     splat I8x16Splat = i8x16_splat Simd::splat;
     splat I16x8Splat = i16x8_splat Simd::splat;
     splat I32x4Splat = i32x4_splat Simd::splat;
@@ -719,4 +719,23 @@ fn test_vector_gather() {
     __gather_u32(&mut to, &from, &indices);
     assert_eq!(to, indices.map(|k| from[usize::try_from(k).unwrap()]));
     assert_eq!("gather_u32".parse(), Ok(Name::GatherU32));
+}
+
+#[test]
+fn test_vector_gather_sum() {
+    // The summed gather answers the start plus, wrapping, the element of the
+    // values each index names, the start alone over no indices.
+    use ::polyasm_plugin_vector::__gather_sum_u32;
+
+    let from: [u32; 16] = array::from_fn(|k| {
+        0x9e37_79b9_u32.wrapping_mul(u32::try_from(k).unwrap() + 1)
+    });
+    let indices: [u32; 8] =
+        array::from_fn(|k| (5 * u32::try_from(k).unwrap() + 3) % 16);
+    let sum = indices.iter().fold(7_u32, |sum, &k| {
+        sum.wrapping_add(from[usize::try_from(k).unwrap()])
+    });
+    assert_eq!(__gather_sum_u32(7, &from, &indices), sum);
+    assert_eq!(__gather_sum_u32(7, &from, &[]), 7);
+    assert_eq!("gather_sum_u32".parse(), Ok(Name::GatherSumU32));
 }

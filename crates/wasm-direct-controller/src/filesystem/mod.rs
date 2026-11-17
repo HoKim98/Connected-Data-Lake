@@ -60,13 +60,23 @@ impl Filesystem {
         command.arg(switch)
     }
 
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고"
     /// Registers the listing at `GET /v1/files` and the bytes of a file at
     /// `GET /v1/files/content` of the local HTTP owner when the switch stands
-    /// in `switches`.
-    pub fn register(http: &mut Http, switches: &ArgMatches) {
+    /// in `switches`; each path of a request goes through `reach` first, the
+    /// path that reaches it without crossing a drive of this controller.
+    pub fn register<R>(http: &mut Http, switches: &ArgMatches, reach: R)
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf> + Copy + 'static,
+    {
         if switches.get_flag(ID) {
-            http.register(ROUTE, || Some(Self::send));
-            http.register(OPEN, || Some(Self::open))
+            http.register(ROUTE, move || {
+                Some(move |handle| Self::send(handle, reach))
+            });
+            http.register(OPEN, move || {
+                Some(move |handle| Self::open(handle, reach))
+            })
         }
     }
 
@@ -78,10 +88,13 @@ impl Filesystem {
     /// of up to one answer buffer reads in one eDMA work and leaves through
     /// the buffered answer of wasm-direct-http, beside its head in one send;
     /// a larger file splices from the file into the connection.
-    async fn open(handle: HttpHandle) -> Result<HttpResponse> {
-        let file = match Self::file(&handle).await {
+    async fn open<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let file = match Self::file(&handle, reach).await {
             Ok(file) => file,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         if file.metadata.size > BUFFER {
             let mut response = Http::ok(handle).await?;
@@ -92,15 +105,19 @@ impl Filesystem {
         file.close().await?;
         match bytes {
             Ok(bytes) => Http::ok(handle).await?.body(bytes).await,
-            Err(error) => Ok(handle.handle_error(error).await),
+            Err(error) => Http::fault(handle, error).await,
         }
     }
 
-    /// Opens the regular file of the query of `handle` to read, with its
-    /// metadata, in one eDMA work; any other kind closes and answers
-    /// `InvalidInput`.
-    async fn file(handle: &HttpHandle) -> Result<File> {
+    /// Opens the regular file of the query of `handle`, through `reach`, to
+    /// read, with its metadata, in one eDMA work; any other kind closes and
+    /// answers `InvalidInput`.
+    async fn file<R>(handle: &HttpHandle, reach: R) -> Result<File>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
         let Query { path } = handle.query()?;
+        let path = reach(path).await?;
         let file =
             File::open(&path, FileOptions::default().read_only()).await?;
         if file.metadata.is_file() {
@@ -112,22 +129,29 @@ impl Filesystem {
 
     /// Answers the request `handle` with the listing of the directory of its
     /// query in JSON, or with the status of the error of its read.
-    async fn send(handle: HttpHandle) -> Result<HttpResponse> {
-        let body = match Self::list(&handle).await {
+    async fn send<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let body = match Self::list(&handle, reach).await {
             Ok(body) => body,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
         response.body(body).await
     }
 
-    /// Lists in JSON the entries of the directory of the query of `handle`
-    /// without its own two dots; an entry of a kind other than a directory
-    /// or a file, such as a link, opens as a directory when its target reads
-    /// as one.
-    async fn list(handle: &HttpHandle) -> Result<Vec<u8>> {
+    /// Lists in JSON the entries of the directory of the query of `handle`,
+    /// through `reach`, without its own two dots; an entry of a kind other
+    /// than a directory or a file, such as a link, opens as a directory when
+    /// its target, through `reach`, reads as one.
+    async fn list<R>(handle: &HttpHandle, reach: R) -> Result<Vec<u8>>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
         let Query { path } = handle.query()?;
+        let path = reach(path).await?;
         let entries = builtins::fs_stream::listdir(&path).await?;
         let entries: Vec<_> = entries.try_collect().await?;
         let mut listing = Vec::with_capacity(entries.len());
@@ -139,9 +163,12 @@ impl Filesystem {
             let directory = match entry.ty() {
                 FileType::Directory => true,
                 FileType::File => false,
-                _ => builtins::fs::statx(&path.join(&name))
-                    .await
-                    .is_ok_and(|metadata| metadata.is_dir()),
+                _ => match reach(path.join(&name)).await {
+                    Ok(target) => builtins::fs::statx(&target)
+                        .await
+                        .is_ok_and(|metadata| metadata.is_dir()),
+                    Err(_) => false,
+                },
             };
             let name = name.into_owned();
             listing.push(Entry { directory, name });
@@ -152,7 +179,7 @@ impl Filesystem {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{format, string::String, vec, vec::Vec};
     use core::net::SocketAddr;
 
     use serde::Deserialize;
@@ -185,6 +212,16 @@ mod cases {
 
     /// The status, the media type and the body of each answer.
     type Answers = Vec<(u16, String, Vec<u8>)>;
+
+    /// The reach of the case: a path under `.filesystem-drive` goes on under
+    /// `.filesystem-case`, the way a path inside a drive goes on at the root
+    /// of its volume, and every other path answers as it stands.
+    async fn reach(path: PathBuf) -> Result<PathBuf> {
+        match path.strip_prefix(".filesystem-drive") {
+            Some(rest) => PathBuf::try_from(format!(".filesystem-case{rest}")),
+            None => Ok(path),
+        }
+    }
 
     /// Requests each of `paths`, one connection each, to `address`.
     async fn fetch(address: SocketAddr, paths: &[&str]) -> Result<Answers> {
@@ -220,7 +257,7 @@ mod cases {
 
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_323));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_323));
         let directory = PathBuf::try_from(".filesystem-case").unwrap();
         runtime.block_on(async {
             builtins::fs::mkdir(&directory, DIR_MODE, true)
@@ -238,11 +275,11 @@ mod cases {
             created.write_all(bytes).await.unwrap();
             created.close().await.unwrap();
             let paths = [
-                "/v1/files?path=.filesystem-case",
+                "/v1/files?path=.filesystem-drive",
                 "/v1/files?path=.filesystem-case%2Fabsent",
                 "/v1/files?path=.filesystem-case%2Fa",
                 "/v1/files",
-                "/v1/files/content?path=.filesystem-case%2Fa",
+                "/v1/files/content?path=.filesystem-drive%2Fa",
                 "/v1/files/content?path=.filesystem-case%2Fb",
                 "/v1/files/content?path=.filesystem-case%2Fc",
             ];
@@ -251,9 +288,13 @@ mod cases {
                 .await
                 .unwrap();
             let route = HttpRoutePattern::from_static(ROUTE);
-            server.register(ROUTE, route, || Some(Filesystem::send));
+            server.register(ROUTE, route, || {
+                Some(|handle| Filesystem::send(handle, reach))
+            });
             let open = HttpRoutePattern::from_static(OPEN);
-            server.register(OPEN, open, || Some(Filesystem::open));
+            server.register(OPEN, open, || {
+                Some(|handle| Filesystem::open(handle, reach))
+            });
             let server = async move {
                 for _ in paths {
                     let fd = server.accept().await?.unwrap();

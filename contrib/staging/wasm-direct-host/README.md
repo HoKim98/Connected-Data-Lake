@@ -97,7 +97,7 @@ the registry.
 | `host_of_this_machine`, x86_64 Linux, io_uring eDMA kind               | passed   |
 | `host_of_this_machine`, x86_64 Windows 11 VM, edma-windows             | passed   |
 | `Host::read` inside the identity cases of wasm-direct-controller, x86_64 macOS 15 VM | open: the async Darwin eDMA kind of wasm-direct-core |
-| `host_of_this_machine`, x86_64 macOS 15 VM                             | open: the async Darwin eDMA kind of wasm-direct-core |
+| `host_of_this_machine`, x86_64 macOS 15 VM                             | 1 passed on edma-kqueue |
 | spin in the normal dependency tree, x86_64 Linux, Windows and macOS    | 0, 0, 0  |
 
 ## Review

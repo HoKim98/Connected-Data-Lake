@@ -98,6 +98,8 @@ impl Function {
                 math::Name::CosF64 => call.unary(math::__cos_f64),
                 math::Name::PowF32 => call.binary(math::__pow_f32),
                 math::Name::PowF64 => call.binary(math::__pow_f64),
+                math::Name::PowersF32 => call.powers(math::__powers_f32),
+                math::Name::PowersF64 => call.powers(math::__powers_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
@@ -178,6 +180,17 @@ impl Call<'_> {
     ) -> Result<()> {
         let (mut to, from) = (self.slice(0)?, self.slice(2)?);
         f(&mut to, &from);
+        self.write(0, &to)
+    }
+
+    /// Writes into the slice of parameter 0 `f` of the slices of parameters
+    /// 2 and 4.
+    fn powers<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(&mut [T], &[T], &[T]),
+    ) -> Result<()> {
+        let (mut to, a, b) = (self.slice(0)?, self.slice(2)?, self.slice(4)?);
+        f(&mut to, &a, &b);
         self.write(0, &to)
     }
 

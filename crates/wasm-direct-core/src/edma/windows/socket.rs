@@ -5,7 +5,7 @@ use core::{
     mem, ptr,
 };
 
-use windows_sys::Win32::Networking::WinSock::*;
+use windows_sys::Win32::{Networking::WinSock::*, System::IO::CancelIoEx};
 
 use crate::{
     builtins::pipe::Pipe,
@@ -321,6 +321,25 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
             .total_bytes(count)
             .repeat(handle)
             .await
+    }
+
+    #[inline]
+    async fn shutdown(&self, fd: fd::RawFd) -> Result<()> {
+        let socket = crate::fd::validate(fd)?;
+        let ret =
+            unsafe { shutdown(super::iocp::handle(socket).addr(), SD_BOTH) };
+        if ret != 0 {
+            return Err(super::iocp::from_error(
+                unsafe { WSAGetLastError() }.cast_unsigned(),
+            ));
+        }
+
+        // A pending overlapped receive stays pending after `shutdown`, so
+        // every outstanding operation of the socket completes here, as a
+        // receive after `SHUT_RDWR` ends on the other kinds.
+        // SAFETY: Valid parameters
+        unsafe { CancelIoEx(super::iocp::handle(socket), ptr::null()) };
+        Ok(())
     }
 }
 

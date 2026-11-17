@@ -16,6 +16,8 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
+use polyasm_plugin_math as math;
+use polyasm_plugin_vector::{self as vector, Unary};
 use wasm_direct_core::{
     export,
     math::{
@@ -510,6 +512,25 @@ fn transcend(
     output.last().map(|last| last.to_bits().into())
 }
 
+/// Writes `function` over the slice of `count` levels `times` times and
+/// answers the bits of the last value.
+fn mapped(
+    function: impl Fn(&mut [f32], &[f32]),
+    [count]: [usize; 1],
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let input = || levels(count, GRID_LEVELS, GRID_SCALE, 0.0);
+    let build = || [input(), levels(count, 1, GRID_SCALE, 0.0)];
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let [input, output] = unsafe { &mut *row.state(build) };
+    let (input, output) = (input.view(0, count), output.view(0, count));
+    for _ in 0..times {
+        function(output, input);
+    }
+    output.last().map(|last| last.to_bits().into())
+}
+
 /// Publishes the works of `$kernel` named `$name` over the four element
 /// types: from the boundary and one element past it, at every extent once
 /// and at each extent before the semicolon a thousand times.
@@ -595,7 +616,9 @@ macro_rules! attentions {
 }
 
 /// Publishes the works of each transcendental at each count, once and,
-/// before the semicolon, a thousand times.
+/// before the semicolon, a thousand times: the power through the power of
+/// the math set and the square root through the map of the vector set over
+/// the whole slice, every other one element by element.
 macro_rules! functions {
     ($($size:literal $extent:expr),+; $($last:literal $most:expr),+) => {
         $(
@@ -606,19 +629,19 @@ macro_rules! functions {
     };
     (@ $size:literal $extent:expr, $times:expr, $suffix:literal) => {
         functions!(@@ $size $extent, $times, $suffix:
-            "exp" elementary::exp,
-            "pow" |x| elementary::pow(x, x),
-            "sin" elementary::sin,
-            "cos" elementary::cos,
-            "sqrt" elementary::sqrt,
-            "combined" elementary::combined);
+            "exp" transcend elementary::exp,
+            "pow" mapped |to, from| math::__powers_f32(to, from, from),
+            "sin" transcend elementary::sin,
+            "cos" transcend elementary::cos,
+            "sqrt" mapped |to, from| vector::__map_f32(Unary::Sqrt, to, from),
+            "combined" transcend elementary::combined);
     };
-    (@@ $size:literal $extent:expr, $times:expr, $suffix:literal: $($name:literal $function:expr),+) => {$(
+    (@@ $size:literal $extent:expr, $times:expr, $suffix:literal: $($name:literal $kernel:ident $function:expr),+) => {$(
         #[export(namespace = "tensor")]
         pub async fn ${concat("elementary_", $name, "_", $size, $suffix)}() -> Result<u64> {
             static ROW: Row = Row::new();
             let extent = $extent.map(arrive);
-            let answer = transcend($function, extent, arrive($times), &ROW);
+            let answer = $kernel($function, extent, arrive($times), &ROW);
             Ok(answer.unwrap_or(u64::MAX))
         }
     )+};

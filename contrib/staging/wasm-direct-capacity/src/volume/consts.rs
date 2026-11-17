@@ -10,6 +10,9 @@ cfg_select! {
         /// statfs`.
         pub(super) const BLOCKS: usize = 2;
 
+        /// The dash between the groups of digits of a UUID or a serial.
+        pub(super) const DASH: char = '-';
+
         /// The directory of the devices, before the name of each device.
         pub(super) const DEVICE: &str = "/dev/";
 
@@ -28,6 +31,10 @@ cfg_select! {
         /// The word of the bytes of a block, `f_frsize` of `struct statfs`.
         pub(super) const FRAGMENT: usize = 9;
 
+        /// The links of the file systems that carry an identity, each named
+        /// by its identity and naming its device (udev).
+        pub(super) const IDENTITIES: &str = "/dev/disk/by-uuid";
+
         /// The mounts of the process, one line each: device, mount point,
         /// type, options and two numbers (proc_pid_mounts(5)).
         pub(super) const MOUNTS: &str = "/proc/self/mounts";
@@ -35,12 +42,21 @@ cfg_select! {
         /// The bytes of each read of `/proc/self/mounts`, one page.
         pub(super) const PAGE: u64 = 4_096;
 
+        /// The radix of the digits of an identity.
+        pub(super) const RADIX: u32 = 16;
+
         /// The 64-bit words of `struct statfs` of x86_64 and aarch64, 120
         /// bytes.
         pub(super) const WORDS: usize = 15;
     }
     target_os = "macos" => {
         use core::ops::Range;
+
+        /// The `struct attrlist` of sys/attr.h that asks the UUID of a
+        /// volume, in 32-bit words of a little-endian machine:
+        /// `ATTR_BIT_MAP_COUNT` in the low half of its first word and
+        /// `ATTR_VOL_INFO | ATTR_VOL_UUID` in `volattr`.
+        pub(super) const ATTRIBUTES: [u32; 6] = [5, 0, 0x8004_0000, 0, 0, 0];
 
         /// The word of the free bytes in blocks for a caller, `f_bavail` of
         /// `struct statfs`.
@@ -68,6 +84,10 @@ cfg_select! {
         /// 2,136.
         pub(super) const FROM: Range<usize> = 139..267;
 
+        /// The bytes of the `uuid_t` in the reply of getattrlist(2) to
+        /// `ATTRIBUTES`, after its length word.
+        pub(super) const IDENTITY: Range<usize> = 4..20;
+
         /// `MNT_LOCAL` of sys/mount.h: a volume of a local device.
         pub(super) const LOCAL: u64 = 0x0000_1000;
 
@@ -82,15 +102,26 @@ cfg_select! {
         /// The words of `f_mntonname` of `struct statfs`, bytes 88 to 1,112.
         pub(super) const ON: Range<usize> = 11..139;
 
+        /// The bytes of the reply of getattrlist(2) to `ATTRIBUTES`: its
+        /// length word and the `uuid_t`.
+        pub(super) const REPLY: usize = 20;
+
         /// The 64-bit words of `struct statfs` with 64-bit inodes, 2,168
         /// bytes.
         pub(super) const WORDS: usize = 271;
     }
     windows => {
-        use core::ops::RangeInclusive;
+        use core::ops::{Range, RangeInclusive};
+
+        /// The dash between the groups of digits of a GUID.
+        pub(super) const DASH: char = '-';
 
         /// `DRIVE_FIXED` of winbase.h: a drive of a fixed disk.
         pub(super) const FIXED: u32 = 3;
+
+        /// The bytes of the GUID in the volume name
+        /// `\\?\Volume{<GUID>}\`.
+        pub(super) const GUID: Range<usize> = 11..47;
 
         /// The place of the letter in `ROOT`.
         pub(super) const LETTER: usize = 0;
@@ -105,7 +136,13 @@ cfg_select! {
         /// `C:\`.
         pub(super) const POINT: usize = 3;
 
+        /// The radix of the digits of a GUID.
+        pub(super) const RADIX: u32 = 16;
+
         /// The root directory of a drive with its NUL, its letter set first.
         pub(super) const ROOT: [u8; 4] = *b"A:\\\0";
+
+        /// The bytes of the volume name `\\?\Volume{<GUID>}\` with its NUL.
+        pub(super) const VOLUME: u32 = 50;
     }
 }

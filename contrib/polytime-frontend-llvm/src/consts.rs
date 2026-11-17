@@ -2,6 +2,10 @@
 
 use ::core::{f32::consts::LOG2_E, ffi::CStr};
 
+use ::polyasm_plugin_vector::Name::{
+    self as Lane, F32x4Abs, F32x4Ceil, F32x4Floor, F32x4Nearest, F32x4Neg,
+    F32x4Sqrt, F32x4Trunc,
+};
 use ::polytime_core::ir::{Architecture, Register, Type};
 
 /// The rows of `b` ahead of its loads whose lines each far tile of the tiled
@@ -72,6 +76,18 @@ pub(crate) const SPLIT: [u64; 2] = [49_152, 524_288];
 /// line, which read whole lines of the second level faster than runs across
 /// two lines.
 pub(crate) const HALVED: u64 = 262_144;
+
+/// The bytes ahead of its loads at which a dot product of floats of the
+/// matrix set whose shorter slice holds `SPLIT[1]` bytes or more and fewer
+/// than the second bytes, which the third level of the cache holds, fetches
+/// each line of both slices.
+pub(crate) const LEAD: [u64; 2] = [1024, 8 << 20];
+
+/// The bytes ahead of its loads at which a sum of floats of the matrix set
+/// whose slice holds the second bytes or more and fewer than the third, past
+/// the second level of the cache and inside the share of the third level one
+/// core reads, fetches each line of the slice.
+pub(crate) const SUMMED: [u64; 3] = [4096, 2 << 20, 16 << 20];
 
 /// The bytes of `b` from which on the tiled path of a product of floats of
 /// the matrix set runs its far tiles.
@@ -165,12 +181,14 @@ pub(crate) const TILE: [[u64; 2]; 2] = [[4, 4], [8, 3]];
 /// column stands as one run, and sums each cell as a dot product.
 pub(crate) const TURNED: u64 = 128;
 
+/// The vectors of the depth from which on a product of floats of the matrix
+/// set hands its last columns past its whole vectors, half a vector at most,
+/// to the path that turns them into the frame and sums each cell as a dot
+/// product over the depth.
+pub(crate) const TURN: u64 = 8;
+
 /// The bytes of one vector of the lane functions of the vector set.
 pub(crate) const V128: u64 = 16;
-
-/// The indices one pass of the native gather of the vector set sums before it
-/// tests its count of passes again.
-pub(crate) const INDICES: u64 = 4;
 
 /// The bytes one vector of the native spelling of the memory set holds, and
 /// one run of the pairs past the last run of `BLOCK` bytes of a dot product
@@ -300,6 +318,20 @@ pub(crate) const LOGARITHM: [f64; 11] = [
     f64::from_bits(0x3fc6_04f1_be21_48e1),
     f64::from_bits(0xbfc5_a7f5_19d9_7cd7),
     f64::from_bits(0x3fb8_e4c9_4e91_5665),
+];
+
+/// The lane function of the vector set whose operation the native spelling
+/// of the `map_f32` of the vector set applies to each vector, for each
+/// operation of the map in the order of the variants of its `Unary`, whose
+/// place the map takes as the word of the operation.
+pub(crate) const MAPPED: [Lane; 7] = [
+    F32x4Abs,
+    F32x4Neg,
+    F32x4Sqrt,
+    F32x4Ceil,
+    F32x4Floor,
+    F32x4Trunc,
+    F32x4Nearest,
 ];
 
 /// The series the native spelling of the binary32 power sums for

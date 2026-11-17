@@ -391,7 +391,7 @@ mod cases {
     fn messages_of_a_connection() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_304));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_304));
         runtime.block_on(async {
             let listener = socket::bind_tcp(address).await.unwrap();
             let listener = listener.into_raw_fd();
@@ -488,7 +488,7 @@ mod cases {
     fn halves_of_a_connection() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_305));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_305));
         runtime.block_on(async {
             let listener = socket::bind_tcp(address).await.unwrap();
             let listener = listener.into_raw_fd();

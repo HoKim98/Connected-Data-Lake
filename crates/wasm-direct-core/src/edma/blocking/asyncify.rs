@@ -20,6 +20,9 @@ use crate::{
 #[derive(Copy, Debug)]
 #[derive_const(Clone, Default)]
 struct AsyncifyOptions {
+    /// Whether the work answers a descriptor, which a closed descriptor
+    /// answers with its error, since zero would name descriptor 0.
+    is_fd: bool,
     readiness: Option<(fd::RawFd, i16)>,
 }
 
@@ -56,6 +59,8 @@ impl AsyncifyBuilder {
             handle: move || Poll::Ready(Some(handle())),
             options,
             output: PhantomData,
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            waker: None,
         }
     }
 }
@@ -65,6 +70,42 @@ pub(super) struct Asyncify<F, FR> {
     handle: F,
     options: AsyncifyOptions,
     output: PhantomData<FR>,
+    /// The waker a kqueue module of this local thread holds for the
+    /// readiness of the descriptor.
+    #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+    waker: Option<::core::task::Waker>,
+}
+
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+impl AsyncifyBuilder {
+    /// Answers the descriptor and the poll events of the readiness wait.
+    #[inline]
+    pub(super) const fn readiness_of(&self) -> Option<(fd::RawFd, i16)> {
+        self.options.readiness
+    }
+}
+
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+impl<F, FR> Asyncify<F, FR> {
+    /// Takes the waker a kqueue module holds for the readiness wait, so an
+    /// owner that outlives this poll forgets the wait in its place.
+    #[inline]
+    pub(super) fn take_waker(&mut self) -> Option<::core::task::Waker> {
+        self.waker.take()
+    }
+}
+
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+impl<F, FR> Drop for Asyncify<F, FR> {
+    #[inline]
+    fn drop(&mut self) {
+        // Forget the wait of a work that ends before the descriptor is ready
+        if let (Some(waker), Some((fd, events))) =
+            (self.waker.take(), self.options.readiness)
+        {
+            crate::edma::kqueue::forget_readiness(fd, events, &waker);
+        }
+    }
 }
 
 impl<F, FR> Asyncify<F, FR>
@@ -94,11 +135,12 @@ where
 
     #[inline]
     pub(super) fn return_fd(
-        self,
+        mut self,
     ) -> AsyncifyAnd<F, FR, impl Fn(FR) -> fd::RawFd + Unpin, fd::RawFd>
     where
         FR::Unsigned: fd::IntoRawFd,
     {
+        self.options.is_fd = true;
         AsyncifyAnd {
             asyncify: self,
             cast: move |ret: FR| fd::IntoRawFd::into_raw_fd(ret.to_unsigned()),
@@ -160,7 +202,7 @@ where
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Self::Item>> {
-        let AsyncifyOptions { readiness } = self.options;
+        let AsyncifyOptions { is_fd, readiness } = self.options;
 
         // Call
         let poll = (self.handle)();
@@ -179,6 +221,10 @@ where
                 _ => unsafe { *::libc::__errno_location() },
             };
             match errno {
+                consts::EBADF if is_fd => {
+                    // bad file descriptor, which answers no descriptor
+                    Poll::Ready(Some(Err(Error::last_os_error())))
+                }
                 consts::EBADF => {
                     // bad file descriptor
                     Poll::Ready(Some(Ok(FR::ZERO)))
@@ -198,6 +244,18 @@ where
                         };
                         cfg_select! {
                             target_os = "macos" => {
+                                // A kqueue module of this local thread wakes
+                                // the work once the descriptor is ready.
+                                #[cfg(feature = "edma-kqueue")]
+                                if crate::edma::kqueue::readiness(
+                                    fd,
+                                    events,
+                                    cx.waker(),
+                                ) {
+                                    self.waker = Some(cx.waker().clone());
+                                    return Poll::Pending;
+                                }
+
                                 // Darwin takes no `ppoll`, so `poll` looks at
                                 // the descriptor without waiting: a ready
                                 // descriptor resumes at once, and an idle one

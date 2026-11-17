@@ -75,7 +75,7 @@ mod cases {
     const PATHS: [&str; 2] = ["/downloads/a.winget", "/downloads/absent"];
 
     /// The release store of the case.
-    const RELEASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.downloads");
+    const RELEASES: &str = ".downloads";
 
     /// Answers each request with the downloads of the release store.
     async fn answer(handle: HttpHandle) -> Result<HttpResponse> {
@@ -101,7 +101,7 @@ mod cases {
     fn downloads_of_releases() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let address = SocketAddr::from(([127, 0, 0, 1], 47_313));
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_313));
         runtime.block_on(async {
             let writer = Writer::new(RELEASES);
             writer.write("downloads/a.winget", b"abc").await.unwrap();

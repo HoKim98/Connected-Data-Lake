@@ -173,7 +173,7 @@ impl Share {
     ) -> Result<HttpResponse> {
         let body = match Self::request(&mut handle, queue).await {
             Ok(body) => body,
-            Err(error) => return Ok(handle.handle_error(error).await),
+            Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
@@ -209,7 +209,8 @@ mod cases {
     use serde::Deserialize;
     use wasm_direct_console::provider::Provider;
     use wasm_direct_core::{
-        RuntimeBuilder, default::TryDefault, serde::BytesDeserialize,
+        RuntimeBuilder, default::TryDefault, print::println,
+        serde::BytesDeserialize,
     };
     use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_http::wire::HttpRequest;
@@ -236,7 +237,9 @@ mod cases {
 
     /// The anonymous link of a provider: the link service answers its key
     /// and its URL under `go.mobilex.kr`, and the link answers 307 toward
-    /// the console page with that key as its invitation.
+    /// the console page with that key as its invitation. The case prints the
+    /// key and the life of each link it makes on the standard output through
+    /// one eDMA write, so every live record of the case stands named.
     #[test]
     fn link_of_a_provider() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -251,6 +254,7 @@ mod cases {
             let made = Share::link(&resolver, &trust, &provider, Some(LIFE));
             let made = made.await;
             let made: Made = made.unwrap().parse_json_bytes().await.unwrap();
+            println!("LINK key={} life={LIFE} s", made.key);
             assert_eq!(made.url, format!("https://{GO}/{}", made.key));
             let addresses = resolver.resolve(GO).await.unwrap();
             let address = SocketAddrV4::new(addresses[0], PORT);

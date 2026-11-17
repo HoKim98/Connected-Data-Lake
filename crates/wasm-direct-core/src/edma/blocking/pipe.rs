@@ -157,6 +157,12 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
     #[inline]
     async fn close(&self, fd: RawFd) -> Result<()> {
         let fd = crate::fd::validate(fd)?;
+
+        // A kqueue drops the events of a descriptor once it closes, so the
+        // works that wait on it wake to read it closed.
+        #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+        crate::edma::kqueue::close(fd);
+
         let handle = move || unsafe {
             // SAFETY: Valid parameters
             ::libc::close(fd)

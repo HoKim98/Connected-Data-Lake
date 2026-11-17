@@ -74,7 +74,7 @@ mod cases {
     fn rows_of_files() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.stats");
+        let root = ".stats";
         runtime.block_on(async {
             let bytes = Writer::new(root).write("a", b"abc").await.unwrap();
             let row = Row::decode(&bytes).unwrap();

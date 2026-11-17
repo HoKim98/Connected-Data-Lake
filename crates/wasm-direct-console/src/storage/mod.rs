@@ -90,7 +90,7 @@ mod cases {
     fn keyed_files() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/.storages");
+        let root = ".storages";
         let busy = Some(ErrorKind::ResourceBusy);
         runtime.block_on(async {
             let (store, owner) = Store::new(root).await.unwrap();

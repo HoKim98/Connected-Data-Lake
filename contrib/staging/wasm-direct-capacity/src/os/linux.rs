@@ -18,7 +18,9 @@ use core::ffi::{c_char, c_void};
 // answers the size of one file. The process builtins reach the space through
 // a start of `df` alone: on this host `df -B1` takes 2,162 us against the
 // 615 us of an empty process start (`true`), 20 runs each, and a telemetry
-// read takes it at each request.
+// read takes it at each request. statfs(2) answers the same space in 9 to
+// 22 us a call (strace -T, 20 calls over five telemetry reads of four
+// volumes on this host).
 unsafe extern "C" {
     /// Fills `status`, a `struct statfs` of 120 bytes, with the space of the
     /// file system that holds `path` (statfs(2)).

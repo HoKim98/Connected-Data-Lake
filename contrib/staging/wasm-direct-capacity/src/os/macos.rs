@@ -77,3 +77,34 @@ cfg_select! {
         }
     }
 }
+
+// 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는
+// 경우 그 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한
+// 물리적 값들을 활용해 재현가능한 UUID 를 사용하라." and "반드시 사용해야만
+// 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야
+// 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼
+// (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거
+// 주석과 함께 정의되어야 한다."
+//
+// Ground: macOS keeps the UUID of each volume in its file system and hands it
+// out through the attributes of the volume alone; no file holds it
+// (`/dev/disk/by-uuid` and `/proc` stand absent in Datas-iMac.local).
+// wasm-direct-core offers no volume attribute work: its builtins are clock,
+// epipe, fs, fs_stream, pipe, process, process_pipe, socket, socket_stream,
+// stdio and time, and the statx metadata of its `fs::File` answers mode,
+// time and size. The process builtins reach the UUID through a start of
+// `diskutil info` alone: in Datas-iMac.local `diskutil info /` takes 111 to
+// 164 ms for each start, five starts in one ssh beside five `true` starts,
+// two rounds.
+unsafe extern "C" {
+    /// Fills `reply` of `size` bytes with the attributes of the file system
+    /// object at `path` that `list`, a `struct attrlist`, asks for
+    /// (getattrlist(2)).
+    pub(crate) unsafe fn getattrlist(
+        path: *const c_char,
+        list: *mut [u32; 6],
+        reply: *mut c_void,
+        size: usize,
+        options: u32,
+    ) -> c_int;
+}

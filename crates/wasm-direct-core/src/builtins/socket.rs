@@ -349,4 +349,6 @@ pub trait Socket {
         count: u64,
         nonblock: bool,
     ) -> Result<u64>;
+
+    async fn shutdown(&self, fd: fd::RawFd) -> Result<()>;
 }
