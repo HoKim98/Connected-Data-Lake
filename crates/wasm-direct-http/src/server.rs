@@ -622,6 +622,22 @@ impl WebSocketFrame {
         + WEBSOCKET_MASK_SIZE
         + size_of::<u64>();
 
+    /// Returns a final unmasked frame of the given opcode and payload.
+    #[inline]
+    pub fn new(opcode: u8, payload: &[u8]) -> Self {
+        let mut buf = BytesMut::with_capacity(Self::OFFSET + payload.len());
+        buf.resize(Self::OFFSET, 0);
+        buf.extend_from_slice(payload);
+        Self {
+            header: WebSocketFrameHeader {
+                opcode: WebSocketOpcode(0x80 | opcode), // FIN(1)
+                payload: WebSocketPayload(0),
+            },
+            mask: [0; WEBSOCKET_MASK_SIZE],
+            buf: buf.freeze(),
+        }
+    }
+
     /// Returns the inner bytes.
     #[inline]
     pub fn bytes(&self) -> Bytes {
@@ -648,7 +664,7 @@ impl WebSocketFrame {
     }
 
     /// Send the given frame.
-    async fn send(self, dst: RawFd) -> Result<()> {
+    pub async fn send(self, dst: RawFd) -> Result<()> {
         let is_masked = self.header.payload.is_masked();
         let len = self.len();
         let mask_size = if is_masked { WEBSOCKET_MASK_SIZE } else { 0 };

@@ -1,0 +1,81 @@
+//! The relay registration of the controller.
+
+use core::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    time::Duration,
+};
+
+/// The answers the pipe of one stream answer holds: its one outcome.
+pub(super) const ANSWER: i32 = 1;
+
+/// The header of the opening handshake that carries the token of the
+/// account (RFC 9110 clause 11.6.2).
+pub(super) const AUTHORIZATION: &str = "authorization";
+
+/// The scheme of the token ahead of its value (RFC 6750 clause 2.1).
+pub(super) const BEARER: &str = "Bearer ";
+
+/// The bytes of one stream chunk of the relay tunnel, `CHUNK_BYTES` of
+/// `crates/wasm-direct-relay` (`src/consts.rs:31`).
+pub(super) const CHUNK: usize = 65_536;
+
+/// The chunks of a stream the relay takes ahead of their credits, `CHUNKS`
+/// of `crates/wasm-direct-relay` (`src/consts.rs:30`).
+pub(super) const CHUNKS: usize = 32;
+
+/// The packet of the relay that closes one stream (`src/consts.rs:46`).
+pub(super) const CLOSE: u8 = 3;
+
+/// The packet of the relay that grants one more chunk of a stream
+/// (`src/consts.rs:48`).
+pub(super) const CREDIT: u8 = 5;
+
+/// The packet of the relay that carries one chunk of a stream
+/// (`src/consts.rs:45`).
+pub(super) const DATA: u8 = 2;
+
+/// The environment value of the switch of the subsystem.
+pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_RELAY";
+
+/// The bytes ahead of the payload of a packet of the relay: its kind and the
+/// little-endian identifier of its stream (`PACKET_HEADER`,
+/// `src/consts.rs:41`).
+pub(super) const HEADER: usize = 9;
+
+/// The switch of the subsystem, `--relay`.
+pub(super) const ID: &str = "relay";
+
+/// The address of the local HTTP owner, `http://127.0.0.1:17832`, the
+/// `controllerUrl` of the console.
+pub(super) const LOCAL: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
+
+/// One chunk of the credits of a stream.
+pub(super) const ONE: usize = 1;
+
+/// The packet of the relay that opens one stream with the head of its
+/// request (`src/consts.rs:44`).
+pub(super) const OPEN: u8 = 1;
+
+/// The path of the WebSocket endpoint of the relay ahead of the key of the
+/// controller.
+pub(super) const PATH: &str = "/local/";
+
+/// The port of HTTPS (RFC 9110 clause 4.2.2).
+pub(super) const PORT: u16 = 443;
+
+/// The messages the pipe of an owner holds at once (the worker pipe of
+/// wasm-direct-core `thread::pool` holds 64 signals).
+pub(super) const QUEUE: i32 = 64;
+
+/// The host of the relay of the console.
+pub(super) const RELAY: &str = "relay.mobilex.kr";
+
+/// The wait ahead of the next registration after a session ends, the
+/// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
+pub(super) const RETRY: Duration = Duration::from_secs(20);
+
+/// The mark between the issuer and the subject of the account in its token:
+/// the pair that names one user of OpenID Connect (OpenID Connect Core 1.0
+/// clause 5.7).
+pub(super) const SUBJECT: char = '#';

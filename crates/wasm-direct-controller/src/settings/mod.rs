@@ -1,0 +1,218 @@
+//! The single settings file of the controller.
+
+mod consts;
+
+use alloc::vec::Vec;
+
+use serde::{Deserialize, Serialize};
+use wasm_direct_console::{provider::Provider, user::User};
+use wasm_direct_core::{
+    error::bail,
+    fs::{File, FileOptions},
+    path::Path,
+    primitive::U64Primitive,
+    result::Result,
+    serde::{BytesDeserialize, BytesSerialize},
+};
+
+use self::consts::{LIMIT, LOG_FILES};
+
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에
+// 없어야 한다. JSON 설정 파일은 4KiB 를 초과할 수 없다." and "최대 로그 파일
+// 수인 5개 등 일체 설정값은 JSON 단일 파일에서 수정가능하고, 다음 컨트롤러
+// 시작 시 반영된다."
+/// The settings of the controller in the camel case JSON form of its single
+/// settings file of at most 4 KiB; a value the file leaves out takes its
+/// default.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이
+    // 정보는 로컬 컨트롤러에 있다."
+    /// The account the controller stands registered to, the account of the
+    /// last sign-in on the console; the file leaves it out until the first
+    /// sign-in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<User>,
+    /// The log files that stand at once, the log of the running controller
+    /// among them.
+    pub log_files: usize,
+    // 교시: "(1) 로컬 컨트롤러를 보유한 Ops 는 콘솔에서 사용자설정 탭에서
+    // 써드파티 계정 관리 시스템을 등록한다."
+    /// The third-party account management systems the operator registers in
+    /// the user settings tab, each an OpenID Connect provider; the file
+    /// leaves them out until the first registration.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<Provider>,
+}
+
+impl Default for Settings {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            account: None,
+            log_files: LOG_FILES,
+            providers: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Opens the settings file `path` through one eDMA open with statx and
+    /// creates it when absent: an empty file takes the default settings in
+    /// JSON and answers them, and a file with settings answers them, read up
+    /// to 4 KiB through one eDMA read.
+    pub async fn load(path: &Path) -> Result<Self> {
+        let options = FileOptions::default().create().read_write();
+        let file = File::open(path, options).await?;
+        let result = match file.metadata.size {
+            0 => Self::create(&file).await,
+            _ => Self::read(&file).await,
+        };
+        file.close().await?;
+        result
+    }
+
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이
+    // 정보는 로컬 컨트롤러에 있다." and "JSON 설정 파일은 4KiB 를 초과할 수
+    // 없다."
+    /// Writes the settings into the settings file `path` in JSON through one
+    /// eDMA open that empties the file and one eDMA write; settings beyond
+    /// 4 KiB leave the file as it stands and answer `FileTooLarge`.
+    pub async fn save(&self, path: &Path) -> Result<()> {
+        let bytes = self.to_json_bytes().await?;
+        if bytes.len() > LIMIT {
+            bail!(FileTooLarge, "settings of {} bytes", bytes.len());
+        }
+        let options = FileOptions::default().create().truncate().write_only();
+        let file = File::open(path, options).await?;
+        let result = file.write_all(bytes).await;
+        file.close().await?;
+        result.map(drop)
+    }
+
+    /// Writes the default settings into the empty settings file `file`.
+    async fn create(file: &File) -> Result<Self> {
+        let settings = Self::default();
+        file.write_all(settings.to_json_bytes().await?).await?;
+        Ok(settings)
+    }
+
+    /// Reads the settings of the settings file `file`, up to 4 KiB.
+    async fn read(file: &File) -> Result<Self> {
+        let mut bytes = Vec::with_capacity(LIMIT);
+        let offset = 0;
+        file.read_buf(&mut bytes, offset, LIMIT.to_u64()).await?;
+        bytes.parse_json_bytes().await
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins,
+        default::TryDefault,
+        error::ErrorKind,
+        fs::{self, File, FileOptions},
+        path::{Path, PathBuf},
+        serde::BytesDeserialize,
+    };
+
+    use super::{
+        Settings,
+        consts::{LIMIT, LOG_FILES},
+    };
+
+    /// Leaves `bytes` as the settings file `path`, the way a user edit does.
+    async fn edit(path: &Path, bytes: &[u8]) {
+        let options = FileOptions::default().create().truncate().write_only();
+        let file = File::open(path, options).await.unwrap();
+        file.write_all(bytes).await.unwrap();
+        file.close().await.unwrap();
+    }
+
+    /// The first start creates the settings file with the default settings,
+    /// each later start reads the file as the user left it, up to 4 KiB, and
+    /// a file out of form ends the start with the kind of its fault; the
+    /// account of a sign-in saves beside the other settings and loads back,
+    /// settings beyond 4 KiB leave the file as it stands, and a save into an
+    /// absent directory answers its kind.
+    #[test]
+    fn settings_of_starts() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        // The working directory of the case: the crate under cargo, the home
+        // directory of the user in a virtual machine.
+        let path = PathBuf::try_from(".settings.json").unwrap();
+        let absent = PathBuf::try_from(".absent/settings.json").unwrap();
+        runtime.block_on(async {
+            let settings = Settings::load(&path).await.unwrap();
+            assert_eq!(settings.log_files, LOG_FILES);
+            assert_eq!(fs::read(&path).await.unwrap(), br#"{"logFiles":5}"#);
+            let settings = Settings::load(&path).await.unwrap();
+            assert_eq!(settings.log_files, LOG_FILES);
+
+            let mut full = br#"{"logFiles":3"#.to_vec();
+            full.resize(LIMIT - 1, b' ');
+            full.push(b'}');
+            let mut over = full.clone();
+            over.insert(1, b' ');
+            let forms: [(&[u8], usize); 4] = [
+                (br#"{"logFiles":3}"#, 3),
+                (b"{}", LOG_FILES),
+                (br#"{"logFiles":3,"theme":"dark"}"#, 3),
+                (&full, 3),
+            ];
+            for (bytes, log_files) in forms {
+                edit(&path, bytes).await;
+                let settings = Settings::load(&path).await.unwrap();
+                assert_eq!(settings.log_files, log_files);
+            }
+
+            let faults: [(&[u8], ErrorKind); 4] = [
+                (&over, ErrorKind::UnexpectedEof),
+                (br#"{"logFiles":-1}"#, ErrorKind::InvalidData),
+                (br#"{"logFiles":"5"}"#, ErrorKind::InvalidData),
+                (b"logFiles=5", ErrorKind::InvalidData),
+            ];
+            for (bytes, kind) in faults {
+                edit(&path, bytes).await;
+                let fault = Settings::load(&path).await.unwrap_err();
+                assert_eq!(*fault.kind(), kind);
+            }
+            let fault = Settings::load(&absent).await.unwrap_err();
+            assert_eq!(*fault.kind(), ErrorKind::NotFound);
+
+            edit(&path, br#"{"logFiles":3}"#).await;
+            let mut settings = Settings::load(&path).await.unwrap();
+            assert!(settings.account.is_none());
+            let claims = concat!(
+                r#"{"iss":"https://keycloak.example.com/realms/test","#,
+                r#""name":"Ho Kim","sub":"a"}"#,
+            );
+            let claims = claims.as_bytes().parse_json_bytes().await;
+            settings.account = Some(claims.unwrap());
+            settings.save(&path).await.unwrap();
+            let saved = concat!(
+                r#"{"account":{"email":null,"#,
+                r#""issuer":"https://keycloak.example.com/realms/test","#,
+                r#""name":"Ho Kim","sub":"a","username":null},"logFiles":3}"#,
+            );
+            assert_eq!(fs::read(&path).await.unwrap(), saved.as_bytes());
+            let settings = Settings::load(&path).await.unwrap();
+            let account = settings.account.as_ref().unwrap();
+            let name = account.name.as_deref();
+            assert_eq!((account.sub.as_str(), name), ("a", Some("Ho Kim")));
+            assert_eq!(settings.log_files, 3);
+            let mut over = settings;
+            over.account.as_mut().unwrap().name = Some("a".repeat(LIMIT));
+            let fault = over.save(&path).await.unwrap_err();
+            assert_eq!(*fault.kind(), ErrorKind::FileTooLarge);
+            assert_eq!(fs::read(&path).await.unwrap(), saved.as_bytes());
+            over.account = None;
+            let fault = over.save(&absent).await.unwrap_err();
+            assert_eq!(*fault.kind(), ErrorKind::NotFound);
+            builtins::fs::unlink(&path).await.unwrap();
+        })
+    }
+}

@@ -1,0 +1,19 @@
+//! The names of the answers of the release downloads.
+
+/// The suffix of the name of a blob of the release store.
+pub(super) const BLOB: &str = ".blob";
+
+/// The directory of the blobs of the release store, as a path of the
+/// release deployment.
+pub(super) const BLOBS: &str = "/downloads/blobs/";
+
+/// The header that names the target of a redirection (RFC 9110 clause
+/// 10.2.2).
+pub(super) const LOCATION: &str = "location";
+
+/// The separator of the segments of a request path (RFC 3986 clause 3.3).
+pub(super) const SEPARATOR: char = '/';
+
+/// The status of a redirection that keeps the request method (RFC 9110
+/// clause 15.4.8).
+pub(super) const TEMPORARY_REDIRECT: u16 = 307;

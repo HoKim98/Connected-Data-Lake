@@ -59,9 +59,28 @@ pub(crate) const CHAINS: u64 = 2;
 /// cache in a function of its own, which reads every run from whole lines.
 pub(crate) const FAR: u64 = 4096;
 
+/// The bytes of the slices of a dot product or a sum of the matrix set
+/// together past which, and of its shorter slice below which, a first slice
+/// off a line of the cache keeps its offset into the lines: past the first
+/// level of the cache and below the half of the second, where runs across
+/// two lines read the second level faster than runs of whole lines.
+pub(crate) const SPLIT: [u64; 2] = [49_152, 524_288];
+
+/// The bytes of the two slices of a dot product of floats of the matrix set
+/// together from which on a first slice off a line of the cache, inside the
+/// bounds of `SPLIT`, sums from the next bound of a line in vectors of half a
+/// line, which read whole lines of the second level faster than runs across
+/// two lines.
+pub(crate) const HALVED: u64 = 262_144;
+
 /// The bytes of `b` from which on the tiled path of a product of floats of
 /// the matrix set runs its far tiles.
 pub(crate) const FETCHED: u64 = 1 << 20;
+
+/// The vectors of four or two rows of `c` each that the function of the last
+/// columns of a product of floats of the matrix set sums at once, so the
+/// chains of their sums overlap over the fused multiply-adds of the processor.
+pub(crate) const GROUP: u64 = 8;
 
 /// The columns of `c` below which the native spelling of a product of the
 /// matrix set sums each cell alone rather than a run of `BLOCK` bytes.
@@ -86,6 +105,13 @@ pub(crate) const PAIRED: [u64; 4] = [8, 4, 2, 1];
 /// matrix set holds: the run of `BLOCK` bytes of each, copied in order into
 /// the frame, where the rows of `a` read it from the first level of the cache.
 pub(crate) const PANEL: u64 = 128;
+
+/// The rows of `b` and the vectors of `LINE` bytes of a row of `c` each step
+/// of a pass of the native spelling of a product of floats of the matrix set
+/// of fewer than `SHORT` rows over `STREAMED` bytes of `b` or more sums at
+/// once, the vectors held in registers over the rows, so the step reads each
+/// row of `b` in order straight from memory.
+pub(crate) const PASS: [u64; 2] = [8, 4];
 
 /// The rows of `c` the native spelling of a product of the matrix set sums
 /// at once, each over the same loads of the panel, the most that fit first.
@@ -116,26 +142,31 @@ pub(crate) const SHORT: u64 = 4;
 /// `b`, so the fused steps of the chains overlap.
 pub(crate) const STRANDS: u64 = 4;
 
-/// The rows of `b` each pass of a product of the matrix set of fewer than
-/// `SHORT` rows over `STREAMED` bytes of `b` or more sums into the runs of
-/// `c`, so the pass reads each of them in order and `c` stays in the cache.
-pub(crate) const STREAM: u64 = 8;
+/// The rows of `b` each pass of a product of integers of the matrix set of
+/// fewer than `SHORT` rows over `STREAMED` bytes of `b` or more sums into the
+/// runs of `c`, so the pass reads each of them in order and `c` stays in the
+/// cache.
+pub(crate) const STREAM: u64 = 16;
 
 /// The bytes of `b` from which on a product of the matrix set of fewer than
-/// `SHORT` rows sums `STREAM` rows of `b` a pass, past the second level of
-/// the cache.
+/// `SHORT` rows sums `STREAM` rows of `b` a pass, or `PASS[0]` rows for
+/// floats, past the second level of the cache.
 pub(crate) const STREAMED: u64 = 1 << 21;
 
 /// The rows of `c` and the vectors of `LINE` bytes of its columns one tile of
 /// the tiled path of a product of floats of the matrix set sums at once, the
 /// narrow tile, then the wide one, the rows past the last whole band in bands
-/// of half as many rows down to one.
+/// of half as many rows down to one, the first of one row more than half a
+/// band where one row would be left past them.
 pub(crate) const TILE: [[u64; 2]; 2] = [[4, 4], [8, 3]];
 
 /// The depth from which on a product of the matrix set over folded columns of
 /// `ROWS[0]` rows or more turns `b` into the frame of the panels, where each
 /// column stands as one run, and sums each cell as a dot product.
 pub(crate) const TURNED: u64 = 128;
+
+/// The bytes of one vector of the lane functions of the vector set.
+pub(crate) const V128: u64 = 16;
 
 /// The indices one pass of the native gather of the vector set sums before it
 /// tests its count of passes again.
@@ -154,6 +185,13 @@ pub(crate) const WIDE: u32 = 256;
 /// `LANES` bytes or more, apart from its source, in vectors of its own, and
 /// from which on through the intrinsic of LLVM.
 pub(crate) const BULK: u64 = 2048;
+
+/// The bytes from which on and below which the native spelling moves a copy
+/// apart from its source in vectors of its own past `BULK` bytes as well:
+/// past the first level of cache, where the copy of the C library runs from
+/// the end over two regions at one offset into their pages, and below the
+/// second.
+pub(crate) const HELD: [u64; 2] = [32_768, 1_048_576];
 
 /// The bytes of one line of the cache of the processor, from whose bounds
 /// every run of the native comparison of the memory set but the first reads
@@ -327,7 +365,9 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// from its loops, and each record of the memory set the native spelling
 /// writes as vector code and of the math set joins every caller, and each
 /// record that calls the binary32 exponential, sine, cosine or power and zero
-/// products prefers vectors of 512 bits; each function of the large arguments
+/// products prefers vectors of 512 bits, and each function of the dot products
+/// of floats over vectors of half a line holds vectors of 256 bits at most;
+/// each function of the large arguments
 /// of the binary32 sine and cosine and of the special arguments of the
 /// binary32 power reads and writes zero memory; each frame
 /// touches its pages in order, so a frame past the stack of the run reaches
@@ -343,7 +383,9 @@ pub(crate) const NATIVE: &str = "attributes #0 = { noinline nounwind uwtable \
     attributes #2 = { noinline nounwind uwtable \"no-builtins\" \
     \"probe-stack\"=\"inline-asm\" \"prefer-vector-width\"=\"512\" }\n\
     attributes #3 = { noinline nounwind willreturn memory(none) uwtable \
-    \"probe-stack\"=\"inline-asm\" }\n";
+    \"probe-stack\"=\"inline-asm\" }\nattributes #4 = { noinline nounwind \
+    uwtable \"no-builtins\" \"probe-stack\"=\"inline-asm\" \
+    \"prefer-vector-width\"=\"256\" \"min-legal-vector-width\"=\"256\" }\n";
 
 /// The options LLVM reads once before its first native spelling: the
 /// instructions the analysis of memory dependences scans back in one block,

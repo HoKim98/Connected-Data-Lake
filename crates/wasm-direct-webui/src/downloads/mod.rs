@@ -1,0 +1,142 @@
+//! The downloads of a release deployment, each answered with HTTP 307 to its
+//! blob.
+
+mod consts;
+
+use alloc::{format, string::String};
+
+use wasm_direct_core::result::Result;
+use wasm_direct_fs::stat::Stat;
+use wasm_direct_http::{HttpHandle, HttpResponse};
+
+use self::consts::{BLOB, BLOBS, LOCATION, SEPARATOR, TEMPORARY_REDIRECT};
+
+// 교시: "Windows winget 설치 패키지 링크는
+// https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix
+// (설치 프로그램),
+// https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.winget
+// (설치 패키지) 등으로 하는데, HTTP 307 로
+// https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob 를 실제로
+// 다운로드하게 하고, 사용자 입장에서의 파일명은
+// wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의 파일명을
+// 그대로 사용하게 한다. deb 등 나머지 OS 패키지도 동일하게 한다."
+/// The downloads of a release store: the request path `/downloads/<name>`
+/// answers `307` to `/downloads/blobs/<sha256sum>.blob`, the blob of the
+/// contents of the store file `downloads/<name>`.
+pub struct Downloads {
+    releases: String,
+}
+
+impl Downloads {
+    /// Serves the downloads of the release store at the directory `releases`.
+    pub const fn new(releases: String) -> Self {
+        Self { releases }
+    }
+
+    /// Answers `handle` with `307` to the blob of the store file of the
+    /// request path: the object key of its row, the SHA-256 of its contents
+    /// in lowercase hexadecimal, comes from one eDMA read of the row file
+    /// through `Stat::of` of wasm-direct-fs. A name absent from the store
+    /// answers `404`.
+    pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
+        let name = handle.path().trim_start_matches(SEPARATOR);
+        match Stat::of(&self.releases, name).await.ok() {
+            Some(stat) => {
+                let location = format!("{BLOBS}{}{BLOB}", stat.key());
+                let mut response = handle.response(TEMPORARY_REDIRECT).await?;
+                response.append_header(LOCATION, &location);
+                response.send().await
+            }
+            None => handle.not_found().await?.send().await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use alloc::{format, string::String, vec::Vec};
+    use core::net::SocketAddr;
+
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins::fs, default::TryDefault,
+        futures::future::join, path::PathBuf, result::Result,
+    };
+    use wasm_direct_fs::{
+        deleter::Deleter, name::Name, row_path::RowPath, writer::Writer,
+    };
+    use wasm_direct_http::{
+        HeaderMap, HttpClient, HttpHandle, HttpResponse, HttpRoutePattern,
+        HttpServer, StaticHttpRouter,
+    };
+
+    use super::Downloads;
+
+    /// The request paths of the case: a download, then an absent name.
+    const PATHS: [&str; 2] = ["/downloads/a.winget", "/downloads/absent"];
+
+    /// The release store of the case.
+    const RELEASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/.downloads");
+
+    /// Answers each request with the downloads of the release store.
+    async fn answer(handle: HttpHandle) -> Result<HttpResponse> {
+        Downloads::new(String::from(RELEASES)).send(handle).await
+    }
+
+    /// Requests each path of `PATHS` over one connection to `address`.
+    async fn fetch(address: SocketAddr) -> Result<Vec<(u16, String)>> {
+        let mut client = HttpClient::connect(address).await?;
+        let mut answers = Vec::new();
+        for path in PATHS {
+            let response = client.get(path).send().await?.response().await?;
+            let location = response.headers().get_str("location");
+            let answer = (response.status(), location.unwrap_or("").into());
+            response.body().await?;
+            answers.push(answer);
+        }
+        client.close().await?;
+        Ok(answers)
+    }
+
+    #[test]
+    fn downloads_of_releases() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 47_313));
+        runtime.block_on(async {
+            let writer = Writer::new(RELEASES);
+            writer.write("downloads/a.winget", b"abc").await.unwrap();
+            let router = StaticHttpRouter::<()>::default();
+            let mut server = HttpServer::bind_with_router(address, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static("^/");
+            server.register((), route, || Some(answer));
+            let server = async move {
+                server.handle().await?;
+                server.close().await
+            };
+            let (server, answers) = join(server, fetch(address)).await;
+            server.unwrap();
+            let key = concat!(
+                "ba7816bf8f01cfea414140de5dae2223",
+                "b00361a396177a9cb410ff61f20015ad",
+            );
+            let expected = [
+                (307, format!("/downloads/blobs/{key}.blob")),
+                (404, String::new()),
+            ];
+            assert_eq!(answers.unwrap(), expected);
+            Deleter::new(RELEASES).delete("downloads").await.unwrap();
+            let name = Name::new("downloads").unwrap();
+            let table = RowPath::new(RELEASES, &name).unwrap();
+            let bucket = PathBuf::try_from(String::from(&*table)).unwrap();
+            let bucket = PathBuf::try_from(bucket.parent().unwrap());
+            fs::rmdir(&bucket.unwrap()).await.unwrap();
+            for directory in ["/table", ""] {
+                let directory = format!("{RELEASES}{directory}");
+                let directory = PathBuf::try_from(directory).unwrap();
+                fs::rmdir(&directory).await.unwrap();
+            }
+        });
+    }
+}

@@ -1,0 +1,112 @@
+//! The arguments of the controller.
+
+mod consts;
+
+use alloc::string::String;
+
+use wasm_direct_core::{
+    clap::{Arg, ArgMatches, Command},
+    path::PathBuf,
+    result::Result,
+};
+
+use self::consts::{
+    LOGS, LOGS_ENV, LOGS_ID, NAME, SETTINGS, SETTINGS_ENV, SETTINGS_ID,
+};
+
+// 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다. std::env
+// 사용을 원천금지한다." and "Clap CLI 명령인자(환경변수도 지원) 로 명시적으로
+// 특정 서브시스템만 활성화하는 방식으로 각 에이전트가 절대 충돌할 일이 없도록
+// 구현할 수 있다." and "Windows 에서 컨트롤러는 Program Files/wasm-direct/
+// Data Pond 에 설치된다. 로그 파일, 설정 파일도 모두 여기에 존재하며, 로그
+// 파일의 경우 logs 하위 디렉토리에서 관리한다."
+/// The arguments of the controller through Clap, each one also taken from
+/// its environment value, with the paths of its platform by default.
+pub struct Args {
+    /// The single JSON settings file of the controller.
+    pub settings: PathBuf,
+    /// The directory of the log files of the controller.
+    pub logs: PathBuf,
+}
+
+impl Args {
+    /// Parses the arguments of the process through Clap, with the switches
+    /// `extend` adds to the command for the subsystem owners, and answers the
+    /// rest of the answer of Clap, where each subsystem owner takes its own
+    /// switch; an argument out of form ends the process with the answer of
+    /// Clap.
+    pub fn parse(
+        extend: impl FnOnce(Command) -> Command,
+    ) -> Result<(Self, ArgMatches)> {
+        let mut matches = extend(Self::command()).get_matches();
+        Ok((Self::of(&mut matches)?, matches))
+    }
+
+    /// The Clap command of the controller.
+    fn command() -> Command {
+        let settings = Arg::new(SETTINGS_ID)
+            .long(SETTINGS_ID)
+            .env(SETTINGS_ENV)
+            .default_value(SETTINGS);
+        let logs = Arg::new(LOGS_ID)
+            .long(LOGS_ID)
+            .env(LOGS_ENV)
+            .default_value(LOGS);
+        Command::new(NAME).arg(settings).arg(logs)
+    }
+
+    /// Takes the paths out of the answer `matches` of Clap.
+    fn of(matches: &mut ArgMatches) -> Result<Self> {
+        let mut take = |id| {
+            let value = matches.remove_one::<String>(id).unwrap_or_default();
+            PathBuf::try_from(value)
+        };
+        Ok(Self {
+            settings: take(SETTINGS_ID)?,
+            logs: take(LOGS_ID)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use wasm_direct_core::clap::{Arg, ArgAction};
+
+    use super::{
+        Args,
+        consts::{LOGS, NAME, SETTINGS},
+    };
+
+    /// The paths of the platform stand by default, each argument takes the
+    /// place of its default, an argument outside the set or without its
+    /// value ends the parse, and a switch a subsystem owner adds stays in the
+    /// rest of the answer.
+    #[test]
+    fn arguments_of_starts() {
+        let parse = |given: &[&str]| {
+            let matches = Args::command().try_get_matches_from(given);
+            matches.map(|mut matches| Args::of(&mut matches).unwrap())
+        };
+        let args = parse(&[NAME]).unwrap();
+        assert_eq!((&**args.settings, &**args.logs), (SETTINGS, LOGS));
+        let given = [
+            NAME,
+            "--settings",
+            "/srv/pond/settings.json",
+            "--logs",
+            "/srv/pond/logs",
+        ];
+        let args = parse(&given).unwrap();
+        let paths = ("/srv/pond/settings.json", "/srv/pond/logs");
+        assert_eq!((&**args.settings, &**args.logs), paths);
+        assert!(parse(&[NAME, "--tray"]).is_err());
+        assert!(parse(&[NAME, "--logs"]).is_err());
+        let switch = Arg::new("http").long("http").action(ArgAction::SetTrue);
+        let command = Args::command().arg(switch);
+        let mut matches = command.try_get_matches_from([NAME, "--http"]);
+        let matches = matches.as_mut().unwrap();
+        let args = Args::of(matches).unwrap();
+        assert_eq!(&**args.settings, SETTINGS);
+        assert!(matches.get_flag("http"));
+    }
+}

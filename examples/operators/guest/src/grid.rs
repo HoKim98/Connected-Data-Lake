@@ -102,7 +102,7 @@ enum Layout {
 }
 
 /// Elements from a 64-byte boundary of a vector, and `ALIGN` more.
-struct Block<T> {
+pub(crate) struct Block<T> {
     values: Vec<T>,
     skip: usize,
 }
@@ -110,7 +110,7 @@ struct Block<T> {
 impl<T: Copy + Default> Block<T> {
     /// A block of `count` elements whose element `i` from the boundary is
     /// `value(i)`.
-    fn new(count: usize, value: impl Fn(usize) -> T) -> Self {
+    pub(crate) fn new(count: usize, value: impl Fn(usize) -> T) -> Self {
         let mut values = vec![T::default(); count + 2 * ALIGN];
         let skip = values.as_ptr().align_offset(ALIGN);
         for (index, slot) in values[skip..].iter_mut().enumerate() {
@@ -120,23 +120,23 @@ impl<T: Copy + Default> Block<T> {
     }
 
     /// Answers `count` elements `skew` elements past the boundary.
-    fn view(&mut self, skew: usize, count: usize) -> &mut [T] {
+    pub(crate) fn view(&mut self, skew: usize, count: usize) -> &mut [T] {
         &mut self.values[self.skip + skew..][..count]
     }
 }
 
 /// The state of the works over one element type and count, built at the
 /// first run of one of them.
-struct Row(AtomicPtr<u8>);
+pub(crate) struct Row(AtomicPtr<u8>);
 
 impl Row {
     /// A row whose state the first run builds.
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(AtomicPtr::new(ptr::null_mut()))
     }
 
     /// Answers the state of this row, `build` making it at the first run.
-    fn state<T>(&self, build: impl FnOnce() -> T) -> *mut T {
+    pub(crate) fn state<T>(&self, build: impl FnOnce() -> T) -> *mut T {
         let mut state = self.0.load(Ordering::Relaxed).cast::<T>();
         if state.is_null() {
             state = Box::into_raw(Box::new(build()));
@@ -149,7 +149,7 @@ impl Row {
 /// Answers `value` joined with a volatile read of a zero word, so no compile
 /// step knows it.
 #[inline(always)]
-fn arrive(value: usize) -> usize {
+pub(crate) fn arrive(value: usize) -> usize {
     // SAFETY: `ZERO` is an initialized, aligned word for the whole run.
     value ^ unsafe { ptr::read_volatile(&raw const ZERO) }
 }

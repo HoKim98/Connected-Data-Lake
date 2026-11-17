@@ -881,6 +881,9 @@ fn operand(bytes: usize, record: &[u64]) -> Result<Option<usize>> {
 /// Each base points at the element (0, .., 0) of its operand in memory that
 /// holds every element the operand names.
 unsafe fn ternary(words: &[u64], bases: &[*mut u8; OPERANDS]) -> Option<u64> {
+    if words.len() < 2 + 5 * OPERAND_WORDS {
+        return None;
+    }
     let operand = |k: usize| &words[1 + k * OPERAND_WORDS..][..OPERAND_WORDS];
     let (head, y) = (words[0], operand(3));
     let (code, rank) = (y[1], y[2].to_usize());

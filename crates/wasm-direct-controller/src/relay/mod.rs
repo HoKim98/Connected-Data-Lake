@@ -1,0 +1,674 @@
+//! The relay registration of the controller.
+
+mod consts;
+
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use core::net::{SocketAddr, SocketAddrV4};
+
+use wasm_direct_console::user::User;
+use wasm_direct_core::{
+    builtins::{pipe, socket, time},
+    clap::{Arg, ArgAction, ArgMatches, Command},
+    error::ErrorKind,
+    fd::{AsRawFd, OwnedFd, RawFd},
+    future::spawn_local,
+    futures::future::join,
+    pipe::{TypedPipe2, TypedRx, TypedTx},
+    primitive::U64Primitive,
+    result::Result,
+};
+use wasm_direct_dns::resolver::Resolver;
+use wasm_direct_http::wire::ResponseDecoder;
+use wasm_direct_tls::{
+    trust::Trust,
+    wss::{Wss, receiver::Receiver, sender::Sender},
+};
+
+use crate::identity::Identity;
+
+use self::consts::{
+    ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CREDIT, DATA, ENV,
+    HEADER, ID, LOCAL, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SUBJECT,
+};
+
+/// A message to the relay owner.
+enum Message {
+    /// A new account of a sign-in, from the task that follows the pipe of
+    /// the accounts; it ends the session of the account at hand.
+    Account(User),
+    /// The bytes of the local answer of a stream, beside the sending end of
+    /// the pipe that takes the outcome of their packet.
+    Answer(u64, Vec<u8>, TypedTx<Result<()>, RawFd>),
+    /// The end of the receiving half of the session: the closing frame of
+    /// the relay or the fault of its read.
+    End(Result<()>),
+    /// The end of the local answer of a stream, beside the sending end of
+    /// the pipe that takes the outcome once the stream left the table, so
+    /// its descriptor closes after the last chunk of the relay reached it.
+    Finish(u64, TypedTx<Result<()>, RawFd>),
+    /// A packet of the relay: its kind, the identifier of its stream and its
+    /// payload.
+    Packet(Vec<u8>),
+    /// The payload of a ping of the relay, for its pong.
+    Ping(Vec<u8>),
+    /// The end of the wait of `RETRY` after a session that failed.
+    Retry,
+    /// The stop of the root owner, which ends the session and the owner, or
+    /// the end of the work beside the session of `Relay::session`, which
+    /// ends the session.
+    Stop,
+}
+
+/// The answer chunk of a stream that waits for its credit.
+struct Pending {
+    answer: TypedTx<Result<()>, RawFd>,
+    bytes: Vec<u8>,
+}
+
+/// A stream of the relay tunnel on its local connection.
+struct Stream {
+    credits: usize,
+    fd: RawFd,
+    pending: Option<Pending>,
+}
+
+// 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다. 릴레이 서버는
+// https://relay.mobilex.kr/local/<key> WS endpoint 를 가진다. token 이
+// 일치하면 동일한 사용자 접근으로 간주한다. 여기서 key 값은 컨트롤러의 UUID 를
+// 사용한다." and "로컬 컨트롤러가 아닌 https://relay.mobilex.kr/remote/<key> 로
+// 백엔드 접근한다." and "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+// wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이 해당
+// 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로 작업
+// 큐를 구성해 처리해야 한다." and "Clap CLI 명령인자(환경변수도 지원) 로
+// 명시적으로 특정 서브시스템만 활성화하는 방식으로 각 에이전트가 절대 충돌할
+// 일이 없도록 구현할 수 있다."
+/// The relay owner of the controller: it registers the controller at
+/// `wss://relay.mobilex.kr/local/<key>` under the token of its account, the
+/// issuer and the subject of the sign-in, with the UUID of the controller as
+/// its key, and carries each stream the relay opens from
+/// `https://relay.mobilex.kr/remote/<key>/...` to the local HTTP owner and
+/// its answer back. One owner holds the sending half of the WebSocket and
+/// waits on the eDMA recv of one pipe for every event: the new accounts a
+/// task of its own takes from the pipe of the accounts, the packets and the
+/// end of the receiving half, the answers of the streams, each running as a
+/// task of its own on its local connection, and the end of the wait after a
+/// failed session, a task of its own too, so every eDMA work of the relay
+/// runs to its completion. A new sign-in ends the session of the account at
+/// hand through its closing frame and opens the session of the new account,
+/// and leaves on the pipe of the owner that follows the account, when one
+/// does. The switch `--relay` turns it on; between the heartbeats of the
+/// relay it waits on its pipes, so the scheduler gives it zero CPU, and its
+/// stop on the pipe of the owner ends the session at hand through its
+/// closing frame and then the owner.
+pub struct Relay {
+    accounts: TypedPipe2<User>,
+    follower: Option<TypedTx<User, RawFd>>,
+    queue: TypedPipe2<Message>,
+}
+
+impl Relay {
+    /// Adds the switch `--relay` of the subsystem, also taken from its
+    /// environment value `WASM_DIRECT_CONTROLLER_RELAY`, to the Clap command.
+    pub fn switch(command: Command) -> Command {
+        let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
+        command.arg(switch)
+    }
+
+    // 교시: "WS 세션이 하나라도 살아있고, 사용자가 컨트롤러가 없는 환경에서
+    // 콘솔에 로그인한 경우, 설치 안내 화면이 아니라 대시보드로 안내하고"
+    /// Opens the pipes of the accounts and of the relay owner through one
+    /// eDMA work each when the switch stands in `switches`, else answers
+    /// `None`; each new account of its pipe also leaves on `follower`, the
+    /// sending end of the pipe of the owner that follows the account, when
+    /// given.
+    pub async fn open(
+        switches: &ArgMatches,
+        follower: Option<TypedTx<User, RawFd>>,
+    ) -> Result<Option<Self>> {
+        if !switches.get_flag(ID) {
+            return Ok(None);
+        }
+        let accounts = pipe::pipe2(QUEUE).await?;
+        let queue = pipe::pipe2(QUEUE).await?;
+        Ok(Some(Self {
+            accounts,
+            follower,
+            queue,
+        }))
+    }
+
+    /// Answers a detached sending end of the pipe that takes each new
+    /// account of a sign-in.
+    pub fn accounts(&self) -> TypedTx<User, RawFd> {
+        self.accounts.tx.detach()
+    }
+
+    // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+    /// The stop of the owner for the root owner: it hands the owner `Stop`
+    /// through a detached sending end of its pipe, which ends `run`.
+    pub fn stop(&self) -> impl Future<Output = Result<()>> + use<> {
+        let queue = self.queue.tx.detach();
+        async move { queue.send(Message::Stop).await }
+    }
+
+    /// Spawns the task that follows the pipe of the accounts and keeps the
+    /// controller registered under `account`, the account of the last
+    /// sign-in, and then under each new account, until its stop; then closes
+    /// the owning sending end of the accounts, which ends that task, awaits
+    /// its end and closes the pipes inside the work of the owner. A fault
+    /// hands its outcome to the root owner through `root`, and the owner
+    /// then waits for its stop, so the stop lands on an open pipe.
+    pub async fn run(
+        self,
+        account: Option<User>,
+        root: TypedTx<Result<()>, RawFd>,
+    ) -> Result<()> {
+        let accounts = self.accounts.rx.detach();
+        let follower = self.follower.as_ref().map(TypedTx::detach);
+        let tx = self.queue.tx.detach();
+        let followed = spawn_local(Self::follow(accounts, follower, tx));
+        let outcome = self.serve(account).await;
+        if outcome.is_err() {
+            root.send(outcome).await?;
+            let rx = &self.queue.rx;
+            while !matches!(rx.next().await, Ok(Message::Stop) | Err(_)) {}
+        }
+        let closed = self.accounts.tx.close().await;
+        let closed = closed.and(followed.await);
+        let closed = closed.and(self.accounts.rx.close().await);
+        let closed = closed.and(self.queue.rx.close().await);
+        closed.and(self.queue.tx.close().await)
+    }
+
+    /// Reads the key of the controller, the name servers and the certificate
+    /// authorities of the machine once, then holds one session for the
+    /// account at hand: a session the relay closes opens again at once, a
+    /// failed one after `RETRY` or the next account, a new account ends the
+    /// session at hand and opens its own, and the stop ends the session at
+    /// hand and answers the outcome of its end.
+    async fn serve(&self, account: Option<User>) -> Result<()> {
+        let identity = Identity::read().await?;
+        let key = &identity.info().id;
+        let resolver = Resolver::open().await?;
+        let trust = Trust::open().await?;
+        let queue = &self.queue;
+        let mut user = match account {
+            Some(user) => Some(user),
+            None => Self::wait(&queue.rx, None).await?,
+        };
+        let mut stopped = false;
+        while let Some(at) = user {
+            let carried = async {
+                let wss = Self::connect(&resolver, &trust, key, &at).await?;
+                Self::carry(wss, queue, &mut stopped).await
+            };
+            let carried = carried.await;
+            if stopped {
+                return carried.map(drop);
+            }
+            user = match carried {
+                Ok(Some(next)) => Some(next),
+                Ok(None) => Some(at),
+                Err(error) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "the relay session of {key} ended: {error}"
+                    );
+                    spawn_local(Self::retry(queue.tx.detach()));
+                    Self::wait(&queue.rx, Some(at)).await?
+                }
+            };
+        }
+        Ok(())
+    }
+
+    /// Hands each account of `accounts` to `follower`, when given, and to
+    /// the relay owner through `tx`, until the owning sending end of the
+    /// accounts closes.
+    async fn follow(
+        accounts: TypedRx<User, RawFd>,
+        follower: Option<TypedTx<User, RawFd>>,
+        tx: TypedTx<Message, RawFd>,
+    ) -> Result<()> {
+        while let Ok(user) = accounts.next().await {
+            if let Some(follower) = &follower {
+                follower.send(user.clone()).await?;
+            }
+            tx.send(Message::Account(user)).await?;
+        }
+        Ok(())
+    }
+
+    /// Hands the end of the wait of `RETRY` to the relay owner through `tx`.
+    async fn retry(tx: TypedTx<Message, RawFd>) -> Result<()> {
+        time::sleep(RETRY).await?;
+        tx.send(Message::Retry).await
+    }
+
+    /// Waits on the eDMA recv of `rx` for the next account, or for the end
+    /// of the wait of `RETRY` when `user` stands, and answers that account;
+    /// the stop answers `None`.
+    async fn wait(
+        rx: &TypedRx<Message>,
+        mut user: Option<User>,
+    ) -> Result<Option<User>> {
+        loop {
+            match rx.next().await? {
+                Message::Account(next) => return Ok(Some(next)),
+                Message::Retry => {
+                    if let Some(user) = user.take() {
+                        return Ok(Some(user));
+                    }
+                }
+                Message::Stop => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+
+    /// The token of the account of `user` in the form the relay compares:
+    /// the issuer and the subject of its sign-in.
+    pub fn token(user: &User) -> String {
+        format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub)
+    }
+
+    /// Registers the controller under the token of `user` and the key `key`
+    /// over one TLS connection to the relay; the relay commits the
+    /// registration ahead of its 101 answer.
+    pub async fn connect(
+        resolver: &Resolver,
+        trust: &Trust,
+        key: &str,
+        user: &User,
+    ) -> Result<Wss> {
+        let addresses = resolver.resolve(RELAY).await?;
+        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        let token = Self::token(user);
+        let path = format!("{PATH}{key}");
+        let headers = [(AUTHORIZATION, token.as_str())];
+        Wss::connect(address, trust, RELAY, &path, &headers).await
+    }
+
+    /// Carries the streams of the registration `wss` beside `work` and ends
+    /// the session once `work` completes, the way a new sign-in ends it;
+    /// answers the outcome of `work`.
+    pub async fn session<T>(
+        wss: Wss,
+        work: impl Future<Output = T>,
+    ) -> Result<T> {
+        let queue = pipe::pipe2(QUEUE).await?;
+        let tx = queue.tx.detach();
+        let beside = async {
+            let value = work.await;
+            tx.send(Message::Stop).await.map(|()| value)
+        };
+        let mut stopped = false;
+        let carried = Self::carry(wss, &queue, &mut stopped);
+        let (carried, value) = join(carried, beside).await;
+        let closed = queue.rx.close().await;
+        let closed = closed.and(queue.tx.close().await);
+        carried.and(value).and_then(|value| closed.map(|()| value))
+    }
+
+    /// Carries the streams of the registration `wss` through the pipe
+    /// `queue` of the owner: the receiving half and the owner run together
+    /// to their ends, and the descriptor closes after both; answers the
+    /// account of a new sign-in that ended the session, when one did, and
+    /// sets `stopped` when `Stop` ended it.
+    async fn carry(
+        wss: Wss,
+        queue: &TypedPipe2<Message>,
+        stopped: &mut bool,
+    ) -> Result<Option<User>> {
+        let (mut receiver, sender) = wss.split();
+        let tx = queue.tx.detach();
+        let receiving = async {
+            let received = Self::receive(&mut receiver, tx).await;
+            tx.send(Message::End(received)).await
+        };
+        let owning = Self::own(&queue.rx, sender, tx, stopped);
+        let (received, owned) = join(receiving, owning).await;
+        let closed = receiver.close().await;
+        received.and(closed).and(owned)
+    }
+
+    /// Hands each packet and the payload of each ping of the receiving half
+    /// to the owner through `tx`, until the relay sends its closing frame.
+    async fn receive(
+        receiver: &mut Receiver,
+        tx: TypedTx<Message, RawFd>,
+    ) -> Result<()> {
+        loop {
+            let ping = async |bytes| tx.send(Message::Ping(bytes)).await;
+            let Some(packet) =
+                receiver.recv_limit(HEADER + CHUNK, ping).await?
+            else {
+                return Ok(());
+            };
+            tx.send(Message::Packet(packet)).await?;
+        }
+    }
+
+    // 교시: "모든 기능이 바로 수행되고" and "모든 I/O 와 프로세스 작업은 오직
+    // eDMA 를 통해서만 가능하고, 예외는 없다."
+    /// The owner of a session: waits on the eDMA recv of `rx` for each
+    /// message and sends what it calls for through `sender`. `OPEN` connects
+    /// a stream to the local HTTP owner, sends it the head and spawns the
+    /// task of its answer; `DATA` sends the chunk to the local connection and
+    /// grants its credit back; `CLOSE` drops the stream; `CREDIT` sends the
+    /// chunk that waited for it or keeps the credit; the heartbeat and the
+    /// other packets pass. Each answer chunk leaves as `DATA` within the
+    /// credits of its stream, and the end of an answer leaves as `CLOSE`. A
+    /// new account, `Stop`, the end of the receiving half or a fault ends the
+    /// carrying: the closing frame of the client leaves, each chunk that
+    /// waits for its credit takes a broken pipe, the owner answers on until
+    /// the receiving half met the closing frame of the relay and every answer
+    /// task ended, and then the closing alert of the client leaves (RFC 6455
+    /// clause 7.1.1); answers the new account, when one came, and sets
+    /// `stopped` when `Stop` came.
+    async fn own(
+        rx: &TypedRx<Message>,
+        mut sender: Sender,
+        tx: TypedTx<Message, RawFd>,
+        stopped: &mut bool,
+    ) -> Result<Option<User>> {
+        let mut streams = BTreeMap::<u64, Stream>::new();
+        let mut tasks = usize::MIN;
+        let carried: Result<(Option<User>, Option<Result<()>>)> = async {
+            loop {
+                match rx.next().await? {
+                    Message::Account(user) => return Ok((Some(user), None)),
+                    Message::Answer(id, bytes, answer) => {
+                        let Some(stream) = streams.get_mut(&id) else {
+                            let broken = Err(ErrorKind::BrokenPipe.into());
+                            answer.send(broken).await?;
+                            continue;
+                        };
+                        if stream.credits == usize::MIN {
+                            stream.pending = Some(Pending { answer, bytes });
+                            continue;
+                        }
+                        stream.credits -= ONE;
+                        let sent = sender.send(&packet(DATA, id, &bytes)).await;
+                        answer.send(sent).await?;
+                    }
+                    Message::End(received) => {
+                        return Ok((None, Some(received)));
+                    }
+                    Message::Finish(id, answer) => {
+                        tasks -= ONE;
+                        if streams.remove(&id).is_some() {
+                            sender.send(&packet(CLOSE, id, &[])).await?;
+                        }
+                        answer.send(Ok(())).await?;
+                    }
+                    Message::Packet(bytes) => {
+                        let Some((&kind, rest)) = bytes.split_first() else {
+                            return Err(ErrorKind::InvalidData.into());
+                        };
+                        let id =
+                            rest.split_first_chunk::<{ size_of::<u64>() }>();
+                        let Some((id, payload)) = id else {
+                            return Err(ErrorKind::InvalidData.into());
+                        };
+                        let id = u64::from_le_bytes(*id);
+                        match kind {
+                            OPEN => {
+                                let fd = socket::connect_tcp(LOCAL).await?;
+                                socket::send_exact(payload, fd.as_raw_fd())
+                                    .await?;
+                                let stream = Stream {
+                                    credits: CHUNKS,
+                                    fd: fd.as_raw_fd(),
+                                    pending: None,
+                                };
+                                streams.insert(id, stream);
+                                tasks += ONE;
+                                spawn_local(Self::answer(id, fd, tx));
+                            }
+                            DATA => {
+                                if let Some(stream) = streams.get(&id) {
+                                    socket::send_exact(payload, stream.fd)
+                                        .await?;
+                                    sender
+                                        .send(&packet(CREDIT, id, &[]))
+                                        .await?;
+                                }
+                            }
+                            CLOSE => {
+                                let stream = streams.remove(&id);
+                                if let Some(Pending { answer, .. }) =
+                                    stream.and_then(|stream| stream.pending)
+                                {
+                                    let broken =
+                                        Err(ErrorKind::BrokenPipe.into());
+                                    answer.send(broken).await?;
+                                }
+                            }
+                            CREDIT => {
+                                let Some(stream) = streams.get_mut(&id) else {
+                                    continue;
+                                };
+                                let Some(Pending { answer, bytes }) =
+                                    stream.pending.take()
+                                else {
+                                    stream.credits += ONE;
+                                    continue;
+                                };
+                                let bytes = packet(DATA, id, &bytes);
+                                answer.send(sender.send(&bytes).await).await?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Message::Ping(bytes) => sender.pong(&bytes).await?,
+                    Message::Retry => {}
+                    Message::Stop => {
+                        *stopped = true;
+                        return Ok((None, None));
+                    }
+                }
+            }
+        }
+        .await;
+        let (mut next, mut received, fault) = match carried {
+            Ok((next, received)) => (next, received, Ok(())),
+            Err(error) => (None, None, Err(error)),
+        };
+        let ended = sender.end().await;
+        for stream in streams.into_values() {
+            if let Some(Pending { answer, .. }) = stream.pending {
+                answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+            }
+        }
+        while received.is_none() || tasks > usize::MIN {
+            match rx.next().await? {
+                Message::Account(user) => next = Some(user),
+                Message::Answer(_, _, answer) => {
+                    answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+                }
+                Message::End(outcome) => received = Some(outcome),
+                Message::Finish(_, answer) => {
+                    tasks -= ONE;
+                    answer.send(Ok(())).await?;
+                }
+                Message::Packet(_) | Message::Ping(_) | Message::Retry => {}
+                Message::Stop => *stopped = true,
+            }
+        }
+        let closed = sender.close().await;
+        match next {
+            Some(user) => Ok(Some(user)),
+            None => {
+                let received = received.transpose().and(closed);
+                fault.and(ended).and(received).map(|()| None)
+            }
+        }
+    }
+
+    // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계."
+    // and "wasm-direct-core, wasm-direct-http 를 쓰지 않고 니놈 새끼들이 감히
+    // 지좆대로 구현을 쳐 해서 코드가 씨발 개판이 돼가는 모습을 더는 보고있을 수
+    // 없다."
+    /// The task of the answer of stream `id`: hands each chunk the local
+    /// HTTP owner answers on `fd` to the session owner through `tx` and
+    /// waits on the eDMA recv of a pipe of its own for the outcome of its
+    /// packet, until the `ResponseDecoder` of wasm-direct-http reads a whole
+    /// answer or the local HTTP owner closes the connection; an answer the
+    /// decoder leaves, the 101 of an upgrade, streams until that close. Then
+    /// it hands the end of the answer, waits until the stream left the table
+    /// of the session owner, and closes the descriptor: the head of the relay
+    /// carries `Connection: close` (`crates/wasm-direct-relay`
+    /// `src/request.rs:265-268`), and a client that sends it closes the
+    /// connection after reading the final response (RFC 9112 clause 9.6).
+    async fn answer(
+        id: u64,
+        fd: OwnedFd,
+        tx: TypedTx<Message, RawFd>,
+    ) -> Result<()> {
+        let answered = async {
+            let pipe = pipe::pipe2(ANSWER).await?;
+            let sent = async {
+                let mut decoder = Some(ResponseDecoder::new());
+                loop {
+                    let mut bytes = Vec::new();
+                    let count = CHUNK.to_u64();
+                    let read =
+                        socket::recv(fd.as_raw_fd(), &mut bytes, count, true);
+                    if read.await? == u64::MIN {
+                        return Ok(());
+                    }
+                    let whole =
+                        decoder.as_mut().map(|whole| whole.push(&bytes));
+                    let whole = match whole {
+                        Some(Ok(whole)) => whole,
+                        Some(Err(_)) | None => {
+                            decoder = None;
+                            false
+                        }
+                    };
+                    let answer = pipe.tx.detach();
+                    tx.send(Message::Answer(id, bytes, answer)).await?;
+                    pipe.rx.next().await??;
+                    if whole {
+                        return Ok(());
+                    }
+                }
+            };
+            let sent = sent.await;
+            let finished = async {
+                tx.send(Message::Finish(id, pipe.tx.detach())).await?;
+                pipe.rx.next().await?
+            };
+            let finished = finished.await;
+            pipe.rx.close().await?;
+            pipe.tx.close().await?;
+            sent.and(finished)
+        };
+        let answered = answered.await;
+        fd.close().await?;
+        answered
+    }
+}
+
+/// The packet of the relay tunnel of `kind` for stream `id` with `payload`.
+fn packet(kind: u8, id: u64, payload: &[u8]) -> Vec<u8> {
+    [&[kind][..], &id.to_le_bytes(), payload].concat()
+}
+
+#[cfg(test)]
+mod cases {
+    use alloc::{format, string::String};
+    use core::net::{SocketAddr, SocketAddrV4};
+
+    use wasm_direct_console::user::User;
+    use wasm_direct_core::{
+        RuntimeBuilder, default::TryDefault, fd::AsRawFd,
+        futures::future::join, serde::BytesSerialize,
+    };
+    use wasm_direct_dns::resolver::Resolver;
+    use wasm_direct_http::{
+        HttpHandle, HttpRoutePattern, HttpServer, StaticHttpRouter,
+        wire::HttpRequest,
+    };
+    use wasm_direct_tls::{response::Response, trust::Trust};
+
+    use crate::{http::Http, identity::Identity};
+
+    use super::{
+        Relay,
+        consts::{LOCAL, PORT, RELAY},
+    };
+
+    /// A request of the console reaches the local HTTP owner through the
+    /// registration: `GET /remote/<key>/v1/info` at the relay under the
+    /// token of the account answers 200 with the identity the local HTTP
+    /// owner sends; the case serves its one local connection to the end in
+    /// place and answers through `Http::ok` as the controller does, so the
+    /// answer names `close` for the relay request and the proxy in front of
+    /// the relay keeps zero connections behind it, and the case ends the
+    /// session through `Relay::session` once the answer arrived: the closing
+    /// frame of the controller, the closing frame of the relay, then the
+    /// descriptor closes, so every eDMA read of the session completes.
+    #[test]
+    fn identity_through_the_relay() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let key = identity.info().id.clone();
+            let body = identity.info().to_json_bytes().await.unwrap();
+            let resolver = Resolver::open().await.unwrap();
+            let trust = Trust::open().await.unwrap();
+            let user = User {
+                email: None,
+                issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                name: None,
+                sub: format!("relay-case-{key}"),
+                username: None,
+            };
+            let router = StaticHttpRouter::<()>::default();
+            let mut server = HttpServer::bind_with_router(LOCAL, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static("^/v1/info$");
+            let served = body.clone();
+            server.register((), route, move || {
+                let body = served.clone();
+                Some(move |handle: HttpHandle| {
+                    let body = body.clone();
+                    async move { Http::ok(handle).await?.body(body).await }
+                })
+            });
+            let wss = Relay::connect(&resolver, &trust, &key, &user).await;
+            let wss = wss.unwrap();
+            let serving = async {
+                let fd = server.accept().await?.unwrap();
+                server.handle_raw_many(fd.as_raw_fd()).await;
+                fd.close().await?;
+                server.close().await
+            };
+            let fetch = async {
+                let addresses = resolver.resolve(RELAY).await?;
+                let address = SocketAddrV4::new(addresses[0], PORT);
+                let path = format!("/remote/{key}/v1/info");
+                let token = Relay::token(&user);
+                let request = HttpRequest {
+                    method: "GET",
+                    host: RELAY,
+                    path: &path,
+                    headers: &[("authorization", &token)],
+                    body: &[],
+                };
+                let address = SocketAddr::V4(address);
+                Response::fetch(address, &trust, request).await
+            };
+            let both = join(serving, fetch);
+            let (served, answer) = Relay::session(wss, both).await.unwrap();
+            served.unwrap();
+            let answer = answer.unwrap();
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.body, body);
+        })
+    }
+}

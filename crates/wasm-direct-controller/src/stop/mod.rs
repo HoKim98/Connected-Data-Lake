@@ -1,0 +1,98 @@
+//! The stop of the controller.
+
+mod consts;
+
+use wasm_direct_core::{fd::RawFd, pipe::TypedTx, result::Result};
+use wasm_direct_http::{HttpHandle, HttpResponse};
+
+use crate::http::Http;
+
+use self::consts::ROUTE;
+
+// 교시: "트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을 순서대로 두어야
+// 한다." and "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며" and "제거
+// 과정엔 종료 과정이 당연히 포함된다."
+/// The stop of the controller, which the local HTTP owner answers at
+/// `/v1/stop`: the answer leaves first, then the root owner takes the outcome
+/// `Ok(())` through its pipe, so the controller ends with its log closed. It
+/// holds no task, timer or poll, so the controller at rest spends zero CPU on
+/// it.
+pub struct Stop;
+
+impl Stop {
+    /// Registers the stop at `/v1/stop` of the local HTTP owner, handing its
+    /// outcome to the sending end `root` of the root owner.
+    pub fn register(http: &mut Http, root: TypedTx<Result<()>, RawFd>) {
+        http.register(ROUTE, move || {
+            Some(move |handle| Self::send(handle, root))
+        })
+    }
+
+    /// Answers the request `handle` with 200, then hands the root owner the
+    /// outcome `Ok(())` through `root`.
+    async fn send(
+        handle: HttpHandle,
+        root: TypedTx<Result<()>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let response = Http::ok(handle).await?.send().await?;
+        root.send(Ok(())).await?;
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use core::net::SocketAddr;
+
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins::pipe, default::TryDefault, fd::AsRawFd,
+        futures::future::join, result::Result,
+    };
+    use wasm_direct_http::{
+        HttpClient, HttpRoutePattern, HttpServer, StaticHttpRouter,
+    };
+
+    use super::{Stop, consts::ROUTE};
+
+    /// Requests the stop over one connection to `address` and answers its
+    /// status.
+    async fn fetch(address: SocketAddr) -> Result<u16> {
+        let mut client = HttpClient::connect(address).await?;
+        let request = client.post("/v1/stop").send().await?;
+        let status = request.response().await?.status();
+        client.close().await?;
+        Ok(status)
+    }
+
+    /// The stop answers 200 and then hands the root owner `Ok(())`; the case
+    /// serves its one connection to the end in place, so it ends with every
+    /// work of the connection done.
+    #[test]
+    fn stop_reaches_the_root() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 47_324));
+        runtime.block_on(async {
+            let queue = pipe::pipe2::<Result<()>>(1).await.unwrap();
+            let root = queue.tx.detach();
+            let router = StaticHttpRouter::<&str>::default();
+            let mut server = HttpServer::bind_with_router(address, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static(ROUTE);
+            server.register(ROUTE, route, move || {
+                Some(move |handle| Stop::send(handle, root))
+            });
+            let server = async move {
+                let fd = server.accept().await?.unwrap();
+                server.handle_raw_once(fd.as_raw_fd()).await;
+                fd.close().await?;
+                server.close().await
+            };
+            let (server, status) = join(server, fetch(address)).await;
+            server.unwrap();
+            assert_eq!(status.unwrap(), 200);
+            assert!(queue.rx.next().await.unwrap().is_ok());
+        })
+    }
+}

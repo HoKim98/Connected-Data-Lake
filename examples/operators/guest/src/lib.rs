@@ -2,7 +2,8 @@
 //!
 //! With `grid`, the guest also publishes the grid works under the
 //! `operators` namespace: each ternary operator crossed with its element
-//! types, operand layouts, counts and repetitions.
+//! types, operand layouts, counts and repetitions, and every function of the
+//! extension instruction sets of PolyASM over its counts.
 
 #![cfg_attr(feature = "grid", feature(macro_metavar_expr_concat))]
 #![no_std]
@@ -13,6 +14,8 @@ extern crate alloc;
 pub mod consts;
 #[cfg(feature = "grid")]
 mod grid;
+#[cfg(feature = "grid")]
+mod sets;
 
 use alloc::vec::Vec;
 

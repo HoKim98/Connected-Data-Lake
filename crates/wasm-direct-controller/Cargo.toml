@@ -16,6 +16,49 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# 교시: "다시 처음부터 만들어라"
+# 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
+# 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
+# 대기만 하는 상태가 된다."
 [features]
 default = []
+# 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는
+# 로컬 컨트롤러에 있다." and "즉, 각 task 는 VPN, 파일시스템 등 각각의
+# 전문분야를 가지는 서브시스템이기도 하다."
+account = ["http"]
+# 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도
+# 하다." and "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
+# 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+filesystem = ["http", "wasm-direct-http/serde-urlencoded"]
+# 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
+# 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+http = ["dep:wasm-direct-capacity", "dep:wasm-direct-host", "dep:wasm-direct-http"]
+# 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다." and "즉, 각 task 는
+# VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도 하다."
+relay = ["account", "dep:wasm-direct-dns", "dep:wasm-direct-tls", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]
+# 교시: "(3) Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
+# 얻는다." and "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
+# 서브시스템이기도 하다."
+share = ["http", "dep:wasm-direct-dns", "dep:wasm-direct-tls"]
+# 교시: "즉, 하나의 계정이 그 자체로 하나의 클러스터가 되는 것이다." and "즉, 각
+# task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도 하다."
+workspace = ["relay"]
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive"] }
+wasm-direct-capacity = { workspace = true, optional = true }
+wasm-direct-console = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-pipe", "clap-derive", "macros", "runtime", "serde-json"] }
+wasm-direct-dns = { workspace = true, optional = true }
+wasm-direct-host = { workspace = true, optional = true }
+wasm-direct-http = { workspace = true, optional = true, features = ["runtime"] }
+wasm-direct-tls = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(windows)'.dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-windows"] }
+
+[dev-dependencies]
+# A binary that links `std` takes `panic_impl` and the allocator from it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

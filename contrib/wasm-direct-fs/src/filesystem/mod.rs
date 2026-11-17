@@ -9,7 +9,7 @@ use crate::{name::Name, object_path::ObjectPath, row::Row, row_path::RowPath};
 // 교시: "wasm-direct-fs 도 원칙을 준수하도록 처음부터 다시 구현해라."
 /// The file store of a root directory: the table area holds a row for each
 /// file, and the object area holds the contents over 4,096 bytes.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Filesystem<'a> {
     root: &'a str,
 }

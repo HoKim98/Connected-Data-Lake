@@ -210,9 +210,18 @@ where
                                     ::libc::poll(&raw mut pollfd, 1, 0)
                                 } == 0
                                 {
-                                    ::std::thread::sleep(
-                                        ::std::time::Duration::from_micros(20),
-                                    );
+                                    let pause = ::libc::timespec {
+                                        tv_sec: 0,
+                                        tv_nsec: 20_000,
+                                    };
+                                    // SAFETY: pause remains valid for this
+                                    // synchronous call.
+                                    unsafe {
+                                        ::libc::nanosleep(
+                                            &raw const pause,
+                                            ::core::ptr::null_mut(),
+                                        );
+                                    }
                                 }
                             }
                             _ => {
@@ -234,9 +243,18 @@ where
                             }
                         }
                     } else {
-                        ::std::thread::sleep(
-                            ::std::time::Duration::from_micros(20),
-                        );
+                        let pause = ::libc::timespec {
+                            tv_sec: 0,
+                            tv_nsec: 20_000,
+                        };
+                        // SAFETY: pause remains valid for this synchronous
+                        // call.
+                        unsafe {
+                            ::libc::nanosleep(
+                                &raw const pause,
+                                ::core::ptr::null_mut(),
+                            );
+                        }
                     }
                     cx.waker().wake_by_ref();
                     Poll::Pending

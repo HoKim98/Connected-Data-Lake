@@ -191,7 +191,13 @@ dylib-wasm-wasmtime = [
 object = ["dep:object"]
 
 # eDMA
-edma-full = ["edma-blocking", "edma-io-uring", "edma-tokio", "edma-windows"]
+edma-full = [
+    "edma-blocking",
+    "edma-io-uring",
+    "edma-kqueue",
+    "edma-tokio",
+    "edma-windows",
+]
 edma-blocking = ["runtime", "sys"]
 edma-io-uring = [
     "dep:io-uring",
@@ -201,6 +207,7 @@ edma-io-uring = [
     "tokio?/io-uring",
     "tokio?/sync",
 ]
+edma-kqueue = ["edma-blocking", "runtime", "sys"]
 edma-tokio = [
     "dep:tokio",
     "edma-blocking",

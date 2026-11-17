@@ -19,3 +19,22 @@ workspace = true
 # 교시: "wasm-direct-store, wasm-direct-tls, wasm-direct-webui 도 다 니놈들이 만든 것이다. 원칙을 적용하도록 처음부터 다시 작성해라."
 [features]
 default = []
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc", "raw_value"] }
+wasm-direct-console = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "macros", "serde-json"] }
+wasm-direct-fs = { workspace = true }
+wasm-direct-http = { workspace = true, features = ["macros"] }
+wasm-direct-static = { workspace = true }
+
+[dev-dependencies]
+# A binary that links `std` takes `panic_impl` and the allocator from it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtime"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-windows"] }

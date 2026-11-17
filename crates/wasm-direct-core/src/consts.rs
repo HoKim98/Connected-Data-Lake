@@ -18,6 +18,8 @@ pub(crate) const AT_SYMLINK_NOFOLLOW: i32 = cfg_select! {
     target_os = "macos" => 32,
     _ => 256,
 };
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const CLOCK_MONOTONIC: u32 = 6;
 pub(crate) const CLOCK_REALTIME: cfg_select! {
     target_os = "macos" => u32,
     _ => i32,
@@ -54,6 +56,16 @@ pub(crate) const EOPNOTSUPP: i32 = 95;
 pub(crate) const EPERM: i32 = 1;
 #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
 pub(crate) const ETIME: i32 = 62;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EVFILT_READ: i16 = -1;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EVFILT_TIMER: i16 = -7;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EVFILT_WRITE: i16 = -2;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EV_ADD: u16 = 0x1;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const EV_ONESHOT: u16 = 0x10;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const F_GETPIPE_SZ: i32 = 1032;
 #[cfg(target_os = "macos")]
@@ -121,6 +133,8 @@ pub(crate) const MSG_NOSIGNAL: i32 = cfg_select! {
     target_os = "macos" => 0x8_0000,
     _ => 0x4000,
 };
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub(crate) const NOTE_NSECONDS: u32 = 0x4;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) const O_ACCMODE: i32 = 3;
 pub(crate) const O_APPEND: i32 = cfg_select! {
@@ -455,6 +469,17 @@ const _: () = const {
     assert!(SIGINT == ::libc::SIGINT);
     assert!(SIGQUIT == ::libc::SIGQUIT);
     assert!(SIGTERM == ::libc::SIGTERM);
+};
+
+#[cfg(all(feature = "edma-kqueue", feature = "sys", target_os = "macos"))]
+const _: () = const {
+    assert!(CLOCK_MONOTONIC == ::libc::CLOCK_MONOTONIC);
+    assert!(EVFILT_READ == ::libc::EVFILT_READ);
+    assert!(EVFILT_TIMER == ::libc::EVFILT_TIMER);
+    assert!(EVFILT_WRITE == ::libc::EVFILT_WRITE);
+    assert!(EV_ADD == ::libc::EV_ADD);
+    assert!(EV_ONESHOT == ::libc::EV_ONESHOT);
+    assert!(NOTE_NSECONDS == ::libc::NOTE_NSECONDS);
 };
 
 #[cfg(all(feature = "sys", target_os = "macos"))]

@@ -22,11 +22,12 @@ wasm-direct-core.
 | `mount`           | `Mount`          | One mount of a snapshot: its UUID, resource, directory inside it, target, state  |
 | `mount_state`     | `MountState`     | The state of one mount: mounted at its target or unmounted from that target      |
 | `platform`        | `Platform`       | The operating system of a machine: `linux`, `macos` or `windows`                 |
+| `provider`        | `Provider`       | A third-party account management system of OpenID Connect: its issuer and client |
 | `sample`          | `Sample`         | The telemetry sample of a machine: its cores, memory, disks and desktop sessions |
 | `snapshot_ref`    | `SnapshotRef`    | The name of one resource snapshot of a controller: its revision and capture time |
 | `storage`         | `Storage<'a>`    | The JSON files of a root: each read with the key of its bytes, each write on it  |
 | `tenant`          | `Tenant`         | The directory name of an account: 64 lowercase hexadecimal digits of its subject |
-| `user`            | `User`           | The account of a signed-in user: the email, name, subject and short name claims  |
+| `user`            | `User`           | The account of a signed-in user: its issuer, email, name, subject and short name |
 
 ## Why it stands as a crate
 
@@ -73,12 +74,20 @@ both sides one form of the account.
 
 ## Review
 
-- `user`: a claim set without a subject answers the error of the JSON codec,
-  and the optional claims stand empty when absent. Claims outside the four
-  fields stay outside the account. The `preferred_username` claim of OpenID
-  Connect fills the short name, and the JSON form writes it as `username`, the
-  field the dashboard reads; a claim set holding both names answers the
-  duplicate field error of the codec.
+- `provider`: a form without its `issuer` or its `client` answers the error
+  of the JSON codec, and fields outside the two stay outside the provider.
+  The form writes `client` ahead of `issuer`, the order of the fields; the
+  console reads the endpoints of the provider from the
+  `/.well-known/openid-configuration` of its issuer. The precedent is the
+  serde form of wasm-direct-core `epipe/builtins/grep.rs:21`.
+- `user`: a claim set without its issuer or its subject answers the error of
+  the JSON codec, and the optional claims stand empty when absent. Claims
+  outside the five fields stay outside the account. The `iss` claim of OpenID
+  Connect fills the issuer, the account management system the account stands
+  linked to (the linkage the user settings tab shows), and the
+  `preferred_username` claim fills the short name; the JSON form writes them
+  as `issuer` and `username`, and a claim set holding both names of one field
+  answers the duplicate field error of the codec.
 - `storage`: a name with zero rows answers zero values and zero keys. The key
   of a read is the SHA-256 of the bytes of that read, the same key the writer
   of wasm-direct-fs gives the row, so a write on that key lands once the row

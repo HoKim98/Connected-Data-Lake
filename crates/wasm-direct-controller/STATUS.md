@@ -119,4 +119,4 @@
 | M01 | Isolated native VM environments, agent-managed creation and recovery | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | M02 | DaemonSet deployment and local-controller loop | 관계없음 | ☐ 구현금지 | 관계없음 | - | - |
 | R01 | Anonymous-link service execution | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| REBUILD | Controller crates and wasm-direct-fs rebuilt from zero, one mod at a time under every principle | ☐ 구현중 | ☐ 구현중 | ☐ 구현중 | controller_worker | 2026-11-16T12:44:19Z |
+| REBUILD | Controller crates, wasm-direct-fs, wasm-direct-tls, wasm-direct-store and wasm-direct-webui rebuilt from zero, one mod at a time under every principle | ☐ 구현중 | ☐ 구현중 | ☐ 구현중 | controller_worker | 2026-11-16T12:44:19Z |

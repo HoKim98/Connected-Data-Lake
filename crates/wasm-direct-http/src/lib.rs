@@ -57,6 +57,7 @@ use wasm_direct_core::{
     result::Result,
 };
 // Re-exports
+pub use base64;
 #[cfg(feature = "macros")]
 pub use wasm_direct_http_bindgen::attribute_offload as offload;
 

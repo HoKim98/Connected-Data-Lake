@@ -11,6 +11,8 @@ pub mod stream;
 pub mod blocking;
 #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
 pub mod io_uring;
+#[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+pub mod kqueue;
 #[cfg(feature = "edma-tokio")]
 pub mod tokio;
 #[cfg(all(feature = "edma-windows", windows))]
@@ -39,21 +41,22 @@ use crate::{
 ///
 /// `runtime` cannot forward to a backend of its own, because Cargo features
 /// carry no target predicate while every backend does: `edma-io-uring` needs
-/// Linux and `edma-blocking` needs unix. A caller names the one its target
-/// admits.
+/// Linux, `edma-kqueue` needs macOS and `edma-blocking` needs unix. A caller
+/// names the one its target admits.
 #[cfg(all(
     feature = "runtime",
     not(any(
         all(feature = "edma-blocking", unix),
         all(feature = "edma-io-uring", target_os = "linux"),
+        all(feature = "edma-kqueue", target_os = "macos"),
         all(feature = "edma-windows", windows),
         feature = "edma-tokio",
     )),
 ))]
 compile_error!(
     "the `runtime` feature needs an eDMA this target admits: turn on \
-`edma-io-uring` on Linux, `edma-windows` on Windows, \
-`edma-blocking` on unix, or `edma-tokio` anywhere"
+`edma-io-uring` on Linux, `edma-kqueue` on macOS, `edma-windows` on \
+Windows, `edma-blocking` on unix, or `edma-tokio` anywhere"
 );
 
 #[derive(Copy, Debug, Hash)]
@@ -63,6 +66,8 @@ pub enum EDMAKind {
     Blocking,
     #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
     IoUring,
+    #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+    Kqueue,
     #[cfg(feature = "edma-tokio")]
     Tokio,
     #[cfg(all(feature = "edma-windows", windows))]
@@ -79,6 +84,8 @@ impl ::core::str::FromStr for EDMAKind {
             "blocking" => Ok(Self::Blocking),
             #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
             "io-uring" => Ok(Self::IoUring),
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            "kqueue" => Ok(Self::Kqueue),
             #[cfg(feature = "edma-tokio")]
             "tokio" => Ok(Self::Tokio),
             #[cfg(all(feature = "edma-windows", windows))]
@@ -97,6 +104,9 @@ impl TryDefault for EDMAKind {
                 Ok(Self::IoUring)
             }
             all(feature = "edma-windows", windows) => Ok(Self::Windows),
+            all(feature = "edma-kqueue", target_os = "macos") => {
+                Ok(Self::Kqueue)
+            }
             feature = "edma-tokio" => Ok(Self::Tokio),
             all(feature = "edma-blocking", unix) => Ok(Self::Blocking),
             _ => bail!(Unsupported, "none of eDMAs are available"),
@@ -119,6 +129,8 @@ impl EDMAKind {
             EDMAKind::Blocking => "blocking",
             #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
             EDMAKind::IoUring => "io-uring",
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            EDMAKind::Kqueue => "kqueue",
             #[cfg(feature = "edma-tokio")]
             EDMAKind::Tokio => "tokio",
             #[cfg(all(feature = "edma-windows", windows))]
@@ -154,6 +166,10 @@ pub struct EDMABuilder {
     #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
     #[cfg_attr(feature = "clap", command(flatten))]
     pub io_uring: self::io_uring::LocalIoUringBuilder,
+
+    #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+    #[cfg_attr(feature = "clap", command(flatten))]
+    pub kqueue: self::kqueue::LocalKqueueBuilder,
 
     #[cfg(feature = "edma-tokio")]
     #[cfg_attr(feature = "clap", command(flatten))]
@@ -202,6 +218,8 @@ impl EDMABuilder {
             blocking,
             #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
             io_uring,
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            kqueue,
             #[cfg(feature = "edma-tokio")]
             tokio,
             #[cfg(all(feature = "edma-windows", windows))]
@@ -223,6 +241,11 @@ impl EDMABuilder {
             #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
             EDMAKind::IoUring => {
                 let module = io_uring.build()?;
+                rt.spawn_local_module(module)?
+            }
+            #[cfg(all(feature = "edma-kqueue", target_os = "macos"))]
+            EDMAKind::Kqueue => {
+                let module = kqueue.build()?;
                 rt.spawn_local_module(module)?
             }
             #[cfg(feature = "edma-tokio")]

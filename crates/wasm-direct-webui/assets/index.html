@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Data Pond</title>
+    <link rel="icon" href="assets/data-pond.png">
+    <link rel="stylesheet" href="assets/style.css">
+    <script type="module" src="assets/console.js"></script>
+  </head>
+  <body>
+    <!-- 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다. 화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." -->
+    <main class="dashboard" hidden>
+      <header>
+        <img class="logo" src="assets/data-pond.png" alt="">
+        <h1>Data Pond</h1>
+      </header>
+      <section class="controllers"></section>
+    </main>
+    <!-- 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라." -->
+    <main class="installation" hidden>
+      <img class="logo" src="assets/data-pond.png" alt="Data Pond">
+      <h1>Data Pond</h1>
+      <p class="lead">One account, one cluster.</p>
+      <p class="about">Install the Data Pond controller on each machine you use. Every machine signed in to your account joins one cluster, and this console reaches all of them from any browser.</p>
+      <ul class="features">
+        <li><strong>Network</strong><span>Every machine of your account reaches every other one.</span></li>
+        <li><strong>VPN</strong><span>Hole-punched tunnels carry traffic straight between your machines.</span></li>
+        <li><strong>File systems</strong><span>Browse, open and mount every disk as a drive of your own machine.</span></li>
+        <li><strong>Remote desktop</strong><span>Live screen and input of every desktop, at once.</span></li>
+      </ul>
+      <!-- 교시: "설치 안내 페이지엔 현재 OS 의 심볼 이미지를 적극 사용하라." -->
+      <section class="install">
+        <img class="platform" alt="">
+        <h2></h2>
+        <pre class="command"></pre>
+        <nav class="packages"></nav>
+      </section>
+    </main>
+  </body>
+</html>

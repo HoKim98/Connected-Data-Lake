@@ -74,6 +74,10 @@ members = [
     "contrib/polyverse-render",
     "contrib/polyverse-window",
     "contrib/staging-mem2reg",
+    "contrib/staging/wasm-direct-capacity",
+    "contrib/staging/wasm-direct-dns",
+    "contrib/staging/wasm-direct-host",
+    "contrib/staging/wasm-direct-static",
     "contrib/transcriber-rt",
     "contrib/wasm-direct-fs",
     "contrib/wasm-direct-python",
@@ -176,18 +180,22 @@ polyverse = { path = "contrib/polyverse" }
 polyverse-render = { path = "contrib/polyverse-render" }
 polyverse-window = { path = "contrib/polyverse-window" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
+wasm-direct-capacity = { path = "contrib/staging/wasm-direct-capacity" }
 wasm-direct-console = { path = "crates/wasm-direct-console" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
+wasm-direct-dns = { path = "contrib/staging/wasm-direct-dns" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
 wasm-direct-fs-driver = { path = "crates/wasm-direct-fs-driver", default-features = false }
 wasm-direct-fs-websocket = { path = "crates/wasm-direct-fs-websocket" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
+wasm-direct-host = { path = "contrib/staging/wasm-direct-host" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
 wasm-direct-raft = { path = "crates/wasm-direct-raft", default-features = false }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
 wasm-direct-shard = { path = "crates/wasm-direct-shard", default-features = false }
+wasm-direct-static = { path = "contrib/staging/wasm-direct-static" }
 wasm-direct-tls = { path = "contrib/wasm-direct-tls" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-vpn = { path = "contrib/wasm-direct-vpn" }

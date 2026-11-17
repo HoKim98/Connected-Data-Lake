@@ -24,7 +24,7 @@ use self::consts::{CARRIED_LIMIT, TOKEN};
 /// The Write command of the file store of a root: each write forms a group
 /// commit of a single file under a batch token drawn from the random source
 /// of the node.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Writer<'a> {
     root: &'a str,
 }

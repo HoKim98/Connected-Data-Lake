@@ -17,7 +17,7 @@ use self::consts::{MODE, TOKEN};
 // 교시: "wasm-direct-fs 도 원칙을 준수하도록 처음부터 다시 구현해라."
 /// The Rename command of the file store of a root: each command moves the
 /// table directory and the file of a name to a destination name.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Renamer<'a> {
     root: &'a str,
 }

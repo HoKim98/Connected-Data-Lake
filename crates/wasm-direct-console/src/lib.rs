@@ -15,6 +15,7 @@ pub mod document;
 pub mod mount;
 pub mod mount_state;
 pub mod platform;
+pub mod provider;
 pub mod sample;
 pub mod snapshot_ref;
 pub mod storage;

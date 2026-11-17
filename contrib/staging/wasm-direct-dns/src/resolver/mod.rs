@@ -1,0 +1,249 @@
+//! The recursive name servers of the machine and the IPv4 addresses they
+//! answer for a name.
+
+mod consts;
+
+use alloc::vec::Vec;
+use core::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    pin::pin,
+};
+
+use wasm_direct_core::{
+    builtins::{clock, socket, time},
+    error::{ErrorKind, bail},
+    fd::{AsRawFd, RawFd},
+    futures::future::{Either, select},
+    result::Result,
+};
+
+use crate::query::Query;
+
+use self::consts::{PORT, REPLY, WAIT};
+
+// 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
+// 얻는다." and "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint
+// 를 가진다." and "버전은 get.mobilex.kr 에서 공표하며"
+/// The recursive name servers of the machine, IPv4 ones on port 53 (the
+/// `nameserver` lines of `/etc/resolv.conf` on Linux and macOS, the DNS
+/// server list of `GetNetworkParams` on Windows), asked in their order for
+/// the IPv4 addresses of a name over one eDMA UDP socket each.
+pub struct Resolver {
+    servers: Vec<SocketAddr>,
+}
+
+impl Resolver {
+    /// Reads the IPv4 name servers of the machine; a machine with none
+    /// answers `NotFound`.
+    pub async fn open() -> Result<Self> {
+        let servers = Self::machine().await?;
+        if servers.is_empty() {
+            bail!(NotFound, "zero IPv4 name servers");
+        }
+        Ok(Self { servers })
+    }
+
+    /// The name servers, in the order the resolver asks them.
+    pub fn servers(&self) -> &[SocketAddr] {
+        &self.servers
+    }
+
+    /// Asks the name servers in their order for the IPv4 addresses of
+    /// `name` and answers those of the first reply that holds any; once
+    /// every server answers a fault, the fault of the last one: `TimedOut`
+    /// after five seconds without a reply, `NotFound` for a name absent or
+    /// without addresses, the faults of `Query` for a name out of form and a
+    /// reply out of form, and the faults of the socket.
+    pub async fn resolve(&self, name: &str) -> Result<Vec<Ipv4Addr>> {
+        let servers = self.servers.split_last();
+        let (last, servers) = servers.ok_or(ErrorKind::NotFound)?;
+        for server in servers {
+            if let Ok(addresses) = Self::ask(*server, name).await {
+                return Ok(addresses);
+            }
+        }
+        Self::ask(*last, name).await
+    }
+
+    /// Asks `server` once for the IPv4 addresses of `name` under an
+    /// identifier of two random bytes of the runtime.
+    async fn ask(server: SocketAddr, name: &str) -> Result<Vec<Ipv4Addr>> {
+        let mut id = u16::MIN.to_ne_bytes();
+        clock::fill_random(&mut id).await?;
+        let query = Query::new(u16::from_ne_bytes(id), name)?;
+        let fd = socket::connect_udp(server).await?;
+        let mut reply = Vec::new();
+        let asked = Self::exchange(&query, fd.as_raw_fd(), &mut reply).await;
+        fd.close().await?;
+        asked?;
+        query.answers(&reply)
+    }
+
+    /// Sends the message of `query` on the connected socket `fd` and reads
+    /// one datagram into `reply` within the wait; the read that the wait
+    /// outlasts drops and aborts its work.
+    async fn exchange(
+        query: &Query,
+        fd: RawFd,
+        reply: &mut Vec<u8>,
+    ) -> Result<()> {
+        socket::send_exact(query.message(), fd).await?;
+        let read = pin!(socket::recv(fd, reply, REPLY, true));
+        match select(read, pin!(time::sleep(WAIT))).await {
+            Either::Left((read, _)) => read.map(drop),
+            Either::Right((waited, _)) => {
+                waited?;
+                bail!(TimedOut, "no reply within {WAIT:?}")
+            }
+        }
+    }
+}
+
+cfg_select! {
+    windows => {
+        use core::{ffi::CStr, ptr};
+
+        use wasm_direct_core::primitive::Primitive;
+
+        use crate::os::windows::{FixedInfo, GetNetworkParams};
+
+        use self::consts::{BUFFER_OVERFLOW, FILLED, WORD};
+
+        impl Resolver {
+            /// Answers the IPv4 DNS servers of the machine through two
+            /// calls of `GetNetworkParams`, the first for the length of its
+            /// buffer.
+            async fn machine() -> Result<Vec<SocketAddr>> {
+                let mut len = u32::MIN;
+                // SAFETY: A null buffer of zero bytes asks for the length.
+                let code =
+                    unsafe { GetNetworkParams(ptr::null_mut(), &mut len) };
+                if code != BUFFER_OVERFLOW {
+                    bail!(NotFound, "network parameters, status {code}");
+                }
+                let words = len.to_usize_or_max().div_ceil(WORD);
+                let mut buffer = alloc::vec![u64::MIN; words];
+                let info = buffer.as_mut_ptr().cast::<FixedInfo>();
+                // SAFETY: The buffer holds `len` bytes aligned to a word.
+                let code = unsafe { GetNetworkParams(info, &mut len) };
+                if code != FILLED {
+                    bail!(NotFound, "network parameters, status {code}");
+                }
+                let mut servers = Vec::new();
+                // SAFETY: The call filled the list inside the buffer.
+                let mut next = unsafe { &raw const (*info).dns_server_list };
+                // SAFETY: Each entry of the list stands in the buffer, and a
+                // null pointer ends the list.
+                while let Some(entry) = unsafe { next.as_ref() } {
+                    let text = CStr::from_bytes_until_nul(&entry.ip_address);
+                    let text = text.ok().and_then(|text| text.to_str().ok());
+                    if let Some(Ok(address)) = text.map(str::parse) {
+                        servers.push(Self::server(address));
+                    }
+                    next = entry.next;
+                }
+                Ok(servers)
+            }
+        }
+    }
+    _ => {
+        use wasm_direct_core::{fs, path::PathBuf};
+
+        use self::consts::{LINE, NAMESERVER, RESOLV_CONF};
+
+        impl Resolver {
+            /// Answers the IPv4 name servers of the `nameserver` lines of
+            /// `/etc/resolv.conf` through one eDMA read of the whole file.
+            async fn machine() -> Result<Vec<SocketAddr>> {
+                let text = fs::read(&PathBuf::try_new(RESOLV_CONF)?).await?;
+                let mut servers = Vec::new();
+                for line in text.split(|byte| *byte == LINE) {
+                    let line = str::from_utf8(line).unwrap_or_default();
+                    let mut words = line.split_ascii_whitespace();
+                    if words.next() == Some(NAMESERVER)
+                        && let Some(Ok(address)) = words.next().map(str::parse)
+                    {
+                        servers.push(Self::server(address));
+                    }
+                }
+                Ok(servers)
+            }
+        }
+    }
+}
+
+impl Resolver {
+    /// The socket address of the name server at `address`.
+    const fn server(address: Ipv4Addr) -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(address, PORT))
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use alloc::{string::String, vec::Vec};
+    use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins::socket, default::TryDefault, error::ErrorKind,
+    };
+
+    use super::Resolver;
+
+    /// The machine names at least one IPv4 name server, each on port 53;
+    /// they answer the addresses of `go.mobilex.kr` and
+    /// `relay.mobilex.kr`, the same set on a second ask, and `NotFound` for
+    /// a name under the reserved domain `invalid` and `InvalidInput` for a
+    /// name out of form, before any server is asked.
+    #[test]
+    fn names_of_this_machine() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let resolver = Resolver::open().await.unwrap();
+            assert!(!resolver.servers().is_empty());
+            for server in resolver.servers() {
+                assert_eq!(server.port(), 53);
+            }
+            for name in ["go.mobilex.kr", "relay.mobilex.kr."] {
+                let mut first = resolver.resolve(name).await.unwrap();
+                let mut second = resolver.resolve(name).await.unwrap();
+                first.sort_unstable();
+                second.sort_unstable();
+                assert!(!first.is_empty());
+                assert_eq!(first, second, "{name}");
+            }
+            let absent = resolver.resolve("absent.invalid").await;
+            assert_eq!(*absent.unwrap_err().kind(), ErrorKind::NotFound);
+            let label = String::from_iter(['a'; 64]);
+            let wrong = resolver.resolve(&label).await;
+            assert_eq!(*wrong.unwrap_err().kind(), ErrorKind::InvalidInput);
+        })
+    }
+
+    /// A name server that reads the question and answers nothing leaves the
+    /// resolver with `TimedOut` after its wait, and the next name server of
+    /// the list answers in its place.
+    #[test]
+    fn silent_server() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_853);
+            let silent_server = SocketAddr::V4(local);
+            let silent = socket::bind_udp(silent_server).await.unwrap();
+            let machine = Resolver::open().await.unwrap();
+            let alone = Resolver {
+                servers: Vec::from([silent_server]),
+            };
+            let fault = alone.resolve("go.mobilex.kr").await.unwrap_err();
+            assert_eq!(*fault.kind(), ErrorKind::TimedOut);
+            let mut servers = Vec::from([silent_server]);
+            servers.extend_from_slice(machine.servers());
+            let both = Resolver { servers };
+            let addresses = both.resolve("go.mobilex.kr").await.unwrap();
+            assert!(!addresses.is_empty());
+            silent.close().await.unwrap();
+        })
+    }
+}
