@@ -1,226 +1,414 @@
-//! PolyASM's operator instructions, as generic traits the math module
+//! PolyASM's operator and gather instructions, as the traits the math module
 //! specialises.
 //!
-//! Every operator row (`Gemm` through `Compact`) is one marker type here, and
-//! a [`Descriptor`] carries its row in its type. [`Execute`] answers a
-//! descriptor: its default body is the portable reference meaning of the row
-//! (generic over every row and every descriptor shape, and what every target
-//! other than PolyASM runs), and on `target_abi = "polyasm"` a specialised
-//! impl issues the row's instruction from `polyasm_plugin_operator`. The
-//! instruction carries this same portable body as its fallback, so a machine
-//! with no implementation of the row enters exactly the body every other
-//! target runs, and the interpreter and the host entries answer with it too:
-//! one meaning on every lane.
+//! [`Ternary`] answers the ternary operators of [`super::op`] over one
+//! floating-point element type: each body computes where the code runs, and
+//! on `target_abi = "polyasm"` the impl of `f32` and of `f64` issues the
+//! instruction of `polyasm_plugin_operator` of each operator, whose fallback
+//! carries the same body. Every operator writes `count` elements of `y`:
+//! element `i` of `a`, `b`, `c` and `y` lies at `i` times its stride in
+//! `strides`, and a stride of zero repeats the first element. Every
+//! operation rounds once into the element type.
 //!
-//! A guest reaches the rows through the layers above this one ([`super::op`]
-//! for framework operators, the typed tensor and weight APIs); polytime
-//! answers each row on each device with that device's own engines.
+//! [`Gathers`] answers the summed gather over a slice of integers: its body
+//! computes where the code runs, and on `target_abi = "polyasm"` the impl of
+//! `u32` issues the summed gather of `polyasm_plugin_vector`, whose fallback
+//! carries the same body.
 
-use core::marker::PhantomData;
+use core::{num::Wrapping, ops::Add};
 
-use super::kernel::{OPERAND_WORDS, OPERANDS, Operand, execute, row};
+/// The ternary operators over one floating-point element type.
+pub trait Ternary: Sized {
+    /// Writes `a·b + c`, rounded once, into `y`.
+    fn fma(
+        count: usize,
+        strides: [usize; 4],
+        a: &[Self],
+        b: &[Self],
+        c: &[Self],
+        y: &mut [Self],
+    );
 
-/// One operator row: its registry tag.
-pub trait Row {
-    /// The row's wire tag.
-    const TAG: u16;
+    /// Writes `c + (value·a)·b` into `y`.
+    fn addcmul(
+        value: Self,
+        count: usize,
+        strides: [usize; 4],
+        a: &[Self],
+        b: &[Self],
+        c: &[Self],
+        y: &mut [Self],
+    );
+
+    /// Writes `c + (value·a)/b` into `y`.
+    fn addcdiv(
+        value: Self,
+        count: usize,
+        strides: [usize; 4],
+        a: &[Self],
+        b: &[Self],
+        c: &[Self],
+        y: &mut [Self],
+    );
+
+    /// Writes the value from `a` toward `b` by the weight `c` into `y`, from
+    /// the nearer end.
+    fn lerp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[Self],
+        b: &[Self],
+        c: &[Self],
+        y: &mut [Self],
+    );
+
+    /// Writes `a` clamped between `b` and `c` into `y`, `max` before `min`,
+    /// and NaN where any of them is NaN.
+    fn clamp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[Self],
+        b: &[Self],
+        c: &[Self],
+        y: &mut [Self],
+    );
 }
 
-/// One operator row a PolyASM instruction answers.
-pub trait Instruction: Row {
-    /// Issues the row's instruction over the descriptor at `descriptor`, and
-    /// answers its status word.
-    ///
-    /// # Safety
-    ///
-    /// `descriptor` points at one whole descriptor of this row, and every
-    /// operand record names memory the caller owns for its role.
-    unsafe fn issue(descriptor: *const u64) -> u64;
-}
-
-/// One descriptor of the row `R`: the head word, `N` operand records and `A`
-/// attribute words, laid out exactly as the row reads them.
-#[repr(C)]
-#[derive(Debug)]
-pub struct Descriptor<R: Row, const N: usize, const A: usize> {
-    /// The row tag, the operand count and the attribute count.
-    pub head: u64,
-    /// Every operand record, by slot.
-    pub operands: [Operand; N],
-    /// The row's attribute words.
-    pub attributes: [u64; A],
-    row: PhantomData<R>,
-}
-
-impl<R: Row, const N: usize, const A: usize> Clone for Descriptor<R, N, A> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<R: Row, const N: usize, const A: usize> Copy for Descriptor<R, N, A> {}
-
-impl<R: Row, const N: usize, const A: usize> Descriptor<R, N, A> {
-    /// A descriptor of the row `R` over `operands` and `attributes`.
-    #[must_use]
-    pub const fn new(operands: [Operand; N], attributes: [u64; A]) -> Self {
-        Self {
-            head: R::TAG as u64 | (N as u64) << 16 | (A as u64) << 24,
-            operands,
-            attributes,
-            row: PhantomData,
-        }
-    }
-
-    /// The descriptor's words in order.
-    #[must_use]
-    pub fn words(&self) -> &[u64] {
-        // SAFETY: the descriptor is `repr(C)` and holds `u64` and `i64`
-        // fields and a zero-sized marker alone, so it is `1 + 16 N + A`
-        // eight-byte words with no padding, aligned for `u64`.
-        unsafe {
-            ::core::slice::from_raw_parts(
-                ::core::ptr::from_ref(self).cast::<u64>(),
-                1 + N * OPERAND_WORDS + A,
-            )
-        }
-    }
-
-    /// The guest address of the descriptor.
-    #[must_use]
-    pub fn address(&self) -> u64 {
-        ::core::ptr::from_ref(self) as usize as u64
-    }
-}
-
-/// Answers one descriptor: the operator its row names over the operands it
-/// describes, as the row's status word.
-pub trait Execute {
-    /// Runs the operator and answers its status word, zero where it
-    /// completed.
-    fn execute(&self) -> u64;
-}
-
-impl<R: Row, const N: usize, const A: usize> Execute for Descriptor<R, N, A> {
-    /// The portable body: the reference meaning of the row.
-    default fn execute(&self) -> u64 {
-        // SAFETY: the descriptor names operands the caller formed from its
-        // own storage.
-        unsafe { portable(self.words().as_ptr()) }
-    }
-}
-
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
-impl<R: Instruction, const N: usize, const A: usize> Execute
-    for Descriptor<R, N, A>
-{
-    /// The row's PolyASM instruction.
-    fn execute(&self) -> u64 {
-        // SAFETY: as in the portable body; the instruction reads the same
-        // descriptor.
-        unsafe { R::issue(self.words().as_ptr()) }
-    }
-}
-
-/// Answers the descriptor at `descriptor` with the portable body of the row
-/// its head names: every operand base is the guest address its record
-/// states.
-///
-/// # Safety
-///
-/// `descriptor` points at one whole descriptor, and every operand record
-/// names memory the caller owns for the direction its role names.
-pub unsafe fn portable(descriptor: *const u64) -> u64 {
-    // SAFETY: the head word is the descriptor's first word.
-    let head = unsafe { descriptor.read() };
-    let operands = ((head >> 16) & 0xff) as usize;
-    let count = 1 + operands * OPERAND_WORDS + ((head >> 24) & 0xff) as usize;
-    // SAFETY: the head states how many words the descriptor spans.
-    let words = unsafe { ::core::slice::from_raw_parts(descriptor, count) };
-    let mut bases = [::core::ptr::null_mut::<u8>(); OPERANDS];
-    for (slot, base) in bases.iter_mut().enumerate().take(operands) {
-        *base = words[1 + slot * OPERAND_WORDS] as usize as *mut u8;
-    }
-    // SAFETY: every operand address is a guest address the guest itself
-    // formed, and the guest owns what it names.
-    unsafe { execute(words, &bases) }
-}
-
-/// Declares one marker type per operator row, and on PolyASM the row's
-/// instruction with the portable body as its fallback.
-macro_rules! rows {
-    ($($(#[$doc:meta])* $marker:ident => $tag:ident, $intrinsic:ident;)+) => {$(
-        $(#[$doc])*
-        #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-        pub struct $marker;
-
-        impl Row for $marker {
-            const TAG: u16 = row::$tag;
-        }
-
-        #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
-        impl ::polyasm_plugin_operator::Portable for $marker {
-            unsafe fn portable(descriptor: *const u64) -> u64 {
-                // SAFETY: forwarded from the instruction's caller.
-                unsafe { portable(descriptor) }
+/// Implements [`Ternary`] for each element type with the fused product and
+/// sum of the type, computed where the code runs.
+macro_rules! ternary {
+    ($($ty:ident: $fused:path;)+) => {$(
+        #[cfg(not(target_abi = "polyasm"))]
+        impl Ternary for $ty {
+            fn fma(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, $fused);
             }
-        }
 
-        #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
-        impl Instruction for $marker {
-            unsafe fn issue(descriptor: *const u64) -> u64 {
-                // SAFETY: forwarded from the caller.
-                unsafe { ::polyasm_plugin_operator::$intrinsic::<$marker>(descriptor) }
+            fn addcmul(
+                value: $ty,
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    c + value * a * b
+                });
+            }
+
+            fn addcdiv(
+                value: $ty,
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    c + value * a / b
+                });
+            }
+
+            fn lerp(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    let span = b - a;
+                    if c.abs() < 0.5 {
+                        a + c * span
+                    } else {
+                        b - span * (1.0 - c)
+                    }
+                });
+            }
+
+            fn clamp(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    if a.is_nan() || b.is_nan() || c.is_nan() {
+                        <$ty>::NAN
+                    } else {
+                        let low = if a < b { b } else { a };
+                        if c < low { c } else { low }
+                    }
+                });
             }
         }
     )+};
 }
 
-rows! {
-    /// `Y = α·(A·B) + β·Y + bias` over batched matrices.
-    Gemm => GEMM, __gemm;
-    /// Rows routed to weight groups, combined under their route weights.
-    GemmGrouped => GEMM_GROUPED, __gemm_grouped;
-    /// Grouped convolution over one to three spatial axes.
-    Convolve => CONVOLVE, __convolve;
-    /// Max or average pooling over one to three spatial axes.
-    Pool => POOL, __pool;
-    /// One unary operation over every element.
-    MapUnary => MAP_UNARY, __map_unary;
-    /// One binary operation over every pair, broadcasting by strides.
-    MapBinary => MAP_BINARY, __map_binary;
-    /// `Y = C ? A : B` over every element.
-    Select => SELECT, __select;
-    /// `Y = act(clamp(G)) · (clamp(U) + offset)`.
-    Gated => GATED, __gated;
-    /// RMS, layer or group normalisation over the innermost axis.
-    Normalize => NORMALIZE, __normalize;
-    /// Softmax over the innermost axis, with mask, sink and soft-cap.
-    Softmax => SOFTMAX, __softmax;
-    /// One fold over the axes a bitmask names.
-    Reduce => REDUCE, __reduce;
-    /// The `k` largest or smallest values of the innermost axis.
-    TopK => TOP_K, __top_k;
-    /// A running fold or a linear recurrence along one axis.
-    Scan => SCAN, __scan;
-    /// Rotary pairs from cosine and sine tables.
-    Rotate => ROTATE, __rotate;
-    /// Table elements selected by an index operand.
-    Gather => GATHER, __gather;
-    /// Source elements written into a table at an index operand.
-    Scatter => SCATTER, __scatter;
-    /// Every element carried into another encoding or layout.
-    Convert => CONVERT, __convert;
-    /// A constant or an arithmetic sequence.
-    Fill => FILL, __fill;
-    /// Scaled dot-product attention over a key and value cache.
-    Attend => ATTEND, __attend;
-    /// One ternary operation over every triple, broadcasting by strides.
-    MapTernary => MAP_TERNARY, __map_ternary;
-    /// Elements narrowed into a quantised encoding under block scales and
-    /// zero points, read or computed per block.
-    Quantize => QUANTIZE, __quantize;
-    /// The elements a mask selects, packed in row-major order, and their
-    /// count.
-    Compact => COMPACT, __compact;
+ternary! {
+    f32: self::fused32;
+    f64: self::fused64;
+}
+
+#[cfg(target_abi = "polyasm")]
+impl Ternary for f32 {
+    #[inline(always)]
+    fn fma(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f32],
+        b: &[f32],
+        c: &[f32],
+        y: &mut [f32],
+    ) {
+        polyasm_plugin_operator::__fma_f32(count, strides, a, b, c, y);
+    }
+
+    #[inline(always)]
+    fn addcmul(
+        value: f32,
+        count: usize,
+        strides: [usize; 4],
+        a: &[f32],
+        b: &[f32],
+        c: &[f32],
+        y: &mut [f32],
+    ) {
+        polyasm_plugin_operator::__addcmul_f32(
+            value, count, strides, a, b, c, y,
+        );
+    }
+
+    #[inline(always)]
+    fn addcdiv(
+        value: f32,
+        count: usize,
+        strides: [usize; 4],
+        a: &[f32],
+        b: &[f32],
+        c: &[f32],
+        y: &mut [f32],
+    ) {
+        polyasm_plugin_operator::__addcdiv_f32(
+            value, count, strides, a, b, c, y,
+        );
+    }
+
+    #[inline(always)]
+    fn lerp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f32],
+        b: &[f32],
+        c: &[f32],
+        y: &mut [f32],
+    ) {
+        polyasm_plugin_operator::__lerp_f32(count, strides, a, b, c, y);
+    }
+
+    #[inline(always)]
+    fn clamp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f32],
+        b: &[f32],
+        c: &[f32],
+        y: &mut [f32],
+    ) {
+        polyasm_plugin_operator::__clamp_f32(count, strides, a, b, c, y);
+    }
+}
+
+#[cfg(target_abi = "polyasm")]
+impl Ternary for f64 {
+    #[inline(always)]
+    fn fma(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f64],
+        b: &[f64],
+        c: &[f64],
+        y: &mut [f64],
+    ) {
+        polyasm_plugin_operator::__fma_f64(count, strides, a, b, c, y);
+    }
+
+    #[inline(always)]
+    fn addcmul(
+        value: f64,
+        count: usize,
+        strides: [usize; 4],
+        a: &[f64],
+        b: &[f64],
+        c: &[f64],
+        y: &mut [f64],
+    ) {
+        polyasm_plugin_operator::__addcmul_f64(
+            value, count, strides, a, b, c, y,
+        );
+    }
+
+    #[inline(always)]
+    fn addcdiv(
+        value: f64,
+        count: usize,
+        strides: [usize; 4],
+        a: &[f64],
+        b: &[f64],
+        c: &[f64],
+        y: &mut [f64],
+    ) {
+        polyasm_plugin_operator::__addcdiv_f64(
+            value, count, strides, a, b, c, y,
+        );
+    }
+
+    #[inline(always)]
+    fn lerp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f64],
+        b: &[f64],
+        c: &[f64],
+        y: &mut [f64],
+    ) {
+        polyasm_plugin_operator::__lerp_f64(count, strides, a, b, c, y);
+    }
+
+    #[inline(always)]
+    fn clamp(
+        count: usize,
+        strides: [usize; 4],
+        a: &[f64],
+        b: &[f64],
+        c: &[f64],
+        y: &mut [f64],
+    ) {
+        polyasm_plugin_operator::__clamp_f64(count, strides, a, b, c, y);
+    }
+}
+
+/// Writes `each` of the elements of `operands` at `i` into element `i` of
+/// `y`, for `count` elements at `strides`.
+#[cfg(not(target_abi = "polyasm"))]
+fn each<T: Copy>(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[T]; 3],
+    y: &mut [T],
+    each: impl Fn(T, T, T) -> T,
+) {
+    let ([a, b, c], [at, bt, ct, yt]) = (operands, strides);
+    match (at, bt, ct, yt, b.first(), c.first()) {
+        (1, 1, 1, 1, ..) => {
+            let (y, a, b, c) =
+                (&mut y[..count], &a[..count], &b[..count], &c[..count]);
+            for (((y, &a), &b), &c) in y.iter_mut().zip(a).zip(b).zip(c) {
+                *y = each(a, b, c);
+            }
+        }
+        (1, 0, 0, 1, Some(&b), Some(&c)) => {
+            for (y, &a) in y[..count].iter_mut().zip(&a[..count]) {
+                *y = each(a, b, c);
+            }
+        }
+        (1.., 1.., 1.., 1.., ..) => {
+            let y = y.iter_mut().step_by(yt).take(count);
+            let a = a.iter().step_by(at).zip(b.iter().step_by(bt));
+            for (y, ((&a, &b), &c)) in y.zip(a.zip(c.iter().step_by(ct))) {
+                *y = each(a, b, c);
+            }
+        }
+        _ => {
+            for i in 0..count {
+                y[i * yt] = each(a[i * at], b[i * bt], c[i * ct]);
+            }
+        }
+    }
+}
+
+/// `a·b + c` rounded once into binary32: the product is exact in binary64,
+/// the sum rounds to odd in binary64 and then to nearest binary32.
+#[cfg(not(target_abi = "polyasm"))]
+fn fused32(a: f32, b: f32, c: f32) -> f32 {
+    let product = f64::from(a) * f64::from(b);
+    let sum = product + f64::from(c);
+    let back = sum - product;
+    let lost = (product - (sum - back)) + (f64::from(c) - back);
+    if lost == 0.0 || !sum.is_finite() {
+        return sum as f32;
+    }
+    let bits = sum.to_bits();
+    let odd = if bits & 1 == 1 {
+        sum
+    } else if (lost > 0.0) == (sum > 0.0) {
+        f64::from_bits(bits + 1)
+    } else {
+        f64::from_bits(bits - 1)
+    };
+    odd as f32
+}
+
+/// `a·b + c` rounded once into binary64: the exact product split into a
+/// rounded product and its error (Veltkamp's split, Dekker's product), the
+/// sum's own error added back once.
+#[cfg(not(target_abi = "polyasm"))]
+fn fused64(a: f64, b: f64, c: f64) -> f64 {
+    let split = |x: f64| {
+        let held = 134_217_729.0 * x;
+        let high = held - (held - x);
+        (high, x - high)
+    };
+    let product = a * b;
+    let (a_high, a_low) = split(a);
+    let (b_high, b_low) = split(b);
+    let error = ((a_high * b_high - product) + a_high * b_low + a_low * b_high)
+        + a_low * b_low;
+    let sum = product + c;
+    if !sum.is_finite() {
+        return sum;
+    }
+    let back = sum - product;
+    let lost = (product - (sum - back)) + (c - back);
+    sum + (lost + error)
+}
+
+/// The summed gather over one slice of an integer element type.
+pub trait Gathers: Sized {
+    /// Answers `start` plus, wrapping, the element of `from` each index of
+    /// `indices` names, in order.
+    fn gather_sum(start: Self, from: &[Self], indices: &[u32]) -> Self;
+}
+
+impl<T: Copy> Gathers for T
+where
+    Wrapping<T>: Add<Output = Wrapping<T>>,
+{
+    default fn gather_sum(start: T, from: &[T], indices: &[u32]) -> T {
+        indices.iter().fold(start, |sum, &index| {
+            let at = usize::try_from(index).unwrap_or(usize::MAX);
+            (Wrapping(sum) + Wrapping(from[at])).0
+        })
+    }
+}
+
+#[cfg(target_abi = "polyasm")]
+impl Gathers for u32 {
+    #[inline(always)]
+    fn gather_sum(start: u32, from: &[u32], indices: &[u32]) -> u32 {
+        polyasm_plugin_vector::__gather_sum_u32(start, from, indices)
+    }
 }

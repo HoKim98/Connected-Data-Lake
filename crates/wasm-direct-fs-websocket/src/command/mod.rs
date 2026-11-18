@@ -13,7 +13,9 @@ use wasm_direct_core::{
     zerocopy::{FromBytes, IntoBytes},
 };
 
-use self::consts::{CREATE, DIRECTORY, RENAME, RESIZE};
+use self::consts::{
+    CREATE, DIRECTORY, LINK, NODE, READLINK, RENAME, RESIZE, SYMLINK, TIMES,
+};
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
 // 예외는 없다." and "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘
@@ -35,19 +37,33 @@ pub struct Command<'a> {
 }
 
 impl<'a> Command<'a> {
-    /// Creates an empty file at the path.
+    /// Creates an empty file of the mode of the length at the path, owned by
+    /// the user of the high half and the group of the low half of the offset.
     pub const CREATE: NvmeCommandOpcode =
         NvmeCommandOpcode::from_bits_retain(CREATE);
-    /// Creates a directory at the path.
+    /// Creates a directory of the mode of the length at the path, owned by
+    /// the user and the group of the halves of the offset.
     pub const DIRECTORY: NvmeCommandOpcode =
         NvmeCommandOpcode::from_bits_retain(DIRECTORY);
     /// Moves the writes of the file at the path to its storage, the NVMe Flush.
     pub const FLUSH: NvmeCommandOpcode = NvmeCommandOpcode::Flush;
+    /// Gives the file at the path the second name of the target path of the
+    /// data.
+    pub const LINK: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(LINK);
     /// Answers the entries of the directory at the path, the NVMe KV List.
     pub const LIST: NvmeCommandOpcode = NvmeCommandOpcode::KVList;
+    /// Makes the special file of the mode of the length at the path, a FIFO
+    /// or a socket, owned by the user and the group of the halves of the
+    /// offset.
+    pub const NODE: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(NODE);
     /// Answers the bytes of the file at the path from the offset on, up to the
     /// length, the NVMe Read.
     pub const READ: NvmeCommandOpcode = NvmeCommandOpcode::Read;
+    /// Answers the target of the symbolic link at the path.
+    pub const READLINK: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(READLINK);
     /// Removes the file or the empty directory at the path, the NVMe KV
     /// Delete.
     pub const REMOVE: NvmeCommandOpcode = NvmeCommandOpcode::KVDelete;
@@ -61,6 +77,14 @@ impl<'a> Command<'a> {
     /// Answers the kind, the size and the times of the file or the directory
     /// at the path, the NVMe KV Exist.
     pub const STAT: NvmeCommandOpcode = NvmeCommandOpcode::KVExist;
+    /// Makes a symbolic link at the path to the target of the data, owned by
+    /// the user and the group of the halves of the offset.
+    pub const SYMLINK: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(SYMLINK);
+    /// Sets the modification time of the file or the directory at the path
+    /// to the seconds of the offset and the nanoseconds of the length.
+    pub const TIMES: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(TIMES);
     /// Writes the data into the file at the path from the offset on, the NVMe
     /// Write.
     pub const WRITE: NvmeCommandOpcode = NvmeCommandOpcode::Write;
@@ -234,20 +258,25 @@ mod cases {
         assert_eq!((decoded.path(), decoded.data()), ("a", &b"b"[..]));
     }
 
-    /// The ten commands take ten opcodes, the four of their own above
-    /// `CustomCommandBase` with the data of the host.
+    /// The fifteen commands take fifteen opcodes, the nine of their own
+    /// above `CustomCommandBase` with the data of the host.
     #[test]
     fn opcodes() {
         let opcodes = [
             Command::CREATE,
             Command::DIRECTORY,
             Command::FLUSH,
+            Command::LINK,
             Command::LIST,
+            Command::NODE,
             Command::READ,
+            Command::READLINK,
             Command::REMOVE,
             Command::RENAME,
             Command::RESIZE,
             Command::STAT,
+            Command::SYMLINK,
+            Command::TIMES,
             Command::WRITE,
         ];
         for (at, opcode) in opcodes.iter().enumerate() {
@@ -256,8 +285,13 @@ mod cases {
         for opcode in [
             Command::CREATE,
             Command::DIRECTORY,
+            Command::LINK,
+            Command::NODE,
+            Command::READLINK,
             Command::RENAME,
             Command::RESIZE,
+            Command::SYMLINK,
+            Command::TIMES,
         ] {
             assert!(opcode > NvmeCommandOpcode::CustomCommandBase);
             assert_eq!(opcode.bits() & 0b11, 0b01);

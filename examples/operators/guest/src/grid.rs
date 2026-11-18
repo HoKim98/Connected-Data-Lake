@@ -17,10 +17,7 @@ use core::{
 
 use wasm_direct_core::{
     export,
-    math::{
-        kernel::code,
-        op::{self, View},
-    },
+    math::op::{self, View, code},
     result::Result,
 };
 

@@ -16,7 +16,14 @@ use self::consts::RADIX;
 /// system keeps for the machine (`/etc/machine-id` on Linux, the hardware
 /// UUID on macOS, `MachineGuid` on Windows) and the host name of the machine
 /// (`/proc/sys/kernel/hostname` on Linux, the kernel host name on macOS, the
-/// DNS host name on Windows).
+/// DNS host name on Windows). A Linux installation whose `/etc/machine-id`
+/// stands absent or holds no identity of its own (empty, `uninitialized` of
+/// machine-id(5), or the null or the all-ones identity a container image
+/// carries for every container of it) takes the permanent hardware address
+/// of its network devices, the lowest one, in the low 48 bits, the same at
+/// every start, and one whose network carries no device of its own, as a
+/// container of a bridge network, takes the lowest serial number of its NVMe
+/// drives, six bits a character.
 #[derive(Clone, Debug)]
 pub struct Host {
     id: u128,
@@ -47,37 +54,163 @@ impl Host {
 
 cfg_select! {
     target_os = "linux" => {
-        use alloc::vec::Vec;
+        use alloc::{format, vec::Vec};
 
         use wasm_direct_core::{
-            builtins::pipe,
+            builtins::{self, pipe},
+            error::{ErrorKind, bail},
             fd::AsRawFd,
-            fs::{self, File, FileOptions},
+            fs::{self, File, FileOptions, FileType},
+            futures::TryStreamExt,
             path::PathBuf,
         };
 
-        use self::consts::{HOSTNAME, LIMIT, MACHINE_ID};
+        use self::consts::{
+            ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, HOSTNAME, LIMIT,
+            MACHINE_ID, NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE,
+            SERIAL,
+        };
 
         impl Host {
             /// Answers the 32 hexadecimal digits of the machine identity
-            /// through one eDMA read of `/etc/machine-id` and the host name
-            /// through one eDMA read of `/proc/sys/kernel/hostname`, whose
-            /// statx size of zero leaves the read to its count.
+            /// through one eDMA read of `/etc/machine-id`, or those of
+            /// `physical` when it stands absent or `kept` reads no identity
+            /// in it, and the host name through the `kernel` read of
+            /// `/proc/sys/kernel/hostname`.
             async fn machine() -> Result<(String, String)> {
                 let id = PathBuf::try_new(MACHINE_ID)?;
-                let id = fs::read_to_string(&id).await?;
+                let id = match fs::read_to_string(&id).await {
+                    Ok(id) if Self::kept(&id) => id,
+                    Ok(_) => Self::physical().await?,
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::NotFound) =>
+                    {
+                        Self::physical().await?
+                    }
+                    Err(error) => return Err(error),
+                };
+                let name = Self::kernel(&PathBuf::try_new(HOSTNAME)?).await?;
+                Ok((id, name))
+            }
+
+            /// Whether the content `id` of `/etc/machine-id` names an
+            /// identity of this machine: hexadecimal digits of a value beside
+            /// the `PLACEHOLDERS`, so an empty file and `uninitialized`, which
+            /// read as no value, and the identity an image hands every
+            /// container of it read as no identity.
+            fn kept(id: &str) -> bool {
+                let value = u128::from_str_radix(id.trim_end(), RADIX);
+                value.is_ok_and(|value| !PLACEHOLDERS.contains(&value))
+            }
+
+            /// Reads the kernel file `path` through one eDMA read of up to
+            /// `LIMIT` bytes, since the statx size of a procfs or a sysfs
+            /// file (zero or one page) leaves the read to its count.
+            async fn kernel(path: &PathBuf) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let name = PathBuf::try_new(HOSTNAME)?;
-                let file = File::open(&name, options).await?;
-                let mut name = Vec::new();
+                let file = File::open(path, options).await?;
+                let mut data = Vec::new();
                 let offset = 0;
                 let nonblock = false;
                 let fd = file.as_raw_fd();
-                let read = pipe::pread(fd, offset, &mut name, LIMIT, nonblock);
+                let read = pipe::pread(fd, offset, &mut data, LIMIT, nonblock);
                 let read = read.await;
                 file.close().await?;
                 read?;
-                Ok((id, String::from_utf8(name)?))
+                Ok(String::from_utf8(data)?)
+            }
+
+            /// Answers the 32 hexadecimal digits of the lowest permanent
+            /// hardware address among the network interfaces of
+            /// `/sys/class/net` that a device of the machine carries (a
+            /// `device` link and `addr_assign_type` 0, `NET_ADDR_PERM` of
+            /// netdevice.h), so the identity stands the same at every start;
+            /// a machine with no such interface answers those of `drives`.
+            async fn physical() -> Result<String> {
+                let directory = PathBuf::try_new(NETWORK)?;
+                let entries = builtins::fs_stream::listdir(&directory).await?;
+                let entries: Vec<_> = entries.try_collect().await?;
+                let mut lowest = u64::MAX;
+                for entry in &entries {
+                    if !matches!(entry.ty(), FileType::Symlink) {
+                        continue;
+                    }
+                    let name = entry.name().unwrap_or_default();
+                    let interface = directory.join(&name.to_string_lossy());
+                    match builtins::fs::read_link(&interface.join(DEVICE)).await
+                    {
+                        Ok(_) => {}
+                        Err(error)
+                            if matches!(error.kind(), ErrorKind::NotFound) =>
+                        {
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    let assigned = interface.join(ASSIGNED);
+                    if Self::kernel(&assigned).await?.trim_end() != PERMANENT {
+                        continue;
+                    }
+                    let address =
+                        Self::kernel(&interface.join(ADDRESS)).await?;
+                    let digits = address.trim_end().replace(COLON, "");
+                    // An address of another length, as the 20 bytes of an
+                    // InfiniBand port, or of zero names no EUI-48 of the
+                    // machine.
+                    match u64::from_str_radix(&digits, RADIX) {
+                        Ok(address)
+                            if digits.len() == EUI48 && address != 0 =>
+                        {
+                            lowest = lowest.min(address);
+                        }
+                        _ => continue,
+                    }
+                }
+                if lowest == u64::MAX {
+                    return Self::drives().await;
+                }
+                Ok(format!("{lowest:032x}"))
+            }
+
+            /// Answers the 32 hexadecimal digits of the lowest serial number
+            /// among the NVMe controllers of `/sys/class/nvme`, which every
+            /// user reads, a container of a bridge network among them: each
+            /// character of the trimmed serial, ASCII `PRINTABLE` and the 63
+            /// after it with a small letter read as its capital, takes
+            /// `CODE` bits of its own, so the 20 characters of the serial
+            /// number of NVMe fit 128 bits whole, the identity names its
+            /// drive and stands the same at every start; a serial of another
+            /// character names no drive, and a machine with no named drive
+            /// answers `NotFound`.
+            async fn drives() -> Result<String> {
+                let directory = PathBuf::try_new(NVME)?;
+                let entries = builtins::fs_stream::listdir(&directory).await?;
+                let entries: Vec<_> = entries.try_collect().await?;
+                let mut lowest = u128::MAX;
+                for entry in &entries {
+                    if !matches!(entry.ty(), FileType::Symlink) {
+                        continue;
+                    }
+                    let name = entry.name().unwrap_or_default();
+                    let controller = directory.join(&name.to_string_lossy());
+                    let serial = Self::kernel(&controller.join(SERIAL)).await?;
+                    let packed =
+                        serial.trim().bytes().try_fold(0, |packed, byte| {
+                            let code = byte
+                                .to_ascii_uppercase()
+                                .checked_sub(PRINTABLE);
+                            let code =
+                                code.filter(|&code| code >> CODE == 0)?;
+                            Some(packed << CODE | u128::from(code))
+                        });
+                    if let Some(packed) = packed.filter(|&packed| packed != 0) {
+                        lowest = lowest.min(packed);
+                    }
+                }
+                if lowest == u128::MAX {
+                    bail!(NotFound, "no permanent address and no NVMe serial");
+                }
+                Ok(format!("{lowest:032x}"))
             }
         }
     }
@@ -180,5 +313,71 @@ mod cases {
             let again = Host::read().await.unwrap();
             assert_eq!((again.id(), again.name()), (host.id(), host.name()));
         })
+    }
+
+    cfg_select! {
+        target_os = "linux" => {
+            use wasm_direct_core::{builtins, error::ErrorKind, path::PathBuf};
+
+            /// The first NVMe controller of a machine that carries one.
+            const FIRST: &str = "/sys/class/nvme/nvme0";
+
+            /// The permanent hardware address of the machine answers 32
+            /// digits of a nonzero identity within its low 48 bits, the same
+            /// at a second read.
+            #[test]
+            fn physical_of_this_machine() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let digits = Host::physical().await.unwrap();
+                    assert_eq!(digits.len(), 32);
+                    let id = u128::from_str_radix(&digits, 16).unwrap();
+                    assert_ne!(id, 0);
+                    assert_eq!(id >> 48, 0);
+                    assert_eq!(Host::physical().await.unwrap(), digits);
+                })
+            }
+
+            /// The NVMe drives of a machine that carries one answer 32 digits
+            /// of a nonzero identity, six bits for each of at most 21
+            /// characters, the same at a second read, and a machine with no
+            /// NVMe controller answers `NotFound`.
+            #[test]
+            fn drives_of_this_machine() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let drives = Host::drives().await;
+                    let first = PathBuf::try_from(FIRST).unwrap();
+                    if builtins::fs::statx(&first).await.is_err() {
+                        let error = drives.unwrap_err();
+                        assert_eq!(*error.kind(), ErrorKind::NotFound);
+                        return;
+                    }
+                    let digits = drives.unwrap();
+                    assert_eq!(digits.len(), 32);
+                    let id = u128::from_str_radix(&digits, 16).unwrap();
+                    assert_ne!(id, 0);
+                    assert_eq!(id >> 126, 0);
+                    assert_eq!(Host::drives().await.unwrap(), digits);
+                })
+            }
+
+            /// An identity of 32 digits keeps its machine, and an empty file,
+            /// `uninitialized`, the null identity and the all-ones identity
+            /// of a container image name none.
+            #[test]
+            fn placeholders_of_an_image() {
+                let own = "3cfdfe9e59f04c1d8a2b6e7f00112233\n";
+                assert!(Host::kept(own));
+                let ones = "ffffffffffffffffffffffffffffffff\n\n";
+                let null = "00000000000000000000000000000000\n";
+                for id in ["", "\n", "uninitialized\n", ones, null] {
+                    assert!(!Host::kept(id), "{id:?}");
+                }
+            }
+        }
+        _ => {}
     }
 }

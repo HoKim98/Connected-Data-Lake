@@ -11,7 +11,6 @@ pub mod elementary;
 pub mod embedding;
 pub mod feedforward;
 pub mod instruction;
-pub mod kernel;
 pub mod learning;
 pub mod linear;
 pub mod mixture;

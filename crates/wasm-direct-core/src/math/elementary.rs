@@ -5,83 +5,169 @@
 //! fixed-point 2/pi value, retaining quadrant and fractional bits even for
 //! large angles. Square root uses the target-independent core math operation.
 
-use super::{consts::*, decoder::Math};
-
-#[derive(Copy, Clone, Debug, Default)]
-pub struct Portable;
+use super::consts::*;
 
 /// The elementary functions of one floating-point element type.
 ///
-/// Every element type with a [`Real`] body takes the portable body. On
-/// PolyASM the binary32 and binary64 types are specialised to the elementary
-/// instructions of their width (the exponential of `polyasm_plugin_math`, the
-/// square root of `core::polyasm::intrinsics`), which polytime
-/// answers on each device and whose every lane computes the bits of
+/// Each body computes where the code runs; on PolyASM the binary32 and
+/// binary64 impls are the elementary instructions of their width (the
+/// exponential, the power, the sine and the cosine of `polyasm_plugin_math`,
+/// the square root of `core::polyasm::intrinsics`), which polytime answers on
+/// each device and whose every lane computes the bits of
 /// `polytime_core::elementary`.
 pub trait Elementary: Copy {
     /// The exponential.
     fn exp(self) -> Self;
     /// The square root.
     fn sqrt(self) -> Self;
+    /// The value raised to `exponent`.
+    fn pow(self, exponent: Self) -> Self;
+    /// The sine.
+    fn sin(self) -> Self;
+    /// The cosine.
+    fn cos(self) -> Self;
 }
 
-/// The portable bodies of one floating-point element type.
-pub trait Real: Copy {
-    /// The exponential, computed where the code runs.
-    fn portable_exp(self) -> Self;
-    /// The square root, computed where the code runs.
-    fn portable_sqrt(self) -> Self;
-}
-
-impl Real for f32 {
-    fn portable_exp(self) -> f32 {
+#[cfg(not(target_abi = "polyasm"))]
+impl Elementary for f32 {
+    fn exp(self) -> f32 {
         core::intrinsics::exp(self)
     }
 
-    fn portable_sqrt(self) -> f32 {
+    fn sqrt(self) -> f32 {
         core::f32::math::sqrt(self)
     }
+
+    fn pow(self, exponent: f32) -> f32 {
+        if exponent == F32_ZERO || self == F32_ONE {
+            return F32_ONE;
+        }
+        if self.is_nan() || exponent.is_nan() {
+            return f32::NAN;
+        }
+        let magnitude = self.abs();
+        if exponent.is_infinite() {
+            if magnitude == F32_ONE {
+                return F32_ONE;
+            }
+            return if (magnitude > F32_ONE) == (exponent > F32_ZERO) {
+                f32::INFINITY
+            } else {
+                F32_ZERO
+            };
+        }
+        let integral = exponent.abs() >= ELEMENTARY_SUBNORMAL_SCALE
+            || exponent == (exponent as i32) as f32;
+        let odd = integral
+            && exponent.abs() < ELEMENTARY_SUBNORMAL_SCALE
+            && (exponent as i32 & ONE as i32) != ZERO as i32;
+        let negative = self.is_sign_negative() && odd;
+        let result = if magnitude == F32_ZERO {
+            if exponent > F32_ZERO {
+                F32_ZERO
+            } else {
+                f32::INFINITY
+            }
+        } else if magnitude.is_infinite() {
+            if exponent > F32_ZERO {
+                f32::INFINITY
+            } else {
+                F32_ZERO
+            }
+        } else {
+            if self < F32_ZERO && !integral {
+                return f32::NAN;
+            }
+            exponential(f64::from(exponent) * logarithm(magnitude))
+        };
+        if negative { -result } else { result }
+    }
+
+    fn sin(self) -> f32 {
+        sin_cos(self).0
+    }
+
+    fn cos(self) -> f32 {
+        sin_cos(self).1
+    }
 }
 
-impl Real for f64 {
-    fn portable_exp(self) -> f64 {
+#[cfg(not(target_abi = "polyasm"))]
+impl Elementary for f64 {
+    fn exp(self) -> f64 {
         core::intrinsics::exp(self)
     }
 
-    fn portable_sqrt(self) -> f64 {
+    fn sqrt(self) -> f64 {
         core::f64::math::sqrt(self)
     }
-}
 
-impl<T: Real> Elementary for T {
-    default fn exp(self) -> T {
-        self.portable_exp()
+    fn pow(self, exponent: f64) -> f64 {
+        core::intrinsics::powf(self, exponent)
     }
 
-    default fn sqrt(self) -> T {
-        self.portable_sqrt()
+    fn sin(self) -> f64 {
+        core::intrinsics::sin(self)
+    }
+
+    fn cos(self) -> f64 {
+        core::intrinsics::cos(self)
     }
 }
 
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[cfg(target_abi = "polyasm")]
 impl Elementary for f32 {
+    #[inline(always)]
     fn exp(self) -> f32 {
         polyasm_plugin_math::__exp_f32(self)
     }
 
+    #[inline(always)]
     fn sqrt(self) -> f32 {
         core::polyasm::intrinsics::fsqrt32(self)
     }
+
+    #[inline(always)]
+    fn pow(self, exponent: f32) -> f32 {
+        polyasm_plugin_math::__pow_f32(self, exponent)
+    }
+
+    #[inline(always)]
+    fn sin(self) -> f32 {
+        polyasm_plugin_math::__sin_f32(self)
+    }
+
+    #[inline(always)]
+    fn cos(self) -> f32 {
+        polyasm_plugin_math::__cos_f32(self)
+    }
 }
 
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[cfg(target_abi = "polyasm")]
 impl Elementary for f64 {
+    #[inline(always)]
     fn exp(self) -> f64 {
         polyasm_plugin_math::__exp_f64(self)
     }
 
+    #[inline(always)]
     fn sqrt(self) -> f64 {
         core::polyasm::intrinsics::fsqrt64(self)
+    }
+
+    #[inline(always)]
+    fn pow(self, exponent: f64) -> f64 {
+        polyasm_plugin_math::__pow_f64(self, exponent)
+    }
+
+    #[inline(always)]
+    fn sin(self) -> f64 {
+        polyasm_plugin_math::__sin_f64(self)
+    }
+
+    #[inline(always)]
+    fn cos(self) -> f64 {
+        polyasm_plugin_math::__cos_f64(self)
     }
 }
 
@@ -96,8 +182,8 @@ pub fn exp(value: f32) -> f32 {
 }
 
 /// The operations of the math module over one slice of an element type: a
-/// loop over [`Elementary`] for every element type, specialised for binary32
-/// slices to one operator row (`MapUnary`, `Reduce`) over the whole slice.
+/// loop over [`Elementary`] for every element type, specialised on PolyASM
+/// for the sum of binary32 slices to the sum of `polyasm_plugin_matrix`.
 pub trait Values: Sized {
     /// Replaces each element with its exponential.
     fn exp_values(values: &mut [Self]);
@@ -141,41 +227,65 @@ impl<
     }
 }
 
+#[cfg(target_abi = "polyasm")]
 impl Values for f32 {
-    fn exp_values(values: &mut [f32]) {
-        if super::kernel::map_in_place(
-            values,
-            super::kernel::unary::EXP,
-            0.0,
-            0.0,
-        )
-        .is_none()
-        {
-            for value in values {
-                *value = Elementary::exp(*value);
-            }
-        }
-    }
-
+    #[inline(always)]
     fn sum_values(values: &[f32]) -> f32 {
-        super::kernel::fold_values(values, super::kernel::fold::SUM)
-            .unwrap_or_else(|| {
-                let mut sum = 0.0;
-                for &value in values {
-                    sum += value;
-                }
-                sum
-            })
+        polyasm_plugin_matrix::__sum_f32(values)
     }
+}
 
-    fn max_values(values: &[f32]) -> f32 {
-        let mut maximum = f32::NEG_INFINITY;
-        for &value in values {
-            if value > maximum {
-                maximum = value;
-            }
+/// The square roots of the elements of one slice of an element type into
+/// another: a loop over [`Elementary`] for every element type, specialised
+/// on PolyASM for binary32 slices to the map of `polyasm_plugin_vector`.
+pub trait SquareRoots: Sized {
+    /// Writes the square root of each element of `from` into the element of
+    /// `to` at its place.
+    fn square_roots(to: &mut [Self], from: &[Self]);
+}
+
+impl<T: Elementary> SquareRoots for T {
+    default fn square_roots(to: &mut [T], from: &[T]) {
+        for (to, &from) in to.iter_mut().zip(from) {
+            *to = Elementary::sqrt(from);
         }
-        maximum
+    }
+}
+
+#[cfg(target_abi = "polyasm")]
+impl SquareRoots for f32 {
+    #[inline(always)]
+    fn square_roots(to: &mut [f32], from: &[f32]) {
+        polyasm_plugin_vector::__map_f32(
+            polyasm_plugin_vector::Unary::Sqrt,
+            to,
+            from,
+        );
+    }
+}
+
+/// The powers of the elements of two slices of an element type into a
+/// third: a loop over [`Elementary`] for every element type, specialised on
+/// PolyASM for binary32 slices to the powers of `polyasm_plugin_math`.
+pub trait Powers: Sized {
+    /// Writes each element of `base` raised to the element of `exponent` at
+    /// its place into the element of `to` at its place.
+    fn powers(to: &mut [Self], base: &[Self], exponent: &[Self]);
+}
+
+impl<T: Elementary> Powers for T {
+    default fn powers(to: &mut [T], base: &[T], exponent: &[T]) {
+        for ((to, &x), &y) in to.iter_mut().zip(base).zip(exponent) {
+            *to = Elementary::pow(x, y);
+        }
+    }
+}
+
+#[cfg(target_abi = "polyasm")]
+impl Powers for f32 {
+    #[inline(always)]
+    fn powers(to: &mut [f32], base: &[f32], exponent: &[f32]) {
+        polyasm_plugin_math::__powers_f32(to, base, exponent);
     }
 }
 
@@ -193,14 +303,12 @@ impl Bounded for f64 {
     const INFINITY: f64 = f64::INFINITY;
 }
 
-/// Replaces each element with its exponential, through the `MapUnary` row
-/// for binary32 slices.
+/// Replaces each element with its exponential.
 pub fn exp_values<T: Values>(values: &mut [T]) {
     T::exp_values(values);
 }
 
-/// Sums a contiguous sequence in source order, through the `Reduce` row
-/// for binary32 slices.
+/// Sums a contiguous sequence in source order.
 pub fn sum_values<T: Values>(values: &[T]) -> T {
     T::sum_values(values)
 }
@@ -269,10 +377,7 @@ fn logarithm(mut value: f32) -> f64 {
     F64_TWO * sum + f64::from(exponent) * ELEMENTARY_LN_2
 }
 
-#[cfg(not(all(
-    not(feature = "polyasm-portable-math"),
-    target_abi = "polyasm"
-)))]
+#[cfg(not(target_abi = "polyasm"))]
 fn reduced(angle: f32) -> (usize, f64) {
     if f64::from(angle) <= ELEMENTARY_QUARTER_PI {
         return (ZERO, f64::from(angle));
@@ -316,7 +421,7 @@ fn reduced(angle: f32) -> (usize, f64) {
 
 /// The natural logarithm of `value`.
 ///
-/// Computes `ln(value)` from the same reduction [`Portable::pow`] evaluates:
+/// Computes `ln(value)` from the same reduction [`Elementary::pow`] evaluates:
 /// the binary32 exponent field supplies the whole multiple of `ln 2` and an
 /// eighteen-term `atanh` series in f64 supplies the remainder, which is then
 /// rounded once to binary32. No external math library is required.
@@ -397,122 +502,44 @@ pub fn ceiling(value: f32) -> f32 {
     }
 }
 
-impl Math for Portable {
-    fn exp(&mut self, value: f32) -> f32 {
-        Elementary::exp(value)
+/// The sine and the cosine of `angle`: the magnitude reduces into the quarter
+/// turn around zero, both series sum in binary64 and the quadrant places
+/// their signs.
+#[cfg(not(target_abi = "polyasm"))]
+fn sin_cos(angle: f32) -> (f32, f32) {
+    if !angle.is_finite() {
+        return (f32::NAN, f32::NAN);
     }
-
-    fn pow(&mut self, base: f32, exponent: f32) -> f32 {
-        cfg_select! {
-            all(
-                not(feature = "polyasm-portable-math"),
-                target_abi = "polyasm"
-            ) => {
-                polyasm_plugin_math::__pow_f32(base, exponent)
-            }
-            _ => {
-                if exponent == F32_ZERO || base == F32_ONE {
-                    return F32_ONE;
-                }
-                if base.is_nan() || exponent.is_nan() {
-                    return f32::NAN;
-                }
-                let magnitude = base.abs();
-                if exponent.is_infinite() {
-                    if magnitude == F32_ONE {
-                        return F32_ONE;
-                    }
-                    return if (magnitude > F32_ONE) == (exponent > F32_ZERO) {
-                        f32::INFINITY
-                    } else {
-                        F32_ZERO
-                    };
-                }
-                let integral = exponent.abs() >= ELEMENTARY_SUBNORMAL_SCALE
-                    || exponent == (exponent as i32) as f32;
-                let odd = integral
-                    && exponent.abs() < ELEMENTARY_SUBNORMAL_SCALE
-                    && (exponent as i32 & ONE as i32) != ZERO as i32;
-                let negative = base.is_sign_negative() && odd;
-                let result = if magnitude == F32_ZERO {
-                    if exponent > F32_ZERO {
-                        F32_ZERO
-                    } else {
-                        f32::INFINITY
-                    }
-                } else if magnitude.is_infinite() {
-                    if exponent > F32_ZERO {
-                        f32::INFINITY
-                    } else {
-                        F32_ZERO
-                    }
-                } else {
-                    if base < F32_ZERO && !integral {
-                        return f32::NAN;
-                    }
-                    exponential(f64::from(exponent) * logarithm(magnitude))
-                };
-                if negative { -result } else { result }
-            }
-        }
+    if angle == F32_ZERO {
+        return (angle, F32_ONE);
     }
-
-    fn sin_cos(&mut self, angle: f32) -> (f32, f32) {
-        cfg_select! {
-            all(
-                not(feature = "polyasm-portable-math"),
-                target_abi = "polyasm"
-            ) => {
-                let sine = polyasm_plugin_math::__sin_f32(angle);
-                (sine, polyasm_plugin_math::__cos_f32(angle))
-            }
-            _ => {
-                if !angle.is_finite() {
-                    return (f32::NAN, f32::NAN);
-                }
-                if angle == F32_ZERO {
-                    return (angle, F32_ONE);
-                }
-                let (quadrant, value) = reduced(angle.abs());
-                let square = -value * value;
-                let mut sine = value;
-                let mut cosine = F64_ONE;
-                let mut sin_term = value;
-                let mut cos_term = F64_ONE;
-                for index in ONE..ELEMENTARY_TRIG_TERMS {
-                    let twice = index + index;
-                    sin_term *= square / (twice * (twice + ONE)) as f64;
-                    cos_term *= square / (twice * (twice - ONE)) as f64;
-                    sine += sin_term;
-                    cosine += cos_term;
-                }
-                let (sine, cosine) = match quadrant {
-                    ZERO => (sine, cosine),
-                    ONE => (cosine, -sine),
-                    MATRIX_RANK => (-sine, -cosine),
-                    _ => (-cosine, sine),
-                };
-                (
-                    if angle.is_sign_negative() {
-                        -sine as f32
-                    } else {
-                        sine as f32
-                    },
-                    cosine as f32,
-                )
-            }
-        }
+    let (quadrant, value) = reduced(angle.abs());
+    let square = -value * value;
+    let mut sine = value;
+    let mut cosine = F64_ONE;
+    let mut sin_term = value;
+    let mut cos_term = F64_ONE;
+    for index in ONE..ELEMENTARY_TRIG_TERMS {
+        let twice = index + index;
+        sin_term *= square / (twice * (twice + ONE)) as f64;
+        cos_term *= square / (twice * (twice - ONE)) as f64;
+        sine += sin_term;
+        cosine += cos_term;
     }
-
-    fn sqrt(&mut self, value: f32) -> f32 {
-        if value == F32_ZERO || value == f32::INFINITY {
-            return value;
-        }
-        if value < F32_ZERO || value.is_nan() {
-            return f32::NAN;
-        }
-        sqrt(value)
-    }
+    let (sine, cosine) = match quadrant {
+        ZERO => (sine, cosine),
+        ONE => (cosine, -sine),
+        MATRIX_RANK => (-sine, -cosine),
+        _ => (-cosine, sine),
+    };
+    (
+        if angle.is_sign_negative() {
+            -sine as f32
+        } else {
+            sine as f32
+        },
+        cosine as f32,
+    )
 }
 
 #[cfg(test)]
@@ -596,7 +623,7 @@ mod tests {
             (-90.0, 0x0008_ec28),
         ];
         for (argument, expected) in CASES {
-            agrees(Portable.exp(argument), expected, "the exponential");
+            agrees(Elementary::exp(argument), expected, "the exponential");
         }
     }
 
@@ -613,10 +640,10 @@ mod tests {
         ];
         for (argument, expected) in CASES {
             let argument = f32::from_bits(argument);
-            agrees(Portable.sqrt(argument), expected, "the square root");
+            agrees(Elementary::sqrt(argument), expected, "the square root");
         }
-        assert!(Portable.sqrt(-1.0).is_nan());
-        assert_eq!(Portable.sqrt(f32::INFINITY), f32::INFINITY);
+        assert!(Elementary::sqrt(-1.0_f32).is_nan());
+        assert_eq!(Elementary::sqrt(f32::INFINITY), f32::INFINITY);
     }
 
     #[test]
@@ -633,10 +660,9 @@ mod tests {
             (0x4974_2400, 0xbeb3_3259, 0x3f6f_cefd),
         ];
         for (angle, sine, cosine) in CASES {
-            let (answered_sine, answered_cosine) =
-                Portable.sin_cos(f32::from_bits(angle));
-            agrees(answered_sine, sine, "the sine");
-            agrees(answered_cosine, cosine, "the cosine");
+            let angle = f32::from_bits(angle);
+            agrees(Elementary::sin(angle), sine, "the sine");
+            agrees(Elementary::cos(angle), cosine, "the cosine");
         }
     }
 
@@ -743,7 +769,7 @@ mod tests {
                 };
                 value.is_finite().then_some(value)
             },
-            |value| Portable.exp(value),
+            Elementary::exp,
             f64::exp,
         );
         assert!(
@@ -761,7 +787,7 @@ mod tests {
                 let value = f32::from_bits(bits & 0x7fff_ffff);
                 value.is_finite().then_some(value)
             },
-            |value| Portable.sqrt(value),
+            Elementary::sqrt,
             f64::sqrt,
         );
         assert!(

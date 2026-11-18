@@ -3,6 +3,13 @@
 /// The opcode of a binary frame (RFC 6455 clause 5.2, `%x2`).
 pub(super) const BINARY: u8 = 0x2;
 
+/// The opcode of a closing frame (RFC 6455 clause 5.5.1, `%x8`).
+pub(super) const CLOSE: u8 = 0x8;
+
+/// The bytes of the closing frame a controller answers: the one
+/// `WebSocketHandle::close` of wasm-direct-http sends (`server.rs:758`).
+pub(super) const CLOSING: u64 = 2;
+
 /// The first byte of a final binary frame (RFC 6455 clause 5.2: FIN and the
 /// opcode `%x2`).
 pub(super) const FINAL_BINARY: u8 = 0x82;

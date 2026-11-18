@@ -106,7 +106,7 @@ use cdl_model_ai_inference::{
     rotary::RotaryEmbeddingLayer,
 };
 use wasm_direct_core::math::{
-    kernel::code,
+    op::code,
     op::{self, Tensor, View},
 };
 

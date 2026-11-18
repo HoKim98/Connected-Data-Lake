@@ -18,7 +18,7 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 
 use wasm_direct_core::math::{
-    kernel::code,
+    op::code,
     op::{self, Tensor, View},
 };
 

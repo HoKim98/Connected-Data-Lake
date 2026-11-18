@@ -1,30 +1,30 @@
-//! Portable decoder transcendentals, computed with core arithmetic alone.
+//! Decoder transcendentals, computed with core arithmetic alone.
 
-use wasm_direct_core::math::{decoder::Math, elementary::Portable};
+use wasm_direct_core::math::elementary::Elementary;
 
 /// The exponential.
 pub fn exp(value: f32) -> f32 {
-    Portable.exp(value)
+    Elementary::exp(value)
 }
 
 /// `base` raised to `exponent`.
 pub fn pow(base: f32, exponent: f32) -> f32 {
-    Portable.pow(base, exponent)
+    Elementary::pow(base, exponent)
 }
 
 /// The sine.
 pub fn sin(value: f32) -> f32 {
-    Portable.sin_cos(value).0
+    Elementary::sin(value)
 }
 
 /// The cosine.
 pub fn cos(value: f32) -> f32 {
-    Portable.sin_cos(value).1
+    Elementary::cos(value)
 }
 
 /// The square root.
 pub fn sqrt(value: f32) -> f32 {
-    Portable.sqrt(value)
+    Elementary::sqrt(value)
 }
 
 /// Sums the five functions at one argument, `pow` raising it to itself.

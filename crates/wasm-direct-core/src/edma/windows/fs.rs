@@ -19,6 +19,49 @@ use crate::{
 
 impl crate::builtins::fs::Filesystem for super::LocalIocp {
     #[inline]
+    async unsafe fn device_control_raw(
+        &self,
+        fd: RawFd,
+        code: u32,
+        src_ptr: *const ::core::ffi::c_void,
+        src_len: u64,
+        dst_ptr: *mut ::core::ffi::c_void,
+        dst_len: u64,
+    ) -> Result<u64> {
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        let src = unsafe {
+            crate::dylib::abi::CURRENT_GUEST
+                .map_slice_with_ptr(src_ptr.cast::<u8>(), src_len)?
+        };
+        // SAFETY: impl u8: Copy
+        unsafe {
+            crate::dylib::abi::CURRENT_GUEST
+                .map_slice_with_ptr(dst_ptr.cast::<u8>(), dst_len)?
+        };
+
+        let fd = crate::fd::validate(fd)?;
+        let Ok(len) = u32::try_from(dst_len) else {
+            bail!(InvalidInput, "device control output past u32 bytes");
+        };
+        let make = move |_: &super::io::AsyncPipeState| {
+            super::iocp::Entry::new(
+                super::iocp::Operation::Control(code),
+                Some(fd),
+                src.to_vec(),
+                dst_ptr.cast(),
+                0,
+                len,
+            )
+        };
+        super::io::AsyncPipeBuilder::default()
+            .nonblock(true)
+            .total_bytes(dst_len)
+            .repeat(make)
+            .await
+    }
+
+    #[inline]
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
         let fd = crate::fd::validate(fd)?;
         let lock = operation & !consts::LOCK_NB;

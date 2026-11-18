@@ -304,8 +304,7 @@ mod tests {
         super::{
             approx::ulps,
             consts::ONE,
-            decoder::Math,
-            elementary::{Portable, ln},
+            elementary::{Elementary, ln},
         },
         *,
     };
@@ -338,11 +337,8 @@ mod tests {
         let input = [0.5_f32, -1.5, 2.0, 0.25, -0.75, 3.5, -0.125, 1.0];
         let weight = [1.0_f32, 0.5, 2.0, 1.25, -1.0, 0.75, 1.5, 0.25];
         let mut output = [F32_ZERO; 8];
-        let mut math = Portable;
-        rms_norm(&input, Some(&weight), &mut output, 1.0e-5, |value| {
-            math.sqrt(value)
-        })
-        .expect("a width of eight normalizes");
+        rms_norm(&input, Some(&weight), &mut output, 1.0e-5, Elementary::sqrt)
+            .expect("a width of eight normalizes");
         for (index, (answer, expected)) in
             output.iter().zip(&EXPECTED).enumerate()
         {
@@ -435,14 +431,8 @@ mod tests {
             0x34a2_52d3,
         ];
         let mut frequencies = [F32_ZERO; 32];
-        let mut math = Portable;
         PUBLISHED
-            .frequencies(
-                64,
-                &mut frequencies,
-                |base, exponent| math.pow(base, exponent),
-                ln,
-            )
+            .frequencies(64, &mut frequencies, Elementary::pow, ln)
             .expect("the published schedule is well formed");
         let mut worst = (F32_ZERO, ZERO);
         for (pair, expected) in IDEAL.iter().enumerate() {
@@ -490,12 +480,11 @@ mod tests {
     #[test]
     fn a_schedule_the_definition_cannot_take_answers_nothing() {
         let mut frequencies = [F32_ZERO; 32];
-        let mut math = Portable;
         let mut ask = |schedule: Yarn, head: usize, len: usize| {
             schedule.frequencies(
                 head,
                 &mut frequencies[..len],
-                |base, exponent| math.pow(base, exponent),
+                Elementary::pow,
                 ln,
             )
         };
@@ -559,23 +548,17 @@ mod tests {
             ..PUBLISHED
         };
         let mut frequencies = [F32_ZERO; 32];
-        let mut math = Portable;
         truncated
-            .frequencies(
-                64,
-                &mut frequencies,
-                |base, exponent| math.pow(base, exponent),
-                ln,
-            )
+            .frequencies(64, &mut frequencies, Elementary::pow, ln)
             .expect("the truncated schedule is well formed");
-        let position = math.pow(150_000.0, 2.0 * 8.0 / 64.0);
+        let position = Elementary::pow(150_000.0_f32, 2.0 * 8.0 / 64.0);
         agrees(
             frequencies[8],
             F32_ONE / position,
             1,
             "pair eight under truncation",
         );
-        let position = math.pow(150_000.0, 2.0 * 18.0 / 64.0);
+        let position = Elementary::pow(150_000.0_f32, 2.0 * 18.0 / 64.0);
         agrees(
             frequencies[18],
             F32_ONE / (32.0 * position),
@@ -593,9 +576,8 @@ mod tests {
         let sine = f32::from_bits(0x3f57_6aa4);
         let cosine = f32::from_bits(0x3f0a_5140);
         let mut values = [1.0_f32, 0.0, 0.0, 1.0];
-        let mut math = Portable;
         Yarn::rotate(&mut values, 4, ONE, &[1.0, 0.0], F32_ONE, |angle| {
-            math.sin_cos(angle)
+            (Elementary::sin(angle), Elementary::cos(angle))
         })
         .expect("a head of four carries two pairs");
         agrees(values[ZERO], cosine, 1, "the low half of pair zero");
@@ -605,7 +587,7 @@ mod tests {
         assert_eq!(values[3], F32_ONE);
         assert_eq!(
             Yarn::rotate(&mut values, 4, ONE, &[1.0], F32_ONE, |angle| {
-                math.sin_cos(angle)
+                (Elementary::sin(angle), Elementary::cos(angle))
             }),
             None
         );

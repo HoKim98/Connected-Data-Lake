@@ -13,6 +13,24 @@ use crate::{
 
 impl crate::builtins::fs::Filesystem for super::LocalIoUring {
     #[inline]
+    async unsafe fn device_control_raw(
+        &self,
+        fd: RawFd,
+        code: u32,
+        src_ptr: *const ::core::ffi::c_void,
+        src_len: u64,
+        dst_ptr: *mut ::core::ffi::c_void,
+        dst_len: u64,
+    ) -> Result<u64> {
+        unsafe {
+            crate::edma::blocking::fs::device_control_raw(
+                fd, code, src_ptr, src_len, dst_ptr, dst_len,
+            )
+        }
+        .await
+    }
+
+    #[inline]
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
         crate::edma::blocking::fs::flock(fd, operation).await
     }

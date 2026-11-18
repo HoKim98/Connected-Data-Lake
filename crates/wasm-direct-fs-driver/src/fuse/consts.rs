@@ -5,9 +5,9 @@ use core::ffi::{CStr, c_int, c_ulong};
 
 use wasm_direct_core::error::ErrorKind;
 
-/// The `ACCESS` request: every access stands, since the drive gives every
-/// right (the drive mounts with `allow_other` and without
-/// `default_permissions`).
+/// The `ACCESS` request: answered at once, since the drive mounts with
+/// `default_permissions` and the kernel checks each access against the owner,
+/// the group and the mode of each attribute itself.
 pub(super) const ACCESS: u32 = 34;
 
 /// The `BATCH_FORGET` request: the kernel forgets nodes, answered by nothing.
@@ -39,6 +39,10 @@ pub(super) const DIRENT_ALIGN: usize = 8;
 /// The errno of a fault of a kind outside `FAULTS` (`EIO`).
 pub(super) const EIO: i32 = 5;
 
+/// The errno of the answer to each request beside the commands of a drive
+/// (`ENOSYS`): the kernel then takes the work itself (fuse(4)).
+pub(super) const ENOSYS: i32 = 38;
+
 /// The errno of each kind of error of wasm-direct-core that the file works of
 /// a mount answer (the errno table of wasm-direct-core `error.rs`).
 pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
@@ -57,6 +61,11 @@ pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
     (ErrorKind::StorageFull, 28),
     (ErrorKind::Unsupported, 38),
 ];
+
+/// The bit of `valid` in a `SETATTR` request that names a new modification
+/// time (`FATTR_MTIME`), the time of the moment too (`FATTR_MTIME_NOW` stands
+/// beside it with that time in the request).
+pub(super) const FATTR_MTIME: u32 = 1 << 5;
 
 /// The bit of `valid` in a `SETATTR` request that names a new size
 /// (`FATTR_SIZE`).
@@ -84,6 +93,9 @@ pub(super) const FSYNCDIR: u32 = 30;
 /// The `GETATTR` request: the attributes of a node.
 pub(super) const GETATTR: u32 = 3;
 
+/// The mount option of a drive ahead of the group of its owner.
+pub(super) const GROUP: &str = ",group_id=";
+
 /// The `INIT` request: the first one of a session.
 pub(super) const INIT: u32 = 26;
 
@@ -94,6 +106,9 @@ pub(super) const INIT_FLAGS: u32 = 1 << 5;
 /// The `INTERRUPT` request, answered by nothing: each request of the drive
 /// ends with its one command.
 pub(super) const INTERRUPT: u32 = 36;
+
+/// The `LINK` request: a second name of a file.
+pub(super) const LINK: u32 = 13;
 
 /// The `LOOKUP` request: a name in a directory.
 pub(super) const LOOKUP: u32 = 1;
@@ -111,8 +126,16 @@ pub(super) const MINOR: u32 = 31;
 /// The `MKDIR` request: a directory comes to be.
 pub(super) const MKDIR: u32 = 9;
 
+/// The `MKNOD` request: a special file comes to be, a FIFO or a socket.
+pub(super) const MKNOD: u32 = 8;
+
 /// The flag of umount2(2) that detaches a drive at once (`MNT_DETACH`).
 pub(super) const MNT_DETACH: c_int = 2;
+
+/// The flag of umount2(2) that aborts the session of a drive ahead of its
+/// detach (`MNT_FORCE`, the abort of fuse_umount_begin), so a drive a process
+/// still holds ends at once.
+pub(super) const MNT_FORCE: c_int = 1;
 
 /// The longest name of the drive.
 pub(super) const NAME_LENGTH: u32 = 255;
@@ -124,9 +147,10 @@ pub(super) const OPEN: u32 = 14;
 pub(super) const OPENDIR: u32 = 27;
 
 /// The mount options of a drive ahead of the descriptor of /dev/fuse: the
-/// root a directory, owned by root, open to every user.
+/// root a directory, open to every user, each request checked by the kernel
+/// against the owner, the group and the mode the volume holds for its entry.
 pub(super) const OPTIONS: &str =
-    "rootmode=40000,user_id=0,group_id=0,allow_other,fd=";
+    "rootmode=40000,allow_other,default_permissions,fd=";
 
 /// The `READ` request.
 pub(super) const READ: u32 = 15;
@@ -134,17 +158,24 @@ pub(super) const READ: u32 = 15;
 /// The `READDIR` request.
 pub(super) const READDIR: u32 = 28;
 
+/// The `READLINK` request: the target of a symbolic link.
+pub(super) const READLINK: u32 = 5;
+
 /// The `RELEASE` request.
 pub(super) const RELEASE: u32 = 18;
 
 /// The `RELEASEDIR` request.
 pub(super) const RELEASEDIR: u32 = 29;
 
-/// The `RENAME` request.
+/// The `RENAME` request, the one without flags: the kernel asks
+/// `RENAME_NOREPLACE` and `RENAME_EXCHANGE` as `RENAME2`, which takes the
+/// `ENOSYS` answer of a request beside the commands of a mount.
 pub(super) const RENAME: u32 = 12;
 
-/// The `RENAME2` request.
-pub(super) const RENAME2: u32 = 45;
+/// The permission bits of every attribute of a drive: every user holds every
+/// right to every file, so the kernel runs each file a user runs
+/// (`fuse_permission` asks an execute bit of a regular file).
+pub(super) const RIGHTS: u32 = 0o777;
 
 /// The `RMDIR` request.
 pub(super) const RMDIR: u32 = 11;
@@ -161,12 +192,19 @@ pub(super) const SOURCE: &CStr = c"data-pond";
 /// The `STATFS` request.
 pub(super) const STATFS: u32 = 17;
 
+/// The `SYMLINK` request: a symbolic link, its name and then its target.
+pub(super) const SYMLINK: u32 = 6;
+
 /// The node number of each directory entry of a `READDIR` answer: the kernel
 /// takes the number of a node from its `LOOKUP` (`FUSE_UNKNOWN_INO`).
 pub(super) const UNKNOWN_INO: u64 = 0xFFFF_FFFF;
 
 /// The `UNLINK` request.
 pub(super) const UNLINK: u32 = 10;
+
+/// The mount option of a drive ahead of the user who owns it, the one whose
+/// `fusermount3 -u` unmounts it (fusermount3(1)).
+pub(super) const USER: &str = ",user_id=";
 
 /// The seconds the kernel keeps an attribute or an entry of the drive.
 pub(super) const VALID: u64 = 1;
@@ -185,6 +223,9 @@ pub(super) mod at {
 
     /// The init flags the kernel offers in `INIT`.
     pub(in super::super) const INIT_FLAGS: usize = 12;
+    /// The mode of a `CREATE` in `fuse_create_in`, after its flags: the kind
+    /// and the rights the user asked, the umask of that user applied.
+    pub(in super::super) const MODE_CREATE: usize = 4;
 
     /// The read-ahead the kernel offers in `INIT`.
     pub(in super::super) const INIT_READAHEAD: usize = 8;
@@ -195,11 +236,14 @@ pub(super) mod at {
     /// The name of a `MKDIR` after `fuse_mkdir_in`.
     pub(in super::super) const NAME_MKDIR: usize = 8;
 
+    /// The name of a `MKNOD` after `fuse_mknod_in`.
+    pub(in super::super) const NAME_MKNOD: usize = 16;
+
+    /// The name of a `LINK` after `fuse_link_in`.
+    pub(in super::super) const NAME_LINK: usize = 8;
+
     /// The names of a `RENAME` after `fuse_rename_in`.
     pub(in super::super) const NAME_RENAME: usize = 8;
-
-    /// The names of a `RENAME2` after `fuse_rename2_in`.
-    pub(in super::super) const NAME_RENAME2: usize = 16;
 
     /// The nodes of a `BATCH_FORGET` after `fuse_batch_forget_in`.
     pub(in super::super) const NODES: usize = 8;
@@ -212,6 +256,12 @@ pub(super) mod at {
 
     /// The byte offset of a `READ`, a `READDIR` or a `WRITE`.
     pub(in super::super) const OFFSET: usize = 8;
+
+    /// The seconds of the new modification time of a `SETATTR`.
+    pub(in super::super) const SETATTR_MTIME: usize = 40;
+
+    /// The nanoseconds of the new modification time of a `SETATTR`.
+    pub(in super::super) const SETATTR_MTIMENSEC: usize = 60;
 
     /// The new size of a `SETATTR`.
     pub(in super::super) const SETATTR_SIZE: usize = 16;
@@ -238,8 +288,8 @@ pub(super) const FORGET_ONE: usize = 16;
 /// The bytes of the head of each answer (`fuse_out_header`).
 pub(super) const OUT_HEADER: usize = 16;
 
-/// The bytes of the answer of `OPEN` and `OPENDIR` (`fuse_open_out`): every
-/// field zero.
+/// The bytes of the answer of `OPEN` and `OPENDIR` (`fuse_open_out`): the
+/// handle of a directory first, every other field zero.
 pub(super) const OPEN_OUT: usize = 16;
 
 /// The bytes of the answer of `STATFS` (`fuse_kstatfs`) and of its five

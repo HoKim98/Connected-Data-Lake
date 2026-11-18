@@ -4,19 +4,11 @@
 use super::{
     attention::{KeyValue, KvCache},
     consts::*,
+    elementary::Elementary,
     linear,
     transformer::{rms_norm, rotary},
     weights::{Encoding, Weights},
 };
-
-/// Platform-selected transcendental operations; no external math library is
-/// required.
-pub trait Math {
-    fn exp(&mut self, value: f32) -> f32;
-    fn pow(&mut self, base: f32, exponent: f32) -> f32;
-    fn sin_cos(&mut self, angle: f32) -> (f32, f32);
-    fn sqrt(&mut self, value: f32) -> f32;
-}
 
 /// Output-major projections for grouped-query attention. A missing Q/K norm
 /// disables that normalization; a present norm is shared by all corresponding
@@ -54,14 +46,13 @@ impl<
     /// Appends exactly one successful token, at position `cache.len()`.
     /// Failure preserves output and the previously visible cache prefix. A
     /// failed append may change backing bytes beyond that prefix.
-    pub fn forward<const BLOCK: usize, B, M: Math>(
+    pub fn forward<const BLOCK: usize, B>(
         &self,
         input: &[f32; WIDTH],
         cache: &mut KvCache<KEYS, HEAD, f32, B>,
         output: &mut [f32; WIDTH],
         epsilon: f32,
         rope_base: f32,
-        math: &mut M,
     ) -> Option<()>
     where
         B: AsRef<[KeyValue<KEYS, HEAD>]> + AsMut<[KeyValue<KEYS, HEAD>]>,
@@ -100,26 +91,12 @@ impl<
             None,
             token.value.as_flattened_mut(),
         )?;
-        transform(
-            &mut query,
-            self.query_norm,
-            position,
-            epsilon,
-            rope_base,
-            math,
-        )?;
-        transform(
-            &mut token.key,
-            self.key_norm,
-            position,
-            epsilon,
-            rope_base,
-            math,
-        )?;
-        let scale = F32_ONE / math.sqrt(HEAD as f32);
+        transform(&mut query, self.query_norm, position, epsilon, rope_base)?;
+        transform(&mut token.key, self.key_norm, position, epsilon, rope_base)?;
+        let scale = F32_ONE / Elementary::sqrt(HEAD as f32);
         cache.push(token)?;
         let result = (|| {
-            let attended = cache.attend(&query, scale, |x| math.exp(x))?;
+            let attended = cache.attend(&query, scale, Elementary::exp)?;
             let mut result = [F32_ZERO; WIDTH];
             linear::project_dynamic::<BLOCK, _>(
                 self.output,
@@ -151,10 +128,8 @@ fn transform<const HEADS: usize, const WIDTH: usize>(
     position: usize,
     epsilon: f32,
     base: f32,
-    math: &mut impl Math,
 ) -> Option<()> {
-    // The two callbacks borrow the same math policy successively. Compute
-    // frequencies first so they never need simultaneous mutable borrows.
+    // Compute frequencies first, so every head takes the same ones.
     let mut frequencies = [F32_ZERO; WIDTH];
     if WIDTH == ZERO
         || WIDTH % MATRIX_RANK != ZERO
@@ -165,14 +140,18 @@ fn transform<const HEADS: usize, const WIDTH: usize>(
     }
     let half = WIDTH / MATRIX_RANK;
     for (index, frequency) in frequencies[..half].iter_mut().enumerate() {
-        *frequency = math.pow(base, -(index as f32) / half as f32);
+        *frequency = Elementary::pow(base, -(index as f32) / half as f32);
     }
     for head in heads {
         let mut normalized = *head;
         if let Some(norm) = norm {
-            rms_norm(head, Some(norm), &mut normalized, epsilon, |x| {
-                math.sqrt(x)
-            })?;
+            rms_norm(
+                head,
+                Some(norm),
+                &mut normalized,
+                epsilon,
+                Elementary::sqrt,
+            )?;
         }
         let mut index = ZERO;
         rotary(
@@ -185,7 +164,7 @@ fn transform<const HEADS: usize, const WIDTH: usize>(
                 index += ONE;
                 frequency
             },
-            |angle| math.sin_cos(angle),
+            |angle| (Elementary::sin(angle), Elementary::cos(angle)),
         )?;
     }
     Some(())

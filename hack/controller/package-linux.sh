@@ -19,7 +19,6 @@ fail() {
 }
 
 CDL_BIN=
-CDL_CONFIG=
 CDL_RUNTIME=
 CDL_OUT=
 CDL_VERSION=
@@ -36,7 +35,6 @@ while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "Missing value: $1"
     case "$1" in
         --bin) CDL_BIN=$2 ;;
-        --configuration) CDL_CONFIG=$2 ;;
         --runtime-root) CDL_RUNTIME=$2 ;;
         --out) CDL_OUT=$2 ;;
         --version) CDL_VERSION=$2 ;;
@@ -63,7 +61,6 @@ case "$CDL_ORIGIN" in
 esac
 
 [ -d "$CDL_BIN" ] || fail 'A native binary directory is required.'
-[ -s "$CDL_CONFIG" ] || fail 'A public configuration file is required.'
 if [ -n "$CDL_RUNTIME" ]; then
     [ -d "$CDL_RUNTIME/opt/wasm-direct/lib" ] || fail 'The selected bundled runtime is missing.'
 fi
@@ -85,7 +82,7 @@ trap 'rm -rf "$CDL_PAYLOAD"' 0
 trap 'exit 1' 1 2 3 15
 mkdir -p "$CDL_PAYLOAD/opt/wasm-direct/bin" \
     "$CDL_PAYLOAD/opt/wasm-direct/licenses" \
-    "$CDL_PAYLOAD/etc/wasm-direct" "$CDL_PAYLOAD/usr/lib/systemd/system" \
+    "$CDL_PAYLOAD/usr/lib/systemd/system" \
     "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller" "$CDL_OUT/downloads"
 CDL_MANIFEST=$CDL_OUT/linux-drivers-$CDL_ARCH.json
 CDL_DRIVERS=
@@ -96,7 +93,7 @@ CDL_DRIVERS=
 
 # 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
 # The driver catalog holds one JSON row per line, written by printf.
-for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
+for CDL_KIND in wasm-direct-controller; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     CDL_SHA256=$(sha256sum "$CDL_BIN/$CDL_KIND")
     CDL_SHA256=${CDL_SHA256%% *}
@@ -129,27 +126,6 @@ if [ "$CDL_FORMAT" = apk ]; then
     mkdir -p "$CDL_PAYLOAD/etc/init.d"
     install -m 755 "$CDL_DIRECTORY/alpine/init" "$CDL_PAYLOAD/etc/init.d/wasm-direct-controller"
 fi
-CDL_CONFIG_TARGET=$CDL_PAYLOAD/opt/wasm-direct/bin/configuration.json
-if [ "$CDL_FORMAT" = apk ]; then
-    CDL_CONFIG_TARGET=$CDL_PAYLOAD/etc/wasm-direct/controller.json
-fi
-# 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
-# 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
-# The public configuration object, compact or one member per line, gains
-# the installation fields and the driver rows.
-CDL_PUBLIC=$(sed -e 's/^[[:space:]]*//' -e 's/^\("[^"]*"\): /\1:/' "$CDL_CONFIG" \
-    | tr -d '\r\n' | sed -e 's/[[:space:]]*}[[:space:]]*$//')
-case "$CDL_PUBLIC" in
-    '{"'*) ;;
-    *) fail 'The public configuration must be one JSON object.' ;;
-esac
-printf '%s,"dataRoot":"%s","controllerInstallation":{"name":"%s","state":"%s","bin":"%s","subsystems":[%s]},"drivers":[%s]}\n' \
-    "$CDL_PUBLIC" /var/lib/wasm-direct-controller/data wasm-direct-controller \
-    /var/lib/wasm-direct-controller /opt/wasm-direct/bin \
-    '"accounts","lifecycle","inventory","filesystem","desktop","vpn","relay"' \
-    "$(printf '%s' "$CDL_DRIVERS" | tr -d '\n')" > "$CDL_CONFIG_TARGET"
-CDL_CONFIG_SIZE=$(wc -c < "$CDL_CONFIG_TARGET")
-[ "$CDL_CONFIG_SIZE" -le 4096 ] || fail 'The installed configuration exceeds 4 KiB.'
 
 ###########################################################
 #   Build Distribution Package                            #

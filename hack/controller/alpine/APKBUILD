@@ -12,7 +12,7 @@ arch=${CDL_PACKAGE_ARCH:?}
 license="GPL-3.0-or-later WITH Classpath-exception-2.0"
 depends=${CDL_PACKAGE_DEPENDENCIES:?}
 install="$pkgname.post-install $pkgname.post-upgrade $pkgname.pre-deinstall"
-options="!check"
+options="!check !fhs !strip"
 source=""
 
 package() {

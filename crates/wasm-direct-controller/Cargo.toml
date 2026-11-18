@@ -71,3 +71,6 @@ wasm-direct-core = { workspace = true, features = ["edma-windows"] }
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+wasm-direct-core = { workspace = true, features = ["builtins-process"] }

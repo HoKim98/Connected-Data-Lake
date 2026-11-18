@@ -19,9 +19,8 @@ use core::{
 use polyasm_plugin_cipher as cipher;
 use polyasm_plugin_matrix as matrix;
 use polyasm_plugin_memory as memory;
-use polyasm_plugin_vector as vector;
 use regex::bytes::Regex;
-use wasm_direct_core::{export, result::Result};
+use wasm_direct_core::{export, math::instruction::Gathers, result::Result};
 
 use crate::consts::{
     ALIGN, DOT_LEFT_PERIOD, DOT_RIGHT_PERIOD, GATHER_MULTIPLIER, GATHER_OFFSET,
@@ -177,7 +176,7 @@ fn dot(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
 
 /// Answers the wrapping sum of `count` values gathered through the stride
 /// permutation of `count`, `skew` elements past the block boundaries, summed
-/// `times` times in a row through the summed gather of the vector set.
+/// `times` times in a row through the summed gather of the math module.
 fn gather(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let values = row.block(0, count, |i| {
         word(i)
@@ -194,7 +193,7 @@ fn gather(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
         unsafe { (view(values, skew, count), view(indices, skew, count)) };
     let mut sum = 0_u32;
     for _ in 0..times {
-        sum = vector::__gather_sum_u32(sum, values, indices);
+        sum = u32::gather_sum(sum, values, indices);
     }
     u64::from(sum)
 }

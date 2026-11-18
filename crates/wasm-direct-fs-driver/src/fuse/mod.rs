@@ -16,7 +16,7 @@ use wasm_direct_core::{
     fd::{AsRawFd, OwnedFd},
     fs::{FileMetadata, FileOptions},
     path::PathBuf,
-    primitive::{ShortPrimitive, U64Primitive},
+    primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
     sys::device::nvme::squeue::NvmeCommandOpcode,
 };
@@ -31,12 +31,13 @@ use crate::{
 
 use self::consts::{
     ACCESS, BATCH_FORGET, BLOCK, BLOCK_SIZE, BUFFER, CID, CREATE, DEVICE,
-    DIRENT, DIRENT_ALIGN, EIO, FATTR_SIZE, FAULTS, FLAGS, FLUSH, FORGET,
-    FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, INIT, INIT_FLAGS, INIT_OUT,
-    INTERRUPT, KIND_SHIFT, LOOKUP, MAJOR, MAX_WRITE, MINOR, MKDIR, MNT_DETACH,
-    NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR, OPTIONS, OUT_HEADER, READ, READDIR,
-    RELEASE, RELEASEDIR, RENAME, RENAME2, RMDIR, ROOT, SETATTR, SOURCE, STATFS,
-    STATFS_OUT, UNKNOWN_INO, UNLINK, VALID, WRITE, at,
+    DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_MTIME, FATTR_SIZE, FAULTS, FLAGS,
+    FLUSH, FORGET, FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, INIT,
+    INIT_FLAGS, INIT_OUT, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
+    MAX_WRITE, MINOR, MKDIR, MKNOD, MNT_DETACH, MNT_FORCE, NAME_LENGTH, OPEN,
+    OPEN_OUT, OPENDIR, OPTIONS, OUT_HEADER, READ, READDIR, READLINK, RELEASE,
+    RELEASEDIR, RENAME, RIGHTS, RMDIR, ROOT, SETATTR, SOURCE, STATFS,
+    STATFS_OUT, SYMLINK, UNKNOWN_INO, UNLINK, USER, VALID, WRITE, at,
 };
 
 /// The fields of the head of one request the drive reads
@@ -63,8 +64,11 @@ struct Request {
 /// FS-over-WebSocket command of the work, and writes the answer through one
 /// eDMA write, the way an NVMe host driver turns each block work into one
 /// submission and reaps its completion. Each node of the kernel names the
-/// path of the resource its lookup found. The drive gives every user every
-/// right. While no work comes the one read of /dev/fuse waits in the eDMA
+/// path of the resource its lookup found, and each open directory holds the
+/// one listing its pass of `READDIR` reads. The drive gives every user every
+/// right, and each entry a user makes stands at the resource with that user
+/// as its owner and the rights that user asked. While no work comes the one
+/// read of /dev/fuse waits in the eDMA
 /// kind of wasm-direct-core, so a drive at rest spends zero CPU, and the
 /// unmount ends that read, so the drive ends by itself.
 pub struct Fuse {
@@ -74,35 +78,25 @@ pub struct Fuse {
     answer: Vec<u8>,
     nodes: BTreeMap<u64, String>,
     ids: BTreeMap<String, u64>,
+    listings: BTreeMap<u64, Vec<u8>>,
     next: u64,
 }
 
 impl Fuse {
     /// Opens /dev/fuse and mounts the resource `root` of the controller
-    /// behind `link` at the directory `point`; a mount the kernel declines
-    /// answers its error.
-    pub async fn mount(link: Link, root: &str, point: &str) -> Result<Self> {
-        let device = PathBuf::try_from(DEVICE)?;
-        let options = FileOptions::default().read_write();
-        let device = builtins::fs::open_file(&device, options).await?;
-        let target = PathBuf::try_from(point)?;
-        let data =
-            PathBuf::try_from(format!("{OPTIONS}{}", device.as_raw_fd()))?;
-        // SAFETY: each pointer names a C string that lives past the call.
-        let mounted = unsafe {
-            mount(
-                SOURCE.as_ptr(),
-                target.as_ptr(),
-                FSTYPE.as_ptr(),
-                FLAGS,
-                data.as_ptr().cast(),
-            )
+    /// behind `link` at the directory `point` for the user and the group
+    /// `owner`; a mount the kernel declines answers its error after the
+    /// device and the link close.
+    pub async fn mount(
+        link: Link,
+        root: &str,
+        point: &str,
+        owner: [u32; 2],
+    ) -> Result<Self> {
+        let device = match Self::attach(point, owner).await {
+            Ok(device) => device,
+            Err(error) => return link.close().await.and(Err(error)),
         };
-        if mounted != 0 {
-            let error = Error::last_os_error();
-            device.close().await?;
-            return Err(error);
-        }
         let nodes = BTreeMap::from([(ROOT, root.to_string())]);
         let ids = BTreeMap::from([(root.to_string(), ROOT)]);
         let (message, answer) = (Vec::new(), Vec::new());
@@ -113,15 +107,51 @@ impl Fuse {
             answer,
             nodes,
             ids,
+            listings: BTreeMap::new(),
             next: ROOT + 1,
         })
     }
 
-    /// Detaches the drive at `point`, so the read of its `serve` ends.
+    /// Opens /dev/fuse and attaches it to the directory `point` for the user
+    /// and the group `owner`, whose `fusermount3 -u` unmounts it; a mount
+    /// the kernel declines answers its error after the device closes.
+    async fn attach(point: &str, [user, group]: [u32; 2]) -> Result<OwnedFd> {
+        let target = PathBuf::try_from(point)?;
+        let device = PathBuf::try_from(DEVICE)?;
+        let options = FileOptions::default().read_write();
+        let device = builtins::fs::open_file(&device, options).await?;
+        let fd = device.as_raw_fd();
+        let data = format!("{OPTIONS}{fd}{USER}{user}{GROUP}{group}");
+        let mounted = PathBuf::try_from(data).and_then(|data| {
+            // SAFETY: each pointer names a C string that lives past the call.
+            let mounted = unsafe {
+                mount(
+                    SOURCE.as_ptr(),
+                    target.as_ptr(),
+                    FSTYPE.as_ptr(),
+                    FLAGS,
+                    data.as_ptr().cast(),
+                )
+            };
+            if mounted != 0 {
+                return Err(Error::last_os_error());
+            }
+            Ok(())
+        });
+        match mounted {
+            Ok(()) => Ok(device),
+            Err(error) => device.close().await.and(Err(error)),
+        }
+    }
+
+    /// Aborts the session of the drive at `point` and detaches it, so the
+    /// read of its `serve` ends at once, also while a process holds a file or
+    /// its working directory there.
     pub fn unmount(point: &str) -> Result<()> {
         let target = PathBuf::try_from(point)?;
+        let flags = MNT_FORCE | MNT_DETACH;
         // SAFETY: `target` names a C string that lives past the call.
-        if unsafe { umount2(target.as_ptr(), MNT_DETACH) } != 0 {
+        if unsafe { umount2(target.as_ptr(), flags) } != 0 {
             return Err(Error::last_os_error());
         }
         Ok(())
@@ -150,7 +180,7 @@ impl Fuse {
                     reply.resize(OUT_HEADER, 0);
                     let error = match self.answer(head, body, &mut reply).await
                     {
-                        Ok(()) => 0,
+                        Ok(errno) => -errno,
                         Err(error) => {
                             reply.truncate(OUT_HEADER);
                             Self::errno(&error)
@@ -200,6 +230,17 @@ impl Fuse {
         -errno.map_or(EIO, |(_, errno)| *errno)
     }
 
+    // 교시: "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root) 혹은
+    // /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을 하여
+    // 마운트하라." and "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든
+    // 권한을 제공하는 것에 동의한 것이다."
+    /// The owner of each entry the request of `head` makes, the user who
+    /// asked it in the high half and that user's group in the low half, so
+    /// the entry stands at the resource as that user's own.
+    fn owner(head: Request) -> u64 {
+        u64::from_halves(head.uid, head.gid)
+    }
+
     /// The length of `bytes` bytes in a field of 32 bits: every answer of the
     /// drive stays within `BUFFER`.
     fn length(bytes: usize) -> u32 {
@@ -207,13 +248,15 @@ impl Fuse {
     }
 
     /// Answers the request of `head` with its `body` after the head in
-    /// `reply`, each file work one command of the link.
+    /// `reply`, each file work one command of the link, and names the errno
+    /// of the answer: zero for a work of the drive, `ENOSYS` for a work the
+    /// kernel takes.
     async fn answer(
         &mut self,
         head: Request,
         body: &[u8],
         reply: &mut Vec<u8>,
-    ) -> Result<()> {
+    ) -> Result<i32> {
         match head.opcode {
             INIT => {
                 let readahead = Self::u32_at(body, at::INIT_READAHEAD)?;
@@ -229,41 +272,69 @@ impl Fuse {
             }
             GETATTR | SETATTR => {
                 let path = self.path(head.nodeid)?;
-                if head.opcode == SETATTR
-                    && Self::u32_at(body, 0)? & FATTR_SIZE != 0
-                {
+                let valid = match head.opcode {
+                    SETATTR => Self::u32_at(body, 0)?,
+                    _ => 0,
+                };
+                if valid & FATTR_SIZE != 0 {
                     let size = Self::u64_at(body, at::SETATTR_SIZE)?;
                     self.command(Command::RESIZE, &path, size, &[]).await?;
                 }
-                let metadata = self.stat(&path).await?;
+                if valid & FATTR_MTIME != 0 {
+                    let secs = Self::u64_at(body, at::SETATTR_MTIME)?;
+                    let nsecs = Self::u32_at(body, at::SETATTR_MTIMENSEC)?;
+                    self.ask(Command::TIMES, &path, secs, nsecs, &[]).await?;
+                }
+                let stat = self.stat(&path).await?;
                 Self::put64(reply, &[VALID, 0]);
-                Self::attr(reply, head, head.nodeid, metadata);
+                Self::attr(reply, head, head.nodeid, stat);
             }
-            MKDIR | CREATE => {
-                let (opcode, name) = if head.opcode == MKDIR {
-                    (Command::DIRECTORY, at::NAME_MKDIR)
-                } else {
-                    (Command::CREATE, at::NAME_CREATE)
+            MKDIR | MKNOD | CREATE => {
+                let (opcode, name, mode) = match head.opcode {
+                    MKDIR => (Command::DIRECTORY, at::NAME_MKDIR, 0),
+                    MKNOD => (Command::NODE, at::NAME_MKNOD, 0),
+                    _ => (Command::CREATE, at::NAME_CREATE, at::MODE_CREATE),
                 };
+                let mode = Self::u32_at(body, mode)?;
                 let name = body.get(name..).unwrap_or_default();
                 let path = self.child(head.nodeid, Self::name(name)?)?;
-                self.command(opcode, &path, 0, &[]).await?;
+                self.ask(opcode, &path, Self::owner(head), mode, &[])
+                    .await?;
                 self.entry(head, path, reply).await?;
                 if head.opcode == CREATE {
                     reply.resize(reply.len() + OPEN_OUT, 0);
                 }
             }
+            LINK => {
+                let name = body.get(at::NAME_LINK..).unwrap_or_default();
+                let path = self.child(head.nodeid, Self::name(name)?)?;
+                let from = self.path(Self::u64_at(body, 0)?)?;
+                self.command(Command::LINK, &from, 0, path.as_bytes())
+                    .await?;
+                self.entry(head, path, reply).await?;
+            }
+            SYMLINK => {
+                let name = Self::name(body)?;
+                let target = body.get(name.len() + 1..).unwrap_or_default();
+                let target = Self::name(target)?;
+                let path = self.child(head.nodeid, name)?;
+                let owner = Self::owner(head);
+                self.command(Command::SYMLINK, &path, owner, target.as_bytes())
+                    .await?;
+                self.entry(head, path, reply).await?;
+            }
+            READLINK => {
+                let path = self.path(head.nodeid)?;
+                let target =
+                    self.ask(Command::READLINK, &path, 0, 0, &[]).await?;
+                reply.extend_from_slice(target);
+            }
             UNLINK | RMDIR => {
                 let path = self.child(head.nodeid, Self::name(body)?)?;
                 self.command(Command::REMOVE, &path, 0, &[]).await?;
             }
-            RENAME | RENAME2 => {
-                let names = if head.opcode == RENAME {
-                    at::NAME_RENAME
-                } else {
-                    at::NAME_RENAME2
-                };
-                let names = body.get(names..).unwrap_or_default();
+            RENAME => {
+                let names = body.get(at::NAME_RENAME..).unwrap_or_default();
                 let from = Self::name(names)?;
                 let to = names.get(from.len() + 1..).unwrap_or_default();
                 let to = self.child(Self::u64_at(body, 0)?, Self::name(to)?)?;
@@ -272,7 +343,13 @@ impl Fuse {
                     .await?;
                 self.moved(&from, &to);
             }
-            OPEN | OPENDIR => reply.resize(reply.len() + OPEN_OUT, 0),
+            OPEN => reply.resize(reply.len() + OPEN_OUT, 0),
+            OPENDIR => {
+                let start = reply.len();
+                Self::put64(reply, &[self.next]);
+                self.next += 1;
+                reply.resize(start + OPEN_OUT, 0);
+            }
             READ => {
                 let path = self.path(head.nodeid)?;
                 let offset = Self::u64_at(body, at::OFFSET)?;
@@ -291,14 +368,27 @@ impl Fuse {
                 Self::put32(reply, &[Self::length(data.len()), 0]);
             }
             READDIR => {
-                let path = self.path(head.nodeid)?;
+                let handle = Self::u64_at(body, 0)?;
                 let offset = Self::u64_at(body, at::OFFSET)?;
                 let size =
                     Self::u32_at(body, at::SIZE)?.to_usize() + OUT_HEADER;
+                // The first `READDIR` of a pass lists the directory once and
+                // every later one of the pass reads that listing, so each
+                // entry neither added nor removed since the pass began
+                // answers once (readdir(3)).
+                if offset == 0 || !self.listings.contains_key(&handle) {
+                    let path = self.path(head.nodeid)?;
+                    let listed =
+                        self.ask(Command::LIST, &path, 0, 0, &[]).await?;
+                    let listed = listed.to_vec();
+                    self.listings.insert(handle, listed);
+                }
+                let listing = self.listings.get(&handle);
                 let mut records =
-                    self.ask(Command::LIST, &path, 0, 0, &[]).await?;
+                    listing.map(Vec::as_slice).unwrap_or_default();
                 let mut index = 0;
-                while let Ok((record, rest)) = Record::decode(records) {
+                while !records.is_empty() {
+                    let (record, rest) = Record::decode(records)?;
                     records = rest;
                     index += 1;
                     let name = record.name().as_bytes();
@@ -329,10 +419,25 @@ impl Fuse {
                 let path = self.path(head.nodeid)?;
                 self.command(Command::FLUSH, &path, 0, &[]).await?;
             }
-            ACCESS | FLUSH | FSYNCDIR | RELEASE | RELEASEDIR => {}
-            opcode => bail!(Unsupported, "request {opcode}"),
+            RELEASEDIR => {
+                self.listings.remove(&Self::u64_at(body, 0)?);
+            }
+            ACCESS | FLUSH | FSYNCDIR | RELEASE => {}
+            // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+            // 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고,
+            // 모든 권한을 가져야 한다고 했을텐데? 그 어떤 거부, 대기, 금지,
+            // 미지원, 권한부족 따위가 코드 수준에서 존재할 수 없다."
+            // The kernel takes the work of every other request itself once
+            // the drive answers `ENOSYS`, and asks that request no more:
+            // `POLL` answers every file ready, `LSEEK` seeks through the
+            // size, `COPY_FILE_RANGE` copies through `READ` and `WRITE`,
+            // `RENAME2` answers `EINVAL` and its caller renames, `STATX`
+            // reads through `GETATTR`, and `FALLOCATE`, the extended
+            // attributes, `IOCTL` and `TMPFILE` answer the `EOPNOTSUPP` or
+            // `ENOTTY` of a file system without them.
+            _ => return Ok(ENOSYS),
         }
-        Ok(())
+        Ok(0)
     }
 
     /// Asks the command `opcode` on `path` through the link and answers the
@@ -365,11 +470,11 @@ impl Fuse {
         self.ask(opcode, path, offset, 0, data).await.map(drop)
     }
 
-    /// The metadata of `path` through the `STAT` command.
-    async fn stat(&mut self, path: &str) -> Result<FileMetadata> {
+    /// The metadata and the owner of `path` through the `STAT` command.
+    async fn stat(&mut self, path: &str) -> Result<(FileMetadata, u64)> {
         let data = self.ask(Command::STAT, path, 0, 0, &[]).await?;
         let (record, _) = Record::decode(data)?;
-        Ok(record.metadata())
+        Ok((record.metadata(), record.owner()))
     }
 
     /// Appends the entry of `path` for the request of `head`: its node and
@@ -380,20 +485,25 @@ impl Fuse {
         path: String,
         reply: &mut Vec<u8>,
     ) -> Result<()> {
-        let metadata = self.stat(&path).await?;
+        let stat = self.stat(&path).await?;
         let nodeid = self.node(path);
         Self::put64(reply, &[nodeid, 0, VALID, VALID, 0]);
-        Self::attr(reply, head, nodeid, metadata);
+        Self::attr(reply, head, nodeid, stat);
         Ok(())
     }
 
-    /// Appends the attributes of the node `ino` of `metadata`, owned by the
-    /// user of the request of `head` (`fuse_attr`).
+    // 교시: "그 어떤 거부, 대기, 금지, 미지원, 권한부족 따위가 코드 수준에서
+    // 존재할 수 없다."
+    /// Appends the attributes of the node `ino` of `metadata` with the owner,
+    /// the group and the mode the volume holds for it (`fuse_attr`), so the
+    /// kernel checks each request against them under `default_permissions`;
+    /// the entry of a volume that names no owner, `u32::MAX` in both halves,
+    /// stands owned by the user of the request of `head` with every right.
     fn attr(
         reply: &mut Vec<u8>,
         head: Request,
         ino: u64,
-        metadata: FileMetadata,
+        (metadata, owner): (FileMetadata, u64),
     ) {
         let FileMetadata { mode, mtime, size } = metadata;
         let (secs, nsecs) =
@@ -402,7 +512,11 @@ impl Fuse {
             reply,
             &[ino, size, size.div_ceil(BLOCK), secs, secs, secs],
         );
-        Self::put32(reply, &[nsecs, nsecs, nsecs, mode, 1, head.uid, head.gid]);
+        let (user, group, mode) = match (owner.high_half(), owner.low_half()) {
+            (u32::MAX, u32::MAX) => (head.uid, head.gid, mode | RIGHTS),
+            (user, group) => (user, group, mode),
+        };
+        Self::put32(reply, &[nsecs, nsecs, nsecs, mode, 1, user, group]);
         Self::put32(reply, &[0, BLOCK_SIZE, 0]);
     }
 
@@ -531,7 +645,7 @@ mod cases {
         default::TryDefault,
         error::ErrorKind,
         fd::AsRawFd,
-        fs::{DIR_MODE, File, FileOptions},
+        fs::{DIR_MODE, File, FileMetadata, FileOptions},
         futures::{StreamExt, future::join},
         path::PathBuf,
         result::Result,
@@ -542,8 +656,13 @@ mod cases {
         StaticHttpRouter, WebSocketFrame,
     };
 
-    use super::Fuse;
     use crate::link::Link;
+
+    use super::Fuse;
+
+    /// The user and the group of the drive of the case: the superuser, whom
+    /// the case runs as.
+    const OWNER: [u32; 2] = [0, 0];
 
     /// The mount point of the case.
     const POINT: &str = ".fuse-case-point";
@@ -562,9 +681,11 @@ mod cases {
             let (frames, sender) = socket.split();
             let mut frames = pin!(frames);
             let mut completion = Vec::new();
+            let same = async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
             while let Some(frame) = frames.next().await {
                 completion.clear();
-                Controller::answer(&frame.bytes(), &mut completion).await?;
+                let bytes = frame.bytes();
+                Controller::answer(&bytes, &mut completion, &same).await?;
                 sender.send(WebSocketFrame::new(0x2, &completion)).await?;
             }
         }
@@ -576,14 +697,15 @@ mod cases {
     /// a file made, the bytes of `SEED` spliced into it and spliced back
     /// behind them through `copy_piped` of wasm-direct-core, a stat of it,
     /// its removal, a stat of the removed name and the removal of the
-    /// directory; answers the bytes of `SEED`, the size of the stat and the
-    /// kind of the last stat. A read or write entry of a FUSE file first
+    /// directory; answers the bytes of `SEED`, the stat of the file with the
+    /// mode of its volume entry taken out of its mode, and the kind of the
+    /// last stat. A read or write entry of a FUSE file first
     /// polls it on the submitting thread (`io_file_supports_nowait` of the
     /// kernel, `fuse_file_poll` sends `FUSE_POLL`), and the rename and the
     /// listing of the io_uring kind run on that thread (core
     /// edma/io_uring/fs.rs:173-190, fs_stream.rs:7-18), so the drive answers
     /// those to a user of a process of its own, the run of `Mount`.
-    async fn user() -> Result<(Vec<u8>, u64, ErrorKind)> {
+    async fn user() -> Result<(Vec<u8>, FileMetadata, ErrorKind)> {
         let at = |name: &str| PathBuf::try_from(format!("{POINT}/{name}"));
         let seed = PathBuf::try_from(SEED)?;
         let file = File::create(&seed, false).await?;
@@ -603,19 +725,23 @@ mod cases {
         let mut read = Vec::new();
         file.read_buf(&mut read, 0, 16).await?;
         file.close().await?;
-        let size = builtins::fs::statx(&at("d/a")?).await?.size;
+        let mut stat = builtins::fs::statx(&at("d/a")?).await?;
+        let volume = PathBuf::try_from(format!("{RESOURCE}/d/a"))?;
+        stat.mode ^= builtins::fs::statx(&volume).await?.mode;
         builtins::fs::unlink(&at("d/a")?).await?;
         let absent = builtins::fs::statx(&at("d/a")?).await.unwrap_err();
         builtins::fs::rmdir(&at("d")?).await?;
         builtins::fs::unlink(&seed).await?;
-        Ok((read, size, *absent.kind()))
+        Ok((read, stat, *absent.kind()))
     }
 
     /// A drive of the case resource over its link to a controller of the
     /// case: under the mount point a directory and a file come to be, a write
     /// lands, a read answers its bytes behind the seed, a stat names its
-    /// size, a stat of the removed name answers `NotFound`, both leave, and
-    /// the unmount ends the drive. The case mounts, so it runs as root.
+    /// size and the very mode its volume entry holds, a stat of the removed
+    /// name answers `NotFound`,
+    /// both leave, and the unmount ends the drive. The case mounts, so it runs
+    /// as root.
     #[test]
     fn a_drive_over_its_link() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -642,7 +768,7 @@ mod cases {
             };
             let drive = async {
                 let link = Link::open(address).await?;
-                let fuse = Fuse::mount(link, RESOURCE, POINT).await?;
+                let fuse = Fuse::mount(link, RESOURCE, POINT, OWNER).await?;
                 let used = async {
                     let used = user().await;
                     Fuse::unmount(POINT).and(used)
@@ -656,9 +782,10 @@ mod cases {
                 builtins::fs::rmdir(&directory).await.unwrap();
             }
             server.unwrap();
-            let (read, size, absent) = used.unwrap();
+            let (read, stat, absent) = used.unwrap();
             assert_eq!(read, b"pondpond");
-            assert_eq!(size, 4);
+            assert_eq!(stat.size, 4);
+            assert_eq!(stat.mode, 0);
             assert_eq!(absent, ErrorKind::NotFound);
         })
     }

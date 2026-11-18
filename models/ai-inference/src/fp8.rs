@@ -28,7 +28,7 @@
 //! activation and weight scales, reduction and final BF16 cast.
 
 use wasm_direct_core::math::{
-    kernel::{code, fold},
+    op::{code, fold},
     op::{self, Tensor, View},
 };
 

@@ -56,38 +56,125 @@ length of the name) and the name; `decode` reads the record at the head of
 the data and answers the data after it. The completion of a stat carries one
 record with an empty name, and the completion of a listing carries one
 record per entry, one after another, so a mount lists a directory with the
-metadata of every entry in one exchange.
+metadata of every entry in one exchange. An entry whose metadata work
+answers `PermissionDenied` or `ResourceBusy`, one the controller opens none
+of, such as `System Volume Information` and `pagefile.sys` at the root of a
+Windows volume or the links `cwd`, `exe` and `root` of a process of another
+user of Linux, takes the record of the kind its listing names with zero
+rights, zero bytes and the time of the epoch, in the form of
+`FileMetadata::PIPE` of wasm-direct-core, so the listing answers every entry
+its `listdir` stream names.
 
-`Controller::answer(message, completion)` answers one command message the
-way an NVMe controller answers an entry of its submission queue: it decodes
-the `Command`, runs its work through the eDMA file works of wasm-direct-core
-(`File::create`, `File::open` with `read_buf`, `write_to` and `flush`,
-`builtins::fs::mkdir`, `rename`, `rmdir`, `unlink` and `statx`, and the
-`listdir` stream with one `statx` per entry) and appends the `Completion`
-with its data. A read appends the bytes of the file straight after the
+`Controller::answer(message, completion, reach)` answers one command message
+the way an NVMe controller answers an entry of its submission queue: it
+decodes the `Command`, runs its work through the eDMA file works of
+wasm-direct-core (`File::create`, `File::open` with `read_buf`, `write_to`
+and `flush`, `builtins::fs::mkdir`, `rename`, `rmdir`, `unlink` and `statx`,
+and the `listdir` stream with one `statx` per entry) and appends the
+`Completion` with its data. Every path the work names, the path of the
+command, the target of a rename and each entry of a listing, goes through
+`reach` first, a core `AsyncFn(PathBuf) -> Result<PathBuf>`, so the side
+that serves the mount places each path where its work runs (the controller
+walks each one past the drives its own runtime serves); a fault of `reach`
+answers as a fault of the work. A read appends the bytes of the file straight after the
 entry, a failed work leaves its fault alone, and a message out of form
 answers its error with nothing appended, so the side that serves the mount
 ends the connection. `RESIZE` sets the size of the file through the one os
 item of its platform (ftruncate(2) on Linux and macOS,
 `SetFileInformationByHandle` with `FileEndOfFileInfo` on Windows) on the
 descriptor of `File::open`, since wasm-direct-core holds no work that sets
-the size of a file; a size past `i64::MAX` answers `InvalidInput`.
+the size of a file; a size past `i64::MAX` answers `InvalidInput`. `TIMES`
+sets the modification time of a file or a directory to the seconds of the
+offset and the nanoseconds of the length through the one os item of its
+platform (utimensat(2) with `AT_SYMLINK_NOFOLLOW` on Linux and macOS, so a
+symbolic link takes its time itself and its target keeps its own, the access
+time left as it stands; `SetFileInformationByHandle` with
+`FileBasicInfo` on Windows, on a handle of `CreateFileW` with
+`FILE_FLAG_OPEN_REPARSE_POINT`, so a symbolic link takes its time itself
+there too, every other time and the attributes left as they stand), since
+wasm-direct-core holds no
+work that sets a time, so a copy through a mount keeps the time of its
+source. `LINK` gives a file the second name of the target path of the data
+through link(2) on Linux and macOS and `CreateHardLinkW` on Windows, a taken
+name answering `AlreadyExists`, so ln and tar x make their hard links through
+a mount. `SYMLINK` makes a symbolic link at the path to the target of the
+data, the text its maker wrote with zero reach, through symlink(2) on Linux
+and macOS and `CreateSymbolicLinkW` on Windows (a link of a directory when the
+`statx` work of wasm-direct-core reads a directory at the target beside the
+link, a link of a file otherwise, each slash of the target a backslash, since
+a Windows link target opens through backslashes alone), and `READLINK`
+answers that text through the `read_link`
+work of wasm-direct-core on Linux and macOS and through the print name of the
+reparse point (`FSCTL_GET_REPARSE_POINT` of `DeviceIoControl` on a handle of
+`CreateFileW` with `FILE_FLAG_OPEN_REPARSE_POINT`, each backslash a slash) on
+Windows, where the `read_link` work answers `Unsupported`, so ln -s, readlink
+and tar x make and read their links through a mount. `STAT`, `LIST` and
+`REMOVE` read a symbolic link itself: the `read_link` work answers its target
+first (the `statx` work of wasm-direct-core reads through a link on Linux and
+macOS), and on Windows the `statx` work opens a reparse point itself and the
+print name gives its size, so the record of a link carries the kind of a link
+and the bytes of its target as its size, a listing takes that record for each
+entry its `listdir` stream names a link, and a remove ends a dangling link and
+a link to a directory alike, the link of a directory of Windows through the
+`rmdir` work once GetFileAttributesW reads `FILE_ATTRIBUTE_DIRECTORY` on the
+link itself. `NODE` makes the special file of the mode of the
+length: a socket through the `bind_unix` work of wasm-direct-core, its
+descriptor closed at once so its file stays, and a FIFO through mknod(2) on
+Linux and macOS, since wasm-direct-core holds no work that makes a FIFO, so
+mkfifo, tar x and the bind of a server make their special files through a
+mount. On Windows `NODE` answers `Unsupported` while the Windows drive stands
+부재. `CREATE`, `DIRECTORY`, `NODE` and `SYMLINK` name the owner of the entry
+they make in their offset, the user in its high half and the group in its
+low half, and `CREATE`, `DIRECTORY` and `NODE` its rights in their length:
+on Linux and macOS each lands on the very entry the controller made, through
+the descriptor it holds, past the umask of the process, since
+wasm-direct-core holds no work that sets an owner or rights. `CREATE` makes
+its file through an exclusive create (`O_EXCL`), so a symbolic or a hard
+link a user puts at the path answers `AlreadyExists`, and fchown(2) and
+fchmod(2) give that descriptor both; a directory and a FIFO open with
+`O_NOFOLLOW`, a symbolic link through `O_PATH` on Linux and `O_SYMLINK` on
+macOS, a socket through `O_PATH` and fchownat(2) and fchmodat(2) on Linux;
+the record of each held descriptor (statx(2) on Linux, fstat(2) on macOS)
+answers the kind the command made and one link before anything lands, else
+the entry answers `AlreadyExists` and stays as it is. So a file a user
+writes through a drive of the root service under `UMask=0077` stands that
+user's own at its path, and a user who swaps the entry for a link to a file
+of root through 1,000 creates leaves that file as it stands (open(2),
+fchown(2), fchmod(2) and fchownat(2) 17 to 31 us a call against 1,543 us and
+1,293 us a start of chown -h and chmod on Linux); a half of `u32::MAX` keeps
+its owner as it stands, and on Windows each entry takes the access list its
+directory passes on. Every command runs beneath the parent of its path with
+each directory of the parent held: on Linux a walk of openat(2) under
+`O_PATH | O_DIRECTORY | O_NOFOLLOW` from the start of the path down hands the
+command its `/proc/self/fd` path, on macOS one open(2) of the whole prefix
+under `O_NOFOLLOW_ANY` hands it the volfs path `/.vol/<device>/<inode>`, and
+on Windows CreateFileW holds each directory of the parent under
+`FILE_TRAVERSE` with no `FILE_SHARE_DELETE` while the command runs; a link or
+a junction a user swaps in for a directory of the path answers
+`NotADirectory` on Linux and Windows and the fault of `ELOOP` on macOS, and
+the controller of a drive places a path that crosses a live drive with every
+link kept as a name, so the same walk meets it.
 
-The ten commands take the opcode of the NVMe command of the same purpose
-where one exists, and four opcodes of their own above `CustomCommandBase`,
+The fifteen commands take the opcode of the NVMe command of the same purpose
+where one exists, and nine opcodes of their own above `CustomCommandBase`,
 split at the data-transfer bits as wasm-direct-core writes every opcode:
 
 | Command     | Opcode                     | Work                                                  |
 | ----------- | -------------------------- | ----------------------------------------------------- |
-| `CREATE`    | `0b110001_01`              | creates an empty file at the path                     |
-| `DIRECTORY` | `0b110010_01`              | creates a directory at the path                       |
+| `CREATE`    | `0b110001_01`              | creates an empty file of the owner and the rights     |
+| `DIRECTORY` | `0b110010_01`              | creates a directory of the owner and the rights       |
 | `FLUSH`     | NVMe Flush `0b000000_00`   | moves the writes of the file to its storage           |
+| `LINK`      | `0b110110_01`              | gives the file the second name of the data            |
 | `LIST`      | NVMe KV List `0b000001_10` | answers the entries of the directory                  |
+| `NODE`      | `0b111001_01`              | makes the FIFO or the socket of the mode of the length |
 | `READ`      | NVMe Read `0b000000_10`    | answers the bytes from the offset on, up to the length |
-| `REMOVE`    | NVMe KV Delete `0b000100_00` | removes the file or the empty directory             |
+| `READLINK`  | `0b111000_01`              | answers the target of the symbolic link               |
+| `REMOVE`    | NVMe KV Delete `0b000100_00` | removes the file, the link or the empty directory   |
 | `RENAME`    | `0b110011_01`              | moves the path to the target path of the data         |
 | `RESIZE`    | `0b110100_01`              | sets the size of the file to the offset               |
 | `STAT`      | NVMe KV Exist `0b000101_00` | answers the kind, the size and the times             |
+| `SYMLINK`   | `0b110111_01`              | makes a symbolic link to the target of the data       |
+| `TIMES`     | `0b110101_01`              | sets the modification time to the offset and length   |
 | `WRITE`     | NVMe Write `0b000000_01`   | writes the data from the offset on                    |
 
 ## Why it stands as a crate
@@ -107,9 +194,9 @@ command share one form on the wire.
 | `sys::device::nvme::cqueue::Entry`                             | the entry of every completion                    |
 | `fs::FileMetadata` and `time::Duration`                        | the metadata of every record, as `statx` answers it |
 | `error::ErrorKind` as one `repr(u8)` byte (`zerocopy::transmute!`, `TryFromBytes`) and its silent `From<ErrorKind>` for `Error` | the Status Code of a fault and its error on the other side |
-| `primitive::SplitPrimitive` (`low_half`, `high_half`, `from_halves`) | the byte offset across Command Dwords 10 and 11 |
+| `primitive::SplitPrimitive` (`low_half`, `high_half`, `from_halves`) | the byte offset across Command Dwords 10 and 11, the tag of a Windows reparse point from its two words |
 | the `zerocopy` re-export (`FromBytes::read_from_prefix`, `IntoBytes::as_bytes`) | the entry as the 64 bytes at the head of a message |
-| `error::bail` and `result::Result`                             | every fault of a message with its kind           |
+| `error::bail`, `error::error` and `result::Result`            | every fault of a message with its kind           |
 | `RuntimeBuilder::try_default` and the eDMA backend of each platform | the case binary on the shipped runtime      |
 | `fs::File::open` with `FileOptions`, `read_buf`, `write_to`, `flush` and `close`; `builtins::fs` (`mkdir`, `rename`, `rmdir`, `unlink`, `statx`) and the `listdir` stream | the work of every command of a mount |
 | `fd::AsRawFd` of `fs::File`, the Windows descriptor as the bits of its `HANDLE` | the descriptor the os item of `RESIZE` sets the size of |
@@ -136,9 +223,9 @@ command share one form on the wire.
 | -------------------------------------------------------------- | -------- |
 | `rustfmt --edition 2024 --check`                               | 0        |
 | `cargo clippy` x86_64 Linux, every target, `-D warnings`       | 0        |
-| the lib cases, x86_64 Linux io_uring                           | 9 passed |
-| the lib cases, x86_64 Windows 11 VM edma-windows               | 9 passed |
-| the lib cases, x86_64 macOS 15 VM                              | 9 passed on edma-kqueue |
+| the lib cases, x86_64 Linux io_uring                           | 10 passed |
+| the lib cases, x86_64 Windows 11 VM edma-windows               | 10 passed, the node case standing for unix |
+| the lib cases, x86_64 macOS 15 VM                              | 10 passed on edma-kqueue |
 | `cargo clippy --lib` x86_64 Windows and macOS, `-D warnings`   | 0, 0     |
 | `cargo tree -e normal`, Linux, Windows and macOS: `spin`       | 0, 0, 0  |
 
@@ -185,9 +272,11 @@ command share one form on the wire.
   from its open. `RESIZE` cuts a file and extends it with zeros on the
   descriptor of a write open, and a size past `i64::MAX` answers
   `InvalidInput` (ftruncate answers `EINVAL`, SetFileInformationByHandle
-  zero). Its one user, the mount route of the controller, hands each binary
+  zero). `TIMES` reads back in the stat of the file and of the directory
+  it sets, and a Windows time at or before 1601-01-01 answers
+  `InvalidInput`. Its one user, the mount route of the controller, hands each binary
   message to `Controller::answer` and sends back the completion it appends.
-- `os`: one item for each platform, each with its order, the routes of
+- `os`: the items of each platform, each with its order, the routes of
   wasm-direct-core it measured and their numbers above it: a start of
   truncate(1) or fsutil costs a process start for each resize (1,560 us on
   Linux, 5,000 us on macOS, 21,988 us on Windows), and the rewrite of the

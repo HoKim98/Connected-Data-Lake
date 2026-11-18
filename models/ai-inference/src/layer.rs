@@ -43,7 +43,7 @@
 use alloc::vec::Vec;
 
 use wasm_direct_core::math::{
-    kernel::{code, fold, ln64},
+    op::{code, fold, ln64},
     op::{self, Tensor, View},
 };
 

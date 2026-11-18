@@ -45,6 +45,7 @@ fn open_flags(options: FileOptions) -> (i32, bool) {
     let base = FileOptions::default().flags();
     let direct = FileOptions::default().direct().flags() ^ base;
     let directory = FileOptions::default().directory().flags() ^ base;
+    let no_follow = FileOptions::default().no_follow().flags() ^ base;
     let access = flags & consts::O_ACCMODE;
     let darwin = [
         (consts::linux::O_CREAT, consts::O_CREAT),
@@ -52,6 +53,7 @@ fn open_flags(options: FileOptions) -> (i32, bool) {
         (consts::linux::O_TRUNC, consts::O_TRUNC),
         (consts::linux::O_APPEND, consts::O_APPEND),
         (directory, consts::O_DIRECTORY),
+        (no_follow, consts::O_NOFOLLOW),
     ]
     .into_iter()
     .filter(|&(linux, _)| flags & linux != 0)
@@ -78,6 +80,19 @@ pub(crate) fn validate_path<'a>(
 
 #[::wasm_direct_bindgen::attribute_blocking]
 impl crate::builtins::fs::Filesystem for super::Blocking {
+    #[inline]
+    async unsafe fn device_control_raw(
+        &self,
+        _fd: RawFd,
+        _code: u32,
+        _src_ptr: *const ::core::ffi::c_void,
+        _src_len: u64,
+        _dst_ptr: *mut ::core::ffi::c_void,
+        _dst_len: u64,
+    ) -> Result<u64> {
+        Err(crate::error::ErrorKind::Unsupported.into())
+    }
+
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         level = tracing::Level::INFO,
         skip(),

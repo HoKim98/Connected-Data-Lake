@@ -38,6 +38,5 @@ unwind = ["wasm-direct-core/unwind"]
 polyasm-plugin-cipher = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-memory = { workspace = true, optional = true }
-polyasm-plugin-vector = { workspace = true }
 regex = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true }

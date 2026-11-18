@@ -11,10 +11,8 @@ use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
 use ::polyasm_plugin_matrix as matrix;
 use ::polyasm_plugin_memory as memory;
-use ::polyasm_plugin_operator as operator;
 use ::polyasm_plugin_vector::{self as vector, Binary, Unary};
 use ::polytime_core::ir::Families;
-use ::wasm_direct_core::math::kernel::{ATTRIBUTES, OPERAND_WORDS, OPERANDS};
 
 use crate::State;
 
@@ -82,10 +80,6 @@ pub(crate) const EMPTY: u32 = 8;
 /// The offset of the definitions of an instruction from its first point.
 pub(crate) const DEF: u32 = 2;
 
-/// The words of the longest descriptor of an operator row: the head word,
-/// every operand record and every attribute word.
-pub(crate) const DESCRIPTOR: usize = 1 + OPERANDS * OPERAND_WORDS + ATTRIBUTES;
-
 /// The bytes from which on a fill of zero hands the whole pages of its region
 /// back to the kernel in place of writing them.
 pub(crate) const DISCARD: usize = 64 << 10;
@@ -117,7 +111,6 @@ pub(crate) const EXTENSIONS: &[&str] = &[
     cipher::consts::NAMESPACE,
     vector::consts::NAMESPACE,
     memory::consts::NAMESPACE,
-    operator::consts::NAMESPACE,
 ];
 
 /// The bytes of the guard pages at the bottom of the stack of the machine,

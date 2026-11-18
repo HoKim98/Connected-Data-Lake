@@ -10,16 +10,17 @@ use wasm_direct_core::{
     builtins,
     error::bail,
     fd::AsRawFd,
-    fs::{DIR_MODE, File, FileOptions},
+    fs::{DIR_MODE, File, FileMetadata, FileOptions, FileType},
     futures::TryStreamExt,
     path::PathBuf,
     primitive::UnsignedPrimitive,
     result::Result,
+    time::Duration,
 };
 
 use crate::{command::Command, completion::Completion, record::Record};
 
-use self::consts::{DOTS, NAME, PARENTS, VALUE};
+use self::consts::{DOTS, NAME, PARENTS, SHUT, SHUT_RECORD, VALUE};
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
 // 예외는 없다." and "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
@@ -63,10 +64,10 @@ impl Controller {
         Ok(())
     }
 
-    /// Runs the work of `command` through the eDMA works of wasm-direct-core
-    /// on each path as `reach` answers it, appending its answer to `data`.
-    /// `RESIZE` sets the size through the os item of its platform, since
-    /// wasm-direct-core holds no work that sets the size of a file.
+    /// Runs the work of `command` on its path as `reach` answers it,
+    /// appending its answer to `data`: a listing walks its own directory, and
+    /// every other command runs on the entry beneath its parent through
+    /// `beneath`.
     async fn work<R>(
         command: &Command<'_>,
         data: &mut Vec<u8>,
@@ -76,35 +77,83 @@ impl Controller {
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
         let path = reach(PathBuf::try_from(command.path())?).await?;
+        match command.opcode() {
+            Command::LIST => Self::list(&path, data, reach).await,
+            _ => {
+                let run = async |path: PathBuf| {
+                    Self::run(command, &path, data, reach).await
+                };
+                Self::beneath(&path, run).await
+            }
+        }
+    }
+
+    /// Runs the work of `command` through the eDMA works of wasm-direct-core
+    /// on `path`, and on its target as `reach` answers it, appending its
+    /// answer to `data`.
+    /// `LINK`, `NODE`, `RESIZE`, `SYMLINK` and `TIMES` give a second name, a
+    /// special file, the size, a symbolic link and the modification time
+    /// through the os item of their platform, since wasm-direct-core holds no
+    /// work that does any of them, and `READLINK` reads the reparse point of
+    /// a Windows link through the os items of Windows, since the `read_link`
+    /// work of wasm-direct-core stands for unix. `CREATE`, `DIRECTORY`,
+    /// `NODE` and `SYMLINK` give each entry they make the owner of the
+    /// offset and the mode of the length through the os items of unix, past
+    /// the umask of the process.
+    async fn run<R>(
+        command: &Command<'_>,
+        path: &PathBuf,
+        data: &mut Vec<u8>,
+        reach: &R,
+    ) -> Result<()>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
         let offset = command.offset().to_signed();
         match command.opcode() {
             Command::CREATE => {
-                File::create(&path, PARENTS).await?.close().await
+                Self::create(path, command.offset(), command.length()).await
             }
             Command::DIRECTORY => {
-                builtins::fs::mkdir(&path, DIR_MODE, PARENTS).await
+                builtins::fs::mkdir(path, DIR_MODE, PARENTS).await?;
+                Self::own_directory(path, command.offset(), command.length())
+                    .await
             }
             Command::FLUSH => {
-                let options = FileOptions::default().write_only();
-                let file = File::open(&path, options).await?;
+                let options = FileOptions::default().write_only().no_follow();
+                let file = File::open(path, options).await?;
                 let flushed = file.flush().await;
                 file.close().await?;
                 flushed
             }
-            Command::LIST => Self::list(&path, data, reach).await,
+            Command::LINK => {
+                let Ok(target) = str::from_utf8(command.data()) else {
+                    bail!(InvalidData, "target path outside UTF-8");
+                };
+                let target = reach(PathBuf::try_from(target)?).await?;
+                let link = async |target: PathBuf| Self::link(path, &target);
+                Self::beneath(&target, link).await
+            }
+            Command::NODE => {
+                Self::node(path, command.length(), command.offset()).await
+            }
             Command::READ => {
-                let options = FileOptions::default().read_only();
-                let file = File::open(&path, options).await?;
+                let options = FileOptions::default().read_only().no_follow();
+                let file = File::open(path, options).await?;
                 let count = u64::from(command.length());
                 let read = file.read_buf(data, offset, count).await;
                 file.close().await?;
                 read.map(drop)
             }
+            Command::READLINK => {
+                data.extend_from_slice(Self::target(path).await?.as_bytes());
+                Ok(())
+            }
             Command::REMOVE => {
-                if builtins::fs::statx(&path).await?.is_dir() {
-                    builtins::fs::rmdir(&path).await
+                if Self::directory(path).await? {
+                    builtins::fs::rmdir(path).await
                 } else {
-                    builtins::fs::unlink(&path).await
+                    builtins::fs::unlink(path).await
                 }
             }
             Command::RENAME => {
@@ -112,23 +161,35 @@ impl Controller {
                     bail!(InvalidData, "target path outside UTF-8");
                 };
                 let target = reach(PathBuf::try_from(target)?).await?;
-                builtins::fs::rename(&path, &target).await
+                let rename = async |target: PathBuf| {
+                    builtins::fs::rename(path, &target).await
+                };
+                Self::beneath(&target, rename).await
             }
             Command::RESIZE => {
-                let options = FileOptions::default().write_only();
-                let file = File::open(&path, options).await?;
+                let options = FileOptions::default().write_only().no_follow();
+                let file = File::open(path, options).await?;
                 let resized = Self::resize(&file, offset);
                 file.close().await?;
                 resized
             }
             Command::STAT => {
-                let metadata = builtins::fs::statx(&path).await?;
-                Record::new(metadata, NAME)?.encode(data);
+                let metadata = Self::stat(path).await?;
+                let owner = Self::owner(path)?;
+                Record::new(metadata, owner, NAME)?.encode(data);
                 Ok(())
             }
+            Command::SYMLINK => {
+                let Ok(target) = str::from_utf8(command.data()) else {
+                    bail!(InvalidData, "target path outside UTF-8");
+                };
+                Self::symlink(&PathBuf::try_from(target)?, path).await?;
+                Self::own_symlink(path, command.offset()).await
+            }
+            Command::TIMES => Self::time(path, offset, command.length()).await,
             Command::WRITE => {
-                let options = FileOptions::default().write_only();
-                let file = File::open(&path, options).await?;
+                let options = FileOptions::default().write_only().no_follow();
+                let file = File::open(path, options).await?;
                 let written = file.write_to(offset, command.data()).await;
                 file.close().await?;
                 written.map(drop)
@@ -139,23 +200,107 @@ impl Controller {
 
     /// Appends one record to `data` for each entry of the directory `path`
     /// without its own two dots, each with the metadata of its own entry as
-    /// `reach` places it, the link itself for a link.
-    async fn list<R>(path: &PathBuf, data: &mut Vec<u8>, reach: &R) -> Result<()>
+    /// `reach` places it, the link itself for a link. Linux and macOS list
+    /// the directory itself beneath its parent through `beneath`, so a
+    /// symbolic link a user swaps in for the directory or a parent of it
+    /// answers `ELOOP`, and an entry `reach` leaves where it stands reads
+    /// beneath the same descriptor. An entry whose metadata work answers a
+    /// fault of `SHUT`, one the controller opens none of, answers the kind
+    /// its listing names with zero rights, so the listing of the root of a
+    /// Windows volume answers `System Volume Information` and `pagefile.sys`
+    /// beside every other entry.
+    async fn list<R>(
+        path: &PathBuf,
+        data: &mut Vec<u8>,
+        reach: &R,
+    ) -> Result<()>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
-        let entries = builtins::fs_stream::listdir(path).await?;
-        let entries: Vec<_> = entries.try_collect().await?;
-        for entry in &entries {
-            let name = entry.name().unwrap_or_default().to_string_lossy();
-            if DOTS.contains(&&*name) {
-                continue;
+        let listed = cfg_select! {
+            unix => path.join(consts::ITSELF),
+            _ => path.clone(),
+        };
+        let list = async |held: PathBuf| {
+            let entries = builtins::fs_stream::listdir(&held).await?;
+            let entries: Vec<_> = entries.try_collect().await?;
+            for entry in &entries {
+                let name = entry.name().unwrap_or_default().to_string_lossy();
+                if DOTS.contains(&&*name) {
+                    continue;
+                }
+                let named = path.join(&name);
+                let placed = reach(named.clone()).await?;
+                let placed = if placed == named {
+                    held.join(&name)
+                } else {
+                    placed
+                };
+                let metadata = if entry.is_symlink() {
+                    Self::stat(&placed).await
+                } else {
+                    builtins::fs::statx(&placed).await
+                };
+                let metadata = match metadata {
+                    Err(error) if SHUT.contains(error.kind()) => {
+                        Self::kind(entry.ty())
+                    }
+                    metadata => metadata?,
+                };
+                let owner = Self::owner(&placed)?;
+                Record::new(metadata, owner, &name)?.encode(data);
             }
-            let entry = reach(path.join(&name)).await?;
-            let metadata = builtins::fs::statx(&entry).await?;
-            Record::new(metadata, &name)?.encode(data);
+            Ok(())
+        };
+        Self::beneath(&listed, list).await
+    }
+
+    /// The record of an entry of the kind `ty` that the controller opens none
+    /// of: `SHUT_RECORD` with the kind bits of stat(2) of `ty`, the reverse of
+    /// `FileMetadata::ty` of wasm-direct-core.
+    const fn kind(ty: FileType) -> FileMetadata {
+        let mode = match ty {
+            FileType::BlockDevice => consts::KIND_BLOCK,
+            FileType::CharDevice => consts::KIND_CHARACTER,
+            FileType::Directory => consts::KIND_DIRECTORY,
+            FileType::File => consts::KIND_FILE,
+            FileType::Pipe => consts::KIND_PIPE,
+            FileType::Socket => consts::KIND_SOCKET,
+            FileType::Symlink => consts::KIND_LINK,
+            FileType::Unsupported => SHUT_RECORD.mode,
+        };
+        FileMetadata {
+            mode,
+            ..SHUT_RECORD
         }
-        Ok(())
+    }
+
+    /// Makes the special file `path` of `mode` and gives it the owner of
+    /// `owner`, each through the descriptor the controller holds so no path a
+    /// user can swap for a symbolic or a hard link carries the owner or the
+    /// mode: a socket through the `bind_unix` work of wasm-direct-core, closed
+    /// at once so its file stays and owned through a `O_PATH` descriptor of
+    /// its own inode, and a FIFO through the os item of its platform, owned
+    /// through a `O_NOFOLLOW` open of the FIFO itself. macOS opens no
+    /// descriptor of a socket file (open(2) answers `EOPNOTSUPP` for one), and
+    /// an owner or rights call through its path lands on whatever entry a
+    /// user swaps in, a hard link to a file of root among them, so a socket of
+    /// macOS keeps the owner and the rights its bind gives it.
+    async fn node(path: &PathBuf, mode: u32, owner: u64) -> Result<()> {
+        let kind = FileMetadata {
+            mode,
+            mtime: Duration::UNIX_EPOCH,
+            size: 0,
+        };
+        if kind.is_socket() {
+            builtins::socket::bind_unix(path).await?.close().await?;
+            return cfg_select! {
+                target_os = "macos" => Ok(()),
+                _ => Self::own_socket(path, owner, mode).await,
+            };
+        }
+        Self::fifo(path, mode)?;
+        Self::own_fifo(path, owner, mode).await
     }
 }
 
@@ -168,14 +313,288 @@ cfg_select! {
     unix => {
         cfg_select! {
             target_os = "linux" => {
-                use crate::os::linux::ftruncate;
+                use crate::os::linux::{
+                    Stat, fchmod, fchmodat, fchown, fchownat, ftruncate, link,
+                    mknod, open, openat, statx, symlink, utimensat,
+                };
             }
             target_os = "macos" => {
-                use crate::os::macos::ftruncate;
+                use crate::os::macos::{
+                    Stat, fchmod, fchown, fstat, fstatat, ftruncate, link,
+                    mknod, open, symlink, utimensat,
+                };
             }
         }
 
+        use core::mem::{MaybeUninit, discriminant};
+
+        use wasm_direct_core::{
+            error::{Error, ErrorKind},
+            fd::{FromRawFd, OwnedFd, RawFd},
+            primitive::{SplitPrimitive, U64Primitive},
+        };
+
+        use self::consts::{
+            DEVICE, FIFO_OPEN, HERE, LINK_OPEN, NOFOLLOW, OMIT, SYMBOLIC,
+        };
+
         impl Controller {
+            /// Makes the file `path` through the exclusive create of the
+            /// `open` work of wasm-direct-core (`O_CREAT | O_EXCL`), so an
+            /// entry a user put at the path, a symbolic or a hard link,
+            /// answers `EEXIST` in place of being opened, and gives the very
+            /// file it made the owner of `owner` and the rights of `mode`
+            /// through its descriptor.
+            async fn create(
+                path: &PathBuf,
+                owner: u64,
+                mode: u32,
+            ) -> Result<()> {
+                let options =
+                    FileOptions::default().create().exclusive().write_only();
+                let file = File::open(path, options).await?;
+                let fd = file.as_raw_fd();
+                let owned = Self::own(fd, FileType::File, owner, mode);
+                file.close().await?;
+                owned
+            }
+
+            /// Whether `path` itself names a directory, by the whole
+            /// `S_IFMT` kind of its own record: the mode of a socket and of a
+            /// block device holds the bit of a directory too, and a link
+            /// reads as a link.
+            async fn directory(path: &PathBuf) -> Result<bool> {
+                Ok(matches!(Self::stat(path).await?.ty(), FileType::Directory))
+            }
+
+            /// Gives the file at `path` the second name `target` through
+            /// link(2); a failure answers the error of the kernel.
+            fn link(path: &PathBuf, target: &PathBuf) -> Result<()> {
+                // SAFETY: both paths name C strings that live past the call.
+                if unsafe { link(path.as_ptr(), target.as_ptr()) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(())
+            }
+
+            /// Makes the FIFO `path` of `mode` through mknod(2); a failure
+            /// answers the error of the kernel.
+            fn fifo(path: &PathBuf, mode: u32) -> Result<()> {
+                // The kind and the rights of a mode stand in its low 16 bits,
+                // the whole `mode_t` of macOS.
+                let bits = cfg_select! {
+                    target_os = "macos" => mode.low_half(),
+                    _ => mode,
+                };
+                // SAFETY: `path` names a C string that lives past the call.
+                if unsafe { mknod(path.as_ptr(), bits, DEVICE) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(())
+            }
+
+            /// Answers whether the descriptor `fd` names the very entry of
+            /// the kind `kind` the command made, before it takes any owner or
+            /// rights: its record answers that kind and, beside a directory,
+            /// which no user can link and whose count holds its own
+            /// subdirectories, one link. `O_NOFOLLOW` stops a symbolic link a
+            /// user swaps in and never a hard link, so a hard link to a file
+            /// of another user, or any other kind put in place of the entry,
+            /// answers `AlreadyExists`, as the exclusive create answers a
+            /// taken name, and that file stays as it is; a failure of the
+            /// record answers the error of the kernel.
+            fn made(fd: RawFd, kind: FileType) -> Result<()> {
+                let mut stat = MaybeUninit::<Stat>::uninit();
+                // SAFETY: `fd` is an open descriptor held past the call, and
+                // `stat` holds the whole record the call writes.
+                let stated = cfg_select! {
+                    target_os = "macos" => unsafe {
+                        fstat(fd, stat.as_mut_ptr())
+                    },
+                    _ => unsafe {
+                        statx(
+                            fd,
+                            c"".as_ptr(),
+                            consts::EMPTY_PATH,
+                            consts::STAT_MASK,
+                            stat.as_mut_ptr(),
+                        )
+                    },
+                };
+                if stated != 0 {
+                    return Err(Error::last_os_error());
+                }
+                // SAFETY: the call answered zero, so the record stands whole.
+                let stat = unsafe { stat.assume_init() };
+                let record = FileMetadata {
+                    mode: stat.mode.into(),
+                    mtime: Duration::UNIX_EPOCH,
+                    size: 0,
+                };
+                let single =
+                    matches!(kind, FileType::Directory) || stat.nlink == 1;
+                if discriminant(&record.ty()) != discriminant(&kind) || !single
+                {
+                    bail!(AlreadyExists, "another entry stands at the path");
+                }
+                Ok(())
+            }
+
+            /// The owner the volume holds for the entry `path` itself, the
+            /// user in the high half and the group in the low half, through
+            /// the record of statx(2) on Linux and of fstatat(2) on macOS, a
+            /// symbolic link answering its own; a failure answers the error of
+            /// the kernel.
+            fn owner(path: &PathBuf) -> Result<u64> {
+                let mut stat = MaybeUninit::<Stat>::uninit();
+                // SAFETY: `path` names a C string that lives past the call,
+                // and `stat` holds the whole record the call writes.
+                let stated = cfg_select! {
+                    target_os = "macos" => unsafe {
+                        fstatat(
+                            HERE,
+                            path.as_ptr(),
+                            stat.as_mut_ptr(),
+                            NOFOLLOW,
+                        )
+                    },
+                    _ => unsafe {
+                        statx(
+                            HERE,
+                            path.as_ptr(),
+                            NOFOLLOW,
+                            consts::OWNER_MASK,
+                            stat.as_mut_ptr(),
+                        )
+                    },
+                };
+                if stated != 0 {
+                    return Err(Error::last_os_error());
+                }
+                // SAFETY: the call answered zero, so the record stands whole.
+                let stat = unsafe { stat.assume_init() };
+                Ok(u64::from_halves(stat.uid, stat.gid))
+            }
+
+            /// Gives the entry of the descriptor `fd` the user of the high
+            /// half and the group of the low half of `owner` through
+            /// fchown(2), a half of `u32::MAX` leaving its own as it stands,
+            /// and the rights of `mode` through fchmod(2), once `made` finds
+            /// the descriptor names the entry of the kind `kind` the command
+            /// made; each lands on that very entry, so no path a user can
+            /// swap for a symbolic or a hard link carries the owner or the
+            /// rights; a symbolic link takes its owner alone through
+            /// `own_symlink`; a failure answers the error of the kernel.
+            fn own(
+                fd: RawFd,
+                kind: FileType,
+                owner: u64,
+                mode: u32,
+            ) -> Result<()> {
+                Self::made(fd, kind)?;
+                let (user, group) = (owner.high_half(), owner.low_half());
+                // SAFETY: `fd` is an open descriptor held past the call.
+                if unsafe { fchown(fd, user, group) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                let bits = cfg_select! {
+                    target_os = "macos" => mode.low_half(),
+                    _ => mode,
+                };
+                // SAFETY: `fd` is an open descriptor held past the call.
+                if unsafe { fchmod(fd, bits) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(())
+            }
+
+            /// Opens the entry `path` itself with `flags`, which name
+            /// `O_NOFOLLOW` or `O_SYMLINK` so a symbolic link a user swaps in
+            /// answers an error in place of its target, beside `O_NONBLOCK`
+            /// or `O_PATH`, which the `open` work of wasm-direct-core names
+            /// none of; the descriptor closes through the eDMA close of
+            /// wasm-direct-core; a failure answers the error of the kernel.
+            async fn open_entry(path: &PathBuf, flags: i32) -> Result<OwnedFd> {
+                // SAFETY: `path` names a C string that lives past the call.
+                let fd = unsafe { open(path.as_ptr(), flags) };
+                if fd < 0 {
+                    return Err(Error::last_os_error());
+                }
+                // SAFETY: `open` answered a fresh descriptor this owns.
+                unsafe { OwnedFd::from_raw_fd(fd) }
+            }
+
+            /// Gives the directory `path` the owner of `owner` and the rights
+            /// of `mode` through the descriptor of the `open` work of
+            /// wasm-direct-core on the directory itself under `O_NOFOLLOW`.
+            async fn own_directory(
+                path: &PathBuf,
+                owner: u64,
+                mode: u32,
+            ) -> Result<()> {
+                let options =
+                    FileOptions::default().read_only().directory().no_follow();
+                let entry = File::open(path, options).await?;
+                let fd = entry.as_raw_fd();
+                let owned = Self::own(fd, FileType::Directory, owner, mode);
+                entry.close().await?;
+                owned
+            }
+
+            /// Gives the FIFO `path` the owner of `owner` and the rights of
+            /// `mode` through the descriptor of a `O_NOFOLLOW` open of the
+            /// FIFO itself, which `O_NONBLOCK` answers without a writer.
+            async fn own_fifo(
+                path: &PathBuf,
+                owner: u64,
+                mode: u32,
+            ) -> Result<()> {
+                let entry = Self::open_entry(path, FIFO_OPEN).await?;
+                let fd = entry.as_raw_fd();
+                let owned = Self::own(fd, FileType::Pipe, owner, mode);
+                entry.close().await?;
+                owned
+            }
+
+            /// Gives the symbolic link `path` itself the owner of `owner`
+            /// through the descriptor of an open of the link, so the owner
+            /// lands on the link and never on its target: Linux opens it
+            /// `O_PATH | O_NOFOLLOW` and answers fchownat(2) with the empty
+            /// path under `AT_EMPTY_PATH`, macOS opens it `O_SYMLINK` and
+            /// answers fchown(2), once `made` finds a link of one name there;
+            /// a failure answers the error of the kernel.
+            async fn own_symlink(path: &PathBuf, owner: u64) -> Result<()> {
+                let entry = Self::open_entry(path, LINK_OPEN).await?;
+                let owned = Self::own_link(entry.as_raw_fd(), owner);
+                entry.close().await?;
+                owned
+            }
+
+            /// Gives the symbolic link of the descriptor `fd` the owner of
+            /// `owner` once `made` finds a link of one name there.
+            fn own_link(fd: RawFd, owner: u64) -> Result<()> {
+                Self::made(fd, FileType::Symlink)?;
+                let (user, group) = (owner.high_half(), owner.low_half());
+                // SAFETY: `fd` is an open descriptor held past the call, and
+                // the empty path names the entry of that descriptor.
+                let owned = cfg_select! {
+                    target_os = "macos" => unsafe { fchown(fd, user, group) },
+                    _ => unsafe {
+                        fchownat(
+                            fd,
+                            c"".as_ptr(),
+                            user,
+                            group,
+                            consts::EMPTY_PATH,
+                        )
+                    },
+                };
+                if owned != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(())
+            }
+
             /// Sets the size of `file` to `size` bytes through ftruncate(2):
             /// the bytes past it leave and a larger size reads as zeros.
             fn resize(file: &File, size: i64) -> Result<()> {
@@ -186,18 +605,518 @@ cfg_select! {
                 }
                 Ok(())
             }
+
+            /// The metadata of `path` itself: a symbolic link answers its own
+            /// record, the kind of a link with every right and the bytes of
+            /// its target as its size, through the `read_link` work of
+            /// wasm-direct-core, and every other entry answers the `statx`
+            /// work, which reads through a link.
+            async fn stat(path: &PathBuf) -> Result<FileMetadata> {
+                match builtins::fs::read_link(path).await {
+                    Ok(target) => Ok(FileMetadata {
+                        mode: SYMBOLIC,
+                        mtime: Duration::UNIX_EPOCH,
+                        size: target.len().to_u64(),
+                    }),
+                    Err(error) if *error.kind() == ErrorKind::InvalidInput => {
+                        builtins::fs::statx(path).await
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+
+            /// Makes the symbolic link `path` to `target` through
+            /// symlink(2); the target stays the text its maker wrote, so it
+            /// takes no reach; a failure answers the error of the kernel.
+            async fn symlink(target: &PathBuf, path: &PathBuf) -> Result<()> {
+                // SAFETY: both paths name C strings that live past the call.
+                if unsafe { symlink(target.as_ptr(), path.as_ptr()) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(())
+            }
+
+            /// The target of the symbolic link `path` through the
+            /// `read_link` work of wasm-direct-core.
+            async fn target(path: &PathBuf) -> Result<PathBuf> {
+                builtins::fs::read_link(path).await
+            }
+
+            /// Sets the modification time of `path` to `secs` seconds and
+            /// `nsecs` nanoseconds through utimensat(2), its access time as it
+            /// stands; a directory takes its time the same way, and a
+            /// symbolic link takes it on itself, its target untouched.
+            async fn time(path: &PathBuf, secs: i64, nsecs: u32) -> Result<()> {
+                let times = [[0, OMIT], [secs, i64::from(nsecs)]];
+                // SAFETY: `path` names a C string that lives past the call,
+                // and `times` is the pair of `timespec` utimensat(2) reads.
+                let timed = unsafe {
+                    utimensat(HERE, path.as_ptr(), &raw const times, NOFOLLOW)
+                };
+                if timed != 0 {
+                    bail!(InvalidInput, "time {secs}.{nsecs}, status {timed}");
+                }
+                Ok(())
+            }
+        }
+
+        cfg_select! {
+            target_os = "linux" => {
+                use self::consts::PROC_FD;
+
+                impl Controller {
+                    /// The descriptor of the parent directory of `path`, opened
+                    /// link-free from the start of the path down, and the name
+                    /// of its last component: a walk opens the start (the root
+                    /// of an absolute path, the working directory of a relative
+                    /// one, each the controller's own past the volume a user
+                    /// writes under) `O_PATH | O_DIRECTORY | O_NOFOLLOW |
+                    /// O_CLOEXEC` and each component from the descriptor of the
+                    /// one before it, so a symbolic link a user swaps in for a
+                    /// parent directory after the drive looks the path up
+                    /// answers `ELOOP` and no make or remove reaches beyond the
+                    /// drive. A failure answers the error of the kernel.
+                    async fn parent(
+                        path: &PathBuf,
+                    ) -> Result<(OwnedFd, PathBuf)> {
+                        let bytes = path.as_bytes();
+                        let cut =
+                            bytes.iter().rposition(|&b| b == consts::SEPARATOR);
+                        let (name, prefix) = match cut {
+                            Some(cut) => (&bytes[cut + 1..], &bytes[..cut]),
+                            None => (bytes, &bytes[..0]),
+                        };
+                        let Ok(name) = str::from_utf8(name) else {
+                            bail!(InvalidData, "command path outside UTF-8");
+                        };
+                        let name = PathBuf::try_from(name)?;
+                        let start = match bytes.first() {
+                            Some(&consts::SEPARATOR) => c"/",
+                            _ => c".",
+                        };
+                        // SAFETY: `start` names a C string that lives past the
+                        // call.
+                        let base =
+                            unsafe { open(start.as_ptr(), consts::WALK_OPEN) };
+                        if base < 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        // SAFETY: `open` answered a fresh descriptor this owns.
+                        let mut dir = unsafe { OwnedFd::from_raw_fd(base) }?;
+                        for part in prefix.split(|&b| b == consts::SEPARATOR) {
+                            if part.is_empty() {
+                                continue;
+                            }
+                            let Ok(part) = str::from_utf8(part) else {
+                                dir.close().await?;
+                                bail!(InvalidData, "path outside UTF-8");
+                            };
+                            let part = PathBuf::try_from(part)?;
+                            // SAFETY: `dir` holds its descriptor open past the
+                            // call and `part` names a C string that lives past
+                            // it.
+                            let next = unsafe {
+                                openat(
+                                    dir.as_raw_fd(),
+                                    part.as_ptr(),
+                                    consts::WALK_OPEN,
+                                )
+                            };
+                            dir.close().await?;
+                            if next < 0 {
+                                return Err(Error::last_os_error());
+                            }
+                            // SAFETY: `openat` answered a fresh descriptor this
+                            // owns.
+                            dir = unsafe { OwnedFd::from_raw_fd(next) }?;
+                        }
+                        Ok((dir, name))
+                    }
+
+                    /// Runs `work` on the entry `path` beneath the descriptor
+                    /// of its parent, which `parent` opens link-free: `work`
+                    /// takes the path of the entry under the `/proc/self/fd`
+                    /// entry of that descriptor, so every eDMA work of
+                    /// wasm-direct-core and every os item on it resolves the
+                    /// parent through the held descriptor, and a symbolic link
+                    /// a user swaps in for a parent directory after the drive
+                    /// looks the path up carries no command beyond the drive;
+                    /// the descriptor closes once `work` ends.
+                    async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+                    where
+                        W: AsyncFnOnce(PathBuf) -> Result<T>,
+                    {
+                        let (dir, name) = Self::parent(path).await?;
+                        let fd = dir.as_raw_fd();
+                        let name: &str = &name;
+                        let held = alloc::format!("{PROC_FD}/{fd}/{name}");
+                        let worked = match PathBuf::try_from(held) {
+                            Ok(held) => work(held).await,
+                            Err(error) => Err(error),
+                        };
+                        dir.close().await?;
+                        worked
+                    }
+
+                    /// Gives the socket `path`, which a bind leaves after it
+                    /// closes, the owner of `owner` and the rights of `mode`
+                    /// on its own inode, since fchmod(2) of a bound descriptor
+                    /// reaches the socket object and never its file: a
+                    /// `O_PATH` open pins the inode.
+                    async fn own_socket(
+                        path: &PathBuf,
+                        owner: u64,
+                        mode: u32,
+                    ) -> Result<()> {
+                        let entry = Self::open_entry(path, LINK_OPEN).await?;
+                        let owned =
+                            Self::own_pinned(entry.as_raw_fd(), owner, mode);
+                        entry.close().await?;
+                        owned
+                    }
+
+                    /// Gives the socket of the `O_PATH` descriptor `fd` the
+                    /// owner of `owner` through the empty path under
+                    /// `AT_EMPTY_PATH` and the rights of `mode` through its
+                    /// `/proc` entry, once `made` finds a socket of one name
+                    /// there; a failure answers the error of the kernel.
+                    fn own_pinned(
+                        fd: RawFd,
+                        owner: u64,
+                        mode: u32,
+                    ) -> Result<()> {
+                        Self::made(fd, FileType::Socket)?;
+                        let (user, group) =
+                            (owner.high_half(), owner.low_half());
+                        // SAFETY: `fd` is an open descriptor held past the
+                        // call, and the empty path names its own inode.
+                        let owned = unsafe {
+                            fchownat(
+                                fd,
+                                c"".as_ptr(),
+                                user,
+                                group,
+                                consts::EMPTY_PATH,
+                            )
+                        };
+                        if owned != 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        let proc = alloc::format!("{PROC_FD}/{fd}\0");
+                        // SAFETY: the `/proc` entry of `fd` names the pinned
+                        // inode and the string holds its ending NUL.
+                        let moded = unsafe {
+                            fchmodat(HERE, proc.as_ptr().cast(), mode, 0)
+                        };
+                        if moded != 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        Ok(())
+                    }
+                }
+            }
+            target_os = "macos" => {
+                use self::consts::VOLUME;
+
+                impl Controller {
+                    /// The descriptor of the parent directory of `path`, opened
+                    /// link-free in one open(2) of the whole prefix (the root
+                    /// of an absolute path, the working directory of a relative
+                    /// one, each the controller's own past the volume a user
+                    /// writes under) `O_SEARCH | O_NOFOLLOW_ANY | O_CLOEXEC`,
+                    /// and the name of its last component: a symbolic link a
+                    /// user swaps in for any parent directory after the drive
+                    /// looks the path up answers `ELOOP` and no make or remove
+                    /// reaches beyond the drive. A failure answers the error of
+                    /// the kernel.
+                    async fn parent(
+                        path: &PathBuf,
+                    ) -> Result<(OwnedFd, PathBuf)> {
+                        let bytes = path.as_bytes();
+                        let cut =
+                            bytes.iter().rposition(|&b| b == consts::SEPARATOR);
+                        let (name, prefix) = match cut {
+                            Some(cut) => (&bytes[cut + 1..], &bytes[..cut]),
+                            None => (bytes, &bytes[..0]),
+                        };
+                        let (Ok(name), Ok(prefix)) =
+                            (str::from_utf8(name), str::from_utf8(prefix))
+                        else {
+                            bail!(InvalidData, "command path outside UTF-8");
+                        };
+                        let name = PathBuf::try_from(name)?;
+                        let prefix = match (bytes.first(), prefix) {
+                            (Some(&consts::SEPARATOR), "") => "/",
+                            (_, "") => ".",
+                            (_, prefix) => prefix,
+                        };
+                        let prefix = PathBuf::try_from(prefix)?;
+                        // SAFETY: `prefix` names a C string that lives past
+                        // the call.
+                        let fd =
+                            unsafe { open(prefix.as_ptr(), consts::WALK_OPEN) };
+                        if fd < 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        // SAFETY: `open` answered a fresh descriptor this owns.
+                        let dir = unsafe { OwnedFd::from_raw_fd(fd) }?;
+                        Ok((dir, name))
+                    }
+
+                    /// Runs `work` on the entry `path` beneath the descriptor
+                    /// of its parent, which `parent` opens link-free: `work`
+                    /// takes the path of the entry under the volfs entry of
+                    /// that directory, `/.vol/<device>/<inode>`, which fstat(2)
+                    /// of the descriptor answers, so every eDMA work of
+                    /// wasm-direct-core and every os item on it resolves the
+                    /// parent from the very directory held open, and a
+                    /// symbolic link a user swaps in for a parent directory
+                    /// after the drive looks the path up carries no command
+                    /// beyond the drive; the descriptor closes once `work`
+                    /// ends.
+                    async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+                    where
+                        W: AsyncFnOnce(PathBuf) -> Result<T>,
+                    {
+                        let (dir, name) = Self::parent(path).await?;
+                        let mut stat = MaybeUninit::<Stat>::uninit();
+                        // SAFETY: `dir` holds its descriptor open past the
+                        // call, and `stat` holds the whole record the call
+                        // writes.
+                        let stated = unsafe {
+                            fstat(dir.as_raw_fd(), stat.as_mut_ptr())
+                        };
+                        let worked = if stated == 0 {
+                            // SAFETY: the call answered zero, so the record
+                            // stands whole.
+                            let stat = unsafe { stat.assume_init() };
+                            let (device, inode) = (stat.dev, stat.ino);
+                            let name: &str = &name;
+                            let held = alloc::format!(
+                                "{VOLUME}/{device}/{inode}/{name}"
+                            );
+                            match PathBuf::try_from(held) {
+                                Ok(held) => work(held).await,
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            Err(Error::last_os_error())
+                        };
+                        dir.close().await?;
+                        worked
+                    }
+                }
+            }
         }
     }
     windows => {
-        use core::ptr;
+        use alloc::{string::String, vec};
+        use core::{ffi::c_void, ptr};
 
-        use wasm_direct_core::primitive::ShortPrimitive;
+        use wasm_direct_core::{
+            error::{Error, error},
+            primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
+        };
 
-        use crate::os::windows::SetFileInformationByHandle;
+        use crate::os::windows::{
+            CloseHandle, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW,
+            DeviceIoControl, GetFileAttributesW, GetLastError,
+            SetFileInformationByHandle,
+        };
 
-        use self::consts::{END_OF_FILE, END_OF_FILE_BYTES};
+        use self::consts::{
+            ALREADY_EXISTS, BACKSLASH, BASIC, BASIC_BYTES, DIRECTORY_ATTRIBUTE,
+            DRIVE, END_OF_FILE, END_OF_FILE_BYTES, EPOCH, EXISTING,
+            FILE_NOT_FOUND, GET_REPARSE_POINT, INVALID, INVALID_ATTRIBUTES,
+            LINK_HEAD, LINK_TAG, MOUNT_POINT_HEAD, MOUNT_POINT_TAG, NAMELESS,
+            PATH_NOT_FOUND, PINNED, POINT, QUERY, REPARSE_ATTRIBUTE,
+            REPARSE_BYTES, SEPARATOR, SHARE, SLASH, SYMBOLIC_DIRECTORY,
+            SYMBOLIC_FILE, TICK, TICKS, TRAVERSE, WRITE_ATTRIBUTES,
+        };
 
         impl Controller {
+            /// Whether `path` itself names a directory through
+            /// GetFileAttributesW, a link of a directory and a junction among
+            /// them, which the `rmdir` work removes, where the `statx` work of
+            /// wasm-direct-core reads each reparse point as a link.
+            async fn directory(path: &PathBuf) -> Result<bool> {
+                let name = Self::wide(path);
+                // SAFETY: `name` ends in a zero and lives past the call.
+                let attributes = unsafe { GetFileAttributesW(name.as_ptr()) };
+                if attributes == INVALID_ATTRIBUTES {
+                    return Err(Self::fault(path));
+                }
+                Ok(attributes & DIRECTORY_ATTRIBUTE != 0)
+            }
+
+            /// The error of the last failed call of this thread on `name`: a
+            /// taken name answers `AlreadyExists`, an absent file or
+            /// directory `NotFound`, and every other failure, a file without
+            /// a reparse point among them, `InvalidInput`.
+            fn fault(name: &str) -> Error {
+                // SAFETY: GetLastError reads the error of this thread.
+                match unsafe { GetLastError() } {
+                    ALREADY_EXISTS => error!(AlreadyExists, "{name:?} taken"),
+                    FILE_NOT_FOUND | PATH_NOT_FOUND => {
+                        error!(NotFound, "{name:?} absent")
+                    }
+                    status => error!(InvalidInput, "{name:?}, status {status}"),
+                }
+            }
+
+            /// Gives the file at `path` the second name `target` through
+            /// CreateHardLinkW; a failure answers the kind of its error.
+            fn link(path: &PathBuf, target: &PathBuf) -> Result<()> {
+                let (existing, name) = (Self::wide(path), Self::wide(target));
+                // SAFETY: both names end in a zero and live past the call.
+                let linked = unsafe {
+                    CreateHardLinkW(
+                        name.as_ptr(),
+                        existing.as_ptr(),
+                        ptr::null_mut(),
+                    )
+                };
+                if linked == 0 {
+                    return Err(Self::fault(target));
+                }
+                Ok(())
+            }
+
+            /// Opens `path` itself under `access` and `share` through
+            /// CreateFileW: a link and a junction answer for their own
+            /// reparse point and a directory opens too, where the open of
+            /// wasm-direct-core reaches the target of a link; a failure
+            /// answers the kind of its error.
+            fn open(
+                path: &PathBuf,
+                access: u32,
+                share: u32,
+            ) -> Result<*mut c_void> {
+                let name = Self::wide(path);
+                // SAFETY: `name` ends in a zero and lives past the call.
+                let handle = unsafe {
+                    CreateFileW(
+                        name.as_ptr(),
+                        access,
+                        share,
+                        ptr::null_mut(),
+                        EXISTING,
+                        POINT,
+                        ptr::null_mut(),
+                    )
+                };
+                if handle.addr() == INVALID {
+                    return Err(Self::fault(path));
+                }
+                Ok(handle)
+            }
+
+            /// The UTF-16 units of `name` with its closing zero, each slash a
+            /// backslash, the one delimiter a link target of Windows opens
+            /// through.
+            fn wide(name: &str) -> Vec<u16> {
+                let unit = |unit| if unit == SLASH { BACKSLASH } else { unit };
+                name.encode_utf16().map(unit).chain([0]).collect()
+            }
+
+            // 교시: "Unsupported, Other 같은 코드는 STATUS.md 에서 각각
+            // 부재/구현중 상태가 아니라면 사용할 수 없다."
+            /// Answers `Unsupported` while the Windows drive stands 부재: a
+            /// FIFO of Windows takes its own form beside the drive.
+            fn fifo(path: &PathBuf, mode: u32) -> Result<()> {
+                bail!(Unsupported, "FIFO {path:?} of mode {mode:o}")
+            }
+
+            /// Makes the file `path` through the create of wasm-direct-core
+            /// and leaves its rights as Windows hands them down: each entry
+            /// takes the access list its directory passes on, so the owner
+            /// and the mode of a command name nothing on Windows.
+            async fn create(path: &PathBuf, _: u64, _: u32) -> Result<()> {
+                File::create(path, PARENTS).await?.close().await
+            }
+
+            /// Runs `work` on `path` with each directory of its parent held
+            /// open through `pin`, so no user renames, removes or swaps a
+            /// directory of the path for a link or a junction while `work`
+            /// runs, and a directory that stands as a reparse point answers
+            /// `NotADirectory` with zero work; the handles close once `work`
+            /// ends.
+            async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+            where
+                W: AsyncFnOnce(PathBuf) -> Result<T>,
+            {
+                let mut held = Vec::new();
+                let worked = match Self::pin(path, &mut held) {
+                    Ok(()) => work(path.clone()).await,
+                    Err(error) => Err(error),
+                };
+                for handle in held {
+                    // SAFETY: `pin` opened `handle`, and nothing else closes
+                    // it.
+                    unsafe { CloseHandle(handle) };
+                }
+                worked
+            }
+
+            /// Opens into `held` each directory of the parent of `path` from
+            /// the start down, the root of a drive and the working directory
+            /// as they stand, through `open` under `TRAVERSE` and `PINNED`,
+            /// which hold the directory itself against a rename and a remove,
+            /// and reads its attributes through GetFileAttributesW once it
+            /// stands held: a reparse point, a link or a junction a user put
+            /// in the place of the directory, answers `NotADirectory`, and a
+            /// failure answers the kind of its error.
+            fn pin(path: &PathBuf, held: &mut Vec<*mut c_void>) -> Result<()> {
+                for (end, _) in path.match_indices(SEPARATOR) {
+                    let directory = &path[..end];
+                    if directory.is_empty() || directory.ends_with(DRIVE) {
+                        continue;
+                    }
+                    let directory = PathBuf::try_from(directory)?;
+                    held.push(Self::open(&directory, TRAVERSE, PINNED)?);
+                    let name = Self::wide(&directory);
+                    // SAFETY: `name` ends in a zero and lives past the call.
+                    let attributes =
+                        unsafe { GetFileAttributesW(name.as_ptr()) };
+                    if attributes == INVALID_ATTRIBUTES {
+                        return Err(Self::fault(&directory));
+                    }
+                    if attributes & REPARSE_ATTRIBUTE != 0 {
+                        bail!(NotADirectory, "{directory:?}, a reparse point");
+                    }
+                }
+                Ok(())
+            }
+
+            /// Leaves the rights of a directory as Windows hands them down.
+            async fn own_directory(_: &PathBuf, _: u64, _: u32) -> Result<()> {
+                Ok(())
+            }
+
+            /// Leaves the rights of a FIFO as Windows hands them down; the
+            /// Windows FIFO stands 부재 beside the drive.
+            async fn own_fifo(_: &PathBuf, _: u64, _: u32) -> Result<()> {
+                Ok(())
+            }
+
+            /// Leaves the rights of a socket as Windows hands them down.
+            async fn own_socket(_: &PathBuf, _: u64, _: u32) -> Result<()> {
+                Ok(())
+            }
+
+            /// Leaves the owner of a symbolic link as Windows hands it down.
+            async fn own_symlink(_: &PathBuf, _: u64) -> Result<()> {
+                Ok(())
+            }
+
+            /// The owner of an entry of Windows: `u32::MAX` in both halves,
+            /// since a Windows volume names its owners in access lists and no
+            /// user and group of unix, so the drive gives each entry to the
+            /// user who asks.
+            fn owner(_: &PathBuf) -> Result<u64> {
+                Ok(NAMELESS)
+            }
+
             /// Sets the end of `file` at `size` bytes through
             /// SetFileInformationByHandle: the bytes past it leave and a
             /// larger size reads as zeros.
@@ -215,6 +1134,134 @@ cfg_select! {
                 };
                 if resized == 0 {
                     bail!(InvalidInput, "size {size}, status {resized}");
+                }
+                Ok(())
+            }
+
+            /// The metadata of `path` itself through the `statx` work of
+            /// wasm-direct-core, which opens a reparse point itself: a link
+            /// and a junction answer the bytes of their target as their size,
+            /// as on unix, and a reparse point of another kind keeps the size
+            /// `statx` answers.
+            async fn stat(path: &PathBuf) -> Result<FileMetadata> {
+                let metadata = builtins::fs::statx(path).await?;
+                if !matches!(metadata.ty(), FileType::Symlink) {
+                    return Ok(metadata);
+                }
+                let Ok(target) = Self::target(path).await else {
+                    return Ok(metadata);
+                };
+                let size = target.len().to_u64();
+                Ok(FileMetadata { size, ..metadata })
+            }
+
+            /// Makes the symbolic link `path` to `target` through
+            /// CreateSymbolicLinkW, each slash of the target a backslash, the
+            /// target otherwise the text its maker wrote: a link of a
+            /// directory when the `statx` work of wasm-direct-core reads a
+            /// directory at the target beside the link, so a program of
+            /// Windows walks into it, and a link of a file otherwise; a
+            /// failure answers the kind of its error.
+            async fn symlink(target: &PathBuf, path: &PathBuf) -> Result<()> {
+                let place = match path.parent() {
+                    Some(parent) => PathBuf::try_from(parent)?.join(target),
+                    None => target.clone(),
+                };
+                let flags = match builtins::fs::statx(&place).await {
+                    Ok(metadata)
+                        if matches!(metadata.ty(), FileType::Directory) =>
+                    {
+                        SYMBOLIC_DIRECTORY
+                    }
+                    _ => SYMBOLIC_FILE,
+                };
+                let (target, link) = (Self::wide(target), Self::wide(path));
+                // SAFETY: both names end in a zero and live past the call.
+                let made = unsafe {
+                    CreateSymbolicLinkW(link.as_ptr(), target.as_ptr(), flags)
+                };
+                if made == 0 {
+                    return Err(Self::fault(path));
+                }
+                Ok(())
+            }
+
+            /// The target of the link or the junction `path`: the print name
+            /// of its reparse point through `FSCTL_GET_REPARSE_POINT`, each
+            /// backslash a slash, the delimiter of every path of
+            /// wasm-direct-core; a file without a reparse point and a reparse
+            /// point of another kind answer `InvalidInput`.
+            async fn target(path: &PathBuf) -> Result<PathBuf> {
+                let handle = Self::open(path, QUERY, SHARE)?;
+                let mut words = vec![0_u16; REPARSE_BYTES.to_usize() / 2];
+                let mut bytes = 0;
+                // SAFETY: `handle` stands open past the call, and `words`
+                // holds the `REPARSE_BYTES` bytes the call writes at most.
+                let read = unsafe {
+                    DeviceIoControl(
+                        handle,
+                        GET_REPARSE_POINT,
+                        ptr::null(),
+                        0,
+                        words.as_mut_ptr().cast(),
+                        REPARSE_BYTES,
+                        &raw mut bytes,
+                        ptr::null_mut(),
+                    )
+                };
+                let fault = (read == 0).then(|| Self::fault(path));
+                // SAFETY: `open` answered `handle`, and nothing else holds it.
+                unsafe { CloseHandle(handle) };
+                if let Some(fault) = fault {
+                    return Err(fault);
+                }
+                let head = match u32::from_halves(words[1], words[0]) {
+                    LINK_TAG => LINK_HEAD,
+                    MOUNT_POINT_TAG => MOUNT_POINT_HEAD,
+                    tag => bail!(InvalidInput, "reparse point {tag:#x}"),
+                };
+                let start = head + usize::from(words[6]) / 2;
+                let end = start + usize::from(words[7]) / 2;
+                let Some(name) = words.get(start..end) else {
+                    bail!(InvalidData, "print name past {bytes} bytes");
+                };
+                let unit = |&unit| if unit == BACKSLASH { SLASH } else { unit };
+                let units: Vec<u16> = name.iter().map(unit).collect();
+                let Ok(target) = String::from_utf16(&units) else {
+                    bail!(InvalidData, "target of {path:?} outside UTF-16");
+                };
+                PathBuf::try_from(&*target)
+            }
+
+            /// Sets the last write time of `path` itself to `secs` seconds
+            /// and `nsecs` nanoseconds through SetFileInformationByHandle on
+            /// its own handle, every other time and the attributes as they
+            /// stand, so a link takes the time on itself and leaves its
+            /// target; a time at or before 1601-01-01 answers `InvalidInput`.
+            async fn time(path: &PathBuf, secs: i64, nsecs: u32) -> Result<()> {
+                let write = secs
+                    .saturating_mul(TICKS)
+                    .saturating_add(i64::from(nsecs) / TICK)
+                    .saturating_add(EPOCH);
+                if write < 1 {
+                    bail!(InvalidInput, "time {secs}.{nsecs} before 1601");
+                }
+                let handle = Self::open(path, WRITE_ATTRIBUTES, SHARE)?;
+                let info = [0, 0, write, 0, 0];
+                // SAFETY: `handle` stands open past the call, and `info` is a
+                // `FILE_BASIC_INFO` with every zero left as it stands.
+                let timed = unsafe {
+                    SetFileInformationByHandle(
+                        handle,
+                        BASIC,
+                        (&raw const info).cast(),
+                        BASIC_BYTES,
+                    )
+                };
+                // SAFETY: `open` answered `handle`, and nothing else holds it.
+                unsafe { CloseHandle(handle) };
+                if timed == 0 {
+                    bail!(InvalidInput, "time {secs}.{nsecs}, status {timed}");
                 }
                 Ok(())
             }
@@ -237,7 +1284,7 @@ mod cases {
 
     use crate::{command::Command, completion::Completion, record::Record};
 
-    use super::Controller;
+    use super::{Controller, consts::KEEP};
 
     /// Answers one command of `opcode` over `path`, each of its paths
     /// through `reach`, and answers its completion message.
@@ -257,7 +1304,9 @@ mod cases {
             .unwrap()
             .encode(&mut message);
         let mut completion = Vec::new();
-        Controller::answer(&message, &mut completion, reach).await.unwrap();
+        Controller::answer(&message, &mut completion, reach)
+            .await
+            .unwrap();
         completion
     }
 
@@ -266,7 +1315,10 @@ mod cases {
     /// its offsets, a read answers the bytes from its offset up to its
     /// length and short at the end of the file, a stat and a listing answer
     /// the size, a resize cuts the file and then extends it with zeros, a
-    /// size past `i64::MAX` answers the fault `InvalidInput`, a rename moves
+    /// size past `i64::MAX` answers the fault `InvalidInput`, a time set on
+    /// the file and on the directory reads back in their stat, a second name
+    /// reads the bytes of the file and a second link to it answers
+    /// `AlreadyExists`, a rename moves
     /// the file, a flush stands, and a remove ends
     /// the file and the directory; a reach that places the file at the
     /// directory gives its stat and its listed entry the metadata of the
@@ -278,7 +1330,7 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let same = async |path| Ok(path);
+            let same = async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
             let placed = async |path: PathBuf| {
                 let at: &str = &path;
                 match at {
@@ -286,7 +1338,7 @@ mod cases {
                     _ => Ok(path),
                 }
             };
-            let lost = async |_| -> Result<PathBuf> {
+            let lost = async |_: PathBuf| -> Result<PathBuf> {
                 bail!(NotFound, "a path without its place")
             };
             let ok = |message: &Vec<u8>| {
@@ -297,8 +1349,9 @@ mod cases {
             };
             let (directory, file) = (".mount", ".mount/a.bin");
             let renamed = ".mount/b.bin";
-            ok(&ask(&same, Command::DIRECTORY, directory, 0, 0, &[]).await);
-            ok(&ask(&same, Command::CREATE, file, 0, 0, &[]).await);
+            ok(&ask(&same, Command::DIRECTORY, directory, KEEP, 0o750, &[])
+                .await);
+            ok(&ask(&same, Command::CREATE, file, KEEP, 0o640, &[]).await);
             ok(&ask(&same, Command::WRITE, file, 0, 0, b"hello").await);
             ok(&ask(&same, Command::WRITE, file, 5, 0, b" mount").await);
             let read = ask(&same, Command::READ, file, 6, 3, &[]).await;
@@ -315,18 +1368,41 @@ mod cases {
             ok(&ask(&same, Command::RESIZE, file, 8, 0, &[]).await);
             let read = ask(&same, Command::READ, file, 0, 64, &[]).await;
             assert_eq!(ok(&read), b"hello\0\0\0");
-            let huge = ask(&same, Command::RESIZE, file, u64::MAX, 0, &[]).await;
+            let huge =
+                ask(&same, Command::RESIZE, file, u64::MAX, 0, &[]).await;
             let fault =
                 Completion::decode(&huge).unwrap().status().unwrap_err();
             assert_eq!(*fault.kind(), ErrorKind::InvalidInput);
-            ok(&ask(&same, Command::RENAME, file, 0, 0, renamed.as_bytes()).await);
+            let time = 1_600_000_000;
+            for path in [file, directory] {
+                ok(&ask(&same, Command::TIMES, path, time, 500, &[]).await);
+                let stat =
+                    ok(&ask(&same, Command::STAT, path, 0, 0, &[]).await);
+                let (record, _) = Record::decode(&stat).unwrap();
+                assert_eq!(record.metadata().mtime.secs.cast_unsigned(), time);
+            }
+            let second = ".mount/c.bin";
+            let link = ask(&same, Command::LINK, file, 0, 0, second.as_bytes());
+            ok(&link.await);
+            let read = ask(&same, Command::READ, second, 0, 64, &[]).await;
+            assert_eq!(ok(&read), b"hello\0\0\0");
+            let taken =
+                ask(&same, Command::LINK, file, 0, 0, second.as_bytes());
+            let taken = taken.await;
+            let fault = Completion::decode(&taken).unwrap().status();
+            assert_eq!(*fault.unwrap_err().kind(), ErrorKind::AlreadyExists);
+            ok(&ask(&same, Command::REMOVE, second, 0, 0, &[]).await);
+            ok(&ask(&same, Command::RENAME, file, 0, 0, renamed.as_bytes())
+                .await);
             ok(&ask(&same, Command::FLUSH, renamed, 0, 0, &[]).await);
-            let listing = ok(&ask(&same, Command::LIST, directory, 0, 0, &[]).await);
+            let listing =
+                ok(&ask(&same, Command::LIST, directory, 0, 0, &[]).await);
             let (record, rest) = Record::decode(&listing).unwrap();
             assert_eq!((record.metadata().size, record.name()), (8, "b.bin"));
             assert!(rest.is_empty());
             let stat = ask(&placed, Command::STAT, renamed, 0, 0, &[]).await;
-            let (record, _) = Record::decode(&ok(&stat)).unwrap();
+            let stat = ok(&stat);
+            let (record, _) = Record::decode(&stat).unwrap();
             assert!(record.metadata().is_dir());
             let listing = ask(&placed, Command::LIST, directory, 0, 0, &[]);
             let listing = ok(&listing.await);
@@ -349,5 +1425,284 @@ mod cases {
             assert_eq!(*fault.unwrap_err().kind(), ErrorKind::InvalidData);
             assert!(completion.is_empty());
         })
+    }
+
+    /// The symbolic links of a mount: a link to a file, a link to an absent
+    /// path and a link to a directory come to be, each answers its target as
+    /// it was written, a stat and a listing answer each link itself (the
+    /// kind of a link, the bytes of its target as its size), a read through
+    /// a link answers the fault the kernel gives a link under `O_NOFOLLOW`
+    /// and the bytes of its target on Windows, a listing through the link of
+    /// a directory answers `NotADirectory` on Linux, which opens the
+    /// directory itself link-free under `O_DIRECTORY | O_NOFOLLOW`, the
+    /// fault of `ELOOP` on macOS, which opens it under `O_NOFOLLOW_ANY`, and
+    /// the entries of the directory on Windows, a read of an entry beyond
+    /// the link of a directory answers `NotADirectory` on Linux and Windows,
+    /// whose walk meets a link or a reparse point in the place of a parent
+    /// directory, and the fault of `ELOOP` on macOS, a time set on a
+    /// link leaves the time of its target, a link at a taken name answers
+    /// `AlreadyExists`, the target of a file answers `InvalidInput`, and a
+    /// remove ends each link, the dangling one and the one of a directory
+    /// too, and leaves its target.
+    #[test]
+    fn links_of_a_mount() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let same = async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
+            let ok = |message: &Vec<u8>| {
+                let completion = Completion::decode(message).unwrap();
+                completion.status().unwrap();
+                Vec::from(completion.data())
+            };
+            let fault = |message: &Vec<u8>| {
+                let completion = Completion::decode(message).unwrap();
+                *completion.status().unwrap_err().kind()
+            };
+            let (directory, file) = (".links", ".links/a.bin");
+            let (link, dangling) = (".links/b", ".links/c");
+            let (folder, inner, entry) = (".links/f", ".links/g", ".links/g/h");
+            let time = 1_600_000_000;
+            ok(&ask(&same, Command::DIRECTORY, directory, KEEP, 0o750, &[])
+                .await);
+            ok(&ask(&same, Command::CREATE, file, KEEP, 0o640, &[]).await);
+            ok(&ask(&same, Command::WRITE, file, 0, 0, b"linked").await);
+            ok(&ask(&same, Command::TIMES, file, time, 0, &[]).await);
+            ok(&ask(&same, Command::DIRECTORY, inner, KEEP, 0o750, &[]).await);
+            ok(&ask(&same, Command::CREATE, entry, KEEP, 0o640, &[]).await);
+            let links = [(link, "a.bin"), (dangling, "d/e"), (folder, "g")];
+            for (path, target) in links {
+                let target = target.as_bytes();
+                ok(&ask(&same, Command::SYMLINK, path, KEEP, 0, target).await);
+                let read = ask(&same, Command::READLINK, path, 0, 0, &[]);
+                assert_eq!(ok(&read.await), target);
+                let stat = ask(&same, Command::STAT, path, 0, 0, &[]);
+                let stat = ok(&stat.await);
+                let (record, _) = Record::decode(&stat).unwrap();
+                assert!(record.metadata().is_symlink());
+                let size = u64::try_from(target.len()).unwrap();
+                assert_eq!(record.metadata().size, size);
+            }
+            let read = ask(&same, Command::READ, link, 0, 64, &[]).await;
+            cfg_select! {
+                windows => {
+                    assert_eq!(ok(&read), b"linked");
+                }
+                _ => {
+                    assert_eq!(fault(&read), ErrorKind::Other);
+                }
+            }
+            let through = ask(&same, Command::LIST, folder, 0, 0, &[]).await;
+            cfg_select! {
+                target_os = "linux" => {
+                    assert_eq!(fault(&through), ErrorKind::NotADirectory);
+                }
+                target_os = "macos" => {
+                    assert_eq!(fault(&through), ErrorKind::Other);
+                }
+                _ => {
+                    let through = ok(&through);
+                    let (record, rest) = Record::decode(&through).unwrap();
+                    assert_eq!((record.name(), rest.len()), ("h", 0));
+                }
+            }
+            let beyond = ".links/f/h";
+            let beyond = ask(&same, Command::READ, beyond, 0, 64, &[]).await;
+            cfg_select! {
+                target_os = "macos" => {
+                    assert_eq!(fault(&beyond), ErrorKind::Other);
+                }
+                _ => {
+                    assert_eq!(fault(&beyond), ErrorKind::NotADirectory);
+                }
+            }
+            ok(&ask(&same, Command::TIMES, link, time + 1, 0, &[]).await);
+            let stat = ok(&ask(&same, Command::STAT, file, 0, 0, &[]).await);
+            let (record, _) = Record::decode(&stat).unwrap();
+            assert_eq!(record.metadata().mtime.secs.cast_unsigned(), time);
+            let listing = ask(&same, Command::LIST, directory, 0, 0, &[]);
+            let listing = ok(&listing.await);
+            let (mut records, mut links) = (&listing[..], 0);
+            while let Ok((record, rest)) = Record::decode(records) {
+                links += usize::from(record.metadata().is_symlink());
+                records = rest;
+            }
+            assert_eq!(links, 3);
+            let taken =
+                ask(&same, Command::SYMLINK, link, KEEP, 0, b"a.bin").await;
+            assert_eq!(fault(&taken), ErrorKind::AlreadyExists);
+            let plain = ask(&same, Command::READLINK, file, 0, 0, &[]);
+            assert_eq!(fault(&plain.await), ErrorKind::InvalidInput);
+            for path in [link, dangling, folder, entry, inner] {
+                ok(&ask(&same, Command::REMOVE, path, 0, 0, &[]).await);
+            }
+            let read = ask(&same, Command::READ, file, 0, 64, &[]).await;
+            assert_eq!(ok(&read), b"linked");
+            ok(&ask(&same, Command::REMOVE, file, 0, 0, &[]).await);
+            ok(&ask(&same, Command::REMOVE, directory, 0, 0, &[]).await);
+        })
+    }
+
+    cfg_select! {
+        unix => {
+            use super::consts::SOCKET;
+
+            /// The special files and the rights of a mount: a directory, a
+            /// file, a FIFO and a socket come to be with the rights of their
+            /// command past the umask of the process (a socket of macOS with
+            /// the rights of its bind), a stat answers the kind and the rights
+            /// of each and a listing the kind of each entry, a hard link a
+            /// user put in place of a FIFO or a symbolic link answers
+            /// `AlreadyExists` with its file keeping its rights, a FIFO at a
+            /// taken name answers `AlreadyExists` and a socket there
+            /// `AddrInUse`, and a remove ends each.
+            #[test]
+            fn nodes_of_a_mount() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let same =
+                        async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
+                    let ok = |message: &Vec<u8>| {
+                        let completion = Completion::decode(message).unwrap();
+                        completion.status().unwrap();
+                        Vec::from(completion.data())
+                    };
+                    let (directory, file) = (".nodes", ".nodes/c");
+                    let nodes = [
+                        (
+                            ".nodes/a",
+                            0o010_666,
+                            ErrorKind::AlreadyExists,
+                            u32::MAX,
+                        ),
+                        (".nodes/b", 0o140_666, ErrorKind::AddrInUse, SOCKET),
+                    ];
+                    ok(&ask(
+                        &same,
+                        Command::DIRECTORY,
+                        directory,
+                        KEEP,
+                        0o777,
+                        &[],
+                    )
+                    .await);
+                    ok(&ask(
+                        &same,
+                        Command::CREATE,
+                        file,
+                        KEEP,
+                        0o100_666,
+                        &[],
+                    )
+                    .await);
+                    for (path, mode) in
+                        [(directory, 0o040_777), (file, 0o100_666)]
+                    {
+                        let stat = ask(&same, Command::STAT, path, 0, 0, &[]);
+                        let stat = ok(&stat.await);
+                        let (record, _) = Record::decode(&stat).unwrap();
+                        assert_eq!(record.metadata().mode, mode);
+                    }
+                    let twin = ".nodes/d";
+                    let second = twin.as_bytes();
+                    ok(&ask(&same, Command::LINK, file, 0, 0, second).await);
+                    let swap = PathBuf::try_from(twin).unwrap();
+                    let fifo = Controller::own_fifo(&swap, KEEP, 0o010_666);
+                    let link = Controller::own_symlink(&swap, KEEP);
+                    for swapped in [fifo.await, link.await] {
+                        let kind = *swapped.unwrap_err().kind();
+                        assert_eq!(kind, ErrorKind::AlreadyExists);
+                    }
+                    let stat = ask(&same, Command::STAT, file, 0, 0, &[]);
+                    let stat = ok(&stat.await);
+                    let (record, _) = Record::decode(&stat).unwrap();
+                    assert_eq!(record.metadata().mode, 0o100_666);
+                    ok(&ask(&same, Command::REMOVE, twin, 0, 0, &[]).await);
+                    for (path, mode, kind, kept) in nodes {
+                        ok(&ask(&same, Command::NODE, path, KEEP, mode, &[])
+                            .await);
+                        let stat = ask(&same, Command::STAT, path, 0, 0, &[]);
+                        let stat = ok(&stat.await);
+                        let (record, _) = Record::decode(&stat).unwrap();
+                        assert_eq!(record.metadata().mode & kept, mode & kept);
+                        let taken =
+                            ask(&same, Command::NODE, path, KEEP, mode, &[])
+                                .await;
+                        let fault =
+                            Completion::decode(&taken).unwrap().status();
+                        assert_eq!(*fault.unwrap_err().kind(), kind);
+                    }
+                    let listing =
+                        ask(&same, Command::LIST, directory, 0, 0, &[]);
+                    let listing = ok(&listing.await);
+                    let (mut records, mut kinds) = (&listing[..], Vec::new());
+                    while let Ok((record, rest)) = Record::decode(records) {
+                        kinds.push(record.metadata().mode >> 12);
+                        records = rest;
+                    }
+                    kinds.sort_unstable();
+                    assert_eq!(kinds, [0o01, 0o10, 0o14]);
+                    for path in [nodes[0].0, nodes[1].0, file] {
+                        ok(&ask(&same, Command::REMOVE, path, 0, 0, &[]).await);
+                    }
+                    ok(&ask(&same, Command::REMOVE, directory, 0, 0, &[])
+                        .await);
+                })
+            }
+        }
+        windows => {}
+    }
+
+    cfg_select! {
+        any(target_os = "linux", windows) => {
+            /// A listing of a directory of the machine answers each entry the
+            /// case opens none of with the kind its listing names: the links
+            /// `cwd`, `exe` and `root` of the first process of Linux, whose
+            /// `read_link` work answers `PermissionDenied` to a user other
+            /// than root, and the directory `System Volume Information` and
+            /// the file `pagefile.sys` of the root of the system volume of
+            /// Windows, whose `statx` work answers `PermissionDenied` and
+            /// `ResourceBusy`.
+            #[test]
+            fn shut_entries_of_a_mount() {
+                let (directory, shut) = cfg_select! {
+                    windows => (
+                        "C:/",
+                        [
+                            ("System Volume Information", 0o04),
+                            ("pagefile.sys", 0o10),
+                        ]
+                        .as_slice(),
+                    ),
+                    _ => (
+                        "/proc/1",
+                        [("cwd", 0o12), ("exe", 0o12), ("root", 0o12)]
+                            .as_slice(),
+                    ),
+                };
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let same =
+                        async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
+                    let listing =
+                        ask(&same, Command::LIST, directory, 0, 0, &[]).await;
+                    let completion = Completion::decode(&listing).unwrap();
+                    completion.status().unwrap();
+                    let (mut records, mut kinds) =
+                        (completion.data(), Vec::new());
+                    while let Ok((record, rest)) = Record::decode(records) {
+                        let kind = record.metadata().mode >> 12;
+                        kinds.push((record.name(), kind));
+                        records = rest;
+                    }
+                    for entry in shut {
+                        assert!(kinds.contains(entry), "{entry:?} {kinds:?}");
+                    }
+                })
+            }
+        }
+        _ => {}
     }
 }

@@ -7,7 +7,7 @@
 
 use polyasm_plugin_cipher as cipher;
 use polyasm_plugin_matrix as matrix;
-use polyasm_plugin_vector as vector;
+use wasm_direct_core::math::instruction::Gathers;
 
 use crate::consts::{
     CRC_BYTES, CRC_POLYNOMIAL, ELEMENTS, GATHER_ELEMENTS, GATHER_MULTIPLIER,
@@ -135,7 +135,7 @@ pub const fn gather_indices() -> [u32; ELEMENTS] {
 }
 
 /// Answers the wrapping sum of `values` read in the order `indices` names,
-/// through the summed gather of the vector set.
+/// through the summed gather of the math module.
 pub fn gather(values: &[u32], indices: &[u32]) -> u32 {
-    vector::__gather_sum_u32(0, values, indices)
+    u32::gather_sum(0, values, indices)
 }

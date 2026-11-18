@@ -3,7 +3,8 @@
 use super::{
     attention::{KeyValue, KvCache},
     consts::*,
-    decoder::{Attention, Math},
+    decoder::Attention,
+    elementary::Elementary,
     embedding::Vocabulary,
     feedforward::SwiGlu,
     linear,
@@ -54,14 +55,13 @@ impl<
     /// A successful block commits one token and its output together. Any
     /// `None` result preserves output and rewinds the visible KV prefix to its
     /// entry length. Unused cache backing bytes are not erased on rollback.
-    pub fn forward<const DECODE: usize, B, M: Math>(
+    pub fn forward<const DECODE: usize, B>(
         &self,
         input: &[f32; WIDTH],
         cache: &mut KvCache<KEYS, HEAD, f32, B>,
         output: &mut [f32; WIDTH],
         epsilon: f32,
         rope_base: f32,
-        math: &mut M,
     ) -> Option<()>
     where
         B: AsRef<[KeyValue<KEYS, HEAD>]> + AsMut<[KeyValue<KEYS, HEAD>]>,
@@ -74,16 +74,15 @@ impl<
                 self.attention_norm,
                 &mut normalized,
                 epsilon,
-                |x| math.sqrt(x),
+                Elementary::sqrt,
             )?;
             let mut residual = [F32_ZERO; WIDTH];
-            self.attention.forward::<DECODE, _, _>(
+            self.attention.forward::<DECODE, _>(
                 &normalized,
                 cache,
                 &mut residual,
                 epsilon,
                 rope_base,
-                math,
             )?;
             for (value, input) in residual.iter_mut().zip(input) {
                 *value += input;
@@ -93,7 +92,7 @@ impl<
                 self.feedforward_norm,
                 &mut normalized,
                 epsilon,
-                |x| math.sqrt(x),
+                Elementary::sqrt,
             )?;
             let mut gate = [F32_ZERO; HIDDEN];
             let mut up = [F32_ZERO; HIDDEN];
@@ -103,7 +102,7 @@ impl<
                 &mut gate,
                 &mut up,
                 &mut transformed,
-                |x| silu(x, |x| math.exp(x)),
+                |x| silu(x, Elementary::exp),
             )?;
             for (value, residual) in transformed.iter_mut().zip(residual) {
                 *value += residual;
@@ -129,14 +128,13 @@ impl<
     /// All layer caches must begin at the same position and have spare
     /// capacity. Failure rewinds every layer, including layers that already
     /// succeeded.
-    pub fn forward_stack<const DECODE: usize, B, M: Math>(
+    pub fn forward_stack<const DECODE: usize, B>(
         layers: &[Self],
         input: &[f32; WIDTH],
         caches: &mut [KvCache<KEYS, HEAD, f32, B>],
         output: &mut [f32; WIDTH],
         epsilon: f32,
         rope_base: f32,
-        math: &mut M,
     ) -> Option<()>
     where
         B: AsRef<[KeyValue<KEYS, HEAD>]> + AsMut<[KeyValue<KEYS, HEAD>]>,
@@ -149,8 +147,8 @@ impl<
         let mut next = [F32_ZERO; WIDTH];
         for (layer, cache) in layers.iter().zip(caches.iter_mut()) {
             if layer
-                .forward::<DECODE, _, _>(
-                    &current, cache, &mut next, epsilon, rope_base, math,
+                .forward::<DECODE, _>(
+                    &current, cache, &mut next, epsilon, rope_base,
                 )
                 .is_none()
             {
@@ -172,7 +170,6 @@ impl<
         const VOCABULARY: usize,
         const DECODE: usize,
         B,
-        M: Math,
         EMB: Encoding,
         OUT: Encoding,
     >(
@@ -184,7 +181,6 @@ impl<
         caches: &mut [KvCache<KEYS, HEAD, f32, B>],
         epsilon: f32,
         rope_base: f32,
-        math: &mut M,
     ) -> Option<[f32; VOCABULARY]>
     where
         B: AsRef<[KeyValue<KEYS, HEAD>]> + AsMut<[KeyValue<KEYS, HEAD>]>,
@@ -201,18 +197,21 @@ impl<
             let mut input = [F32_ZERO; WIDTH];
             embedding.lookup(token, &mut input)?;
             let mut hidden = [F32_ZERO; WIDTH];
-            Self::forward_stack::<DECODE, _, _>(
+            Self::forward_stack::<DECODE, _>(
                 layers,
                 &input,
                 caches,
                 &mut hidden,
                 epsilon,
                 rope_base,
-                math,
             )?;
-            rms_norm(&hidden, final_norm, &mut input, epsilon, |x| {
-                math.sqrt(x)
-            })?;
+            rms_norm(
+                &hidden,
+                final_norm,
+                &mut input,
+                epsilon,
+                Elementary::sqrt,
+            )?;
             let mut logits = [F32_ZERO; VOCABULARY];
             linear::project::<WIDTH, VOCABULARY, DECODE, _>(
                 head,

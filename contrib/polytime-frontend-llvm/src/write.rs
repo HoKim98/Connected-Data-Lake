@@ -43,10 +43,10 @@ use crate::{
         AHEAD, ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUND,
         EXPONENTIAL, FAR, FETCHED, FOLDS, GLOBALS, GROUP, HALVED, HELD, HINT,
         INVERSE_PI, LANES, LEAD, LINE, LOGARITHM, MAPPED, METADATA, NAME,
-        NAMESPACE, NARROW, NARROWEST, NATIVE, PACKED, PAIRED, PANEL, PASS,
-        POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SETS, SHIFTED, SHORT,
-        SINE, SPLIT, STRANDS, STREAM, STREAMED, SUMMED, TILE, TURN, TURNED,
-        V128, WAVE, WAVES, WIDE,
+        NAMESPACE, NARROW, NARROWEST, NATIVE, PACED, PACKED, PAIRED, PANEL,
+        PASS, POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SETS, SHIFTED,
+        SHORT, SINE, SPLIT, STRANDS, STREAM, STREAMED, SUMMED, TILE, TURN,
+        TURNED, V128, WAVE, WAVES, WIDE,
     },
     width,
 };
@@ -1634,13 +1634,21 @@ impl Writer<'_> {
     /// starts on a line, or whose slices together hold `HALVED` bytes or
     /// more, sums from the next bound of a line in the twin of that function
     /// over vectors of half a line, which read whole lines of the second
-    /// level faster. A dot product of floats whose shorter slice holds
-    /// `SPLIT[1]` bytes or more runs that function from a first slice on a
-    /// line too, in a second twin that fetches each line of both slices
-    /// `LEAD[0]` bytes ahead of its loads below `LEAD[1]` bytes. A sum of
-    /// floats whose slice holds `SUMMED[1]` bytes or more and fewer than
-    /// `SUMMED[2]` runs that function from a slice on a line too, in a twin
-    /// that fetches each line `SUMMED[0]` bytes ahead of its loads.
+    /// level faster, and every other one whose shorter slice holds `PACED`
+    /// bytes or more sums in its third twin of chains of one vector of a line
+    /// each, whose loads of the second slice run one step of the chains ahead
+    /// into registers through a freeze, which keeps each load at its step,
+    /// the last step summing after the loop from the runs its step before
+    /// loaded, every load inside the slice, a barrier for the order of the
+    /// code after each fused step, so each load of the first slice pairs
+    /// with the load of the second slice one step past it. A dot product of
+    /// floats whose shorter slice holds `SPLIT[1]` bytes or more runs that
+    /// function from a first slice on a line too, in a second twin that
+    /// fetches each line of both slices `LEAD[0]` bytes ahead of its loads
+    /// below `LEAD[1]` bytes. A sum of floats whose slice holds `SUMMED[1]`
+    /// bytes or more and fewer than `SUMMED[2]` runs that function from a
+    /// slice on a line too, in a twin that fetches each line `SUMMED[0]` bytes
+    /// ahead of its loads.
     fn dot(&mut self, (ty, slices): (Type, usize), record: &Record) -> bool {
         let p = &record.parameters[..];
         if p.len() != 2 * slices || record.results[..] != [ty] {
@@ -1687,18 +1695,47 @@ impl Writer<'_> {
                       [a, b]: [&str; 2],
                       gate: &str,
                       [start, first, bare]: [&str; 3],
-                      lead: u64| {
-            let [mut accs, mut runs, mut joins] = [const { String::new() }; 3];
-            let mut total = "%dacc0".to_string();
-            for u in 0..CHAINS {
-                let (acc, at) = (format!("%dacc{u}"), u * lanes);
+                      lead: u64,
+                      paced: bool| {
+            let [mut accs, mut runs, mut joins, mut pre, mut fin] =
+                [const { String::new() }; 5];
+            let [end, bound, out] =
+                [["", "%dmain", "long"], ["f", "%dtop", "fin"]]
+                    [usize::from(paced)];
+            let mut total = format!("%dacc0{end}");
+            let (count, width) = match paced {
+                true => (2 * CHAINS, lanes / 2),
+                false => (CHAINS, lanes),
+            };
+            let (v, long) =
+                (format!("<{width} x {e}>"), format!("v{width}{suffix}"));
+            if paced {
+                runs += &format!("  %dnx = add i64 %di, {step}\n");
+            }
+            for u in 0..count {
+                let (acc, at) = (format!("%dacc{u}"), u * width);
                 let init = [first, "zeroinitializer"][usize::from(u > 0)];
                 accs += &format!(
                     "  {acc} = phi {v} [ {init}, %dpre ], [ {acc}1, %dsum ]\n"
                 );
                 let [x, y, j] = ["a", "b", "j"].map(|it| format!("%d{it}{u}"));
                 runs += &format!("  {j} = add i64 %di, {at}\n");
-                runs += &(load(&x, &v, pa, &j) + &load(&y, &v, pb, &j));
+                runs += &load(&x, &v, pa, &j);
+                match paced {
+                    true => {
+                        pre += &load(&format!("{y}0"), &v, pb, &at.to_string());
+                        accs += &format!(
+                            "  {y} = phi {v} [ {y}0, %dpre ], [ {y}n, %dsum ]\n"
+                        );
+                        fin += &format!("  {j}f = add i64 %di, {at}\n");
+                        fin +=
+                            &load(&format!("{x}f"), &v, pa, &format!("{j}f"));
+                        let x = format!("{x}f");
+                        fin +=
+                            &add(&format!("{acc}f"), &v, &long, [&x, &y, &acc]);
+                    }
+                    false => runs += &load(&y, &v, pb, &j),
+                }
                 let lines = (0..BLOCK / u64::from(LINE)).filter(|_| lead > 0);
                 let pairs = |l| [(&x, l), (&y, l)].into_iter().take(slices);
                 for (to, l) in lines.flat_map(pairs) {
@@ -1710,12 +1747,32 @@ impl Writer<'_> {
                     );
                 }
                 runs += &add(&format!("{acc}1"), &v, &long, [&x, &y, &acc]);
+                if paced {
+                    runs += &format!("  {j}n = add i64 %dnx, {at}\n");
+                    runs += &load(&format!("{y}m"), &v, pb, &format!("{j}n"));
+                    runs += &format!("  {y}n = freeze {v} {y}m\n");
+                    runs += "  call void asm sideeffect \"\", \"\"() nounwind \
+                             memory(inaccessiblemem: readwrite)\n";
+                }
                 if u > 0 {
-                    joins +=
-                        &format!("  %dall{u} = {sum} {v} {total}, {acc}\n");
+                    joins += &format!(
+                        "  %dall{u} = {sum} {v} {total}, {acc}{end}\n"
+                    );
                     total = format!("%dall{u}");
                 }
             }
+            let (gate, exit) = match paced {
+                true => (
+                    gate.replace(
+                        "dpre:\n",
+                        &format!(
+                            "dpre:\n{pre}  %dtop = sub i64 %dmain, {step}\n"
+                        ),
+                    ),
+                    format!("dfin:\n{fin}  br label %dlong\n"),
+                ),
+                false => (gate.to_string(), String::new()),
+            };
             let mid =
                 load("%dma", &w, pa, "%dmi") + &load("%dmb", &w, pb, "%dmi");
             let mid =
@@ -1733,10 +1790,10 @@ impl Writer<'_> {
                  br i1 %dqo, label %dq, label %dwide\ndq:\n{pair}  \
                  ret {e} %dqs\ndwide:\n{gate}dk:\n  \
                  %di = phi i64 [ {start}, %dpre ], [ %di1, %dsum ]\n{accs}  \
-                 %dend = icmp eq i64 %di, %dmain\n  \
-                 br i1 %dend, label %dlong, label %dsum\ndsum:\n{runs}  \
+                 %dend = icmp eq i64 %di, {bound}\n  \
+                 br i1 %dend, label %d{out}, label %dsum\ndsum:\n{runs}  \
                  %di1 = add i64 %di, {step}\n  \
-                 br label %dk, !llvm.loop !10\ndlong:\n{joins}  \
+                 br label %dk, !llvm.loop !10\n{exit}dlong:\n{joins}  \
                  %dlr = call {flags}{e} @llvm.vector.reduce.{sum}.{long}(\
                  {seed}{v} {total})\n  \
                  br label %dmid\ndmid:\n  \
@@ -1787,13 +1844,13 @@ impl Writer<'_> {
                 "or i1 %dsplit, %dfarn".to_string(),
                 format!(
                     "  %don = icmp eq i64 %dodd, 0\n  \
-                     %dhalf = icmp uge i64 %dn, {}\n  \
-                     %dturn = or i1 %don, %dhalf\n  \
+                     %dpaced = icmp uge i64 %dn, {}\n  \
+                     %dturn = or i1 %don, %dpaced\n  \
                      %dpast = icmp uge i64 %dn, {}\n  \
                      %dlate = or i1 %doff, %dpast\n  \
                      %dgo = select i1 %dsplit, i1 %dturn, i1 %dlate\n  \
                      br i1 %dgo",
-                    HALVED / (2 * size),
+                    PACED / size,
                     split[1]
                 ),
             ],
@@ -1832,6 +1889,7 @@ impl Writer<'_> {
             &gate,
             ["0", "zeroinitializer", &bare],
             0,
+            false,
         );
         let fb = ["%fa", "%fb"][usize::from(two)];
         let head = |to: &str, from: &str| {
@@ -1861,16 +1919,29 @@ impl Writer<'_> {
             add("%dhead", &v, &long, ["%dha", "%dhb", "zeroinitializer"]),
         );
         let far = |lead| {
-            kernel(["%fa", fb], ["%fc"; 2], &gate, ["%dh", "%dhead", ""], lead)
+            let ends = ["%dh", "%dhead", ""];
+            kernel(["%fa", fb], ["%fc"; 2], &gate, ends, lead, false)
         };
         let text = far(0);
         let fork = match halved {
             true => {
-                let [twin, lead] =
-                    ["h", "p"].map(|t| format!("@{t}{slices}{suffix}"));
+                let [twin, lead, paced] =
+                    ["h", "p", "s"].map(|t| format!("@{t}{slices}{suffix}"));
                 self.rows.insert(format!(
                     "define internal preserve_allcc {e} {twin}({params}, \
                      i64 %fc) #4 {{\n{text}}}\n"
+                ));
+                let plain = format!(
+                    "  %dmain = and i64 %dn, -{step}\n  \
+                     %dnone = icmp eq i64 %dmain, 0\n  \
+                     br i1 %dnone, label %dmid, label %dpre\ndpre:\n  \
+                     br label %dk\n"
+                );
+                let ends = ["0", "zeroinitializer", &bare];
+                self.rows.insert(format!(
+                    "define internal preserve_allcc {e} {paced}({params}, \
+                     i64 %fc) #0 {{\n{}}}\n",
+                    kernel(["%fa", fb], ["%fc"; 2], &plain, ends, 0, true)
                 ));
                 self.rows.insert(format!(
                     "define internal preserve_allcc {e} {lead}({params}, \
@@ -1881,7 +1952,15 @@ impl Writer<'_> {
                     "  %fsplit0 = icmp ugt i64 %fc, {}\n  \
                      %fsplit1 = icmp ult i64 %fc, {}\n  \
                      %fsplit = and i1 %fsplit0, %fsplit1\n  \
-                     br i1 %fsplit, label %fh, label %fp\nfp:\n  \
+                     br i1 %fsplit, label %fq, label %fp\nfq:\n  \
+                     %fqi = ptrtoint ptr %fa to i64\n  \
+                     %fqo = and i64 %fqi, {line}\n  \
+                     %fqoff = icmp ne i64 %fqo, 0\n  \
+                     %fqlow = icmp ult i64 %fc, {}\n  \
+                     %fqgo = and i1 %fqoff, %fqlow\n  \
+                     br i1 %fqgo, label %fs, label %fh\nfs:\n  \
+                     %fsr = call preserve_allcc {e} {paced}({params}, i64 %fc)\n  \
+                     ret {e} %fsr\nfp:\n  \
                      %fhigh = icmp uge i64 %fc, {}\n  \
                      %fnear = select i1 %fsplit1, i1 true, i1 %fhigh\n  \
                      br i1 %fnear, label %fz, label %fl\nfl:\n  \
@@ -1891,6 +1970,7 @@ impl Writer<'_> {
                      ret {e} %fhr\nfz:\n",
                     split[0],
                     split[1],
+                    HALVED / (2 * size),
                     LEAD[1] / size,
                 )
             }

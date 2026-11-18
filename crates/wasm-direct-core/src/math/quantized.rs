@@ -288,18 +288,6 @@ impl<'a> Mxfp4Planes<'a> {
         if end > self.len {
             return None;
         }
-        if start % QUANT_BLOCK_ELEMENTS == ZERO
-            && output.len() % QUANT_BLOCK_ELEMENTS == ZERO
-            && super::kernel::convert_micro_scaled(
-                self.blocks,
-                self.scales,
-                start,
-                output,
-            )
-            .is_some()
-        {
-            return Some(());
-        }
         for (offset, value) in output.iter_mut().enumerate() {
             *value = self.get(start.checked_add(offset)?)?;
         }

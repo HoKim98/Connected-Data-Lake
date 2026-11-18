@@ -36,4 +36,4 @@ wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
 wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-wasm-direct-core = { workspace = true, features = ["edma-windows"] }
+wasm-direct-core = { workspace = true, features = ["builtins-process", "edma-windows"] }

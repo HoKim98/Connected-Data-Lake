@@ -20,6 +20,8 @@
 #[cfg(feature = "export")]
 extern crate alloc;
 
+use wasm_direct_core as _;
+
 pub mod consts;
 #[cfg(feature = "export")]
 mod grid;

@@ -37,9 +37,7 @@ fn test_machine_capabilities() {
         accelerates: Families::MEMORY,
         demands: Attributes::empty(),
         architecture: Architecture::Host,
-        extensions: &[
-            "math", "matrix", "cipher", "vector", "memory", "operator",
-        ],
+        extensions: &["math", "matrix", "cipher", "vector", "memory"],
     };
     assert_eq!(HostMachine::default().capabilities(), capabilities);
 }
@@ -977,9 +975,10 @@ fn test_machine_regions() {
 
 #[test]
 fn test_machine_extensions() {
-    // The machine accelerates the math, matrix, cipher, vector and operator
-    // sets with the functions of each set as the host processor runs them,
-    // and every other extension function runs its fallback body.
+    // The machine accelerates the math, matrix, cipher and vector sets with
+    // the functions of each set as the host processor runs them, and every
+    // other extension function, the operator set among them, runs its
+    // fallback body.
     let machine = HostMachine::default();
     for (namespace, name, accelerated) in [
         ("math", "exp_f32", true),
@@ -987,7 +986,7 @@ fn test_machine_extensions() {
         ("matrix", "gemm_f64", true),
         ("cipher", "chacha_double_round", true),
         ("vector", "i8x16_add", true),
-        ("operator", "gemm", true),
+        ("operator", "fma_f32", false),
         ("math", "log_f32", false),
     ] {
         let extension = self::identity(namespace, name);
@@ -1102,86 +1101,6 @@ fn test_machine_extensions() {
     let program = self::program(vec![record]);
     let (values, _) = self::run(&program, &[]).unwrap();
     assert_eq!(values, [Value::I32(7)]);
-}
-
-#[test]
-fn test_machine_operator_set() {
-    // The machine runs each row of the operator set over its descriptor and
-    // operands in linear memory: a fused product and sum over four binary32
-    // elements, the third operand one element broadcast, straight and into
-    // binary64 through the reference body of the host, and an operand past
-    // the end of memory traps.
-    use ::wasm_direct_core::math::kernel::{
-        FillDescriptor, MapTernaryDescriptor, Operand, code, form, role,
-        scalar, ternary,
-    };
-
-    let words = |values: &[f32]| -> Vec<u8> {
-        values.iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let (a, b) = ([1.5_f32, -2.0, 3.25, 0.5], [2.0_f32, 4.0, -1.0, 8.0]);
-    let operand = |at, code, strides: &[i64], role| {
-        Operand::strided(at, code, &[4], strides, role)
-    };
-    let descriptor = |output, wide| {
-        let operands = [
-            operand(1024, code::F32, &[1], role::READ),
-            operand(1040, code::F32, &[1], role::READ),
-            operand(1056, code::F32, &[0], role::READ),
-            operand(output, wide, &[1], role::WRITE),
-            Operand::ABSENT,
-        ];
-        let row = MapTernaryDescriptor::new(operands, [ternary::FMA, 0, 0]);
-        row.words().iter().flat_map(|x| x.to_le_bytes()).collect()
-    };
-    let data = |output, wide| {
-        vec![
-            Data {
-                at: 1024,
-                bytes: [words(&a), words(&b), words(&[0.25])].concat(),
-            },
-            Data {
-                at: 2048,
-                bytes: descriptor(output, wide),
-            },
-        ]
-    };
-    let arguments = [Value::I32(2048)];
-    let (values, memory) = self::laid(
-        "operator.map_ternary",
-        &arguments,
-        vec![Type::I64],
-        data(1072, code::F32),
-    )
-    .unwrap();
-    assert_eq!(values, [Value::I64(0)]);
-    let fused =
-        ::std::array::from_fn::<f32, 4, _>(|k| a[k].mul_add(b[k], 0.25));
-    assert_eq!(memory[1072..1088], words(&fused));
-    let laid = self::laid(
-        "operator.map_ternary",
-        &arguments,
-        vec![Type::I64],
-        data(1088, code::F64),
-    );
-    let wide = fused.map(|x| f64::from(x).to_le_bytes()).concat();
-    assert_eq!(laid.unwrap().1[1088..1120], wide);
-    let stop = self::laid(
-        "operator.map_ternary",
-        &arguments,
-        vec![Type::I64],
-        data(65_530, code::F32),
-    );
-    assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted);
-    // A fill row, whose descriptor holds one operand, writes its constant.
-    let operands = [operand(1072, code::F32, &[1], role::WRITE)];
-    let fill = FillDescriptor::new(operands, [form::CONSTANT, scalar(0.75), 0]);
-    let bytes = fill.words().iter().flat_map(|x| x.to_le_bytes()).collect();
-    let fill = vec![Data { at: 2048, bytes }];
-    let laid = self::laid("operator.fill", &arguments, vec![Type::I64], fill);
-    let (values, memory) = laid.unwrap();
-    assert_eq!(values, [Value::I64(0)]);
-    assert_eq!(memory[1072..1088], words(&[0.75; 4]));
 }
 
 #[test]
@@ -3079,9 +2998,9 @@ fn test_machine_native_dot() {
     // bits of the fallbacks over values whose sums stay exact in every order,
     // over counts from zero through the runs of every chain and their masked
     // ends and slices of two counts, long slices off a line among them,
-    // binary64 slices of 3200, 16400 and 65600 elements on and off a line
-    // past the first and the second level of the cache, and a slice past the
-    // end of linear memory traps.
+    // binary64 slices of 3200, 6200, 16400 and 65600 elements on and off a
+    // line past the first and the second level of the cache, and a slice past
+    // the end of linear memory traps.
     use ::polyasm_plugin_matrix::{__dot_f32, __dot_f64, __dot_i32, __dot_i64};
 
     let parameters: Vec<_> = (0..4).map(|k| self::at(k, Type::I32)).collect();
@@ -3137,9 +3056,13 @@ fn test_machine_native_dot() {
     ]
     .map(|(at, bytes)| Data { at, bytes })
     .to_vec();
-    let starts: [[u32; 2]; 3] =
-        [[65_536, 91_136], [131_072, 262_272], [524_288, 1_114_112]];
-    let long = [3200, 16_400, 65_600].map(|count| {
+    let starts: [[u32; 2]; 4] = [
+        [65_536, 91_136],
+        [131_072, 262_272],
+        [393_472, 443_072],
+        [524_288, 1_114_112],
+    ];
+    let long = [3200, 16_400, 6200, 65_600].map(|count| {
         [9, 7].map(|period| {
             let it = (0..count).map(|k: u32| f64::from(k % period) - 4.0);
             it.collect::<Vec<_>>()

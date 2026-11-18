@@ -46,6 +46,9 @@ pub mod settings;
 // 얻는다."
 #[cfg(feature = "share")]
 pub mod share;
+// 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+#[cfg(target_os = "linux")]
+pub mod signal;
 // 교시: "트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을 순서대로 두어야
 // 한다." and "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며"
 #[cfg(feature = "http")]

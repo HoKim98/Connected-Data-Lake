@@ -75,7 +75,15 @@ pub(crate) const SPLIT: [u64; 2] = [49_152, 524_288];
 /// bounds of `SPLIT`, sums from the next bound of a line in vectors of half a
 /// line, which read whole lines of the second level faster than runs across
 /// two lines.
-pub(crate) const HALVED: u64 = 262_144;
+pub(crate) const HALVED: u64 = 524_288;
+
+/// The bytes of the shorter slice of a dot product of floats of the matrix
+/// set from which on a first slice off a line of the cache that keeps its
+/// offset inside the bounds of `SPLIT` sums in a twin of chains of one vector
+/// of a line each, every load of the first slice right beside the load of
+/// the second one step of the chains ahead, which reads the runs across two
+/// lines of the second level of the cache faster.
+pub(crate) const PACED: u64 = 32_768;
 
 /// The bytes ahead of its loads at which a dot product of floats of the
 /// matrix set whose shorter slice holds `SPLIT[1]` bytes or more and fewer

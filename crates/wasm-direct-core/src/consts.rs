@@ -162,6 +162,11 @@ pub(crate) const O_EXCL: i32 = cfg_select! {
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) const O_NOATIME: i32 = 0x4_0000;
+pub(crate) const O_NOFOLLOW: i32 = cfg_select! {
+    target_os = "macos" => 0x100,
+    all(target_arch = "aarch64", target_os = "linux") => 0x8000,
+    _ => 0x2_0000,
+};
 pub(crate) const O_NONBLOCK: i32 = cfg_select! {
     target_os = "macos" => 4,
     _ => 2048,
@@ -195,6 +200,7 @@ pub(crate) const RLIM_INFINITY: u64 = cfg_select! {
 };
 pub(crate) const RLIMIT_STACK: cfg_select! {
     target_os = "macos" => i32,
+    target_env = "musl" => i32,
     _ => u32,
 } = 3;
 pub(crate) const S_IFDIR: cfg_select! {
@@ -364,6 +370,7 @@ const _: () = const {
     assert!(O_CREAT == ::libc::O_CREAT);
     assert!(O_DIRECTORY == ::libc::O_DIRECTORY);
     assert!(O_EXCL == ::libc::O_EXCL);
+    assert!(O_NOFOLLOW == ::libc::O_NOFOLLOW);
     assert!(O_NONBLOCK == ::libc::O_NONBLOCK);
     assert!(O_RDONLY == ::libc::O_RDONLY);
     assert!(O_SYNC == ::libc::O_SYNC);
@@ -759,15 +766,9 @@ pub(crate) mod math {
         pub const BENCH_VERIFIED: u32 = 42;
     }
 
-    pub(crate) mod kernel {
-        /// Words one operand record spans.
-        pub const OPERAND_WORDS: usize = 16;
-        /// Axes one operand names at most.
+    pub(crate) mod op {
+        /// Axes one view names at most.
         pub const RANK: usize = 6;
-        /// Operand records one descriptor carries at most.
-        pub const OPERANDS: usize = 8;
-        /// Attribute words one descriptor carries at most.
-        pub const ATTRIBUTES: usize = 16;
         /// The sixteen values an E2M1 code names, sign bit last.
         pub(crate) const E2M1: [f32; 16] = [
             0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5,
@@ -776,22 +777,10 @@ pub(crate) mod math {
         /// How many output columns and how many depth steps one tile of the
         /// plain matrix road holds.
         pub(crate) const TILE: usize = 64;
-        /// How many value columns one pass of `Attend` accumulates.
+        /// How many value columns one pass of the attention accumulates.
         pub(crate) const COLUMNS: usize = 256;
-        /// How many binary32 values one direct road holds on its stack.
-        pub(crate) const HELD: usize = 4096;
 
-        /// The activations of `Gated`.
-        pub mod activation {
-            pub const SILU: u64 = 0;
-            pub const GELU_ERF: u64 = 1;
-            pub const GELU_TANH: u64 = 2;
-            pub const SIGMOID: u64 = 3;
-            pub const RELU: u64 = 4;
-            pub const IDENTITY: u64 = 5;
-        }
-
-        /// The op codes of `MapBinary`.
+        /// The op codes of `zip`.
         pub mod binary {
             pub const ADD: u64 = 0;
             pub const SUB: u64 = 1;
@@ -816,7 +805,7 @@ pub(crate) mod math {
             pub const SHIFT_RIGHT: u64 = 20;
         }
 
-        /// The wire code of every element encoding.
+        /// The code of every element encoding.
         pub mod code {
             pub const F32: u64 = 1;
             pub const F64: u64 = 2;
@@ -838,14 +827,13 @@ pub(crate) mod math {
             pub const Q8_0: u64 = 18;
         }
 
-        /// The combine modes of `Scatter`.
+        /// The combine modes of the scatters.
         pub mod combine {
             pub const ASSIGN: u64 = 0;
             pub const ADD: u64 = 1;
-            pub const MAX: u64 = 2;
         }
 
-        /// The folds of `Reduce`.
+        /// The folds of `fold`.
         pub mod fold {
             pub const SUM: u64 = 0;
             pub const MEAN: u64 = 1;
@@ -860,90 +848,14 @@ pub(crate) mod math {
             pub const LOG_SUM_EXP: u64 = 10;
         }
 
-        /// The forms of `Fill`.
-        pub mod form {
-            pub const CONSTANT: u64 = 0;
-            pub const SEQUENCE: u64 = 1;
-        }
-
-        /// The forms of `Gather` and `Scatter`: a take along one axis, or one
-        /// index per element.
+        /// The forms of the gathers and the scatters: a take along one axis,
+        /// or one index per element.
         pub mod indexing {
             pub const TAKE: u64 = 0;
             pub const ELEMENTWISE: u64 = 1;
         }
 
-        /// The normalisations of `Normalize`.
-        pub mod norm {
-            pub const RMS: u64 = 0;
-            pub const LAYER: u64 = 1;
-            pub const GROUP: u64 = 2;
-        }
-
-        /// The policies of `Gather` for an index outside the table.
-        pub mod outside {
-            pub const ZERO: u64 = 0;
-            pub const CLAMP: u64 = 1;
-            pub const FAULT: u64 = 2;
-        }
-
-        /// The pair layouts of `Rotate`.
-        pub mod pairs {
-            pub const SPLIT_HALF: u64 = 0;
-            pub const INTERLEAVED: u64 = 1;
-        }
-
-        /// The windows of `Pool`.
-        pub mod pooling {
-            pub const MAX: u64 = 0;
-            pub const AVERAGE: u64 = 1;
-            pub const AVERAGE_COUNT_PAD: u64 = 2;
-        }
-
-        /// What a row does with one operand.
-        pub mod role {
-            pub const ABSENT: u64 = 0;
-            pub const READ: u64 = 1;
-            pub const WRITE: u64 = 2;
-            pub const READ_WRITE: u64 = 3;
-        }
-
-        /// The wire tag of every operator row.
-        pub mod row {
-            pub const GEMM: u16 = 5184;
-            pub const GEMM_GROUPED: u16 = 5185;
-            pub const CONVOLVE: u16 = 5186;
-            pub const POOL: u16 = 5187;
-            pub const MAP_UNARY: u16 = 5188;
-            pub const MAP_BINARY: u16 = 5189;
-            pub const SELECT: u16 = 5190;
-            pub const GATED: u16 = 5191;
-            pub const NORMALIZE: u16 = 5192;
-            pub const SOFTMAX: u16 = 5193;
-            pub const REDUCE: u16 = 5194;
-            pub const TOP_K: u16 = 5195;
-            pub const SCAN: u16 = 5196;
-            pub const ROTATE: u16 = 5197;
-            pub const GATHER: u16 = 5198;
-            pub const SCATTER: u16 = 5199;
-            pub const CONVERT: u16 = 5200;
-            pub const FILL: u16 = 5201;
-            pub const ATTEND: u16 = 5202;
-            pub const MAP_TERNARY: u16 = 5203;
-            pub const QUANTIZE: u16 = 5204;
-            pub const COMPACT: u16 = 5205;
-        }
-
-        /// The running folds of `Scan`.
-        pub mod running {
-            pub const SUM: u64 = 0;
-            pub const PROD: u64 = 1;
-            pub const MAX: u64 = 2;
-            pub const MIN: u64 = 3;
-            pub const RECURRENCE: u64 = 4;
-        }
-
-        /// How `Quantize` forms the scale of each block it computes.
+        /// How a quantiser forms the scale of each block it computes.
         pub mod scaling {
             /// `max|x| / qmax`.
             pub const ABSMAX: u64 = 0;
@@ -953,7 +865,7 @@ pub(crate) mod math {
             pub const EXPONENT: u64 = 2;
         }
 
-        /// What `Compact` writes for each selected element.
+        /// What `masked_select` and `nonzero` write for each selected element.
         pub mod selecting {
             /// The element's value (`masked_select`).
             pub const VALUES: u64 = 0;
@@ -963,24 +875,22 @@ pub(crate) mod math {
             pub const POSITIONS: u64 = 2;
         }
 
-        /// The status words an entry answers.
+        /// The faults an operator answers.
         pub mod status {
             /// The operator completed.
             pub const DONE: u64 = 0;
-            /// The descriptor names a layout no row reads.
+            /// The views name a layout the operator reads nothing from.
             pub const MALFORMED: u64 = 1;
-            /// The descriptor names an encoding or an operation this body
+            /// The views name an encoding or an operation the operator
             /// answers nothing for.
             pub const UNANSWERED: u64 = 2;
             /// The operand extents disagree.
             pub const SHAPE: u64 = 3;
             /// An index operand names an element outside its table.
             pub const INDEX: u64 = 4;
-            /// An operand run leaves the memory the host lends.
-            pub const BOUNDS: u64 = 5;
         }
 
-        /// The op codes of `MapTernary` over `(a, b, c)` and the scalar `v`.
+        /// The op codes of `map_ternary` over `(a, b, c)` and the scalar `v`.
         pub mod ternary {
             /// `a·b + c`, rounded once.
             pub const FMA: u64 = 0;
@@ -994,7 +904,7 @@ pub(crate) mod math {
             pub const CLAMP: u64 = 4;
         }
 
-        /// The op codes of `MapUnary`.
+        /// The op codes of `map`.
         pub mod unary {
             pub const IDENTITY: u64 = 0;
             pub const NEG: u64 = 1;

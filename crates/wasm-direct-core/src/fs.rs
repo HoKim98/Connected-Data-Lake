@@ -781,6 +781,28 @@ impl FileOptions {
     }
 
     #[inline]
+    pub const fn exclusive(self) -> Self {
+        let Self { flags } = self;
+        Self {
+            flags: flags | libc!(O_EXCL = 128),
+        }
+    }
+
+    #[inline]
+    pub const fn no_follow(self) -> Self {
+        let Self { flags } = self;
+        Self {
+            flags: flags
+                | libc!(
+                    O_NOFOLLOW = cfg_select! {
+                        target_arch = "aarch64" => 0x8000,
+                        _ => 0x20000,
+                    }
+                ),
+        }
+    }
+
+    #[inline]
     pub const fn read_only(self) -> Self {
         let Self { flags } = self;
         Self {

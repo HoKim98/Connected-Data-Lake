@@ -55,12 +55,12 @@ pub trait Product:
 {
     /// Answers the sum of the products of each pair of elements of `a` and
     /// `b` with the dot product of the matrix extension set.
-    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    #[cfg(target_abi = "polyasm")]
     fn dot(a: &[Self], b: &[Self]) -> Self;
 
     /// Writes the product of `a` and `b` over `shape` into `c` with the
     /// product of the matrix extension set.
-    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    #[cfg(target_abi = "polyasm")]
     fn gemm(
         shape: polyasm_plugin_matrix::Shape,
         a: &[Self],
@@ -70,7 +70,7 @@ pub trait Product:
 
     /// Answers the sum of the elements of `a` with the sum of the matrix
     /// extension set.
-    #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+    #[cfg(target_abi = "polyasm")]
     fn sum(a: &[Self]) -> Self;
 }
 
@@ -80,12 +80,12 @@ pub trait Product:
 macro_rules! products {
     ($($ty:ident => $dot:ident, $gemm:ident, $sum:ident;)+) => {$(
         impl Product for $ty {
-            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            #[cfg(target_abi = "polyasm")]
             fn dot(a: &[Self], b: &[Self]) -> Self {
                 polyasm_plugin_matrix::$dot(a, b)
             }
 
-            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            #[cfg(target_abi = "polyasm")]
             fn gemm(
                 shape: polyasm_plugin_matrix::Shape,
                 a: &[Self],
@@ -95,7 +95,7 @@ macro_rules! products {
                 polyasm_plugin_matrix::$gemm(shape, a, b, c);
             }
 
-            #[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+            #[cfg(target_abi = "polyasm")]
             fn sum(a: &[Self]) -> Self {
                 polyasm_plugin_matrix::$sum(a)
             }
@@ -199,8 +199,7 @@ impl<const TILE: usize> Matmul<TILE> {
         N: Dimension,
     {
         cfg_select! {
-            all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") =>
-            {
+            target_abi = "polyasm" => {
                 let [m, k] = left.dimensions;
                 let n = right.dimensions[ONE];
                 let strides = [left.strides, right.strides, output.strides];
@@ -738,7 +737,7 @@ where
     O: Shape<R>,
 {
     cfg_select! {
-        all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") => {
+        target_abi = "polyasm" => {
             let flat = [left.len];
             if left.len != ZERO
                 && left.dimensions() == right.dimensions()
@@ -769,7 +768,7 @@ where
     S: Shape<R>,
 {
     cfg_select! {
-        all(not(feature = "polyasm-portable-math"), target_abi = "polyasm") => {
+        target_abi = "polyasm" => {
             if tensor.len != ZERO {
                 let sum = T::sum(tensor.as_slice());
                 return Some(initial.map_or(sum, |value| value + sum));

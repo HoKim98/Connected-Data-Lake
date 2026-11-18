@@ -110,8 +110,8 @@ impl Filesystem {
     }
 
     /// Opens the regular file of the query of `handle`, through `reach`, to
-    /// read, with its metadata, in one eDMA work; any other kind closes and
-    /// answers `InvalidInput`.
+    /// read, with its metadata, in one eDMA work; any other kind of the whole
+    /// `S_IFMT` field closes and answers `InvalidInput`.
     async fn file<R>(handle: &HttpHandle, reach: R) -> Result<File>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
@@ -120,7 +120,7 @@ impl Filesystem {
         let path = reach(path).await?;
         let file =
             File::open(&path, FileOptions::default().read_only()).await?;
-        if file.metadata.is_file() {
+        if matches!(file.metadata.ty(), FileType::File) {
             return Ok(file);
         }
         file.close().await?;
@@ -145,7 +145,8 @@ impl Filesystem {
     /// Lists in JSON the entries of the directory of the query of `handle`,
     /// through `reach`, without its own two dots; an entry of a kind other
     /// than a directory or a file, such as a link, opens as a directory when
-    /// its target, through `reach`, reads as one.
+    /// its target, through `reach`, reads as one by the kind of the whole
+    /// `S_IFMT` field, so a socket or a device lists as a file.
     async fn list<R>(handle: &HttpHandle, reach: R) -> Result<Vec<u8>>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
@@ -164,9 +165,9 @@ impl Filesystem {
                 FileType::Directory => true,
                 FileType::File => false,
                 _ => match reach(path.join(&name)).await {
-                    Ok(target) => builtins::fs::statx(&target)
+                    Ok(target) => Self::kind(&target)
                         .await
-                        .is_ok_and(|metadata| metadata.is_dir()),
+                        .is_ok_and(|kind| matches!(kind, FileType::Directory)),
                     Err(_) => false,
                 },
             };
@@ -174,6 +175,34 @@ impl Filesystem {
             listing.push(Entry { directory, name });
         }
         listing.to_json_bytes().await
+    }
+}
+
+// 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+// and "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
+cfg_select! {
+    windows => {
+        impl Filesystem {
+            /// The kind of the target of `path` through the open of
+            /// wasm-direct-core, which follows a reparse point, since its
+            /// `statx` work opens a reparse point itself.
+            async fn kind(path: &PathBuf) -> Result<FileType> {
+                let options = FileOptions::default().read_only();
+                let file = File::open(path, options).await?;
+                let kind = file.metadata.ty();
+                file.close().await?;
+                Ok(kind)
+            }
+        }
+    }
+    _ => {
+        impl Filesystem {
+            /// The kind of the target of `path` through the `statx` work of
+            /// wasm-direct-core, which follows a final link.
+            async fn kind(path: &PathBuf) -> Result<FileType> {
+                Ok(builtins::fs::statx(path).await?.ty())
+            }
+        }
     }
 }
 
@@ -240,13 +269,14 @@ mod cases {
 
     /// The switch stands only when given; the listing answers a directory
     /// in JSON with each entry named once beside its kind and without the
-    /// two dots, and answers an absent directory with 404, a file in place
-    /// of a directory with 400 (500 on Windows) and a query without its
-    /// directory with 400; a file of one answer buffer opens with its bytes
-    /// and their length in one send, a larger file opens spliced with every
-    /// byte, and a directory asked as a file answers 400; the case serves
-    /// each connection to the end in place, so it ends with every work of
-    /// the connections done.
+    /// two dots, a socket listed as a file by its whole kind where the eDMA
+    /// kind binds one at a path, and answers an absent directory with 404, a
+    /// file in place of a directory with 400 (500 on Windows) and a query
+    /// without its directory with 400; a file of one answer buffer opens with
+    /// its bytes and their length in one send, a larger file opens spliced
+    /// with every byte, and a directory asked as a file answers 400; the case
+    /// serves each connection to the end in place, so it ends with every work
+    /// of the connections done.
     #[test]
     fn listing_and_content() {
         let command = || Filesystem::switch(Command::new(ID));
@@ -274,6 +304,16 @@ mod cases {
             let bytes = vec![0; usize::try_from(BUFFER + 1).unwrap()];
             created.write_all(bytes).await.unwrap();
             created.close().await.unwrap();
+            // The eDMA kinds of unix bind a socket at a path; its descriptor
+            // closes at once and its file stays.
+            let socket: Option<PathBuf> = cfg_select! {
+                unix => Some(directory.join("d")),
+                _ => None,
+            };
+            if let Some(socket) = &socket {
+                let bound = builtins::socket::bind_unix(socket).await;
+                bound.unwrap().close().await.unwrap();
+            }
             let paths = [
                 "/v1/files?path=.filesystem-drive",
                 "/v1/files?path=.filesystem-case%2Fabsent",
@@ -306,6 +346,9 @@ mod cases {
             let (server, answers) = join(server, fetch(address, &paths)).await;
             builtins::fs::unlink(&file).await.unwrap();
             builtins::fs::unlink(&large).await.unwrap();
+            if let Some(socket) = &socket {
+                builtins::fs::unlink(socket).await.unwrap();
+            }
             builtins::fs::rmdir(&folder).await.unwrap();
             builtins::fs::rmdir(&directory).await.unwrap();
             server.unwrap();
@@ -326,7 +369,13 @@ mod cases {
                 directory: false,
                 name: "c".into(),
             };
-            assert_eq!(rows, [a, b, c]);
+            let d = Row {
+                directory: false,
+                name: "d".into(),
+            };
+            let mut listed = vec![a, b, c];
+            listed.extend(socket.map(|_| d));
+            assert_eq!(rows, listed);
             let faults = answers[1..4].iter().map(|answer| answer.0);
             // The listing of a file answers the status of the kind that the
             // listing of each platform gives.

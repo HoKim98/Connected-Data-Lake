@@ -15,23 +15,31 @@ use wasm_direct_core::{
 /// One file or directory of the file command set over WebSocket: the
 /// `FileMetadata` the `statx` work of wasm-direct-core answers on every
 /// platform (the mode with the kind of the file, the time of the last write
-/// and the size) and its name, the data of the completion of a stat and, one
-/// after another, of a listing.
+/// and the size), the owner the volume holds for it and its name, the data of
+/// the completion of a stat and, one after another, of a listing. The owner
+/// holds the user in its high half and the group in its low half, `u32::MAX`
+/// in both for a volume that names no owner, so the drive gives the entry to
+/// the user who asks.
 ///
 /// A record holds the size, the seconds and the nanoseconds of the time of the
-/// last write, the mode and the length of the name in little-endian order,
-/// then the name: 26 bytes and the name.
+/// last write, the mode, the owner and the length of the name in little-endian
+/// order, then the name: 34 bytes and the name.
 pub struct Record<'a> {
     length: u16,
     metadata: FileMetadata,
     name: &'a str,
+    owner: u64,
 }
 
 impl<'a> Record<'a> {
-    /// Writes the record of `metadata` under `name`, empty in the completion
-    /// of a stat; a name beyond the 16 bits of its length answers
+    /// Writes the record of `metadata` and `owner` under `name`, empty in the
+    /// completion of a stat; a name beyond the 16 bits of its length answers
     /// `InvalidInput`.
-    pub fn new(metadata: FileMetadata, name: &'a str) -> Result<Self> {
+    pub fn new(
+        metadata: FileMetadata,
+        owner: u64,
+        name: &'a str,
+    ) -> Result<Self> {
         let Ok(length) = u16::try_from(name.len()) else {
             bail!(InvalidInput, "name of {} bytes", name.len());
         };
@@ -39,6 +47,7 @@ impl<'a> Record<'a> {
             length,
             metadata,
             name,
+            owner,
         })
     }
 
@@ -50,6 +59,7 @@ impl<'a> Record<'a> {
             let (secs, rest) = rest.split_first_chunk()?;
             let (nsecs, rest) = rest.split_first_chunk()?;
             let (mode, rest) = rest.split_first_chunk()?;
+            let (owner, rest) = rest.split_first_chunk()?;
             let (length, rest) = rest.split_first_chunk()?;
             let length = u16::from_le_bytes(*length);
             let (name, rest) = rest.split_at_checked(usize::from(length))?;
@@ -62,9 +72,10 @@ impl<'a> Record<'a> {
                 mtime,
                 size: u64::from_le_bytes(*size),
             };
-            Some((length, metadata, name, rest))
+            let owner = u64::from_le_bytes(*owner);
+            Some((length, metadata, name, owner, rest))
         });
-        let Some((length, metadata, name, rest)) = fields else {
+        let Some((length, metadata, name, owner, rest)) = fields else {
             bail!(InvalidData, "record in {} bytes", data.len());
         };
         let Ok(name) = str::from_utf8(name) else {
@@ -74,6 +85,7 @@ impl<'a> Record<'a> {
             length,
             metadata,
             name,
+            owner,
         };
         Ok((record, rest))
     }
@@ -85,6 +97,7 @@ impl<'a> Record<'a> {
         message.extend_from_slice(&mtime.secs.to_le_bytes());
         message.extend_from_slice(&mtime.nsecs.to_le_bytes());
         message.extend_from_slice(&mode.to_le_bytes());
+        message.extend_from_slice(&self.owner.to_le_bytes());
         message.extend_from_slice(&self.length.to_le_bytes());
         message.extend_from_slice(self.name.as_bytes());
     }
@@ -97,6 +110,12 @@ impl<'a> Record<'a> {
     /// The name of the file or the directory.
     pub const fn name(&self) -> &'a str {
         self.name
+    }
+
+    /// The owner of the file or the directory: the user in the high half and
+    /// the group in the low half.
+    pub const fn owner(&self) -> u64 {
+        self.owner
     }
 }
 
@@ -129,27 +148,35 @@ mod cases {
         },
     ];
 
-    /// A listing of records reads back record by record to the same metadata
-    /// and names, the stat record with its empty name among them.
+    /// The owners of the directory, the file and the symbolic link: root, a
+    /// user in a group of its own and a volume that names no owner.
+    const OWNERS: [u64; 3] = [0, 1000 << 32 | 1000, u64::MAX];
+
+    /// A listing of records reads back record by record to the same metadata,
+    /// owners and names, the stat record with its empty name among them.
     #[test]
     fn listings() {
         let names = ["Program Files", "데이터.parquet", ""];
+        let entries = METADATA.into_iter().zip(OWNERS).zip(names);
         let mut message = Vec::new();
-        for (metadata, name) in METADATA.into_iter().zip(names) {
-            Record::new(metadata, name).unwrap().encode(&mut message);
+        for ((metadata, owner), name) in entries.clone() {
+            let record = Record::new(metadata, owner, name).unwrap();
+            record.encode(&mut message);
         }
-        let sizes: usize = names.iter().map(|name| 26 + name.len()).sum();
+        let sizes: usize = names.iter().map(|name| 34 + name.len()).sum();
         assert_eq!(message.len(), sizes);
         assert_eq!(message[..8], 4096_u64.to_le_bytes());
-        assert_eq!(message[24..26], 13_u16.to_le_bytes());
+        assert_eq!(message[24..32], 0_u64.to_le_bytes());
+        assert_eq!(message[32..34], 13_u16.to_le_bytes());
         let mut data = &message[..];
-        for (metadata, name) in METADATA.into_iter().zip(names) {
+        for ((metadata, owner), name) in entries {
             let (record, rest) = Record::decode(data).unwrap();
             let read = record.metadata();
             assert_eq!(
-                (read.mode, read.mtime, read.size, record.name()),
-                (metadata.mode, metadata.mtime, metadata.size, name),
+                (read.mode, read.mtime, read.size),
+                (metadata.mode, metadata.mtime, metadata.size),
             );
+            assert_eq!((record.owner(), record.name()), (owner, name));
             data = rest;
         }
         assert!(data.is_empty());
@@ -161,16 +188,17 @@ mod cases {
     #[test]
     fn records_out_of_form() {
         let long = "a".repeat(usize::from(u16::MAX));
-        assert!(Record::new(METADATA[0], &long).is_ok());
+        assert!(Record::new(METADATA[0], OWNERS[0], &long).is_ok());
         let longer = "a".repeat(usize::from(u16::MAX) + 1);
-        let fault = Record::new(METADATA[0], &longer).err().unwrap();
+        let fault = Record::new(METADATA[0], OWNERS[0], &longer).err().unwrap();
         assert_eq!(*fault.kind(), ErrorKind::InvalidInput);
 
         let mut message = Vec::new();
-        Record::new(METADATA[1], "ab").unwrap().encode(&mut message);
+        let record = Record::new(METADATA[1], OWNERS[1], "ab").unwrap();
+        record.encode(&mut message);
         let mut foreign = message.clone();
-        foreign[26] = 0xff;
-        for data in [&message[..27], &message[..25], &[][..], &foreign] {
+        foreign[34] = 0xff;
+        for data in [&message[..35], &message[..33], &[][..], &foreign] {
             let fault = Record::decode(data).err().unwrap();
             assert_eq!(*fault.kind(), ErrorKind::InvalidData);
         }

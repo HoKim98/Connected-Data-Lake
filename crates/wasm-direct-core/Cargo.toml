@@ -270,9 +270,6 @@ panic = []
 unwind = ["alloc", "dep:unwinding", "panic"]
 unwind-dwarf = ["dep:gimli", "gimli?/read", "unwind"]
 
-# PolyASM
-polyasm-portable-math = []
-
 # Security
 ring = ["dep:ring"]
 
@@ -439,6 +436,7 @@ dlmalloc = { workspace = true, optional = true, features = ["global"] }
 polyasm-plugin-math = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-operator = { workspace = true }
+polyasm-plugin-vector = { workspace = true }
 
 [target.'cfg(target_os = "hyperlight")'.dependencies]
 # Dynamic Linking

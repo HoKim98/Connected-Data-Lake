@@ -36,7 +36,7 @@ use wasm_direct_core::{
     error::Error,
     fd::AsRawFd,
     fs::{File, FileOptions},
-    math::{kernel::code, op::View},
+    math::op::{View, code},
     path::{Path, PathBuf},
 };
 

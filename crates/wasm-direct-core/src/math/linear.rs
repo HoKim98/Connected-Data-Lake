@@ -15,14 +15,6 @@ macro_rules! projection {
         {
             return None;
         }
-        if let Some(routed) = super::kernel::project(
-            $weight,
-            &$input[..],
-            $bias.map(|bias| &bias[..]),
-            &mut $output[..],
-        ) {
-            return routed;
-        }
         let mut decoded = [F32_ZERO; $BLOCK];
         for (row, result) in $output.iter_mut().enumerate() {
             let mut sum = F32_ZERO;
@@ -47,7 +39,6 @@ macro_rules! projection {
 }
 
 /// Computes `output = weight * input + bias` in exported output-major order.
-/// An encoding with an operator-row code projects through the `Gemm` row.
 /// Only `BLOCK` decoded scalars are held at once, regardless of matrix size.
 /// Choosing a multiple of the encoding's block length enables bulk decoding.
 /// Shape errors leave output unchanged; custom decoding failures may leave

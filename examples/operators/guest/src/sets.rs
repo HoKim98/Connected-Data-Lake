@@ -23,10 +23,7 @@ use polyasm_plugin_memory as memory;
 use polyasm_plugin_vector::{self as vector, Binary, Unary};
 use wasm_direct_core::{
     export,
-    math::{
-        kernel::code,
-        op::{self, View},
-    },
+    math::op::{self, View, code},
     result::Result,
 };
 

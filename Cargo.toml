@@ -78,6 +78,7 @@ members = [
     "contrib/staging/wasm-direct-dns",
     "contrib/staging/wasm-direct-host",
     "contrib/staging/wasm-direct-static",
+    "contrib/staging/wasm-direct-tun",
     "contrib/transcriber-rt",
     "contrib/wasm-direct-fs",
     "contrib/wasm-direct-python",
@@ -198,6 +199,7 @@ wasm-direct-shard = { path = "crates/wasm-direct-shard", default-features = fals
 wasm-direct-static = { path = "contrib/staging/wasm-direct-static" }
 wasm-direct-tls = { path = "contrib/wasm-direct-tls" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
+wasm-direct-tun = { path = "contrib/staging/wasm-direct-tun" }
 wasm-direct-vpn = { path = "contrib/wasm-direct-vpn" }
 wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 

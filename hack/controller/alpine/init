@@ -11,7 +11,7 @@ fi
 
 name="Data Pond controller"
 command=/opt/wasm-direct/bin/wasm-direct-controller
-command_args="--subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay --config /etc/wasm-direct/controller.json --state /var/lib/wasm-direct-controller daemon"
+command_args="--http --account --filesystem --mount --relay --share --workspace"
 supervisor=supervise-daemon
 respawn_delay=3
 export PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

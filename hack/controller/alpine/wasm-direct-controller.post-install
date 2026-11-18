@@ -5,6 +5,13 @@
 
 set -eu
 
+# 교시: "컨트롤러가 무제한의 모든 권한을 가지고 있다." and
+# "Linux 에서는 gvfs 를 우선 사용하되 없으면 /run (root) 혹은
+# /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을 하여
+# 마운트하라."
+# A controller of a user mounts its drives through mount(2), which
+# asks CAP_SYS_ADMIN of the binary.
+setcap cap_sys_admin+ep /opt/wasm-direct/bin/wasm-direct-controller
 rc-update add wasm-direct-controller default
 if [ -d /run/openrc ]; then
     rc-service wasm-direct-controller start

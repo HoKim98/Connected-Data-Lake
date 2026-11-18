@@ -1,43 +1,39 @@
-//! The operator extension instruction set of PolyASM: the operator rows of the
-//! math of `wasm-direct-core`, each one function over one descriptor.
+//! The operator extension instruction set of PolyASM: the fused product and
+//! sum, `addcmul`, `addcdiv`, `lerp` and `clamp` over `f32` and `f64`
+//! elements.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
-//! [`consts::NAMESPACE`], generic over the [`Portable`] answer of its row, and
-//! that answer, a body in the core instructions, is its fallback: a machine
-//! spells each row it accelerates with an engine of its own and every other one
-//! through that body. A machine that accelerates this set spells an engine for
-//! every [`Name`].
+//! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
+//! a machine spells each function it accelerates with an engine of its own and
+//! every other one through that body. Each function writes `count` elements
+//! of `y`: element `i` of `a`, `b`, `c` and `y` lies at `i` times its stride
+//! in `strides`, and a stride of zero repeats the first element. Every
+//! operation rounds once into the element type. A machine that accelerates
+//! this set spells an engine for every [`Name`].
 
 #![feature(macro_metavar_expr_concat)]
+#![cfg_attr(bootstrap, allow(dead_code))]
 #![no_std]
 
 pub mod consts;
 
 use ::core::str::FromStr;
 
-/// The portable answer of one operator row: the body a machine runs over the
-/// descriptor of the row in the place of an engine of its own.
-pub trait Portable {
-    /// Answers the descriptor at `descriptor` with the portable body, as the
-    /// status word of the row: zero where the operator completed.
-    ///
-    /// # Safety
-    ///
-    /// `descriptor` points at one whole descriptor, and every operand record
-    /// in it names memory the caller owns for the direction its role names.
-    unsafe fn portable(descriptor: *const u64) -> u64;
-}
-
-/// Declares the operator rows: the variants of [`Name`] and the
-/// `extern "polyasm" fn` of each, whose body is the [`Portable`] answer it
-/// takes. A generic function stays open to the inliner of the compiler, so
-/// each row keeps `#[inline(never)]` and stays one call.
+/// Declares the functions of this set over each element type, with the fused
+/// product and sum of the type: the variants of [`Name`] and the
+/// `extern "polyasm" fn` of each.
 macro_rules! operator {
-    ($($(#[$meta:meta])* $variant:ident = $name:ident;)+) => {
+    ($($ty:ident $Ty:ident: $fused:path;)+) => {
         /// One function of this set.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum Name {
-            $($variant,)+
+            $(
+                ${concat(Fma, $Ty)},
+                ${concat(Addcmul, $Ty)},
+                ${concat(Addcdiv, $Ty)},
+                ${concat(Lerp, $Ty)},
+                ${concat(Clamp, $Ty)},
+            )+
         }
 
         /// Answers the function of each name.
@@ -46,75 +42,211 @@ macro_rules! operator {
 
             fn from_str(name: &str) -> Result<Self, ()> {
                 match name {
-                    $(stringify!($name) => Ok(Self::$variant),)+
+                    $(
+                        concat!("fma_", stringify!($ty)) => {
+                            Ok(Self::${concat(Fma, $Ty)})
+                        }
+                        concat!("addcmul_", stringify!($ty)) => {
+                            Ok(Self::${concat(Addcmul, $Ty)})
+                        }
+                        concat!("addcdiv_", stringify!($ty)) => {
+                            Ok(Self::${concat(Addcdiv, $Ty)})
+                        }
+                        concat!("lerp_", stringify!($ty)) => {
+                            Ok(Self::${concat(Lerp, $Ty)})
+                        }
+                        concat!("clamp_", stringify!($ty)) => {
+                            Ok(Self::${concat(Clamp, $Ty)})
+                        }
+                    )+
                     _ => Err(()),
                 }
             }
         }
 
         $(
-            $(#[$meta])*
-            ///
-            /// # Safety
-            ///
-            /// As in [`Portable::portable`].
-            #[::core::polyasm::extension(operator, $name)]
-            #[inline(never)]
-            pub unsafe extern "polyasm" fn ${concat(__, $name)}<P: Portable>(
-                descriptor: *const u64,
-            ) -> u64 {
-                // SAFETY: forwarded from the caller.
-                unsafe { P::portable(descriptor) }
+            /// Writes `a·b + c`, rounded once, into `y`.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(operator, ${concat(fma_, $ty)})]
+            pub extern "polyasm" fn ${concat(__fma_, $ty)}(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, $fused);
+            }
+
+            /// Writes `c + (value·a)·b` into `y`.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(operator, ${concat(addcmul_, $ty)})]
+            pub extern "polyasm" fn ${concat(__addcmul_, $ty)}(
+                value: $ty,
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    c + value * a * b
+                });
+            }
+
+            /// Writes `c + (value·a)/b` into `y`.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(operator, ${concat(addcdiv_, $ty)})]
+            pub extern "polyasm" fn ${concat(__addcdiv_, $ty)}(
+                value: $ty,
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    c + value * a / b
+                });
+            }
+
+            /// Writes the value from `a` toward `b` by the weight `c` into
+            /// `y`, from the nearer end.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(operator, ${concat(lerp_, $ty)})]
+            pub extern "polyasm" fn ${concat(__lerp_, $ty)}(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    let span = b - a;
+                    if c.abs() < 0.5 {
+                        a + c * span
+                    } else {
+                        b - span * (1.0 - c)
+                    }
+                });
+            }
+
+            /// Writes `a` clamped between `b` and `c` into `y`, `max` before
+            /// `min`, and NaN where any of them is NaN.
+            #[cfg(not(bootstrap))]
+            #[::core::polyasm::extension(operator, ${concat(clamp_, $ty)})]
+            pub extern "polyasm" fn ${concat(__clamp_, $ty)}(
+                count: usize,
+                strides: [usize; 4],
+                a: &[$ty],
+                b: &[$ty],
+                c: &[$ty],
+                y: &mut [$ty],
+            ) {
+                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                    if a.is_nan() || b.is_nan() || c.is_nan() {
+                        <$ty>::NAN
+                    } else {
+                        let low = if a < b { b } else { a };
+                        if c < low { c } else { low }
+                    }
+                });
             }
         )+
     };
 }
 
 operator! {
-    /// `Y = α·(A·B) + β·Y + bias` over batched matrices.
-    Gemm = gemm;
-    /// Rows routed to weight groups, combined under their route weights.
-    GemmGrouped = gemm_grouped;
-    /// Grouped convolution over one to three spatial axes.
-    Convolve = convolve;
-    /// Max or average pooling over one to three spatial axes.
-    Pool = pool;
-    /// One unary operation over every element.
-    MapUnary = map_unary;
-    /// One binary operation over every pair, broadcasting by strides.
-    MapBinary = map_binary;
-    /// `Y = C ? A : B` over every element.
-    Select = select;
-    /// `Y = act(clamp(G)) · (clamp(U) + offset)`.
-    Gated = gated;
-    /// RMS, layer or group normalisation over the innermost axis.
-    Normalize = normalize;
-    /// Softmax over the innermost axis, with mask, sink and soft-cap.
-    Softmax = softmax;
-    /// One fold over the axes a bitmask names.
-    Reduce = reduce;
-    /// The `k` largest or smallest values of the innermost axis.
-    TopK = top_k;
-    /// A running fold or a linear recurrence along one axis.
-    Scan = scan;
-    /// Rotary pairs from cosine and sine tables.
-    Rotate = rotate;
-    /// Table elements selected by an index operand.
-    Gather = gather;
-    /// Source elements written into a table at an index operand.
-    Scatter = scatter;
-    /// Every element carried into another encoding or layout.
-    Convert = convert;
-    /// A constant or an arithmetic sequence.
-    Fill = fill;
-    /// Scaled dot-product attention over a key and value cache.
-    Attend = attend;
-    /// One ternary operation over every triple, broadcasting by strides.
-    MapTernary = map_ternary;
-    /// Elements narrowed into a quantised encoding under block scales and
-    /// zero points, read or computed per block.
-    Quantize = quantize;
-    /// The elements a mask selects, packed in row-major order, and their
-    /// count.
-    Compact = compact;
+    f32 F32: self::fused32;
+    f64 F64: self::fused64;
+}
+
+/// Writes `each` of the elements of `operands` at `i` into element `i` of
+/// `y`, for `count` elements at `strides`.
+fn each<T: Copy>(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[T]; 3],
+    y: &mut [T],
+    each: impl Fn(T, T, T) -> T,
+) {
+    let ([a, b, c], [at, bt, ct, yt]) = (operands, strides);
+    match (at, bt, ct, yt, b.first(), c.first()) {
+        (1, 1, 1, 1, ..) => {
+            let (y, a, b, c) =
+                (&mut y[..count], &a[..count], &b[..count], &c[..count]);
+            for (((y, &a), &b), &c) in y.iter_mut().zip(a).zip(b).zip(c) {
+                *y = each(a, b, c);
+            }
+        }
+        (1, 0, 0, 1, Some(&b), Some(&c)) => {
+            for (y, &a) in y[..count].iter_mut().zip(&a[..count]) {
+                *y = each(a, b, c);
+            }
+        }
+        (1.., 1.., 1.., 1.., ..) => {
+            let y = y.iter_mut().step_by(yt).take(count);
+            let a = a.iter().step_by(at).zip(b.iter().step_by(bt));
+            for (y, ((&a, &b), &c)) in y.zip(a.zip(c.iter().step_by(ct))) {
+                *y = each(a, b, c);
+            }
+        }
+        _ => {
+            for i in 0..count {
+                y[i * yt] = each(a[i * at], b[i * bt], c[i * ct]);
+            }
+        }
+    }
+}
+
+/// `a·b + c` rounded once into binary32: the product is exact in binary64,
+/// the sum rounds to odd in binary64 and then to nearest binary32.
+#[expect(
+    clippy::as_conversions,
+    reason = "`as` rounds to the nearest binary32 with ties to even"
+)]
+fn fused32(a: f32, b: f32, c: f32) -> f32 {
+    let product = f64::from(a) * f64::from(b);
+    let sum = product + f64::from(c);
+    let back = sum - product;
+    let lost = (product - (sum - back)) + (f64::from(c) - back);
+    if lost == 0.0 || !sum.is_finite() {
+        return sum as f32;
+    }
+    let bits = sum.to_bits();
+    let odd = if bits & 1 == 1 {
+        sum
+    } else if (lost > 0.0) == (sum > 0.0) {
+        f64::from_bits(bits + 1)
+    } else {
+        f64::from_bits(bits - 1)
+    };
+    odd as f32
+}
+
+/// `a·b + c` rounded once into binary64: the exact product split into a
+/// rounded product and its error (Veltkamp's split, Dekker's product), the
+/// sum's own error added back once.
+fn fused64(a: f64, b: f64, c: f64) -> f64 {
+    let split = |x: f64| {
+        let held = 134_217_729.0 * x;
+        let high = held - (held - x);
+        (high, x - high)
+    };
+    let product = a * b;
+    let (a_high, a_low) = split(a);
+    let (b_high, b_low) = split(b);
+    let error = ((a_high * b_high - product) + a_high * b_low + a_low * b_high)
+        + a_low * b_low;
+    let sum = product + c;
+    if !sum.is_finite() {
+        return sum;
+    }
+    let back = sum - product;
+    let lost = (product - (sum - back)) + (c - back);
+    sum + (lost + error)
 }

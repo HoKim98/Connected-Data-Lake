@@ -45,6 +45,7 @@ pub(super) enum Operation {
     Send,
     Accept(Option<RawFd>),
     Connect(SOCKADDR_IN),
+    Control(u32),
     Timeout(u64),
 }
 
@@ -153,6 +154,21 @@ impl Entry {
             },
             Operation::Unlock => unsafe {
                 UnlockFileEx(native, 0, u32::MAX, u32::MAX, overlapped) != 0
+            },
+            Operation::Control(code) => unsafe {
+                windows_sys::Win32::System::IO::DeviceIoControl(
+                    native,
+                    *code,
+                    self.buf.as_ptr().cast(),
+                    self.buf
+                        .len()
+                        .try_to_u32()
+                        .ok_or(ErrorKind::InvalidInput)?,
+                    self.dst.cast(),
+                    self.len,
+                    &mut bytes,
+                    overlapped,
+                ) != 0
             },
             Operation::Accept(accepted) => unsafe {
                 AcceptEx(

@@ -24,7 +24,6 @@ polyasm-plugin-cipher = { workspace = true }
 polyasm-plugin-math = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-memory = { workspace = true }
-polyasm-plugin-operator = { workspace = true }
 polyasm-plugin-vector = { workspace = true }
 polytime-core = { workspace = true }
 wasm-direct-core = { workspace = true }

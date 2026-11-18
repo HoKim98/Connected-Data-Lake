@@ -180,9 +180,9 @@ keeps its documented reduction order.
 `math` also holds encoded linear projection, embeddings, RMSNorm, split-half
 RoPE, grouped-query attention with KV caches, SwiGLU, residual decoder
 blocks, greedy sampling, and `math::learning` with softmax cross entropy,
-linear-layer gradients and SGD. `decoder::Math` selects the transcendentals
-of a target; `elementary::Portable` computes them with core arithmetic, and
-the guest's `elementary` module publishes that policy.
+linear-layer gradients and SGD. `elementary::Elementary` answers the
+transcendentals of each float type, on PolyASM through the math extension
+set, and the guest's `elementary` module publishes them.
 
 ## Architecture references
 

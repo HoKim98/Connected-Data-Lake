@@ -23,8 +23,11 @@ use core::ffi::{c_char, c_int, c_ulong, c_void};
 // host; fusermount3 hands the descriptor it opens back
 // over a unix socket as SCM_RIGHTS, which no socket work of wasm-direct-core
 // receives. The same holds for the unmount at the stop: umount2(2) with
-// `MNT_DETACH` ends the session of the drive, so the pending eDMA read of
-// /dev/fuse answers ENODEV and the driver ends by itself.
+// `MNT_FORCE` and `MNT_DETACH` aborts the session of the drive and detaches
+// it, so the pending eDMA read of /dev/fuse answers ENODEV and the driver
+// ends by itself; with `MNT_DETACH` alone a drive whose directory a process
+// held as its working directory served on until that process ended (the
+// SIGTERM of a controller beside `sleep 20` there ended after 18,999 ms).
 unsafe extern "C" {
     /// Attaches the file system `fstype` of `source` with the options `data`
     /// to the directory `target`, or answers -1 on a failure (mount(2)).

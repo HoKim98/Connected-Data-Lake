@@ -25,6 +25,11 @@ pub(super) const ID: &str = "mount";
 /// The media type of the drives (RFC 8259 clause 11).
 pub(super) const JSON: &str = "application/json";
 
+/// The owner a command of the cases names: `u32::MAX`, the -1 of chown(2),
+/// in both halves, so each entry keeps the owner of the process of the case.
+#[cfg(test)]
+pub(super) const KEEP: u64 = u64::MAX;
+
 /// The orders the pipe of the mount owner holds at once (the worker pipe of
 /// wasm-direct-core `thread::pool` holds 64 signals).
 pub(super) const QUEUE: i32 = 64;
@@ -50,6 +55,10 @@ cfg_select! {
         /// clause 4).
         pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
 
+        /// The head of the line of the group identities of the process, the
+        /// real one first (proc_pid_status(5)).
+        pub(super) const GID: &str = "Gid:";
+
         /// The links one walk of a path reads at most, the bound of the
         /// kernel (`MAXSYMLINKS`, path_resolution(7)).
         pub(super) const LINKS: usize = 40;
@@ -61,14 +70,14 @@ cfg_select! {
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
 
         /// The bytes of the read of `/proc/self/status`, one page, which
-        /// holds its `Uid:` line.
+        /// holds its `Uid:` and `Gid:` lines.
         pub(super) const PAGE: u64 = 4_096;
 
         /// The name of the parent of a directory (path_resolution(7)).
         pub(super) const PARENT: &str = "..";
 
         /// The user identity of the superuser.
-        pub(super) const ROOT: &str = "0";
+        pub(super) const ROOT: u32 = 0;
 
         /// The directory of the drives of the superuser, `/run`.
         pub(super) const RUN: &str = "/run";
@@ -86,6 +95,46 @@ cfg_select! {
 
         /// The directory of the directory of each user, `/run/user`.
         pub(super) const USERS: &str = "/run/user";
+    }
+    windows => {
+        use core::{
+            net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+            ops::RangeInclusive,
+        };
+
+        /// The separator of a drive letter and the root directory of its
+        /// drive, `\`.
+        pub(super) const BACKSLASH: char = '\\';
+
+        /// The mark of a drive letter, the `:` of `D:`.
+        pub(super) const COLON: char = ':';
+
+        /// The dash of the UUID form (RFC 9562 clause 4).
+        pub(super) const DASH: char = '-';
+
+        /// The places of the dashes of the UUID form, `8-4-4-4-12` (RFC 9562
+        /// clause 4).
+        pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
+
+        /// The letters a drive takes, `D` to `Z`, past the floppy and the
+        /// system letters `A` to `C`.
+        pub(super) const LETTERS: RangeInclusive<u8> = b'D'..=b'Z';
+
+        /// The local HTTP owner, `http://127.0.0.1:17832`, the
+        /// `controllerUrl` of the console: the drive of a resource of the
+        /// machine links to the mounts of its own controller there.
+        pub(super) const LOCAL: SocketAddr =
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
+
+        /// The messages each reply pipe of a volume owner holds: it answers
+        /// once.
+        pub(super) const REPLIES: i32 = 1;
+
+        /// The separators of the names of a path on Windows, `\` and `/`.
+        pub(super) const SEPARATORS: [char; 2] = ['\\', '/'];
+
+        /// The worker threads of the volume owner of one drive.
+        pub(super) const THREADS: usize = 1;
     }
     _ => {}
 }

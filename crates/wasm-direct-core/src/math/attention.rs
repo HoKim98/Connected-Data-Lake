@@ -243,10 +243,7 @@ where
     ) -> Option<()> {
         let tokens = self.tokens();
         cfg_select! {
-            all(
-                not(feature = "polyasm-portable-math"),
-                target_abi = "polyasm"
-            ) => {
+            target_abi = "polyasm" => {
                 if let Some(cache) = T::binary32(tokens)
                     && tokens.len() > ONE
                 {
@@ -316,10 +313,7 @@ fn attend_cache_into<
         return None;
     }
     cfg_select! {
-        all(
-            not(feature = "polyasm-portable-math"),
-            target_abi = "polyasm"
-        ) => {
+        target_abi = "polyasm" => {
             if length > ONE {
                 return attend_blocks::<HEADS, WIDTH, QUERIES>(
                     length, query, scale, output, exp, None, key, value,
@@ -394,7 +388,7 @@ fn attend_cache_into<
 /// binary32 cache, and whose exponentials run in one loop, the scores of a
 /// block of `ATTENTION_TOKENS` or `ATTENTION_PART` tokens through
 /// [`soften`] over that fixed count.
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[cfg(target_abi = "polyasm")]
 fn attend_blocks<
     const HEADS: usize,
     const WIDTH: usize,
@@ -532,7 +526,7 @@ fn attend_blocks<
 /// each score with its exponential past the peak, checks it and adds it into
 /// `sum`, rescaled by the exponential of `maximum` past the peak, in another;
 /// answers the peak and that exponential.
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[cfg(target_abi = "polyasm")]
 #[inline(always)]
 fn soften(
     scores: &mut [f32],
@@ -569,7 +563,7 @@ fn soften(
 /// the query heads sum their products side by side, column after column,
 /// each in the order of its columns, and the answers of each head take their
 /// checks in one fold.
-#[cfg(all(not(feature = "polyasm-portable-math"), target_abi = "polyasm"))]
+#[cfg(target_abi = "polyasm")]
 fn attend_one<const HEADS: usize, const WIDTH: usize, const QUERIES: usize>(
     query: &[[f32; WIDTH]; QUERIES],
     scale: f32,
@@ -843,7 +837,7 @@ pub fn softmax_with_sink(
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{approx::ulps, decoder::Math, elementary::Portable},
+        super::{approx::ulps, elementary::Elementary},
         *,
     };
 
@@ -862,8 +856,7 @@ mod tests {
             0.62979151203030392,
         ];
         let mut scores = [2.0_f32, -1.0, 0.5, 3.25];
-        let mut math = Portable;
-        softmax_with_sink(&mut scores, 1.75, |value| math.exp(value))
+        softmax_with_sink(&mut scores, 1.75, Elementary::exp)
             .expect("four finite logits and a finite sink");
         let mut total = F32_ZERO;
         for (index, (answer, expected)) in
@@ -887,8 +880,7 @@ mod tests {
     #[test]
     fn a_sink_that_outweighs_every_key_leaves_the_keys_little() {
         let mut scores = [0.0_f32; 3];
-        let mut math = Portable;
-        softmax_with_sink(&mut scores, 40.0, |value| math.exp(value))
+        softmax_with_sink(&mut scores, 40.0, Elementary::exp)
             .expect("three finite logits and a finite sink");
         for probability in scores {
             assert!(
@@ -900,27 +892,22 @@ mod tests {
 
     #[test]
     fn an_empty_prefix_leaves_the_whole_attention_with_the_sink() {
-        let mut math = Portable;
-        assert_eq!(
-            softmax_with_sink(&mut [], 1.0, |value| math.exp(value)),
-            Some(())
-        );
+        assert_eq!(softmax_with_sink(&mut [], 1.0, Elementary::exp), Some(()));
     }
 
     #[test]
     fn a_logit_that_is_not_a_number_answers_nothing() {
-        let mut math = Portable;
         for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut scores = [1.0_f32, poison];
             assert_eq!(
-                softmax_with_sink(&mut scores, 0.0, |value| math.exp(value)),
+                softmax_with_sink(&mut scores, 0.0, Elementary::exp),
                 None,
                 "a logit of {poison}"
             );
             assert_eq!(scores[ZERO], 1.0);
             let mut scores = [1.0_f32, 2.0];
             assert_eq!(
-                softmax_with_sink(&mut scores, poison, |value| math.exp(value)),
+                softmax_with_sink(&mut scores, poison, Elementary::exp),
                 None,
                 "a sink of {poison}"
             );

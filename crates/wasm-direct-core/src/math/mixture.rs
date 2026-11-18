@@ -8,7 +8,7 @@
 
 use super::{
     consts::{F32_ONE, F32_ZERO, ONE, ZERO},
-    decoder::Math,
+    elementary::Elementary,
 };
 
 /// One selected expert and the weight its route carries.
@@ -52,8 +52,7 @@ pub enum Gate {
 /// A zero or oversized `active`, a `routes` shorter than `active`, and any
 /// non-finite score answer `None` with `routes` untouched, so a router that
 /// produced a value it cannot rank never silently routes on it.
-pub fn select<M: Math>(
-    math: &mut M,
+pub fn select(
     scores: &[f32],
     active: usize,
     gate: Gate,
@@ -91,17 +90,12 @@ pub fn select<M: Math>(
         };
         chosen += ONE;
     }
-    weigh(math, scores, gate, &mut routes[..active])?;
+    weigh(scores, gate, &mut routes[..active])?;
     Some(active)
 }
 
 /// Turn the selected raw scores into combination weights.
-fn weigh<M: Math>(
-    math: &mut M,
-    scores: &[f32],
-    gate: Gate,
-    routes: &mut [Route],
-) -> Option<()> {
+fn weigh(scores: &[f32], gate: Gate, routes: &mut [Route]) -> Option<()> {
     match gate {
         Gate::SoftmaxAfterSelection => {
             let peak = routes
@@ -109,7 +103,7 @@ fn weigh<M: Math>(
                 .fold(f32::NEG_INFINITY, |best, route| best.max(route.weight));
             let mut total = F32_ZERO;
             for route in routes.iter_mut() {
-                route.weight = math.exp(route.weight - peak);
+                route.weight = Elementary::exp(route.weight - peak);
                 total += route.weight;
             }
             if total == F32_ZERO {
@@ -125,14 +119,14 @@ fn weigh<M: Math>(
                 .fold(f32::NEG_INFINITY, |best, value| best.max(*value));
             let mut whole = F32_ZERO;
             for value in scores {
-                whole += math.exp(*value - peak);
+                whole += Elementary::exp(*value - peak);
             }
             if whole == F32_ZERO {
                 return None;
             }
             let mut total = F32_ZERO;
             for route in routes.iter_mut() {
-                route.weight = math.exp(route.weight - peak) / whole;
+                route.weight = Elementary::exp(route.weight - peak) / whole;
                 total += route.weight;
             }
             if total == F32_ZERO {
@@ -145,7 +139,8 @@ fn weigh<M: Math>(
         Gate::Sigmoid => {
             let mut total = F32_ZERO;
             for route in routes.iter_mut() {
-                route.weight = F32_ONE / (F32_ONE + math.exp(-route.weight));
+                route.weight =
+                    F32_ONE / (F32_ONE + Elementary::exp(-route.weight));
                 total += route.weight;
             }
             if total == F32_ZERO {
@@ -173,16 +168,10 @@ fn weigh<M: Math>(
 /// relative error is that exponential's error plus at most four roundings.
 /// A gate far below zero drives the exponential to infinity and the answer
 /// to a signed zero, which is the limit the definition takes there.
-pub fn clamped_swiglu<M: Math>(
-    math: &mut M,
-    gate: f32,
-    value: f32,
-    alpha: f32,
-    limit: f32,
-) -> f32 {
+pub fn clamped_swiglu(gate: f32, value: f32, alpha: f32, limit: f32) -> f32 {
     let gate = gate.min(limit);
     let value = value.clamp(-limit, limit);
-    let activated = gate / (F32_ONE + math.exp(-alpha * gate));
+    let activated = gate / (F32_ONE + Elementary::exp(-alpha * gate));
     activated * (value + F32_ONE)
 }
 
@@ -211,10 +200,7 @@ pub fn accumulate(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        super::{approx::ulps, elementary::Portable},
-        *,
-    };
+    use super::{super::approx::ulps, *};
 
     /// How far a routing weight or an activation may sit from the value an
     /// independent implementation computed, counted in representable
@@ -249,14 +235,9 @@ mod tests {
             expert: 0,
             weight: 0.0,
         }; 4];
-        let chosen = select(
-            &mut Portable,
-            &scores,
-            4,
-            Gate::SoftmaxAfterSelection,
-            &mut routes,
-        )
-        .expect("four of eight experts are selectable");
+        let chosen =
+            select(&scores, 4, Gate::SoftmaxAfterSelection, &mut routes)
+                .expect("four of eight experts are selectable");
         assert_eq!(chosen, 4);
         for (index, route) in routes.iter().enumerate() {
             assert_eq!(route.expert, EXPERTS[index], "route {index}");
@@ -281,14 +262,8 @@ mod tests {
             expert: 0,
             weight: 0.0,
         }; 4];
-        select(
-            &mut Portable,
-            &scores,
-            4,
-            Gate::SoftmaxAfterSelection,
-            &mut routes,
-        )
-        .expect("four of eight experts are selectable");
+        select(&scores, 4, Gate::SoftmaxAfterSelection, &mut routes)
+            .expect("four of eight experts are selectable");
         assert_eq!(
             routes.map(|route| route.expert),
             [2, 5, 3, 6],
@@ -316,13 +291,7 @@ mod tests {
         for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let scores = [1.0_f32, poison, 0.5];
             assert_eq!(
-                select(
-                    &mut Portable,
-                    &scores,
-                    2,
-                    Gate::SoftmaxAfterSelection,
-                    &mut routes,
-                ),
+                select(&scores, 2, Gate::SoftmaxAfterSelection, &mut routes),
                 None,
                 "a score of {poison}"
             );
@@ -330,23 +299,11 @@ mod tests {
             assert_eq!(routes[ZERO].weight, F32_ZERO);
         }
         assert_eq!(
-            select(
-                &mut Portable,
-                &[1.0, 0.5],
-                ZERO,
-                Gate::SoftmaxAfterSelection,
-                &mut routes,
-            ),
+            select(&[1.0, 0.5], ZERO, Gate::SoftmaxAfterSelection, &mut routes),
             None
         );
         assert_eq!(
-            select(
-                &mut Portable,
-                &[1.0, 0.5],
-                3,
-                Gate::SoftmaxAfterSelection,
-                &mut routes,
-            ),
+            select(&[1.0, 0.5], 3, Gate::SoftmaxAfterSelection, &mut routes),
             None
         );
     }
@@ -370,14 +327,14 @@ mod tests {
             (-0.5, -0.5, -0.074805781696809945),
         ];
         for (gate, value, expected) in CASES {
-            let answer = clamped_swiglu(&mut Portable, gate, value, 1.702, 7.0);
+            let answer = clamped_swiglu(gate, value, 1.702, 7.0);
             agrees(answer, expected as f32, "the clamped gate");
         }
     }
 
     #[test]
     fn the_clamped_gate_closes_on_a_signed_zero() {
-        let answer = clamped_swiglu(&mut Portable, -1.0e30, 1.0, 1.702, 7.0);
+        let answer = clamped_swiglu(-1.0e30, 1.0, 1.702, 7.0);
         assert_eq!(answer.to_bits(), (-F32_ZERO).to_bits());
     }
 

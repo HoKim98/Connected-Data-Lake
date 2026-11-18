@@ -15,6 +15,8 @@ use wasm_direct_controller::mount::Mount;
 use wasm_direct_controller::relay::Relay;
 #[cfg(feature = "share")]
 use wasm_direct_controller::share::Share;
+#[cfg(target_os = "linux")]
+use wasm_direct_controller::signal::Signal;
 #[cfg(feature = "workspace")]
 use wasm_direct_controller::workspace::Workspace;
 use wasm_direct_controller::{
@@ -24,7 +26,12 @@ use wasm_direct_controller::{
 use wasm_direct_controller::{
     http::Http, identity::Identity, stop::Stop, telemetry::Telemetry,
 };
-#[cfg(any(feature = "account", feature = "mount", feature = "share"))]
+#[cfg(any(
+    feature = "account",
+    feature = "mount",
+    feature = "share",
+    target_os = "linux"
+))]
 use wasm_direct_core::future::spawn_local;
 #[cfg(feature = "http")]
 use wasm_direct_core::futures::future::OptionFuture;
@@ -74,6 +81,19 @@ async fn main() -> Result<()> {
     let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     let ended = async move {
         let root = Root::new().await?;
+        // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+        let signaled = cfg_select! {
+            target_os = "linux" => Some(Signal::open().await?).map(|signal| {
+                let stop = signal.stop();
+                (stop, spawn_local(signal.run(root.sender())))
+            }),
+            _ => {
+                None::<(
+                    ::core::future::Ready<Result<()>>,
+                    ::core::future::Ready<Result<()>>,
+                )>
+            }
+        };
         let outcome = async {
             cfg_select! {
                 feature = "http" => {
@@ -238,29 +258,37 @@ async fn main() -> Result<()> {
                     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
                     // The first stop of the local HTTP owner closes its
                     // listening socket, so the subsystem owners end with
-                    // zero new connections; each mount takes its closing
-                    // frame beside the end of the other owners, and the
+                    // zero new connections; the drives of the mount owner
+                    // end beside the end of the other owners, each closing
+                    // its link through its own closing frame, and then the
                     // second stop shuts down every connection still live,
                     // the one of a mount whose client keeps it against the
-                    // closing frame among them.
+                    // closing frame among them, ahead of the end of the
+                    // mount owner.
                     let rooted = async {
                         let outcome = root.run().await;
                         let outcome = match &stop {
                             Some(stop) => outcome.and(stop.send(None).await),
                             None => outcome,
                         };
+                        let (drives, mounted) = mounted.unzip();
                         let ended = async {
                             let ended = end(owned).await;
                             let ended = ended.and(end(relayed).await);
                             let ended = ended.and(end(shared).await);
-                            let ended = ended.and(end(workspaced).await);
-                            match &stop {
-                                Some(stop) => ended.and(stop.send(None).await),
-                                None => ended,
-                            }
+                            ended.and(end(workspaced).await)
                         };
-                        let (mounted, ended) = join(end(mounted), ended).await;
-                        outcome.and(ended).and(mounted)
+                        let drives = OptionFuture::from(drives);
+                        let (ended, drives) = join(ended, drives).await;
+                        let ended = match &stop {
+                            Some(stop) => ended.and(stop.send(None).await),
+                            None => ended,
+                        };
+                        let mounted = match drives.unwrap_or(Ok(())) {
+                            Ok(()) => OptionFuture::from(mounted).await,
+                            Err(error) => Some(Err(error)),
+                        };
+                        outcome.and(ended).and(mounted.unwrap_or(Ok(())))
                     };
                     let (outcome, served) = join(rooted, served).await;
                     outcome.and(served.unwrap_or(Ok(())))
@@ -271,7 +299,8 @@ async fn main() -> Result<()> {
                 }
             }
         };
-        let outcome = outcome.await.and(root.close().await);
+        let outcome = outcome.await.and(end(signaled).await);
+        let outcome = outcome.and(root.close().await);
         if let Err(error) = &outcome {
             tx.send(format!("{error}")).await?;
         }
@@ -286,7 +315,6 @@ async fn main() -> Result<()> {
 // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
 /// Hands the stop of `owner`, when it stands, to its owner and awaits the
 /// end of the task of that owner.
-#[cfg(feature = "http")]
 async fn end<S, O>(owner: Option<(S, O)>) -> Result<()>
 where
     S: Future<Output = Result<()>>,

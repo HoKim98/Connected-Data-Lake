@@ -15,7 +15,8 @@ use wasm_direct_core::{
 use wasm_direct_http::WebSocketFrame;
 
 use self::consts::{
-    BINARY, FINAL_BINARY, HANDSHAKE, LENGTH, LENGTH_16, LENGTH_64, UPGRADED,
+    BINARY, CLOSE, CLOSING, FINAL_BINARY, HANDSHAKE, LENGTH, LENGTH_16,
+    LENGTH_64, UPGRADED,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -35,24 +36,34 @@ pub struct Link {
 impl Link {
     /// Connects to the controller at `address` and upgrades the connection to
     /// a mount; an answer other than the 101 of wasm-direct-http answers
-    /// `InvalidData`.
+    /// `InvalidData`, and every failure after the connect answers after the
+    /// connection closes.
     pub async fn open(address: SocketAddr) -> Result<Self> {
         let socket = builtins::socket::connect_tcp(address).await?;
         let fd = socket.as_raw_fd();
-        builtins::socket::send_exact(Vec::from(HANDSHAKE), fd).await?;
         let mut upgraded = [0; UPGRADED.len()];
-        builtins::socket::recv_buf_exact(fd, &mut upgraded).await?;
-        if upgraded != UPGRADED {
-            socket.close().await?;
-            bail!(InvalidData, "an opening handshake answered outside 101");
+        let upgrade = async {
+            builtins::socket::send_exact(Vec::from(HANDSHAKE), fd).await?;
+            builtins::socket::recv_buf_exact(fd, &mut upgraded).await
+        };
+        match upgrade.await {
+            Ok(()) if upgraded == UPGRADED => Ok(Self { socket }),
+            Ok(()) => {
+                socket.close().await?;
+                bail!(InvalidData, "an opening handshake answered outside 101");
+            }
+            Err(error) => socket.close().await.and(Err(error)),
         }
-        Ok(Self { socket })
     }
 
     /// Sends `message` as one binary message and reads the message that
     /// answers it into `answer`; a frame other than a final binary one, the
     /// closing frame of a stopping controller among them, answers
-    /// `ConnectionAborted`.
+    /// `ConnectionAborted`. The frames wasm-direct-http reads come from the
+    /// `WebSocketHandle` that `HttpHandle::upgrade_ws` makes of the state of
+    /// a request its server holds (`server.rs:357`, `server.rs:743`), so the
+    /// client side reads the head of each answer through the eDMA
+    /// `recv_buf_exact` of wasm-direct-core.
     pub async fn ask(
         &self,
         message: &[u8],
@@ -87,9 +98,19 @@ impl Link {
         builtins::socket::recv_buf_exact(fd, answer).await
     }
 
-    /// Closes the connection.
+    /// Sends the closing frame, the one `WebSocketHandle::close` of
+    /// wasm-direct-http sends, reads the closing answer of the controller
+    /// (zero bytes once it has closed), and closes the connection, so the
+    /// controller ends its mount on that frame.
     pub async fn close(self) -> Result<()> {
-        self.socket.close().await
+        let fd = self.socket.as_raw_fd();
+        let mut answer = Vec::<u8>::new();
+        let ended = async {
+            WebSocketFrame::new(CLOSE, &[]).send(fd).await?;
+            builtins::socket::recv(fd, &mut answer, CLOSING, false).await
+        };
+        let ended = ended.await;
+        self.socket.close().await.and(ended.map(drop))
     }
 }
 
@@ -111,13 +132,17 @@ mod cases {
         StaticHttpRouter, WebSocketFrame,
     };
 
-    use super::{Link, consts::BINARY};
+    use super::{
+        Link,
+        consts::{BINARY, CLOSE},
+    };
 
     /// The length of the message the echo answers with its closing frame.
     const LAST: usize = 70_000;
 
     /// Echoes each binary message of one mount, the message of `LAST` bytes
-    /// coming back as the closing frame alone.
+    /// answered by the closing frame alone, until the closing frame of the
+    /// driver ends the frames, the way `Mount` of the controller stops.
     async fn echo(handle: HttpHandle) -> Result<HttpResponse> {
         let mut socket = handle.upgrade_ws().await?;
         {
@@ -125,18 +150,20 @@ mod cases {
             let mut frames = pin!(frames);
             while let Some(frame) = frames.next().await {
                 let bytes = frame.bytes();
-                if bytes.len() == LAST {
-                    break;
-                }
-                sender.send(WebSocketFrame::new(BINARY, &bytes)).await?;
+                let answer = match bytes.len() {
+                    LAST => WebSocketFrame::new(CLOSE, &[]),
+                    _ => WebSocketFrame::new(BINARY, &bytes),
+                };
+                sender.send(answer).await?;
             }
         }
         socket.close().await
     }
 
     /// Messages of 5, 300 and 66,000 bytes come back whole through the 7-bit,
-    /// the 16-bit and the 64-bit lengths, and the closing frame answers
-    /// `ConnectionAborted`.
+    /// the 16-bit and the 64-bit lengths, the closing frame answers
+    /// `ConnectionAborted`, and the close of the link ends the mount on its
+    /// own closing frame.
     #[test]
     fn messages_of_every_length() {
         let builder = RuntimeBuilder::try_default().unwrap();

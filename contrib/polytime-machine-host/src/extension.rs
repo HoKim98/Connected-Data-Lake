@@ -1,22 +1,19 @@
 //! The engines of the extension functions the host machine accelerates: each
 //! function of the math, matrix, cipher and vector sets runs as the host
 //! processor spells it, over the values its record takes and copies of the
-//! regions of linear memory they name, each function of the memory set runs
-//! over linear memory itself through the vector code of the host, and each
-//! row of the operator set runs the reference body the host compiles over
-//! its descriptor and operands in linear memory. A region past the end of
-//! linear memory, a product whose extents reach past its matrices, a lane
-//! past the lanes of its vector and an operand past the end of linear memory
-//! trap before the function runs.
+//! regions of linear memory they name, and each function of the memory set
+//! runs over linear memory itself through the vector code of the host. A
+//! region past the end of linear memory, a product whose extents reach past
+//! its matrices and a lane past the lanes of its vector trap before the
+//! function runs.
 
 use ::alloc::{vec, vec::Vec};
-use ::core::{mem::size_of, ops::Range, ptr};
+use ::core::{mem::size_of, ops::Range};
 
 use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
 use ::polyasm_plugin_matrix::{self as matrix, Shape};
 use ::polyasm_plugin_memory as memory;
-use ::polyasm_plugin_operator as operator;
 use ::polyasm_plugin_vector::{self as vector, U8x16};
 use ::polytime_core::{
     Result,
@@ -24,19 +21,12 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::{
     error::{bail, error},
-    math::{
-        kernel::{
-            self, ATTRIBUTES, OPERAND_WORDS, OPERANDS, RANK, code, role, row,
-            status,
-        },
-        op,
-    },
     primitive::{ShortPrimitive, U64Primitive},
 };
 use ::zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use crate::{
-    consts::{BINARY, DESCRIPTOR, LANES, UNARY},
+    consts::{BINARY, LANES, UNARY},
     engine,
 };
 
@@ -53,8 +43,6 @@ pub(crate) enum Function {
     Vector(vector::Name),
     /// A function of the memory set.
     Memory(memory::Name),
-    /// A row of the operator set.
-    Operator(operator::Name),
 }
 
 impl Function {
@@ -68,9 +56,6 @@ impl Function {
             cipher::consts::NAMESPACE => name.parse().ok().map(Self::Cipher),
             vector::consts::NAMESPACE => name.parse().ok().map(Self::Vector),
             memory::consts::NAMESPACE => name.parse().ok().map(Self::Memory),
-            operator::consts::NAMESPACE => {
-                name.parse().ok().map(Self::Operator)
-            }
             _ => None,
         }
     }
@@ -165,7 +150,6 @@ impl Function {
             },
             Self::Vector(name) => self::vectors(&mut call, name),
             Self::Memory(name) => call.memory(name),
-            Self::Operator(_) => call.operator(),
         }?;
         Ok(call.answer)
     }
@@ -717,41 +701,6 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// Runs the operator row of the descriptor at the address of parameter
-    /// 0 with the reference body the host compiles, each operand at its
-    /// place in linear memory, and answers the status word of the row, or
-    /// traps where the descriptor or an element of an operand lies past the
-    /// end of linear memory.
-    fn operator(&mut self) -> Result<()> {
-        let [head] = self.array::<[u64; 1]>(0)?;
-        let [_, _, operands, attributes, ..] = head.to_le_bytes();
-        let operands = usize::from(operands);
-        let count = 1 + operands * OPERAND_WORDS + usize::from(attributes);
-        if operands > OPERANDS || usize::from(attributes) > ATTRIBUTES {
-            self.answer(status::MALFORMED);
-            return Ok(());
-        }
-        let mut words = [0_u64; DESCRIPTOR];
-        let bytes = words[..count].as_mut_bytes();
-        let start = engine::span(self.linear, self.word(0)?, 1, bytes.len())?;
-        bytes.copy_from_slice(&self.linear[start..start + bytes.len()]);
-        let mut bases = [ptr::null_mut(); OPERANDS];
-        for (slot, base) in bases.iter_mut().enumerate().take(operands) {
-            let record = &words[1 + slot * OPERAND_WORDS..][..OPERAND_WORDS];
-            if let Some(at) = self::operand(self.linear.len(), record)? {
-                *base = self.linear.as_mut_ptr().wrapping_add(at);
-            }
-        }
-        // SAFETY: each base points at the element (0, .., 0) of its operand
-        // in linear memory, which holds every element the operand names.
-        let answer = unsafe {
-            self::ternary(&words[..count], &bases)
-                .unwrap_or_else(|| kernel::execute(&words[..count], &bases))
-        };
-        self.answer(answer);
-        Ok(())
-    }
-
     /// Answers the region of linear memory from the address of parameter
     /// `at` on over the count of bytes of parameter `count`, or traps where
     /// it passes the end of linear memory.
@@ -864,179 +813,6 @@ impl Call<'_> {
         let bytes = value.as_bytes();
         word.as_mut_bytes()[..bytes.len()].copy_from_slice(bytes);
         self.answer = [Some(word), None];
-    }
-}
-
-/// Answers the offset in linear memory of the element (0, .., 0) of the
-/// operand of `record`, nothing where the row leaves the operand absent or
-/// reads it as malformed, or traps where an element the operand names lies
-/// outside the `bytes` of linear memory. Each encoding spans a power of two
-/// of elements per block, so a shift divides by it.
-fn operand(bytes: usize, record: &[u64]) -> Result<Option<usize>> {
-    let rank = record[2].to_usize();
-    if record[15] == role::ABSENT || rank > RANK {
-        return Ok(None);
-    }
-    let (size, per) = op::element(record[1] & 0xff);
-    let (size, shift) = (i128::from(size.to_u64()), per.trailing_zeros());
-    let (mut low, mut high) = (0_i128, 0_i128);
-    for axis in 0..rank {
-        let extent = i128::from(record[3 + axis]);
-        if extent == 0 {
-            return Ok(Some(0));
-        }
-        let stride = i128::from(record[9 + axis].cast_signed());
-        let step = (extent - 1).saturating_mul(stride);
-        low = low.saturating_add(step.min(0));
-        high = high.saturating_add(step.max(0));
-    }
-    let at = i128::from(record[0]);
-    let first = low.saturating_mul(size) >> shift;
-    let last = high.saturating_add(1).saturating_mul(size);
-    let last = last.saturating_add((1 << shift) - 1);
-    let reach = [first, last >> shift].map(|it| at.saturating_add(it));
-    if reach[0] < 0 || reach[1] > i128::from(bytes.to_u64()) {
-        bail!(Interrupted, "an operand at {at} passes the end of memory")
-    }
-    Ok(Some(record[0].to_usize()))
-}
-
-/// Answers the status of a `MapTernary` row whose four operands hold
-/// elements of one plain encoding, binary32 or binary64, each over the
-/// extents of the output or one element along an axis: the operator of
-/// `ternary_scalar` per element in row-major order, each element read and
-/// written straight at its strides; nothing for every other row, which the
-/// reference body answers.
-///
-/// # Safety
-///
-/// Each base points at the element (0, .., 0) of its operand in memory that
-/// holds every element the operand names.
-unsafe fn ternary(words: &[u64], bases: &[*mut u8; OPERANDS]) -> Option<u64> {
-    if words.len() < 2 + 5 * OPERAND_WORDS {
-        return None;
-    }
-    let operand = |k: usize| &words[1 + k * OPERAND_WORDS..][..OPERAND_WORDS];
-    let (head, y) = (words[0], operand(3));
-    let (code, rank) = (y[1], y[2].to_usize());
-    let tag = u16::try_from(head & 0xffff).ok()?;
-    let plain = [code::F32, code::F64].contains(&code);
-    if tag != row::MAP_TERNARY || head >> 16 & 0xff != 5 || !plain {
-        return None;
-    }
-    let mut steps = [[0_isize; RANK]; 4];
-    for (k, step) in steps.iter_mut().enumerate() {
-        let it = operand(k);
-        if it[1] != code || it[2] != y[2] || it[15] == role::ABSENT {
-            return None;
-        }
-        for axis in 0..rank {
-            let extent = it[3 + axis];
-            if extent != y[3 + axis] && extent != 1 {
-                return None;
-            }
-            let stride = isize::try_from(it[9 + axis].cast_signed()).ok()?;
-            step[axis] = if extent == 1 { 0 } else { stride };
-        }
-    }
-    let attributes = &words[1 + 5 * OPERAND_WORDS..];
-    let (op, wide) = (attributes[0], code == code::F64);
-    let value = match attributes[1] {
-        0 => 1.0,
-        bits => self::narrow(f64::from_bits(bits), wide),
-    };
-    kernel::ternary_scalar(op, 0.0, 0.0, 0.0, value, wide)?;
-    let extents = &y[3..3 + rank];
-    if extents.contains(&0) {
-        return Some(status::DONE);
-    }
-    let (outer, inner) = (rank.saturating_sub(1), rank.checked_sub(1));
-    let width = inner.map_or(1, |axis| extents[axis].to_usize());
-    let mut index = [0_usize; RANK];
-    loop {
-        let at = steps.map(|step| {
-            let each = index.iter().zip(step).take(outer);
-            each.map(|(&i, s)| i.cast_signed() * s).sum::<isize>()
-        });
-        let step = steps.map(|step| inner.map_or(0, |axis| step[axis]));
-        let [mut a, mut b, mut c, mut y] = at;
-        for _ in 0..width {
-            // SAFETY: each element lies in its operand, forwarded from the
-            // caller.
-            unsafe {
-                let first = self::get(bases[0], a, wide);
-                let second = self::get(bases[1], b, wide);
-                let third = self::get(bases[2], c, wide);
-                let answer = kernel::ternary_scalar(
-                    op, first, second, third, value, wide,
-                )?;
-                self::put(bases[3], y, answer, wide);
-            }
-            [a, b, c, y] = [a + step[0], b + step[1], c + step[2], y + step[3]];
-        }
-        let mut axis = outer;
-        loop {
-            let Some(next) = axis.checked_sub(1) else {
-                return Some(status::DONE);
-            };
-            index[next] += 1;
-            if index[next] < extents[next].to_usize() {
-                break;
-            }
-            (index[next], axis) = (0, next);
-        }
-    }
-}
-
-/// Answers the element at `at` of `base`, binary64 where `wide` holds and
-/// binary32 otherwise, as binary64.
-///
-/// # Safety
-///
-/// The element lies in memory the caller holds.
-#[inline(always)]
-unsafe fn get(base: *mut u8, at: isize, wide: bool) -> f64 {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        match wide {
-            true => base.cast::<f64>().offset(at).read_unaligned(),
-            false => f64::from(base.cast::<f32>().offset(at).read_unaligned()),
-        }
-    }
-}
-
-/// Writes `value` as the element at `at` of `base`, binary64 where `wide`
-/// holds and binary32 to nearest with ties to even otherwise.
-///
-/// # Safety
-///
-/// The element lies in memory the caller holds for writing.
-#[expect(
-    clippy::as_conversions,
-    reason = "`as` rounds to the nearest binary32 with ties to even"
-)]
-#[inline(always)]
-unsafe fn put(base: *mut u8, at: isize, value: f64, wide: bool) {
-    // SAFETY: forwarded from the caller.
-    unsafe {
-        match wide {
-            true => base.cast::<f64>().offset(at).write_unaligned(value),
-            false => {
-                base.cast::<f32>().offset(at).write_unaligned(value as f32)
-            }
-        }
-    }
-}
-
-/// Answers `value` rounded to binary32 where `wide` is unset.
-#[expect(
-    clippy::as_conversions,
-    reason = "`as` rounds to the nearest binary32 with ties to even"
-)]
-fn narrow(value: f64, wide: bool) -> f64 {
-    match wide {
-        true => value,
-        false => f64::from(value as f32),
     }
 }
 

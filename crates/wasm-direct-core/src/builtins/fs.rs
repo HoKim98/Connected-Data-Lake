@@ -10,6 +10,43 @@ use crate::{
 
 #[::wasm_direct_bindgen::attribute_interface_internal]
 pub trait Filesystem {
+    #[inline]
+    async fn device_control(
+        &self,
+        fd: RawFd,
+        code: u32,
+        src: &[u8],
+        dst: &mut [u8],
+    ) -> Result<u64> {
+        let src_ptr = src.as_ptr().cast();
+        let src_len = src.len().to_u64();
+        let dst_ptr = dst.as_mut_ptr().cast();
+        let dst_len = dst.len().to_u64();
+
+        // Call
+        unsafe {
+            self.device_control_raw(
+                fd, code, src_ptr, src_len, dst_ptr, dst_len,
+            )
+            .await
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The pointer's position, alignment, and size must be valid. Otherwise, it
+    /// will be trapped in an isolated environment. In a non-isolated
+    /// environment, unexpected behavior will occur.
+    async unsafe fn device_control_raw(
+        &self,
+        fd: RawFd,
+        code: u32,
+        src_ptr: *const ::core::ffi::c_void,
+        src_len: u64,
+        dst_ptr: *mut ::core::ffi::c_void,
+        dst_len: u64,
+    ) -> Result<u64>;
+
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()>;
 
     async fn fsync(&self, fd: RawFd) -> Result<()>;

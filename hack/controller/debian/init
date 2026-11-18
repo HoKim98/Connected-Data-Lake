@@ -67,10 +67,8 @@ case "${1-}" in
         # starts keeps the service while it runs.
         while :; do
             CDL_STATUS=0
-            "$CDL_DAEMON" \
-                --subsystem accounts,lifecycle,inventory,filesystem,desktop,vpn,relay \
-                --config /etc/wasm-direct/controller.json --state "$CDL_STATE" daemon \
-                || CDL_STATUS=$?
+            "$CDL_DAEMON" --http --account --filesystem --mount --relay \
+                --share --workspace || CDL_STATUS=$?
             while cdl_running; do
                 sleep 3
             done

@@ -20,13 +20,21 @@ cfg_select! {
 // 예외는 없다." and "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
 // 가능하고, 예외는 없다."
 pub mod link;
+// 교시: "Windows/Linux 에서의 마운트 빨리 구현해라." and "Windows 에서는 D: 와
+// 같이 드라이브로"
+cfg_select! {
+    windows => {
+        pub mod winfsp;
+    }
+    _ => {}
+}
 // 교시: "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
 // 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대
 // 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음
 // src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다. os mod 는 일반
 // mod 가 아니고 "os mod" 라는 별도의 원칙을 가진다."
 cfg_select! {
-    target_os = "linux" => {
+    any(target_os = "linux", windows) => {
         mod os;
     }
     _ => {}

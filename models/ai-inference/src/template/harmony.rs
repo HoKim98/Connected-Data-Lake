@@ -14,7 +14,7 @@ use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 
 use wasm_direct_core::math::{
-    kernel::code,
+    op::code,
     op::{self, View},
 };
 

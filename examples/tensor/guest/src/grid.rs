@@ -16,8 +16,6 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use polyasm_plugin_math as math;
-use polyasm_plugin_vector::{self as vector, Unary};
 use wasm_direct_core::{
     export,
     math::{
@@ -26,6 +24,7 @@ use wasm_direct_core::{
             CUBE_RANK, HYPERCUBE_RANK, HYPERCUBE_REVERSE, MATRIX_RANK,
             NN_CLASSES, NN_SCALE, TILE_EDGE,
         },
+        elementary::{Powers, SquareRoots},
         neural::silu,
         sampling::argmax,
         shape::{Matrix, Runtime},
@@ -616,9 +615,9 @@ macro_rules! attentions {
 }
 
 /// Publishes the works of each transcendental at each count, once and,
-/// before the semicolon, a thousand times: the power through the power of
-/// the math set and the square root through the map of the vector set over
-/// the whole slice, every other one element by element.
+/// before the semicolon, a thousand times: the power, raising each element
+/// to itself, and the square root through the slice operations of the math
+/// module over the whole slice, every other one element by element.
 macro_rules! functions {
     ($($size:literal $extent:expr),+; $($last:literal $most:expr),+) => {
         $(
@@ -630,10 +629,10 @@ macro_rules! functions {
     (@ $size:literal $extent:expr, $times:expr, $suffix:literal) => {
         functions!(@@ $size $extent, $times, $suffix:
             "exp" transcend elementary::exp,
-            "pow" mapped |to, from| math::__powers_f32(to, from, from),
+            "pow" mapped |to, from| f32::powers(to, from, from),
             "sin" transcend elementary::sin,
             "cos" transcend elementary::cos,
-            "sqrt" mapped |to, from| vector::__map_f32(Unary::Sqrt, to, from),
+            "sqrt" mapped f32::square_roots,
             "combined" transcend elementary::combined);
     };
     (@@ $size:literal $extent:expr, $times:expr, $suffix:literal: $($name:literal $kernel:ident $function:expr),+) => {$(
