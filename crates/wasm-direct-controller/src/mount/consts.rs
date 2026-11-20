@@ -19,6 +19,10 @@ pub(super) const DRIVES: &str = "^/v1/mounts$";
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_MOUNT";
 
+/// The route of the hand of the drives to the release that follows on the
+/// local HTTP owner.
+pub(super) const HAND: &str = "^/v1/hand$";
+
 /// The switch of the subsystem, `--mount`.
 pub(super) const ID: &str = "mount";
 
@@ -38,26 +42,83 @@ pub(super) const QUEUE: i32 = 64;
 pub(super) const ROUTE: &str = "^/v1/mount$";
 
 /// The messages the stop pipe of one mount holds: its owner ends it by
-/// closing the sending end, so one, the least room, serves it.
+/// closing the sending end, or asks the hand of a drive with one message,
+/// so one, the least room, serves it.
 pub(super) const STOP: i32 = 1;
 
 cfg_select! {
     target_os = "linux" => {
         use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
+        /// The Fabrics options of each block drive beside its address, port
+        /// and Subsystem NQN: one I/O queue and a keep alive of zero, so the
+        /// NVMe host of Linux sends zero commands at rest, and a reconnect
+        /// delay of one second, so after the hand the host reaches the
+        /// target of the release that follows within a second.
+        pub(super) const ATTACH: &str =
+            "transport=tcp,nr_io_queues=1,keep_alive_tmo=0,reconnect_delay=1";
+
+        /// The directory of each NVMe controller of the host around its
+        /// instance, and the attribute whose write of `DELETE` ends it.
+        pub(super) const CONTROLLERS: [&str; 2] =
+            ["/sys/class/nvme/nvme", "/delete_controller"];
+
         /// The name of a directory itself (path_resolution(7)).
         pub(super) const CURRENT: &str = ".";
 
-        /// The dash of the UUID form (RFC 9562 clause 4).
-        pub(super) const DASH: char = '-';
+        /// The write of `delete_controller` that ends an NVMe controller of
+        /// the host.
+        pub(super) const DELETE: &[u8] = b"1";
 
-        /// The places of the dashes of the UUID form, `8-4-4-4-12` (RFC 9562
-        /// clause 4).
-        pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
+        /// The control device of the NVMe over Fabrics host of Linux.
+        pub(super) const FABRICS: &str = "/dev/nvme-fabrics";
+
+        /// The field of the answer of `FABRICS` that names the instance of
+        /// the controller it connected.
+        pub(super) const INSTANCE: &str = "instance=";
+
+        /// The status Internal Error of a completion entry, its phase tag
+        /// clear.
+        pub(super) const INTERNAL: u16 = 0x06 << 1;
+
+        /// The block device of the first namespace of an NVMe controller of
+        /// the host around its instance, `/dev/nvme<N>n1`.
+        pub(super) const NODE: [&str; 2] = ["/dev/nvme", "n1"];
+
+        /// The head of the Subsystem NQN of each block drive, the UUID form
+        /// of the NVM Express Base Specification, the UUID of its resource
+        /// after it.
+        pub(super) const NQN: &str = "nqn.2014-08.org.nvmexpress:uuid:";
+
+        /// The namespace route of this controller before the UUID of the
+        /// empty disk of a block drive.
+        pub(super) const RESOURCE: &str = "/v1/namespace?resource=";
+
+        /// The first octet of the loopback network and the port of NVMe/TCP,
+        /// 4420, of the target of each block drive, whose address takes the
+        /// low 24 bits of the identity of its disk after that octet, so a
+        /// disk takes the same address in every release.
+        pub(super) const TARGET: (u8, u16) = (127, 4_420);
+
+        /// The command of fcntl(2) that sets the flags of a descriptor, here
+        /// to none, so the release that follows inherits it.
+        #[cfg(feature = "update")]
+        pub(super) const F_SETFD: i32 = 2;
+
+        /// The directory of the descriptors of the process, each a link to
+        /// the file it names (proc_pid_fd(5)).
+        pub(super) const DESCRIPTORS: &str = "/proc/self/fd";
+
+        /// The device each drive reads and writes (fuse(4)).
+        pub(super) const DEVICE: &str = "/dev/fuse";
 
         /// The head of the line of the group identities of the process, the
         /// real one first (proc_pid_status(5)).
         pub(super) const GID: &str = "Gid:";
+
+        /// The path the release that follows posts to take the drives of the
+        /// controller before it.
+        pub(super) const HANDOVER: &str = "/v1/hand";
 
         /// The links one walk of a path reads at most, the bound of the
         /// kernel (`MAXSYMLINKS`, path_resolution(7)).
@@ -68,6 +129,13 @@ cfg_select! {
         /// machine links to the mounts of its own controller there.
         pub(super) const LOCAL: SocketAddr =
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
+
+        /// The route of the namespace of each empty disk of the machine,
+        /// NVMe-over-WebSocket, on each HTTP owner that shows the drives.
+        pub(super) const NAMESPACE: &str = "^/v1/namespace$";
+
+        /// The directory of the device nodes, before the name of each disk.
+        pub(super) const NODES: &str = "/dev/";
 
         /// The bytes of the read of `/proc/self/status`, one page, which
         /// holds its `Uid:` and `Gid:` lines.
@@ -93,6 +161,10 @@ cfg_select! {
         /// real one first (proc_pid_status(5)).
         pub(super) const UID: &str = "Uid:";
 
+        /// The device a block drive hands: none, since the release that
+        /// follows binds its target again at the address of its disk.
+        pub(super) const UNHELD: i32 = -1;
+
         /// The directory of the directory of each user, `/run/user`.
         pub(super) const USERS: &str = "/run/user";
     }
@@ -108,13 +180,6 @@ cfg_select! {
 
         /// The mark of a drive letter, the `:` of `D:`.
         pub(super) const COLON: char = ':';
-
-        /// The dash of the UUID form (RFC 9562 clause 4).
-        pub(super) const DASH: char = '-';
-
-        /// The places of the dashes of the UUID form, `8-4-4-4-12` (RFC 9562
-        /// clause 4).
-        pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
 
         /// The letters a drive takes, `D` to `Z`, past the floppy and the
         /// system letters `A` to `C`.

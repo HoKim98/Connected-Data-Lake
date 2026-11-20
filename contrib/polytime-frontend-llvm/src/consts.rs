@@ -292,20 +292,6 @@ pub(crate) const INVERSE_PI: [u64; 4] = [
     0xff28_b1d5_ef5d_e2b0,
 ];
 
-/// The factors of the carry-less folding of CRC-32/ISO-HDLC, reflected, each
-/// `x^k mod P` of the polynomial `P`: the factors that fold the low and the
-/// high 64 bits of a run of 16 bytes onto the next run, the factor of the low
-/// 64 bits that folds 128 bits into 96, the factor of the low 32 bits that
-/// folds 96 bits into 64, and the quotient `x^64 / P` and the polynomial `P`
-/// of the reduction of Barrett from 64 bits to the state.
-pub(crate) const FOLDS: [u64; 5] = [
-    0x1_7519_97d0,
-    0xccaa_009e,
-    0x1_63cd_6124,
-    0x1_f701_1641,
-    0x1_db71_0641,
-];
-
 /// The lanes of each vector of binary32 values over which the vectorizer of
 /// LLVM calls the function of the large arguments of the binary32 sine and
 /// cosine and of the special arguments of the binary32 power.
@@ -373,8 +359,8 @@ pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
 /// the depth of a product of the matrix set and of the `reduce_f64` over the
 /// `zip_f64` of the vector set, `!8`, four steps at once, and of
 /// the short haystacks of `find_substring`, the runs, last runs and pairs of
-/// a dot product or a sum of the matrix set and the bytes of the CRC-32 of
-/// the cipher set past its runs, `!10`, which stay scalar and one step at a
+/// a dot product or a sum of the matrix set, `!10`, which stay scalar and
+/// one step at a
 /// time, and of each loop of a record, `!12`, whose scalar loop behind the
 /// vector loop the vectorizer of LLVM writes stays one step at a time.
 ///
@@ -403,7 +389,8 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// The attributes of every function of the native spelling: each record
 /// stays one function, and the pipeline forms zero calls of the C library
 /// from its loops, and each record of the memory set the native spelling
-/// writes as vector code and of the math set joins every caller, and each
+/// writes as vector code, of the math set and the CRC-32 of the cipher set
+/// joins every caller, and each
 /// record that calls the binary32 exponential, sine, cosine or power and zero
 /// products prefers vectors of 512 bits, and each function of the dot products
 /// of floats over vectors of half a line holds vectors of 256 bits at most;

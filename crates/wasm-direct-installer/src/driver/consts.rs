@@ -1,0 +1,86 @@
+/// The name of the interface of the network of the account, the name the
+/// VPN owner of the controller opens.
+pub(super) const ADAPTER: &str = "Data Pond";
+
+/// The switches of pnputil around the information file of a driver: the
+/// driver joins the driver store and installs on every device it fits.
+pub(super) const ADDING: [&str; 2] = ["/add-driver", "/install"];
+
+/// The arguments of netsh that add the inbound rule of the network of the
+/// account: every program and protocol between addresses of the network on
+/// every profile, the rule the firewall needs to hand the packets the VPN
+/// owner writes into the interface to the programs of the machine.
+pub(super) const ALLOW: [&str; 11] = [
+    "advfirewall",
+    "firewall",
+    "add",
+    "rule",
+    NAME,
+    "dir=in",
+    "action=allow",
+    "protocol=any",
+    "profile=any",
+    "localip=100.64.0.0/10",
+    "remoteip=100.64.0.0/10",
+];
+
+/// The standard handle each program of a driver takes, closed.
+pub(super) const CLOSED: &str = "";
+
+/// The arguments of tapctl that make the interface of the network of the
+/// account: one device of the TAP-Windows6 driver under its name.
+pub(super) const CREATING: [&str; 5] =
+    ["create", "--hwid", HARDWARE, "--name", ADAPTER];
+
+/// The information file of the TAP-Windows6 driver inside the package.
+pub(super) const DRIVER: &str = r"tap\OemVista.inf";
+
+/// The hardware ID of a device of the TAP-Windows6 driver.
+pub(super) const HARDWARE: &str = r"root\tap0901";
+
+/// The exit codes of a program or a Windows Installer package that installs
+/// a driver: success (ERROR_SUCCESS), the driver already in the store with
+/// every device on it (ERROR_NO_MORE_ITEMS, the answer of pnputil in
+/// DataPond-VM) and a restart that ends the installation
+/// (ERROR_SUCCESS_REBOOT_REQUIRED).
+pub(super) const INSTALLED: [i32; 3] = [0, 259, 3010];
+
+/// The name of the inbound rule of the network of the account, one argument
+/// of netsh free of spaces for the quoted process start of wasm-direct-core.
+pub(super) const NAME: &str = "name=DataPond";
+
+/// The program of Windows that sets the rules of its firewall.
+pub(super) const NETSH: &str = r"C:\Windows\System32\netsh.exe";
+
+/// The UTF-16 units of the longest path of a package.
+pub(super) const PATH: usize = 32_768;
+
+/// The program of Windows that adds a driver to the driver store.
+pub(super) const PNPUTIL: &str = r"C:\Windows\System32\pnputil.exe";
+
+/// The replies the worker of the WinFsp install hands back: the one code
+/// its installation ends in.
+pub(super) const REPLIES: i32 = 1;
+
+/// The arguments of netsh that show the inbound rule of the network of the
+/// account, ending in 0 while the rule stands.
+pub(super) const SHOW: [&str; 5] =
+    ["advfirewall", "firewall", "show", "rule", NAME];
+
+/// The program inside the package that makes a device of the TAP-Windows6
+/// driver under a name.
+pub(super) const TAPCTL: &str = "tapctl.exe";
+
+/// The local threads of the pool of the WinFsp install: the one worker the
+/// Windows Installer holds through the installation.
+pub(super) const THREADS: usize = 1;
+
+/// The milliseconds a program that installs a driver takes at most, the
+/// limit of the process wait of wasm-direct-core.
+pub(super) const WAIT: u32 = 120_000;
+
+/// The Windows Installer package of WinFsp inside the package.
+pub(super) const WINFSP: &str = "winfsp.msi";
+
+/// The working directory of each program of a driver.
+pub(super) const WORKING: &str = r"C:\";

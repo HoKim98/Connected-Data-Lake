@@ -1,5 +1,10 @@
 //! Data Pond, the controller of one machine on wasm-direct-core eDMA.
 #![no_std]
+// 교시: "그 어떤 경우에도 내 화면에 터미널 창 따위를 띄우는 일이 없어야 한다.
+// 컨트롤러도 마찬가지로 내 화면에 터미널 따위를 띄우는 일이 없게 하라."
+// The executable of Windows takes the window subsystem, so its start in a
+// desktop session opens zero console windows.
+#![windows_subsystem = "windows"]
 
 extern crate alloc;
 
@@ -7,16 +12,39 @@ use alloc::format;
 
 #[cfg(feature = "account")]
 use wasm_direct_controller::account::Account;
+#[cfg(feature = "desktop")]
+use wasm_direct_controller::desktop::Desktop;
 #[cfg(feature = "filesystem")]
 use wasm_direct_controller::filesystem::Filesystem;
+#[cfg(feature = "import")]
+use wasm_direct_controller::import::Import;
+#[cfg(all(feature = "tray", target_os = "macos"))]
+use wasm_direct_controller::menubar::MenuBar;
 #[cfg(feature = "mount")]
 use wasm_direct_controller::mount::Mount;
+#[cfg(all(feature = "tray", target_os = "linux"))]
+use wasm_direct_controller::notifier::Notifier;
+#[cfg(all(
+    feature = "vpn",
+    any(feature = "desktop", feature = "filesystem"),
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+use wasm_direct_controller::peer::Peer;
 #[cfg(feature = "relay")]
 use wasm_direct_controller::relay::Relay;
 #[cfg(feature = "share")]
 use wasm_direct_controller::share::Share;
 #[cfg(target_os = "linux")]
 use wasm_direct_controller::signal::Signal;
+#[cfg(all(feature = "tray", windows))]
+use wasm_direct_controller::tray::Tray;
+#[cfg(feature = "update")]
+use wasm_direct_controller::update::Update;
+#[cfg(all(
+    feature = "vpn",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+use wasm_direct_controller::vpn::Vpn;
 #[cfg(feature = "workspace")]
 use wasm_direct_controller::workspace::Workspace;
 use wasm_direct_controller::{
@@ -27,15 +55,23 @@ use wasm_direct_controller::{
     http::Http, identity::Identity, stop::Stop, telemetry::Telemetry,
 };
 #[cfg(any(
+    all(feature = "tray", windows),
+    all(feature = "vpn", target_os = "macos"),
     feature = "account",
+    feature = "desktop",
     feature = "mount",
     feature = "share",
+    feature = "update",
     target_os = "linux"
 ))]
 use wasm_direct_core::future::spawn_local;
 #[cfg(feature = "http")]
 use wasm_direct_core::futures::future::OptionFuture;
-use wasm_direct_core::{futures::future::join, result::Result};
+use wasm_direct_core::{
+    clap::ArgMatches, futures::future::join, result::Result,
+};
+#[cfg(all(feature = "tray", target_os = "macos"))]
+use wasm_direct_core::{pipe::TypedTx, thread::pool::ThreadArgs};
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
 // 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
@@ -54,6 +90,10 @@ async fn main() -> Result<()> {
                 _ => command,
             };
             let command = cfg_select! {
+                feature = "desktop" => Desktop::switch(command),
+                _ => command,
+            };
+            let command = cfg_select! {
                 feature = "filesystem" => Filesystem::switch(command),
                 _ => command,
             };
@@ -69,6 +109,21 @@ async fn main() -> Result<()> {
                 feature = "share" => Share::switch(command),
                 _ => command,
             };
+            let command = cfg_select! {
+                feature = "update" => Update::switch(command),
+                _ => command,
+            };
+            let command = cfg_select! {
+                all(
+                    feature = "vpn",
+                    any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "windows"
+                    )
+                ) => Vpn::switch(command),
+                _ => command,
+            };
             cfg_select! {
                 feature = "workspace" => Workspace::switch(command),
                 _ => command,
@@ -76,11 +131,65 @@ async fn main() -> Result<()> {
         },
         _ => ::core::convert::identity,
     };
-    let (args, switches) = Args::parse(extend)?;
+    let (args, switches) = Args::parse(|command| {
+        let command = cfg_select! {
+            all(feature = "tray", target_os = "linux") => {
+                Notifier::switch(command)
+            }
+            all(feature = "tray", target_os = "macos") => {
+                MenuBar::switch(command)
+            }
+            all(feature = "tray", windows) => Tray::switch(command),
+            _ => command,
+        };
+        extend(cfg_select! {
+            feature = "import" => Import::switch(command),
+            _ => command,
+        })
+    })?;
+    // 교시: "HTTP 307 로
+    // https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob 를 실제로
+    // 다운로드하게 하고, 사용자 입장에서의 파일명은
+    // wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의
+    // 파일명을 그대로 사용하게 한다."
+    // The one-shot import ends the process ahead of the settings and the
+    // log of a running controller.
+    cfg_select! {
+        feature = "import" => {
+            if let Some(import) = Import::open(&switches)? {
+                return import.run().await;
+            }
+        }
+        _ => {}
+    }
+    let root = Root::new().await?;
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    // AppKit serves the menu bar on the main thread alone, so the menu bar
+    // takes the main thread and the owners run on a worker.
+    cfg_select! {
+        all(feature = "tray", target_os = "macos") => {
+            if let Some(bar) = MenuBar::open(&switches).await? {
+                let sender = root.sender();
+                return bar.host(sender, worker, (args, switches, root)).await;
+            }
+        }
+        _ => {}
+    }
+    controller(args, switches, root).await
+}
+
+/// The controller of the arguments `args` and `switches` around the root
+/// owner `root`: its settings, its log and the owner of each subsystem
+/// whose switch stands in `switches`, until the root owner ends.
+async fn controller(
+    args: Args,
+    switches: ArgMatches,
+    root: Root,
+) -> Result<()> {
     let settings = Settings::load(&args.settings).await?;
     let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     let ended = async move {
-        let root = Root::new().await?;
         // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
         let signaled = cfg_select! {
             target_os = "linux" => Some(Signal::open().await?).map(|signal| {
@@ -94,19 +203,102 @@ async fn main() -> Result<()> {
                 )>
             }
         };
+        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱
+        // 환경에서는 트레이 아이콘을 가져야 한다."
+        let trayed = cfg_select! {
+            all(feature = "tray", target_os = "linux") => {
+                Notifier::open(&switches).await?.map(|tray| {
+                    let stop = tray.stop();
+                    (stop, spawn_local(tray.run(root.sender())))
+                })
+            }
+            all(feature = "tray", windows) => {
+                Tray::open(&switches).await?.map(|tray| {
+                    let stop = tray.stop();
+                    (stop, spawn_local(tray.run(root.sender())))
+                })
+            }
+            _ => {
+                None::<(
+                    ::core::future::Ready<Result<()>>,
+                    ::core::future::Ready<Result<()>>,
+                )>
+            }
+        };
         let outcome = async {
             cfg_select! {
                 feature = "http" => {
-                    let mut http = Http::bind(&switches).await?;
                     // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
                     let mount = cfg_select! {
                         feature = "mount" => Mount::open(&switches).await?,
                         _ => None::<()>,
                     };
+                    let desktop = cfg_select! {
+                        feature = "desktop" => {
+                            Desktop::open(&switches, tx.detach()).await?
+                        }
+                        _ => None::<()>,
+                    };
+                    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트
+                    // 기능으로 컨트롤러를 무중단 배포하라." and "무중단
+                    // 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+                    // 않게 하는 것을 포함한다."
+                    // The connection made ahead of the bind of the local
+                    // HTTP owner goes to the mount owner on Linux when both
+                    // owners stand, which takes the drives of the controller
+                    // before this one through their hand, and to the update
+                    // owner otherwise, which hands that controller the stop.
+                    let update = cfg_select! {
+                        all(
+                            feature = "mount",
+                            feature = "update",
+                            target_os = "linux"
+                        ) => match (
+                            Update::open(&args, &switches).await?,
+                            &mount,
+                        ) {
+                            (Some(update), Some(mount)) => {
+                                mount.precede().await?;
+                                Some(update)
+                            }
+                            (update, _) => {
+                                let update = update.map(Update::precede);
+                                OptionFuture::from(update).await
+                            }
+                        },
+                        feature = "update" => {
+                            OptionFuture::from(
+                                Update::open(&args, &switches)
+                                    .await?
+                                    .map(Update::precede),
+                            )
+                            .await
+                        }
+                        _ => None::<()>,
+                    };
+                    let mut http = Http::bind(&switches).await?;
                     if let Some(http) = &mut http {
                         Identity::read().await?.register(http);
                         Stop::register(http, root.sender());
-                        Telemetry::register(http);
+                        // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션
+                        // 숫자, 파일시스템 마운트 수 등 수량을 아주 간단히
+                        // 보여주고"
+                        cfg_select! {
+                            feature = "desktop" => match &desktop {
+                                Some(desktop) => Telemetry::register(
+                                    http,
+                                    desktop.sessions(),
+                                ),
+                                None => Telemetry::register(
+                                    http,
+                                    Telemetry::without_desktop(),
+                                ),
+                            },
+                            _ => Telemetry::register(
+                                http,
+                                Telemetry::without_desktop(),
+                            ),
+                        }
                         // 교시: "내가 보는 화면에선 모든 기능이 정상
                         // 작동하고, 모두 즉각 반응하고"
                         cfg_select! {
@@ -136,9 +328,128 @@ async fn main() -> Result<()> {
                     // 등록된다."
                     // 교시: "즉, 하나의 계정이 그 자체로 하나의 클러스터가
                     // 되는 것이다."
+                    // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시
+                    // 홀펀칭해 고성능 VPN 을 뚫어 사용하라고 했다."
+                    // A machine whose kernel opens no interface for this
+                    // controller keeps every other subsystem.
+                    let tunnel = cfg_select! {
+                        all(
+                            feature = "vpn",
+                            any(target_os = "linux", target_os = "macos", target_os = "windows")
+                        ) => Vpn::open(&switches).await.unwrap_or_else(|error| {
+                            ::wasm_direct_core::tracing::warn!(
+                                "failed to open the network of the account: \
+                                 {error}"
+                            );
+                            None
+                        }),
+                        _ => None::<()>,
+                    };
+                    // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가
+                    // 없다면 원격 데스크톱도 없다." and "로컬이든 원격이든
+                    // 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+                    // The HTTP owner of this machine in the network of the
+                    // account serves its remote desktop and its files to the
+                    // controllers of the other machines, and the local HTTP
+                    // owner reaches theirs through it; a machine whose
+                    // interface takes no listener keeps every other
+                    // subsystem.
+                    let peers = cfg_select! {
+                        all(
+                            feature = "vpn",
+                            any(feature = "desktop", feature = "filesystem"),
+                            any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                target_os = "windows"
+                            )
+                        ) => match (&tunnel, &mut http) {
+                            (Some(vpn), Some(http)) => {
+                                match Http::listen(vpn.peers()).await {
+                                    Ok(mut peers) => {
+                                        cfg_select! {
+                                            feature = "desktop" => {
+                                                if let Some(desktop) = &desktop
+                                                {
+                                                    desktop
+                                                        .register(&mut peers);
+                                                    Desktop::reach(
+                                                        http,
+                                                        Vpn::peer,
+                                                    );
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        cfg_select! {
+                                            all(
+                                                feature = "filesystem",
+                                                feature = "mount"
+                                            ) => match &mount {
+                                                Some(mount) => {
+                                                    Filesystem::register(
+                                                        &mut peers,
+                                                        &switches,
+                                                        mount.reach(),
+                                                    )
+                                                }
+                                                None => Filesystem::register(
+                                                    &mut peers,
+                                                    &switches,
+                                                    async |path| Ok(path),
+                                                ),
+                                            },
+                                            feature = "filesystem" => {
+                                                Filesystem::register(
+                                                    &mut peers,
+                                                    &switches,
+                                                    async |path| Ok(path),
+                                                );
+                                            }
+                                            _ => {}
+                                        }
+                                        cfg_select! {
+                                            feature = "mount" => {
+                                                if let Some(mount) = &mount {
+                                                    mount.show(&mut peers);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        vpn.register(&mut peers);
+                                        Peer::reach(http, Vpn::peer);
+                                        Some(peers)
+                                    }
+                                    Err(error) => {
+                                        ::wasm_direct_core::tracing::warn!(
+                                            "failed to listen in the network \
+                                             of the account: {error}"
+                                        );
+                                        None
+                                    }
+                                }
+                            }
+                            _ => None,
+                        },
+                        _ => None::<Http>,
+                    };
                     let workspace = cfg_select! {
                         feature = "workspace" => {
-                            Workspace::open(&switches).await?
+                            Workspace::open(
+                                &switches,
+                                cfg_select! {
+                                    all(
+                                        feature = "vpn",
+                                        any(
+                                            target_os = "linux",
+                                            target_os = "macos",
+                                            target_os = "windows"
+                                        )
+                                    ) => tunnel.as_ref().map(Vpn::accounts),
+                                    _ => None,
+                                },
+                            )
+                            .await?
                         }
                         _ => None::<()>,
                     };
@@ -187,6 +498,69 @@ async fn main() -> Result<()> {
                             )>
                         }
                     };
+                    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한
+                    // UX 가 없어야 한다."
+                    // The mount owner hands each change of the drives of
+                    // this machine to the workspace owner, when both stand.
+                    cfg_select! {
+                        feature = "mount" => {
+                            let drives = cfg_select! {
+                                feature = "workspace" => {
+                                    workspace.as_ref().map(Workspace::drives)
+                                }
+                                _ => {
+                                    None::<
+                                        fn()
+                                            -> ::core::future::Ready<Result<()>>,
+                                    >
+                                }
+                            };
+                        }
+                        _ => {}
+                    }
+                    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고,
+                    // 모두 즉각 반응하고"
+                    // The VPN and desktop owners hand each change of their
+                    // counts to the workspace owner, when both stand.
+                    cfg_select! {
+                        all(
+                            feature = "vpn",
+                            any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                target_os = "windows"
+                            )
+                        ) => {
+                            let pairs = cfg_select! {
+                                feature = "workspace" => {
+                                    workspace.as_ref().map(Workspace::change)
+                                }
+                                _ => {
+                                    None::<
+                                        fn()
+                                            -> ::core::future::Ready<Result<()>>,
+                                    >
+                                }
+                            };
+                        }
+                        _ => {}
+                    }
+                    cfg_select! {
+                        feature = "desktop" => {
+                            let viewers = cfg_select! {
+                                feature = "workspace" => {
+                                    workspace.as_ref().map(Workspace::change)
+                                }
+                                _ => {
+                                    None::<
+                                        fn()
+                                            -> ::core::future::Ready<Result<()>>,
+                                    >
+                                }
+                            };
+                        }
+                        _ => {}
+                    }
                     let workspaced = cfg_select! {
                         feature = "workspace" => workspace.map(|workspace| {
                             if let Some(http) = &mut http {
@@ -198,6 +572,30 @@ async fn main() -> Result<()> {
                             (stop, spawn_local(run))
                         }),
                         _ => workspace.map(|()| {
+                            (
+                                ::core::future::ready(Ok(())),
+                                ::core::future::ready(Ok(())),
+                            )
+                        }),
+                    };
+                    let tunneled = cfg_select! {
+                        all(
+                            feature = "vpn",
+                            any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                target_os = "windows"
+                            )
+                        ) => tunnel.map(|vpn| {
+                            if let Some(http) = &mut http {
+                                vpn.register(http);
+                            }
+                            let stop = vpn.stop();
+                            let account = settings.account.clone();
+                            let run = vpn.run(account, root.sender(), pairs);
+                            (stop, spawn_local(run))
+                        }),
+                        _ => tunnel.map(|()| {
                             (
                                 ::core::future::ready(Ok(())),
                                 ::core::future::ready(Ok(())),
@@ -237,15 +635,48 @@ async fn main() -> Result<()> {
                             )>
                         }
                     };
+                    // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는
+                    // 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
+                    let updated = cfg_select! {
+                        feature = "update" => update.map(|update| {
+                            let stop = update.stop();
+                            (stop, spawn_local(update.run(root.sender())))
+                        }),
+                        _ => update.map(|()| {
+                            (
+                                ::core::future::ready(Ok(())),
+                                ::core::future::ready(Ok(())),
+                            )
+                        }),
+                    };
                     let mounted = cfg_select! {
                         feature = "mount" => mount.map(|mount| {
                             if let Some(http) = &mut http {
-                                mount.register(http);
+                                mount.register(http, root.sender());
                             }
                             let stop = mount.stop();
-                            (stop, spawn_local(mount.run(root.sender())))
+                            let run = mount.run(root.sender(), drives);
+                            (stop, spawn_local(run))
                         }),
                         _ => mount.map(|()| {
+                            (
+                                ::core::future::ready(Ok(())),
+                                ::core::future::ready(Ok(())),
+                            )
+                        }),
+                    };
+                    // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든
+                    // 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을
+                    // 원칙으로 한다."
+                    let shown = cfg_select! {
+                        feature = "desktop" => desktop.map(|desktop| {
+                            if let Some(http) = &mut http {
+                                desktop.register(http);
+                            }
+                            let stop = desktop.stop();
+                            (stop, spawn_local(desktop.run(viewers)))
+                        }),
+                        _ => desktop.map(|()| {
                             (
                                 ::core::future::ready(Ok(())),
                                 ::core::future::ready(Ok(())),
@@ -255,6 +686,9 @@ async fn main() -> Result<()> {
                     let stop = http.as_ref().map(Http::stop);
                     let served = http.map(|http| http.run(root.sender()));
                     let served = OptionFuture::from(served);
+                    let peered = peers.as_ref().map(Http::stop);
+                    let reached = peers.map(|peers| peers.run(root.sender()));
+                    let reached = OptionFuture::from(reached);
                     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
                     // The first stop of the local HTTP owner closes its
                     // listening socket, so the subsystem owners end with
@@ -271,16 +705,31 @@ async fn main() -> Result<()> {
                             Some(stop) => outcome.and(stop.send(None).await),
                             None => outcome,
                         };
+                        let outcome = match &peered {
+                            Some(stop) => outcome.and(stop.send(None).await),
+                            None => outcome,
+                        };
                         let (drives, mounted) = mounted.unzip();
+                        // The workspace owner ends ahead of the relay owner:
+                        // its stop answers each held request, so the answer
+                        // task of a stream of the relay that carries one
+                        // reads its whole answer and the session ends.
                         let ended = async {
                             let ended = end(owned).await;
+                            let ended = ended.and(end(workspaced).await);
                             let ended = ended.and(end(relayed).await);
                             let ended = ended.and(end(shared).await);
-                            ended.and(end(workspaced).await)
+                            let ended = ended.and(end(updated).await);
+                            let ended = ended.and(end(shown).await);
+                            ended.and(end(tunneled).await)
                         };
                         let drives = OptionFuture::from(drives);
                         let (ended, drives) = join(ended, drives).await;
                         let ended = match &stop {
+                            Some(stop) => ended.and(stop.send(None).await),
+                            None => ended,
+                        };
+                        let ended = match &peered {
                             Some(stop) => ended.and(stop.send(None).await),
                             None => ended,
                         };
@@ -290,8 +739,11 @@ async fn main() -> Result<()> {
                         };
                         outcome.and(ended).and(mounted.unwrap_or(Ok(())))
                     };
-                    let (outcome, served) = join(rooted, served).await;
-                    outcome.and(served.unwrap_or(Ok(())))
+                    let served = join(served, reached);
+                    let (outcome, (served, reached)) =
+                        join(rooted, served).await;
+                    let outcome = outcome.and(served.unwrap_or(Ok(())));
+                    outcome.and(reached.unwrap_or(Ok(())))
                 }
                 _ => {
                     drop(switches);
@@ -300,6 +752,7 @@ async fn main() -> Result<()> {
             }
         };
         let outcome = outcome.await.and(end(signaled).await);
+        let outcome = outcome.and(end(trayed).await);
         let outcome = outcome.and(root.close().await);
         if let Err(error) = &outcome {
             tx.send(format!("{error}")).await?;
@@ -310,6 +763,25 @@ async fn main() -> Result<()> {
     let (outcome, logged) = join(ended, log.run()).await;
     logged?;
     outcome
+}
+
+/// What the worker of the controller takes beside the menu bar of the main
+/// thread: the arguments, the switches and the root owner of the controller.
+#[cfg(all(feature = "tray", target_os = "macos"))]
+type Hosted = (Args, ArgMatches, Root);
+
+// 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
+/// The worker of the controller beside the menu bar of the main thread:
+/// runs the controller of the arguments it takes, hands its outcome back
+/// and then ends the menu bar.
+#[cfg(all(feature = "tray", target_os = "macos"))]
+async fn worker(
+    hosted: ThreadArgs<(Hosted, TypedTx<Result<()>>)>,
+) -> Result<()> {
+    let ((args, switches, root), ends) = hosted.signal.next().await?;
+    let ended = controller(args, switches, root).await;
+    let sent = ends.send(ended).await.and(ends.close().await);
+    sent.and(MenuBar::stop().await)
 }
 
 // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."

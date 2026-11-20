@@ -36,11 +36,26 @@ impl Response {
         authorities: &[Vec<u8>],
         request: HttpRequest<'_>,
     ) -> Result<Self> {
+        let decoder = ResponseDecoder::new();
+        Self::fetch_into(address, authorities, request, decoder).await
+    }
+
+    // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
+    // 버전을 확인해 무중단 롤아웃을 한다."
+    /// `fetch` into `decoder`, so the caller names the body capacity of the
+    /// response through `ResponseDecoder::with_body_capacity` of
+    /// wasm-direct-http, as the update owner of the controller does for the
+    /// bytes of a release; a body past that capacity answers invalid data.
+    pub async fn fetch_into(
+        address: SocketAddr,
+        authorities: &[Vec<u8>],
+        request: HttpRequest<'_>,
+        mut decoder: ResponseDecoder,
+    ) -> Result<Self> {
         let host = request.host;
         let bytes = wire::encode(request)?;
         let mut client = Client::connect(address, host, authorities).await?;
         client.send(&bytes).await?;
-        let mut decoder = ResponseDecoder::new();
         let closed = loop {
             match client.recv().await? {
                 Some(bytes) if decoder.push(&bytes)? => break false,
@@ -85,7 +100,7 @@ mod cases {
         futures::future::join,
         result::Result,
     };
-    use wasm_direct_http::wire::HttpRequest;
+    use wasm_direct_http::wire::{HttpRequest, ResponseDecoder};
 
     use crate::{record::Record, schedule::Schedule};
 
@@ -338,31 +353,48 @@ mod cases {
             let sent = b"PATCH /apis/a HTTP/1.1\r\nHost: relay.example\r\n\
                 Connection: close\r\nContent-Length: 2\r\n\
                 Authorization: Bearer a\r\n\r\n{}";
-            let exchanges: [(&[&[u8]], Answer); 5] = [
+            let whole = ResponseDecoder::new;
+            let two = || ResponseDecoder::with_body_capacity(2);
+            let exchanges: [(&[&[u8]], _, Answer); 6] = [
                 (
                     &[b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", b"abc"],
+                    whole(),
                     Ok((200, b"abc")),
                 ),
                 (
                     &[b"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\
                         \r\n3\r\nabc\r\n0\r\n\r\n"],
+                    whole(),
                     Ok((201, b"abc")),
                 ),
                 (
                     &[b"HTTP/1.1 404 Not Found\r\n\r\nab", b"c"],
+                    whole(),
                     Ok((404, b"abc")),
                 ),
                 (
                     &[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nabc"],
+                    whole(),
                     Err(ErrorKind::InvalidData),
                 ),
                 (
                     &[b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab"],
+                    whole(),
                     Err(ErrorKind::UnexpectedEof),
                 ),
+                (
+                    &[b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n", b"abc"],
+                    two(),
+                    Err(ErrorKind::InvalidData),
+                ),
             ];
-            for (answers, answer) in exchanges {
-                let client = Response::fetch(address, &authorities, request());
+            for (answers, decoder, answer) in exchanges {
+                let client = Response::fetch_into(
+                    address,
+                    &authorities,
+                    request(),
+                    decoder,
+                );
                 let server = async {
                     let own = socket::accept(listener).await.unwrap();
                     let own = own.into_raw_fd();

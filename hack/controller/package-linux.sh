@@ -114,8 +114,23 @@ if [ -n "$CDL_RUNTIME" ]; then
 fi
 install -m 644 "$CDL_DIRECTORY/../../LICENSE" \
     "$CDL_PAYLOAD/usr/share/doc/wasm-direct-controller/copyright"
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+# The tray item names the icon data-pond of the hicolor theme, the logo of
+# the Windows tray at each size of that theme.
+for CDL_SIZE in 16 24 32 48 64 96 256; do
+    CDL_ICONS=$CDL_PAYLOAD/usr/share/icons/hicolor/${CDL_SIZE}x$CDL_SIZE/apps
+    mkdir -p "$CDL_ICONS"
+    install -m 644 "$CDL_DIRECTORY/../../deploy/controller/windows/msix/Logo44.targetsize-$CDL_SIZE.png" \
+        "$CDL_ICONS/data-pond.png"
+done
 install -m 644 "$CDL_ASSETS/wasm-direct-controller.service" \
     "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+# 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고, 예외는 없다."
+# The block drive of an empty disk connects the NVMe host of the kernel
+# through /dev/nvme-fabrics, the device of the module nvme-fabrics, which
+# modules-load.d(5) loads at each boot through this one line.
+mkdir -p "$CDL_PAYLOAD/usr/lib/modules-load.d"
+printf 'nvme-fabrics\n' > "$CDL_PAYLOAD/usr/lib/modules-load.d/wasm-direct-controller.conf"
 if [ "$CDL_FORMAT" = deb ]; then
     mkdir -p "$CDL_PAYLOAD/etc/init.d"
     install -m 755 "$CDL_DIRECTORY/debian/init" \

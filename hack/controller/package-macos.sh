@@ -19,7 +19,6 @@ fail() {
 }
 
 CDL_BIN=
-CDL_CONFIG=
 CDL_RUNTIME=
 CDL_GSTREAMER_RUNTIME=
 CDL_OUT=
@@ -33,7 +32,6 @@ while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || fail "Missing value: $1"
     case "$1" in
         --bin) CDL_BIN=$2 ;;
-        --configuration) CDL_CONFIG=$2 ;;
         --runtime-root) CDL_RUNTIME=$2 ;;
         --gstreamer-runtime) CDL_GSTREAMER_RUNTIME=$2 ;;
         --out) CDL_OUT=$2 ;;
@@ -66,7 +64,6 @@ CDL_SIGNING_KEYCHAIN=${WASM_DIRECT_MACOS_SIGNING_KEYCHAIN:-}
 security unlock-keychain -p "${WASM_DIRECT_MACOS_SIGNING_PASSWORD:-}" "$CDL_SIGNING_KEYCHAIN"
 
 [ -d "$CDL_BIN" ] || fail 'A native macOS binary directory is required.'
-[ -s "$CDL_CONFIG" ] || fail 'A public macOS configuration file is required.'
 [ -s "$CDL_GSTREAMER_RUNTIME" ] || fail 'The complete official GStreamer runtime package is required.'
 [ -n "$CDL_OUT" ] || fail 'An output directory is required.'
 case "$CDL_ARCH" in x86_64|aarch64) ;; *) fail 'Invalid macOS architecture.' ;; esac
@@ -91,7 +88,7 @@ CDL_DRIVERS=
 
 # 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
 # The driver catalog holds one JSON row per line, written by printf.
-for CDL_KIND in wasm-direct-controller wasm-direct-controller-engine wasm-direct-fs-driver wasm-direct-nvme-driver; do
+for CDL_KIND in wasm-direct-controller; do
     [ -x "$CDL_BIN/$CDL_KIND" ] || fail "Missing native executable: $CDL_KIND"
     # One signing identity gives every released binary one designated
     # requirement, so the macOS privacy grants follow each rollout.
@@ -115,24 +112,10 @@ printf '[\n%s\n]\n' "$CDL_DRIVERS" > "$CDL_MANIFEST"
 security find-certificate -a -Z -p "$CDL_SIGNING_KEYCHAIN" |
     sed -n "/^SHA-1 hash: $CDL_SIGNING_IDENTITY\$/,/^-----END CERTIFICATE-----\$/{/^SHA-1 hash: /d;p;}" \
     > "$CDL_ROOT/bin/code-signing.pem"
-[ -s "$CDL_ROOT/bin/code-signing.pem" ] || fail "WASM_DIRECT_MACOS_SIGNING_IDENTITY must name the SHA-1 hash of the code signing certificate."
-# 교시: "최대 로그 파일 수인 5개 등 일체 설정값은 JSON 단일 파일에서
-# 수정가능하고, 다음 컨트롤러 시작 시 반영된다."
-# The public configuration object, compact or one member per line, gains
-# the installation fields and the driver rows.
-CDL_PUBLIC=$(sed -e 's/^[[:space:]]*//' -e 's/^\("[^"]*"\): /\1:/' "$CDL_CONFIG" \
-    | tr -d '\r\n' | sed -e 's/[[:space:]]*}[[:space:]]*$//')
-case "$CDL_PUBLIC" in
-    '{"'*) ;;
-    *) fail 'The public configuration must be one JSON object.' ;;
-esac
-printf '%s,"dataRoot":"%s","controllerInstallation":{"name":"%s","state":"%s","bin":"%s","subsystems":[%s]},"drivers":[%s]}\n' \
-    "$CDL_PUBLIC" '/Library/Application Support/Data Pond/data' wasm-direct-controller \
-    '/Library/Application Support/Data Pond' '/Library/Application Support/Data Pond/bin' \
-    '"accounts","lifecycle","inventory","filesystem","desktop","vpn","relay"' \
-    "$(printf '%s' "$CDL_DRIVERS" | tr -d '\n')" > "$CDL_ROOT/controller.json"
-chmod 600 "$CDL_ROOT/controller.json"
+[ -s "$CDL_ROOT/bin/code-signing.pem" ] || fail "WASM_DIRECT_MACOS_SIGNING_IDENTITY must name the SHA-1 of the code signing certificate."
 install -m 644 "$CDL_DIRECTORY/../../LICENSE" "$CDL_ROOT/licenses/LICENSE"
+# The menu bar of the controller reads its icon beside the executable.
+install -m 644 "$CDL_DIRECTORY/../../deploy/controller/windows/msix/Logo44.targetsize-48.png" "$CDL_ROOT/bin/data-pond.png"
 if [ -n "$CDL_RUNTIME" ]; then
     [ -d "$CDL_RUNTIME/lib" ] || fail 'The selected native library directory is missing.'
     cp -a "$CDL_RUNTIME/lib" "$CDL_ROOT/lib"

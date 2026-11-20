@@ -12,9 +12,6 @@ CDL_IDENTIFIER=$(/usr/libexec/PlistBuddy -c 'Print :Label' "$CDL_PLIST")
 case "$CDL_IDENTIFIER" in
     ''|.*|*[!a-zA-Z0-9.-]*) printf '%s\n' 'Invalid launch daemon identifier.' >&2; exit 1 ;;
 esac
-"$CDL_ROOT/bin/wasm-direct-controller" package-configure \
-    --template "$CDL_ROOT/bin/configuration.json" \
-    --destination "$CDL_ROOT/controller.json"
 /bin/launchctl enable "system/$CDL_IDENTIFIER"
 if ! /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
     /bin/launchctl bootstrap system "$CDL_PLIST"

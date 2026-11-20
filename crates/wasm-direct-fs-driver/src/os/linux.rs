@@ -16,11 +16,13 @@ use core::ffi::{c_char, c_int, c_ulong, c_void};
 // work that mounts: its builtins are clock, epipe, fs, fs_stream, pipe,
 // process, process_pipe, socket, socket_stream, stdio and time, and the names
 // mount, umount and fuse answer zero lines in its source. Its process route
-// starts mount(8) without the descriptor, since the spawn of wasm-direct-core
-// hands a child its three standard streams alone, and `mount -i -t fuse -o
-// fd=3,rootmode=40000,user_id=0,group_id=0` beside a closed descriptor 3
-// answers "wrong fs type, bad option, bad superblock" (status 32) on this
-// host; fusermount3 hands the descriptor it opens back
+// starts mount(8) without the descriptor, since every open of
+// wasm-direct-core carries `O_CLOEXEC` (edma/io_uring/fs.rs:103) and the
+// clear of that flag takes fcntl(2), one more os item beside one process
+// start of about 1.3 ms against the one call of mount(2), and `mount -i -t
+// fuse -o fd=3,rootmode=40000,user_id=0,group_id=0` beside a closed
+// descriptor 3 answers "wrong fs type, bad option, bad superblock" (status
+// 32) on this host; fusermount3 hands the descriptor it opens back
 // over a unix socket as SCM_RIGHTS, which no socket work of wasm-direct-core
 // receives. The same holds for the unmount at the stop: umount2(2) with
 // `MNT_FORCE` and `MNT_DETACH` aborts the session of the drive and detaches

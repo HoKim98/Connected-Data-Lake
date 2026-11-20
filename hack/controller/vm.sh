@@ -188,10 +188,21 @@ if [ "$CDL_HTTP_PORT" != 0 ]; then
     [ "$CDL_HTTP_PORT" -ge 1024 ] && [ "$CDL_HTTP_PORT" -le 65535 ] || fail 'Invalid HTTP port.'
     CDL_NETWORK="$CDL_NETWORK,hostfwd=tcp:127.0.0.1:$CDL_HTTP_PORT-:17832"
 fi
+# 교시: "데몬셋 배포 환경에서는 비어있는 디스크에 대한 NVMe-over-WebSocket
+# 검증을 수행해야 한다"
+# The VM carries one empty NVMe disk of 1 GiB, a whole namespace of a PCIe
+# controller with zero partitions and a fixed UUID, the identity a disk of a
+# DaemonSet node carries from its firmware, which the block drive of the
+# controller reaches at the same resource across starts, on slot 0x10 of the
+# bus so every other device keeps its slot and each interface its name.
+[ -e "$CDL_ROOT/empty-nvme.img" ] || truncate -s 1G "$CDL_ROOT/empty-nvme.img"
 "$CDL_QEMU" -name data-pond-ubuntu "$@" \
     -cpu "$CDL_CPU" -smp 4 -m 4096 \
     -drive "file=$CDL_ROOT/guest.qcow2,format=qcow2,if=virtio" \
     -drive "file=$CDL_ROOT/seed.iso,format=raw,if=virtio,readonly=on" \
+    -drive "file=$CDL_ROOT/empty-nvme.img,format=raw,if=none,id=empty" \
+    -device nvme,id=nvme-empty,serial=cdl-empty,addr=0x10 \
+    -device nvme-ns,bus=nvme-empty,drive=empty,nsid=1,uuid=7c3d5e2a-91b4-4f60-8a1e-2b9d4c6f0e15 \
     -netdev "$CDL_NETWORK" \
     -device virtio-net-pci,netdev=network \
     -netdev "$CDL_LAN" \

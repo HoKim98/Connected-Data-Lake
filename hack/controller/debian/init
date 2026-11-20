@@ -20,10 +20,11 @@ CDL_DAEMON=/opt/wasm-direct/bin/wasm-direct-controller
 CDL_STATE=/var/lib/wasm-direct-controller
 # 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 # 무중단 배포하라."
-# The successor resident runs from its release path beside the packaged
-# one; each path names its own executable.
-CDL_SUCCESSORS=$CDL_STATE/runtime/drivers/wasm-direct-controller
-CDL_SUPERVISOR=/run/wasm-direct-controller/supervisor.pid
+# Each resident writes its process ID into the PID file that PIDFILE names,
+# the file of the systemd unit, so start-stop-daemon reads the resident that
+# serves from that file alone for status and stop, the release that follows
+# an update from its own file included.
+PIDFILE=/run/wasm-direct-controller/controller.pid
 PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
 LD_LIBRARY_PATH=/opt/wasm-direct/lib
@@ -34,19 +35,16 @@ GST_DEBUG_NO_COLOR=1
 ORC_CODE=backup
 export PATH GST_PLUGIN_PATH LD_LIBRARY_PATH
 export GST_REGISTRY_DISABLE GST_REGISTRY_UPDATE GST_REGISTRY_FORK
-export GST_DEBUG_NO_COLOR ORC_CODE
+export GST_DEBUG_NO_COLOR ORC_CODE PIDFILE
 
 cdl_running() {
-    for CDL_EXECUTABLE in "$CDL_DAEMON" "$CDL_SUCCESSORS"/*/wasm-direct-controller; do
-        [ -e "$CDL_EXECUTABLE" ] && start-stop-daemon --status --exec "$CDL_EXECUTABLE" && return 0
-    done
-    return 3
+    start-stop-daemon --status --pidfile "$PIDFILE"
 }
 
 case "${1-}" in
     start)
         install -d -m 700 "$CDL_STATE"
-        install -d -m 755 "${CDL_SUPERVISOR%/*}"
+        install -d -m 755 "${PIDFILE%/*}"
         # 교시: "컨트롤러가 무제한의 모든 권한을 가지고 있다."
         # Every owner task holds its pipe2 queues, as the systemd unit's
         # LimitNOFILE grants.
@@ -55,34 +53,17 @@ case "${1-}" in
         # 설치 과정이 일절 없어야 한다."
         # The controller writes its own log file and outlives the terminal
         # that ran the installer.
-        start-stop-daemon --start --quiet --oknodo --background \
-            --make-pidfile --pidfile "$CDL_SUPERVISOR" --output /dev/null \
-            --startas /bin/sh -- /etc/init.d/wasm-direct-controller supervise
-        ;;
-    supervise)
         # 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야 한다.
         # 물론 난 정식 설치법만 따를 것이다."
-        # The Restart=on-failure form of the systemd unit: a resident that
-        # fails starts again after 3 seconds, and the successor resident it
-        # starts keeps the service while it runs.
-        while :; do
-            CDL_STATUS=0
-            "$CDL_DAEMON" --http --account --filesystem --mount --relay \
-                --share --workspace || CDL_STATUS=$?
-            while cdl_running; do
-                sleep 3
-            done
-            [ "$CDL_STATUS" -ne 0 ] || exit 0
-            sleep 3
-        done
+        # --startas leaves the match to the PID file alone.
+        start-stop-daemon --start --quiet --oknodo --background \
+            --make-pidfile --pidfile "$PIDFILE" --output /dev/null \
+            --startas "$CDL_DAEMON" -- --http --account --desktop --filesystem \
+            --mount --relay --share --update --vpn --workspace
         ;;
     stop)
         start-stop-daemon --stop --quiet --oknodo --remove-pidfile \
-            --pidfile "$CDL_SUPERVISOR"
-        for CDL_EXECUTABLE in "$CDL_DAEMON" "$CDL_SUCCESSORS"/*/wasm-direct-controller; do
-            [ ! -e "$CDL_EXECUTABLE" ] || start-stop-daemon --stop --quiet --oknodo \
-                --retry TERM/30/KILL/5 --exec "$CDL_EXECUTABLE"
-        done
+            --retry TERM/30/KILL/5 --pidfile "$PIDFILE"
         ;;
     status)
         cdl_running

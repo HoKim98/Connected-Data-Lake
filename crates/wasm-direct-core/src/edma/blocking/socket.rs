@@ -389,6 +389,23 @@ impl SocketAddr {
     }
 }
 
+/// Answers the raw form of the IPv4 address a receive wrote into `from`.
+#[inline]
+pub(crate) fn raw_sockaddr(from: &::libc::sockaddr_in) -> net::RawSocketAddr {
+    net::RawSocketAddr::from(net::SocketAddr {
+        version: net::IpVersion::V4,
+        reserved: 0,
+        addr: net::SocketAddrIn {
+            v4: net::SocketAddrV4 {
+                addr: net::Ipv4Addr {
+                    octats: from.sin_addr.s_addr.to_ne_bytes(),
+                },
+                port: u16::from_be(from.sin_port),
+            },
+        },
+    })
+}
+
 #[::wasm_direct_bindgen::attribute_blocking]
 impl crate::builtins::socket::Socket for super::Blocking {
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
@@ -877,6 +894,55 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .total_bytes(count)
             .repeat(handle)
             .await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
+    async unsafe fn recv_from_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        addr: *mut c_void,
+    ) -> Result<u64> {
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(dst, count)? };
+        let addr_len = size_of::<net::RawSocketAddr>().to_u64();
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(addr, addr_len)? };
+
+        let fd = crate::fd::validate(src)?;
+        let from_len = socket_len(size_of::<::libc::sockaddr_in>())?;
+        // SAFETY: A zeroed `sockaddr_in` is a valid value
+        let mut from: ::libc::sockaddr_in = unsafe { mem::zeroed() };
+        let from_ptr = ptr::from_mut(&mut from).cast::<::libc::sockaddr>();
+        let handle = move |state: &super::io::AsyncPipeState| {
+            let buf = unsafe { dst.byte_add(state.done()) };
+            let count = state.remaining();
+            let flags = consts::MSG_DONTWAIT;
+            let mut len = from_len;
+            // SAFETY: Valid parameters
+            unsafe {
+                ::libc::recvfrom(fd, buf, count, flags, from_ptr, &mut len)
+            }
+        };
+        let read = super::io::AsyncPipeBuilder::default()
+            .nonblock(true)
+            .readiness(fd, consts::POLLIN)
+            .total_bytes(count)
+            .repeat(handle)
+            .await?;
+
+        // SAFETY: `addr` names a mapped slot of a raw socket address
+        unsafe {
+            addr.cast::<net::RawSocketAddr>()
+                .write_unaligned(raw_sockaddr(&from));
+        }
+        Ok(read)
     }
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(

@@ -43,8 +43,9 @@ mod cases {
         runtime.block_on(async {
             let form = concat!(
                 r#"{"cpuCount":4294967295,"desktopSessions":0,"disks":["#,
-                r#"{"availableBytes":1,"mountPoint":"/","name":"a","#,
-                r#""totalBytes":2},{"availableBytes":3,"mountPoint":"D:\\","#,
+                r#"{"availableBytes":1,"id":"a","mountPoint":"/","name":"a","#,
+                r#""totalBytes":2},{"availableBytes":3,"id":"b","#,
+                r#""mountPoint":"D:\\","#,
                 r#""name":"b","totalBytes":4}],"sampledAt":-1,"#,
                 r#""totalMemoryBytes":18446744073709551615}"#,
             );

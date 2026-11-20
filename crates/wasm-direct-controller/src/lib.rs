@@ -11,6 +11,10 @@ pub mod account;
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다. std::env
 // 사용을 원천금지한다."
 pub mod args;
+// 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도
+// 없다."
+#[cfg(feature = "desktop")]
+pub mod desktop;
 // 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
 // 서브시스템이기도 하다." and "파일시스템 탭의 루트 디렉토리 화면도 일반
 // 디렉토리처럼 구성해야 한다."
@@ -24,14 +28,48 @@ pub mod http;
 // 머신별 고유값이어야 한다."
 #[cfg(feature = "http")]
 pub mod identity;
+// 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob
+// 를 실제로 다운로드하게 하고, 사용자 입장에서의 파일명은
+// wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의 파일명을
+// 그대로 사용하게 한다."
+#[cfg(feature = "import")]
+pub mod import;
 // 교시: "로그 파일은 실행 시 1개가 자동 생성되며, 생애주기와 함께해야 하며,
 // plain 으로 저장해야 하고, 용량이 MiB 로 가는 일이 없어야 하며, 오류 등 중요
 // 진단 정보만 포함해야 한다."
 pub mod log;
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
+// 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
+// 순서대로 두어야 한다."
+#[cfg(all(feature = "tray", target_os = "macos"))]
+pub mod menubar;
 // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라. 마운트 드라이버는
 // NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고, 예외는 없다."
 #[cfg(feature = "mount")]
 pub mod mount;
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
+// 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
+// 순서대로 두어야 한다."
+#[cfg(all(feature = "tray", target_os = "linux"))]
+pub mod notifier;
+// 교시: "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
+// 그 "반드시" 사용해야 하는 근거를 명확히 입증한 다음 src/os/<platform>.rs
+// 에서 근거 주석과 함께 정의되어야 한다. os mod 는 일반 mod 가 아니고 "os
+// mod" 라는 별도의 원칙을 가진다."
+#[cfg(any(
+    all(feature = "desktop", any(target_os = "macos", windows)),
+    all(feature = "tray", any(target_os = "macos", windows)),
+    feature = "update",
+    feature = "vpn"
+))]
+mod os;
+// 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야
+// 한다."
+#[cfg(all(
+    feature = "vpn",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub mod peer;
 // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다."
 #[cfg(feature = "relay")]
 pub mod relay;
@@ -57,6 +95,19 @@ pub mod stop;
 // 등 수량을 아주 간단히 보여주고"
 #[cfg(feature = "http")]
 pub mod telemetry;
+#[cfg(all(feature = "tray", windows))]
+pub mod tray;
+// 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
+// 버전을 확인해 무중단 롤아웃을 한다."
+#[cfg(feature = "update")]
+pub mod update;
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
+// 을 뚫어 사용하라고 했다."
+#[cfg(all(
+    feature = "vpn",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+pub mod vpn;
 // 교시: "즉, 하나의 계정이 그 자체로 하나의 클러스터가 되는 것이다."
 #[cfg(feature = "workspace")]
 pub mod workspace;

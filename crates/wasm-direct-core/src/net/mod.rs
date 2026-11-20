@@ -99,6 +99,23 @@ const impl From<RawSocketAddr> for SocketAddr {
     }
 }
 
+const impl From<SocketAddr> for ::core::net::SocketAddr {
+    #[inline]
+    fn from(value: SocketAddr) -> Self {
+        match value.version {
+            IpVersion::V4 => {
+                // SAFETY: The version names the field
+                let sa = unsafe { value.addr.v4 };
+                let [a, b, c, d] = sa.addr.octats;
+                Self::V4(::core::net::SocketAddrV4::new(
+                    ::core::net::Ipv4Addr::new(a, b, c, d),
+                    sa.port,
+                ))
+            }
+        }
+    }
+}
+
 #[cfg(feature = "runtime")]
 const impl crate::runtime::KnownType for SocketAddr {
     const GENERIC: crate::runtime::GenericType =

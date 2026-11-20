@@ -1,5 +1,12 @@
 //! The volumes of the machine and their space.
 
+/// The dash between the groups of digits of a UUID, a GUID or a serial.
+pub(super) const DASH: char = '-';
+
+/// The places of the dashes of the UUID form, `8-4-4-4-12` (RFC 9562
+/// clause 4).
+pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
+
 cfg_select! {
     target_os = "linux" => {
         /// The word of the free bytes in blocks for a caller, `f_bavail` of
@@ -9,9 +16,6 @@ cfg_select! {
         /// The word of the blocks of the file system, `f_blocks` of `struct
         /// statfs`.
         pub(super) const BLOCKS: usize = 2;
-
-        /// The dash between the groups of digits of a UUID or a serial.
-        pub(super) const DASH: char = '-';
 
         /// The directory of the devices, before the name of each device.
         pub(super) const DEVICE: &str = "/dev/";
@@ -112,9 +116,6 @@ cfg_select! {
     }
     windows => {
         use core::ops::{Range, RangeInclusive};
-
-        /// The dash between the groups of digits of a GUID.
-        pub(super) const DASH: char = '-';
 
         /// `DRIVE_FIXED` of winbase.h: a drive of a fixed disk.
         pub(super) const FIXED: u32 = 3;

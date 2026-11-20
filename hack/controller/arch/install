@@ -11,8 +11,18 @@ post_install() {
     # /run/user/<uid> (user) 등에서 적절한 하위 디렉토리 구성을 하여
     # 마운트하라."
     # A controller of a user mounts its drives through mount(2), which
-    # asks CAP_SYS_ADMIN of the binary.
-    setcap cap_sys_admin+ep /opt/wasm-direct/bin/wasm-direct-controller || return 1
+    # asks CAP_SYS_ADMIN of the binary, and opens the network of the
+    # account through /dev/net/tun, which asks CAP_NET_ADMIN.
+    setcap cap_net_admin,cap_sys_admin+ep /opt/wasm-direct/bin/wasm-direct-controller || return 1
+    # 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만
+    # 허용하고, 예외는 없다."
+    # The block drive of an empty disk connects the NVMe host of the kernel
+    # through /dev/nvme-fabrics, the device of the module nvme-fabrics, which
+    # modules-load.d(5) loads at each boot and this hook loads for the boot
+    # at hand where the machine holds the modules of its kernel.
+    if [ -e "/lib/modules/$(uname -r)/modules.dep" ]; then
+        modprobe nvme-fabrics || return 1
+    fi
     systemctl enable wasm-direct-controller.service >/dev/null || return 1
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || return 1

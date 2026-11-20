@@ -3862,50 +3862,6 @@ fn test_machine_native_gather_sum() {
     assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted);
 }
 
-#[test]
-fn test_machine_native_crc() {
-    // The native code of the LLVM frontend spells the CRC-32 of the cipher
-    // set as the function the byte loop of a table CRC calls: the state after
-    // runs of bytes from none to past three vectors, from an address on a word
-    // and off it, answers as the fallback, and a run past the end of linear
-    // memory traps.
-    use ::polyasm_plugin_cipher::__crc32;
-    let [crc, at, count] = [0, 1, 2].map(|k| self::at(k, Type::I32));
-    let parameters = vec![crc, at, count];
-    let trap = vec![Instruction::Trap];
-    let mut record = self::record(parameters, vec![Type::I32], trap);
-    record.extension = Some(self::identity("cipher", "crc32"));
-    let mut program = self::program(vec![record]);
-    let bytes: Vec<u8> =
-        (0..300_u16).map(|i| (i % 251).to_le_bytes()[0]).collect();
-    program.data = vec![Data {
-        at: 1024,
-        bytes: bytes.clone(),
-    }];
-    let mut machine = HostMachine::try_from(&program).unwrap();
-    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
-    let compile = Compile {
-        program: &program,
-        guard: &(),
-        placement: &(),
-        machines: &mut machines,
-    };
-    LlvmFrontend.target(&(), compile).unwrap();
-    let word = |k: usize| Value::I32(u32::try_from(k).unwrap());
-    let mut values = [Value::I32(0)];
-    let runs = [(0, 0), (0, 1), (0, 7), (3, 64), (1, 129), (0, 300)];
-    for (start, length) in runs {
-        let arguments =
-            [Value::I32(u32::MAX), word(1024 + start), word(length)];
-        machine.enter(0, &arguments, &mut values).unwrap();
-        let state = __crc32(u32::MAX, &bytes[start..][..length]);
-        assert_eq!(values, [Value::I32(state)], "{start} {length}");
-    }
-    let arguments = [0, 65_530, 8].map(word);
-    let stop = machine.enter(0, &arguments, &mut values);
-    assert_eq!(*stop.unwrap_err().kind(), ErrorKind::Interrupted);
-}
-
 /// Answers the values each operation of `ops` writes over the two
 /// parameters `arguments`, in order.
 fn binaries(

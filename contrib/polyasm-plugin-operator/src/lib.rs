@@ -188,6 +188,13 @@ fn each<T: Copy>(
                 *y = each(a, b, c);
             }
         }
+        (1.., 1, 1, 1, ..) => {
+            let (y, b, c) = (&mut y[..count], &b[..count], &c[..count]);
+            let a = a.chunks(at).map(|chunk| chunk[0]);
+            for (((y, a), &b), &c) in y.iter_mut().zip(a).zip(b).zip(c) {
+                *y = each(a, b, c);
+            }
+        }
         (1.., 1.., 1.., 1.., ..) => {
             let y = y.iter_mut().step_by(yt).take(count);
             let a = a.iter().step_by(at).zip(b.iter().step_by(bt));

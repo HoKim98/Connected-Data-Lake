@@ -90,9 +90,60 @@ controller of the account, sorted by name and laid out from the left over
 the whole width, each with the symbol of its platform, its name, its
 platform and architecture, its cores and memory, and each volume with a
 meter of its used bytes and its free and total bytes; a stopped controller
-shows faded, and the page reads the workspace again 5 s after each answer,
-so every change reaches the screen without a refresh of the user. When the
-local controller answers nothing, the page takes the release origin from
+shows faded. While the page shows, it holds one request
+`GET /v1/workspace?after=<generation>`, which the controller answers only
+when the generation of its workspace moves (a sign-in, a change of the drives
+of its machine, or `POST /v1/workspace`, the notice another controller of the
+account hands it at its own sign-in or change of drives), so every change reaches the
+screen without a refresh of the user and the page holds zero timers at rest;
+a hidden page holds none and asks at once when it shows again, and a request
+that fails asks again once after 1 s. The card
+of the machine of the local controller, the one whose identity equals the
+`id` of `GET <controllerUrl>/v1/info`, gives each volume `Open`, which lists
+it in the files section below the cards through `GET /v1/files?path=`, each
+directory opening its own listing and each file saved from `GET
+/v1/files/content?path=`, and `Mount`, which mounts it through `POST
+/v1/mounts?resource=<id>` of the `id` of its telemetry disk and shows
+`Mounted`, `Unsupported` for the 501 of a platform without its drive (macOS),
+or the status of the answer, and each empty disk, a telemetry disk at an
+empty mount point, shows its name with `Mount` alone, which mounts it as the
+block device of an NVMe controller of the host; it lists the drives of `GET
+/v1/mounts` with their target and state and the count of `GET
+/v1/vpn/pairs`, each from an answer of 200 alone, so a controller without its
+`mount` or `vpn` switch shows its card without them. Every other card the
+local controller reaches gives each
+volume `Open` too, which lists that machine in the same files section through
+`GET <controllerUrl>/v1/peers/<key>/v1/files?path=` and saves each file from
+`GET <controllerUrl>/v1/peers/<key>/v1/files/content?path=`, and lists the
+drives and the count of VPN pairs of that machine through `GET
+<controllerUrl>/v1/peers/<key>/v1/mounts` and `GET
+<controllerUrl>/v1/peers/<key>/v1/vpn/pairs`, the local
+controller asking the controller of the key in the network of the account.
+Beside
+the cards, the tab `User settings` (`#settings`) shows the account the
+controller stands registered to (`GET <controllerUrl>/v1/account`) and the
+third-party account management systems of the operator (`GET
+/v1/account/providers`), each with its issuer, its client and a `Share`
+button that asks `POST /v1/account/providers/share` for its anonymous link
+and shows it, and a form that registers one more OpenID Connect provider
+through `POST /v1/account/providers`. An address with `?invite=<key>` reads
+the link at `<anonymousLinkOrigin>/v1/links/<key>` and the OpenID Connect
+discovery of its provider and moves the browser to the sign-in window of
+that provider through the authorization code flow with PKCE (`S256`) and
+`<consoleOrigin>/auth/callback` as its redirection, which the guest answers
+with `303` to the page under the same query,
+whatever the local controller; back at the console with its `code`, the
+page exchanges it at the token endpoint of the provider and registers the
+claims of the ID token with the local controller through `POST
+/v1/account`. When the local controller answers nothing at that return,
+the page asks the relay on its own origin for the keys of the account
+(`GET /remote` under `Authorization: Bearer <iss>#<sub>`, the token the
+relay owner of each controller registers under) and shows the dashboard
+and the tab `User settings` of the first key whose `GET
+/remote/<key>/v1/workspace` answers, under the same token; the relay
+answers no cross-origin request, and the routes of the console host carry
+`/remote` to it. When the local controller answers nothing otherwise, or no
+key answers, the page takes the release origin from
 `releaseManifest`, finds the platform of the
 browser (Linux where the browser names none), and shows the introduction of
 Data Pond with the installation of the controller: the symbol of the

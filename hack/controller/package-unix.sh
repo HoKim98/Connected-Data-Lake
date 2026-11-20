@@ -305,16 +305,8 @@ EOF
         [ -s "$CDL_GSTREAMER_RUNTIME" ] || fail 'The complete official GStreamer runtime package is required.'
         [ "$CDL_EXECUTABLE" = 'Library/Application Support/Data Pond/bin/wasm-direct-controller' ] \
             || fail 'The macOS executable must use the Data Pond application support directory.'
-        [ -s "$CDL_ROOT/Library/Application Support/Data Pond/controller.json" ] \
-            || fail 'The macOS controller configuration is required.'
-        [ "$(wc -c < "$CDL_ROOT/Library/Application Support/Data Pond/controller.json")" -le 4096 ] \
-            || fail 'The installed configuration exceeds 4 KiB.'
         CDL_MACOS_ASSETS=$CDL_DIRECTORY/../../deploy/controller/macos
         mkdir -p "$CDL_ROOT/Library/LaunchDaemons" "$CDL_STAGE/scripts"
-        # 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
-        # The package template stays separate from the resident's configuration.
-        mv "$CDL_ROOT/Library/Application Support/Data Pond/controller.json" \
-            "$CDL_ROOT/Library/Application Support/Data Pond/bin/configuration.json"
         sed "s/@IDENTIFIER@/$CDL_MACOS_IDENTIFIER/g" \
             "$CDL_MACOS_ASSETS/launchd.plist" \
             > "$CDL_ROOT/Library/LaunchDaemons/DataPond.plist"

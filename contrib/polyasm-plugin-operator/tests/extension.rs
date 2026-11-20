@@ -97,3 +97,38 @@ fn test_operator_rounding() {
     __fma_f64(1, [0, 0, 0, 0], &[a], &[a], &[c], &mut y);
     assert_eq!(y[0], f64::EPSILON * 67_108_864.0 + f64::EPSILON / 4.0);
 }
+
+/// Runs `addcmul` over 21 elements of each element type: dense,
+/// broadcast, and over a first operand of stride 2 beside dense ones.
+macro_rules! strides {
+    ($($ty:ident),+) => {
+        #[test]
+        fn test_operator_strides() {
+            $(
+                let level = |i: usize| {
+                    <$ty>::from(u8::try_from(i).unwrap_or_default())
+                };
+                let a: [$ty; 42] = ::core::array::from_fn(level);
+                let (b, c) = ([level(2); 21], [level(1); 21]);
+                let mut y = [<$ty>::default(); 21];
+                let each = |step: usize| -> [$ty; 21] {
+                    ::core::array::from_fn(|i| level(1) + level(step * i))
+                };
+                ::polyasm_plugin_operator::${concat(__addcmul_, $ty)}(
+                    level(3), 21, [1, 1, 1, 1], &a, &b, &c, &mut y,
+                );
+                assert_eq!(y, each(6));
+                ::polyasm_plugin_operator::${concat(__addcmul_, $ty)}(
+                    level(3), 21, [1, 0, 0, 1], &a, &b, &c, &mut y,
+                );
+                assert_eq!(y, each(6));
+                ::polyasm_plugin_operator::${concat(__addcmul_, $ty)}(
+                    level(3), 21, [2, 1, 1, 1], &a, &b, &c, &mut y,
+                );
+                assert_eq!(y, each(12));
+            )+
+        }
+    };
+}
+
+strides!(f32, f64);

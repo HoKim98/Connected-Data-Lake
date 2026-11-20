@@ -3,7 +3,10 @@
 mod consts;
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use core::net::{SocketAddr, SocketAddrV4};
+use core::{
+    mem,
+    net::{SocketAddr, SocketAddrV4},
+};
 
 use wasm_direct_console::user::User;
 use wasm_direct_core::{
@@ -18,8 +21,9 @@ use wasm_direct_core::{
     result::Result,
 };
 use wasm_direct_dns::resolver::Resolver;
-use wasm_direct_http::wire::ResponseDecoder;
+use wasm_direct_http::wire::{HttpRequest, ResponseDecoder};
 use wasm_direct_tls::{
+    response::Response,
     trust::Trust,
     wss::{Wss, receiver::Receiver, sender::Sender},
 };
@@ -68,7 +72,10 @@ struct Pending {
 /// A stream of the relay tunnel on its local connection.
 struct Stream {
     credits: usize,
-    fd: RawFd,
+    /// The local connection while it takes the request; `None` once a send
+    /// to it failed, the local HTTP owner having answered and closed ahead
+    /// of the rest of the body.
+    fd: Option<RawFd>,
     pending: Option<Pending>,
 }
 
@@ -95,11 +102,11 @@ struct Stream {
 /// failed session, a task of its own too, so every eDMA work of the relay
 /// runs to its completion. A new sign-in ends the session of the account at
 /// hand through its closing frame and opens the session of the new account,
-/// and leaves on the pipe of the owner that follows the account, when one
-/// does. The switch `--relay` turns it on; between the heartbeats of the
-/// relay it waits on its pipes, so the scheduler gives it zero CPU, and its
-/// stop on the pipe of the owner ends the session at hand through its
-/// closing frame and then the owner.
+/// which leaves on the pipe of the owner that follows the account, when one
+/// does, once its first session stands. The switch `--relay` turns it on;
+/// between the heartbeats of the relay it waits on its pipes, so the scheduler
+/// gives it zero CPU, and its stop on the pipe of the owner ends the session at
+/// hand through its closing frame and then the owner.
 pub struct Relay {
     accounts: TypedPipe2<User>,
     follower: Option<TypedTx<User, RawFd>>,
@@ -120,7 +127,7 @@ impl Relay {
     /// eDMA work each when the switch stands in `switches`, else answers
     /// `None`; each new account of its pipe also leaves on `follower`, the
     /// sending end of the pipe of the owner that follows the account, when
-    /// given.
+    /// given, once the first session of that account stands.
     pub async fn open(
         switches: &ArgMatches,
         follower: Option<TypedTx<User, RawFd>>,
@@ -164,9 +171,8 @@ impl Relay {
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
         let accounts = self.accounts.rx.detach();
-        let follower = self.follower.as_ref().map(TypedTx::detach);
         let tx = self.queue.tx.detach();
-        let followed = spawn_local(Self::follow(accounts, follower, tx));
+        let followed = spawn_local(Self::follow(accounts, tx));
         let outcome = self.serve(account).await;
         if outcome.is_err() {
             root.send(outcome).await?;
@@ -185,21 +191,31 @@ impl Relay {
     /// account at hand: a session the relay closes opens again at once, a
     /// failed one after `RETRY` or the next account, a new account ends the
     /// session at hand and opens its own, and the stop ends the session at
-    /// hand and answers the outcome of its end.
+    /// hand and answers the outcome of its end. The first session that
+    /// stands for each account, the one of the start included, hands that
+    /// account to the follower, so the follower learns that the relay
+    /// lists this controller under it; a session that opens again hands
+    /// nothing.
     async fn serve(&self, account: Option<User>) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
         let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         let queue = &self.queue;
+        let mut hand = true;
         let mut user = match account {
             Some(user) => Some(user),
-            None => Self::wait(&queue.rx, None).await?,
+            None => Self::wait(&queue.rx, None, &mut hand).await?,
         };
         let mut stopped = false;
         while let Some(at) = user {
             let carried = async {
                 let wss = Self::connect(&resolver, &trust, key, &at).await?;
+                if mem::take(&mut hand)
+                    && let Some(follower) = &self.follower
+                {
+                    follower.send(at.clone()).await?;
+                }
                 Self::carry(wss, LOCAL, queue, &mut stopped).await
             };
             let carried = carried.await;
@@ -207,32 +223,30 @@ impl Relay {
                 return carried.map(drop);
             }
             user = match carried {
-                Ok(Some(next)) => Some(next),
+                Ok(Some(next)) => {
+                    hand = true;
+                    Some(next)
+                }
                 Ok(None) => Some(at),
                 Err(error) => {
                     ::wasm_direct_core::tracing::warn!(
                         "the relay session of {key} ended: {error}"
                     );
                     spawn_local(Self::retry(queue.tx.detach()));
-                    Self::wait(&queue.rx, Some(at)).await?
+                    Self::wait(&queue.rx, Some(at), &mut hand).await?
                 }
             };
         }
         Ok(())
     }
 
-    /// Hands each account of `accounts` to `follower`, when given, and to
-    /// the relay owner through `tx`, until the owning sending end of the
-    /// accounts closes.
+    /// Hands each account of `accounts` to the relay owner through `tx`,
+    /// until the owning sending end of the accounts closes.
     async fn follow(
         accounts: TypedRx<User, RawFd>,
-        follower: Option<TypedTx<User, RawFd>>,
         tx: TypedTx<Message, RawFd>,
     ) -> Result<()> {
         while let Ok(user) = accounts.next().await {
-            if let Some(follower) = &follower {
-                follower.send(user.clone()).await?;
-            }
             tx.send(Message::Account(user)).await?;
         }
         Ok(())
@@ -244,16 +258,20 @@ impl Relay {
         tx.send(Message::Retry).await
     }
 
-    /// Waits on the eDMA recv of `rx` for the next account, or for the end
-    /// of the wait of `RETRY` when `user` stands, and answers that account;
-    /// the stop answers `None`.
+    /// Waits on the eDMA recv of `rx` for the next account, which sets
+    /// `hand`, or for the end of the wait of `RETRY` when `user` stands,
+    /// and answers that account; the stop answers `None`.
     async fn wait(
         rx: &TypedRx<Message>,
         mut user: Option<User>,
+        hand: &mut bool,
     ) -> Result<Option<User>> {
         loop {
             match rx.next().await? {
-                Message::Account(next) => return Ok(Some(next)),
+                Message::Account(next) => {
+                    *hand = true;
+                    return Ok(Some(next));
+                }
                 Message::Retry => {
                     if let Some(user) = user.take() {
                         return Ok(Some(user));
@@ -269,6 +287,31 @@ impl Relay {
     /// the issuer and the subject of its sign-in.
     pub fn token(user: &User) -> String {
         format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub)
+    }
+
+    /// Asks the relay for `path` through `method` with `body` under the
+    /// token of `user` over one TLS connection to the first address the
+    /// name of the relay resolves to.
+    pub async fn fetch(
+        resolver: &Resolver,
+        trust: &Trust,
+        user: &User,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<Response> {
+        let addresses = resolver.resolve(RELAY).await?;
+        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        let token = Self::token(user);
+        let request = HttpRequest {
+            method,
+            host: RELAY,
+            path,
+            headers: &[(AUTHORIZATION, &token)],
+            body,
+        };
+        Response::fetch(address, trust, request).await
     }
 
     /// Registers the controller under the token of `user` and the key `key`
@@ -356,8 +399,11 @@ impl Relay {
     /// The owner of a session: waits on the eDMA recv of `rx` for each
     /// message and sends what it calls for through `sender`. `OPEN` connects
     /// a stream to the local HTTP owner at `local`, sends it the head and
-    /// spawns the task of its answer; `DATA` sends the chunk to the local
-    /// connection and grants its credit back; `CLOSE` drops the stream;
+    /// spawns the task of its answer, and a stream whose connection or head
+    /// fails leaves at once as `CLOSE`; `DATA` sends the chunk to the local
+    /// connection while it takes the request and grants its credit back, so
+    /// the fault of one stream leaves the session and every other stream
+    /// serving; `CLOSE` drops the stream;
     /// `CREDIT` sends the chunk that waited for it or keeps the credit; the
     /// heartbeat and the other packets pass. Each answer chunk leaves as
     /// `DATA` within the credits of its stream, and the end of an answer
@@ -417,12 +463,20 @@ impl Relay {
                         let id = u64::from_le_bytes(*id);
                         match kind {
                             OPEN => {
-                                let fd = socket::connect_tcp(local).await?;
-                                socket::send_exact(payload, fd.as_raw_fd())
-                                    .await?;
+                                let opened = async {
+                                    let fd = socket::connect_tcp(local).await?;
+                                    let raw = fd.as_raw_fd();
+                                    socket::send_exact(payload, raw).await?;
+                                    Result::Ok(fd)
+                                };
+                                let Ok(fd) = opened.await else {
+                                    let close = packet(CLOSE, id, &[]);
+                                    sender.send(&close).await?;
+                                    continue;
+                                };
                                 let stream = Stream {
                                     credits: CHUNKS,
-                                    fd: fd.as_raw_fd(),
+                                    fd: Some(fd.as_raw_fd()),
                                     pending: None,
                                 };
                                 streams.insert(id, stream);
@@ -430,9 +484,14 @@ impl Relay {
                                 spawn_local(Self::answer(id, fd, tx));
                             }
                             DATA => {
-                                if let Some(stream) = streams.get(&id) {
-                                    socket::send_exact(payload, stream.fd)
-                                        .await?;
+                                if let Some(stream) = streams.get_mut(&id) {
+                                    if let Some(fd) = stream.fd
+                                        && socket::send_exact(payload, fd)
+                                            .await
+                                            .is_err()
+                                    {
+                                        stream.fd = None;
+                                    }
                                     sender
                                         .send(&packet(CREDIT, id, &[]))
                                         .await?;
@@ -676,6 +735,87 @@ mod cases {
             };
             let both = join(serving, fetch);
             let relayed = Relay::session(wss, local, both).await;
+            let (served, answer) = relayed.unwrap();
+            served.unwrap();
+            let answer = answer.unwrap();
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.body, body);
+        })
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// The registration of the release that follows takes the streams of
+    /// the relay from the registration before it: a second registration
+    /// under the key and the token of the first, made while the first
+    /// session stands (the release that follows registers ahead of its stop
+    /// of the controller before it), then the end of the first session
+    /// through its closing frame, and then `GET /remote/<key>/v1/info` at
+    /// the relay answers 200 with the identity the local HTTP owner of the
+    /// case serves behind the second session.
+    #[test]
+    fn registration_handed_to_the_release_that_follows() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let key = identity.info().id.clone();
+            let body = identity.info().to_json_bytes().await.unwrap();
+            let resolver = Resolver::open().await.unwrap();
+            let trust = Trust::open().await.unwrap();
+            let mut run = 0_u64.to_ne_bytes();
+            builtins::clock::fill_random(&mut run).await.unwrap();
+            let run = u64::from_ne_bytes(run);
+            let user = User {
+                email: None,
+                issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                name: None,
+                sub: format!("relay-handover-{key}-{run:016x}"),
+                username: None,
+            };
+            let router = StaticHttpRouter::<()>::default();
+            let local = SocketAddr::from(([127, 0, 0, 1], 17_333));
+            let mut server = HttpServer::bind_with_router(local, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static("^/v1/info$");
+            let served = body.clone();
+            server.register((), route, move || {
+                let body = served.clone();
+                Some(move |handle: HttpHandle| {
+                    let body = body.clone();
+                    async move { Http::ok(handle).await?.body(body).await }
+                })
+            });
+            let before = Relay::connect(&resolver, &trust, &key, &user).await;
+            let before = before.unwrap();
+            let after = Relay::connect(&resolver, &trust, &key, &user).await;
+            let after = after.unwrap();
+            let ended = Relay::session(before, local, async {}).await;
+            ended.unwrap();
+            let serving = async {
+                let fd = server.accept().await?.unwrap();
+                server.handle_raw_many(fd.as_raw_fd()).await;
+                fd.close().await?;
+                server.close().await
+            };
+            let fetch = async {
+                let addresses = resolver.resolve(RELAY).await?;
+                let address = SocketAddrV4::new(addresses[0], PORT);
+                let path = format!("/remote/{key}/v1/info");
+                let token = Relay::token(&user);
+                let request = HttpRequest {
+                    method: "GET",
+                    host: RELAY,
+                    path: &path,
+                    headers: &[("authorization", &token)],
+                    body: &[],
+                };
+                let address = SocketAddr::V4(address);
+                Response::fetch(address, &trust, request).await
+            };
+            let both = join(serving, fetch);
+            let relayed = Relay::session(after, local, both).await;
             let (served, answer) = relayed.unwrap();
             served.unwrap();
             let answer = answer.unwrap();

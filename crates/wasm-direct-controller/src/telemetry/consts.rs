@@ -10,6 +10,6 @@ pub(super) const JSON: &str = "application/json";
 /// The route of the telemetry on the local HTTP owner.
 pub(super) const ROUTE: &str = "^/v1/telemetry$";
 
-/// The remote desktop sessions the machine serves in a build that holds the
-/// local HTTP owner alone.
+/// The remote desktop sessions of a controller without its remote desktop
+/// owner.
 pub(super) const SESSIONS: u32 = 0;

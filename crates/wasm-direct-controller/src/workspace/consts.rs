@@ -37,6 +37,9 @@ pub(super) const OK: u16 = 200;
 /// The port of HTTPS (RFC 9110 clause 4.2.2).
 pub(super) const PORT: u16 = 443;
 
+/// The method of the notice of a change to another controller.
+pub(super) const POST: &str = "POST";
+
 /// The requests the pipe of the workspace owner holds at once (the worker
 /// pipe of wasm-direct-core `thread::pool` holds 64 signals).
 pub(super) const QUEUE: i32 = 64;
@@ -53,3 +56,7 @@ pub(super) const ROUTE: &str = "^/v1/workspace$";
 
 /// The route of the telemetry of a controller on its local HTTP owner.
 pub(super) const TELEMETRY: &str = "/v1/telemetry";
+
+/// The route of the workspace of a controller on its local HTTP owner, the
+/// one the notice of a change takes.
+pub(super) const WORKSPACE: &str = "/v1/workspace";

@@ -680,6 +680,7 @@ pub fn map_ternary(
 /// each holds `encoding` over at most one axis at a stride of zero or more,
 /// one element or the count of `y`, and `y` overlaps none of `a`, `b` and
 /// `c`.
+#[inline(always)]
 fn strided(
     [a, b, c, y]: [&View; 4],
     encoding: u64,
@@ -722,6 +723,7 @@ fn strided(
 ///
 /// Each view holds `count` elements of `T` at its stride, `y` for writing,
 /// and `y` overlaps none of `a`, `b` and `c`.
+#[inline(always)]
 unsafe fn typed<T: Ternary>(
     op: u64,
     value: T,

@@ -1,27 +1,31 @@
-#!/bin/sh
+#!/sbin/openrc-run
 # Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
 # 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
 
-if ! command -v default_start >/dev/null 2>&1; then
-    exec /sbin/openrc-run "$0" "$@"
-fi
-
+# 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+# 무중단 배포하라."
+# Each resident writes its process ID into the PID file of the service, the
+# file of the systemd unit, so start-stop-daemon reads the resident that
+# serves from that file for status and stop, the release that follows an
+# update included.
 name="Data Pond controller"
 command=/opt/wasm-direct/bin/wasm-direct-controller
-command_args="--http --account --filesystem --mount --relay --share --workspace"
-supervisor=supervise-daemon
-respawn_delay=3
-export PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
-export LD_LIBRARY_PATH=/opt/wasm-direct/lib
-export GST_REGISTRY_DISABLE=yes
-export GST_REGISTRY_UPDATE=no
-export GST_REGISTRY_FORK=no
-export GST_DEBUG_NO_COLOR=1
-export ORC_CODE=backup
+command_args="--http --account --desktop --filesystem --mount --relay --share --update --vpn --workspace"
+command_background=yes
+pidfile=/run/wasm-direct-controller/controller.pid
+retry=TERM/30/KILL/5
+start_stop_daemon_args="--env PIDFILE=$pidfile
+    --env PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    --env GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
+    --env LD_LIBRARY_PATH=/opt/wasm-direct/lib
+    --env GST_REGISTRY_DISABLE=yes
+    --env GST_REGISTRY_UPDATE=no
+    --env GST_REGISTRY_FORK=no
+    --env GST_DEBUG_NO_COLOR=1
+    --env ORC_CODE=backup"
 
 depend() {
     need net
@@ -29,4 +33,13 @@ depend() {
 
 start_pre() {
     checkpath -d -m 0700 -o root:root /var/lib/wasm-direct-controller
+    checkpath -d -m 0755 -o root:root "${pidfile%/*}"
+}
+
+# The release that follows an update runs from its own file, so the stop
+# names the resident by the PID file alone.
+stop() {
+    ebegin "Stopping $name"
+    start-stop-daemon --stop --retry "$retry" --pidfile "$pidfile"
+    eend $?
 }

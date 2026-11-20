@@ -10,14 +10,17 @@
     <key>ProgramArguments</key>
     <array>
         <string>/Library/Application Support/Data Pond/bin/wasm-direct-controller</string>
-        <string>--subsystem</string>
         <!-- 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다." -->
-        <string>accounts,lifecycle,inventory,filesystem,desktop,vpn,relay</string>
-        <string>--config</string>
-        <string>/Library/Application Support/Data Pond/controller.json</string>
-        <string>--state</string>
-        <string>/Library/Application Support/Data Pond</string>
-        <string>daemon</string>
+        <string>--http</string>
+        <string>--account</string>
+        <string>--desktop</string>
+        <string>--filesystem</string>
+        <string>--mount</string>
+        <string>--relay</string>
+        <string>--share</string>
+        <string>--update</string>
+        <string>--vpn</string>
+        <string>--workspace</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>

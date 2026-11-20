@@ -75,8 +75,10 @@ members = [
     "contrib/polyverse-window",
     "contrib/staging-mem2reg",
     "contrib/staging/wasm-direct-capacity",
+    "contrib/staging/wasm-direct-dbus",
     "contrib/staging/wasm-direct-dns",
     "contrib/staging/wasm-direct-host",
+    "contrib/staging/wasm-direct-nvme-target",
     "contrib/staging/wasm-direct-static",
     "contrib/staging/wasm-direct-tun",
     "contrib/transcriber-rt",
@@ -184,6 +186,7 @@ wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-capacity = { path = "contrib/staging/wasm-direct-capacity" }
 wasm-direct-console = { path = "crates/wasm-direct-console" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
+wasm-direct-dbus = { path = "contrib/staging/wasm-direct-dbus" }
 wasm-direct-dns = { path = "contrib/staging/wasm-direct-dns" }
 wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
@@ -193,6 +196,7 @@ wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-host = { path = "contrib/staging/wasm-direct-host" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
+wasm-direct-nvme-target = { path = "contrib/staging/wasm-direct-nvme-target" }
 wasm-direct-raft = { path = "crates/wasm-direct-raft", default-features = false }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
 wasm-direct-shard = { path = "crates/wasm-direct-shard", default-features = false }

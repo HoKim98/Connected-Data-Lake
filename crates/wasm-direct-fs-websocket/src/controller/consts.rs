@@ -133,6 +133,10 @@ cfg_select! {
         /// parents of a command path splits on.
         pub(super) const SEPARATOR: u8 = b'/';
 
+        /// The user of the superuser, whom chmod(2) and chown(2) admit on
+        /// every entry.
+        pub(super) const SUPERUSER: u32 = 0;
+
         /// The flags of the open(2) of the parent directories of a command
         /// path: Linux opens each parent `O_PATH | O_DIRECTORY | O_NOFOLLOW |
         /// O_CLOEXEC` through openat(2), and macOS opens the whole prefix at

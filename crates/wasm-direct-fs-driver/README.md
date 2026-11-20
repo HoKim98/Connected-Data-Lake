@@ -17,10 +17,27 @@ completion, and it answers the kernel.
 
 - `Link` holds one connection to a controller, upgraded to a WebSocket at
   `GET /v1/mount` (RFC 6455 clause 4.1). `Link::ask` sends one command as one
-  binary message through `WebSocketFrame` of wasm-direct-http and reads the
-  binary message that answers it, its length in 7, 16 or 64 bits (RFC 6455
-  clause 5.2). The closing frame of a stopping controller answers
-  `ConnectionAborted`. A handshake that fails after the connect answers once
+  binary message through `Link::send`, `WebSocketFrame` of wasm-direct-http,
+  and reads the binary message that answers it into a cleared buffer through
+  `Link::receive`, which appends that message to a buffer the caller keeps
+  (the block drive keeps the C2H header of its NVMe host answer there and
+  sends its command from behind that header), its length in 7, 16 or
+  64 bits (RFC 6455 clause 5.2), its payload through the eDMA `recv` on first
+  progress at most 131,072 bytes a read, so the answer grows by the bytes that
+  arrive. The
+  closing frame of a stopping controller answers
+  `ConnectionAborted`, and so does a payload cut short by the end of the
+  connection. `Link::open_at(address, route)` opens the WebSocket at
+  `route`, such as `/v1/namespace?resource=<UUID>` of NVMe-over-WebSocket,
+  and `Link::open` opens it at `/v1/mount` of FS-over-WebSocket through it;
+  a route without its leading slash or with a byte outside visible ASCII
+  answers `InvalidInput` ahead of the connect, so every header of the
+  request stays the one the link writes. Each open reads the first 12
+  bytes of the answer, the
+  version and the status of its status line (RFC 9112 clause 4), and the
+  rest of the 101 only after `HTTP/1.1 101`, so a controller that keeps its
+  connection after a 404 answers `InvalidData` at once. A handshake that
+  fails after the connect answers once
   the connection closes. `Link::close` sends the closing frame that
   `WebSocketHandle::close` of wasm-direct-http sends (RFC 6455 clause
   5.5.1), reads the closing answer of the controller, and closes the
@@ -34,11 +51,14 @@ completion, and it answers the kernel.
   declines answers after the device and the link close. `Fuse::serve` reads
   each request of the kernel through one eDMA read of /dev/fuse and answers
   it through one eDMA write: `LOOKUP`, `GETATTR` and `SETATTR` through `STAT`
-  (and `RESIZE` for a new size and `TIMES` for a new modification time, so
+  (and `RESIZE` for a new size, `TIMES` for a new modification time,
+  `OWNER` for a new user or group and `MODE` for new rights, so chmod and
+  chown land on the volume entry and
   touch, cp -a, rsync -a, gio copy and tar keep their times, a symbolic link
   its own time), `LINK` through `LINK`, `SYMLINK` through `SYMLINK` and
   `READLINK` through `READLINK`, so ln -s, readlink and tar x make and read
-  their links and `STAT` answers each link itself, `MKNOD` through `NODE`,
+  their links (a target beyond 4,095 bytes answering its first bytes, as
+  readlink(2) fills its buffer) and `STAT` answers each link itself, `MKNOD` through `NODE`,
   so mkfifo, tar x and the bind of a server make their FIFOs and sockets, every
   attribute naming every permission bit, so each user runs each file and a
   chmod reads every right, `MKDIR` through `DIRECTORY`, `CREATE` (each of
@@ -60,6 +80,17 @@ completion, and it answers the kernel.
   (umount2(2) with `MNT_FORCE` and `MNT_DETACH`), so the pending read of
   /dev/fuse answers also while a process holds a file or its working
   directory there, and `serve` closes the device and the link.
+  `Fuse::hand(hand)` serves the way `serve` does until `hand` completes,
+  then asks the lookup of `.wasm-direct-fs-driver-hand` under its mount
+  point in a work of its own through `spawn_local` of wasm-direct-core, so
+  its read in flight takes a request at once, answers that request, closes
+  the link and answers the open device beside the JSON of its mount point
+  and nodes (the serde JSON of wasm-direct-core), with zero requests read
+  and unanswered; `Fuse::adopt(device, state, link)` serves that device in
+  the owner that follows through its own link, the kernel holding every
+  request that came between the two owners in its queue, so a drive passes
+  to the release that follows with zero unmount, the zero-downtime update
+  order of the controller.
 - `WinFsp` is the drive on Windows, the Windows twin of `Fuse`: the volume
   of the disk device of the WinFsp kernel driver. `WinFsp::open` names the
   device of the newest side-by-side install (`WinFsp.Disk+<identity>`, the
@@ -158,9 +189,14 @@ among them.
 
 ## Case run
 
-- `link::cases::messages_of_every_length`: messages of 5, 300 and 66,000
-  bytes come back whole through each length form, and the closing frame
+- `link::cases::messages_of_every_length`: messages of 5, 300, 66,000 and
+  300,000 bytes come back whole through each length form, the last across
+  three reads of `CHUNK`, and the closing frame
   answers `ConnectionAborted`.
+- `link::cases::answers_outside_a_mount`: a 404 on a connection the
+  controller keeps answers `InvalidData`, and a final binary head of ten
+  bytes that carries three before the end of the connection answers
+  `ConnectionAborted`.
 - `fuse::cases::a_drive_over_its_link`, run as root since it mounts: under
   the mount point a directory and a file come to be, four bytes splice into
   the file and back out of it through `copy_piped` of wasm-direct-core, a
@@ -171,6 +207,12 @@ among them.
   FUSE file polls the file on the submitting thread first (`FUSE_POLL`), and
   the rename and the listing of the io_uring kind run on that thread, so the
   drive answers those to a user process of its own in the run of `Mount`.
+- `fuse::cases::a_drive_handed_to_another_owner`, run as root: a directory
+  comes to be under the mount point, `hand` answers the device and the
+  state once it answered the request its own lookup woke, `adopt` serves
+  that device through a second link, a directory inside the first comes to
+  be at the resource through the node the kernel kept, both leave, and the
+  unmount ends the drive with zero mounts left.
 - `winfsp::cases::volume_of_the_disk_device`, run in DataPond-VM: the
   parameters name their size first and the serial and the name of the file
   system at their offsets, and a volume of the disk device of WinFsp 2.1

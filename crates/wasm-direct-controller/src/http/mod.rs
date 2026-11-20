@@ -3,7 +3,7 @@
 mod consts;
 
 use alloc::collections::BTreeMap;
-use core::pin::pin;
+use core::{net::SocketAddr, pin::pin};
 
 use wasm_direct_core::{
     builtins::{pipe, socket},
@@ -66,13 +66,25 @@ impl Http {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
+        Self::listen(ADDRESS).await.map(Some)
+    }
+
+    // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능
+    // VPN 을 뚫어 사용하라고 했다." and "로컬이든 원격이든 리소스에 대한 모든
+    // 접근은 로컬 컨트롤러를 통해야 한다."
+    /// Binds the listening socket at `address` and opens the pipe of the
+    /// owner through their eDMA works, such as the address of this machine
+    /// in the network of the account that the controllers of its other
+    /// machines reach; the route of every path that no other route takes
+    /// answers 404 through `absent`.
+    pub async fn listen(address: SocketAddr) -> Result<Self> {
         let router = StaticHttpRouter::default();
         let server =
-            HttpServer::bind_with_router(ADDRESS, BACKLOG, router).await?;
+            HttpServer::bind_with_router(address, BACKLOG, router).await?;
         let queue = pipe::pipe2(QUEUE).await?;
         let mut http = Self { queue, server };
         http.route(ABSENT, EVERY, || Some(Self::absent));
-        Ok(Some(http))
+        Ok(http)
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -316,6 +328,7 @@ impl Http {
 #[cfg(test)]
 mod cases {
     use alloc::{string::String, vec::Vec};
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use wasm_direct_core::{
         RuntimeBuilder,
@@ -336,10 +349,14 @@ mod cases {
 
     use super::{
         Http,
-        consts::{
-            ADDRESS, ALLOW_ORIGIN, CLOSE, CONNECTION, CONSOLE, ID, ORIGIN,
-        },
+        consts::{ALLOW_ORIGIN, CLOSE, CONNECTION, CONSOLE, ID, ORIGIN},
     };
+
+    /// The address of the case, apart from the controller of the machine.
+    const CASE: SocketAddr = SocketAddr::new(LOOPBACK, 17_339);
+
+    /// The loopback address of the case.
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
     /// The origin of a page other than the console page.
     const OTHER: &str = "https://other.example";
@@ -355,7 +372,7 @@ mod cases {
     /// Requests each of `paths` from a page of `origin` over one connection
     /// to the local controller.
     async fn fetch(paths: &[&str], origin: &str) -> Result<Answers> {
-        let mut client = HttpClient::connect(ADDRESS).await?;
+        let mut client = HttpClient::connect(CASE).await?;
         let mut answers = Vec::new();
         for path in paths {
             let mut request = client.get(path);
@@ -392,7 +409,7 @@ mod cases {
             body: &[],
         };
         let bytes = wire::encode(request)?;
-        let fd = socket::connect_tcp(ADDRESS).await?;
+        let fd = socket::connect_tcp(CASE).await?;
         socket::send_exact(bytes, fd.as_raw_fd()).await?;
         let mut decoder = ResponseDecoder::new();
         let closed = loop {
@@ -431,7 +448,7 @@ mod cases {
             body: &[],
         };
         let bytes = wire::encode(request)?;
-        let fd = socket::connect_tcp(ADDRESS).await?;
+        let fd = socket::connect_tcp(CASE).await?;
         socket::send_exact(bytes, fd.as_raw_fd()).await?;
         let mut decoder = ResponseDecoder::new();
         loop {
@@ -443,8 +460,9 @@ mod cases {
         }
     }
 
-    /// The owner stays off without its switch, binds the address of the
-    /// local controller with it, and over four connections side by side
+    /// The owner stays off without its switch, listens at the address it
+    /// takes, the address of the case apart from the controller of the
+    /// machine, and over four connections side by side
     /// answers a registered route with its body again and again on one
     /// connection, an unregistered one with 404 and a route that fails
     /// with `InvalidInput` with 400 through `fault` again and again on one
@@ -464,11 +482,10 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let command = || Http::switch(Command::new(ID));
-            let off = command().try_get_matches_from([ID]).unwrap();
+            let command = Http::switch(Command::new(ID));
+            let off = command.try_get_matches_from([ID]).unwrap();
             assert!(Http::bind(&off).await.unwrap().is_none());
-            let on = command().try_get_matches_from([ID, "--http"]).unwrap();
-            let mut http = Http::bind(&on).await.unwrap().unwrap();
+            let mut http = Http::listen(CASE).await.unwrap();
             http.register("^/v1/info$", || {
                 Some(|handle: HttpHandle| async move {
                     Http::ok(handle).await?.body(b"info".to_vec()).await

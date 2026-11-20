@@ -83,7 +83,15 @@ ends the connection. `RESIZE` sets the size of the file through the one os
 item of its platform (ftruncate(2) on Linux and macOS,
 `SetFileInformationByHandle` with `FileEndOfFileInfo` on Windows) on the
 descriptor of `File::open`, since wasm-direct-core holds no work that sets
-the size of a file; a size past `i64::MAX` answers `InvalidInput`. `TIMES`
+the size of a file; a size past `i64::MAX` answers `InvalidInput`. `MODE`
+and `OWNER` set the rights and the owner of an entry that stands through the
+descriptor of an open of the entry itself under the parent `beneath` holds
+link-free (fchmodat(2) of its `/proc` entry and fchownat(2) under
+`AT_EMPTY_PATH` on Linux, fchmod(2) and fchown(2) of an `O_SYMLINK` open on
+macOS), for the user the command names, the owner of the entry or the
+superuser as chmod(2) and chown(2) admit them, so a path a user swaps for a
+link to an entry of another user answers `PermissionDenied`; an entry of
+Windows keeps the rights Windows hands down. `TIMES`
 sets the modification time of a file or a directory to the seconds of the
 offset and the nanoseconds of the length through the one os item of its
 platform (utimensat(2) with `AT_SYMLINK_NOFOLLOW` on Linux and macOS, so a
@@ -155,7 +163,7 @@ a junction a user swaps in for a directory of the path answers
 the controller of a drive places a path that crosses a live drive with every
 link kept as a name, so the same walk meets it.
 
-The fifteen commands take the opcode of the NVMe command of the same purpose
+The seventeen commands take the opcode of the NVMe command of the same purpose
 where one exists, and nine opcodes of their own above `CustomCommandBase`,
 split at the data-transfer bits as wasm-direct-core writes every opcode:
 
@@ -166,7 +174,9 @@ split at the data-transfer bits as wasm-direct-core writes every opcode:
 | `FLUSH`     | NVMe Flush `0b000000_00`   | moves the writes of the file to its storage           |
 | `LINK`      | `0b110110_01`              | gives the file the second name of the data            |
 | `LIST`      | NVMe KV List `0b000001_10` | answers the entries of the directory                  |
+| `MODE`      | `0b111010_01`              | sets the rights to the length for the asking owner    |
 | `NODE`      | `0b111001_01`              | makes the FIFO or the socket of the mode of the length |
+| `OWNER`     | `0b111011_01`              | sets the user and the group to the halves of the offset |
 | `READ`      | NVMe Read `0b000000_10`    | answers the bytes from the offset on, up to the length |
 | `READLINK`  | `0b111000_01`              | answers the target of the symbolic link               |
 | `REMOVE`    | NVMe KV Delete `0b000100_00` | removes the file, the link or the empty directory   |
@@ -272,8 +282,14 @@ command share one form on the wire.
   from its open. `RESIZE` cuts a file and extends it with zeros on the
   descriptor of a write open, and a size past `i64::MAX` answers
   `InvalidInput` (ftruncate answers `EINVAL`, SetFileInformationByHandle
-  zero). `TIMES` reads back in the stat of the file and of the directory
-  it sets, and a Windows time at or before 1601-01-01 answers
+  zero). `MODE` and `OWNER` read back in the stat of a file and of a
+  directory, and a mode or an owner another user asks answers
+  `PermissionDenied` with the file kept (`rights_of_a_mount`). `TIMES` reads
+  back in the stat of the file and of the directory
+  it sets, a time of an absent entry of a standing directory answers the
+  `NotFound` of the kernel, as every failure of ftruncate(2) and
+  utimensat(2) answers its own error on Linux and macOS, and a Windows time
+  at or before 1601-01-01 answers
   `InvalidInput`. Its one user, the mount route of the controller, hands each binary
   message to `Controller::answer` and sends back the completion it appends.
 - `os`: the items of each platform, each with its order, the routes of

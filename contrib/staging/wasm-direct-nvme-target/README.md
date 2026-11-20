@@ -1,0 +1,150 @@
+# wasm-direct-nvme-target
+
+An NVMe target on the eDMA sockets and files of wasm-direct-core: the NVMe/TCP
+transport through which the NVMe host driver of a kernel reaches a namespace,
+and the namespace that answers the NVM command set on a file or a block
+device.
+
+This crate is a pull request to the user and to the industries that
+wasm-direct-core serves. Every storage stack that hands a disk across a
+network, every remote block device, every disaggregated storage service and
+every virtual machine host that exports a volume needs the same two parts:
+a namespace that answers NVMe commands on local storage, and a transport that
+the NVMe host driver of the operating system already speaks. This crate gives
+both in the form and the style of wasm-direct-core, with zero OS items, and it
+asks for review toward wasm-direct-core on that ground.
+
+## What it does
+
+Each mod exposes one struct:
+
+| Mod         | Struct      | Role                                                                                   |
+| ----------- | ----------- | -------------------------------------------------------------------------------------- |
+| `namespace` | `Namespace` | The NVM command set on a file or a block device, one eDMA work per command             |
+| `tcp`       | `Target`    | The NVMe/TCP transport of a controller of one namespace, one task per queue of a host |
+
+| Call                                          | Work                                                                                                   |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `Namespace::open(&path, bytes, id).await`     | opens the file or block device through the eDMA open for reads and writes, as the whole 4096-byte blocks of `bytes`, named by the 128 bits of `id` |
+| `namespace.answer(&entry, data, &mut read).await` | answers one command, its entry and in-capsule data, with its completion entry: Read through one `builtins::pipe::pread`, Write through one `builtins::pipe::pwrite`, Flush through `builtins::fs::fsync`, Identify Namespace in place; the bytes of a Read land straight after the bytes `read` already holds |
+| `namespace.close().await`                     | the eDMA close of the device                                                                           |
+| `Target::bind(address).await`                 | the eDMA bind and listen of the TCP socket of the target                                               |
+| `target.run(namespace).await`                 | the eDMA multishot accept; each connection, one queue of the host, runs on a task of its own spawned through wasm-direct-core and hands each namespace command to the `AsyncFn` `namespace` with the state of its connection, taken at its `Default` and dropped at its end |
+
+The target answers the controller commands itself: the ICReq of each
+connection, the Fabrics Connect, Property Get and Property Set of the
+Controller Capabilities, Version, Configuration and Status, the Identify of
+the controller, the active namespace list and the namespace descriptors, the
+Number of Queues, every log page as zeros, Keep Alive and Abort; it holds the
+Asynchronous Event Request of the host, since the controller raises zero
+events. It hands the Identify Namespace and each Read, Write and Flush to the
+namespace the caller gives, entry and in-capsule data together: the very
+message an NVMe-over-WebSocket mount carries to the machine that holds the
+disk.
+
+The Maximum Data Transfer Size of 1 MiB and an I/O Queue Command Capsule
+Supported Size that holds it place the data of every write inside its command
+capsule, so each command takes one eDMA receive of its common header, one of
+the rest of its PDU, one eDMA work of the namespace and one eDMA send of its
+C2HData and CapsuleResp PDUs together. Each queue waits on its eDMA receive
+and the target on its eDMA accept, so a target at rest spends zero CPU; a host
+connected with `keep_alive_tmo=0` sends zero commands at rest.
+
+The NVMe host driver of Linux reaches the target through one write of the
+Fabrics options to `/dev/nvme-fabrics`, for example
+`transport=tcp,traddr=127.0.0.1,trsvcid=17351,nqn=<nqn>,nr_io_queues=1,keep_alive_tmo=0`,
+and shows the namespace as `/dev/nvme<N>n1`; one write of `1` to
+`/sys/class/nvme/nvme<N>/delete_controller` ends it.
+
+## OS items
+
+Zero. Every byte moves through an eDMA work of wasm-direct-core: the socket
+bind, listen, multishot accept, receive and send, the file open, pread,
+pwrite, fsync and close, and the task spawn of each connection.
+
+## Why it stands as a crate
+
+The namespace and the transport serve any crate that hands storage to an
+NVMe host: a remote block device of a mount, a volume of a virtual machine, a
+disk image served from object storage. Each half stands on its own: the
+namespace answers the message of a command wherever it comes from (a TCP
+connection, a WebSocket, a guest ring), and the target hands its commands to
+any `AsyncFn` of the caller. Neither needs anything of the program that holds
+them.
+
+## The wasm-direct-core parts it carries out
+
+- `sys::device::nvme::squeue::Entry` and `NvmeCommandOpcode` for every
+  command, read with the dwords as `build_io_entry`
+  (`crates/wasm-direct-core/src/sys/device/nvme/device.rs:33`) writes them:
+  the Starting LBA in Command Dwords 10 and 11, the 0's based Number of
+  Logical Blocks in Command Dword 12.
+- `sys::device::nvme::cqueue::Entry` for every completion.
+- The Identify Namespace data structure written in the layout
+  `NvmeNamespaceIdentity` (`crates/wasm-direct-core/src/sys/device/nvme/controller.rs:352`)
+  reads: NSZE, NCAP, NUSE, the LBA Format, and the text fields in the layout
+  `NvmeControllerIdentity` reads.
+- `builtins::socket::bind_tcp`, `listen`, `recv` with a full transfer,
+  `send_exact`, `builtins::socket_stream::accept_multishot`.
+- `builtins::fs::open_file`, `fsync`, `builtins::pipe::pread`, `pwrite`.
+- `future::spawn_local`, the task spawn of the user's design: "동기화나 lock
+  이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core task spawn + pipe2 로
+  io_uring 이나 NVMe 와 같이 해당 작업담당자 task 를 전용으로 만들어 작업을
+  비동기 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다."
+- `::wasm_direct_core::tracing::warn!` for a connection that ends in an error
+  and a work of the namespace that answers one.
+
+## Principles kept
+
+- `#![no_std]` with `alloc`; zero `std` paths, zero locks, zero spin, zero
+  interior mutability: the namespace of the target is shared by its tasks
+  through `Rc` and called through `&`.
+- Every byte of every command moves through an eDMA work of wasm-direct-core.
+- Every value of the specifications stands in `src/namespace/consts.rs` and
+  `src/tcp/consts.rs`.
+- The one dependency is wasm-direct-core.
+
+## Case run
+
+| Stage                                                                       | Answer |
+| --------------------------------------------------------------------------- | ------ |
+| rustfmt                                                                     | clean  |
+| clippy `-D warnings`, x86_64-unknown-linux-gnu, every target                | clean  |
+| clippy `-D warnings`, x86_64-apple-darwin, `-Zbuild-std`                    | clean  |
+| clippy `-D warnings`, x86_64-pc-windows-msvc, `-Zbuild-std`                 | clean  |
+| `namespace::cases::commands_of_a_namespace`, x86_64 Linux, io_uring eDMA kind, twice | passed |
+| `namespace::cases::commands_of_a_namespace`, x86_64 macOS 15, kqueue eDMA kind, twice | passed |
+| `namespace::cases::commands_of_a_namespace`, Windows 11 x86_64, windows eDMA kind, twice | passed |
+| `tcp::cases::host_of_linux`, x86_64 Linux 7.0 as root with `nvme-tcp`, io_uring eDMA kind, twice | passed |
+| spin in the normal dependency tree, x86_64 Linux                            | 0      |
+
+`namespace::cases::commands_of_a_namespace` opens a namespace of 64 blocks on
+a file: a size under one block answers `InvalidInput`, Identify Namespace
+names 64 blocks of 4096 bytes and the identity, a Write of two blocks reads
+back straight after the bytes the caller held, the last block reads whole, a
+range one block past it and a range that overflows answer LBA Out of Range, a
+Write whose data differs from its blocks answers Data SGL Length Invalid, a
+Flush stands, and Write Zeroes answers Invalid Command Opcode.
+
+`tcp::cases::host_of_linux` serves a namespace of 16 MiB on a file at
+`127.0.0.1:17351`: the NVMe host driver of Linux connects its admin queue and
+one I/O queue through one eDMA write to `/dev/nvme-fabrics`, a block written
+into the file ahead reads whole through `/dev/nvme<N>n1`, a block written
+through the block device and its fsync stands in the file, and one eDMA write
+to `delete_controller` ends the controller and its block device.
+
+## Review
+
+- Each command in range moves exactly its blocks: the range check adds the
+  0's based count with `checked_add`, so a Starting LBA near `u64::MAX`
+  answers LBA Out of Range, and a short pread or pwrite answers Internal
+  Error, which the host retries, with the bytes of `read` cut back.
+- A PDU longer than the largest command capsule, shorter than its header or
+  cut by the close of the host ends its connection; a PDU besides an ICReq
+  and a CapsuleCmd (an H2CTermReq) ends it too, since the target sends zero
+  R2T PDUs.
+- The first command of each connection is its Connect; any other answers
+  Command Sequence Error, and data short of the Subsystem NQN answers Connect
+  Invalid Parameters.
+- The Identify Controller names the Subsystem NQN of the Connect, so the host
+  finds the subsystem it asked for.

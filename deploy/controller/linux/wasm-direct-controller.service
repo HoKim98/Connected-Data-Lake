@@ -9,7 +9,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 # 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
-ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --http --account --filesystem --mount --relay --share --workspace
+ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --http --account --desktop --filesystem --mount --relay --share --update --vpn --workspace
 RuntimeDirectory=wasm-direct-controller
 StateDirectory=wasm-direct-controller
 Environment=PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -25,10 +25,11 @@ RestartSec=3
 KillMode=control-group
 # 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
 # 무중단 배포하라."
-# The stopping resident names its successor as the main process through
-# the notification socket, so the service follows each successor and a
-# resident that fails starts the service again.
-NotifyAccess=main
+# Each resident writes its process ID into the PID file that $PIDFILE
+# names, so the service takes the successor resident as its main process
+# once the resident it succeeds ends, keeps every process of the unit, and
+# a resident that fails starts the service again.
+PIDFile=/run/wasm-direct-controller/controller.pid
 UMask=0077
 # 교시: "컨트롤러가 무제한의 모든 권한을 가지고 있다."
 # Every owner task holds its pipe2 queues; the kernel lowers this

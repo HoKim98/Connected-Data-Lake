@@ -14,6 +14,9 @@ cfg_select! {
     target_os = "macos" => {
         pub mod utun;
     }
+    target_os = "windows" => {
+        pub mod tap;
+    }
     _ => {}
 }
 // 교시: "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
@@ -22,7 +25,7 @@ cfg_select! {
 // src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다. os mod 는 일반
 // mod 가 아니고 "os mod" 라는 별도의 원칙을 가진다."
 cfg_select! {
-    any(target_os = "linux", target_os = "macos") => {
+    any(target_os = "linux", target_os = "macos", target_os = "windows") => {
         mod os;
     }
     _ => {}

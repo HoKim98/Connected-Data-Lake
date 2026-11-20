@@ -1,6 +1,6 @@
 use core::{
     ffi::{c_char, c_void},
-    ptr,
+    mem, ptr,
 };
 
 use io_uring::{opcode, types};
@@ -10,9 +10,11 @@ use crate::{
     consts,
     dylib::abi::CURRENT_GUEST,
     edma::blocking::socket::{
-        SocketAddr, address_family, setsockopts, socket_len, unix_sockaddr,
+        SocketAddr, address_family, raw_sockaddr, setsockopts, socket_len,
+        unix_sockaddr,
     },
     fd, net,
+    primitive::{Primitive, U64Primitive},
     result::Result,
 };
 
@@ -314,6 +316,49 @@ impl crate::builtins::socket::Socket for super::LocalIoUring {
             .total_bytes(count)
             .repeat(handle)
             .await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
+    async unsafe fn recv_from_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        addr: *mut c_void,
+    ) -> Result<u64> {
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(dst, count)? };
+        let addr_len = size_of::<net::RawSocketAddr>().to_u64();
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(addr, addr_len)? };
+
+        let fd = types::Fd(crate::fd::validate(src)?);
+        // SAFETY: A zeroed `sockaddr_in` is a valid value
+        let mut from: ::libc::sockaddr_in = unsafe { mem::zeroed() };
+        let mut iov = ::libc::iovec {
+            iov_base: dst,
+            iov_len: count.to_usize_or_max(),
+        };
+        // SAFETY: A zeroed `msghdr` is a valid value
+        let mut msg: ::libc::msghdr = unsafe { mem::zeroed() };
+        msg.msg_name = ptr::from_mut(&mut from).cast();
+        msg.msg_namelen = socket_len(size_of::<::libc::sockaddr_in>())?;
+        msg.msg_iov = ptr::from_mut(&mut iov);
+        msg.msg_iovlen = 1;
+        let entry = opcode::RecvMsg::new(fd, ptr::from_mut(&mut msg)).build();
+        let read = super::try_block_on(entry).await?;
+
+        // SAFETY: `addr` names a mapped slot of a raw socket address
+        unsafe {
+            addr.cast::<net::RawSocketAddr>()
+                .write_unaligned(raw_sockaddr(&from));
+        }
+        Ok(u64::from(read.cast_unsigned()))
     }
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(

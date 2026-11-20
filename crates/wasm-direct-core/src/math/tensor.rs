@@ -49,14 +49,19 @@ pub type Tile<const R: usize, const N: usize, T, S = Dynamic<R>> =
 pub type Cube<const N: usize, T, B> =
     Tensor<CUBE_RANK, T, B, Hypercube<Static<N>>>;
 
-/// One element type the product of the matrix extension set carries.
+/// One element type the product of the matrix extension set carries: the
+/// dot product and the sum compute where the code runs, and on PolyASM the
+/// impl of each element type issues the instruction of the matrix extension
+/// set, whose fallback carries the same body.
 pub trait Product:
     Copy + Default + Add<Output = Self> + Mul<Output = Self>
 {
     /// Answers the sum of the products of each pair of elements of `a` and
-    /// `b` with the dot product of the matrix extension set.
-    #[cfg(target_abi = "polyasm")]
-    fn dot(a: &[Self], b: &[Self]) -> Self;
+    /// `b`.
+    fn dot(a: &[Self], b: &[Self]) -> Self {
+        let (zero, products) = (Self::default(), a.iter().zip(b));
+        products.fold(zero, |sum, (&x, &y)| sum + x * y)
+    }
 
     /// Writes the product of `a` and `b` over `shape` into `c` with the
     /// product of the matrix extension set.
@@ -68,10 +73,10 @@ pub trait Product:
         c: &mut [Self],
     );
 
-    /// Answers the sum of the elements of `a` with the sum of the matrix
-    /// extension set.
-    #[cfg(target_abi = "polyasm")]
-    fn sum(a: &[Self]) -> Self;
+    /// Answers the sum of the elements of `a`.
+    fn sum(a: &[Self]) -> Self {
+        a.iter().fold(Self::default(), |sum, &x| sum + x)
+    }
 }
 
 /// Declares each element type of the matrix extension set a [`Product`],
@@ -81,11 +86,13 @@ macro_rules! products {
     ($($ty:ident => $dot:ident, $gemm:ident, $sum:ident;)+) => {$(
         impl Product for $ty {
             #[cfg(target_abi = "polyasm")]
+            #[inline(always)]
             fn dot(a: &[Self], b: &[Self]) -> Self {
                 polyasm_plugin_matrix::$dot(a, b)
             }
 
             #[cfg(target_abi = "polyasm")]
+            #[inline(always)]
             fn gemm(
                 shape: polyasm_plugin_matrix::Shape,
                 a: &[Self],
@@ -96,6 +103,7 @@ macro_rules! products {
             }
 
             #[cfg(target_abi = "polyasm")]
+            #[inline(always)]
             fn sum(a: &[Self]) -> Self {
                 polyasm_plugin_matrix::$sum(a)
             }

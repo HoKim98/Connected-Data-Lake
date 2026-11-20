@@ -99,7 +99,9 @@ impl Controller {
     /// work of wasm-direct-core stands for unix. `CREATE`, `DIRECTORY`,
     /// `NODE` and `SYMLINK` give each entry they make the owner of the
     /// offset and the mode of the length through the os items of unix, past
-    /// the umask of the process.
+    /// the umask of the process, and `MODE` and `OWNER` set the rights and
+    /// the owner of an entry that stands through the same os items, since
+    /// wasm-direct-core holds no work that sets either.
     async fn run<R>(
         command: &Command<'_>,
         path: &PathBuf,
@@ -134,8 +136,15 @@ impl Controller {
                 let link = async |target: PathBuf| Self::link(path, &target);
                 Self::beneath(&target, link).await
             }
+            Command::MODE => {
+                let asker = command.offset().high_half();
+                Self::set_mode(path, asker, command.length()).await
+            }
             Command::NODE => {
                 Self::node(path, command.length(), command.offset()).await
+            }
+            Command::OWNER => {
+                Self::set_owner(path, command.offset(), command.length()).await
             }
             Command::READ => {
                 let options = FileOptions::default().read_only().no_follow();
@@ -335,7 +344,8 @@ cfg_select! {
         };
 
         use self::consts::{
-            DEVICE, FIFO_OPEN, HERE, LINK_OPEN, NOFOLLOW, OMIT, SYMBOLIC,
+            DEVICE, FIFO_OPEN, HERE, LINK_OPEN, NOFOLLOW, OMIT, SUPERUSER,
+            SYMBOLIC,
         };
 
         impl Controller {
@@ -404,6 +414,26 @@ cfg_select! {
             /// taken name, and that file stays as it is; a failure of the
             /// record answers the error of the kernel.
             fn made(fd: RawFd, kind: FileType) -> Result<()> {
+                let stat = Self::record(fd)?;
+                let record = FileMetadata {
+                    mode: stat.mode.into(),
+                    mtime: Duration::UNIX_EPOCH,
+                    size: 0,
+                };
+                let single =
+                    matches!(kind, FileType::Directory) || stat.nlink == 1;
+                if discriminant(&record.ty()) != discriminant(&kind) || !single
+                {
+                    bail!(AlreadyExists, "another entry stands at the path");
+                }
+                Ok(())
+            }
+
+            /// The record of the entry of the descriptor `fd`, its kind, its
+            /// link count and its owner, through statx(2) under
+            /// `AT_EMPTY_PATH` on Linux and fstat(2) on macOS; a failure
+            /// answers the error of the kernel.
+            fn record(fd: RawFd) -> Result<Stat> {
                 let mut stat = MaybeUninit::<Stat>::uninit();
                 // SAFETY: `fd` is an open descriptor held past the call, and
                 // `stat` holds the whole record the call writes.
@@ -416,7 +446,7 @@ cfg_select! {
                             fd,
                             c"".as_ptr(),
                             consts::EMPTY_PATH,
-                            consts::STAT_MASK,
+                            consts::STAT_MASK | consts::OWNER_MASK,
                             stat.as_mut_ptr(),
                         )
                     },
@@ -425,17 +455,95 @@ cfg_select! {
                     return Err(Error::last_os_error());
                 }
                 // SAFETY: the call answered zero, so the record stands whole.
-                let stat = unsafe { stat.assume_init() };
-                let record = FileMetadata {
-                    mode: stat.mode.into(),
-                    mtime: Duration::UNIX_EPOCH,
-                    size: 0,
+                Ok(unsafe { stat.assume_init() })
+            }
+
+            // 교시: "컨트롤러는 모든 권한을 무제한으로 여므로, 권한 제어나
+            // 접근 제한 기능이 존재하면 안 된다." and "사용자는 컨트롤러를
+            // 설치하는 것으로, 해당 PC 의 모든 권한을 제공하는 것에 동의한
+            // 것이다."
+            /// Answers whether the entry of the descriptor `fd` stands as the
+            /// one the kernel admitted the request of the user `asker` for:
+            /// chmod(2) and chown(2) admit the owner of an entry and the
+            /// superuser, and the drive names the owner the volume holds, so
+            /// an entry of another user answers `PermissionDenied`, the
+            /// `EPERM` of chmod(2), only once a user swapped the path for a
+            /// link to it after the kernel admitted the request, and that
+            /// entry stays as it is.
+            fn admitted(fd: RawFd, asker: u32) -> Result<()> {
+                let stat = Self::record(fd)?;
+                if asker != SUPERUSER && stat.uid != asker {
+                    bail!(
+                        PermissionDenied,
+                        "an entry of the user {}",
+                        stat.uid
+                    );
+                }
+                Ok(())
+            }
+
+            /// Sets the rights of the entry `path` itself to `mode` for the
+            /// user `asker` through the descriptor of an open of the entry
+            /// under `O_PATH | O_NOFOLLOW` (`O_SYMLINK | O_NONBLOCK` on
+            /// macOS), which names the very entry `admitted` reads; the
+            /// path `answer` hands stands under the parent `beneath` holds,
+            /// so a symbolic link a user swaps in anywhere on the path
+            /// answers an error; a failure answers the error of the kernel.
+            async fn set_mode(
+                path: &PathBuf,
+                asker: u32,
+                mode: u32,
+            ) -> Result<()> {
+                let entry = Self::open_entry(path, LINK_OPEN).await?;
+                let fd = entry.as_raw_fd();
+                let set = Self::admitted(fd, asker)
+                    .and_then(|()| Self::chmod_held(fd, mode));
+                entry.close().await?;
+                set
+            }
+
+            /// Gives the entry `path` itself the user of the high half and
+            /// the group of the low half of `owner`, a half of `u32::MAX`
+            /// leaving its own as it stands, for the user `asker` through the
+            /// descriptor `set_mode` opens; a failure answers the error of
+            /// the kernel.
+            async fn set_owner(
+                path: &PathBuf,
+                owner: u64,
+                asker: u32,
+            ) -> Result<()> {
+                let entry = Self::open_entry(path, LINK_OPEN).await?;
+                let fd = entry.as_raw_fd();
+                let set = Self::admitted(fd, asker)
+                    .and_then(|()| Self::chown_held(fd, owner));
+                entry.close().await?;
+                set
+            }
+
+            /// Gives the entry of the descriptor `fd` the user of the high
+            /// half and the group of the low half of `owner`, a half of
+            /// `u32::MAX` leaving its own as it stands: fchownat(2) with the
+            /// empty path under `AT_EMPTY_PATH` on Linux, which reaches the
+            /// entry of an `O_PATH` descriptor, fchown(2) on macOS; a failure
+            /// answers the error of the kernel.
+            fn chown_held(fd: RawFd, owner: u64) -> Result<()> {
+                let (user, group) = (owner.high_half(), owner.low_half());
+                // SAFETY: `fd` is an open descriptor held past the call, and
+                // the empty path names the entry of that descriptor.
+                let owned = cfg_select! {
+                    target_os = "macos" => unsafe { fchown(fd, user, group) },
+                    _ => unsafe {
+                        fchownat(
+                            fd,
+                            c"".as_ptr(),
+                            user,
+                            group,
+                            consts::EMPTY_PATH,
+                        )
+                    },
                 };
-                let single =
-                    matches!(kind, FileType::Directory) || stat.nlink == 1;
-                if discriminant(&record.ty()) != discriminant(&kind) || !single
-                {
-                    bail!(AlreadyExists, "another entry stands at the path");
+                if owned != 0 {
+                    return Err(Error::last_os_error());
                 }
                 Ok(())
             }
@@ -574,34 +682,17 @@ cfg_select! {
             /// `owner` once `made` finds a link of one name there.
             fn own_link(fd: RawFd, owner: u64) -> Result<()> {
                 Self::made(fd, FileType::Symlink)?;
-                let (user, group) = (owner.high_half(), owner.low_half());
-                // SAFETY: `fd` is an open descriptor held past the call, and
-                // the empty path names the entry of that descriptor.
-                let owned = cfg_select! {
-                    target_os = "macos" => unsafe { fchown(fd, user, group) },
-                    _ => unsafe {
-                        fchownat(
-                            fd,
-                            c"".as_ptr(),
-                            user,
-                            group,
-                            consts::EMPTY_PATH,
-                        )
-                    },
-                };
-                if owned != 0 {
-                    return Err(Error::last_os_error());
-                }
-                Ok(())
+                Self::chown_held(fd, owner)
             }
 
             /// Sets the size of `file` to `size` bytes through ftruncate(2):
-            /// the bytes past it leave and a larger size reads as zeros.
+            /// the bytes past it leave and a larger size reads as zeros; a
+            /// failure answers the error of the kernel.
             fn resize(file: &File, size: i64) -> Result<()> {
                 // SAFETY: `file` holds its descriptor open past the call.
                 let resized = unsafe { ftruncate(file.as_raw_fd(), size) };
                 if resized != 0 {
-                    bail!(InvalidInput, "size {size}, status {resized}");
+                    return Err(Error::last_os_error());
                 }
                 Ok(())
             }
@@ -645,7 +736,8 @@ cfg_select! {
             /// Sets the modification time of `path` to `secs` seconds and
             /// `nsecs` nanoseconds through utimensat(2), its access time as it
             /// stands; a directory takes its time the same way, and a
-            /// symbolic link takes it on itself, its target untouched.
+            /// symbolic link takes it on itself, its target untouched; a
+            /// failure answers the error of the kernel.
             async fn time(path: &PathBuf, secs: i64, nsecs: u32) -> Result<()> {
                 let times = [[0, OMIT], [secs, i64::from(nsecs)]];
                 // SAFETY: `path` names a C string that lives past the call,
@@ -654,7 +746,7 @@ cfg_select! {
                     utimensat(HERE, path.as_ptr(), &raw const times, NOFOLLOW)
                 };
                 if timed != 0 {
-                    bail!(InvalidInput, "time {secs}.{nsecs}, status {timed}");
+                    return Err(Error::last_os_error());
                 }
                 Ok(())
             }
@@ -786,22 +878,15 @@ cfg_select! {
                         mode: u32,
                     ) -> Result<()> {
                         Self::made(fd, FileType::Socket)?;
-                        let (user, group) =
-                            (owner.high_half(), owner.low_half());
-                        // SAFETY: `fd` is an open descriptor held past the
-                        // call, and the empty path names its own inode.
-                        let owned = unsafe {
-                            fchownat(
-                                fd,
-                                c"".as_ptr(),
-                                user,
-                                group,
-                                consts::EMPTY_PATH,
-                            )
-                        };
-                        if owned != 0 {
-                            return Err(Error::last_os_error());
-                        }
+                        Self::chown_held(fd, owner)?;
+                        Self::chmod_held(fd, mode)
+                    }
+
+                    /// Gives the entry of the `O_PATH` descriptor `fd` the
+                    /// rights of `mode` through its `/proc` entry, since
+                    /// fchmod(2) of an `O_PATH` descriptor answers `EBADF`; a
+                    /// failure answers the error of the kernel.
+                    fn chmod_held(fd: RawFd, mode: u32) -> Result<()> {
                         let proc = alloc::format!("{PROC_FD}/{fd}\0");
                         // SAFETY: the `/proc` entry of `fd` names the pinned
                         // inode and the string holds its ending NUL.
@@ -819,6 +904,18 @@ cfg_select! {
                 use self::consts::VOLUME;
 
                 impl Controller {
+                    /// Gives the entry of the descriptor `fd` the rights of
+                    /// `mode` through fchmod(2); a failure answers the error
+                    /// of the kernel.
+                    fn chmod_held(fd: RawFd, mode: u32) -> Result<()> {
+                        // SAFETY: `fd` is an open descriptor held past the
+                        // call.
+                        if unsafe { fchmod(fd, mode.low_half()) } != 0 {
+                            return Err(Error::last_os_error());
+                        }
+                        Ok(())
+                    }
+
                     /// The descriptor of the parent directory of `path`, opened
                     /// link-free in one open(2) of the whole prefix (the root
                     /// of an absolute path, the working directory of a relative
@@ -1109,6 +1206,18 @@ cfg_select! {
                 Ok(())
             }
 
+            /// Leaves the rights of an entry as Windows hands them down, the
+            /// record of each Windows entry naming no owner, so the drive
+            /// answers every right for it.
+            async fn set_mode(_: &PathBuf, _: u32, _: u32) -> Result<()> {
+                Ok(())
+            }
+
+            /// Leaves the owner of an entry as Windows hands it down.
+            async fn set_owner(_: &PathBuf, _: u64, _: u32) -> Result<()> {
+                Ok(())
+            }
+
             /// The owner of an entry of Windows: `u32::MAX` in both halves,
             /// since a Windows volume names its owners in access lists and no
             /// user and group of unix, so the drive gives each entry to the
@@ -1316,7 +1425,9 @@ mod cases {
     /// length and short at the end of the file, a stat and a listing answer
     /// the size, a resize cuts the file and then extends it with zeros, a
     /// size past `i64::MAX` answers the fault `InvalidInput`, a time set on
-    /// the file and on the directory reads back in their stat, a second name
+    /// the file and on the directory reads back in their stat, a time set on
+    /// an absent entry of the directory answers the fault `NotFound` the
+    /// kernel gives, a second name
     /// reads the bytes of the file and a second link to it answers
     /// `AlreadyExists`, a rename moves
     /// the file, a flush stands, and a remove ends
@@ -1381,6 +1492,10 @@ mod cases {
                 let (record, _) = Record::decode(&stat).unwrap();
                 assert_eq!(record.metadata().mtime.secs.cast_unsigned(), time);
             }
+            let absent =
+                ask(&same, Command::TIMES, ".mount/d.bin", time, 0, &[]);
+            let fault = Completion::decode(&absent.await).unwrap().status();
+            assert_eq!(*fault.unwrap_err().kind(), ErrorKind::NotFound);
             let second = ".mount/c.bin";
             let link = ask(&same, Command::LINK, file, 0, 0, second.as_bytes());
             ok(&link.await);
@@ -1545,7 +1660,74 @@ mod cases {
 
     cfg_select! {
         unix => {
+            use wasm_direct_core::primitive::SplitPrimitive;
+
             use super::consts::SOCKET;
+
+            /// The rights and the owner of an entry that stands: a mode of
+            /// its owner lands on a file and on a directory and reads back in
+            /// their stat, an owner of its own group lands, and a mode or an
+            /// owner another user asks answers `PermissionDenied` with the
+            /// file keeping its rights and its owner, as a path a user
+            /// swapped after the kernel admitted the request answers.
+            #[test]
+            fn rights_of_a_mount() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let same =
+                        async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
+                    let status =
+                        async |opcode: NvmeCommandOpcode,
+                               path: &str,
+                               offset: u64,
+                               length: u32| {
+                            let message =
+                                ask(&same, opcode, path, offset, length, &[])
+                                    .await;
+                            let completion =
+                                Completion::decode(&message).unwrap();
+                            completion.status().map_err(|error| *error.kind())
+                        };
+                    let stat = async |path: &str| {
+                        let message =
+                            ask(&same, Command::STAT, path, 0, 0, &[]).await;
+                        let completion = Completion::decode(&message).unwrap();
+                        completion.status().unwrap();
+                        let (record, _) =
+                            Record::decode(completion.data()).unwrap();
+                        (record.metadata().mode, record.owner())
+                    };
+                    let (directory, file) = (".rights", ".rights/a");
+                    let made =
+                        status(Command::DIRECTORY, directory, KEEP, 0o755);
+                    assert_eq!(made.await, Ok(()));
+                    let made = status(Command::CREATE, file, KEEP, 0o100_644);
+                    assert_eq!(made.await, Ok(()));
+                    let (_, owner) = stat(file).await;
+                    let (user, group) = (owner.high_half(), owner.low_half());
+                    let asker = u64::from_halves(user, 0);
+                    let other = u64::from_halves(user + 1, 0);
+                    let kept = u64::from_halves(u32::MAX, group);
+                    let denied = Err(ErrorKind::PermissionDenied);
+                    let set = status(Command::MODE, file, asker, 0o750);
+                    assert_eq!(set.await, Ok(()));
+                    let set = status(Command::MODE, directory, asker, 0o700);
+                    assert_eq!(set.await, Ok(()));
+                    let set = status(Command::OWNER, file, kept, user);
+                    assert_eq!(set.await, Ok(()));
+                    let set = status(Command::MODE, file, other, 0o777);
+                    assert_eq!(set.await, denied);
+                    let set = status(Command::OWNER, file, kept, user + 1);
+                    assert_eq!(set.await, denied);
+                    assert_eq!(stat(file).await, (0o100_750, owner));
+                    assert_eq!(stat(directory).await.0, 0o040_700);
+                    let removed = status(Command::REMOVE, file, 0, 0);
+                    assert_eq!(removed.await, Ok(()));
+                    let removed = status(Command::REMOVE, directory, 0, 0);
+                    assert_eq!(removed.await, Ok(()));
+                })
+            }
 
             /// The special files and the rights of a mount: a directory, a
             /// file, a FIFO and a socket come to be with the rights of their

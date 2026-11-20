@@ -1,0 +1,212 @@
+//! The virtual private network of the account.
+
+use core::{net::Ipv4Addr, ops::Range};
+
+/// The bytes of a `sockaddr_in` of the platform (RFC 3493 clause 3.4).
+pub(super) const ADDRESS: usize = 16;
+
+/// The bytes of a `sockaddr_in` as its `socklen_t`.
+pub(super) const ADDRESS_LENGTH: u32 = 16;
+
+/// The answers the pipe of one request holds: its one answer.
+pub(super) const ANSWER: i32 = 1;
+
+/// The header that names the media type of a body (RFC 9110 clause 8.3).
+pub(super) const CONTENT_TYPE: &str = "content-type";
+
+/// The bytes of a control packet of the network: its kind, whose first four
+/// bits name version 0 apart from an IPv4 packet, then the four bytes of the
+/// address and the two big-endian bytes of the port of the endpoint it
+/// names.
+pub(super) const CONTROL: usize = 7;
+
+/// The separator of the groups of the UUID form of a key (RFC 9562 clause
+/// 4).
+pub(super) const DASH: char = '-';
+
+/// The destination address in an IPv4 header (RFC 791 clause 3.1).
+pub(super) const DESTINATION: Range<usize> = 16..20;
+
+/// The environment value of the switch of the subsystem.
+pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_VPN";
+
+/// The header in which the gateway in front of the relay appends the
+/// address each request came from, the last entry of its list.
+pub(super) const FORWARDED: &str = "x-forwarded-for";
+
+/// The method of each request to the relay that reads.
+pub(super) const GET: &str = "GET";
+
+/// The radix of the digits of a key.
+pub(super) const HEX: u32 = 16;
+
+/// The addresses of the machines in the network of the account: every
+/// address of the network past its first one, the address of the network,
+/// and short of its last one, its broadcast (RFC 919).
+pub(super) const HOSTS: u32 = (u32::MAX >> PREFIX) - 1;
+
+/// The switch of the subsystem, `--vpn`.
+pub(super) const ID: &str = "vpn";
+
+/// The media type of a record and of its answer (RFC 8259 clause 11).
+pub(super) const JSON: &str = "application/json";
+
+/// The bytes of an X25519 public key (RFC 7748 clause 6.1).
+pub(super) const KEY: usize = 32;
+
+/// The route of the relay that lists the keys of the controllers registered
+/// under the token of a request (`LIST`, `crates/wasm-direct-relay`
+/// `src/consts.rs:48`).
+pub(super) const KEYS: &str = "/remote";
+
+/// The separator of the entries of a header list (RFC 9110 clause 5.6.1).
+pub(super) const LIST: char = ',';
+
+/// The network of the account in the shared address space of RFC 6598
+/// clause 7, kept apart from every public route.
+pub(super) const NETWORK: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 0);
+
+/// The bytes of the nonce of ChaCha20-Poly1305 (RFC 8439 clause 2.8) at the
+/// head of each datagram: the address of its sender and its counter.
+pub(super) const NONCE: usize = 12;
+
+/// The bytes one eDMA recv of the endpoint takes at most: the largest IPv4
+/// packet (RFC 791 clause 3.1).
+pub(super) const PACKET: u64 = 65_535;
+
+/// The route of the rendezvous on the local HTTP owner of a controller
+/// behind its key at the relay.
+pub(super) const PATH: &str = "/v1/vpn";
+
+/// The TCP port of the HTTP owner of every machine at its address in the
+/// network of the account, the port of the local HTTP owner.
+pub(super) const PEERS: u16 = 17_832;
+
+/// The UDP port the endpoint of every machine stands at, the port of
+/// WireGuard.
+pub(super) const PORT: u16 = 51_820;
+
+/// The method of each request to the relay that hands it a record.
+pub(super) const POST: &str = "POST";
+
+/// The bits of the network of the account (RFC 6598 clause 7).
+pub(super) const PREFIX: u8 = 10;
+
+/// The route of the count of the pairs of this machine on the local HTTP
+/// owner, the count of the VPN connections of the status bar of the VS Code
+/// extension.
+pub(super) const PAIRS: &str = "^/v1/vpn/pairs$";
+
+/// The kind of the control packet each side of a pair sends to each
+/// endpoint of the other, naming the endpoint it goes to.
+pub(super) const PUNCH: u8 = 0;
+
+/// The messages the pipe of the VPN owner holds at once (the worker pipe of
+/// wasm-direct-core `thread::pool` holds 64 signals).
+pub(super) const QUEUE: i32 = 64;
+
+/// The kind of the control packet that answers a punch to each endpoint of
+/// its sender, naming the endpoint of this machine the punch reached.
+pub(super) const REACHED: u8 = 1;
+
+/// The route of the relay ahead of the key of a controller and the route of
+/// its local HTTP owner (`REMOTE`, `src/consts.rs:47`).
+pub(super) const REMOTE: &str = "/remote/";
+
+/// The route of the rendezvous of the network on the local HTTP owner.
+pub(super) const ROUTE: &str = "^/v1/vpn$";
+
+/// The bytes of the address of the sender at the head of a nonce, an IPv4
+/// address (RFC 791 clause 3.1).
+pub(super) const SENDER: usize = 4;
+
+/// The source address in an IPv4 header (RFC 791 clause 3.1).
+pub(super) const SOURCE: Range<usize> = 12..16;
+
+/// The version of an IPv4 header in its first four bits (RFC 791 clause
+/// 3.1).
+pub(super) const VERSION: u8 = 4;
+
+cfg_select! {
+    target_os = "linux" => {
+        /// The send of a datagram that answers `EAGAIN` at once when the
+        /// socket holds no room for it (`MSG_DONTWAIT` of
+        /// /usr/include/x86_64-linux-gnu/bits/socket.h).
+        pub(super) const DONTWAIT: i32 = 0x40;
+
+        /// The first two bytes of a `sockaddr_in` of Linux: `AF_INET` as
+        /// its `sa_family_t` (/usr/include/netinet/in.h).
+        pub(super) const FAMILY: [u8; 2] = 2_u16.to_ne_bytes();
+
+        /// The routing trie of the kernel, whose host leaves name the local
+        /// addresses of the machine (proc_net(5)).
+        pub(super) const FIB_TRIE: &str = "/proc/net/fib_trie";
+
+        /// The head of a leaf of the routing trie, before its address.
+        pub(super) const LEAF: &str = "|-- ";
+
+        /// The end of a line of the routing trie.
+        pub(super) const LINE: u8 = b'\n';
+
+        /// The line under a leaf of the routing trie that names it a local
+        /// address of the machine.
+        pub(super) const LOCAL: &str = "/32 host LOCAL";
+
+        /// The name of the interface of the network, the first free number
+        /// in place of `%d`.
+        pub(super) const NAME: &str = "pond%d";
+
+        /// The bytes of one eDMA read of the routing trie: one page.
+        pub(super) const PAGE: u64 = 4_096;
+    }
+    target_os = "macos" => {
+        /// The send of a datagram that answers `EAGAIN` at once when the
+        /// socket holds no room for it (`MSG_DONTWAIT` of the sys/socket.h
+        /// of the macOS SDK).
+        pub(super) const DONTWAIT: i32 = 0x80;
+
+        /// The first two bytes of a `sockaddr_in` of macOS: its length
+        /// `sin_len` and `AF_INET` (the netinet/in.h of the macOS SDK).
+        pub(super) const FAMILY: [u8; 2] = [16, 2];
+
+        /// `AF_INET`, the family byte of a `sockaddr` of macOS that names an
+        /// IPv4 address (the sys/socket.h of the macOS SDK).
+        pub(super) const INET: u8 = 2;
+
+        /// The name of the interface of the network, the first free utun
+        /// number in place of `%d`.
+        pub(super) const NAME: &str = "utun%d";
+    }
+    target_os = "windows" => {
+        /// The send of a datagram under zero flags: the endpoint itself
+        /// answers `WSAEWOULDBLOCK` at once while it holds no room for it,
+        /// through `NONBLOCK`.
+        pub(super) const DONTWAIT: i32 = 0;
+
+        /// The first two bytes of a `sockaddr_in` of Windows: `AF_INET` as
+        /// its `ADDRESS_FAMILY` (the ws2def.h of the Windows SDK).
+        pub(super) const FAMILY: [u8; 2] = 2_u16.to_ne_bytes();
+
+        /// The answer of GetIpAddrTable for a table larger than its buffer
+        /// (`ERROR_INSUFFICIENT_BUFFER` of the winerror.h of the Windows
+        /// SDK).
+        pub(super) const MORE: u32 = 122;
+
+        /// The name of the interface of the network: the interface of the
+        /// TAP-Windows6 driver that the installer makes.
+        pub(super) const NAME: &str = "Data Pond";
+
+        /// The request of ioctlsocket that makes a socket answer
+        /// `WSAEWOULDBLOCK` in place of a wait (`FIONBIO` of the winsock2.h
+        /// of the Windows SDK, `_IOW('f', 126, u_long)`).
+        pub(super) const NONBLOCK: i32 = 0x8004_667E_u32.cast_signed();
+
+        /// The 32-bit words of a row of the table of IPv4 addresses, its
+        /// address first (`MIB_IPADDRROW` of the ipmib.h of the Windows SDK).
+        pub(super) const ROW: usize = 6;
+
+        /// The 32-bit words ahead of the first row of that table: its count
+        /// of rows (`dwNumEntries`).
+        pub(super) const ROWS_AT: usize = 1;
+    }
+}

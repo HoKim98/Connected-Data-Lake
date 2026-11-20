@@ -1,0 +1,210 @@
+//! The drivers the package of the controller carries: TAP-Windows6 for the
+//! network of the account, installed from the directory of the package
+//! through the programs Windows and the driver ship for it.
+
+mod consts;
+
+use alloc::{format, string::String, vec::Vec};
+use core::ptr::null_mut;
+
+use wasm_direct_core::{
+    RuntimeBuilder,
+    builtins::{pipe, process},
+    default::TryDefault,
+    error::bail,
+    pipe::TypedTx,
+    primitive::{Primitive, ShortPrimitive},
+    result::Result,
+    thread::pool::{PoolBuilder, ThreadArgs},
+};
+
+use crate::os::windows::{
+    ConvertInterfaceAliasToLuid, GetStagedPackagePathByFullName,
+    INSTALLUILEVEL_NONE, MsiInstallProductW, MsiSetInternalUI,
+};
+
+use self::consts::{
+    ADAPTER, ADDING, ALLOW, CLOSED, CREATING, DRIVER, INSTALLED, NETSH, PATH,
+    PNPUTIL, REPLIES, SHOW, TAPCTL, THREADS, WAIT, WINFSP, WORKING,
+};
+
+// 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
+// 일절 없어야 한다." and "원격 리소스 간 직접 연결이 불가능한 경우, 반드시
+// 홀펀칭해 고성능 VPN 을 뚫어 사용하라고 했다."
+/// The directory of a package of the controller with the drivers it carries.
+pub struct Driver {
+    root: String,
+}
+
+impl Driver {
+    /// Locates the directory of the package `full_name`, staged or
+    /// registered.
+    pub fn open(full_name: &str) -> Result<Self> {
+        let name = full_name.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut path = [0; PATH];
+        let mut length = PATH.try_to_u32().unwrap_or(u32::MAX);
+        // SAFETY: `name` holds the full name with its NUL, `path` the units
+        // of `length` the call writes; all live through the call.
+        let found = unsafe {
+            GetStagedPackagePathByFullName(
+                name.as_ptr(),
+                &mut length,
+                path.as_mut_ptr(),
+            )
+        };
+        if found != 0 {
+            bail!(NotFound, "the package {full_name}, status {found}");
+        }
+        let path = path.get(..length.to_usize().saturating_sub(1));
+        let Ok(root) = String::from_utf16(path.unwrap_or_default()) else {
+            bail!(InvalidFilename, "a package path out of UTF-16");
+        };
+        Ok(Self { root })
+    }
+
+    /// Installs WinFsp from its package, adds the TAP-Windows6 driver to the
+    /// driver store, the inbound rule of the network of the account to the
+    /// firewall while no rule carries its name and the interface of the
+    /// network while no interface carries its name, each ending with
+    /// success.
+    pub async fn install(&self) -> Result<()> {
+        self.winfsp().await?;
+        let driver = format!(r"{}\{DRIVER}", self.root);
+        let [add, install] = ADDING;
+        Self::run(PNPUTIL, &[add, &driver, install]).await?;
+        if Self::code(NETSH, &SHOW).await? != 0 {
+            Self::run(NETSH, &ALLOW).await?;
+        }
+        let alias = ADAPTER.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut luid = 0;
+        // SAFETY: `alias` holds the name with its NUL and `luid` names the
+        // slot the call writes; both live through the call.
+        if unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) }
+            == 0
+        {
+            return Ok(());
+        }
+        let tapctl = format!(r"{}\{TAPCTL}", self.root);
+        Self::run(&tapctl, &CREATING).await
+    }
+
+    /// Starts `program` with `arguments` through one eDMA process start and
+    /// answers the exit code it ends in.
+    async fn code(program: &str, arguments: &[&str]) -> Result<i32> {
+        let id =
+            process::spawn(program, arguments, WORKING, CLOSED, CLOSED).await?;
+        let waited = process::wait(id, WAIT).await;
+        process::release(id).await?;
+        waited
+    }
+
+    /// Starts `program` with `arguments` and answers once it ends with an
+    /// exit code of a done installation.
+    async fn run(program: &str, arguments: &[&str]) -> Result<()> {
+        let code = Self::code(program, arguments).await?;
+        if !INSTALLED.contains(&code) {
+            bail!(Other, "{program} ends in {code}");
+        }
+        Ok(())
+    }
+
+    /// Installs the WinFsp package of the directory without its user
+    /// interface on one local thread of `PoolBuilder` of wasm-direct-core,
+    /// since the Windows Installer holds the thread of the call until the
+    /// installation ends, and answers once it ends with a done installation.
+    async fn winfsp(&self) -> Result<()> {
+        let path = format!(r"{}\{WINFSP}", self.root);
+        let path = path.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let ends = pipe::pipe2(REPLIES).await?;
+        let rt = RuntimeBuilder::try_default()?;
+        let pool = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: THREADS,
+            rt,
+        };
+        let pool = pool.build(Self::own).await?;
+        let sent = pool
+            .send(Owned {
+                path,
+                ends: ends.tx,
+            })
+            .await;
+        let code = match sent {
+            Ok(()) => ends.rx.next().await,
+            Err(error) => Err(error),
+        };
+        let closed = ends.rx.close().await;
+        drop(pool);
+        let code = code?;
+        closed?;
+        if !INSTALLED.contains(&code) {
+            bail!(Other, "the install of WinFsp ends in {code}");
+        }
+        Ok(())
+    }
+
+    /// The work of the worker: installs the package of its path with the
+    /// user interface off and hands the code the installation ends in back.
+    async fn own(args: ThreadArgs<Owned>) -> Result<()> {
+        let Owned { path, ends } = args.signal.next().await?;
+        // SAFETY: the level names no window, and `path` holds the package
+        // path with its NUL and the empty command line its NUL; all live
+        // through the calls.
+        let code = unsafe {
+            MsiSetInternalUI(INSTALLUILEVEL_NONE, null_mut());
+            MsiInstallProductW(path.as_ptr(), [0].as_ptr())
+        };
+        let sent = ends.send(code.cast_signed()).await;
+        sent.and(ends.close().await)
+    }
+}
+
+/// What the worker of the WinFsp install takes: the path of its package,
+/// UTF-16 with its NUL, and the sending end of the code it ends in.
+struct Owned {
+    path: Vec<u16>,
+    ends: TypedTx<i32>,
+}
+
+#[cfg(test)]
+mod cases {
+    use wasm_direct_core::{
+        RuntimeBuilder, default::TryDefault, error::ErrorKind,
+    };
+
+    use super::*;
+
+    /// The full name of a package that stands nowhere.
+    const ABSENT: &str = "DataPond.Case_1.0.0.0_x64__0000000000000";
+
+    /// The directory of the case with the drivers of a package: winfsp.msi,
+    /// tap\OemVista.inf with its files, tapctl.exe and its runtime.
+    const ROOT: &str = r"C:\Users\controller\AppData\Local\Temp\driver-case";
+
+    /// A package that stands nowhere answers `NotFound`, and the drivers of
+    /// a package install twice with one rule and one interface of the
+    /// network of the account, which the first install makes when absent.
+    #[test]
+    fn drivers_install_once() {
+        let absent = Driver::open(ABSENT).err().unwrap();
+        assert_eq!(*absent.kind(), ErrorKind::NotFound);
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let driver = Driver {
+                root: String::from(ROOT),
+            };
+            for _ in 0..2 {
+                driver.install().await.unwrap();
+            }
+            assert_eq!(Driver::code(NETSH, &SHOW).await.unwrap(), 0);
+        });
+        let alias = ADAPTER.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut luid = 0;
+        // SAFETY: `alias` holds the name with its NUL and `luid` names the
+        // slot the call writes; both live through the call.
+        let named =
+            unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) };
+        assert_eq!(named, 0);
+    }
+}

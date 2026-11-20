@@ -10,6 +10,14 @@ extern crate alloc;
 // 하므로, 클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를
 // 사용자가 직접 하는 경우가 없어야 한다."
 pub mod capacity;
+cfg_select! {
+    target_os = "linux" => {
+        // 교시: "데몬셋 배포 환경에서는 비어있는 디스크에 대한
+        // NVMe-over-WebSocket 검증을 수행해야 한다"
+        pub mod disk;
+    }
+    _ => {}
+}
 // 교시: "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
 // 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대
 // 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음

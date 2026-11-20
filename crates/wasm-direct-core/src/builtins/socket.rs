@@ -268,6 +268,53 @@ pub trait Socket {
         nonblock: bool,
     ) -> Result<u64>;
 
+    #[cfg(feature = "alloc")]
+    async fn recv_from<T: buf::BufDyn>(
+        &self,
+        src: fd::RawFd,
+        dst: &mut T,
+        count: u64,
+    ) -> Result<(u64, ::core::net::SocketAddr)> {
+        // Reserve
+        dst.try_reserve(count.to_usize_or_max())?;
+
+        // Call
+        let len = dst.len().to_u64();
+        let dst_ptr = unsafe {
+            let base = dst.as_mut_ptr();
+            base.byte_add(len.to_usize_or_max()).cast::<c_void>()
+        };
+        let mut addr = mem::MaybeUninit::<net::RawSocketAddr>::uninit();
+        let addr_ptr = addr.as_mut_ptr().cast::<c_void>();
+        let read =
+            unsafe { self.recv_from_raw(src, dst_ptr, count, addr_ptr).await? };
+
+        // Truncate
+        // SAFETY: The data is filled.
+        unsafe {
+            let new_len = len.saturating_add(read);
+            dst.set_len(new_len.to_usize_or_max())
+        }
+
+        // Complete
+        // SAFETY: The sender is filled.
+        let addr = net::SocketAddr::from(unsafe { addr.assume_init() });
+        Ok((read, addr.into()))
+    }
+
+    /// # Safety
+    ///
+    /// The pointer's position, alignment, and size must be valid. Otherwise, it
+    /// will be trapped in an isolated environment. In a non-isolated
+    /// environment, unexpected behavior will occur.
+    async unsafe fn recv_from_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        addr: *mut c_void,
+    ) -> Result<u64>;
+
     async fn send<T: buf::Buf>(
         &self,
         src: T,

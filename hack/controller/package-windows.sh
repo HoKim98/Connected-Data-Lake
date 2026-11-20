@@ -12,7 +12,7 @@ CDL_OUTPUT=
 CDL_MAKEAPPX=
 CDL_RUNTIME=
 CDL_CRT=
-CDL_CONTROLLER_RUNTIME=
+CDL_TAP=
 CDL_BOOTSTRAP=
 CDL_IDENTITY=${WASM_DIRECT_MSIX_IDENTITY:-}
 CDL_PUBLISHER=${WASM_DIRECT_MSIX_PUBLISHER:-}
@@ -32,7 +32,7 @@ while [ "$#" -gt 0 ]; do
         --makeappx) CDL_MAKEAPPX=$2 ;;
         --runtime) CDL_RUNTIME=$2 ;;
         --crt) CDL_CRT=$2 ;;
-        --controller-runtime) CDL_CONTROLLER_RUNTIME=$2 ;;
+        --tap) CDL_TAP=$2 ;;
         --bootstrap) CDL_BOOTSTRAP=$2 ;;
         --env-file) CDL_ENV_FILE=$2 ;;
         --version) CDL_VERSION=$2 ;;
@@ -68,15 +68,14 @@ esac
 
 [ -n "$CDL_SOURCE" ] && [ -n "$CDL_STAGING" ] && [ -n "$CDL_OUTPUT" ] \
     && [ -n "$CDL_MAKEAPPX" ] && [ -n "$CDL_RUNTIME" ] \
-    && [ -n "$CDL_CRT" ] && [ -n "$CDL_IDENTITY" ] \
+    && [ -n "$CDL_CRT" ] && [ -n "$CDL_TAP" ] && [ -n "$CDL_IDENTITY" ] \
     && [ -n "$CDL_PUBLISHER" ] && [ -n "$CDL_PUBLISHER_NAME" ] \
     && [ -n "$CDL_VERSION" ] && [ -s "$CDL_BOOTSTRAP" ] \
-    || fail 'Required: --source --runtime --crt --staging --output --makeappx --version --bootstrap and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
+    || fail 'Required: --source --runtime --crt --tap --staging --output --makeappx --version --bootstrap and WASM_DIRECT_MSIX_IDENTITY, WASM_DIRECT_MSIX_PUBLISHER, WASM_DIRECT_MSIX_PUBLISHER_DISPLAY_NAME in the environment or .env'
 # 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
-# The block-device driver and its WinSpd runtime ship with the x86_64 package.
 case "$CDL_ARCH" in
-    x86_64) CDL_PACKAGE_ARCH=x64; CDL_RUNTIME_ARCH=x86_64; CDL_BLOCK_KINDS="wasm-direct-nvme-driver winspd"; CDL_METADATA_NAME=controller-windows.json ;;
-    aarch64) CDL_PACKAGE_ARCH=arm64; CDL_RUNTIME_ARCH=arm64; CDL_BLOCK_KINDS=; CDL_METADATA_NAME=controller-windows-aarch64.json ;;
+    x86_64) CDL_PACKAGE_ARCH=x64; CDL_RUNTIME_ARCH=x86_64; CDL_METADATA_NAME=controller-windows.json ;;
+    aarch64) CDL_PACKAGE_ARCH=arm64; CDL_RUNTIME_ARCH=arm64; CDL_METADATA_NAME=controller-windows-aarch64.json ;;
     *) fail "Invalid Windows architecture: $CDL_ARCH" ;;
 esac
 [ "$(basename -- "$CDL_OUTPUT")" = "wasm-direct-installer-windows-11-$CDL_ARCH.msix" ] \
@@ -99,27 +98,11 @@ mapped_file() {
         "$(wslpath -w "$CDL_STAGING/$2")" "$2" >> "$CDL_MAPPING"
 }
 
-# 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
-# Windows reads the installed driver catalog separately from user settings.
-# 교시: "모든 작업에 파이썬을 절대로 사용할 수 없다. 완전 금기 행위다. 스크립트는 모두 본쉘로 하고"
-# The configuration object and every driver row stand on one line each.
-CDL_CONFIGURATION=$(tr -d '\r\n' < "$CDL_SOURCE/configuration.json" \
-    | sed -e 's/,"drivers":\[[^]]*\]//' -e 's/"drivers":\[[^]]*\],\{0,1\}//')
-case "$CDL_CONFIGURATION" in
-    '{"'*'}') ;;
-    *) fail 'Expected a controller configuration object' ;;
-esac
-printf '%s\n' "$CDL_CONFIGURATION" > "$CDL_STAGING/configuration.json"
-[ "$(wc -c < "$CDL_STAGING/configuration.json")" -le 4096 ] \
-    || fail 'Controller configuration exceeds 4 KiB.'
-printf '"%s" "%s"\r\n' \
-    "$(wslpath -w "$CDL_STAGING/configuration.json")" configuration.json \
-    >> "$CDL_MAPPING"
+# 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+# The resident reads its settings file and runs on the defaults while that
+# file stands absent, so the package carries zero configuration template.
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
-for CDL_KIND in \
-    wasm-direct-controller wasm-direct-controller-engine \
-    wasm-direct-fs-driver wireguard winfsp $CDL_BLOCK_KINDS
-do
+for CDL_KIND in wasm-direct-controller winfsp; do
     CDL_ENTRY=$(grep -F "\"kind\":\"$CDL_KIND\"" "$CDL_SOURCE/manifest.json" \
         | grep -F '"platform":"windows"' | grep -F "\"arch\":\"$CDL_ARCH\"" || :)
     case "$CDL_ENTRY" in
@@ -139,7 +122,6 @@ do
     [ "${#CDL_SHA256}" = 64 ] || fail "Invalid artifact SHA-256: $CDL_KIND"
     case "$CDL_FORMAT" in
         binary) CDL_EXTENSION=.exe ;;
-        dll) CDL_EXTENSION=.dll ;;
         msi) CDL_EXTENSION=.msi ;;
         *) fail "Invalid artifact format: $CDL_FORMAT" ;;
     esac
@@ -156,27 +138,43 @@ done
 for CDL_LIBRARY in "$CDL_CRT"/*.dll; do
     mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
 done
-# 교시: "데이터 공간에는 최대 1개까지의 dll (즉 컨트롤러 dll) 이 존재할 수 있고"
-# The shared eDMA runtime is an installed dependency beside the controller;
-# it occupies no writable application data and no desktop runtime directory.
-if [ -n "$CDL_CONTROLLER_RUNTIME" ]; then
-    for CDL_LIBRARY in "$CDL_CONTROLLER_RUNTIME"/*.dll; do
-        [ -s "$CDL_LIBRARY" ] || fail 'The controller runtime directory requires DLLs.'
-        mapped_file "$CDL_LIBRARY" "$(basename -- "$CDL_LIBRARY")"
-    done
-fi
+# 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
+# 일절 없어야 한다." The installer adds the TAP-Windows6 driver of the
+# network of the account from tap/ and makes its interface through
+# tapctl.exe, which runs on the redistributable libraries beside it.
+CDL_TAP=$(CDPATH= cd -- "$CDL_TAP" && pwd -P)
+for CDL_FILE in OemVista.inf tap0901.cat tap0901.sys; do
+    [ -s "$CDL_TAP/$CDL_FILE" ] || fail "Missing TAP-Windows6 file: $CDL_FILE"
+    mapped_file "$CDL_TAP/$CDL_FILE" "tap/$CDL_FILE"
+done
+[ -s "$CDL_TAP/tapctl.exe" ] || fail 'Missing TAP-Windows6 program: tapctl.exe'
+mapped_file "$CDL_TAP/tapctl.exe" tapctl.exe
 CDL_RUNTIME=$(CDPATH= cd -- "$CDL_RUNTIME" && pwd -P)
 for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
     [ -s "$CDL_RUNTIME/bin/$CDL_PROGRAM" ] || fail "Missing desktop runtime program: $CDL_PROGRAM"
 done
 [ -d "$CDL_RUNTIME/lib/gstreamer-1.0" ] || fail 'The desktop runtime plugin directory is required.'
 [ -d "$CDL_RUNTIME/share/licenses" ] || fail 'The desktop runtime licenses directory is required.'
+# 교시: "불필요한 기능은 전혀 담지 않고" The package holds the plugins of
+# the elements of the capture pipeline alone (d3d11screencapturesrc, the caps
+# filter, videoconvert, jpegenc, multipartmux, tcpclientsink): the first
+# capture of a package scans the plugins it holds into the registry of
+# GStreamer, 1.10 s for these six against 271.02 s for the 271 plugins of
+# the runtime in DataPond-VM, and the capture owner waits 10 s for its
+# pipeline.
+CDL_PLUGINS='gstcoreelements.dll gstd3d11.dll gstjpeg.dll gstmultipart.dll gsttcp.dll gstvideoconvertscale.dll'
 find "$CDL_RUNTIME" -type f -print |
     while IFS= read -r CDL_PATH; do
         CDL_RELATIVE=${CDL_PATH#"$CDL_RUNTIME"/}
         case "$CDL_RELATIVE" in
             bin/*.dll)
                 [ ! -f "$CDL_CRT/${CDL_RELATIVE#bin/}" ] || continue
+                ;;
+            lib/gstreamer-1.0/*)
+                case " $CDL_PLUGINS " in
+                    *" ${CDL_RELATIVE#lib/gstreamer-1.0/} "*) ;;
+                    *) continue ;;
+                esac
                 ;;
         esac
         mapped_file "$CDL_PATH" "VFS/ProgramFilesX64/gstreamer/1.0/msvc_$CDL_RUNTIME_ARCH/$CDL_RELATIVE"
@@ -251,6 +249,13 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     printf '{"fullName":"%s","url":"%s","sha256":"%s","allowUnsigned":true}\n' "$CDL_FULL_NAME" \
         "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")" "$CDL_PACKAGE_SHA" \
         > "$CDL_METADATA"
+    # 교시: "서명은 추후 교시할 때까지 사용하지 않는다."
+    # The package manager checks no signature of an unsigned package, so the
+    # installer checks the package against this row of the manifest over TLS.
+    CDL_ROW=$(printf '{"kind":"wasm-direct-installer","platform":"windows","arch":"%s","format":"msix","sha256":"%s","url":"%s"}' \
+        "$CDL_ARCH" "$CDL_PACKAGE_SHA" "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")
+    sed -i -e "/^{\"kind\":\"wasm-direct-installer\",\"platform\":\"windows\",\"arch\":\"$CDL_ARCH\",/d" \
+        -e "1a $CDL_ROW," "$CDL_SOURCE/manifest.json"
     # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
     # 교시: "설치 패키지는 나도 친히 설치할 것이다."
     # Every Windows release carries its WinGet installer and manifest.

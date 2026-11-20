@@ -87,10 +87,6 @@ publish() {
     CDL_FILE_SHA=${CDL_FILE_SHA%% *}
     cp "$1" "$CDL_DOWNLOADS/$2"
     chmod 644 "$CDL_DOWNLOADS/$2"
-    "$CDL_IMPORTER" store-import \
-        --root "$CDL_OUT/public/releases" \
-        --source "$1" \
-        --name "downloads/blobs/$CDL_FILE_SHA.blob"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
         "$CDL_PLATFORM" "$CDL_DISTRIBUTION" "$CDL_RELEASE" \
         "$CDL_ARCH" "$CDL_FORMAT" "$CDL_FILE_SHA" "$2" \

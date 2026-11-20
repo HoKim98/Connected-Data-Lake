@@ -12,7 +12,7 @@ use crate::{
     dylib::abi::CURRENT_GUEST,
     error::{ErrorKind, bail},
     fd, net,
-    primitive::Primitive,
+    primitive::{Primitive, U64Primitive},
     result::Result,
 };
 
@@ -283,6 +283,72 @@ impl crate::builtins::socket::Socket for super::LocalIocp {
         skip(),
     ))]
     #[inline]
+    async unsafe fn recv_from_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        addr: *mut c_void,
+    ) -> Result<u64> {
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(dst, count)? };
+        let addr_len = size_of::<net::RawSocketAddr>().to_u64();
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(addr, addr_len)? };
+
+        let fd = crate::fd::validate(src)?;
+        // SAFETY: A zeroed `SOCKADDR_IN` is a valid value
+        let mut from: SOCKADDR_IN = unsafe { mem::zeroed() };
+        let mut from_len = size_of::<SOCKADDR_IN>().try_to_i32().unwrap();
+        let from_ptr = ptr::from_mut(&mut from);
+        let from_len_ptr = ptr::from_mut(&mut from_len);
+        let handle = move |state: &super::io::AsyncPipeState| {
+            let buf = unsafe { dst.byte_add(state.done()).cast::<u8>() };
+            let len = state
+                .remaining()
+                .min(1_048_576)
+                .try_into()
+                .unwrap_or(i32::MAX.cast_unsigned());
+            super::Entry::new(
+                super::Operation::RecvFrom(from_ptr, from_len_ptr),
+                Some(fd),
+                alloc::vec::Vec::new(),
+                buf,
+                0,
+                len,
+            )
+        };
+        let read = super::io::AsyncPipeBuilder::default()
+            .nonblock(true)
+            .total_bytes(count)
+            .repeat(handle)
+            .await?;
+
+        // SAFETY: the family of the socket names the field
+        let ip = unsafe { from.sin_addr.S_un.S_addr };
+        let raw = net::RawSocketAddr::from(net::SocketAddr {
+            version: net::IpVersion::V4,
+            reserved: 0,
+            addr: net::SocketAddrIn {
+                v4: net::SocketAddrV4 {
+                    addr: net::Ipv4Addr {
+                        octats: ip.to_ne_bytes(),
+                    },
+                    port: u16::from_be(from.sin_port),
+                },
+            },
+        });
+        // SAFETY: `addr` names a mapped slot of a raw socket address
+        unsafe { addr.cast::<net::RawSocketAddr>().write_unaligned(raw) };
+        Ok(read)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
     async unsafe fn send_raw(
         &self,
         src: *const c_void,
@@ -373,6 +439,14 @@ async fn new_socket(socket_type: i32, protocol: i32) -> Result<fd::RawFd> {
     let configured = if socket_type == SOCK_STREAM {
         (|| -> Result<()> {
             static ENABLE: i32 = 1;
+            // Enable REUSEADDR
+            {
+                let level = SOL_SOCKET;
+                let optname = SO_REUSEADDR;
+                let optval = &ENABLE;
+                self::set_option(socket, level, optname, optval)?;
+            }
+
             // Configure send/recv buffer size
             {
                 let level = SOL_SOCKET;

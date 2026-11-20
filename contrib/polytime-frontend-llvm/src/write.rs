@@ -41,7 +41,7 @@ use ::wasm_direct_core::{
 use crate::{
     consts::{
         AHEAD, ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUND,
-        EXPONENTIAL, FAR, FETCHED, FOLDS, GLOBALS, GROUP, HALVED, HELD, HINT,
+        EXPONENTIAL, FAR, FETCHED, GLOBALS, GROUP, HALVED, HELD, HINT,
         INVERSE_PI, LANES, LEAD, LINE, LOGARITHM, MAPPED, METADATA, NAME,
         NAMESPACE, NARROW, NARROWEST, NATIVE, PACED, PACKED, PAIRED, PANEL,
         PASS, POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SETS, SHIFTED,
@@ -237,7 +237,7 @@ struct Writer<'p> {
     /// Whether each record holds a function of the memory or the vector set,
     /// a product, a dot product or a sum of the matrix set or the CRC-32 of
     /// the cipher set the machine accelerates, which every caller holds an
-    /// internal copy of.
+    /// internal copy of, the CRC-32 as its body.
     sets: Vec<bool>,
     /// Whether each record calls the binary32 exponential, sine, cosine or
     /// power of the math set the machine accelerates and zero products of the
@@ -306,8 +306,6 @@ impl Writer<'_> {
         let product = self.spelled(k, record, MATRIX);
         let leaf =
             leaf || product.is_some_and(|name| self.matrix(name, record));
-        let crc = self.spelled(k, record, CIPHER);
-        let leaf = leaf || crc.is_some_and(|name| self.cipher(name, record));
         let function = self.spelled(k, record, MATH);
         let exp = function == Some(math::Name::ExpF32);
         let leaf = leaf || (exp && self.exponential(record));
@@ -316,6 +314,7 @@ impl Writer<'_> {
         let pow = function == Some(math::Name::PowF32);
         let leaf = leaf || (pow && self.power(record));
         let unspelled = spelled.is_none() && lanes.is_none() && !math;
+        let crc = self.spelled::<cipher::Name>(k, record, CIPHER);
         let unspelled = unspelled && product.is_none() && crc.is_none();
         let engine = engine && (leaf || unspelled);
         if engine && !leaf {
@@ -442,8 +441,10 @@ impl Writer<'_> {
         // The attributes of each record stay as they stand: they reach every
         // record of every image at once, so a change moves the rows of every
         // work both ways; the speed of a work comes from the native spelling of
-        // the extension-set names the work calls.
-        let group = match (leaf || math, self.widest.get(k)) {
+        // the extension-set names the work calls. A record of a set joins its
+        // callers as its internal copies do.
+        let copied = leaf || math || self.sets.get(k) == Some(&true);
+        let group = match (copied || self.internal, self.widest.get(k)) {
             (true, _) => 1,
             (false, Some(true)) => 2,
             (false, _) => 0,
@@ -557,28 +558,6 @@ impl Writer<'_> {
         };
         self.text += &text;
         self.open = false;
-        true
-    }
-
-    /// Writes the body of the record of the function `name` of the cipher
-    /// set as the native code of its function, and answers whether the
-    /// record takes the state, the address and the count of the bytes of the
-    /// CRC-32 and answers its state, whose record otherwise runs its body:
-    /// the CRC-32 calls the function the byte loop of a table CRC calls, over
-    /// its bytes inside linear memory.
-    fn cipher(&mut self, name: cipher::Name, record: &Record) -> bool {
-        let (p, results) = (&record.parameters[..], &record.results[..]);
-        if name != cipher::Name::Crc32 || (p.len(), results.len()) != (3, 1) {
-            return false;
-        }
-        let (at, n) = (self.wide(p[1]), self.wide(p[2]));
-        let bytes = self.field(offset_of!(Native, bytes), "i64");
-        let pointer = self.read(&at, &n, &bytes);
-        let state = self.get(p[0]);
-        let call = format!("call i32 @{CIPHER}.crc32(i32 {state}, ptr");
-        let value = self.temp(&format!("{call} {pointer}, i64 {n})"));
-        self.rows.insert(self::crc32());
-        self.end(&format!("ret i32 {value}"));
         true
     }
 
@@ -5502,79 +5481,6 @@ fn dots(ty: Type) -> String {
          %mi1 = add i64 %mi, 1\n  br label %mrow\nmdone:\n  ret void\n}}\n",
         add("%macc1", ["%mxa", "%mxb"]),
         add("%macc2", ["%mta", "%mtb"]),
-    )
-}
-
-/// Answers the native spelling of the CRC-32 of the cipher set: the function
-/// `crc32` steps the state `%c` over the `%n` bytes at `%p`, the runs of 16
-/// bytes first through the function `crc32.fold`, which folds them
-/// carry-less into 128 bits by the factors of `FOLDS` and reduces those to
-/// the state, then each byte left by one step over the table `crc32.table`,
-/// which takes the entry of the low byte of the state and the entry of the
-/// byte apart, as the table of a CRC answers the exclusive disjunction of two
-/// indices with the exclusive disjunction of their entries, so the entry of
-/// the byte stands off the chain of the states.
-fn crc32() -> String {
-    let table =
-        cipher::consts::CRC32.map(|it| format!("i32 {}", it.cast_signed()));
-    let [low, high, narrow, quotient, polynomial] = FOLDS;
-    let clmul = |to: &str, x: &str, k: u64| {
-        format!("  {to} = call i128 @llvm.clmul.i128(i128 {x}, i128 {k})\n")
-    };
-    format!(
-        "@{CIPHER}.crc32.table = internal unnamed_addr constant [256 x i32] \
-         [{}]\ndefine internal i32 @{CIPHER}.crc32(i32 %c, ptr %p, i64 %n) \
-         #1 {{\nstart:\n  %k = and i64 %n, -16\n  %some = icmp ne i64 %k, 0\n  \
-         br i1 %some, label %runs, label %bytes\nruns:\n  \
-         %folded = call i32 @{CIPHER}.crc32.fold(i32 %c, ptr %p, i64 %k)\n  \
-         br label %bytes\nbytes:\n  \
-         %s0 = phi i32 [ %c, %start ], [ %folded, %runs ]\n  \
-         %none = icmp eq i64 %k, %n\n  \
-         br i1 %none, label %done, label %step\nstep:\n  \
-         %i = phi i64 [ %k, %bytes ], [ %i1, %step ]\n  \
-         %s = phi i32 [ %s0, %bytes ], [ %s1, %step ]\n  \
-         %pb = getelementptr i8, ptr %p, i64 %i\n  \
-         %b = load i8, ptr %pb, align 1, !tbaa !5\n  \
-         %bi = zext i8 %b to i64\n  \
-         %pt = getelementptr i32, ptr @{CIPHER}.crc32.table, i64 %bi\n  \
-         %t = load i32, ptr %pt\n  %low = and i32 %s, 255\n  \
-         %li = zext i32 %low to i64\n  \
-         %pl = getelementptr i32, ptr @{CIPHER}.crc32.table, i64 %li\n  \
-         %l = load i32, ptr %pl\n  %high = lshr i32 %s, 8\n  \
-         %x = xor i32 %high, %t\n  %s1 = xor i32 %l, %x\n  \
-         %i1 = add i64 %i, 1\n  %end = icmp eq i64 %i1, %n\n  \
-         br i1 %end, label %done, label %step, !llvm.loop !10\ndone:\n  \
-         %r = phi i32 [ %s0, %bytes ], [ %s1, %step ]\n  ret i32 %r\n}}\n\
-         define internal i32 @{CIPHER}.crc32.fold(i32 %c, ptr %p, i64 %k) \
-         #0 {{\nstart:\n  %d0 = load i128, ptr %p, align 1, !tbaa !5\n  \
-         %c0 = zext i32 %c to i128\n  %x0 = xor i128 %d0, %c0\n  \
-         br label %head\nhead:\n  \
-         %x = phi i128 [ %x0, %start ], [ %y, %fold ]\n  \
-         %i = phi i64 [ 16, %start ], [ %i1, %fold ]\n  \
-         %more = icmp ult i64 %i, %k\n  \
-         br i1 %more, label %fold, label %last\nfold:\n  \
-         %lo = trunc i128 %x to i64\n  %hi0 = lshr i128 %x, 64\n  \
-         %hi = trunc i128 %hi0 to i64\n  %a = zext i64 %lo to i128\n  \
-         %b = zext i64 %hi to i128\n{}{}  \
-         %at = getelementptr i8, ptr %p, i64 %i\n  \
-         %d = load i128, ptr %at, align 1, !tbaa !5\n  \
-         %e = xor i128 %pa, %pb\n  %y = xor i128 %e, %d\n  \
-         %i1 = add i64 %i, 16\n  br label %head\nlast:\n  \
-         %l1 = trunc i128 %x to i64\n  %a1 = zext i64 %l1 to i128\n  \
-         %h1 = lshr i128 %x, 64\n{}  %x1 = xor i128 %h1, %q1\n  \
-         %l2 = trunc i128 %x1 to i32\n  %a2 = zext i32 %l2 to i128\n  \
-         %h2 = lshr i128 %x1, 32\n{}  %x2 = xor i128 %q2, %h2\n  \
-         %l3 = trunc i128 %x2 to i32\n  %a3 = zext i32 %l3 to i128\n{}  \
-         %l4 = trunc i128 %q3 to i32\n  %a4 = zext i32 %l4 to i128\n{}  \
-         %x4 = xor i128 %x2, %q4\n  %h4 = lshr i128 %x4, 32\n  \
-         %r = trunc i128 %h4 to i32\n  ret i32 %r\n}}\n",
-        table.join(", "),
-        clmul("%pa", "%a", low),
-        clmul("%pb", "%b", high),
-        clmul("%q1", "%a1", high),
-        clmul("%q2", "%a2", narrow),
-        clmul("%q3", "%a3", quotient),
-        clmul("%q4", "%a4", polynomial),
     )
 }
 

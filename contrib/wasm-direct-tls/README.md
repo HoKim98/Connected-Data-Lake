@@ -14,7 +14,7 @@ Each mod exposes one struct:
 
 | Mod         | Struct   | Role                                                                                                                                                 |
 | ----------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `certificate` | `Certificate` | The X.509 certificates (RFC 5280) of a TLS server and of its certificate authority: the keys ring verifies (RSA of 2048 to 8192 bits, ECDSA on P-256 and P-384, Ed25519) under any signature algorithm, the signature kinds ring verifies for each issuer key, issuer and subject names, DNS names, the certificate authority flag |
+| `certificate` | `Certificate` | The X.509 certificates (RFC 5280) of a TLS server and of its certificate authority: the keys ring checks (RSA of 2048 to 8192 bits, ECDSA on P-256 and P-384, Ed25519) under any signature algorithm, the signature kinds ring checks for each issuer key, issuer and subject names, DNS names, the certificate authority flag |
 | `client`    | `Client`; its child mods `receiver` and `sender` expose `Receiver` and `Sender` | The client side of a TLS 1.3 connection (RFC 8446) over one eDMA TCP connection: the handshake against a certificate authority, then application data both ways and the closing alert, whole or split into a receiving half, which keeps the descriptor, and a sending half |
 | `der`       | `Der`    | The elements of a DER encoding (ITU-T X.690) in their order, such as the fields of a certificate: each element of a named tag, whole or by its contents |
 | `hello`     | `Hello`  | The ClientHello and the ServerHello of a TLS 1.3 connection (RFC 8446 clauses 4.1.2 and 4.1.3) with one x25519 key share: the handshake stage of the key schedule they agree on |
@@ -27,9 +27,9 @@ Each mod exposes one struct:
 | `wss`       | `Wss`; its child mods `receiver` and `sender` expose `Receiver` and `Sender` | The client side of a WebSocket (RFC 6455) connection over a TLS 1.3 connection of `Client`: the opening handshake, messages up to a limit, masked binary messages, pongs, the closing frame, whole or split into a receiving half, which hands each ping to its caller, and a sending half |
 
 `Certificate::decode(der)` borrows a DER certificate whose key ring
-verifies; a key of another kind answers `InvalidData` with zero log lines.
+checks; a key of another kind answers `InvalidData` with zero log lines.
 `issued_by(issuer)` answers success when the certificate authority `issuer`
-signed it under a signature kind ring verifies for the key of `issuer`
+signed it under a signature kind ring checks for the key of `issuer`
 (PKCS #1 v1.5 RSA with SHA-256, SHA-384 or SHA-512, ECDSA with SHA-256 or
 SHA-384, Ed25519); another issuer answers `InvalidData` with zero log lines,
 so a search through a trust store stays quiet. `named(host)` answers whether `host` stands among its DNS names, and
@@ -66,6 +66,11 @@ wasm-direct-http `wire::HttpRequest` `request` through `wire::encode`, opens a
 certificates `authorities`, sends the request as application data, takes the
 application data into a wasm-direct-http `wire::ResponseDecoder` up to a whole
 response or the closing alert of the server, and closes the connection.
+`Response::fetch_into(address, authorities, request, decoder).await` does the
+same into the `decoder` of its caller, so a caller names the body capacity
+through `wire::ResponseDecoder::with_body_capacity`, as the update owner of the
+controller does for a release past the 16 MiB of `ResponseDecoder::new`; a
+body past that capacity answers invalid data.
 `Deref<Target = wire::HttpResponse>` reads the status, the headers under
 lowercase names and the body without its transfer framing.
 `Schedule::new(shared)` opens the handshake stage of a key exchange that
@@ -290,7 +295,7 @@ comes from `builtins::clock::fill_random` directly.
   `error!` over `Error::from_kind`), so `Trust::open` and the authority
   search of `Client::connect` write zero lines per certificate; a foreign
   signature kind and a signature that fails under the issuer key keep their
-  words. Signatures under RSASSA-PSS (with their hash in the parameters)
+  words. Signatures under RSASSA-PSS (with their SHA function in the parameters)
   stay outside the signature kinds: zero roots of the three stores and zero
   chains of the console hosts carry them.
 - A version 1 certificate passes without its `[0]` version, the unique
@@ -524,9 +529,9 @@ and its owned or raw descriptor, `DefaultFd` of `src/pipe.rs:7-10`):
 
 - The stores by signature and key kind (openssl and certutil over each
   store): the Ubuntu bundle of the Linux host holds 121 certificates, 120 of
-  them with a key ring verifies (RSA 2048 and 4096, P-256, P-384) and one on
-  secp521r1; the macOS bundle holds 128, every one with a key ring verifies;
-  the `ROOT` store of DataPond-VM holds 12, nine with a key ring verifies and
+  them with a key ring checks (RSA 2048 and 4096, P-256, P-384) and one on
+  secp521r1; the macOS bundle holds 128, every one with a key ring checks;
+  the `ROOT` store of DataPond-VM holds 12, nine with a key ring checks and
   three of RSA 1024. Each certificate the trust store keeps reads as a
   `Certificate`, a trust anchor taken by its name and its key (RFC 5280
   clause 6.1.1 (d)), whatever its self-signature (SHA-1 and MD5 among them),

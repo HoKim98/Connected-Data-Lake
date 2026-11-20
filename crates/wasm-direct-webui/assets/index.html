@@ -14,8 +14,28 @@
       <header>
         <img class="logo" src="assets/data-pond.png" alt="">
         <h1>Data Pond</h1>
+        <nav class="tabs">
+          <a href="#">Dashboard</a>
+          <a href="#settings">User settings</a>
+        </nav>
       </header>
       <section class="controllers"></section>
+      <!-- 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도 없다." -->
+      <img class="screen" alt="" tabindex="0" hidden>
+      <!-- 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다." -->
+      <section class="files" hidden></section>
+      <!-- 교시: "(1) 로컬 컨트롤러를 보유한 Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다." "(8) Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." -->
+      <section class="settings" hidden>
+        <h2>Account</h2>
+        <p class="account"></p>
+        <h2>Account management systems</h2>
+        <ul class="providers"></ul>
+        <form class="provider">
+          <input name="issuer" type="url" placeholder="Issuer URL" required>
+          <input name="client" placeholder="Client ID" required>
+          <button>Register</button>
+        </form>
+      </section>
     </main>
     <!-- 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라." -->
     <main class="installation" hidden>

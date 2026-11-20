@@ -2,9 +2,13 @@
 
 mod consts;
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use core::net::{SocketAddr, SocketAddrV4};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use core::{
+    mem,
+    net::{SocketAddr, SocketAddrV4},
+};
 
+use serde::{Deserialize, Serialize};
 use wasm_direct_console::{
     controller::Controller, document::Document, snapshot_ref::SnapshotRef,
     user::User,
@@ -21,25 +25,49 @@ use wasm_direct_core::{
     serde::{BytesDeserialize, BytesSerialize},
 };
 use wasm_direct_dns::resolver::Resolver;
-use wasm_direct_http::{HttpHandle, HttpResponse, wire::HttpRequest};
+use wasm_direct_http::{
+    HttpHandle, HttpMethod, HttpResponse, wire::HttpRequest,
+};
 use wasm_direct_tls::{response::Response, trust::Trust};
 
-use crate::{http::Http, relay::Relay};
+use crate::{http::Http, identity::Identity, relay::Relay};
 
 use self::consts::{
     ANSWER, AUTHORIZATION, CONTENT_TYPE, ENV, GET, ID, INFO, JSON, LIST, OK,
-    PORT, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY,
+    PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WORKSPACE,
 };
 
 /// A message to the workspace owner.
 enum Message {
-    /// A new account of a sign-in, from the task that follows the pipe of
-    /// the accounts.
+    /// The account of the first relay session of a sign-in or of the
+    /// start, from the task that follows the pipe of the accounts.
     Account(User),
-    /// A request: the sending end of the pipe that takes the workspace.
-    Request(TypedTx<Result<Document>, RawFd>),
+    /// A change of a controller of the account, from `POST /v1/workspace`,
+    /// or of a count of this controller, from the VPN and desktop owners.
+    Change,
+    /// A change of the drives of this controller, from the mount owner.
+    Drives,
+    /// A request: the generation of the workspace its page shows, if any,
+    /// and the sending end of the pipe that takes the workspace.
+    Request(Option<i64>, TypedTx<Result<View>, RawFd>),
     /// The stop of the root owner, which ends the owner.
     Stop,
+}
+
+/// The query of a request of the workspace: the generation of the
+/// workspace its page shows, if any.
+#[derive(Deserialize)]
+struct Query {
+    after: Option<i64>,
+}
+
+/// The workspace as a page shows it: the console `Document` and its
+/// generation.
+#[derive(Serialize)]
+struct View {
+    #[serde(flatten)]
+    document: Document,
+    generation: i64,
 }
 
 // 교시: "DGX Spark 37 등을 포함해 모든 타입과 아키텍처의 운영체계가 모두 하나의
@@ -59,7 +87,11 @@ enum Message {
 /// of the account: the keys the relay lists under the token of the account
 /// at `https://relay.mobilex.kr/remote`, and for each key the identity and
 /// the telemetry its local HTTP owner answers through
-/// `https://relay.mobilex.kr/remote/<key>/...`, asked together. It waits on
+/// `https://relay.mobilex.kr/remote/<key>/...`, asked together; a request
+/// that names the generation its page shows stays held until a sign-in,
+/// a change of the drives of this controller or `POST /v1/workspace`, the
+/// notice of a change, moves it, and a sign-in and a change of the drives
+/// hand that notice to every other controller of the account. It waits on
 /// the eDMA recv of one pipe for each account the relay owner hands it,
 /// which a task of its own takes from the pipe of the accounts, and for each
 /// request, so every eDMA read of the owner runs to its completion; the
@@ -67,6 +99,7 @@ enum Message {
 /// it zero CPU, and its stop on the same pipe ends it.
 pub struct Workspace {
     accounts: TypedPipe2<User>,
+    follower: Option<TypedTx<User, RawFd>>,
     queue: TypedPipe2<Message>,
 }
 
@@ -80,14 +113,23 @@ impl Workspace {
     }
 
     /// Opens the pipes of the workspace owner through one eDMA work each
-    /// when the switch stands in `switches`, else answers `None`.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// when the switch stands in `switches`, else answers `None`; each new
+    /// account of its pipe also leaves on `follower`, the sending end of the
+    /// pipe of the owner that follows the account, when given.
+    pub async fn open(
+        switches: &ArgMatches,
+        follower: Option<TypedTx<User, RawFd>>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
         let accounts = pipe::pipe2(QUEUE).await?;
         let queue = pipe::pipe2(QUEUE).await?;
-        Ok(Some(Self { accounts, queue }))
+        Ok(Some(Self {
+            accounts,
+            follower,
+            queue,
+        }))
     }
 
     /// Answers a detached sending end of the pipe that takes each new
@@ -104,6 +146,25 @@ impl Workspace {
         http.register(ROUTE, move || {
             Some(move |handle| Self::send(handle, requests))
         })
+    }
+
+    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
+    // 한다."
+    /// The change of the drives for the mount owner: each call hands the
+    /// owner `Drives` through a detached sending end of its pipe.
+    pub fn drives(&self) -> impl AsyncFn() -> Result<()> + use<> {
+        let queue = self.queue.tx.detach();
+        async move || queue.send(Message::Drives).await
+    }
+
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고"
+    /// The change of a count of this controller for the VPN and desktop
+    /// owners: each call hands the owner `Change` through a detached sending
+    /// end of its pipe, which moves the generation and notices no peer.
+    pub fn change(&self) -> impl AsyncFn() -> Result<()> + use<> {
+        let queue = self.queue.tx.detach();
+        async move || queue.send(Message::Change).await
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -127,14 +188,19 @@ impl Workspace {
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
         let accounts = self.accounts.rx.detach();
+        let follower = self.follower.as_ref().map(TypedTx::detach);
         let tx = self.queue.tx.detach();
-        let followed = spawn_local(Self::follow(accounts, tx));
+        let followed = spawn_local(Self::follow(accounts, follower, tx));
         let outcome = self.serve(account).await;
         if outcome.is_err() {
             root.send(outcome).await?;
             let rx = &self.queue.rx;
-            while let Ok(Message::Account(_) | Message::Request(_)) =
-                rx.next().await
+            while let Ok(
+                Message::Account(_)
+                | Message::Change
+                | Message::Drives
+                | Message::Request(..),
+            ) = rx.next().await
             {}
         }
         let closed = self.accounts.tx.close().await;
@@ -144,34 +210,121 @@ impl Workspace {
         closed.and(self.queue.tx.close().await)
     }
 
-    /// Reads the name servers and the certificate authorities of the
-    /// machine once, then waits on the eDMA recv of its pipe: an account
-    /// takes the place of the one at hand, a request takes the workspace of
-    /// the account at hand through the pipe of the request, and the stop
-    /// ends it.
+    // 교시: "아무 요청이 없는 상태에서는 프로세서 사용량이 0에 가까워야 한다.
+    // 이는 상식이다. 이는 원칙이다." and "사용자가 수동으로 새로고침 버튼을
+    // 누르는 오만한 UX 가 없어야 한다."
+    /// Reads the key of the controller, the name servers and the
+    /// certificate authorities of the machine once and takes its first
+    /// generation from the wall clock, so each owner starts at a generation
+    /// of its own, then waits on the eDMA recv of its pipe: an account takes
+    /// the place of the one at hand, and an account and each change move the
+    /// generation, each answering every held request with the workspace of
+    /// the new generation; an account and a change of the drives then hand
+    /// the notice to the other controllers of the account, whose fault
+    /// leaves the owner serving; a request of the generation at hand stays
+    /// held until that move, any other request takes the workspace of the
+    /// account at hand at once through the pipe of the request, and the stop
+    /// answers every held request with `Interrupted` and ends it.
     async fn serve(&self, mut account: Option<User>) -> Result<()> {
+        let identity = Identity::read().await?;
+        let key = &identity.info().id;
         let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
+        let mut generation = clock::wall_clock_now().await?.as_millisecond();
+        let mut held = Vec::new();
         loop {
-            match self.queue.rx.next().await? {
-                Message::Account(user) => account = Some(user),
-                Message::Request(answer) => {
-                    let user = account.as_ref();
-                    let document = Self::document(&resolver, &trust, user);
-                    answer.send(document.await).await?;
+            let (answer, notice) = match self.queue.rx.next().await? {
+                Message::Account(user) => {
+                    account = Some(user);
+                    (None, true)
                 }
-                Message::Stop => return Ok(()),
+                Message::Change => (None, false),
+                Message::Drives => (None, true),
+                Message::Request(after, answer)
+                    if after == Some(generation) =>
+                {
+                    held.push(answer);
+                    continue;
+                }
+                Message::Request(_, answer) => (Some(answer), false),
+                Message::Stop => {
+                    for answer in held {
+                        answer.send(Err(ErrorKind::Interrupted.into())).await?;
+                    }
+                    return Ok(());
+                }
+            };
+            let answers = match answer {
+                Some(answer) => vec![answer],
+                None => {
+                    generation = generation.wrapping_add(1);
+                    mem::take(&mut held)
+                }
+            };
+            for answer in answers {
+                let user = account.as_ref();
+                let document = Self::document(&resolver, &trust, user).await;
+                let view = document.map(|document| View {
+                    document,
+                    generation,
+                });
+                answer.send(view).await?;
+            }
+            if notice
+                && let Some(user) = &account
+                && let Err(error) =
+                    Self::notice(&resolver, &trust, user, key).await
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to hand the notice of the workspace of {key}: \
+                     {error}"
+                );
             }
         }
     }
 
-    /// Hands each account of `accounts` to the workspace owner through `tx`,
-    /// until the owning sending end of the accounts closes.
+    /// Hands the notice of a change to every controller the relay lists
+    /// under the token of `user` besides `own`, the key of this controller,
+    /// as `POST /v1/workspace` through `https://relay.mobilex.kr/remote/<key>`,
+    /// asked together, so each moves its generation and answers its held
+    /// pages; a controller that takes no notice leaves every other one
+    /// noticed.
+    async fn notice(
+        resolver: &Resolver,
+        trust: &Trust,
+        user: &User,
+        own: &str,
+    ) -> Result<()> {
+        let keys = Relay::fetch(resolver, trust, user, GET, LIST, &[]).await?;
+        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
+        let notices = keys.iter().filter(|key| *key != own).map(|key| {
+            let path = format!("{REMOTE}{key}{WORKSPACE}");
+            async move {
+                Relay::fetch(resolver, trust, user, POST, &path, &[]).await
+            }
+        });
+        for notice in join_all(notices).await {
+            if let Err(error) = notice {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to hand the notice of the workspace: {error}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands each account of `accounts` to `follower`, when given, and to
+    /// the workspace owner through `tx`, until the owning sending end of the
+    /// accounts closes.
     async fn follow(
         accounts: TypedRx<User, RawFd>,
+        follower: Option<TypedTx<User, RawFd>>,
         tx: TypedTx<Message, RawFd>,
     ) -> Result<()> {
         while let Ok(user) = accounts.next().await {
+            if let Some(follower) = &follower {
+                follower.send(user.clone()).await?;
+            }
             tx.send(Message::Account(user)).await?;
         }
         Ok(())
@@ -180,8 +333,10 @@ impl Workspace {
     /// The workspace of `account`: every controller the relay lists under
     /// its token, each with the identity and the telemetry its local HTTP
     /// owner answers, asked together; a key whose controller answers no
-    /// identity stays out, a controller that answers no telemetry stands
-    /// without it, and no account answers an empty workspace.
+    /// identity, or whose identity fails in transit or in its reading, stays
+    /// out, so one controller leaves every other one listed, a controller
+    /// that answers no readable telemetry stands without it, and no account
+    /// answers an empty workspace.
     async fn document(
         resolver: &Resolver,
         trust: &Trust,
@@ -202,7 +357,7 @@ impl Workspace {
             .iter()
             .map(|key| Self::controller(address, trust, &token, key, now));
         for record in join_all(records).await {
-            if let Some(record) = record? {
+            if let Ok(Some(record)) = record {
                 controllers.insert(record.info.id.clone(), record);
             }
         }
@@ -211,7 +366,7 @@ impl Workspace {
 
     /// The record of the controller of `key`, seen at `now`: its identity
     /// and its telemetry through the relay, or `None` when it answers no
-    /// identity.
+    /// identity; a telemetry it answers in another form stands as `None`.
     async fn controller(
         address: SocketAddr,
         trust: &Trust,
@@ -228,7 +383,7 @@ impl Workspace {
         let path = format!("{REMOTE}{key}{TELEMETRY}");
         let telemetry = Self::get(address, trust, token, &path).await?;
         let telemetry = match telemetry.status {
-            OK => Some(telemetry.body.as_slice().parse_json_bytes().await?),
+            OK => telemetry.body.as_slice().parse_json_bytes().await.ok(),
             _ => None,
         };
         let snapshot = SnapshotRef {
@@ -262,32 +417,53 @@ impl Workspace {
         Response::fetch(address, trust, request).await
     }
 
-    /// Answers the request `handle` with the workspace in JSON, or with the
-    /// status of the error of its request.
+    /// Answers the request `handle`: a `POST`, the notice of a change of a
+    /// controller of the account, moves the generation and answers empty; a
+    /// `GET` answers the workspace and its generation in JSON once that
+    /// generation differs from the one of its query; a fault answers the
+    /// status of its error.
     async fn send(
         handle: HttpHandle,
         requests: TypedTx<Message, RawFd>,
     ) -> Result<HttpResponse> {
-        let body = match Self::request(requests).await {
-            Ok(document) => document.to_json_bytes().await,
-            Err(error) => Err(error),
+        let body = async {
+            match *handle.method() {
+                HttpMethod::POST => {
+                    requests.send(Message::Change).await?;
+                    Ok(None)
+                }
+                _ => {
+                    let Query { after } = handle.query()?;
+                    let view = Self::request(requests, after).await?;
+                    view.to_json_bytes().await.map(Some)
+                }
+            }
         };
-        let body = match body {
+        let body = match body.await {
             Ok(body) => body,
             Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
-        response.append_header(CONTENT_TYPE, JSON);
-        response.body(body).await
+        match body {
+            Some(body) => {
+                response.append_header(CONTENT_TYPE, JSON);
+                response.body(body).await
+            }
+            None => response.send().await,
+        }
     }
 
-    /// Hands the workspace owner a request through `requests` and waits on
-    /// the eDMA recv of a pipe of its own for the workspace.
-    async fn request(requests: TypedTx<Message, RawFd>) -> Result<Document> {
+    /// Hands the workspace owner a request of the generation `after`
+    /// through `requests` and waits on the eDMA recv of a pipe of its own
+    /// for the workspace.
+    async fn request(
+        requests: TypedTx<Message, RawFd>,
+        after: Option<i64>,
+    ) -> Result<View> {
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
         let outcome = async {
-            requests.send(Message::Request(answer)).await?;
+            requests.send(Message::Request(after, answer)).await?;
             pipe.rx.next().await?
         };
         let outcome = outcome.await;
@@ -304,20 +480,21 @@ mod cases {
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, fd::AsRawFd,
+        RuntimeBuilder, builtins, clap::Command, default::TryDefault,
+        error::ErrorKind, fd::AsRawFd, future::spawn_local,
         futures::future::join, serde::BytesSerialize,
     };
     use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_http::{
-        HttpHandle, HttpRoutePattern, HttpServer, StaticHttpRouter,
+        HttpHandle, HttpMethod, HttpRoutePattern, HttpServer, StaticHttpRouter,
     };
     use wasm_direct_tls::trust::Trust;
 
     use crate::{http::Http, identity::Identity, relay::Relay};
 
     use super::{
-        Workspace,
-        consts::{INFO, TELEMETRY},
+        Message, Workspace,
+        consts::{ANSWER, ID, INFO, TELEMETRY, WORKSPACE},
     };
 
     /// No account answers an empty workspace; under the token of the case
@@ -398,6 +575,117 @@ mod cases {
             assert_eq!(record.last_seen, record.snapshot.captured_at);
             assert!(!record.stopped);
             assert!(record.telemetry.is_none());
+        })
+    }
+
+    /// The notice of a change reaches, as `POST /v1/workspace`, the local
+    /// HTTP owner of the one controller the case registers at the relay
+    /// under the token of the case account of this run (its subject ends
+    /// with 8 random bytes drawn through eDMA), which the notice names as
+    /// another controller; that owner hands the method of the request it
+    /// serves on a pipe of the case and answers through `Http::ok` as the
+    /// controller does, and the case serves its one local connection to
+    /// the end in place, as the case of the workspace does.
+    #[test]
+    fn notice_of_a_change() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let key = identity.info().id.clone();
+            let resolver = Resolver::open().await.unwrap();
+            let trust = Trust::open().await.unwrap();
+            let mut run = 0_u64.to_ne_bytes();
+            builtins::clock::fill_random(&mut run).await.unwrap();
+            let run = u64::from_ne_bytes(run);
+            let user = User {
+                email: None,
+                issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                name: None,
+                sub: format!("notice-case-{key}-{run:016x}"),
+                username: None,
+            };
+            let router = StaticHttpRouter::<&str>::default();
+            let local = SocketAddr::from(([127, 0, 0, 1], 17_330));
+            let mut server = HttpServer::bind_with_router(local, 8, router)
+                .await
+                .unwrap();
+            let methods = builtins::pipe::pipe2(ANSWER).await.unwrap();
+            let tx = methods.tx.detach();
+            let route = HttpRoutePattern::from_static("^/v1/workspace$");
+            server.register(WORKSPACE, route, move || {
+                let tx = tx.detach();
+                Some(move |handle: HttpHandle| async move {
+                    let post = matches!(*handle.method(), HttpMethod::POST);
+                    tx.send(post).await?;
+                    Http::ok(handle).await?.send().await
+                })
+            });
+            let wss = Relay::connect(&resolver, &trust, &key, &user).await;
+            let wss = wss.unwrap();
+            let serving = async {
+                let fd = server.accept().await?.unwrap();
+                server.handle_raw_once(fd.as_raw_fd()).await;
+                fd.close().await?;
+                server.close().await
+            };
+            let notice = Workspace::notice(&resolver, &trust, &user, "");
+            let relayed = Relay::session(wss, local, notice);
+            let (served, noticed) = join(serving, relayed).await;
+            served.unwrap();
+            noticed.unwrap().unwrap();
+            assert!(methods.rx.next().await.unwrap());
+            methods.rx.close().await.unwrap();
+            methods.tx.close().await.unwrap();
+        })
+    }
+
+    /// With zero accounts every workspace stands empty, so the case asks no
+    /// relay: a request of no generation takes the workspace at once; a
+    /// request of the generation at hand stays held while a request of
+    /// another generation, sent after it, takes the workspace at once, and a
+    /// change answers the held one with the next generation; the stop
+    /// answers a request held again with `Interrupted` and ends the owner.
+    #[test]
+    fn held_until_a_change() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let command = Workspace::switch(Command::new(ID));
+            let switches = command.get_matches_from([ID, "--workspace"]);
+            let workspace = Workspace::open(&switches, None).await.unwrap();
+            let workspace = workspace.unwrap();
+            let requests = workspace.queue.tx.detach();
+            let change = workspace.change();
+            let stop = workspace.stop();
+            let root = builtins::pipe::pipe2(ANSWER).await.unwrap();
+            let owner = spawn_local(workspace.run(None, root.tx.detach()));
+            let first = Workspace::request(requests.detach(), None).await;
+            let generation = first.unwrap().generation;
+            let held = builtins::pipe::pipe2(ANSWER).await.unwrap();
+            let message = Message::Request(Some(generation), held.tx.detach());
+            requests.send(message).await.unwrap();
+            let other = Some(generation.wrapping_sub(1));
+            let other = Workspace::request(requests.detach(), other).await;
+            assert_eq!(other.unwrap().generation, generation);
+            change().await.unwrap();
+            let moved = held.rx.next().await.unwrap().unwrap();
+            assert_eq!(moved.generation, generation.wrapping_add(1));
+            assert!(moved.document.controllers.is_empty());
+            let again = Some(moved.generation);
+            let message = Message::Request(again, held.tx.detach());
+            requests.send(message).await.unwrap();
+            stop.await.unwrap();
+            let stopped = held.rx.next().await.unwrap();
+            assert!(matches!(
+                stopped,
+                Err(error) if *error.kind() == ErrorKind::Interrupted,
+            ));
+            owner.await.unwrap();
+            held.rx.close().await.unwrap();
+            held.tx.close().await.unwrap();
+            root.rx.close().await.unwrap();
+            root.tx.close().await.unwrap();
         })
     }
 }

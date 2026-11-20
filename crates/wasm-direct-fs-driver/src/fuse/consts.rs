@@ -62,6 +62,14 @@ pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
     (ErrorKind::Unsupported, 38),
 ];
 
+/// The bit of `valid` in a `SETATTR` request that names a new group
+/// (`FATTR_GID`).
+pub(super) const FATTR_GID: u32 = 1 << 2;
+
+/// The bit of `valid` in a `SETATTR` request that names new rights
+/// (`FATTR_MODE`).
+pub(super) const FATTR_MODE: u32 = 1 << 0;
+
 /// The bit of `valid` in a `SETATTR` request that names a new modification
 /// time (`FATTR_MTIME`), the time of the moment too (`FATTR_MTIME_NOW` stands
 /// beside it with that time in the request).
@@ -70,6 +78,10 @@ pub(super) const FATTR_MTIME: u32 = 1 << 5;
 /// The bit of `valid` in a `SETATTR` request that names a new size
 /// (`FATTR_SIZE`).
 pub(super) const FATTR_SIZE: u32 = 1 << 3;
+
+/// The bit of `valid` in a `SETATTR` request that names a new user
+/// (`FATTR_UID`).
+pub(super) const FATTR_UID: u32 = 1 << 1;
 
 /// The mount flags of a drive: zero set-user-ID and zero device files
 /// (`MS_NOSUID | MS_NODEV`).
@@ -95,6 +107,10 @@ pub(super) const GETATTR: u32 = 3;
 
 /// The mount option of a drive ahead of the group of its owner.
 pub(super) const GROUP: &str = ",group_id=";
+
+/// The name a drive looks up under its mount point once its owner hands it
+/// to the owner that follows, so its read in flight takes a request at once.
+pub(super) const HAND: &str = ".wasm-direct-fs-driver-hand";
 
 /// The `INIT` request: the first one of a session.
 pub(super) const INIT: u32 = 26;
@@ -136,6 +152,11 @@ pub(super) const MNT_DETACH: c_int = 2;
 /// detach (`MNT_FORCE`, the abort of fuse_umount_begin), so a drive a process
 /// still holds ends at once.
 pub(super) const MNT_FORCE: c_int = 1;
+
+/// The bits of a mode that chmod(2) sets, the rights with the set-user, the
+/// set-group and the sticky bits (`S_IALLUGO`), apart from the kind the
+/// kernel names beside them in a `SETATTR`.
+pub(super) const MODE_BITS: u32 = 0o7777;
 
 /// The longest name of the drive.
 pub(super) const NAME_LENGTH: u32 = 255;
@@ -194,6 +215,13 @@ pub(super) const STATFS: u32 = 17;
 
 /// The `SYMLINK` request: a symbolic link, its name and then its target.
 pub(super) const SYMLINK: u32 = 6;
+
+/// The longest target of a symbolic link the kernel reads in the answer to
+/// `READLINK` (`PAGE_SIZE - 1` bytes of `fuse_readlink_page`, a page of 4,096
+/// bytes at the least); a longer answer ends the write of the drive with
+/// `EINVAL` (`copy_out_args`), so a longer target answers its first bytes, as
+/// readlink(2) fills its buffer.
+pub(super) const TARGET: usize = 4_095;
 
 /// The node number of each directory entry of a `READDIR` answer: the kernel
 /// takes the number of a node from its `LOOKUP` (`FUSE_UNKNOWN_INO`).
@@ -257,6 +285,12 @@ pub(super) mod at {
     /// The byte offset of a `READ`, a `READDIR` or a `WRITE`.
     pub(in super::super) const OFFSET: usize = 8;
 
+    /// The new group of a `SETATTR`.
+    pub(in super::super) const SETATTR_GID: usize = 80;
+
+    /// The new rights of a `SETATTR`.
+    pub(in super::super) const SETATTR_MODE: usize = 68;
+
     /// The seconds of the new modification time of a `SETATTR`.
     pub(in super::super) const SETATTR_MTIME: usize = 40;
 
@@ -265,6 +299,9 @@ pub(super) mod at {
 
     /// The new size of a `SETATTR`.
     pub(in super::super) const SETATTR_SIZE: usize = 16;
+
+    /// The new user of a `SETATTR`.
+    pub(in super::super) const SETATTR_UID: usize = 76;
 
     /// The byte count of a `READ`, a `READDIR` or a `WRITE`.
     pub(in super::super) const SIZE: usize = 16;

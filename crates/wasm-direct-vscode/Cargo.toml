@@ -1,0 +1,36 @@
+[package]
+name = "wasm-direct-vscode"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["alloc", "derive"] }
+wasm-direct-console = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-pipe", "builtins-process", "clap-derive", "macros", "serde-json"] }
+wasm-direct-http = { workspace = true, features = ["runtime"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }
+
+[target.'cfg(windows)'.dependencies]
+wasm-direct-core = { workspace = true, features = ["edma-windows"] }
+
+[dev-dependencies]
+# A binary that links `std` takes `panic_impl` and the allocator from it.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

@@ -259,6 +259,15 @@ mod cases {
     /// The name of the interface of the case.
     const TUNNEL: &str = "utun%d";
 
+    /// A name beside `utun%d` and `utun<n>`, the only names of the driver.
+    const BESIDE: &str = "pond0";
+
+    /// A name whose unit runs one past the last the driver counts.
+    const PAST: &str = "utun4294967295";
+
+    /// A prefix one bit past the 32 bits of an IPv4 address.
+    const WIDE: u8 = 33;
+
     /// The address of the interface of the case, in the network RFC 2544
     /// keeps for the benchmarks of network devices.
     const LOCAL: Ipv4Addr = Ipv4Addr::new(198, 18, 17, 1);
@@ -336,6 +345,12 @@ mod cases {
 
             let tun = Tun::open(TUNNEL).await.unwrap();
             assert!(tun.name().starts_with("utun"));
+            for name in [BESIDE, PAST] {
+                let named = Tun::open(name).await.err().unwrap();
+                assert_eq!(*named.kind(), ErrorKind::InvalidInput);
+            }
+            let wide = tun.address(LOCAL, WIDE).await.unwrap_err();
+            assert_eq!(*wide.kind(), ErrorKind::InvalidInput);
             tun.address(LOCAL, PREFIX).await.unwrap();
             let peer = SocketAddrV4::new(PEER, PORT);
             let local = SocketAddrV4::new(LOCAL, PORT);

@@ -178,6 +178,12 @@ mod cases {
     /// The name of the interface of the case.
     const NAME: &str = "pondcase%d";
 
+    /// A name of 16 bytes, one past the longest the kernel takes.
+    const LONG: &str = "pondcase-sixteen";
+
+    /// A prefix one bit past the 32 bits of an IPv4 address.
+    const WIDE: u8 = 33;
+
     /// The address of the interface of the case, in the network RFC 2544
     /// keeps for the benchmarks of network devices.
     const LOCAL: Ipv4Addr = Ipv4Addr::new(198, 18, 17, 1);
@@ -255,6 +261,10 @@ mod cases {
 
             let tun = Tun::open(NAME).await.unwrap();
             assert!(tun.name().starts_with("pondcase"));
+            let long = Tun::open(LONG).await.err().unwrap();
+            assert_eq!(*long.kind(), ErrorKind::InvalidInput);
+            let wide = tun.address(LOCAL, WIDE).await.unwrap_err();
+            assert_eq!(*wide.kind(), ErrorKind::InvalidInput);
             tun.address(LOCAL, PREFIX).await.unwrap();
             let peer = SocketAddrV4::new(PEER, PORT);
             let local = SocketAddrV4::new(LOCAL, PORT);

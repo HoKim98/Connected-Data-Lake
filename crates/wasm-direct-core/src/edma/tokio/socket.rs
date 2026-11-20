@@ -89,6 +89,20 @@ impl crate::builtins::socket::Socket for super::LocalTokio {
     }
 
     #[inline]
+    async unsafe fn recv_from_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        addr: *mut c_void,
+    ) -> Result<u64> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::socket::recv_from_raw(src, dst, count, addr)
+        })
+        .await
+    }
+
+    #[inline]
     async unsafe fn send_raw(
         &self,
         src: *const c_void,

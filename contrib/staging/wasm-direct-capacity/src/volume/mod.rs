@@ -2,9 +2,11 @@
 
 mod consts;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use wasm_direct_core::result::Result;
+
+use self::consts::{DASH, DASHES};
 
 // 교시: "내 Windows PC 에서 브라우저로 console 에 접속하면 로컬/원격의 모든
 // 등록된 디스크를 드라이브 문자 형태로 마운트할 수 있어야 한다." and
@@ -61,6 +63,17 @@ impl Volume {
     pub const fn total(&self) -> u64 {
         self.total
     }
+
+    /// The identity of the volume in the UUID form of RFC 9562 clause 4,
+    /// 32 lowercase hexadecimal digits in the groups `8-4-4-4-12`, the name
+    /// a resource of the volume takes.
+    pub fn uuid(&self) -> String {
+        let mut uuid = format!("{:032x}", self.id);
+        for dash in DASHES.into_iter().rev() {
+            uuid.insert(dash, DASH);
+        }
+        uuid
+    }
 }
 
 cfg_select! {
@@ -78,8 +91,8 @@ cfg_select! {
         use crate::os::linux::statfs;
 
         use self::consts::{
-            AVAILABLE, BLOCKS, DASH, DEVICE, ESCAPES, FIELD, FRAGMENT,
-            IDENTITIES, MOUNTS, PAGE, RADIX, WORDS,
+            AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, IDENTITIES,
+            MOUNTS, PAGE, RADIX, WORDS,
         };
 
         impl Volume {
@@ -170,7 +183,8 @@ cfg_select! {
             /// its link names (`/dev/mapper/<name>`), a UUID of 32 digits as
             /// it stands and a shorter serial (FAT, NTFS) in its low bits, or
             /// `None` for a device without an identity, such as the loop
-            /// device of a squashfs image.
+            /// device of a squashfs image, and for a device without a node
+            /// here, such as the source of a bind mount in a container.
             async fn identity(
                 source: &str,
                 identities: &[(String, String)],
@@ -184,6 +198,11 @@ cfg_select! {
                         if matches!(error.kind(), ErrorKind::InvalidInput) =>
                     {
                         String::from(path.file_name().unwrap_or_default())
+                    }
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::NotFound) =>
+                    {
+                        return Ok(None);
                     }
                     Err(error) => return Err(error),
                 };
@@ -322,8 +341,7 @@ cfg_select! {
         };
 
         use self::consts::{
-            DASH, FIXED, GUID, LETTER, LETTERS, NAME, POINT, RADIX, ROOT,
-            VOLUME,
+            FIXED, GUID, LETTER, LETTERS, NAME, POINT, RADIX, ROOT, VOLUME,
         };
 
         impl Volume {
@@ -436,5 +454,59 @@ mod cases {
             let again = Volume::list().await.unwrap();
             assert_eq!(names(&again), names(&volumes));
         })
+    }
+
+    /// The UUID form writes the 128 bits of the identity as 32 lowercase
+    /// hexadecimal digits with their leading zeros in the groups
+    /// `8-4-4-4-12`, the lowest identity and the highest included.
+    #[test]
+    fn uuid_forms() {
+        let volume = |id| Volume {
+            available: u64::MIN,
+            id,
+            mount_point: String::new(),
+            name: String::new(),
+            total: u64::MIN,
+        };
+        let forms = [
+            (u128::MIN, "00000000-0000-0000-0000-000000000000"),
+            (1, "00000000-0000-0000-0000-000000000001"),
+            (
+                0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
+                "01234567-89ab-cdef-0123-456789abcdef",
+            ),
+            (u128::MAX, "ffffffff-ffff-ffff-ffff-ffffffffffff"),
+        ];
+        for (id, form) in forms {
+            assert_eq!(volume(id).uuid(), form);
+        }
+    }
+
+    cfg_select! {
+        target_os = "linux" => {
+            /// A device without a node here.
+            const ABSENT: &str = "/dev/data-pond-absent";
+
+            /// The name of that device in a link of `/dev/disk/by-uuid`.
+            const NAME: &str = "data-pond-absent";
+
+            /// The identity that link carries.
+            const UUID: &str = "0f0e0d0c-0b0a-0908-0706-050403020100";
+
+            /// A mount whose source device has no node here, such as the
+            /// source of a bind mount in a container, carries no identity,
+            /// even when a link of `/dev/disk/by-uuid` names that device.
+            #[test]
+            fn a_device_without_a_node() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let identities = [(String::from(NAME), String::from(UUID))];
+                    let id = Volume::identity(ABSENT, &identities).await;
+                    assert_eq!(id.unwrap(), None);
+                })
+            }
+        }
+        _ => {}
     }
 }

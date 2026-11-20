@@ -25,8 +25,8 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse, WebSocketFrame};
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, BINARY, CLOSE, CONTENT_TYPE, DRIVES, ENV, ID, JSON, QUEUE, ROUTE,
-    STOP,
+    ANSWER, BINARY, CLOSE, CONTENT_TYPE, DRIVES, ENV, HAND, ID, JSON, QUEUE,
+    ROUTE, STOP,
 };
 
 /// The drive the mount owner runs: a mounted `Fuse` on Linux, and on
@@ -37,6 +37,10 @@ type Driver = cfg_select! {
     target_os = "linux" => wasm_direct_fs_driver::fuse::Fuse,
     _ => Asked,
 };
+
+/// The console `Mount`, the root of the volume, the /dev/fuse descriptor
+/// and the state of a drive handed to the release that follows.
+type Handover = (Drive, String, RawFd, Vec<u8>);
 
 /// One order to the mount owner.
 enum Order {
@@ -54,6 +58,21 @@ enum Order {
     /// The console `Mount` and the root of the volume of every live drive,
     /// answered on the pipe.
     List(TypedTx<Vec<(Drive, String)>, RawFd>),
+    /// The hand to the release that follows: each live drive takes one
+    /// message on its stop pipe, and the console `Mount`, the root of the
+    /// volume, the /dev/fuse descriptor and the state of each drive that
+    /// handed are answered on the pipe once every one of them has handed or
+    /// ended.
+    Hand(TypedTx<Vec<Handover>, RawFd>),
+    /// The drive whose stop receiver the first descriptor names handed its
+    /// /dev/fuse descriptor, the second, and its state.
+    #[cfg(target_os = "linux")]
+    Handed(RawFd, RawFd, Vec<u8>),
+    /// The connection to the controller before this one, made ahead of the
+    /// bind of the local HTTP owner: the first order of the owner, which
+    /// takes the drives of that controller over it.
+    #[cfg(target_os = "linux")]
+    Take(wasm_direct_core::fd::OwnedFd),
     /// The stop comes next: the owner takes the sending end of the pipe of
     /// that stop and closes it once every drive has ended, ahead of the end
     /// of the mounts.
@@ -73,14 +92,22 @@ enum Order {
 /// `GET /v1/mount` to a WebSocket of wasm-direct-http, and each binary
 /// message of the mount driver carries one FS-over-WebSocket command that
 /// `Controller` answers through the eDMA file works of wasm-direct-core,
-/// its completion leaving as one binary message. A message out of form ends
-/// the connection. `POST /v1/mounts?resource=<UUID>` mounts that resource of
-/// the machine as a drive under `/run/user/<uid>/<UUID>`, or `/run/<UUID>`
-/// for the superuser, linked to `GET /v1/mount` of this controller, and
-/// `GET /v1/mounts` answers the console `Mount` of every live drive, and
-/// `reach` walks each path of the file works of the controller and of the
-/// commands of each mount past its own drives, to the root of the volume of
-/// each. Each
+/// its completion leaving as one binary message. On Linux
+/// `GET /v1/namespace?resource=<UUID>` upgrades the same way for the empty
+/// disk of that UUID, and each binary message carries one NVMe-over-WebSocket
+/// command of 64 bytes and its in-capsule data that `Namespace` of
+/// wasm-direct-nvme-target answers, its completion entry of 16 bytes and the
+/// bytes of a Read or an Identify leaving as one binary message. A message
+/// out of form ends the connection. `POST /v1/mounts?resource=<UUID>` mounts
+/// that resource of the machine as a drive under `/run/user/<uid>/<UUID>`, or
+/// `/run/<UUID>` for the superuser, linked to `GET /v1/mount` of this
+/// controller, and on Linux an empty disk of the machine as the block device
+/// `/dev/nvme<N>n1` of the NVMe host of the kernel, whose target carries each
+/// command to `GET /v1/namespace` of this controller, and
+/// `GET /v1/mounts` answers the console `Mount` of every live
+/// drive, and `reach` walks each path of the file works of the controller and
+/// of the commands of each mount past its own drives, to the root of the volume
+/// of each. Each
 /// mount and each drive hands the owner the sending end of its own stop
 /// pipe through the pipe of the owner, and the stop of the root closes the
 /// drives first, so each drive aborts, unmounts and closes its link through
@@ -112,18 +139,44 @@ impl Mount {
         Ok(Some(Self { queue }))
     }
 
-    /// Registers the mounts at `GET /v1/mount` and the drives at
-    /// `/v1/mounts` of the local HTTP owner, each holding a detached sending
-    /// end of the pipe of the owner.
-    pub fn register(&self, http: &mut Http) {
+    /// Registers the mounts at `GET /v1/mount`, the drives at `/v1/mounts`
+    /// and their hand at `/v1/hand` of the local HTTP owner, each holding a
+    /// detached sending end of the pipe of the owner, the hand also the
+    /// sending end `root` of the root owner.
+    pub fn register(&self, http: &mut Http, root: TypedTx<Result<()>, RawFd>) {
         let queue = self.queue.tx.detach();
         http.register(ROUTE, move || {
-            Some(move |handle| Self::serve(handle, queue))
+            Some(move |handle| Self::serve(handle, queue, Self::answer))
         });
+        self.show(http);
+        let queue = self.queue.tx.detach();
+        http.register(HAND, move || {
+            Some(move |handle| Self::hand(handle, queue, root))
+        })
+    }
+
+    // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다." and
+    // "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야
+    // 한다."
+    /// Registers the drives at `/v1/mounts` of the HTTP owner `http`, and on
+    /// Linux the namespace of each empty disk at `GET /v1/namespace`, each
+    /// holding a detached sending end of the pipe of the owner, so the HTTP
+    /// owner of the network of the account shows the drives and the empty
+    /// disks of this machine to the local controllers of the other machines.
+    pub fn show(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
         http.register(DRIVES, move || {
             Some(move |handle| Self::drives(handle, queue))
-        })
+        });
+        cfg_select! {
+            target_os = "linux" => {
+                let queue = self.queue.tx.detach();
+                http.register(NAMESPACE, move || {
+                    Some(move |handle| Self::namespace(handle, queue))
+                });
+            }
+            _ => {}
+        }
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -148,12 +201,19 @@ impl Mount {
         }
     }
 
-    /// Holds the mounts until the stop and the end of the last mount, then
-    /// closes the pipe inside the work of the owner; a fault hands its
-    /// outcome to the root owner through `root`, and the owner then waits for
-    /// its stop, so the stop lands on an open pipe.
-    pub async fn run(self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
-        let outcome = self.hold().await;
+    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
+    // 한다."
+    /// Holds the mounts until the stop and the end of the last mount, each
+    /// drive that opens or ends ahead of the stop handed to `drives`, when
+    /// given, then closes the pipe inside the work of the owner; a fault
+    /// hands its outcome to the root owner through `root`, and the owner
+    /// then waits for its stop, so the stop lands on an open pipe.
+    pub async fn run(
+        self,
+        root: TypedTx<Result<()>, RawFd>,
+        drives: Option<impl AsyncFn() -> Result<()>>,
+    ) -> Result<()> {
+        let outcome = self.hold(drives.as_ref()).await;
         if outcome.is_err() {
             root.send(outcome).await?;
             while let Ok(Some(_)) = self.queue.rx.next().await {}
@@ -166,18 +226,37 @@ impl Mount {
     /// ends the drives first, closes the stop end the stop handed in once
     /// they have ended, and ends the mounts; each new drive becomes a work
     /// of the owner, and each listing takes the drives that stand, none once
-    /// the stop came.
-    async fn hold(&self) -> Result<()> {
+    /// the stop came. A hand sends one message on the stop pipe of each live
+    /// drive and answers once each of them has handed or ended, a hand
+    /// beside it answering none, and a stop that comes meanwhile takes its
+    /// turn after that answer. Each drive that opens or ends ahead of the
+    /// stop goes to `drives`, when given, whose fault leaves the drives as
+    /// they stand.
+    async fn hold(
+        &self,
+        drives: Option<&impl AsyncFn() -> Result<()>>,
+    ) -> Result<()> {
         let mut mounts = BTreeMap::new();
-        let mut end = None;
-        while let Some(order) = self.queue.rx.next().await? {
+        let (mut end, mut hand, mut stopped) = (None, None, false);
+        while !stopped || hand.is_some() {
+            let Some(order) = self.queue.rx.next().await? else {
+                stopped = true;
+                continue;
+            };
+            let mut changed = false;
             match order {
                 Order::Open(id, stop, drive) => {
+                    changed = drive.is_some();
                     mounts.insert(id, (stop, drive));
                 }
                 Order::Shut(id) => {
-                    if let Some((stop, _)) = mounts.remove(&id) {
+                    if let Some((stop, drive)) = mounts.remove(&id) {
                         stop.close().await?;
+                        changed = drive.is_some();
+                        if let (true, Some((_, _, live))) = (changed, &mut hand)
+                        {
+                            *live -= 1;
+                        }
                     }
                 }
                 #[cfg(any(target_os = "linux", windows))]
@@ -187,7 +266,47 @@ impl Mount {
                         mounts.values().filter_map(|(_, drive)| drive.clone());
                     answer.send(drives.collect()).await?;
                 }
+                Order::Hand(answer) if hand.is_some() => {
+                    answer.send(Vec::new()).await?;
+                }
+                Order::Hand(answer) => {
+                    let mut live = 0;
+                    for (stop, drive) in mounts.values() {
+                        if drive.is_some() {
+                            stop.send(Ok(())).await?;
+                            live += 1;
+                        }
+                    }
+                    hand = Some((answer, Vec::new(), live));
+                }
+                #[cfg(target_os = "linux")]
+                Order::Handed(id, device, state) => {
+                    if let Some((stop, Some((drive, root)))) =
+                        mounts.remove(&id)
+                        && let Some((_, handed, live)) = &mut hand
+                    {
+                        stop.close().await?;
+                        handed.push((drive, root, device, state));
+                        *live -= 1;
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                Order::Take(predecessor) => self.take(predecessor).await,
                 Order::End(ended) => end = Some(ended),
+            }
+            if changed
+                && end.is_none()
+                && let Some(drives) = drives
+                && let Err(error) = drives().await
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to hand the change of the drives: {error}"
+                );
+            }
+            if let Some((answer, handed, _)) =
+                hand.take_if(|(_, _, live)| *live == 0)
+            {
+                answer.send(handed).await?;
             }
         }
         let (drives, mounts): (Vec<_>, Vec<_>) = mounts
@@ -209,7 +328,7 @@ impl Mount {
     /// each one that opens meanwhile, has sent its end, closing the stop of
     /// each such one at its opening; while `mounts` stands, a mount that
     /// opens joins it and the stop of each of its mounts that ends of its
-    /// own closes. Each listing answers none.
+    /// own closes. Each listing and each hand answers none.
     async fn end(
         &self,
         stops: Vec<TypedTx<Result<()>>>,
@@ -244,6 +363,11 @@ impl Mount {
                     self.spawn(fuse, target, rx)
                 }
                 Some(Order::List(answer)) => answer.send(Vec::new()).await?,
+                Some(Order::Hand(answer)) => answer.send(Vec::new()).await?,
+                #[cfg(target_os = "linux")]
+                Some(Order::Handed(..)) => {}
+                #[cfg(target_os = "linux")]
+                Some(Order::Take(predecessor)) => predecessor.close().await?,
                 Some(Order::End(ended)) => ended.close().await?,
                 None => {}
             }
@@ -257,16 +381,27 @@ impl Mount {
     /// reaches the owner, whose close of the stop end lets that read run to
     /// its end; only then the receiver closes, so the descriptor names one
     /// mount at a time and every read of a stop pipe ends before its close.
-    async fn serve(
+    /// `answer` answers each message of the mount, an FS-over-WebSocket
+    /// command or an NVMe-over-WebSocket command.
+    async fn serve<A>(
         handle: HttpHandle,
         queue: TypedTx<Option<Order>, RawFd>,
-    ) -> Result<HttpResponse> {
+        answer: A,
+    ) -> Result<HttpResponse>
+    where
+        A: AsyncFn(
+            &[u8],
+            &mut Vec<u8>,
+            &TypedTx<Option<Order>, RawFd>,
+        ) -> Result<()>,
+    {
         let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
         let id = rx.as_raw_fd();
         queue.send(Some(Order::Open(id, tx, None))).await?;
         let (served, shut) = {
             let mut stopped = pin!(rx.next().fuse());
-            let served = Self::mount(handle, stopped.as_mut(), &queue).await;
+            let served =
+                Self::mount(handle, stopped.as_mut(), &queue, &answer).await;
             let shut = queue.send(Some(Order::Shut(id))).await;
             if !stopped.is_terminated() {
                 let _ = stopped.await; // the stop itself: a closed end
@@ -284,14 +419,20 @@ impl Mount {
     /// frame runs on to its end, the answer of the driver or the end of its
     /// connection, so every eDMA read of the mount ends before its socket
     /// closes; one completion buffer serves every command, the one read
-    /// waits beside every frame, and each command goes to `Controller` with
-    /// the reach of the owner on `queue`.
-    async fn mount<S>(
+    /// waits beside every frame, and each command goes to `answer` with the
+    /// owner on `queue`.
+    async fn mount<A, S>(
         handle: HttpHandle,
         mut stopped: Pin<&mut S>,
         queue: &TypedTx<Option<Order>, RawFd>,
+        answer: &A,
     ) -> Result<HttpResponse>
     where
+        A: AsyncFn(
+            &[u8],
+            &mut Vec<u8>,
+            &TypedTx<Option<Order>, RawFd>,
+        ) -> Result<()>,
         S: Future,
     {
         let mut socket = handle.upgrade_ws().await?;
@@ -304,7 +445,7 @@ impl Mount {
                     Either::Left((Some(frame), _)) => {
                         completion.clear();
                         let bytes = frame.bytes();
-                        Self::answer(&bytes, &mut completion, queue).await?;
+                        answer(&bytes, &mut completion, queue).await?;
                         let answer = WebSocketFrame::new(BINARY, &completion);
                         sender.send(answer).await?;
                     }
@@ -355,16 +496,59 @@ impl Mount {
         response.body(body).await
     }
 
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라." and "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+    // 연결이 끊기지 않게 하는 것을 포함한다."
+    /// Answers the request `handle` of the release that follows in JSON: the
+    /// owner on `queue` hands each live drive over and answers the console
+    /// `Mount`, the root of the volume, the /dev/fuse descriptor and the
+    /// state of each drive that handed; then the root owner takes the
+    /// outcome `Ok(())` through `root`, so this controller ends as at its
+    /// stop. A fault answers its status, and the controller serves on.
+    async fn hand(
+        handle: HttpHandle,
+        queue: TypedTx<Option<Order>, RawFd>,
+        root: TypedTx<Result<()>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let handed = Self::ask(&queue, Order::Hand).await;
+        let body = match handed {
+            Ok(handed) => handed.to_json_bytes().await,
+            Err(error) => Err(error),
+        };
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        let response = response.body(body).await?;
+        root.send(Ok(())).await?;
+        Ok(response)
+    }
+
     /// Hands the owner on `queue` a listing and waits on the eDMA recv of a
     /// pipe of its own for the console `Mount` and the root of the volume of
     /// every live drive.
     async fn list(
         queue: &TypedTx<Option<Order>, RawFd>,
     ) -> Result<Vec<(Drive, String)>> {
+        Self::ask(queue, Order::List).await
+    }
+
+    /// Hands the owner on `queue` the order `order` makes of the detached
+    /// sending end of a pipe of its own and waits on the eDMA recv of that
+    /// pipe for its one answer.
+    async fn ask<T>(
+        queue: &TypedTx<Option<Order>, RawFd>,
+        order: fn(TypedTx<T, RawFd>) -> Order,
+    ) -> Result<T>
+    where
+        T: Send + Unpin,
+    {
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
         let outcome = async {
-            queue.send(Some(Order::List(answer))).await?;
+            queue.send(Some(order(answer))).await?;
             pipe.rx.next().await
         };
         let outcome = outcome.await;
@@ -377,23 +561,48 @@ impl Mount {
 cfg_select! {
     target_os = "linux" => {
         use alloc::format;
+        use core::{
+            mem,
+            net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+        };
 
         use serde::Deserialize;
-        use wasm_direct_capacity::volume::Volume;
+        use wasm_direct_capacity::{disk::Disk, volume::Volume};
         use wasm_direct_console::mount_state::MountState;
         use wasm_direct_core::{
             builtins,
-            error::{ErrorKind, bail},
+            error::{Error, ErrorKind, bail},
+            fd::{FromRawFd, IntoRawFd, OwnedFd},
             fs::{DIR_MODE, File, FileOptions},
             pipe::TypedRx,
+            primitive::U64Primitive,
             runtime,
+            serde::BytesDeserialize,
+            sys::device::nvme::{cqueue::Entry as Completion, squeue::Entry},
+            zerocopy::{FromBytes, IntoBytes},
         };
         use wasm_direct_fs_driver::{fuse::Fuse, link::Link};
+        use wasm_direct_http::HttpClient;
+        use wasm_direct_nvme_target::{namespace::Namespace, tcp::Target};
 
         use self::consts::{
-            CURRENT, DASH, DASHES, GID, LINKS, LOCAL, PAGE, PARENT, ROOT, RUN,
-            SLASH, STATUS, UID, USERS,
+            ATTACH, CONTROLLERS, CURRENT, DELETE, DESCRIPTORS, DEVICE, FABRICS,
+            GID, HANDOVER, INSTANCE, INTERNAL, LINKS, LOCAL, NAMESPACE, NODE,
+            NODES, NQN, PAGE, PARENT, RESOURCE, ROOT, RUN, SLASH, STATUS,
+            TARGET, UID, UNHELD, USERS,
         };
+
+        /// One command of a block drive on its pipe2 queue: the buffer of
+        /// the answer of the NVMe host with the command entry and its
+        /// in-capsule data behind its head, the length of that head, which
+        /// the data and completion entry of the answer extend in place of
+        /// the command, and the sending end of the pipe that buffer takes
+        /// back.
+        type Ask = (Vec<u8>, usize, TypedTx<Result<Vec<u8>>, RawFd>);
+
+        /// The answer pipe of one connection of the NVMe host to a block
+        /// drive, made at its first command.
+        type Reply = Option<TypedPipe2<Result<Vec<u8>>>>;
 
         /// The query of a drive: the UUID of the resource it mounts.
         #[derive(Deserialize)]
@@ -414,7 +623,8 @@ cfg_select! {
             /// directory of the user, through a `Fuse` drive linked to
             /// `GET /v1/mount` of this controller, and hands its work to the
             /// owner on `queue`; a resource that stands mounted answers its
-            /// live drive, and a volume of another UUID answers `NotFound`.
+            /// live drive, and a resource outside the volumes goes to
+            /// `attach` as an empty disk.
             async fn start(
                 handle: &HttpHandle,
                 queue: &TypedTx<Option<Order>, RawFd>,
@@ -428,11 +638,10 @@ cfg_select! {
                     return Ok(drive);
                 }
                 let volumes = Volume::list().await?;
-                let Some(volume) = volumes
-                    .iter()
-                    .find(|volume| Self::uuid(volume.id()) == resource)
+                let Some(volume) =
+                    volumes.iter().find(|volume| volume.uuid() == resource)
                 else {
-                    bail!(NotFound, "resource {resource}");
+                    return Self::attach(resource, *queue, None).await;
                 };
                 let root =
                     format!("{}/", volume.mount_point().trim_end_matches('/'));
@@ -463,7 +672,11 @@ cfg_select! {
                     fuse
                 };
                 let order = match mounted.await {
-                    Ok(fuse) => Order::Drive(fuse, drive.target.clone(), rx),
+                    Ok(fuse) => {
+                        #[cfg(feature = "update")]
+                        Self::inherit(fuse.as_raw_fd());
+                        Order::Drive(fuse, drive.target.clone(), rx)
+                    }
                     Err(error) => {
                         let shut = queue.send(Some(Order::Shut(id))).await;
                         let _ = rx.next().await; // the stop itself: a closed end
@@ -480,6 +693,534 @@ cfg_select! {
                     return unmounted.and(removed).and(Err(error));
                 }
                 Ok(drive)
+            }
+
+            // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket
+            // 만 허용하고, 예외는 없다." and "모든 마운트 버튼은 현재 로컬
+            // 컨트롤러에 대한 마운트여야 한다." and "데몬셋 배포 환경에서는
+            // 비어있는 디스크에 대한 NVMe-over-WebSocket 검증을 수행해야
+            // 한다"
+            /// Mounts the empty disk of the machine whose UUID is `resource`
+            /// as the block device of an NVMe controller of the host of
+            /// Linux: a `Target` of wasm-direct-nvme-target listens on the
+            /// loopback address the identity of the disk names, a `Link`
+            /// reaches `GET /v1/namespace` of this controller for that disk,
+            /// and the work of `block` serves both, connects the host and
+            /// answers the console `Mount` of the drive, `/dev/nvme<N>n1`,
+            /// on a pipe of its own; with `instance`, the controller of the
+            /// host the release before this one handed, the drive takes that
+            /// controller, which connects again to the same address by itself,
+            /// in place of the write of the Fabrics options. A disk of another
+            /// UUID answers `NotFound`, and a fault ahead of that work closes
+            /// what stands.
+            async fn attach(
+                resource: String,
+                queue: TypedTx<Option<Order>, RawFd>,
+                instance: Option<String>,
+            ) -> Result<Drive> {
+                let disks = Disk::list().await?;
+                let Some(disk) =
+                    disks.iter().find(|disk| disk.uuid() == resource)
+                else {
+                    bail!(NotFound, "resource {resource}");
+                };
+                let root = format!("{NODES}{}", disk.name());
+                let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
+                let (network, port) = TARGET;
+                let [low, middle, high, ..] = disk.id().to_le_bytes();
+                let ip = Ipv4Addr::new(network, high, middle, low);
+                let address = SocketAddrV4::new(ip, port);
+                let line = format!(
+                    "{ATTACH},traddr={},trsvcid={},nqn={NQN}{resource}",
+                    address.ip(),
+                    address.port(),
+                );
+                let opened = async {
+                    let target = Target::bind(SocketAddr::V4(address)).await?;
+                    let route = format!("{RESOURCE}{resource}");
+                    let link = Link::open_at(LOCAL, &route).await?;
+                    let answer = pipe::pipe2(ANSWER).await?;
+                    Ok((target, link, answer))
+                };
+                let (
+                    target,
+                    link,
+                    Pipe2 {
+                        rx: attached,
+                        tx: answer,
+                    },
+                ) = match opened.await {
+                    Ok(opened) => opened,
+                    Err(error) => {
+                        let closed = rx.close().await;
+                        return closed.and(tx.close().await).and(Err(error));
+                    }
+                };
+                let drive = Drive {
+                    id: resource.clone(),
+                    path: String::new(),
+                    resource,
+                    state: MountState::MOUNTED,
+                    target: String::new(),
+                };
+                let held = (drive, root, tx);
+                runtime::spawn_local(async move {
+                    let served = (target, link, line, instance);
+                    let ended =
+                        Self::block(served, held, rx, queue, answer).await;
+                    if let Err(error) = ended {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to end a block drive: {error}"
+                        );
+                    }
+                });
+                let drive = attached.next().await;
+                attached.close().await?;
+                drive?
+            }
+
+            // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
+            // wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와
+            // 같이 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기
+            // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다." and "제거
+            // 과정엔 종료 과정이 당연히 포함된다."
+            /// Runs a block drive in a work of its own: `target` serves the
+            /// queues of the NVMe host, each command going on the pipe2 queue
+            /// of the drive to the one reader that carries it over `link`,
+            /// while one eDMA write of the Fabrics options `line` connects
+            /// the host, or the host connects again by itself to the
+            /// controller `instance` the release before this one handed; that
+            /// instance names the console `Mount` of `held`, which goes to
+            /// the owner on `queue` with the device node of the disk and the
+            /// sending end of the stop pipe, and to `answer`. The read of
+            /// `rx`, the stop pipe, ends the drive: at the stop one eDMA write
+            /// to `delete_controller` ends the controller of the host while
+            /// the target serves its last commands, and at the hand the
+            /// controller stands for the release that follows, whose target
+            /// takes the same address; then the target closes its socket
+            /// ahead of the order that ends the drive, and the link and the
+            /// pipes close. A fault ahead of the owner goes to `answer`.
+            async fn block(
+                (target, link, line, instance): (
+                    Target,
+                    Link,
+                    String,
+                    Option<String>,
+                ),
+                (mut drive, root, stop): (Drive, String, TypedTx<Result<()>>),
+                rx: TypedRx<Result<()>>,
+                queue: TypedTx<Option<Order>, RawFd>,
+                answer: TypedTx<Result<Drive>>,
+            ) -> Result<()> {
+                let id = rx.as_raw_fd();
+                let Pipe2 {
+                    rx: asks,
+                    tx: commands,
+                } = pipe::pipe2(QUEUE).await?;
+                let ask = commands.detach();
+                let namespace =
+                    async move |reply: &mut Reply,
+                                entry: &Entry,
+                                data: &[u8],
+                                read: &mut Vec<u8>| {
+                        Self::command(ask, reply, entry, data, read).await
+                    };
+                let (mut opened, mut handed) = (false, false);
+                let ended = {
+                    let mut stopped = pin!(rx.next().fuse());
+                    let ended = {
+                        let run = pin!(target.run(namespace));
+                        let relay = pin!(Self::relay(&link, &asks));
+                        let mut served = pin!(async {
+                            match select(run, relay).await {
+                                Either::Left((ran, _)) => ran,
+                                Either::Right((relayed, _)) => relayed,
+                            }
+                        });
+                        let session = pin!(async {
+                            let instance = match instance {
+                                Some(instance) => instance,
+                                None => Self::fabrics(&line).await?,
+                            };
+                            let [head, tail] = NODE;
+                            drive.target = format!("{head}{instance}{tail}");
+                            let open = (drive.clone(), root);
+                            let held = async {
+                                queue
+                                    .send(Some(Order::Open(
+                                        id,
+                                        stop,
+                                        Some(open),
+                                    )))
+                                    .await?;
+                                opened = true;
+                                answer.send(Ok(drive)).await?;
+                                // A message is the hand, a closed end the stop.
+                                handed = stopped.as_mut().await.is_ok();
+                                Ok(())
+                            };
+                            let held = held.await;
+                            match handed {
+                                true => held,
+                                false => {
+                                    held.and(Self::delete(&instance).await)
+                                }
+                            }
+                        });
+                        match select(served.as_mut(), session).await {
+                            Either::Left((served, session)) => {
+                                session.await.and(served)
+                            }
+                            Either::Right((ended, _)) => ended,
+                        }
+                    };
+                    let ended = match (opened, ended) {
+                        (false, Err(error)) => answer.send(Err(error)).await,
+                        (_, ended) => ended,
+                    };
+                    let order = match handed {
+                        true => Order::Handed(id, UNHELD, Vec::new()),
+                        false => Order::Shut(id),
+                    };
+                    let shut = match opened {
+                        true => queue.send(Some(order)).await,
+                        false => Ok(()),
+                    };
+                    if !stopped.is_terminated() {
+                        let _ = stopped.await; // the stop itself: a closed end
+                    }
+                    shut.and(ended)
+                };
+                let closed = async {
+                    rx.close().await?;
+                    link.close().await?;
+                    asks.close().await?;
+                    commands.close().await?;
+                    answer.close().await
+                };
+                closed.await.and(ended)
+            }
+
+            /// Carries each command of `asks`, the pipe2 queue of a block
+            /// drive, over `link` to the namespace of its disk and hands the
+            /// buffer of the command, its head extended by the answer, its
+            /// data and completion entry, to the pipe the command names,
+            /// until the queue closes.
+            async fn relay(link: &Link, asks: &TypedRx<Ask>) -> Result<()> {
+                loop {
+                    let (mut buffer, start, reply) = asks.next().await?;
+                    let asked = async {
+                        let message = buffer.get(start..).unwrap_or_default();
+                        link.send(message).await?;
+                        buffer.truncate(start);
+                        link.receive(&mut buffer).await
+                    };
+                    let asked = asked.await;
+                    reply.send(asked.map(|()| buffer)).await?;
+                }
+            }
+
+            /// Answers the command `entry` of the NVMe host with its
+            /// in-capsule `data` through the reader of the block drive on
+            /// `asks`: the entry and its data go as one message behind the
+            /// head of `read`, beside the sending end of `reply`, the answer
+            /// pipe of the connection, whose eDMA recv takes `read` back with
+            /// its head extended by the bytes of a Read or an Identify and
+            /// the completion entry behind them, so one buffer of the
+            /// connection carries the command and its answer in place. The
+            /// first command of the connection makes that pipe and each
+            /// later one takes it again, while a fault of the pipe drops it
+            /// through the eDMA close, so the next command makes a fresh
+            /// one. A fault of the link, or an answer shorter than a
+            /// completion entry, answers Internal Error with one warning
+            /// line and `read` at its length.
+            async fn command(
+                asks: TypedTx<Ask, RawFd>,
+                reply: &mut Reply,
+                entry: &Entry,
+                data: &[u8],
+                read: &mut Vec<u8>,
+            ) -> Completion {
+                let start = read.len();
+                let mut buffer = mem::take(read);
+                buffer.extend_from_slice(entry.as_bytes());
+                buffer.extend_from_slice(data);
+                let answered = async {
+                    let pipe = match reply.take() {
+                        Some(pipe) => pipe,
+                        None => pipe::pipe2(ANSWER).await?,
+                    };
+                    asks.send((buffer, start, pipe.tx.detach())).await?;
+                    let outcome = pipe.rx.next().await?;
+                    *reply = Some(pipe);
+                    outcome
+                };
+                let answered = answered.await.and_then(|mut answer| {
+                    let tail = answer.get(start..).unwrap_or_default();
+                    let Ok((bytes, completion)) =
+                        Completion::read_from_suffix(tail)
+                    else {
+                        bail!(InvalidData, "an answer of {}", tail.len());
+                    };
+                    let end = start + bytes.len();
+                    answer.truncate(end);
+                    *read = answer;
+                    Ok(completion)
+                });
+                answered.unwrap_or_else(|error| {
+                    read.resize(start, 0);
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to carry a command of a block drive: {error}"
+                    );
+                    Completion {
+                        cid: entry.cid,
+                        status: INTERNAL,
+                        ..Completion::default()
+                    }
+                })
+            }
+
+            /// Writes the Fabrics options `line` to `/dev/nvme-fabrics`
+            /// through one eDMA write, which connects the NVMe host of Linux
+            /// to the target the line names, and answers the instance of its
+            /// controller from the one eDMA read of its answer,
+            /// `instance=<N>,cntlid=<M>`.
+            async fn fabrics(line: &str) -> Result<String> {
+                let path = PathBuf::try_new(FABRICS)?;
+                let options = FileOptions::default().read_write();
+                let control = builtins::fs::open_file(&path, options).await?;
+                let fd = control.as_raw_fd();
+                let mut answer = Vec::new();
+                let count = line.len().to_u64();
+                let connected = async {
+                    pipe::write(line.as_bytes(), fd, count, false).await?;
+                    pipe::read(fd, &mut answer, PAGE, true).await
+                };
+                let connected = connected.await;
+                control.close().await?;
+                connected?;
+                let answer = String::from_utf8(answer)?;
+                let instance = answer.strip_prefix(INSTANCE).and_then(|rest| {
+                    rest.split(|digit: char| !digit.is_ascii_digit()).next()
+                });
+                let Some(instance) =
+                    instance.filter(|digits| !digits.is_empty())
+                else {
+                    bail!(InvalidData, "an answer {answer:?}");
+                };
+                Ok(String::from(instance))
+            }
+
+            /// Ends the NVMe controller `instance` of the host through one
+            /// eDMA write of `1` to its `delete_controller`, which answers
+            /// once the host has shut it down and its block device has left.
+            async fn delete(instance: &str) -> Result<()> {
+                let [head, tail] = CONTROLLERS;
+                let path =
+                    PathBuf::try_from(format!("{head}{instance}{tail}"))?;
+                let options = FileOptions::default().write_only();
+                let control = builtins::fs::open_file(&path, options).await?;
+                let count = DELETE.len().to_u64();
+                let fd = control.as_raw_fd();
+                let written = pipe::write(DELETE, fd, count, false).await;
+                control.close().await.and(written.map(drop))
+            }
+
+            // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket
+            // 만 허용하고, 예외는 없다." and "데몬셋 배포 환경에서는
+            // 비어있는 디스크에 대한 NVMe-over-WebSocket 검증을 수행해야
+            // 한다"
+            /// Serves the empty disk whose UUID the query of `handle` names
+            /// as the namespace of an NVMe target for one mount over
+            /// NVMe-over-WebSocket, its device node opened through the eDMA
+            /// open: each binary message carries one command of 64 bytes and
+            /// its in-capsule data, which `Namespace` answers with the bytes
+            /// of a Read or an Identify and its completion entry of 16 bytes
+            /// behind them in one binary message, so the drive takes the
+            /// bytes in place. A disk of another UUID
+            /// answers `NotFound` and a fault of the open its status; a
+            /// message shorter than a command ends the connection, and the
+            /// namespace closes at the end of the mount.
+            async fn namespace(
+                handle: HttpHandle,
+                queue: TypedTx<Option<Order>, RawFd>,
+            ) -> Result<HttpResponse> {
+                let opened = async {
+                    let Query { resource } = handle.query()?;
+                    let disks = Disk::list().await?;
+                    let Some(disk) =
+                        disks.iter().find(|disk| disk.uuid() == resource)
+                    else {
+                        bail!(NotFound, "resource {resource}");
+                    };
+                    let node = format!("{NODES}{}", disk.name());
+                    let path = PathBuf::try_from(node.as_str())?;
+                    Namespace::open(&path, disk.bytes(), disk.id()).await
+                };
+                let namespace = match opened.await {
+                    Ok(namespace) => namespace,
+                    Err(error) => return Http::fault(handle, error).await,
+                };
+                let answer = async |message: &[u8],
+                                    completion: &mut Vec<u8>,
+                                    _: &TypedTx<Option<Order>, RawFd>| {
+                    let Ok((entry, data)) = Entry::read_from_prefix(message)
+                    else {
+                        bail!(InvalidData, "a command of {}", message.len());
+                    };
+                    let answered =
+                        namespace.answer(&entry, data, completion).await;
+                    completion.extend_from_slice(answered.as_bytes());
+                    Ok(())
+                };
+                let served = Self::serve(handle, queue, answer).await;
+                let closed = namespace.close().await;
+                closed.and(served)
+            }
+
+            // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+            // 컨트롤러를 무중단 배포하라." and "무중단 배포에는 마운트나 VPN,
+            // 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+            /// Connects to the controller that serves at the local address,
+            /// when one answers there, ahead of the bind of the local HTTP
+            /// owner, so the connection reaches that controller alone, and
+            /// hands it to the owner as its first order, which takes the
+            /// drives of that controller over it.
+            pub async fn precede(&self) -> Result<()> {
+                match builtins::socket::connect_tcp(LOCAL).await {
+                    Ok(predecessor) => {
+                        let order = Order::Take(predecessor);
+                        self.queue.tx.send(Some(order)).await
+                    }
+                    Err(_) => Ok(()),
+                }
+            }
+
+            /// Takes the drives of the controller before this one over
+            /// `predecessor`, the connection of `precede`: asks them at
+            /// `/v1/hand`, then reads that connection to its end, which
+            /// comes once that controller closed its listening socket and
+            /// shut its last connections down, so each link of this owner
+            /// reaches this controller alone; then adopts each handed drive.
+            /// A fault writes one warning line, and the owner serves on.
+            async fn take(&self, predecessor: OwnedFd) {
+                let mut client = HttpClient::from_fd(predecessor);
+                let handed = async {
+                    let request = client.post(HANDOVER).send().await?;
+                    let body = request.response().await?.body().await?;
+                    let handed: Vec<Handover> = body.parse_json_bytes().await?;
+                    let (fd, mut end) = (client.as_raw_fd(), Vec::<u8>::new());
+                    // The read on first progress of wasm-direct-http
+                    // (`lib.rs:798`): zero bytes at the end of the
+                    // connection, an end that raises zero errors.
+                    while builtins::socket::recv(fd, &mut end, PAGE, true)
+                        .await
+                        .is_ok_and(|read| read > u64::MIN)
+                    {
+                        end.clear();
+                    }
+                    Ok::<_, Error>(handed)
+                };
+                let handed = handed.await;
+                let handed = client.close().await.and(handed);
+                let handed = match handed {
+                    Ok(handed) => handed,
+                    Err(error) => {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to take the drives of the controller \
+                             before this one: {error}"
+                        );
+                        return;
+                    }
+                };
+                for (drive, root, fd, state) in handed {
+                    if let Err(error) = self.adopt(drive, root, fd, state).await
+                    {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to adopt a drive: {error}"
+                        );
+                    }
+                }
+            }
+
+            /// Adopts `drive` over the volume at `root` with its state
+            /// `state` when `fd`, its /dev/fuse descriptor, reads as
+            /// /dev/fuse under /proc/self/fd: this controller holds it from
+            /// its start and opens no /dev/fuse of its own before its first
+            /// order ends, so the descriptor is the one of that drive; a
+            /// work of the owner of its own serves it through `Fuse::adopt`
+            /// with a link of its own. A drive the controller before it
+            /// mounted after the start of this one, whose descriptor this
+            /// controller lacks, leaves unmounted with its directory
+            /// removed. A block drive, whose target names the block device
+            /// of a controller of the host, goes to `attach` with that
+            /// instance.
+            async fn adopt(
+                &self,
+                drive: Drive,
+                root: String,
+                fd: RawFd,
+                state: Vec<u8>,
+            ) -> Result<()> {
+                let [head, tail] = NODE;
+                let target = drive.target.strip_prefix(head);
+                if let Some(instance) =
+                    target.and_then(|n| n.strip_suffix(tail))
+                {
+                    let queue = self.queue.tx.detach();
+                    let instance = Some(String::from(instance));
+                    let attached =
+                        Self::attach(drive.resource, queue, instance);
+                    return attached.await.map(drop);
+                }
+                let device = PathBuf::try_from(format!("{DESCRIPTORS}/{fd}"))?;
+                let held = builtins::fs::read_link(&device).await;
+                if held.ok() != Some(PathBuf::try_from(DEVICE)?) {
+                    let point = PathBuf::try_from(drive.target.as_str())?;
+                    let unmounted = Fuse::unmount(&drive.target);
+                    return unmounted.and(builtins::fs::rmdir(&point).await);
+                }
+                // SAFETY: `fd` names the /dev/fuse descriptor of the drive,
+                // open from the start of this controller.
+                let device = unsafe { OwnedFd::from_raw_fd(fd) }?;
+                let queue = self.queue.tx.detach();
+                runtime::spawn_local(async move {
+                    let adopted = async {
+                        let link = Link::open(LOCAL).await?;
+                        let fuse = Fuse::adopt(device, &state, link).await?;
+                        let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
+                        let id = rx.as_raw_fd();
+                        let target = drive.target.clone();
+                        let open = Order::Open(id, tx, Some((drive, root)));
+                        queue.send(Some(open)).await?;
+                        queue.send(Some(Order::Drive(fuse, target, rx))).await
+                    };
+                    if let Err(error) = adopted.await {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to adopt a drive: {error}"
+                        );
+                    }
+                });
+                Ok(())
+            }
+
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            /// Clears the flags of `fd`, the /dev/fuse descriptor of a drive,
+            /// through fcntl(2) of the os item, so the release that follows
+            /// inherits it at its start; a failure writes one warning line
+            /// and the drive serves on.
+            #[cfg(feature = "update")]
+            fn inherit(fd: RawFd) {
+                // SAFETY: `fd` names a descriptor its drive holds open.
+                if unsafe { crate::os::linux::fcntl(fd, consts::F_SETFD, 0) }
+                    != 0
+                {
+                    let error = Error::last_os_error();
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to hand the drive on: {error}"
+                    );
+                }
             }
 
             /// Runs `fuse`, the drive at `target`, beside the read of `rx`,
@@ -504,14 +1245,19 @@ cfg_select! {
 
             // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든
             // 명령어로든 언마운트가능한 상태로 하라." and "제거 과정엔 종료
-            // 과정이 당연히 포함된다."
+            // 과정이 당연히 포함된다." and "무중단 배포에는 마운트나 VPN,
+            // 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
             /// Runs `fuse`, the drive at `point`, beside one read of `rx`,
             /// its stop pipe, whose sending end the owner on `queue` holds
-            /// from before the mount: the stop unmounts the drive, so its
-            /// read of /dev/fuse ends, and an unmount of the user ends it
-            /// the same way; then its directory leaves, its end reaches the
-            /// owner, and the read of the stop pipe runs to its end before
-            /// the receiver closes.
+            /// from before the mount: the close of that end, the stop,
+            /// unmounts the drive, so its read of /dev/fuse ends, and an
+            /// unmount of the user ends it the same way, and then its
+            /// directory leaves; a message on the pipe, the hand, hands the
+            /// drive through `Fuse::hand`, its directory stays and its
+            /// device stays open for the release that follows, the end of
+            /// this process closing it. Its end reaches the owner, and the
+            /// read of the stop pipe runs to its end before the receiver
+            /// closes.
             async fn drive(
                 fuse: Fuse,
                 point: String,
@@ -520,27 +1266,37 @@ cfg_select! {
             ) -> Result<()> {
                 let target = PathBuf::try_from(point.as_str())?;
                 let id = rx.as_raw_fd();
-                let (served, shut) =
-                    {
-                        let mut stopped = pin!(rx.next().fuse());
-                        let mut serving = pin!(fuse.serve().fuse());
-                        let served =
-                            match select(serving.as_mut(), stopped.as_mut())
-                                .await
-                            {
-                                Either::Left((served, _)) => served,
-                                Either::Right((_, serving)) => {
-                                    let unmounted = Fuse::unmount(&point);
-                                    unmounted.and(serving.await)
-                                }
-                            };
-                        let removed = builtins::fs::rmdir(&target).await;
-                        let shut = queue.send(Some(Order::Shut(id))).await;
-                        if !stopped.is_terminated() {
-                            let _ = stopped.await; // the stop itself: a closed end
+                let (served, shut) = {
+                    let mut stopped = pin!(rx.next().fuse());
+                    let mut unmounted = None;
+                    let hand = async {
+                        if stopped.as_mut().await.is_err() {
+                            unmounted = Some(Fuse::unmount(&point));
                         }
-                        (served.and(removed), shut)
                     };
+                    let handed = fuse.hand(hand).await;
+                    let (served, order) = match (handed, unmounted) {
+                        (Ok(Some((device, state))), None) => {
+                            let device = device.into_raw_fd();
+                            (Ok(()), Order::Handed(id, device, state))
+                        }
+                        (handed, unmounted) => {
+                            let closed = match handed {
+                                Ok(Some((device, _))) => device.close().await,
+                                handed => handed.map(drop),
+                            };
+                            let unmounted = unmounted.unwrap_or(Ok(()));
+                            let removed = builtins::fs::rmdir(&target).await;
+                            let served = closed.and(unmounted).and(removed);
+                            (served, Order::Shut(id))
+                        }
+                    };
+                    let shut = queue.send(Some(order)).await;
+                    if !stopped.is_terminated() {
+                        let _ = stopped.await; // the stop itself: a closed end
+                    }
+                    (served, shut)
+                };
                 let closed = rx.close().await;
                 shut.and(closed).and(served)
             }
@@ -573,16 +1329,6 @@ cfg_select! {
                     user => format!("{USERS}/{user}/{resource}"),
                 };
                 Ok((target, [user, group]))
-            }
-
-            /// The UUID form of the 128 bits `id`, `8-4-4-4-12` lowercase
-            /// hexadecimal digits (RFC 9562 clause 4).
-            fn uuid(id: u128) -> String {
-                let mut uuid = format!("{id:032x}");
-                for dash in DASHES.into_iter().rev() {
-                    uuid.insert(dash, DASH);
-                }
-                uuid
             }
 
             // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
@@ -755,8 +1501,7 @@ cfg_select! {
         use wasm_direct_fs_driver::{link::Link, winfsp::WinFsp};
 
         use self::consts::{
-            BACKSLASH, COLON, DASH, DASHES, LETTERS, LOCAL, REPLIES,
-            SEPARATORS, THREADS,
+            BACKSLASH, COLON, LETTERS, LOCAL, REPLIES, SEPARATORS, THREADS,
         };
 
         /// The query of a drive: the UUID of the resource it mounts.
@@ -811,9 +1556,8 @@ cfg_select! {
                     return Ok(drive.clone());
                 }
                 let volumes = Volume::list().await?;
-                let Some(volume) = volumes
-                    .iter()
-                    .find(|volume| Self::uuid(volume.id()) == resource)
+                let Some(volume) =
+                    volumes.iter().find(|volume| volume.uuid() == resource)
                 else {
                     bail!(NotFound, "resource {resource}");
                 };
@@ -1027,16 +1771,6 @@ cfg_select! {
                     }
                 }
                 bail!(NotFound, "a free drive letter")
-            }
-
-            /// The UUID form of the 128 bits `id`, `8-4-4-4-12` lowercase
-            /// hexadecimal digits (RFC 9562 clause 4).
-            fn uuid(id: u128) -> String {
-                let mut uuid = format!("{id:032x}");
-                for dash in DASHES.into_iter().rev() {
-                    uuid.insert(dash, DASH);
-                }
-                uuid
             }
 
             /// The reach of a path for the file works of the controller: it
@@ -1306,10 +2040,10 @@ mod cases {
             let route = HttpRoutePattern::from_static(ROUTE);
             let queue = mount.queue.tx.detach();
             server.register(ROUTE, route, move || {
-                Some(move |handle| Mount::serve(handle, queue))
+                Some(move |handle| Mount::serve(handle, queue, Mount::answer))
             });
             let stop = mount.stop();
-            let owner = mount.run(root.tx.detach());
+            let owner = mount.run(root.tx.detach(), Some(async || Ok(())));
             let server = async move {
                 for _ in 0..2 {
                     let fd = server.accept().await?.unwrap();
@@ -1382,7 +2116,7 @@ mod cases {
                 Some(move |handle| Mount::drives(handle, queue))
             });
             let stop = mount.stop();
-            let owner = mount.run(root.tx.detach());
+            let owner = mount.run(root.tx.detach(), Some(async || Ok(())));
             let server = async move {
                 for _ in 0..2 {
                     let fd = server.accept().await?.unwrap();
@@ -1408,15 +2142,353 @@ mod cases {
     }
 
     cfg_select! {
+        any(windows, all(target_os = "linux", feature = "update")) => {
+            use core::time::Duration;
+
+            /// The pause of the sleep of the eDMA runtime between two reads
+            /// of the status of a process of a case.
+            const PAUSE: Duration = Duration::from_millis(20);
+
+            /// The reads of the status of a process of a case, 30 s of
+            /// `PAUSE` at most.
+            const READS: u32 = 1_500;
+
+            /// The status the process work of wasm-direct-core reads while
+            /// its process runs.
+            const RUNNING: i32 = -1;
+
+            /// The exit code of the process `id` once it ends, in the form
+            /// of the wait of the blocking kind of wasm-direct-core
+            /// (`edma/blocking/process.rs:231-247`) with the sleep of the
+            /// eDMA runtime in place of the sleep of its thread: one status
+            /// read every `PAUSE`, `TimedOut` after `READS` reads, so no
+            /// wait holds the thread of the runtime.
+            async fn exit_code(id: u64) -> Result<i32> {
+                for _ in 0..READS {
+                    let code = builtins::process::status(id).await?;
+                    if code != RUNNING {
+                        return Ok(code);
+                    }
+                    builtins::time::sleep(PAUSE).await?;
+                }
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+        _ => {}
+    }
+
+    cfg_select! {
         target_os = "linux" => {
             use alloc::{format, string::String};
 
             use wasm_direct_console::{
                 mount::Mount as Drive, mount_state::MountState,
             };
-            use wasm_direct_core::{fs::DIR_MODE, path::PathBuf};
+            use wasm_direct_core::{
+                fd::FromRawFd, fs::DIR_MODE, future::spawn_local,
+                futures::future::join, path::PathBuf, pipe::Pipe2,
+                print::println, serde::BytesDeserialize,
+            };
+            use wasm_direct_fs_driver::{fuse::Fuse, link::Link};
 
-            use super::consts::SLASH;
+            use super::{
+                Handover, Order,
+                consts::{HAND, LOCAL, NAMESPACE, SLASH, STOP},
+            };
+
+            /// The ground of the os item fcntl(2): a child of
+            /// `builtins::process::spawn` that runs `test -e
+            /// /proc/self/fd/<fd>` exits 1 for the descriptor of an eDMA
+            /// open, which carries `O_CLOEXEC`, and 0 once `Mount::inherit`
+            /// cleared its flags, so the release that follows holds the
+            /// /dev/fuse descriptor of each drive.
+            #[cfg(feature = "update")]
+            #[test]
+            fn a_drive_device_reaches_the_release_that_follows() {
+                use wasm_direct_core::fs::File;
+
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let path = PathBuf::try_from(".mount-inherit").unwrap();
+                    let file = File::create(&path, false).await.unwrap();
+                    let probe = format!("/proc/self/fd/{}", file.as_raw_fd());
+                    let probe = || async {
+                        let arguments = ["-e", probe.as_str()];
+                        let id = builtins::process::spawn(
+                            "/usr/bin/test",
+                            &arguments,
+                            ".",
+                            "",
+                            "",
+                        );
+                        let id = id.await.unwrap();
+                        let status = exit_code(id).await;
+                        builtins::process::release(id).await.unwrap();
+                        status.unwrap()
+                    };
+                    let before = probe().await;
+                    Mount::inherit(file.as_raw_fd());
+                    let after = probe().await;
+                    file.close().await.unwrap();
+                    builtins::fs::unlink(&path).await.unwrap();
+                    println!("BEFORE {before} AFTER {after}");
+                    assert_eq!((before, after), (1, 0));
+                })
+            }
+
+            /// A live drive handed to the release that follows: the drive
+            /// over the mounts of the owner answers `/v1/hand` with its
+            /// console `Mount`, the root of its volume, its /dev/fuse
+            /// descriptor and its state, the root owner takes `Ok(())`, and
+            /// the device, adopted through `Fuse::adopt` with a link of its
+            /// own, serves a directory made at the resource; the drive that
+            /// opens goes to the change of the drives, a pipe of the case.
+            /// The case runs as the superuser and serves each connection in a
+            /// work of its own, so the link of the drive and the hand stand
+            /// at once.
+            #[test]
+            fn a_drive_handed_to_the_release_that_follows() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                let address = SocketAddr::from(([127, 0, 0, 1], 17_335));
+                let on = Mount::switch(Command::new(ID))
+                    .try_get_matches_from([ID, "--mount"])
+                    .unwrap();
+                let (root, point) = (".mount-hand", ".mount-hand-point");
+                let at = |path: &str, name: &str| {
+                    PathBuf::try_from(format!("{path}/{name}")).unwrap()
+                };
+                runtime.block_on(async {
+                    for directory in [root, point] {
+                        let directory = PathBuf::try_from(directory).unwrap();
+                        builtins::fs::mkdir(&directory, DIR_MODE, false)
+                            .await
+                            .unwrap();
+                    }
+                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let rooted: TypedPipe2<Result<()>> =
+                        pipe::pipe2(1).await.unwrap();
+                    let router = StaticHttpRouter::<&str>::default();
+                    let mut server =
+                        HttpServer::bind_with_router(address, 8, router)
+                            .await
+                            .unwrap();
+                    let queue = mount.queue.tx.detach();
+                    let route = HttpRoutePattern::from_static(ROUTE);
+                    server.register(ROUTE, route, move || {
+                        Some(move |handle| {
+                            Mount::serve(handle, queue, Mount::answer)
+                        })
+                    });
+                    let sender = rooted.tx.detach();
+                    let route = HttpRoutePattern::from_static(HAND);
+                    server.register(HAND, route, move || {
+                        Some(move |handle| Mount::hand(handle, queue, sender))
+                    });
+                    let stop = mount.stop();
+                    let changes: TypedPipe2<()> = pipe::pipe2(2).await.unwrap();
+                    let changed = changes.tx.detach();
+                    let drives = async move || changed.send(()).await;
+                    let owner = mount.run(rooted.tx.detach(), Some(drives));
+                    let server = async move {
+                        let mut works = Vec::new();
+                        for _ in 0..3 {
+                            let fd = server.accept().await?.unwrap();
+                            let work = server.handle_raw_once(fd.as_raw_fd());
+                            works.push((spawn_local(work), fd));
+                        }
+                        for (work, fd) in works {
+                            work.await;
+                            fd.close().await?;
+                        }
+                        server.close().await
+                    };
+                    let drive = async {
+                        let link = Link::open(address).await?;
+                        let fuse =
+                            Fuse::mount(link, root, point, [0, 0]).await?;
+                        let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
+                        let id = rx.as_raw_fd();
+                        let open = Order::Open(id, tx, Some(live(point, root)));
+                        queue.send(Some(open)).await?;
+                        let order = Order::Drive(fuse, String::from(point), rx);
+                        queue.send(Some(order)).await?;
+                        let mut client = HttpClient::connect(address).await?;
+                        let handed = client.post("/v1/hand").send().await?;
+                        let handed = handed.response().await?;
+                        let status = handed.status();
+                        let body = handed.body().await?;
+                        client.close().await?;
+                        let mut handed: Vec<Handover> =
+                            body.parse_json_bytes().await?;
+                        let ended = rooted.rx.next().await?;
+                        let handed_one =
+                            handed.pop().ok_or(ErrorKind::NotFound);
+                        let (drive, volume, device, state) = handed_one?;
+                        // SAFETY: the drive leaves its device open for the
+                        // release that follows.
+                        let device = unsafe { OwnedFd::from_raw_fd(device) }?;
+                        let link = Link::open(address).await?;
+                        let fuse = Fuse::adopt(device, &state, link).await?;
+                        let used = async {
+                            let made = at(point, "d");
+                            builtins::fs::mkdir(&made, DIR_MODE, false).await?;
+                            let stands =
+                                builtins::fs::statx(&at(root, "d")).await;
+                            builtins::fs::rmdir(&made).await?;
+                            Fuse::unmount(point).and(stands)
+                        };
+                        let (served, used) = join(fuse.serve(), used).await;
+                        served.and(used)?;
+                        let handed = (drive.target, volume, handed.len());
+                        stop.await.map(|()| (status, handed, ended))
+                    };
+                    let (server, drive, owner) =
+                        join3(server, drive, owner).await;
+                    for directory in [point, root] {
+                        let directory = PathBuf::try_from(directory).unwrap();
+                        builtins::fs::rmdir(&directory).await.unwrap();
+                    }
+                    server.unwrap();
+                    owner.unwrap();
+                    let (status, handed, ended) = drive.unwrap();
+                    println!("HANDED {status} {handed:?} {ended:?}");
+                    assert_eq!(status, 200);
+                    let drive = (String::from(point), String::from(root), 0);
+                    assert_eq!(handed, drive);
+                    ended.unwrap();
+                    changes.rx.next().await.unwrap();
+                    changes.rx.close().await.unwrap();
+                    changes.tx.close().await.unwrap();
+                    rooted.rx.close().await.unwrap();
+                    rooted.tx.close().await.unwrap();
+                })
+            }
+
+            /// The drives of the controller before this one taken by the
+            /// owner of the release that follows: its first order, the
+            /// connection to the controller before it, asks `/v1/hand`
+            /// there, reads that connection to its end, and adopts the drive
+            /// whose /dev/fuse descriptor it holds through a link of its own
+            /// to the local address; the drive serves a directory made at
+            /// the resource, and the stop of that owner unmounts it and
+            /// removes its directory. The case runs as the superuser and
+            /// serves the local address.
+            #[test]
+            fn drives_taken_from_the_controller_before() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                let before = SocketAddr::from(([127, 0, 0, 1], 17_336));
+                let on = Mount::switch(Command::new(ID))
+                    .try_get_matches_from([ID, "--mount"])
+                    .unwrap();
+                let (root, point) = (".mount-take", ".mount-take-point");
+                let at = |path: &str, name: &str| {
+                    PathBuf::try_from(format!("{path}/{name}")).unwrap()
+                };
+                runtime.block_on(async {
+                    for directory in [root, point] {
+                        let directory = PathBuf::try_from(directory).unwrap();
+                        builtins::fs::mkdir(&directory, DIR_MODE, false)
+                            .await
+                            .unwrap();
+                    }
+                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let taker = Mount::open(&on).await.unwrap().unwrap();
+                    let rooted: TypedPipe2<Result<()>> =
+                        pipe::pipe2(1).await.unwrap();
+                    let router = StaticHttpRouter::<&str>::default();
+                    let mut server =
+                        HttpServer::bind_with_router(before, 8, router)
+                            .await
+                            .unwrap();
+                    let queue = mount.queue.tx.detach();
+                    let route = HttpRoutePattern::from_static(ROUTE);
+                    server.register(ROUTE, route, move || {
+                        Some(move |handle| {
+                            Mount::serve(handle, queue, Mount::answer)
+                        })
+                    });
+                    let sender = rooted.tx.detach();
+                    let route = HttpRoutePattern::from_static(HAND);
+                    server.register(HAND, route, move || {
+                        Some(move |handle| Mount::hand(handle, queue, sender))
+                    });
+                    let router = StaticHttpRouter::<&str>::default();
+                    let mut local =
+                        HttpServer::bind_with_router(LOCAL, 8, router)
+                            .await
+                            .unwrap();
+                    let taken = taker.queue.tx.detach();
+                    let route = HttpRoutePattern::from_static(ROUTE);
+                    local.register(ROUTE, route, move || {
+                        Some(move |handle| {
+                            Mount::serve(handle, taken, Mount::answer)
+                        })
+                    });
+                    let stops = (mount.stop(), taker.stop());
+                    let owners = join(
+                        mount.run(rooted.tx.detach(), Some(async || Ok(()))),
+                        taker.run(rooted.tx.detach(), Some(async || Ok(()))),
+                    );
+                    let server = async move {
+                        let mut works = Vec::new();
+                        for _ in 0..2 {
+                            let fd = server.accept().await?.unwrap();
+                            let work = server.handle_raw_once(fd.as_raw_fd());
+                            works.push((spawn_local(work), fd));
+                        }
+                        for (work, fd) in works {
+                            work.await;
+                            fd.close().await?;
+                        }
+                        server.close().await?;
+                        let fd = local.accept().await?.unwrap();
+                        local.handle_raw_once(fd.as_raw_fd()).await;
+                        fd.close().await?;
+                        local.close().await
+                    };
+                    let drive = async {
+                        let link = Link::open(before).await?;
+                        let fuse =
+                            Fuse::mount(link, root, point, [0, 0]).await?;
+                        let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
+                        let id = rx.as_raw_fd();
+                        let open = Order::Open(id, tx, Some(live(point, root)));
+                        queue.send(Some(open)).await?;
+                        let order = Order::Drive(fuse, String::from(point), rx);
+                        queue.send(Some(order)).await?;
+                        let predecessor =
+                            builtins::socket::connect_tcp(before).await?;
+                        taken.send(Some(Order::Take(predecessor))).await?;
+                        let ended = rooted.rx.next().await?;
+                        let made = at(point, "d");
+                        builtins::fs::mkdir(&made, DIR_MODE, false).await?;
+                        let stands = builtins::fs::statx(&at(root, "d")).await;
+                        builtins::fs::rmdir(&made).await?;
+                        let drives = Mount::list(&taken).await?.len();
+                        stops.1.await?;
+                        stops.0.await?;
+                        let point = PathBuf::try_from(point)?;
+                        let left = builtins::fs::statx(&point).await.is_ok();
+                        stands.map(|_| (ended, drives, left))
+                    };
+                    let (server, drive, (owner, taker)) =
+                        join3(server, drive, owners).await;
+                    let root = PathBuf::try_from(root).unwrap();
+                    builtins::fs::rmdir(&root).await.unwrap();
+                    server.unwrap();
+                    owner.unwrap();
+                    taker.unwrap();
+                    let (ended, drives, left) = drive.unwrap();
+                    println!("TAKEN {ended:?} {drives} {left}");
+                    ended.unwrap();
+                    assert_eq!((drives, left), (1, false));
+                    rooted.rx.close().await.unwrap();
+                    rooted.tx.close().await.unwrap();
+                })
+            }
 
             /// A live drive at `target` over the volume at `root`.
             fn live(target: &str, root: &str) -> (Drive, String) {
@@ -1548,6 +2620,66 @@ mod cases {
                 ];
                 assert_eq!(placed, expected);
             }
+
+            /// Asks `/v1/namespace` of `address` once for a resource the
+            /// machine lacks.
+            async fn namespace(address: SocketAddr) -> Result<(u16, Vec<u8>)> {
+                let mut client = HttpClient::connect(address).await?;
+                let path = "/v1/namespace?resource=00000000-0000-0000-0000-000000000000";
+                let absent = client.get(path).send().await?.response().await?;
+                let absent = (absent.status(), absent.body().await?);
+                client.close().await?;
+                Ok(absent)
+            }
+
+            /// The namespace of a resource without an empty disk of the
+            /// machine answers `NotFound` with zero bytes ahead of any
+            /// upgrade; the stop then ends the owner at once.
+            #[test]
+            fn namespace_of_a_disk_the_machine_lacks() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                let address = SocketAddr::from(([127, 0, 0, 1], 17_330));
+                let on = Mount::switch(Command::new(ID))
+                    .try_get_matches_from([ID, "--mount"])
+                    .unwrap();
+                runtime.block_on(async {
+                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let root: TypedPipe2<Result<()>> =
+                        pipe::pipe2(1).await.unwrap();
+                    let router = StaticHttpRouter::<&str>::default();
+                    let mut server =
+                        HttpServer::bind_with_router(address, 8, router)
+                            .await
+                            .unwrap();
+                    let route = HttpRoutePattern::from_static(NAMESPACE);
+                    let queue = mount.queue.tx.detach();
+                    server.register(NAMESPACE, route, move || {
+                        Some(move |handle| Mount::namespace(handle, queue))
+                    });
+                    let stop = mount.stop();
+                    let owner =
+                        mount.run(root.tx.detach(), Some(async || Ok(())));
+                    let server = async move {
+                        let fd = server.accept().await?.unwrap();
+                        server.handle_raw_once(fd.as_raw_fd()).await;
+                        fd.close().await?;
+                        server.close().await
+                    };
+                    let asked = async {
+                        let answer = namespace(address).await;
+                        stop.await?;
+                        answer
+                    };
+                    let (server, asked, owner) =
+                        join3(server, asked, owner).await;
+                    server.unwrap();
+                    owner.unwrap();
+                    assert_eq!(asked.unwrap(), (ABSENT, Vec::new()));
+                    root.rx.close().await.unwrap();
+                    root.tx.close().await.unwrap();
+                })
+            }
         }
         windows => {
             use wasm_direct_core::{
@@ -1595,9 +2727,6 @@ mod cases {
                 (r"/cdir /b P:\*", ".winfsp-case-last"),
             ];
 
-            /// The milliseconds the drive case waits for each command.
-            const WAIT: u32 = 30_000;
-
             /// The address of the mounts of the drive case.
             const ADDRESS: ([u8; 4], u16) = ([127, 0, 0, 1], 17_332);
 
@@ -1618,13 +2747,6 @@ mod cases {
             struct Replies<T> {
                 volumes: TypedTx<Result<RawFd>>,
                 ends: TypedTx<Result<T>>,
-            }
-
-            /// The pipe the user of the drive case takes beside the volume
-            /// it stops: the exit codes of its commands.
-            struct Users {
-                volume: RawFd,
-                codes: TypedTx<Result<[i32; COMMANDS.len()]>>,
             }
 
             /// The work of the volume owner on its own thread: opens a
@@ -1727,35 +2849,28 @@ mod cases {
                 sent.and(closed).and(ended).and(shut)
             }
 
-            /// The user of the drive case on a thread of its own, since the
-            /// wait of a process holds its thread: runs each command of
-            /// `COMMANDS` through the shell and waits for its end, then
-            /// stops the volume it takes and hands the exit codes back.
-            async fn user(args: ThreadArgs<Users>) -> Result<()> {
-                let Users { volume, codes } = args.signal.next().await?;
-                let used = async {
-                    let mut ended = [0; COMMANDS.len()];
-                    for (code, (command, output)) in
-                        ended.iter_mut().zip(COMMANDS)
-                    {
-                        let id = builtins::process::spawn(
-                            SHELL,
-                            &[command],
-                            WORKING,
-                            output,
-                            "",
-                        )
-                        .await?;
-                        let waited = builtins::process::wait(id, WAIT).await;
-                        builtins::process::release(id).await?;
-                        *code = waited?;
-                    }
-                    Ok(ended)
-                };
-                let used = used.await;
-                let stopped = WinFsp::stop(volume).await;
-                let sent = codes.send(stopped.and(used)).await;
-                codes.close().await.and(sent)
+            /// Runs each command of `COMMANDS` through the shell on the
+            /// thread of the controller and hands its exit codes back; the
+            /// process work of wasm-direct-core then ends a command still
+            /// running and releases it.
+            async fn commands() -> Result<[i32; COMMANDS.len()]> {
+                let mut ended = [0; COMMANDS.len()];
+                for (code, (command, output)) in ended.iter_mut().zip(COMMANDS)
+                {
+                    let id = builtins::process::spawn(
+                        SHELL,
+                        &[command],
+                        WORKING,
+                        output,
+                        "",
+                    )
+                    .await?;
+                    let exited = exit_code(id).await;
+                    builtins::process::terminate(id).await?;
+                    builtins::process::release(id).await?;
+                    *code = exited?;
+                }
+                Ok(ended)
             }
 
             /// The bytes a command of the drive case printed into `path`,
@@ -1776,8 +2891,9 @@ mod cases {
             /// worker of `PoolBuilder` of wasm-direct-core, serves the volume
             /// of `P:`, `dir` of the shell lists the file of the resource
             /// and `type` prints its bytes, each file work one command of the
-            /// link, and the stop of the volume from the thread of the user
-            /// ends the drive, its link and the mount.
+            /// link, and the stop of the volume after the commands, on the
+            /// thread of the controller, ends the drive, its link and the
+            /// mount.
             #[test]
             fn a_drive_over_its_link() {
                 let builder = RuntimeBuilder::try_default().unwrap();
@@ -1806,10 +2922,13 @@ mod cases {
                     let route = HttpRoutePattern::from_static(ROUTE);
                     let queue = mount.queue.tx.detach();
                     server.register(ROUTE, route, move || {
-                        Some(move |handle| Mount::serve(handle, queue))
+                        Some(move |handle| {
+                            Mount::serve(handle, queue, Mount::answer)
+                        })
                     });
                     let stop = mount.stop();
-                    let owner = mount.run(root.tx.detach());
+                    let owner =
+                        mount.run(root.tx.detach(), Some(async || Ok(())));
                     let server = async move {
                         let fd = server.accept().await?.unwrap();
                         server.handle_raw_once(fd.as_raw_fd()).await;
@@ -1819,7 +2938,6 @@ mod cases {
                     let used = async {
                         let volumes = pipe::pipe2(REPLIES).await?;
                         let ends = pipe::pipe2(REPLIES).await?;
-                        let codes = pipe::pipe2(REPLIES).await?;
                         let drives = pool()?.build(volume_owner).await?;
                         let replies = Replies {
                             volumes: volumes.tx,
@@ -1827,21 +2945,14 @@ mod cases {
                         };
                         drives.send(replies).await?;
                         let volume = volumes.rx.next().await??;
-                        let users = pool()?.build(user).await?;
-                        let asked = Users {
-                            volume,
-                            codes: codes.tx,
-                        };
-                        users.send(asked).await?;
-                        let ended = codes.rx.next().await?;
+                        let ended = commands().await;
+                        let stopped = WinFsp::stop(volume).await;
                         let served = ends.rx.next().await?;
                         volumes.rx.close().await?;
                         ends.rx.close().await?;
-                        codes.rx.close().await?;
-                        drop(users);
                         drop(drives);
                         stop.await?;
-                        Ok::<_, Error>((ended, served))
+                        Ok::<_, Error>((stopped.and(ended), served))
                     };
                     let (server, used, owner) =
                         join3(server, used, owner).await;

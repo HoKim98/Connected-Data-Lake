@@ -1,0 +1,509 @@
+//! The external items of Windows that the controller must use.
+
+#[cfg(any(feature = "tray", feature = "update"))]
+use core::ffi::c_void;
+
+// 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
+// 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에
+// 하드코딩해선 안 된다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,
+// extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
+// wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을
+// 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
+// 한다."
+//
+// Ground: the update owner names its own release by the SHA-256 of the
+// executable it runs, the value each row of the manifest at get.mobilex.kr
+// carries, so it needs the path of that executable. Windows keeps that path
+// in the loader data of the process alone; no file names it (`\proc` stands
+// absent in DataPond-VM). wasm-direct-core offers no work that names the
+// executable or the id of the calling process: its builtins are clock,
+// epipe, fs, fs_stream, pipe, process, process_pipe, socket, socket_stream,
+// stdio and time, and the names current_exe, self/exe, GetModuleFileName
+// and GetCurrentProcessId answer zero lines in its public works (one line of
+// edma/windows/pipe.rs names the pipe of a spawn), so even a start of
+// `tasklist` through the process builtins has no process id to ask for. The
+// Clap parse of the controller keeps zero trace of the name the process
+// started under.
+#[cfg(any(feature = "tray", feature = "update"))]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Writes the path of the executable of `module`, the calling process
+    /// for null, into `name` of `size` UTF-16 units with its NUL and answers
+    /// its length, or `size` when the path is cut (GetModuleFileNameW).
+    pub(crate) unsafe fn GetModuleFileNameW(
+        module: *mut c_void,
+        name: *mut u16,
+        size: u32,
+    ) -> u32;
+}
+
+// 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
+// 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
+// 순서대로 두어야 한다. About 창 등 트레이 일체를 영어로 작성한다." and "반드시
+// 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"
+// 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이
+// 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서
+// 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the taskbar of Windows takes an icon only through
+// Shell_NotifyIconW for a window of the calling process, and hands each
+// click on it to that window as its callback message; a window takes its
+// messages only on the queue of the thread that made it, through
+// GetMessageW and the window procedure of its class. wasm-direct-core offers
+// no work that makes a window, a menu or an icon or waits on the message
+// queue of a thread: its builtins are clock, epipe, fs, fs_stream, pipe,
+// process, process_pipe, socket, socket_stream, stdio and time, and the
+// names Shell_NotifyIcon, CreateWindowEx, GetMessage, TrackPopupMenu and
+// MessageBox answer zero lines in its public works. The tray owner therefore
+// runs on a worker of `PoolBuilder` of wasm-direct-core, the form of the
+// WinFsp volume owner, whose thread GetMessageW holds while no message
+// arrives, so the tray spends zero CPU at rest; its file read and its start
+// of the console go through the eDMA builtins of wasm-direct-core.
+cfg_select! {
+    feature = "tray" => {
+        /// The size of an icon for the small form (SM_CXSMICON), the
+        /// icon of the notification area.
+        pub(crate) const SM_CXSMICON: i32 = 49;
+
+        /// The version of the icon form CreateIconFromResourceEx reads.
+        pub(crate) const ICON_VERSION: u32 = 0x0003_0000;
+
+        /// The information icon of a message box (MB_ICONINFORMATION).
+        pub(crate) const MB_ICONINFORMATION: u32 = 0x0000_0040;
+
+        /// A menu item of text (MF_STRING).
+        pub(crate) const MF_STRING: u32 = 0x0000_0000;
+
+        /// The flags of the notification area icon: its callback message,
+        /// its icon and its tip (NIF_MESSAGE | NIF_ICON | NIF_TIP).
+        pub(crate) const NIF_ALL: u32 = 0x0000_0007;
+
+        /// Adds the icon to the notification area (NIM_ADD).
+        pub(crate) const NIM_ADD: u32 = 0;
+
+        /// Removes the icon from the notification area (NIM_DELETE).
+        pub(crate) const NIM_DELETE: u32 = 2;
+
+        /// The menu answers the identifier of the chosen item and sends no
+        /// notice of it (TPM_RETURNCMD | TPM_NONOTIFY).
+        pub(crate) const TPM_RETURNCMD: u32 = 0x0000_0180;
+
+        /// The close of a window (WM_CLOSE).
+        pub(crate) const WM_CLOSE: u32 = 0x0010;
+
+        /// The release of the left mouse button (WM_LBUTTONUP).
+        pub(crate) const WM_LBUTTONUP: u32 = 0x0202;
+
+        /// The notice of the shell that the window posts back to its own
+        /// queue: its message in `wParam` and its `lParam` (WM_APP + 1).
+        pub(crate) const WM_NOTICE: u32 = 0x8001;
+
+        /// The first message of the range RegisterWindowMessageW hands out.
+        pub(crate) const WM_REGISTERED: u32 = 0xC000;
+
+        /// The release of the right mouse button (WM_RBUTTONUP).
+        pub(crate) const WM_RBUTTONUP: u32 = 0x0205;
+
+        /// The callback message of the icon of the controller (WM_APP).
+        pub(crate) const WM_TRAY: u32 = 0x8000;
+
+        /// The window procedure of a window (WNDPROC).
+        pub(crate) type WindowProcedure =
+            unsafe extern "system" fn(*mut c_void, u32, usize, isize) -> isize;
+
+        /// A message of a thread queue (MSG).
+        #[repr(C)]
+        pub(crate) struct Message {
+            pub(crate) window: *mut c_void,
+            pub(crate) message: u32,
+            pub(crate) wparam: usize,
+            pub(crate) lparam: isize,
+            pub(crate) time: u32,
+            pub(crate) point: Point,
+            pub(crate) private: u32,
+        }
+
+        /// The icon of the notification area in its first form
+        /// (NOTIFYICONDATAW of NOTIFYICONDATA_V1_SIZE).
+        #[repr(C)]
+        pub(crate) struct NotifyIconData {
+            pub(crate) size: u32,
+            pub(crate) window: *mut c_void,
+            pub(crate) id: u32,
+            pub(crate) flags: u32,
+            pub(crate) callback: u32,
+            pub(crate) icon: *mut c_void,
+            pub(crate) tip: [u16; 64],
+        }
+
+        /// A point of the screen (POINT).
+        #[repr(C)]
+        pub(crate) struct Point {
+            pub(crate) x: i32,
+            pub(crate) y: i32,
+        }
+
+        /// The class of a window (WNDCLASSW).
+        #[repr(C)]
+        pub(crate) struct WindowClass {
+            pub(crate) style: u32,
+            pub(crate) procedure: Option<WindowProcedure>,
+            pub(crate) class_extra: i32,
+            pub(crate) window_extra: i32,
+            pub(crate) instance: *mut c_void,
+            pub(crate) icon: *mut c_void,
+            pub(crate) cursor: *mut c_void,
+            pub(crate) background: *mut c_void,
+            pub(crate) menu: *const u16,
+            pub(crate) name: *const u16,
+        }
+
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            /// Adds, changes or removes the icon `data` of the notification
+            /// area (Shell_NotifyIconW).
+            pub(crate) unsafe fn Shell_NotifyIconW(
+                message: u32,
+                data: *const NotifyIconData,
+            ) -> i32;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            /// Adds the item `id` of the text `item` to `menu`.
+            pub(crate) unsafe fn AppendMenuW(
+                menu: *mut c_void,
+                flags: u32,
+                id: usize,
+                item: *const u16,
+            ) -> i32;
+
+            /// Makes an icon of `size` bytes in the icon form, PNG among
+            /// them, at its own size for zero `width` and `height`.
+            pub(crate) unsafe fn CreateIconFromResourceEx(
+                bytes: *const u8,
+                size: u32,
+                icon: i32,
+                version: u32,
+                width: i32,
+                height: i32,
+                flags: u32,
+            ) -> *mut c_void;
+
+            /// Makes an empty menu of the shortcut form.
+            pub(crate) unsafe fn CreatePopupMenu() -> *mut c_void;
+
+            /// Makes a window of the class `class` on the calling thread.
+            pub(crate) unsafe fn CreateWindowExW(
+                extended: u32,
+                class: *const u16,
+                name: *const u16,
+                style: u32,
+                x: i32,
+                y: i32,
+                width: i32,
+                height: i32,
+                parent: *mut c_void,
+                menu: *mut c_void,
+                instance: *mut c_void,
+                parameter: *mut c_void,
+            ) -> *mut c_void;
+
+            /// The default handling of a message of a window.
+            pub(crate) unsafe fn DefWindowProcW(
+                window: *mut c_void,
+                message: u32,
+                wparam: usize,
+                lparam: isize,
+            ) -> isize;
+
+            /// Frees an icon CreateIconFromResourceEx made.
+            pub(crate) unsafe fn DestroyIcon(icon: *mut c_void) -> i32;
+
+            /// Frees a menu CreatePopupMenu made.
+            pub(crate) unsafe fn DestroyMenu(menu: *mut c_void) -> i32;
+
+            /// Ends a window the calling thread made.
+            pub(crate) unsafe fn DestroyWindow(window: *mut c_void) -> i32;
+
+            /// Hands `message` to the window procedure of its window.
+            pub(crate) unsafe fn DispatchMessageW(
+                message: *const Message,
+            ) -> isize;
+
+            /// Writes the position of the cursor into `point`.
+            pub(crate) unsafe fn GetCursorPos(point: *mut Point) -> i32;
+
+            /// Waits for the next message of the queue of the calling thread
+            /// and writes it into `message`; answers zero for WM_QUIT.
+            pub(crate) unsafe fn GetMessageW(
+                message: *mut Message,
+                window: *mut c_void,
+                first: u32,
+                last: u32,
+            ) -> i32;
+
+            /// Answers a measure of the system, such as SM_CXSMICON.
+            pub(crate) unsafe fn GetSystemMetrics(index: i32) -> i32;
+
+            /// Shows the modal window of `text` under `caption` over
+            /// `window` and answers its chosen button.
+            pub(crate) unsafe fn MessageBoxW(
+                window: *mut c_void,
+                text: *const u16,
+                caption: *const u16,
+                kind: u32,
+            ) -> i32;
+
+            /// Places `message` on the queue of the thread of `window`.
+            pub(crate) unsafe fn PostMessageW(
+                window: *mut c_void,
+                message: u32,
+                wparam: usize,
+                lparam: isize,
+            ) -> i32;
+
+            /// Places WM_QUIT on the queue of the calling thread.
+            pub(crate) unsafe fn PostQuitMessage(code: i32);
+
+            /// Registers the window class `class`.
+            pub(crate) unsafe fn RegisterClassW(
+                class: *const WindowClass,
+            ) -> u16;
+
+            /// Answers the message the name `name` registers, such as
+            /// `TaskbarCreated`.
+            pub(crate) unsafe fn RegisterWindowMessageW(
+                name: *const u16,
+            ) -> u32;
+
+            /// Brings `window` to the foreground, so a menu over it closes
+            /// on a click elsewhere.
+            pub(crate) unsafe fn SetForegroundWindow(
+                window: *mut c_void,
+            ) -> i32;
+
+            /// Shows `menu` at `x`, `y` and answers the identifier of the
+            /// chosen item, or zero.
+            pub(crate) unsafe fn TrackPopupMenu(
+                menu: *mut c_void,
+                flags: u32,
+                x: i32,
+                y: i32,
+                reserved: i32,
+                window: *mut c_void,
+                rectangle: *const c_void,
+            ) -> i32;
+
+            /// Removes the window class `class`.
+            pub(crate) unsafe fn UnregisterClassW(
+                class: *const u16,
+                instance: *mut c_void,
+            ) -> i32;
+        }
+
+        /// The window procedure of the tray window: the shell sends the
+        /// callback message of the icon and its registered messages, such
+        /// as `TaskbarCreated`, to the window outside its queue, so each one
+        /// goes back to the queue as `WM_NOTICE` for the tray owner; the
+        /// close posts WM_QUIT, which ends the menu, the About window and
+        /// the queue loop of the thread alike; every other message takes
+        /// DefWindowProcW.
+        pub(crate) unsafe extern "system" fn notice(
+            window: *mut c_void,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize {
+            let notice = usize::try_from(message).unwrap_or_default();
+            match message {
+                WM_CLOSE => unsafe { PostQuitMessage(0) },
+                WM_TRAY | WM_REGISTERED.. => unsafe {
+                    PostMessageW(window, WM_NOTICE, notice, lparam);
+                },
+                _ => {
+                    return unsafe {
+                        DefWindowProcW(window, message, wparam, lparam)
+                    };
+                }
+            }
+            0
+        }
+    }
+    _ => {}
+}
+
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
+// 을 뚫어 사용하라고 했다." and "반드시 사용해야만 하는 OS-의존성 외부
+// 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
+// wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을
+// 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
+// 한다."
+//
+// Ground: a hole punch sends every datagram of the machine from the one UDP
+// port its peers name (RFC 5128 clause 3.3), and wasm-direct-core offers no
+// send to an address: `builtins::socket::send` writes to the peer of a
+// connected socket alone and `connect_udp` makes a new socket at a port the
+// kernel picks, the ground of `sendto` on Linux and macOS, which the vpn case
+// shows there. Windows holds no per-call `MSG_DONTWAIT`, so the `FIONBIO`
+// request of ioctlsocket turns the endpoint to answer `WSAEWOULDBLOCK` at
+// once while its send buffer stays full, which keeps the runtime thread free
+// as `MSG_DONTWAIT` does. The candidate endpoints of a machine name the IPv4
+// addresses of its interfaces; Linux reads them through the eDMA read of
+// /proc/net/fib_trie and macOS through getifaddrs(3), and Windows holds them
+// only in the tables of the IP helper, since wasm-direct-core names no
+// interface. Its process route starts ipconfig for the listing: 51,315 us a
+// start in DataPond-VM against 52,581 us of an empty `cmd /c rem`, 20 starts
+// each in one ssh, and that start runs GetAdaptersAddresses of the same IP
+// helper inside it (the iphlpapi imports of ipconfig.exe), so the route
+// spends one start of a process beyond the one call of GetIpAddrTable that
+// answers the table inside the controller.
+#[cfg(feature = "vpn")]
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    /// Sends `len` bytes at `buf` from the socket `s` under `flags` to the
+    /// socket address of `tolen` bytes at `to`, or answers -1 on a failure
+    /// (sendto of winsock2.h).
+    pub(crate) unsafe fn sendto(
+        s: usize,
+        buf: *const u8,
+        len: i32,
+        flags: i32,
+        to: *const u8,
+        tolen: i32,
+    ) -> i32;
+
+    /// Runs the control `cmd` of the socket `s` on the value at `argp`, or
+    /// answers -1 on a failure (ioctlsocket of winsock2.h).
+    pub(crate) unsafe fn ioctlsocket(s: usize, cmd: i32, argp: *mut u32)
+    -> i32;
+}
+
+#[cfg(feature = "vpn")]
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    /// Writes the table of the IPv4 addresses of the interfaces into the
+    /// `size` bytes at `table`, or answers `ERROR_INSUFFICIENT_BUFFER` with
+    /// the bytes it needs in `size` (GetIpAddrTable of iphlpapi.h).
+    pub(crate) unsafe fn GetIpAddrTable(
+        table: *mut u8,
+        size: *mut u32,
+        order: i32,
+    ) -> u32;
+}
+
+// 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각
+// 가능하게 한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern
+// import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core
+// 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을 명확히 입증한
+// 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the pointer and the keys of a viewer reach the desktop of the
+// signed-in user only through the input stream of that desktop, which
+// SendInput fills and whose cursor SetCursorPos places; no file, socket or
+// pipe leads there, since the drivers of the keyboard and the pointer take
+// their input from the devices alone. wasm-direct-core offers no work that
+// reaches an input stream: its builtins are clock, epipe, fs, fs_stream,
+// pipe, process, process_pipe, socket, socket_stream, stdio, tests and time,
+// and the names SendInput, SetCursorPos, keybd_event and mouse_event answer
+// zero lines in its sources. Each call returns as soon as the system queues
+// its input, so it holds the runtime thread for no wait.
+cfg_select! {
+    feature = "desktop" => {
+        /// The input of a key (INPUT_KEYBOARD).
+        pub(crate) const INPUT_KEYBOARD: u32 = 1;
+
+        /// The input of a pointer (INPUT_MOUSE).
+        pub(crate) const INPUT_MOUSE: u32 = 0;
+
+        /// A key of the extended set, after the prefix 0xE0 of its scan
+        /// code (KEYEVENTF_EXTENDEDKEY).
+        pub(crate) const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
+
+        /// The release of a key (KEYEVENTF_KEYUP).
+        pub(crate) const KEYEVENTF_KEYUP: u32 = 0x0002;
+
+        /// A key named by its scan code alone (KEYEVENTF_SCANCODE).
+        pub(crate) const KEYEVENTF_SCANCODE: u32 = 0x0008;
+
+        /// The press of the left button (MOUSEEVENTF_LEFTDOWN).
+        pub(crate) const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+
+        /// The release of the left button (MOUSEEVENTF_LEFTUP).
+        pub(crate) const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+
+        /// The press of the middle button (MOUSEEVENTF_MIDDLEDOWN).
+        pub(crate) const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+
+        /// The release of the middle button (MOUSEEVENTF_MIDDLEUP).
+        pub(crate) const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+
+        /// The press of the right button (MOUSEEVENTF_RIGHTDOWN).
+        pub(crate) const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+
+        /// The release of the right button (MOUSEEVENTF_RIGHTUP).
+        pub(crate) const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+
+        /// The turn of the wheel by its signed data (MOUSEEVENTF_WHEEL).
+        pub(crate) const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+
+        /// The turn of the wheel by one notch away from the user
+        /// (WHEEL_DELTA).
+        pub(crate) const WHEEL_DELTA: i32 = 120;
+
+        /// The event of an input (the union of INPUT).
+        #[repr(C)]
+        pub(crate) union Event {
+            pub(crate) key: KeyInput,
+            pub(crate) mouse: MouseInput,
+        }
+
+        /// An input of the input stream (INPUT).
+        #[repr(C)]
+        pub(crate) struct Input {
+            pub(crate) kind: u32,
+            pub(crate) event: Event,
+        }
+
+        /// The event of a key (KEYBDINPUT).
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        pub(crate) struct KeyInput {
+            pub(crate) key: u16,
+            pub(crate) scan: u16,
+            pub(crate) flags: u32,
+            pub(crate) time: u32,
+            pub(crate) extra: usize,
+        }
+
+        /// The event of a pointer (MOUSEINPUT), the signed turn of the wheel
+        /// in `data`.
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        pub(crate) struct MouseInput {
+            pub(crate) dx: i32,
+            pub(crate) dy: i32,
+            pub(crate) data: i32,
+            pub(crate) flags: u32,
+            pub(crate) time: u32,
+            pub(crate) extra: usize,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            /// Queues the `count` inputs at `inputs` of `size` bytes each on
+            /// the input stream of the desktop of the calling thread and
+            /// answers the number it queued (SendInput).
+            pub(crate) unsafe fn SendInput(
+                count: u32,
+                inputs: *const Input,
+                size: i32,
+            ) -> u32;
+
+            /// Moves the cursor to the point `x`, `y` of the screen, or
+            /// answers zero (SetCursorPos).
+            pub(crate) unsafe fn SetCursorPos(x: i32, y: i32) -> i32;
+        }
+    }
+    _ => {}
+}

@@ -8,16 +8,22 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use core::str;
+use core::{future, pin::pin, str};
 
 use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind, bail},
-    fd::{AsRawFd, OwnedFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     fs::{FileMetadata, FileOptions},
+    future::spawn_local,
+    futures::{
+        FutureExt,
+        future::{Either, select},
+    },
     path::PathBuf,
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
+    serde::{BytesDeserialize, BytesSerialize},
     sys::device::nvme::squeue::NvmeCommandOpcode,
 };
 use wasm_direct_fs_websocket::{
@@ -31,13 +37,14 @@ use crate::{
 
 use self::consts::{
     ACCESS, BATCH_FORGET, BLOCK, BLOCK_SIZE, BUFFER, CID, CREATE, DEVICE,
-    DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_MTIME, FATTR_SIZE, FAULTS, FLAGS,
-    FLUSH, FORGET, FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, INIT,
-    INIT_FLAGS, INIT_OUT, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
-    MAX_WRITE, MINOR, MKDIR, MKNOD, MNT_DETACH, MNT_FORCE, NAME_LENGTH, OPEN,
-    OPEN_OUT, OPENDIR, OPTIONS, OUT_HEADER, READ, READDIR, READLINK, RELEASE,
-    RELEASEDIR, RENAME, RIGHTS, RMDIR, ROOT, SETATTR, SOURCE, STATFS,
-    STATFS_OUT, SYMLINK, UNKNOWN_INO, UNLINK, USER, VALID, WRITE, at,
+    DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID, FATTR_MODE, FATTR_MTIME,
+    FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH, FORGET, FORGET_ONE, FSTYPE,
+    FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT, INIT_FLAGS, INIT_OUT,
+    INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR, MAX_WRITE, MINOR, MKDIR, MKNOD,
+    MNT_DETACH, MNT_FORCE, MODE_BITS, NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR,
+    OPTIONS, OUT_HEADER, READ, READDIR, READLINK, RELEASE, RELEASEDIR, RENAME,
+    RIGHTS, RMDIR, ROOT, SETATTR, SOURCE, STATFS, STATFS_OUT, SYMLINK, TARGET,
+    UNKNOWN_INO, UNLINK, USER, VALID, WRITE, at,
 };
 
 /// The fields of the head of one request the drive reads
@@ -76,10 +83,18 @@ pub struct Fuse {
     link: Link,
     message: Vec<u8>,
     answer: Vec<u8>,
+    point: String,
     nodes: BTreeMap<u64, String>,
     ids: BTreeMap<String, u64>,
     listings: BTreeMap<u64, Vec<u8>>,
     next: u64,
+}
+
+impl AsRawFd for Fuse {
+    /// The descriptor of /dev/fuse the drive reads and writes.
+    fn as_raw_fd(&self) -> RawFd {
+        self.device.as_raw_fd()
+    }
 }
 
 impl Fuse {
@@ -105,6 +120,7 @@ impl Fuse {
             link,
             message,
             answer,
+            point: point.to_string(),
             nodes,
             ids,
             listings: BTreeMap::new(),
@@ -157,20 +173,93 @@ impl Fuse {
         Ok(())
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Takes the device of a mounted drive from the owner before it with the
+    /// state `hand` answered there, its mount point and the nodes the kernel
+    /// names, and serves it through `link`; the kernel keeps every request
+    /// that came between the two owners in its queue, so each one reaches
+    /// this owner.
+    pub async fn adopt(
+        device: OwnedFd,
+        state: &[u8],
+        link: Link,
+    ) -> Result<Self> {
+        let (next, point, nodes): (u64, String, BTreeMap<u64, String>) =
+            match state.parse_json_bytes().await {
+                Ok(state) => state,
+                Err(error) => return link.close().await.and(Err(error)),
+            };
+        let ids = nodes.iter().map(|(id, path)| (path.clone(), *id));
+        let ids = ids.collect();
+        let (message, answer) = (Vec::new(), Vec::new());
+        Ok(Self {
+            device,
+            link,
+            message,
+            answer,
+            point,
+            nodes,
+            ids,
+            listings: BTreeMap::new(),
+            next,
+        })
+    }
+
     /// Answers each request of the kernel until the unmount ends the read of
     /// /dev/fuse, then closes the device and the link.
-    pub async fn serve(mut self) -> Result<()> {
+    pub async fn serve(self) -> Result<()> {
+        self.hand(future::pending()).await.map(drop)
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Answers each request of the kernel until the unmount ends the read of
+    /// /dev/fuse, then closes the device and the link and answers `None`;
+    /// once `hand` completes, the drive answers the request its read in
+    /// flight takes, which comes at once since the drive asks the lookup of
+    /// `HAND` under its mount point in a work of its own, so no request
+    /// stands read and unanswered, and then closes the link and answers the
+    /// open device beside the state of its mount point and nodes, for
+    /// `adopt` in the owner that follows.
+    pub async fn hand(
+        mut self,
+        hand: impl Future<Output = ()>,
+    ) -> Result<Option<(OwnedFd, Vec<u8>)>> {
         let fd = self.device.as_raw_fd();
         let mut request = Vec::new();
         let mut reply = Vec::new();
         let mut written = Ok(());
-        // Each read of /dev/fuse answers one request, so the read completes
-        // at its first progress (`nonblock`, core edma/io_uring/io.rs:156);
-        // a full read would wait for `BUFFER` bytes of later requests.
-        while builtins::pipe::read(fd, &mut request, BUFFER, true)
-            .await
-            .is_ok()
-        {
+        let mut hand = pin!(hand.fuse());
+        let mut handed = false;
+        loop {
+            // Each read of /dev/fuse answers one request, so the read
+            // completes at its first progress (`nonblock`, core
+            // edma/io_uring/io.rs:156); a full read would wait for `BUFFER`
+            // bytes of later requests.
+            let read = builtins::pipe::read(fd, &mut request, BUFFER, true);
+            let read = match handed {
+                true => read.await,
+                false => match select(pin!(read), hand.as_mut()).await {
+                    Either::Left((read, _)) => read,
+                    Either::Right(((), read)) => {
+                        handed = true;
+                        let asked = format!("{}/{HAND}", self.point);
+                        if let Ok(asked) = PathBuf::try_from(asked) {
+                            // The answer, `NotFound` for a name that stands
+                            // nowhere, names nothing the drive needs: the
+                            // request the lookup makes wakes the read.
+                            spawn_local(async move {
+                                builtins::fs::statx(&asked).await.map(drop)
+                            });
+                        }
+                        read.await
+                    }
+                },
+            };
+            if read.is_err() {
+                break;
+            }
             let body = request.get(at::BODY..).unwrap_or_default();
             if let Ok(head) = Self::head(&request) {
                 if [FORGET, BATCH_FORGET, INTERRUPT].contains(&head.opcode) {
@@ -206,10 +295,22 @@ impl Fuse {
                     }
                 }
             }
+            if handed {
+                let state = (self.next, &self.point, &self.nodes);
+                let state = state.to_json_bytes().await;
+                let closed = self.link.close().await;
+                return match closed.and(state) {
+                    Ok(state) => Ok(Some((self.device, state))),
+                    Err(error) => self.device.close().await.and(Err(error)),
+                };
+            }
             request.clear();
         }
         let closed = self.device.close().await;
-        written.and(closed).and(self.link.close().await)
+        written
+            .and(closed)
+            .and(self.link.close().await)
+            .map(|()| None)
     }
 
     /// The fields of the head of `request`; a shorter request answers
@@ -285,6 +386,31 @@ impl Fuse {
                     let nsecs = Self::u32_at(body, at::SETATTR_MTIMENSEC)?;
                     self.ask(Command::TIMES, &path, secs, nsecs, &[]).await?;
                 }
+                if valid & (FATTR_UID | FATTR_GID) != 0 {
+                    let user = match valid & FATTR_UID {
+                        0 => u32::MAX,
+                        _ => Self::u32_at(body, at::SETATTR_UID)?,
+                    };
+                    let group = match valid & FATTR_GID {
+                        0 => u32::MAX,
+                        _ => Self::u32_at(body, at::SETATTR_GID)?,
+                    };
+                    let owner = u64::from_halves(user, group);
+                    self.ask(Command::OWNER, &path, owner, head.uid, &[])
+                        .await?;
+                }
+                if valid & FATTR_MODE != 0 {
+                    let mode =
+                        Self::u32_at(body, at::SETATTR_MODE)? & MODE_BITS;
+                    self.ask(
+                        Command::MODE,
+                        &path,
+                        Self::owner(head),
+                        mode,
+                        &[],
+                    )
+                    .await?;
+                }
                 let stat = self.stat(&path).await?;
                 Self::put64(reply, &[VALID, 0]);
                 Self::attr(reply, head, head.nodeid, stat);
@@ -327,7 +453,7 @@ impl Fuse {
                 let path = self.path(head.nodeid)?;
                 let target =
                     self.ask(Command::READLINK, &path, 0, 0, &[]).await?;
-                reply.extend_from_slice(target);
+                reply.extend_from_slice(target.get(..TARGET).unwrap_or(target));
             }
             UNLINK | RMDIR => {
                 let path = self.child(head.nodeid, Self::name(body)?)?;
@@ -672,6 +798,10 @@ mod cases {
 
     /// The local file whose bytes the case splices into the drive and back.
     const SEED: &str = ".fuse-case-seed";
+    /// The mount point of the case of a drive handed to another owner.
+    const HAND_POINT: &str = ".fuse-hand-point";
+    /// The resource of the case of a drive handed to another owner.
+    const HANDED: &str = ".fuse-hand";
 
     /// Serves one mount the way `Mount` of the controller does: each binary
     /// message one command that `Controller` answers.
@@ -787,6 +917,74 @@ mod cases {
             assert_eq!(stat.size, 4);
             assert_eq!(stat.mode, 0);
             assert_eq!(absent, ErrorKind::NotFound);
+        })
+    }
+
+    /// A drive handed to another owner of its device: a directory comes to
+    /// be under the mount point, `hand` then answers the device and the
+    /// state of its mount point and nodes once it answered the request its
+    /// own lookup of `HAND` woke, `adopt` serves that device through a second
+    /// link, a directory inside the first one comes to be at the resource
+    /// through the node the kernel kept, both leave, and the unmount ends
+    /// the drive. The case mounts, so it runs as root.
+    #[test]
+    fn a_drive_handed_to_another_owner() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_334));
+        let at = |name: &str| {
+            PathBuf::try_from(format!("{HAND_POINT}/{name}")).unwrap()
+        };
+        runtime.block_on(async {
+            for directory in [HANDED, HAND_POINT] {
+                let directory = PathBuf::try_from(directory).unwrap();
+                builtins::fs::mkdir(&directory, DIR_MODE, false)
+                    .await
+                    .unwrap();
+            }
+            let router = StaticHttpRouter::<&str>::default();
+            let mut server = HttpServer::bind_with_router(address, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static("^/v1/mount$");
+            server.register("^/v1/mount$", route, || Some(controller));
+            let server = async move {
+                for _ in 0..2 {
+                    let fd = server.accept().await?.unwrap();
+                    server.handle_raw_once(fd.as_raw_fd()).await;
+                    fd.close().await?;
+                }
+                server.close().await
+            };
+            let drive = async {
+                let link = Link::open(address).await?;
+                let fuse = Fuse::mount(link, HANDED, HAND_POINT, OWNER).await?;
+                let made = async {
+                    let d = at("d");
+                    builtins::fs::mkdir(&d, DIR_MODE, false).await.unwrap();
+                };
+                let (device, state) = fuse.hand(made).await?.unwrap();
+                let link = Link::open(address).await?;
+                let fuse = Fuse::adopt(device, &state, link).await?;
+                let used = async {
+                    builtins::fs::mkdir(&at("d/f"), DIR_MODE, false).await?;
+                    let resource = format!("{HANDED}/d/f");
+                    let resource = PathBuf::try_from(resource)?;
+                    let made = builtins::fs::statx(&resource).await;
+                    builtins::fs::rmdir(&at("d/f")).await?;
+                    builtins::fs::rmdir(&at("d")).await?;
+                    Fuse::unmount(HAND_POINT).and(made)
+                };
+                let (served, made) = join(fuse.serve(), used).await;
+                served.and(made)
+            };
+            let (server, made) = join(server, drive).await;
+            for directory in [HAND_POINT, HANDED] {
+                let directory = PathBuf::try_from(directory).unwrap();
+                builtins::fs::rmdir(&directory).await.unwrap();
+            }
+            server.unwrap();
+            made.unwrap();
         })
     }
 }

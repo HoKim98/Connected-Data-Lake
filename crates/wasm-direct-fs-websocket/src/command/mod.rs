@@ -14,7 +14,8 @@ use wasm_direct_core::{
 };
 
 use self::consts::{
-    CREATE, DIRECTORY, LINK, NODE, READLINK, RENAME, RESIZE, SYMLINK, TIMES,
+    CREATE, DIRECTORY, LINK, MODE, NODE, OWNER, READLINK, RENAME, RESIZE,
+    SYMLINK, TIMES,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -53,11 +54,22 @@ impl<'a> Command<'a> {
         NvmeCommandOpcode::from_bits_retain(LINK);
     /// Answers the entries of the directory at the path, the NVMe KV List.
     pub const LIST: NvmeCommandOpcode = NvmeCommandOpcode::KVList;
+    /// Sets the rights of the file or the directory at the path itself to the
+    /// mode of the length for the user of the high half of the offset, the
+    /// owner of the entry or the superuser, as chmod(2) lets them.
+    pub const MODE: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(MODE);
     /// Makes the special file of the mode of the length at the path, a FIFO
     /// or a socket, owned by the user and the group of the halves of the
     /// offset.
     pub const NODE: NvmeCommandOpcode =
         NvmeCommandOpcode::from_bits_retain(NODE);
+    /// Gives the file or the directory at the path itself the user of the
+    /// high half and the group of the low half of the offset, a half of
+    /// `u32::MAX` leaving its own as it stands, for the user of the length,
+    /// the owner of the entry or the superuser, as chown(2) lets them.
+    pub const OWNER: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(OWNER);
     /// Answers the bytes of the file at the path from the offset on, up to the
     /// length, the NVMe Read.
     pub const READ: NvmeCommandOpcode = NvmeCommandOpcode::Read;
@@ -258,7 +270,7 @@ mod cases {
         assert_eq!((decoded.path(), decoded.data()), ("a", &b"b"[..]));
     }
 
-    /// The fifteen commands take fifteen opcodes, the nine of their own
+    /// The seventeen commands take seventeen opcodes, the eleven of their own
     /// above `CustomCommandBase` with the data of the host.
     #[test]
     fn opcodes() {
@@ -268,7 +280,9 @@ mod cases {
             Command::FLUSH,
             Command::LINK,
             Command::LIST,
+            Command::MODE,
             Command::NODE,
+            Command::OWNER,
             Command::READ,
             Command::READLINK,
             Command::REMOVE,
@@ -286,7 +300,9 @@ mod cases {
             Command::CREATE,
             Command::DIRECTORY,
             Command::LINK,
+            Command::MODE,
             Command::NODE,
+            Command::OWNER,
             Command::READLINK,
             Command::RENAME,
             Command::RESIZE,

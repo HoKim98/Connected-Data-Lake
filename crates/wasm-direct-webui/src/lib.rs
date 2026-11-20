@@ -19,6 +19,8 @@ pub mod site;
 // 교시: "Windows 설치의 경우, Winget 으로 패키징하라."
 pub mod winget;
 
+use alloc::format;
+
 use wasm_direct_console::config::Config;
 use wasm_direct_core::{
     export, fs, path::PathBuf, result::Result, serde::BytesSerialize,
@@ -29,8 +31,8 @@ use self::{
     blobs::Blobs,
     catalog::Catalog,
     consts::{
-        BLOBS, CONFIG, CONTENT_TYPE, DOWNLOADS, JSON, SEPARATOR, SETTINGS,
-        WINGET,
+        BLOBS, CALLBACK, CONFIG, CONTENT_TYPE, DOWNLOADS, INDEX, JSON,
+        LOCATION, QUERY, SEE_OTHER, SEPARATOR, SETTINGS, WINGET,
     },
     downloads::Downloads,
     site::Site,
@@ -45,7 +47,9 @@ use self::{
 /// of the deployment for its page, `/downloads/` with the catalog of the
 /// downloads, `/downloads/<name>` with the redirection to the blob of that
 /// download, `/downloads/blobs/<blob>` with that blob, `/winget/<endpoint>`
-/// with the WinGet REST source of the releases, every other path with its
+/// with the WinGet REST source of the releases, `/auth/callback` with `303`
+/// to the page of the console under the query of the account management
+/// system that signed the user in, every other path with its
 /// site; the settings file of the deployment names the asset volume, the
 /// release store and the page at `/`.
 #[offload(route = r"^/", arch = "CPU", protocol = "L7/http")]
@@ -69,6 +73,13 @@ async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
         Winget::new(assets.releases, assets.winget)
             .send(handle)
             .await
+    } else if path == CALLBACK {
+        // 교시: "(7) 사용자가 로그인에 성공하면, 기존과 같이 동작한다."
+        let query = handle.query_str().unwrap_or_default();
+        let location = format!("{INDEX}{QUERY}{query}");
+        let mut response = handle.response(SEE_OTHER).await?;
+        response.append_header(LOCATION, &location);
+        response.send().await
     } else {
         Site::new(config.assets)?.send(handle).await
     }

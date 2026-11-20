@@ -29,6 +29,9 @@ wasm-direct-core = { workspace = true, features = ["builtins-fs", "builtins-pipe
 [target.'cfg(target_os = "macos")'.dependencies]
 wasm-direct-core = { workspace = true, features = ["builtins-pipe", "builtins-socket", "sys"] }
 
+[target.'cfg(windows)'.dependencies]
+wasm-direct-core = { workspace = true, features = ["builtins-fs", "builtins-pipe", "builtins-socket", "builtins-time", "sys"] }
+
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtime"] }

@@ -1,0 +1,33 @@
+{
+  "name": "data-pond",
+  "displayName": "Data Pond",
+  "description": "The controller of Data Pond in VS Code.",
+  "version": "0.1.0",
+  "publisher": "ulagbulag",
+  "license": "GPL-3.0-or-later WITH Classpath-exception-2.0",
+  "repository": "https://github.com/SmartX-Team/Connected-Data-Lake",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "dataPond.dashboard",
+        "title": "Open Dashboard",
+        "category": "Data Pond"
+      },
+      {
+        "command": "dataPond.install",
+        "title": "Install Controller",
+        "category": "Data Pond"
+      }
+    ]
+  }
+}

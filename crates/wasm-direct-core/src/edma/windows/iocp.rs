@@ -42,6 +42,7 @@ pub(super) enum Operation {
     Lock(u32),
     Unlock,
     Recv,
+    RecvFrom(*mut SOCKADDR_IN, *mut i32),
     Send,
     Accept(Option<RawFd>),
     Connect(SOCKADDR_IN),
@@ -100,6 +101,7 @@ impl Entry {
             Operation::Accept(_)
                 | Operation::Connect(_)
                 | Operation::Recv
+                | Operation::RecvFrom(..)
                 | Operation::Send
         );
         let overlapped = self.overlapped.get();
@@ -137,6 +139,27 @@ impl Entry {
                             None,
                         ),
                     }
+                };
+                ret == 0
+            }
+            Operation::RecvFrom(from, from_len) => {
+                let buf = WSABUF {
+                    len: self.len,
+                    buf: self.dst,
+                };
+                let mut flags = 0;
+                let ret = unsafe {
+                    WSARecvFrom(
+                        native.addr(),
+                        &buf,
+                        1,
+                        &mut bytes,
+                        &mut flags,
+                        from.cast(),
+                        *from_len,
+                        overlapped,
+                        None,
+                    )
                 };
                 ret == 0
             }

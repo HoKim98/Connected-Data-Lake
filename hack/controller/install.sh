@@ -224,9 +224,11 @@ case "$CDL_FORMAT" in
         /usr/sbin/installer -pkg "$CDL_PACKAGE" -target / >&2
         ;;
     winget)
+        # WinGet answers 0x8A150019 for a DataPond source that stands
+        # already, so the install of the package answers the install.
         "$CDL_WINGET" source add --name DataPond --arg "$CDL_ORIGIN/winget" \
             --type Microsoft.Rest --trust-level trusted \
-            --accept-source-agreements --disable-interactivity
+            --accept-source-agreements --disable-interactivity || :
         "$CDL_WINGET" install --id HoKim.DataPond --exact --source DataPond \
             --silent --accept-package-agreements --accept-source-agreements \
             --disable-interactivity
