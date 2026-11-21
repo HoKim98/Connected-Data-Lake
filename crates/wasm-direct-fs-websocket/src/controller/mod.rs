@@ -3,24 +3,35 @@
 
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::str;
 
 use wasm_direct_core::{
     builtins,
-    error::bail,
-    fd::AsRawFd,
-    fs::{DIR_MODE, File, FileMetadata, FileOptions, FileType},
-    futures::TryStreamExt,
+    error::{Error, bail},
+    fd::{AsRawFd, RawFd},
+    fs::{DIR_MODE, DirEntry, File, FileMetadata, FileOptions, FileType},
+    future::{LocalJoinHandle, spawn_local},
+    futures::{
+        TryStreamExt,
+        future::{FusedFuture, join_all},
+    },
     path::PathBuf,
     primitive::UnsignedPrimitive,
     result::Result,
+    sys::device::nvme::squeue::NvmeCommandOpcode,
     time::Duration,
 };
 
 use crate::{command::Command, completion::Completion, record::Record};
 
-use self::consts::{DOTS, NAME, PARENTS, SHUT, SHUT_RECORD, VALUE};
+use self::consts::{
+    AHEAD, DOTS, NAME, PARENTS, SHUT, SHUT_RECORD, VALUE, WIDTH, WRITEBACK,
+};
+
+/// The work of the writes ahead, which hands their file back with their
+/// outcome.
+type Write = LocalJoinHandle<(File, Result<()>)>;
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
 // 예외는 없다." and "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만
@@ -32,9 +43,32 @@ use self::consts::{DOTS, NAME, PARENTS, SHUT, SHUT_RECORD, VALUE};
 /// entries of its submission queue, each through the eDMA file works of
 /// wasm-direct-core. A read appends the bytes of the file straight after the
 /// entry of its completion, so its bytes take one read and zero copies here.
-/// It holds no task, timer or poll: the side that serves the mount awaits
-/// each message on its eDMA socket recv, so a mount at rest spends zero CPU.
-pub struct Controller;
+/// It holds no timer or poll: the side that serves the mount awaits each
+/// message on its eDMA socket recv, so a mount at rest spends zero CPU.
+/// The file of the last read or write stays open for the next command of its
+/// kind and path, so a run of reads or writes walks and opens its file once,
+/// and a run of writes starts the writeback of its file through one fsync
+/// work of its own each time `WRITEBACK` bytes pass, so the disk writes the
+/// run while its next writes arrive. A write answers as soon as its work
+/// starts: its file and its bytes move into one eDMA work of their own, and
+/// the next command, or the end of the mount, takes the file back once that
+/// work ends, a fault of the write answering as the fault of that command,
+/// so the answer of each write leaves while the disk takes its bytes. The
+/// next write of that file on a range apart from the writes ahead joins them
+/// with zero wait, up to `AHEAD` at once: its bytes move into one eDMA write
+/// of their own on the descriptor of the file, and that work then takes the
+/// file and the outcome of the writes before it, so the disk takes the next
+/// write the moment the one before ends and the file closes after them all.
+#[derive(Default)]
+pub struct Controller {
+    ahead: Option<(NvmeCommandOpcode, String, RawFd, Write)>,
+    depth: usize,
+    fault: Option<Error>,
+    held: Option<(NvmeCommandOpcode, String, File)>,
+    span: (u64, u64),
+    writeback: Option<LocalJoinHandle<Result<()>>>,
+    written: usize,
+}
 
 impl Controller {
     /// Answers the command of `message`, appending its completion to
@@ -47,6 +81,7 @@ impl Controller {
     /// answers its error and appends nothing, so the side that serves the
     /// mount ends its connection.
     pub async fn answer<R>(
+        &mut self,
         message: &[u8],
         completion: &mut Vec<u8>,
         reach: &R,
@@ -57,18 +92,106 @@ impl Controller {
         let command = Command::decode(message)?;
         let start = completion.len();
         Completion::new(command.cid(), VALUE, &[]).encode(completion);
-        if let Err(error) = Self::work(&command, completion, reach).await {
+        if let Err(error) = self.work(&command, completion, reach).await {
             completion.truncate(start);
             Completion::fault(command.cid(), *error.kind()).encode(completion);
         }
         Ok(())
     }
 
+    /// Closes the file of the last read or write, at the end of the mount
+    /// that sent it.
+    pub async fn close(mut self) -> Result<()> {
+        self.land().await;
+        let landed = self.fault.take().map_or(Ok(()), Err);
+        let settled = landed.and(self.settle().await);
+        match self.held {
+            Some((.., file)) => settled.and(file.close().await),
+            None => settled,
+        }
+    }
+
+    /// Takes the file of the writes ahead back as the held file once their
+    /// work ends, keeping their fault for the next command of `work`, so a
+    /// command that reads or moves the file runs after the writes.
+    pub async fn land(&mut self) {
+        if let Some((kind, path, _, write)) = self.ahead.take() {
+            let (file, written) = write.await;
+            self.held = Some((kind, path, file));
+            self.fault = written.err();
+        }
+    }
+
+    /// Answers whether `command` writes the file of the writes ahead on a
+    /// range apart from theirs while they number fewer than `AHEAD`, so its
+    /// write joins them through `chain` with zero wait.
+    fn beside(&self, command: &Command<'_>) -> bool {
+        let ((start, end), (from, to)) = (Self::range(command), self.span);
+        let same = self.ahead.as_ref().is_some_and(|(kind, path, ..)| {
+            *kind == command.opcode() && path == command.path()
+        });
+        same && self.depth < AHEAD && (end <= from || to <= start)
+    }
+
+    /// Writes the bytes of `command` through one eDMA write of their own on
+    /// the descriptor of the writes ahead `ahead`, beside them: that work
+    /// then takes their file and their outcome, so the file closes only
+    /// after every write ahead, a short write answering `UnexpectedEof`.
+    async fn chain(
+        &mut self,
+        command: &Command<'_>,
+        (opcode, path, fd, write): (NvmeCommandOpcode, String, RawFd, Write),
+    ) -> Result<()> {
+        let (offset, bytes) = (command.offset().to_signed(), command.data());
+        let (bytes, (start, end)) = (bytes.to_vec(), Self::range(command));
+        let count = bytes.len();
+        let joined = spawn_local(async move {
+            let length = bytes.len().to_u64();
+            let moved = async {
+                let source = bytes.as_slice();
+                let moved =
+                    builtins::pipe::pwrite(source, fd, offset, length, false)
+                        .await?;
+                if moved != length {
+                    bail!(UnexpectedEof, "{moved} of {length} bytes moved");
+                }
+                Ok(())
+            };
+            let moved = moved.await;
+            let (file, before) = write.await;
+            (file, before.and(moved))
+        });
+        self.depth += 1;
+        self.span = (self.span.0.min(start), self.span.1.max(end));
+        self.ahead = Some((opcode, path, fd, joined));
+        self.write_back(fd, count).await
+    }
+
+    /// Answers the range of the bytes of `command`, from its offset to the
+    /// end of its data.
+    fn range(command: &Command<'_>) -> (u64, u64) {
+        let start = command.offset();
+        (start, start.saturating_add(command.data().len().to_u64()))
+    }
+
+    /// Awaits the writeback work the last run of writes started, so its
+    /// fault answers as the fault of the command that ends the run and its
+    /// file closes only after it.
+    async fn settle(&mut self) -> Result<()> {
+        self.written = 0;
+        match self.writeback.take() {
+            Some(writeback) => writeback.await,
+            None => Ok(()),
+        }
+    }
+
     /// Runs the work of `command` on its path as `reach` answers it,
-    /// appending its answer to `data`: a listing walks its own directory, and
-    /// every other command runs on the entry beneath its parent through
-    /// `beneath`.
+    /// appending its answer to `data`: a read or a write of the kind and the
+    /// path of the last one goes through its held file, every other command
+    /// closes that file first, a listing walks its own directory, and every
+    /// other command runs on the entry beneath its parent through `beneath`.
     async fn work<R>(
+        &mut self,
         command: &Command<'_>,
         data: &mut Vec<u8>,
         reach: &R,
@@ -76,9 +199,45 @@ impl Controller {
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
+        if !self.beside(command) {
+            self.land().await;
+        }
+        if let Some(error) = self.fault.take() {
+            return Err(error);
+        }
+        if let Some(ahead) = self.ahead.take() {
+            return self.chain(command, ahead).await;
+        }
+        let opcode = command.opcode();
+        let held = match self.held.take() {
+            Some((kind, path, file))
+                if kind == opcode && path == command.path() =>
+            {
+                Some(file)
+            }
+            Some((.., file)) => {
+                self.settle().await.and(file.close().await)?;
+                None
+            }
+            None => None,
+        };
+        if let Some(file) = held {
+            return self.through(command, file, data).await;
+        }
         let path = reach(PathBuf::try_from(command.path())?).await?;
-        match command.opcode() {
+        match opcode {
             Command::LIST => Self::list(&path, data, reach).await,
+            Command::READ | Command::WRITE => {
+                let options = match opcode {
+                    Command::READ => FileOptions::default().read_only(),
+                    _ => FileOptions::default().write_only(),
+                };
+                let options = options.no_follow();
+                let open =
+                    async |path: PathBuf| File::open(&path, options).await;
+                let file = Self::beneath(&path, open).await?;
+                self.through(command, file, data).await
+            }
             _ => {
                 let run = async |path: PathBuf| {
                     Self::run(command, &path, data, reach).await
@@ -146,14 +305,6 @@ impl Controller {
             Command::OWNER => {
                 Self::set_owner(path, command.offset(), command.length()).await
             }
-            Command::READ => {
-                let options = FileOptions::default().read_only().no_follow();
-                let file = File::open(path, options).await?;
-                let count = u64::from(command.length());
-                let read = file.read_buf(data, offset, count).await;
-                file.close().await?;
-                read.map(drop)
-            }
             Command::READLINK => {
                 data.extend_from_slice(Self::target(path).await?.as_bytes());
                 Ok(())
@@ -196,15 +347,54 @@ impl Controller {
                 Self::own_symlink(path, command.offset()).await
             }
             Command::TIMES => Self::time(path, offset, command.length()).await,
-            Command::WRITE => {
-                let options = FileOptions::default().write_only().no_follow();
-                let file = File::open(path, options).await?;
-                let written = file.write_to(offset, command.data()).await;
-                file.close().await?;
-                written.map(drop)
-            }
             opcode => bail!(InvalidData, "command {opcode:?} outside the set"),
         }
+    }
+
+    /// Reads the bytes of `command` at its offset through `file` into `data`,
+    /// the file held after for the next command of the same kind and path,
+    /// or writes them through one eDMA work of their own that takes `file`
+    /// and a copy of the bytes, the file ahead until `land` takes it back.
+    async fn through(
+        &mut self,
+        command: &Command<'_>,
+        file: File,
+        data: &mut Vec<u8>,
+    ) -> Result<()> {
+        let offset = command.offset().to_signed();
+        let (opcode, path) = (command.opcode(), command.path().into());
+        if opcode == Command::READ {
+            let count = u64::from(command.length());
+            let read = file.read_buf(data, offset, count).await.map(drop);
+            self.held = Some((opcode, path, file));
+            return read;
+        }
+        let (fd, bytes) = (file.as_raw_fd(), command.data().to_vec());
+        let count = bytes.len();
+        let write = spawn_local(async move {
+            let written = file.write_to(offset, bytes.as_slice()).await;
+            (file, written.map(drop))
+        });
+        (self.depth, self.span) = (1, Self::range(command));
+        self.ahead = Some((opcode, path, fd, write));
+        self.write_back(fd, count).await
+    }
+
+    /// Counts the `count` bytes just written to the file of `fd`, and once
+    /// the writes since the last writeback work reach `WRITEBACK` and that
+    /// work has ended, answers its outcome and starts the next one: one eDMA
+    /// fsync of that file spawned beside the commands that follow.
+    async fn write_back(&mut self, fd: RawFd, count: usize) -> Result<()> {
+        self.written += count;
+        let running = self.writeback.as_ref();
+        if self.written < WRITEBACK
+            || running.is_some_and(|w| !w.is_terminated())
+        {
+            return Ok(());
+        }
+        let settled = self.settle().await;
+        self.writeback = Some(spawn_local(builtins::fs::fsync(fd)));
+        settled
     }
 
     /// Appends one record to `data` for each entry of the directory `path`
@@ -232,36 +422,57 @@ impl Controller {
         };
         let list = async |held: PathBuf| {
             let entries = builtins::fs_stream::listdir(&held).await?;
-            let entries: Vec<_> = entries.try_collect().await?;
-            for entry in &entries {
-                let name = entry.name().unwrap_or_default().to_string_lossy();
-                if DOTS.contains(&&*name) {
-                    continue;
-                }
-                let named = path.join(&name);
-                let placed = reach(named.clone()).await?;
-                let placed = if placed == named {
-                    held.join(&name)
-                } else {
-                    placed
-                };
-                let metadata = if entry.is_symlink() {
-                    Self::stat(&placed).await
-                } else {
-                    builtins::fs::statx(&placed).await
-                };
-                let metadata = match metadata {
-                    Err(error) if SHUT.contains(error.kind()) => {
-                        Self::kind(entry.ty())
+            let entries: Vec<DirEntry> = entries.try_collect().await?;
+            for chunk in entries.chunks(WIDTH) {
+                let records = chunk
+                    .iter()
+                    .map(|entry| Self::entry(path, &held, entry, reach));
+                for record in join_all(records).await {
+                    if let Some((metadata, owner, name)) = record? {
+                        Record::new(metadata, owner, &name)?.encode(data);
                     }
-                    metadata => metadata?,
-                };
-                let owner = Self::owner(&placed)?;
-                Record::new(metadata, owner, &name)?.encode(data);
+                }
             }
             Ok(())
         };
         Self::beneath(&listed, list).await
+    }
+
+    /// The metadata, the owner and the name of `entry` of the listing of
+    /// `path` held at `held`, its path placed through `reach` first: `None`
+    /// for `.` and `..`, and the record of its kind alone for an entry a
+    /// shut controller opens none of.
+    async fn entry<'a, R>(
+        path: &PathBuf,
+        held: &PathBuf,
+        entry: &'a DirEntry,
+        reach: &R,
+    ) -> Result<Option<(FileMetadata, u64, Cow<'a, str>)>>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let name = entry.name().unwrap_or_default().to_string_lossy();
+        if DOTS.contains(&&*name) {
+            return Ok(None);
+        }
+        let named = path.join(&name);
+        let placed = reach(named.clone()).await?;
+        let placed = if placed == named {
+            held.join(&name)
+        } else {
+            placed
+        };
+        let metadata = if entry.is_symlink() {
+            Self::stat(&placed).await
+        } else {
+            builtins::fs::statx(&placed).await
+        };
+        let metadata = match metadata {
+            Err(error) if SHUT.contains(error.kind()) => Self::kind(entry.ty()),
+            metadata => metadata?,
+        };
+        let owner = Self::owner(&placed)?;
+        Ok(Some((metadata, owner, name)))
     }
 
     /// The record of an entry of the kind `ty` that the controller opens none
@@ -338,8 +549,8 @@ cfg_select! {
         use core::mem::{MaybeUninit, discriminant};
 
         use wasm_direct_core::{
-            error::{Error, ErrorKind},
-            fd::{FromRawFd, OwnedFd, RawFd},
+            error::ErrorKind,
+            fd::{FromRawFd, OwnedFd},
             primitive::{SplitPrimitive, U64Primitive},
         };
 
@@ -754,6 +965,8 @@ cfg_select! {
 
         cfg_select! {
             target_os = "linux" => {
+                use wasm_direct_core::futures::future::join;
+
                 use self::consts::PROC_FD;
 
                 impl Controller {
@@ -767,10 +980,13 @@ cfg_select! {
                     /// one before it, so a symbolic link a user swaps in for a
                     /// parent directory after the drive looks the path up
                     /// answers `ELOOP` and no make or remove reaches beyond the
-                    /// drive. A failure answers the error of the kernel.
+                    /// drive, beside the descriptors of the directories the
+                    /// walk passed, which `beneath` closes beside the work. A
+                    /// failure answers the error of the kernel.
                     async fn parent(
                         path: &PathBuf,
-                    ) -> Result<(OwnedFd, PathBuf)> {
+                    ) -> Result<(OwnedFd, PathBuf, Vec<OwnedFd>)>
+                    {
                         let bytes = path.as_bytes();
                         let cut =
                             bytes.iter().rposition(|&b| b == consts::SEPARATOR);
@@ -795,12 +1011,14 @@ cfg_select! {
                         }
                         // SAFETY: `open` answered a fresh descriptor this owns.
                         let mut dir = unsafe { OwnedFd::from_raw_fd(base) }?;
+                        let mut walked = Vec::new();
                         for part in prefix.split(|&b| b == consts::SEPARATOR) {
                             if part.is_empty() {
                                 continue;
                             }
                             let Ok(part) = str::from_utf8(part) else {
-                                dir.close().await?;
+                                walked.push(dir);
+                                Self::close_all(walked).await?;
                                 bail!(InvalidData, "path outside UTF-8");
                             };
                             let part = PathBuf::try_from(part)?;
@@ -814,15 +1032,27 @@ cfg_select! {
                                     consts::WALK_OPEN,
                                 )
                             };
-                            dir.close().await?;
+                            walked.push(dir);
                             if next < 0 {
-                                return Err(Error::last_os_error());
+                                let error = Error::last_os_error();
+                                Self::close_all(walked).await?;
+                                return Err(error);
                             }
                             // SAFETY: `openat` answered a fresh descriptor this
                             // owns.
                             dir = unsafe { OwnedFd::from_raw_fd(next) }?;
                         }
-                        Ok((dir, name))
+                        Ok((dir, name, walked))
+                    }
+
+                    /// Closes every descriptor of `walked` through one round
+                    /// of their eDMA closes, the first error of a close
+                    /// answered once every close ends.
+                    async fn close_all(walked: Vec<OwnedFd>) -> Result<()> {
+                        join_all(walked.into_iter().map(OwnedFd::close))
+                            .await
+                            .into_iter()
+                            .collect()
                     }
 
                     /// Runs `work` on the entry `path` beneath the descriptor
@@ -833,20 +1063,27 @@ cfg_select! {
                     /// parent through the held descriptor, and a symbolic link
                     /// a user swaps in for a parent directory after the drive
                     /// looks the path up carries no command beyond the drive;
-                    /// the descriptor closes once `work` ends.
+                    /// the descriptors of the directories the walk passed close
+                    /// beside `work` in its own rounds, and the descriptor of
+                    /// the parent once `work` ends.
                     async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
                     where
                         W: AsyncFnOnce(PathBuf) -> Result<T>,
                     {
-                        let (dir, name) = Self::parent(path).await?;
+                        let (dir, name, walked) = Self::parent(path).await?;
                         let fd = dir.as_raw_fd();
                         let name: &str = &name;
                         let held = alloc::format!("{PROC_FD}/{fd}/{name}");
-                        let worked = match PathBuf::try_from(held) {
-                            Ok(held) => work(held).await,
-                            Err(error) => Err(error),
+                        let worked = async {
+                            match PathBuf::try_from(held) {
+                                Ok(held) => work(held).await,
+                                Err(error) => Err(error),
+                            }
                         };
+                        let (worked, closed) =
+                            join(worked, Self::close_all(walked)).await;
                         dir.close().await?;
+                        closed?;
                         worked
                     }
 
@@ -1007,11 +1244,11 @@ cfg_select! {
         }
     }
     windows => {
-        use alloc::{string::String, vec};
+        use alloc::vec;
         use core::{ffi::c_void, ptr};
 
         use wasm_direct_core::{
-            error::{Error, error},
+            error::error,
             primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
         };
 
@@ -1413,20 +1650,24 @@ mod cases {
             .unwrap()
             .encode(&mut message);
         let mut completion = Vec::new();
-        Controller::answer(&message, &mut completion, reach)
+        let mut controller = Controller::default();
+        controller
+            .answer(&message, &mut completion, reach)
             .await
             .unwrap();
+        controller.close().await.unwrap();
         completion
     }
 
     /// Each command of a mount runs on a directory of the working directory
-    /// of the case: the directory and a file come to be, a write lands at
-    /// its offsets, a read answers the bytes from its offset up to its
-    /// length and short at the end of the file, a stat and a listing answer
-    /// the size, a resize cuts the file and then extends it with zeros, a
-    /// size past `i64::MAX` answers the fault `InvalidInput`, a time set on
-    /// the file and on the directory reads back in their stat, a time set on
-    /// an absent entry of the directory answers the fault `NotFound` the
+    /// of the case: the directory and a file come to be, two writes and two
+    /// reads through one controller land at their offsets, the second of
+    /// each through the file of the first, a read answers the bytes from its
+    /// offset up to its length and short at the end of the file, a stat and a
+    /// listing answer the size, a resize cuts the file and then extends it with
+    /// zeros, a size past `i64::MAX` answers the fault `InvalidInput`, a time
+    /// set on the file and on the directory reads back in their stat, a time
+    /// set on an absent entry of the directory answers the fault `NotFound` the
     /// kernel gives, a second name
     /// reads the bytes of the file and a second link to it answers
     /// `AlreadyExists`, a rename moves
@@ -1463,10 +1704,24 @@ mod cases {
             ok(&ask(&same, Command::DIRECTORY, directory, KEEP, 0o750, &[])
                 .await);
             ok(&ask(&same, Command::CREATE, file, KEEP, 0o640, &[]).await);
-            ok(&ask(&same, Command::WRITE, file, 0, 0, b"hello").await);
-            ok(&ask(&same, Command::WRITE, file, 5, 0, b" mount").await);
-            let read = ask(&same, Command::READ, file, 6, 3, &[]).await;
-            assert_eq!(ok(&read), b"mou");
+            let mut held = Controller::default();
+            let asks = [
+                (Command::WRITE, 0, 0, &b"hello"[..]),
+                (Command::WRITE, 5, 0, b" mount"),
+                (Command::READ, 6, 3, b""),
+                (Command::READ, 0, 5, b""),
+            ];
+            let mut answers = Vec::new();
+            for (opcode, offset, length, data) in asks {
+                let (mut message, mut completion) = (Vec::new(), Vec::new());
+                Command::new(opcode, 7, file, offset, length, data)
+                    .unwrap()
+                    .encode(&mut message);
+                held.answer(&message, &mut completion, &same).await.unwrap();
+                answers.push(ok(&completion));
+            }
+            assert_eq!(answers, [&b""[..], b"", b"mou", b"hello"]);
+            held.close().await.unwrap();
             let read = ask(&same, Command::READ, file, 6, 64, &[]).await;
             assert_eq!(ok(&read), b"mount");
             let stat = ok(&ask(&same, Command::STAT, file, 0, 0, &[]).await);
@@ -1534,9 +1789,10 @@ mod cases {
             let fault = completion.status().unwrap_err();
             assert_eq!(*fault.kind(), ErrorKind::NotFound);
             assert!(completion.data().is_empty());
-            let mut completion = Vec::new();
+            let (mut completion, mut controller) =
+                (Vec::new(), Controller::default());
             let fault =
-                Controller::answer(&[0; 63], &mut completion, &same).await;
+                controller.answer(&[0; 63], &mut completion, &same).await;
             assert_eq!(*fault.unwrap_err().kind(), ErrorKind::InvalidData);
             assert!(completion.is_empty());
         })

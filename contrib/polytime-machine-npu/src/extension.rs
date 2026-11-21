@@ -100,6 +100,28 @@ impl Function {
                 math::Name::PowF64 => call.binary(math::__pow_f64),
                 math::Name::PowersF32 => call.powers(math::__powers_f32),
                 math::Name::PowersF64 => call.powers(math::__powers_f64),
+                math::Name::PowSpecialF32 => {
+                    call.binary(math::__pow_special_f32)
+                }
+                math::Name::PowSpecialF64 => {
+                    call.binary(math::__pow_special_f64)
+                }
+                math::Name::SinSpecialF32 => {
+                    call.unary(math::__sin_special_f32)
+                }
+                math::Name::SinSpecialF64 => {
+                    call.unary(math::__sin_special_f64)
+                }
+                math::Name::CosSpecialF32 => {
+                    call.unary(math::__cos_special_f32)
+                }
+                math::Name::CosSpecialF64 => {
+                    call.unary(math::__cos_special_f64)
+                }
+                math::Name::FmaF32 => call.ternary(math::__fma_f32),
+                math::Name::FmaF64 => call.ternary(math::__fma_f64),
+                math::Name::LdexpF32 => call.binary(math::__ldexp_f32),
+                math::Name::LdexpF64 => call.binary(math::__ldexp_f64),
             },
             Self::Matrix(name) => match name {
                 matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
@@ -164,11 +186,21 @@ impl Call<'_> {
     }
 
     /// Answers `f` of the values of parameters 0 and 1.
-    fn binary<T: Element>(
+    fn binary<T: Element, U: Element>(
         &mut self,
-        f: extern "polyasm" fn(T, T) -> T,
+        f: extern "polyasm" fn(T, U) -> T,
     ) -> Result<()> {
         let answer = f(self.value(0)?, self.value(1)?);
+        self.answer(answer);
+        Ok(())
+    }
+
+    /// Answers `f` of the values of parameters 0, 1 and 2.
+    fn ternary<T: Element>(
+        &mut self,
+        f: extern "polyasm" fn(T, T, T) -> T,
+    ) -> Result<()> {
+        let answer = f(self.value(0)?, self.value(1)?, self.value(2)?);
         self.answer(answer);
         Ok(())
     }

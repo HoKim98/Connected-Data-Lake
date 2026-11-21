@@ -26,10 +26,12 @@ Each mod exposes one struct:
 | Call                                          | Work                                                                                                   |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `Namespace::open(&path, bytes, id).await`     | opens the file or block device through the eDMA open for reads and writes, as the whole 4096-byte blocks of `bytes`, named by the 128 bits of `id` |
-| `namespace.answer(&entry, data, &mut read).await` | answers one command, its entry and in-capsule data, with its completion entry: Read through one `builtins::pipe::pread`, Write through one `builtins::pipe::pwrite`, Flush through `builtins::fs::fsync`, Identify Namespace in place; the bytes of a Read land straight after the bytes `read` already holds |
+| `namespace.answer(&entry, data, &mut read).await` | answers one command, its entry and in-capsule data, with its completion entry: Read through one `builtins::pipe::pread`, Write through one `builtins::pipe::pwrite`, and each time 2 MiB of Writes pass with the writeback work before ended, one more writeback work of its own (`future::spawn_local` of `builtins::fs::fsync`), so the disk writes a run of Writes while its next Writes arrive (the 256 MiB block drive write with fsync in data-pond-ubuntu at 780 MB/s against 602 MB/s without it, 1.30 times; with 2 MiB at 892 MB/s against 726 MB/s with 8 MiB and 724 MB/s with 32 MiB, by the medians of three rounds in turn), Flush through `builtins::fs::fsync` after that work, Identify Namespace in place; the bytes of a Read land straight after the bytes `read` already holds |
+| `namespace.splice(&entry)`                    | the device, byte offset, byte count and completion entry of a Read of more than one logical block inside the namespace, so the caller moves its blocks from the page cache of the device to its socket through `builtins::pipe::copy_piped` with zero copies of its own; every other command answers `None` and goes to `answer` |
+| `namespace.receive(&entry, fd, count).await` | answers a Write of the namespace whose `count` bytes of data still wait on the socket `fd` with its completion entry: those bytes from `fd` to the device inside the kernel through `builtins::pipe::copy_piped`, then the writeback of `answer`; any other command or count answers `None` |
 | `namespace.close().await`                     | the eDMA close of the device                                                                           |
 | `Target::bind(address).await`                 | the eDMA bind and listen of the TCP socket of the target                                               |
-| `target.run(namespace).await`                 | the eDMA multishot accept; each connection, one queue of the host, runs on a task of its own spawned through wasm-direct-core and hands each namespace command to the `AsyncFn` `namespace` with the state of its connection, taken at its `Default` and dropped at its end |
+| `target.run(namespace).await`                 | the eDMA multishot accept; each connection, one queue of the host, runs on a task of its own spawned through wasm-direct-core and hands each namespace command to the `AsyncFn` `namespace` with the state of its connection, taken at its `Default` and dropped at its end, and the buffer of its answer with the index of its capsule there |
 
 The target answers the controller commands itself: the ICReq of each
 connection, the Fabrics Connect, Property Get and Property Set of the
@@ -40,13 +42,44 @@ Asynchronous Event Request of the host, since the controller raises zero
 events. It hands the Identify Namespace and each Read, Write and Flush to the
 namespace the caller gives, entry and in-capsule data together: the very
 message an NVMe-over-WebSocket mount carries to the machine that holds the
-disk.
+disk. The rest of each CapsuleCmd lands behind the room of the C2H header in
+the buffer of its answer, so the namespace takes that capsule in place from
+the index the call names and answers into the same buffer from that index
+on; the block drive of a mount sends the capsule to its link as it stands,
+one copy of up to 1 MiB fewer per Write: in the Ubuntu x86_64 VM, by the
+median of six rounds in turn, 1 MiB direct writes with fsync at 858 MB/s
+against 779 MB/s and 1 MiB direct reads at 980 MB/s against 964 MB/s.
+A Read of more than one logical block passes through the kernel on both
+sides of the link: the target writes the header of its C2HData PDU into the
+room in front of the capsule and hands the namespace the connection as well,
+so the block drive moves the bytes of the answer from its link to that
+connection through `copy_piped` of wasm-direct-core, and
+`namespace.splice(&entry)` names the device, the offset, the count and the
+completion entry of that Read, so the far side moves its blocks from the page
+cache of the device to its socket through the same splice; a Read of one
+logical block keeps its bytes in the buffer of its answer. In the Ubuntu
+x86_64 VM, by the median of five rounds in turn, 1 MiB direct reads at
+1,443 MB/s against 985 MB/s, 1 MiB direct writes with fsync at 873 MB/s
+against 859 MB/s and 4 KiB direct reads at 59 MB/s against 56 MB/s.
+
+A Write whose entry arrives ahead of the rest of its data hands the namespace
+the connection with that rest still on it, so the block drive moves those
+bytes from the connection to its link inside the kernel, behind the head of
+its message, and the namespace takes them from its link to the device inside
+the kernel through `namespace.receive`: in the Ubuntu x86_64 VM, by the
+median of five rounds in turn,
+1 MiB direct writes with fsync at 1083 MB/s against 837 MB/s.
 
 The Maximum Data Transfer Size of 1 MiB and an I/O Queue Command Capsule
 Supported Size that holds it place the data of every write inside its command
-capsule, so each command takes one eDMA receive of its common header, one of
-the rest of its PDU, one eDMA work of the namespace and one eDMA send of its
-C2HData and CapsuleResp PDUs together. Each queue waits on its eDMA receive
+capsule, so a command that arrives whole takes one eDMA receive of its PDU on
+first progress behind the room of its C2H header (the bytes of the PDUs after
+it held for the next turn, any rest of a longer PDU in one more receive), one
+eDMA work of the namespace and one eDMA send of its C2HData and CapsuleResp
+PDUs together; that one receive raises 4 KiB direct reads of a drive to
+59 MB/s against 54 MB/s in two receives, with 1 MiB reads at 1486 MB/s
+against 1549 MB/s and 1 MiB writes at 812 MB/s against 797 MB/s, the medians
+of five rounds in turn. Each queue waits on its eDMA receive
 and the target on its eDMA accept, so a target at rest spends zero CPU; a host
 connected with `keep_alive_tmo=0` sends zero commands at rest.
 
@@ -142,7 +175,9 @@ to `delete_controller` ends the controller and its block device.
 - A PDU longer than the largest command capsule, shorter than its header or
   cut by the close of the host ends its connection; a PDU besides an ICReq
   and a CapsuleCmd (an H2CTermReq) ends it too, since the target sends zero
-  R2T PDUs.
+  R2T PDUs, and so does a capsule whose data stands anywhere but right
+  behind its entry, since the ICResp names a Controller PDU Data Alignment
+  of zero.
 - The first command of each connection is its Connect; any other answers
   Command Sequence Error, and data short of the Subsystem NQN answers Connect
   Invalid Parameters.

@@ -10,6 +10,10 @@ pub(super) const ADMIN: [u8; 6] = [0x02, 0x06, 0x08, 0x09, 0x0C, 0x18];
 /// them, one admin queue and the I/O queues of a host.
 pub(super) const BACKLOG: i32 = 16;
 
+/// The bits a number of logical blocks shifts by to its bytes: the 4,096
+/// bytes of the one LBA Format of the namespace.
+pub(super) const BLOCK_SHIFT: u32 = 12;
+
 /// The PDU-type of a C2HData PDU, which carries the data of a command to the
 /// host, and of a CapsuleResp PDU, which carries its completion.
 pub(super) const C2H: [u8; 2] = [0x07, 0x05];
@@ -139,6 +143,10 @@ pub(super) const LAST: u8 = 0x04;
 /// The CNS value of the Active Namespace ID list (CNS 02h).
 pub(super) const LIST: u32 = 0x02;
 
+/// The bits of Command Dword 12 that name the Number of Logical Blocks (NLB)
+/// of a Read or a Write, a 0's based value.
+pub(super) const LOGICAL_BLOCKS: u32 = 0xFFFF;
+
 /// The largest data of one H2CData PDU the controller takes, which the
 /// ICResp names and the in-capsule data of every write leaves unused.
 pub(super) const MAX_DATA: u32 = TRANSFER;
@@ -161,6 +169,9 @@ pub(super) const PROPERTY: [u32; 2] = [0x04, 0x00];
 
 /// The Feature Identifier of the Number of Queues.
 pub(super) const QUEUES: u32 = 0x07;
+
+/// The opcode of the Read command of the NVM Command Set.
+pub(super) const READ: u8 = 0x02;
 
 /// The Status Field of a command out of the sequence of its queue, any
 /// command but a Connect first: Command Sequence Error (00h/0Ch) with Do Not
@@ -187,3 +198,6 @@ pub(super) const VERSION: u32 = 0x0001_0300;
 
 /// The offset of the Version property.
 pub(super) const VERSION_AT: u32 = 0x08;
+
+/// The opcode of the Write command of the NVM Command Set.
+pub(super) const WRITE: u8 = 0x01;

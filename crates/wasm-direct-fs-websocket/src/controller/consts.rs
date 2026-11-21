@@ -2,6 +2,10 @@
 
 use wasm_direct_core::{error::ErrorKind, fs::FileMetadata, time::Duration};
 
+/// The writes ahead on a held file at once: the first with the file, and the
+/// next three beside it on its descriptor while the first runs.
+pub(super) const AHEAD: usize = 4;
+
 /// The names a directory lists for itself and for its parent, which a listing
 /// leaves out.
 pub(super) const DOTS: [&str; 2] = [".", ".."];
@@ -60,6 +64,14 @@ pub(super) const SHUT_RECORD: FileMetadata = FileMetadata {
 /// The value of each completion: the data after the entry carries every
 /// answer of a command.
 pub(super) const VALUE: u32 = 0;
+
+/// The entries of a listing whose reach and metadata one round of eDMA works
+/// reads together.
+pub(super) const WIDTH: usize = 64;
+
+/// The bytes of writes to a held file after which one fsync work starts its
+/// writeback, eight writes of the largest command of a FUSE drive.
+pub(super) const WRITEBACK: usize = 8 << 20;
 
 cfg_select! {
     unix => {

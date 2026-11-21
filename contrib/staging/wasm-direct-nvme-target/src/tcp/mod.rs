@@ -18,13 +18,14 @@ use wasm_direct_core::{
 };
 
 use self::consts::{
-    ADMIN, BACKLOG, C2H, C2H_HEADER, CAPABILITIES, CAPABILITIES_AT, CAPSULE,
-    CNS, CONFIGURATION_AT, CONNECT, CONNECT_INVALID, CONTROLLER,
-    CONTROLLER_BYTES, CONTROLLER_CNS, CONTROLLER_DWORDS, CONTROLLER_TEXT,
-    CONTROLLER_WORDS, DESCRIPTORS, ENABLE, FABRICS, HEADER, IC, IC_BYTES,
-    IDENTIFY, INVALID_FIELD, INVALID_NAMESPACE, INVALID_OPCODE, IO, LAST, LIST,
-    MAX_DATA, NAMESPACE, NAMESPACE_CNS, NQN, OFFSET_AT, PROPERTY, QUEUES,
-    SEQUENCE, SHUTDOWN, STATUS_AT, SUCCESS, TRANSFER, VERSION, VERSION_AT,
+    ADMIN, BACKLOG, BLOCK_SHIFT, C2H, C2H_HEADER, CAPABILITIES,
+    CAPABILITIES_AT, CAPSULE, CNS, CONFIGURATION_AT, CONNECT, CONNECT_INVALID,
+    CONTROLLER, CONTROLLER_BYTES, CONTROLLER_CNS, CONTROLLER_DWORDS,
+    CONTROLLER_TEXT, CONTROLLER_WORDS, DESCRIPTORS, ENABLE, FABRICS, HEADER,
+    IC, IC_BYTES, IDENTIFY, INVALID_FIELD, INVALID_NAMESPACE, INVALID_OPCODE,
+    IO, LAST, LIST, LOGICAL_BLOCKS, MAX_DATA, NAMESPACE, NAMESPACE_CNS, NQN,
+    OFFSET_AT, PROPERTY, QUEUES, READ, SEQUENCE, SHUTDOWN, STATUS_AT, SUCCESS,
+    TRANSFER, VERSION, VERSION_AT, WRITE,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -54,7 +55,9 @@ use self::consts::{
 /// of a command, and sends the data and the completion entry it answers. A
 /// write of up to the Maximum Data Transfer Size of 1 MiB travels inside
 /// its command capsule, so every command takes one receive of its PDU and
-/// one send of its answer. Each connection waits on its eDMA receive and the
+/// one send of its answer; the data of a Write that arrives after its entry
+/// stays on the connection for the namespace, which moves it inside the
+/// kernel. Each connection waits on its eDMA receive and the
 /// target on its eDMA accept, so a target at rest spends zero CPU.
 pub struct Target {
     listener: OwnedFd,
@@ -89,15 +92,31 @@ impl Target {
     /// Serves every connection of a host on a task of its own spawned
     /// through wasm-direct-core, each command of the namespace handed to
     /// `namespace` with the state of its connection, which the connection
-    /// takes at its `Default` and drops at its end, its in-capsule data and
-    /// the bytes it answers appended to the vector it receives, and closes
+    /// takes at its `Default` and drops at its end, and with the vector of
+    /// its answer, which holds the capsule of the command from the index the
+    /// call names (its entry, then its in-capsule data) and takes the bytes
+    /// the command answers in place of that capsule from the same index;
+    /// for a Read, the connection as well, the room in front of that index
+    /// holding the header of the C2HData PDU of the bytes the Read asks, so a
+    /// namespace that sends that header and then those bytes on it itself
+    /// answers zero bytes; for a Write whose entry arrived ahead of the rest
+    /// of its data, the connection as well, that rest of the bytes of its
+    /// logical blocks waiting on it for the namespace to take; then the
+    /// target closes
     /// the socket once the stream of the eDMA accept ends or answers an
     /// error. A connection ends at the close of its host, and a PDU out of
     /// form ends it with one warn line.
     pub async fn run<S, N>(self, namespace: N) -> Result<()>
     where
         S: Default + 'static,
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion + 'static,
+        N: AsyncFn(
+                &mut S,
+                &Entry,
+                usize,
+                &mut Vec<u8>,
+                Option<RawFd>,
+            ) -> Completion
+            + 'static,
     {
         let namespace = Rc::new(namespace);
         let fd = self.listener.as_raw_fd();
@@ -124,7 +143,13 @@ impl Target {
     async fn serve<S, N>(connection: OwnedFd, namespace: &N)
     where
         S: Default,
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion,
+        N: AsyncFn(
+            &mut S,
+            &Entry,
+            usize,
+            &mut Vec<u8>,
+            Option<RawFd>,
+        ) -> Completion,
     {
         let fd = connection.as_raw_fd();
         let served = Queue::<S>::default().serve(fd, namespace).await;
@@ -137,42 +162,84 @@ impl Target {
 }
 
 impl<S> Queue<S> {
-    /// Receives each PDU of the host on `fd`, one eDMA receive of its common
-    /// header and one of the rest, and sends its answer in one eDMA send,
+    /// Receives each PDU of the host on `fd`, one eDMA receive on first
+    /// progress of at most the largest capsule and one of any rest it left
+    /// besides the rest of the data of a Write the namespace takes, and
+    /// sends its answer in one eDMA send,
     /// until the host closes the connection; a PDU besides an ICReq and a
     /// CapsuleCmd, or a length outside the header and the largest capsule,
     /// answers `InvalidData`.
     async fn serve<N>(&mut self, fd: RawFd, namespace: &N) -> Result<()>
     where
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion,
+        N: AsyncFn(
+            &mut S,
+            &Entry,
+            usize,
+            &mut Vec<u8>,
+            Option<RawFd>,
+        ) -> Completion,
     {
         let largest = HEADER + size_of::<Entry>() + TRANSFER.to_usize();
+        let room = usize::from(C2H_HEADER[0]) - HEADER;
         let mut pdu = Vec::new();
         let mut answer = Vec::new();
+        let mut ahead = Vec::new();
         loop {
             pdu.clear();
-            let header = HEADER.to_u64();
-            match builtins::socket::recv(fd, &mut pdu, header, false).await? {
-                0 => return Ok(()),
-                read if read != header => bail!(UnexpectedEof, "a PDU cut"),
-                _ => {}
+            answer.clear();
+            // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+            // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+            // 최대한 낼 수 있어야 하며"
+            // Each PDU lands behind the room of the C2H header of its answer
+            // less its common header, so a CapsuleCmd that arrives whole
+            // takes one receive and the namespace takes its entry and its
+            // data in the buffer of that answer; bytes of the PDUs after it
+            // wait in `ahead` for the next turn.
+            answer.resize(room, 0);
+            answer.append(&mut ahead);
+            while answer.len() < room + HEADER {
+                let read = builtins::socket::recv(
+                    fd,
+                    &mut answer,
+                    largest.to_u64(),
+                    true,
+                );
+                match read.await? {
+                    0 if answer.len() == room => return Ok(()),
+                    0 => bail!(UnexpectedEof, "a PDU cut"),
+                    _ => {}
+                }
             }
+            pdu.extend_from_slice(&answer[room..room + HEADER]);
+            answer[room..room + HEADER].fill(0);
             let length = u32::from_le_bytes([pdu[4], pdu[5], pdu[6], pdu[7]]);
             let length = length.to_usize();
             if !(HEADER..=largest).contains(&length) {
                 bail!(InvalidData, "a PDU of {length} bytes");
             }
-            let rest = (length - HEADER).to_u64();
+            let end = room + length;
+            let rest = end.saturating_sub(answer.len()).to_u64();
+            let capsule = answer.get(room + HEADER..).unwrap_or_default();
+            let streamed = rest != 0 && self.streams(&pdu, length, capsule);
             if rest != 0
-                && builtins::socket::recv(fd, &mut pdu, rest, false).await?
+                && !streamed
+                && builtins::socket::recv(fd, &mut answer, rest, false).await?
                     != rest
             {
                 bail!(UnexpectedEof, "a PDU cut");
             }
-            answer.clear();
+            ahead.extend_from_slice(answer.get(end..).unwrap_or_default());
+            answer.truncate(end);
+            if pdu[0] != CAPSULE {
+                pdu.extend_from_slice(&answer[room + HEADER..]);
+                answer.clear();
+            }
             match pdu[0] {
                 kind if kind == IC[0] => Self::initialize(&mut answer),
-                CAPSULE => self.capsule(&pdu, namespace, &mut answer).await?,
+                CAPSULE => {
+                    let held = (fd, streamed);
+                    self.capsule(&pdu, held, namespace, &mut answer).await?
+                }
                 kind => bail!(InvalidData, "a PDU of type {kind}"),
             }
             if !answer.is_empty() {
@@ -194,33 +261,53 @@ impl<S> Queue<S> {
         answer.resize(IC_BYTES, 0);
     }
 
-    /// Answers the CapsuleCmd `pdu` into `answer`: a C2HData PDU with the
-    /// data of the command when it answers any, then the CapsuleResp PDU of
-    /// its completion entry under the identifier of the command, the queue
-    /// and its submission queue head; the Asynchronous Event Request takes
-    /// zero bytes, since the controller holds it.
+    /// Answers the CapsuleCmd of the common header `pdu`, whose capsule
+    /// `answer` holds behind the room of the C2H header, into `answer`: a
+    /// C2HData PDU with the data of the command when it answers any, then
+    /// the CapsuleResp PDU of its completion entry under the identifier of
+    /// the command, the queue and its submission queue head; the
+    /// Asynchronous Event Request takes zero bytes, since the controller
+    /// holds it. Data at an offset other than right behind the entry, the
+    /// Controller PDU Data Alignment of zero, answers `InvalidData`. The
+    /// connection `fd` goes to `io` beside whether the rest of the data of
+    /// the command waits on it.
     async fn capsule<N>(
         &mut self,
         pdu: &[u8],
+        fd: (RawFd, bool),
         namespace: &N,
         answer: &mut Vec<u8>,
     ) -> Result<()>
     where
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion,
+        N: AsyncFn(
+            &mut S,
+            &Entry,
+            usize,
+            &mut Vec<u8>,
+            Option<RawFd>,
+        ) -> Completion,
     {
-        let Ok((entry, _)) = Entry::read_from_prefix(&pdu[HEADER..]) else {
-            bail!(InvalidData, "a capsule of {} bytes", pdu.len());
-        };
-        let data: &[u8] = match usize::from(pdu[OFFSET_AT]) {
-            0 => &[],
-            offset => pdu.get(offset..).unwrap_or_default(),
-        };
         let header = usize::from(C2H_HEADER[0]);
-        answer.resize(header, 0);
+        let capsule = answer.get(header..).unwrap_or_default();
+        let Ok((entry, data)) = Entry::read_from_prefix(capsule) else {
+            bail!(InvalidData, "a capsule of {} bytes", capsule.len());
+        };
+        let offset = usize::from(pdu[OFFSET_AT]);
+        if offset != HEADER + size_of::<Entry>()
+            && (offset != 0 || !data.is_empty())
+        {
+            bail!(InvalidData, "a capsule of data offset {offset}");
+        }
         let completion = match self.id {
-            None => Some(self.connect(&entry, data)),
-            Some(0) => self.admin(&entry, namespace, answer).await,
-            Some(_) => Some(self.io(&entry, data, namespace, answer).await),
+            None => {
+                let completion = self.connect(&entry, data);
+                answer.truncate(header);
+                Some(completion)
+            }
+            Some(0) => self.admin(&entry, header, namespace, answer).await,
+            Some(_) => {
+                Some(self.io(&entry, header, fd, namespace, answer).await)
+            }
         };
         let Some(mut completion) = completion else {
             answer.clear();
@@ -228,18 +315,7 @@ impl<S> Queue<S> {
         };
         match u32::try_from(answer.len() - header) {
             Ok(0) => answer.clear(),
-            Ok(count) => {
-                let length = count.saturating_add(u32::from(C2H_HEADER[0]));
-                answer[..4].copy_from_slice(&[
-                    C2H[0],
-                    LAST,
-                    C2H_HEADER[0],
-                    C2H_HEADER[0],
-                ]);
-                answer[4..8].copy_from_slice(&length.to_le_bytes());
-                answer[8..10].copy_from_slice(&entry.cid.to_le_bytes());
-                answer[16..20].copy_from_slice(&count.to_le_bytes());
-            }
+            Ok(count) => Self::data_header(answer, entry.cid, count),
             Err(_) => bail!(InvalidData, "an answer of {} bytes", answer.len()),
         }
         completion.cid = entry.cid;
@@ -250,6 +326,38 @@ impl<S> Queue<S> {
         answer.extend_from_slice(&length.to_le_bytes());
         answer.extend_from_slice(completion.as_bytes());
         Ok(())
+    }
+
+    /// Answers whether the CapsuleCmd of the common header `pdu` and the
+    /// `length` it names leaves the rest of its data on the connection for
+    /// the namespace, its capsule having arrived up to the end of `capsule`:
+    /// a Write of the namespace on an I/O queue whose entry arrived whole,
+    /// its data right behind the entry, and whose PDU holds exactly the
+    /// bytes of its logical blocks behind the entry.
+    fn streams(&self, pdu: &[u8], length: usize, capsule: &[u8]) -> bool {
+        let Ok((entry, _)) = Entry::read_from_prefix(capsule) else {
+            return false;
+        };
+        let blocks = (entry.cdw12 & LOGICAL_BLOCKS).to_usize() + 1;
+        let data = HEADER + size_of::<Entry>();
+        pdu[0] == CAPSULE
+            && self.id.is_some_and(|id| id != 0)
+            && entry.opcode.bits() == WRITE
+            && entry.nsid == NAMESPACE
+            && usize::from(pdu[OFFSET_AT]) == data
+            && length == data + (blocks << BLOCK_SHIFT)
+    }
+
+    /// Writes the header of the C2HData PDU of `count` bytes of the command
+    /// `cid` into the room `answer` starts with: the last PDU of the command,
+    /// its data right behind the header.
+    fn data_header(answer: &mut [u8], cid: u16, count: u32) {
+        let length = count.saturating_add(u32::from(C2H_HEADER[0]));
+        let head = [C2H[0], LAST, C2H_HEADER[0], C2H_HEADER[0]];
+        answer[..4].copy_from_slice(&head);
+        answer[4..8].copy_from_slice(&length.to_le_bytes());
+        answer[8..10].copy_from_slice(&cid.to_le_bytes());
+        answer[16..20].copy_from_slice(&count.to_le_bytes());
     }
 
     /// Opens the queue with the Connect `entry` and its `data`: the queue ID
@@ -274,22 +382,31 @@ impl<S> Queue<S> {
         }
     }
 
-    /// Answers the admin command `entry`, appending its data to `answer`:
-    /// the Fabrics properties, the Identify, the log pages, the features,
-    /// Keep Alive and Abort itself, the Identify Namespace through
-    /// `namespace`; the Asynchronous Event Request answers `None`, since the
-    /// controller holds it.
+    /// Answers the admin command `entry`, whose capsule `answer` holds from
+    /// `at` on, its data in place of that capsule: the Fabrics properties,
+    /// the Identify, the log pages, the features, Keep Alive and Abort
+    /// itself, the Identify Namespace through `namespace` with the entry
+    /// alone as its capsule; the Asynchronous Event Request answers `None`,
+    /// since the controller holds it.
     async fn admin<N>(
         &mut self,
         entry: &Entry,
+        at: usize,
         namespace: &N,
         answer: &mut Vec<u8>,
     ) -> Option<Completion>
     where
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion,
+        N: AsyncFn(
+            &mut S,
+            &Entry,
+            usize,
+            &mut Vec<u8>,
+            Option<RawFd>,
+        ) -> Completion,
     {
         let [log, identify, abort, features, event, alive] = ADMIN;
         let mut completion = Self::status(SUCCESS);
+        answer.truncate(at);
         match entry.opcode.bits() {
             FABRICS => return Some(self.property(entry)),
             opcode if opcode == identify => {
@@ -301,9 +418,10 @@ impl<S> Queue<S> {
                         return Some(Self::status(INVALID_NAMESPACE));
                     }
                     NAMESPACE_CNS => {
+                        answer.extend_from_slice(entry.as_bytes());
                         let state = &mut self.state;
                         return Some(
-                            namespace(state, entry, &[], answer).await,
+                            namespace(state, entry, at, answer, None).await,
                         );
                     }
                     DESCRIPTORS | LIST => {
@@ -339,27 +457,56 @@ impl<S> Queue<S> {
         Some(completion)
     }
 
-    /// Answers the I/O command `entry` with its `data` through `namespace`,
-    /// appending the bytes it answers to `answer`: Read, Write and Flush of
-    /// the namespace of the controller; another namespace answers Invalid
-    /// Namespace or Format, a Fabrics command success, and any other
-    /// opcode Invalid Command Opcode.
+    /// Answers the I/O command `entry`, whose capsule `answer` holds from
+    /// `at` on, through `namespace`, the bytes it answers in place of that
+    /// capsule: Read, Write and Flush of the namespace of the controller;
+    /// another namespace answers Invalid Namespace or Format, a Fabrics
+    /// command success, and any other opcode Invalid Command Opcode, each
+    /// with `answer` at `at`; a Read of more than one logical block hands
+    /// the connection `fd` to `namespace` with the header of its C2HData PDU
+    /// in front of `at`, so its bytes pass to the connection inside the
+    /// kernel, and a Read of one logical block answers its bytes in place; a
+    /// Write whose rest of data waits on `fd` hands `fd` to `namespace` too.
     async fn io<N>(
         &mut self,
         entry: &Entry,
-        data: &[u8],
+        at: usize,
+        (fd, streamed): (RawFd, bool),
         namespace: &N,
         answer: &mut Vec<u8>,
     ) -> Completion
     where
-        N: AsyncFn(&mut S, &Entry, &[u8], &mut Vec<u8>) -> Completion,
+        N: AsyncFn(
+            &mut S,
+            &Entry,
+            usize,
+            &mut Vec<u8>,
+            Option<RawFd>,
+        ) -> Completion,
     {
-        match entry.opcode.bits() {
-            FABRICS => Self::status(SUCCESS),
-            opcode if !IO.contains(&opcode) => Self::status(INVALID_OPCODE),
-            _ if entry.nsid != NAMESPACE => Self::status(INVALID_NAMESPACE),
-            _ => namespace(&mut self.state, entry, data, answer).await,
-        }
+        let status = match entry.opcode.bits() {
+            FABRICS => SUCCESS,
+            opcode if !IO.contains(&opcode) => INVALID_OPCODE,
+            _ if entry.nsid != NAMESPACE => INVALID_NAMESPACE,
+            READ if entry.cdw12 & LOGICAL_BLOCKS != 0 => {
+                let blocks = (entry.cdw12 & LOGICAL_BLOCKS).saturating_add(1);
+                Self::data_header(answer, entry.cid, blocks << BLOCK_SHIFT);
+                let into = Some(fd);
+                return namespace(&mut self.state, entry, at, answer, into)
+                    .await;
+            }
+            WRITE if streamed => {
+                let from = Some(fd);
+                return namespace(&mut self.state, entry, at, answer, from)
+                    .await;
+            }
+            _ => {
+                return namespace(&mut self.state, entry, at, answer, None)
+                    .await;
+            }
+        };
+        answer.truncate(at);
+        Self::status(status)
     }
 
     /// Answers the Fabrics command `entry` of the admin queue: a Property
@@ -454,17 +601,20 @@ mod cases {
         RuntimeBuilder, builtins,
         default::TryDefault,
         error::ErrorKind,
-        fd::AsRawFd,
+        fd::{AsRawFd, RawFd},
         fs::{File, FileOptions},
         futures::future::{Either, select},
         path::PathBuf,
-        primitive::U64Primitive,
+        primitive::{ShortPrimitive, U64Primitive},
         sys::device::nvme::squeue::Entry,
     };
 
     use crate::namespace::Namespace;
 
-    use super::Target;
+    use super::{
+        Target,
+        consts::{BLOCK_SHIFT, LOGICAL_BLOCKS, WRITE},
+    };
 
     /// The file of the namespace of the case, in the working directory of
     /// the case.
@@ -524,12 +674,29 @@ mod cases {
             file.write_to(ahead, &block(1)[..]).await.unwrap();
             file.close().await.unwrap();
             let bytes = COUNT * BLOCK.to_u64();
-            let namespace = Namespace::open(&path, bytes, ID).await.unwrap();
-            let hook = async move |_: &mut (),
+            let device = path.clone();
+            let hook = async move |held: &mut Option<Namespace>,
                                    entry: &Entry,
-                                   data: &[u8],
-                                   read: &mut Vec<u8>| {
-                namespace.answer(entry, data, read).await
+                                   at: usize,
+                                   read: &mut Vec<u8>,
+                                   from: Option<RawFd>| {
+                if held.is_none() {
+                    let opened = Namespace::open(&device, bytes, ID).await;
+                    *held = Some(opened.unwrap());
+                }
+                let namespace = held.as_mut().unwrap();
+                let write = entry.opcode.bits() == WRITE;
+                if let Some(fd) = from.filter(|_| write) {
+                    let blocks = (entry.cdw12 & LOGICAL_BLOCKS).to_usize() + 1;
+                    let end = at + size_of::<Entry>() + (blocks << BLOCK_SHIFT);
+                    let rest = (end - read.len()).to_u64();
+                    let received =
+                        builtins::socket::recv(fd, read, rest, false);
+                    assert_eq!(received.await.unwrap(), rest);
+                }
+                let data = read.split_off(at + size_of::<Entry>());
+                read.truncate(at);
+                namespace.answer(entry, &data, read).await
             };
             let address = SocketAddr::from((Ipv4Addr::LOCALHOST, PORT));
             let target = Target::bind(address).await.unwrap();

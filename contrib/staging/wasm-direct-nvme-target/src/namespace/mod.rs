@@ -7,8 +7,10 @@ use alloc::vec::Vec;
 use wasm_direct_core::{
     builtins,
     error::bail,
-    fd::{AsRawFd, OwnedFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     fs::FileOptions,
+    future::{LocalJoinHandle, spawn_local},
+    futures::future::FusedFuture,
     path::Path,
     primitive::{SplitPrimitive, U64Primitive, UnsignedPrimitive},
     result::Result,
@@ -21,7 +23,7 @@ use wasm_direct_core::{
 use self::consts::{
     BLOCKS, CAPACITY_AT, CNS, DATA_SIZE_AT, FORMAT_AT, GUID_AT, IDENTIFY,
     INTERNAL, INVALID_FIELD, INVALID_OPCODE, LENGTH, NAMESPACE, RANGE, SHIFT,
-    SIZE_AT, SUCCESS, USED_AT,
+    SIZE_AT, STREAM, SUCCESS, USED_AT, WRITEBACK,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -37,8 +39,11 @@ use self::consts::{
 /// Command Dwords 10 and 11 and the 0's based Number of Logical Blocks in
 /// Command Dword 12. A Read appends its blocks straight after the bytes the
 /// caller already holds, so its bytes take one eDMA read and zero copies
-/// here, and a Write hands its in-capsule data to one eDMA write. It holds no
-/// task, timer or poll, so a namespace at rest spends zero CPU.
+/// here, and a Write hands its in-capsule data to one eDMA write. A run of
+/// Writes starts the writeback of the device through one fsync work of its
+/// own each time `WRITEBACK` bytes pass, so the disk writes the run while its
+/// next Writes arrive and the Flush waits only for its last bytes. It holds
+/// no timer or poll, so a namespace at rest spends zero CPU.
 ///
 /// Each logical block holds 4096 bytes, the page the block layer of a kernel
 /// moves, and the Identify Namespace data structure names the 128 bits of the
@@ -47,6 +52,8 @@ pub struct Namespace {
     device: OwnedFd,
     blocks: u64,
     id: u128,
+    writeback: Option<LocalJoinHandle<Result<()>>>,
+    written: u64,
 }
 
 impl Namespace {
@@ -61,7 +68,13 @@ impl Namespace {
         }
         let options = FileOptions::default().read_write();
         let device = builtins::fs::open_file(path, options).await?;
-        Ok(Self { device, blocks, id })
+        Ok(Self {
+            device,
+            blocks,
+            id,
+            writeback: None,
+            written: 0,
+        })
     }
 
     /// Answers the command `entry` with its in-capsule data `data` and
@@ -77,7 +90,7 @@ impl Namespace {
     /// a work that answers an error Internal Error with one warn line; every
     /// status besides success leaves `read` as it stood.
     pub async fn answer(
-        &self,
+        &mut self,
         entry: &Entry,
         data: &[u8],
         read: &mut Vec<u8>,
@@ -94,15 +107,118 @@ impl Namespace {
         }
     }
 
-    /// Closes the device through the eDMA close.
-    pub async fn close(self) -> Result<()> {
-        self.device.close().await
+    /// The device, the byte offset and the byte count of a Read of `entry`
+    /// over more than one logical block inside the namespace, with its
+    /// completion entry, so the caller moves those blocks from the page
+    /// cache of the device to its socket through the eDMA splice
+    /// `copy_piped` of wasm-direct-core with zero copies of its own; every
+    /// other command, a Read of one logical block among them, answers
+    /// `None` and goes to `answer`.
+    pub fn splice(
+        &self,
+        entry: &Entry,
+    ) -> Option<(RawFd, i64, u64, Completion)> {
+        if !matches!(entry.opcode, NvmeCommandOpcode::Read) {
+            return None;
+        }
+        let (offset, bytes) = self.range(entry)?;
+        let done = Completion {
+            cid: entry.cid,
+            status: SUCCESS,
+            ..Completion::default()
+        };
+        let fd = self.device.as_raw_fd();
+        (bytes >> SHIFT > 1).then_some((fd, offset.to_signed(), bytes, done))
+    }
+
+    /// Answers the Write `entry` whose `count` bytes of in-capsule data wait
+    /// in the socket `fd`, when its range stands inside the namespace and
+    /// holds exactly those bytes: they move from the socket to the device at
+    /// its offset inside the kernel through the eDMA splice `copy_piped` of
+    /// wasm-direct-core with zero copies of its own, and the completion entry
+    /// answers under the identifier of the command, Internal Error with one
+    /// warn line when the splice moves fewer bytes or answers an error. Every
+    /// other command answers `None` with those bytes still in the socket, so
+    /// the caller reads them and goes to `answer`.
+    pub async fn receive(
+        &mut self,
+        entry: &Entry,
+        fd: RawFd,
+        count: u64,
+    ) -> Option<Completion> {
+        if !matches!(entry.opcode, NvmeCommandOpcode::Write) {
+            return None;
+        }
+        let (offset, bytes) = self.range(entry)?;
+        if bytes != count {
+            return None;
+        }
+        let device = self.device.as_raw_fd();
+        let offset = offset.to_signed();
+        let written =
+            builtins::pipe::copy_piped(fd, STREAM, device, offset, count)
+                .await
+                .and_then(|moved| Self::whole(moved, count));
+        let done = match written {
+            Ok(()) => self.write_back(device, count).await,
+            Err(error) => Err(error),
+        };
+        let status = match done {
+            Ok(()) => SUCCESS,
+            Err(error) => {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to answer a command of opcode {:?}: {error}",
+                    entry.opcode
+                );
+                INTERNAL
+            }
+        };
+        Some(Completion {
+            cid: entry.cid,
+            status,
+            ..Completion::default()
+        })
+    }
+
+    /// Closes the device through the eDMA close, after the writeback work
+    /// of the last run of Writes.
+    pub async fn close(mut self) -> Result<()> {
+        let settled = self.settle().await;
+        settled.and(self.device.close().await)
+    }
+
+    /// Awaits the writeback work the last run of Writes started, so its
+    /// fault answers as the fault of the command that awaits it and the
+    /// device closes only after it.
+    async fn settle(&mut self) -> Result<()> {
+        self.written = 0;
+        match self.writeback.take() {
+            Some(writeback) => writeback.await,
+            None => Ok(()),
+        }
+    }
+
+    /// Counts the `count` bytes just written to the device `fd`, and once
+    /// the Writes since the last writeback work reach `WRITEBACK` and that
+    /// work has ended, answers its outcome and starts the next one: one eDMA
+    /// fsync of `fd` spawned beside the commands that follow.
+    async fn write_back(&mut self, fd: RawFd, count: u64) -> Result<()> {
+        self.written += count;
+        let running = self.writeback.as_ref();
+        if self.written < WRITEBACK
+            || running.is_some_and(|w| !w.is_terminated())
+        {
+            return Ok(());
+        }
+        let settled = self.settle().await;
+        self.writeback = Some(spawn_local(builtins::fs::fsync(fd)));
+        settled
     }
 
     /// Runs the work of `entry` with `data`, appending to `read`, and
     /// answers its Status Field.
     async fn work(
-        &self,
+        &mut self,
         entry: &Entry,
         data: &[u8],
         read: &mut Vec<u8>,
@@ -112,7 +228,10 @@ impl Namespace {
             NvmeCommandOpcode::AdminIdentify => {
                 return self.identify(entry, read);
             }
-            NvmeCommandOpcode::Flush => builtins::fs::fsync(fd).await,
+            NvmeCommandOpcode::Flush => {
+                let settled = self.settle().await;
+                settled.and(builtins::fs::fsync(fd).await)
+            }
             NvmeCommandOpcode::Read => {
                 let Some((offset, bytes)) = self.range(entry) else {
                     return RANGE;
@@ -130,9 +249,14 @@ impl Namespace {
                     return LENGTH;
                 }
                 let offset = offset.to_signed();
-                builtins::pipe::pwrite(data, fd, offset, bytes, false)
-                    .await
-                    .and_then(|count| Self::whole(count, bytes))
+                let written =
+                    builtins::pipe::pwrite(data, fd, offset, bytes, false)
+                        .await
+                        .and_then(|count| Self::whole(count, bytes));
+                match written {
+                    Ok(()) => self.write_back(fd, bytes).await,
+                    Err(error) => Err(error),
+                }
             }
             _ => return INVALID_OPCODE,
         };
@@ -195,7 +319,8 @@ mod cases {
         RuntimeBuilder, builtins,
         default::TryDefault,
         error::ErrorKind,
-        fs::File,
+        fd::AsRawFd,
+        fs::{File, FileOptions},
         path::PathBuf,
         primitive::SplitPrimitive,
         sys::device::nvme::squeue::{Entry, NvmeCommandOpcode},
@@ -212,6 +337,10 @@ mod cases {
     /// The file of the namespace of the case, in the working directory of
     /// the case.
     const FILE: &str = "nvme-target-namespace-case.img";
+
+    /// The file whose bytes stand in for the in-capsule data a socket holds,
+    /// in the working directory of the case.
+    const SOURCE: &str = "nvme-target-namespace-source.img";
 
     /// The whole logical blocks of the namespace of the case.
     const COUNT: u64 = 64;
@@ -250,7 +379,12 @@ mod cases {
     /// a Write whose data differs from its blocks answers Data SGL Length
     /// Invalid, a Flush stands, and Write Zeroes answers Invalid Command
     /// Opcode with zero bytes; every completion carries the identifier of
-    /// its command.
+    /// its command; the Read of two blocks hands its device, offset, count
+    /// and completion to a splice, and a Read of one block, a range past
+    /// the end and a Write hand none; a Write of two blocks whose data waits
+    /// in a descriptor moves from it to the device through `receive` and
+    /// reads back, while a Read and a count apart from its blocks hand it
+    /// back untouched.
     #[test]
     fn commands_of_a_namespace() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -266,7 +400,8 @@ mod cases {
             let short = Namespace::open(&path, TAIL, ID).await;
             assert_eq!(*short.err().unwrap().kind(), ErrorKind::InvalidInput);
             let bytes = (COUNT << SHIFT) + TAIL;
-            let namespace = Namespace::open(&path, bytes, ID).await.unwrap();
+            let mut namespace =
+                Namespace::open(&path, bytes, ID).await.unwrap();
             let block: usize = 1 << SHIFT;
             let mut read = Vec::new();
 
@@ -300,6 +435,28 @@ mod cases {
             assert_eq!(&read[..AHEAD.len()], AHEAD);
             assert_eq!(read[AHEAD.len()..], data);
             read.clear();
+            let (fd, at, count, done) = namespace.splice(&again).unwrap();
+            let device = namespace.device.as_raw_fd();
+            assert_eq!((fd, at, count), (device, 3 << SHIFT, 2 << SHIFT));
+            assert_eq!((done.cid, done.status), (CID, SUCCESS));
+
+            let moved: Vec<u8> = data.iter().map(|byte| !byte).collect();
+            let source = PathBuf::try_from(SOURCE).unwrap();
+            let file = File::create(&source, false).await.unwrap();
+            file.write_to(0, &moved[..]).await.unwrap();
+            file.close().await.unwrap();
+            let options = FileOptions::default().read_only();
+            let held = builtins::fs::open_file(&source, options).await.unwrap();
+            let (fd, count): (_, u64) = (held.as_raw_fd(), 2 << SHIFT);
+            assert!(namespace.receive(&again, fd, count).await.is_none());
+            assert!(namespace.receive(&write, fd, count + 1).await.is_none());
+            let done = namespace.receive(&write, fd, count).await.unwrap();
+            assert_eq!((done.cid, done.status), (CID, SUCCESS));
+            held.close().await.unwrap();
+            builtins::fs::unlink(&source).await.unwrap();
+            let done = namespace.answer(&again, &[], &mut read).await;
+            assert_eq!((done.status, read.as_slice()), (SUCCESS, &moved[..]));
+            read.clear();
 
             let end = entry(NvmeCommandOpcode::Read, COUNT - 1, 1);
             let done = namespace.answer(&end, &[], &mut read).await;
@@ -308,6 +465,9 @@ mod cases {
             let past = entry(NvmeCommandOpcode::Read, COUNT - 1, 2);
             let done = namespace.answer(&past, &[], &mut read).await;
             assert_eq!((done.status, read.len()), (RANGE, 0));
+            for unspliced in [&end, &past, &write] {
+                assert!(namespace.splice(unspliced).is_none());
+            }
             let wrap = entry(NvmeCommandOpcode::Read, u64::MAX, 1);
             let done = namespace.answer(&wrap, &[], &mut read).await;
             assert_eq!((done.status, read.len()), (RANGE, 0));

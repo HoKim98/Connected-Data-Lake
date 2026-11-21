@@ -21,7 +21,7 @@ workspace = true
 default = []
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "builtins-pipe", "builtins-socket"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "builtins-pipe", "builtins-socket", "runtime"] }
 
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.

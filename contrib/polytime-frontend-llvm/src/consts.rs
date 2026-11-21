@@ -1,6 +1,6 @@
 //! Every constant of this crate.
 
-use ::core::{f32::consts::LOG2_E, ffi::CStr};
+use ::core::ffi::CStr;
 
 use ::polyasm_plugin_vector::Name::{
     self as Lane, F32x4Abs, F32x4Ceil, F32x4Floor, F32x4Nearest, F32x4Neg,
@@ -243,76 +243,10 @@ pub(crate) const HINT: &str = "polyasm.hint";
 /// The attribute that holds the name a declaration imports under.
 pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
 
-/// The bound of the size of the argument of the binary32 exponential of the
-/// math set, past which it answers zero for a negative argument and infinity
-/// for a positive one.
-pub(crate) const EXP_BOUND: f32 = 104.0;
-
-/// The binary32 values the native spelling of the binary32 exponential
-/// reduces its argument with: `log2(e)`; `1.5 · 2^23`, whose sum with a value
-/// below `2^22` rounds that value to its nearest whole number `k` in the low
-/// bits of the sum; and the high part of few bits of `-ln(2)` and the rest,
-/// whose two fused steps take `k · ln(2)` from the argument.
-pub(crate) const EXPONENTIAL: [f32; 4] =
-    [LOG2_E, 12_582_912.0, -0.693_359_4, 0.000_212_194_44];
-
-/// The binary32 values the native spelling of the binary32 sine and cosine
-/// reduces its argument with: `1 / π`; `1.5 · 2^23`, whose sum with a value
-/// below `2^22` rounds that value to its nearest whole number `n` in the low
-/// bits of the sum; `π` in a high part and two rests, whose three fused steps
-/// take `n · π` from the argument; `2^20`, from which on the function of the
-/// large arguments answers; and `2^-12`, below which the sine answers its
-/// argument and the cosine one.
-pub(crate) const WAVE: [f32; 7] = [
-    f32::from_bits(0x3ea2_f983),
-    12_582_912.0,
-    f32::from_bits(0x4049_0fdb),
-    f32::from_bits(0xb3bb_bd2e),
-    f32::from_bits(0xa777_2ced),
-    1_048_576.0,
-    f32::from_bits(0x3980_0000),
-];
-
-/// The series the native spelling of the binary32 sine and cosine sums for
-/// `(sin(r) - r) / r^3`, `|r| <= π / 2`, from its lowest power on.
-pub(crate) const SINE: [f32; 4] = [
-    f32::from_bits(0xbe2a_aaa4),
-    f32::from_bits(0x3c08_86fa),
-    f32::from_bits(0xb94f_a175),
-    f32::from_bits(0x362d_973b),
-];
-
-/// `2^256 / π` rounded down, in words of 64 bits from the high one on, of
-/// whose bits the function of the large arguments of the binary32 sine and
-/// cosine takes the 96 the exponent of each argument reaches.
-pub(crate) const INVERSE_PI: [u64; 4] = [
-    0x517c_c1b7_2722_0a94,
-    0xfe13_abe8_fa9a_6ee0,
-    0x6db1_4acc_9e21_c820,
-    0xff28_b1d5_ef5d_e2b0,
-];
-
 /// The lanes of each vector of binary32 values over which the vectorizer of
-/// LLVM calls the function of the large arguments of the binary32 sine and
-/// cosine and of the special arguments of the binary32 power.
+/// LLVM calls the records of the binary32 sine, cosine and power of the math
+/// set over every argument.
 pub(crate) const WAVES: [u32; 3] = [4, 8, 16];
-
-/// The series the native spelling of the binary32 power sums for
-/// `log2(1 + t) / t`, `sqrt(1/2) - 1 <= t < sqrt(2) - 1`, from its lowest
-/// power on.
-pub(crate) const LOGARITHM: [f64; 11] = [
-    f64::from_bits(0x3ff7_1547_656a_33d0),
-    f64::from_bits(0xbfe7_1547_62ca_65d0),
-    f64::from_bits(0x3fde_c707_f015_7edb),
-    f64::from_bits(0xbfd7_1548_d347_c620),
-    f64::from_bits(0x3fd2_7808_3daa_651e),
-    f64::from_bits(0xbfce_c7b0_5481_54f6),
-    f64::from_bits(0x3fca_3ee6_a346_ec11),
-    f64::from_bits(0xbfc6_e5a2_e5f7_b6a3),
-    f64::from_bits(0x3fc6_04f1_be21_48e1),
-    f64::from_bits(0xbfc5_a7f5_19d9_7cd7),
-    f64::from_bits(0x3fb8_e4c9_4e91_5665),
-];
 
 /// The lane function of the vector set whose operation the native spelling
 /// of the `map_f32` of the vector set applies to each vector, for each
@@ -327,27 +261,6 @@ pub(crate) const MAPPED: [Lane; 7] = [
     F32x4Trunc,
     F32x4Nearest,
 ];
-
-/// The series the native spelling of the binary32 power sums for
-/// `(2^f - 1) / f`, `|f| <= 1/2`, from its lowest power on.
-pub(crate) const POWER: [f64; 6] = [
-    f64::from_bits(0x3fe6_2e43_02fc_cffa),
-    f64::from_bits(0x3fce_bfbe_045f_98f9),
-    f64::from_bits(0x3fac_6af6_cce0_b67b),
-    f64::from_bits(0x3f83_b2a1_b6c9_562b),
-    f64::from_bits(0x3f55_f089_6ef8_0855),
-    f64::from_bits(0x3f24_4400_3945_e4b6),
-];
-
-/// The binary64 values the native spelling of the binary32 power takes the
-/// exponent `E` of its answer apart with: `1.5 · 2^52`, whose sum with a
-/// value below `2^51` rounds that value to its nearest whole number `k` in
-/// the low bits of the sum; the bound of `|E|` below which the answer stays a
-/// normal binary32 value, from which on the function of the special
-/// arguments answers; and the bounds that function clamps `E` to, past which
-/// the answer rounds to zero and to infinity.
-pub(crate) const POWERS: [f64; 4] =
-    [6_755_399_441_055_744.0, 126.0, -160.0, 130.0];
 
 /// The function of the C library WebAssembly calls for the exponential of a
 /// 32-bit and of a 64-bit float.
@@ -394,9 +307,9 @@ pub(crate) const NAMESPACE: &str = "polyasm-namespace";
 /// record that calls the binary32 exponential, sine, cosine or power and zero
 /// products prefers vectors of 512 bits, and each function of the dot products
 /// of floats over vectors of half a line holds vectors of 256 bits at most;
-/// each function of the large arguments
-/// of the binary32 sine and cosine and of the special arguments of the
-/// binary32 power reads and writes zero memory; each frame
+/// each record of the binary32 sine, cosine and power of the math set over
+/// every argument and each function that keeps the general registers of its
+/// callers as it calls one reads and writes zero memory; each frame
 /// touches its pages in order, so a frame past the stack of the run reaches
 /// the guard pages of the machine first; the unwind table of each function
 /// carries a trap of the run out to its entry.
@@ -491,17 +404,6 @@ pub(crate) const REACH: u64 = 1 << 33;
 /// change moves the rows of every work both ways; the speed of a work comes
 /// from the native spelling of the extension-set names the work calls.
 pub(crate) const SELF: &str = "ptr swiftself %m";
-
-/// The series the native spelling of the binary32 exponential sums for
-/// `(e^r - 1 - r) / r^2`, `|r| <= ln(2) / 2`, from its highest power on: the
-/// series of degree 4 of least greatest relative error over that range.
-pub(crate) const SERIES: [f32; 5] = [
-    0.001_381_454,
-    0.008_368_745,
-    0.041_668_39,
-    0.166_665_21,
-    0.499_999_94,
-];
 
 /// The bytes the stack spans, above the data.
 ///

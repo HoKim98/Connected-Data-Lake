@@ -10,8 +10,20 @@ use wasm_direct_core::error::ErrorKind;
 /// the group and the mode of each attribute itself.
 pub(super) const ACCESS: u32 = 34;
 
+/// The files of the backing device of the drive and the values the mount
+/// writes there: `max_ratio`, the share of the dirty pages of the system the
+/// drive holds, at 100 percent where FUSE names 1 under its strict limit, and
+/// `read_ahead_kb`, the readahead window of the drive, at the 4 MiB of four
+/// requests (`MAX_PAGES` each) where the kernel offers 128 KiB at `INIT`.
+pub(super) const BACKING: [(&str, &[u8]); 2] =
+    [("/max_ratio", b"100"), ("/read_ahead_kb", b"4096")];
+
 /// The `BATCH_FORGET` request: the kernel forgets nodes, answered by nothing.
 pub(super) const BATCH_FORGET: u32 = 42;
+
+/// The directory of the backing devices of the kernel, each named by the
+/// device numbers of its file system (`/sys/class/bdi/<major>:<minor>`).
+pub(super) const BDI: &str = "/sys/class/bdi/";
 
 /// The bytes of a block in the `blocks` of an attribute (`st_blocks`).
 pub(super) const BLOCK: u64 = 512;
@@ -21,9 +33,10 @@ pub(super) const BLOCK_SIZE: u32 = 4_096;
 
 /// The bytes the drive reads at once from /dev/fuse: the largest write and the
 /// room of its request head (`FUSE_MIN_READ_BUFFER` is 8,192).
-pub(super) const BUFFER: u64 = 135_168;
+pub(super) const BUFFER: u64 = 1_052_672;
 
-/// The identifier of each command: the drive asks one command at a time.
+/// The identifier of each command: the link answers its commands in their
+/// order, so every command of the drive takes the same one.
 pub(super) const CID: u16 = 0;
 
 /// The `CREATE` request: a file comes to be and opens.
@@ -115,9 +128,12 @@ pub(super) const HAND: &str = ".wasm-direct-fs-driver-hand";
 /// The `INIT` request: the first one of a session.
 pub(super) const INIT: u32 = 26;
 
-/// The init flags the drive takes when the kernel offers them: writes of up
-/// to `MAX_WRITE` bytes (`FUSE_BIG_WRITES`).
-pub(super) const INIT_FLAGS: u32 = 1 << 5;
+/// The init flags the drive takes when the kernel offers them: reads the
+/// kernel sends ahead of their answers (`FUSE_ASYNC_READ`), writes of up to
+/// `MAX_WRITE` bytes (`FUSE_BIG_WRITES`), writes the kernel gathers in its
+/// page cache and writes back several at once (`FUSE_WRITEBACK_CACHE`) and
+/// requests of up to `MAX_PAGES` pages (`FUSE_MAX_PAGES`).
+pub(super) const INIT_FLAGS: u32 = (1 << 22) | (1 << 16) | (1 << 5) | 1;
 
 /// The `INTERRUPT` request, answered by nothing: each request of the drive
 /// ends with its one command.
@@ -132,9 +148,13 @@ pub(super) const LOOKUP: u32 = 1;
 /// The major version of the FUSE protocol (`FUSE_KERNEL_VERSION`).
 pub(super) const MAJOR: u32 = 7;
 
-/// The largest write the drive takes at once: 32 pages, the default
-/// `max_pages` of the kernel.
-pub(super) const MAX_WRITE: u32 = 131_072;
+/// The pages of the largest request, the `max_pages` word of `INIT` with its
+/// `map_alignment` of zero beside it: 256 pages, the `max_pages_limit` of
+/// the kernel.
+pub(super) const MAX_PAGES: u32 = 256;
+
+/// The largest write the drive takes at once: `MAX_PAGES` pages.
+pub(super) const MAX_WRITE: u32 = 1_048_576;
 
 /// The minor version of the FUSE protocol the drive speaks.
 pub(super) const MINOR: u32 = 31;
@@ -158,6 +178,9 @@ pub(super) const MNT_FORCE: c_int = 1;
 /// kernel names beside them in a `SETATTR`.
 pub(super) const MODE_BITS: u32 = 0o7777;
 
+/// The mounts of the mount namespace of the drive, one line each.
+pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
+
 /// The longest name of the drive.
 pub(super) const NAME_LENGTH: u32 = 255;
 
@@ -173,8 +196,22 @@ pub(super) const OPENDIR: u32 = 27;
 pub(super) const OPTIONS: &str =
     "rootmode=40000,allow_other,default_permissions,fd=";
 
+/// The bytes of each read of `MOUNTINFO`.
+pub(super) const PAGE: u64 = 4_096;
+
+/// The bytes of each `READ` command the drive sends: 15 pages, so each answer
+/// with its completion entry and its frame head stays within one pooled
+/// block of 65,536 bytes of the core allocator (`LinuxAllocator`), and a
+/// larger `READ` of the kernel goes as one command per `PART` bytes.
+pub(super) const PART: u32 = 61_440;
+
 /// The `READ` request.
 pub(super) const READ: u32 = 15;
+
+/// The readahead window the drive answers at `INIT` (`max_readahead`): the 4
+/// MiB of four requests (`MAX_PAGES` each), the window `BACKING` writes ahead
+/// of `INIT`, since the kernel keeps the smaller of the two.
+pub(super) const READAHEAD: u32 = 4_194_304;
 
 /// The `READDIR` request.
 pub(super) const READDIR: u32 = 28;
@@ -254,9 +291,6 @@ pub(super) mod at {
     /// The mode of a `CREATE` in `fuse_create_in`, after its flags: the kind
     /// and the rights the user asked, the umask of that user applied.
     pub(in super::super) const MODE_CREATE: usize = 4;
-
-    /// The read-ahead the kernel offers in `INIT`.
-    pub(in super::super) const INIT_READAHEAD: usize = 8;
 
     /// The name of a `CREATE` after `fuse_create_in`.
     pub(in super::super) const NAME_CREATE: usize = 16;

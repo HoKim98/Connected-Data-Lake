@@ -94,3 +94,26 @@ pub const CRC32: [u32; 256] = {
     }
     table
 };
+
+/// The tables of CRC-32/ISO-HDLC sixteen bytes at a time: entry `i` of table
+/// `k` holds the state [`CRC32`] leaves after the byte `i` and `k` zero bytes.
+pub const CRC32_SLICES: [[u32; 256]; 16] = {
+    let mut tables = [CRC32; 16];
+    let mut k = 1;
+    while k < tables.len() {
+        let mut index = 0;
+        while index < 256 {
+            let mut word = tables[k - 1][index];
+            let mut bit = 0;
+            while bit < 8 {
+                let low = 0_u32.wrapping_sub(word & 1);
+                word = (word >> 1) ^ (0xedb8_8320 & low);
+                bit += 1;
+            }
+            tables[k][index] = word;
+            index += 1;
+        }
+        k += 1;
+    }
+    tables
+};

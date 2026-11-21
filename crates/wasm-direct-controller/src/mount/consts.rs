@@ -6,6 +6,10 @@ pub(super) const ANSWER: i32 = 1;
 /// The opcode of a binary frame (RFC 6455 clause 5.2, `%x2`).
 pub(super) const BINARY: u8 = 0x2;
 
+/// The most bytes of a payload each eDMA receive of a frame of a mount
+/// driver takes, 1 MiB and the 16 bytes of a completion entry.
+pub(super) const CHUNK: u64 = 1_048_592;
+
 /// The opcode of a closing frame (RFC 6455 clause 5.5.1, `%x8`).
 pub(super) const CLOSE: u8 = 0x8;
 
@@ -16,12 +20,28 @@ pub(super) const CONTENT_TYPE: &str = "content-type";
 /// The route of the drives of the machine on the local HTTP owner.
 pub(super) const DRIVES: &str = "^/v1/mounts$";
 
+/// The bytes of the command entry ahead of the in-capsule data of an
+/// NVMe-over-WebSocket message, a Submission Queue Entry of 64 bytes.
+pub(super) const ENTRY: usize = 64;
+
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_MOUNT";
+
+/// The first byte of the head of a final binary frame (RFC 6455 clause 5.2:
+/// FIN set, opcode `%x2`).
+pub(super) const FINAL_BINARY: u8 = 0x82;
+
+/// The first byte of the head of a closing frame (RFC 6455 clause 5.2: FIN
+/// set, opcode `%x8`).
+pub(super) const FINAL_CLOSE: u8 = 0x88;
 
 /// The route of the hand of the drives to the release that follows on the
 /// local HTTP owner.
 pub(super) const HAND: &str = "^/v1/hand$";
+
+/// The first two bytes of the head of a frame (RFC 6455 clause 5.2: FIN,
+/// opcode, MASK and Payload len).
+pub(super) const HEAD: u64 = 2;
 
 /// The switch of the subsystem, `--mount`.
 pub(super) const ID: &str = "mount";
@@ -33,6 +53,18 @@ pub(super) const JSON: &str = "application/json";
 /// in both halves, so each entry keeps the owner of the process of the case.
 #[cfg(test)]
 pub(super) const KEEP: u64 = u64::MAX;
+
+/// The bits of the Payload len in the second byte of the head of a frame
+/// (RFC 6455 clause 5.2).
+pub(super) const LENGTH: u8 = 0x7F;
+
+/// The Payload len of a head whose length follows in 16 bits (RFC 6455
+/// clause 5.2).
+pub(super) const LENGTH_16: u8 = 126;
+
+/// The Payload len of a head whose length follows in 64 bits (RFC 6455
+/// clause 5.2).
+pub(super) const LENGTH_64: u8 = 127;
 
 /// The orders the pipe of the mount owner holds at once (the worker pipe of
 /// wasm-direct-core `thread::pool` holds 64 signals).
@@ -46,9 +78,21 @@ pub(super) const ROUTE: &str = "^/v1/mount$";
 /// so one, the least room, serves it.
 pub(super) const STOP: i32 = 1;
 
+/// The offset `copy_piped` of wasm-direct-core takes for a socket, which
+/// reads and writes at its stream position.
+pub(super) const STREAM: i64 = -1;
+
+/// The largest NVMe-over-WebSocket message the namespace route reads whole:
+/// the command entry and one logical block of 4096 bytes of in-capsule data.
+pub(super) const WHOLE: usize = ENTRY + 4096;
+
 cfg_select! {
     target_os = "linux" => {
         use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+
+        /// The messages each pipe of the read owner of a mount holds: the
+        /// mount waits on the answer of each ask before the next one.
+        pub(super) const ASKS: i32 = 1;
 
         /// The Fabrics options of each block drive beside its address, port
         /// and Subsystem NQN: one I/O queue and a keep alive of zero, so the
@@ -57,6 +101,10 @@ cfg_select! {
         /// target of the release that follows within a second.
         pub(super) const ATTACH: &str =
             "transport=tcp,nr_io_queues=1,keep_alive_tmo=0,reconnect_delay=1";
+
+        /// The bits a number of logical blocks shifts by to its bytes: the
+        /// 4,096 bytes of the one LBA Format of the namespace of each disk.
+        pub(super) const BLOCK_SHIFT: u32 = 12;
 
         /// The directory of each NVMe controller of the host around its
         /// instance, and the attribute whose write of `DELETE` ends it.
@@ -81,6 +129,10 @@ cfg_select! {
         /// clear.
         pub(super) const INTERNAL: u16 = 0x06 << 1;
 
+        /// The bits of Command Dword 12 that name the Number of Logical Blocks
+        /// (NLB) of a Write, a 0's based value.
+        pub(super) const LOGICAL_BLOCKS: u32 = 0xFFFF;
+
         /// The block device of the first namespace of an NVMe controller of
         /// the host around its instance, `/dev/nvme<N>n1`.
         pub(super) const NODE: [&str; 2] = ["/dev/nvme", "n1"];
@@ -99,6 +151,9 @@ cfg_select! {
         /// low 24 bits of the identity of its disk after that octet, so a
         /// disk takes the same address in every release.
         pub(super) const TARGET: (u8, u16) = (127, 4_420);
+
+        /// The opcode of the Write command of the NVM Command Set.
+        pub(super) const WRITE: u8 = 0x01;
 
         /// The command of fcntl(2) that sets the flags of a descriptor, here
         /// to none, so the release that follows inherits it.
@@ -119,6 +174,12 @@ cfg_select! {
         /// The path the release that follows posts to take the drives of the
         /// controller before it.
         pub(super) const HANDOVER: &str = "/v1/hand";
+
+        /// The bytes of the smallest read the read owner of a mount answers,
+        /// the readahead window the kernel opens on a FUSE mount, 128 KiB:
+        /// the copy of such a read outweighs the hop of its ask between two
+        /// threads, and a smaller read answers on the thread of the mount.
+        pub(super) const LARGE: u32 = 131_072;
 
         /// The links one walk of a path reads at most, the bound of the
         /// kernel (`MAXSYMLINKS`, path_resolution(7)).
@@ -144,6 +205,10 @@ cfg_select! {
         /// The name of the parent of a directory (path_resolution(7)).
         pub(super) const PARENT: &str = "..";
 
+        /// The messages the reply pipe of a drive owner holds: it answers
+        /// once.
+        pub(super) const REPLIES: i32 = 1;
+
         /// The user identity of the superuser.
         pub(super) const ROOT: u32 = 0;
 
@@ -156,6 +221,9 @@ cfg_select! {
         /// The status of the process, one `Name:` line each
         /// (proc_pid_status(5)).
         pub(super) const STATUS: &str = "/proc/self/status";
+
+        /// The worker threads of the drive owner of one drive.
+        pub(super) const THREADS: usize = 1;
 
         /// The head of the line of the user identities of the process, the
         /// real one first (proc_pid_status(5)).

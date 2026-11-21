@@ -8,15 +8,15 @@ use core::net::SocketAddr;
 use wasm_direct_core::{
     builtins,
     error::bail,
-    fd::{AsRawFd, OwnedFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 use wasm_direct_http::WebSocketFrame;
 
 use self::consts::{
-    BINARY, CHUNK, CLOSE, CLOSING, FINAL_BINARY, GET, HANDSHAKE, LENGTH,
-    LENGTH_16, LENGTH_64, MOUNT, SLASH, STATUS, UPGRADED,
+    BINARY, CHUNK, CLOSE, CLOSING, ENTRY, FINAL_BINARY, GET, HANDSHAKE, LENGTH,
+    LENGTH_16, LENGTH_64, MOUNT, PUSH, SLASH, STATUS, STREAM, UPGRADED,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -62,6 +62,7 @@ impl Link {
         handshake.extend_from_slice(HANDSHAKE);
         let socket = builtins::socket::connect_tcp(address).await?;
         let fd = socket.as_raw_fd();
+        Self::no_delay(fd);
         let mut upgraded = [0; UPGRADED.len()];
         let (status, rest) = upgraded.split_at_mut(STATUS);
         let upgrade = async {
@@ -96,12 +97,101 @@ impl Link {
         self.receive(answer).await
     }
 
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
+    /// Turns on TCP_NODELAY of tcp(7) on the socket `fd` on Linux, the option
+    /// every socket the eDMA listen of wasm-direct-core accepts carries, so
+    /// each segment of the link leaves as it stands; a socket that keeps its
+    /// option answers one warning line.
+    fn no_delay(fd: RawFd) {
+        cfg_select! {
+            target_os = "linux" => {
+                let [level, name, on] = self::consts::NO_DELAY;
+                let value = core::ptr::from_ref(&on).cast();
+                let length = u32::try_from(size_of_val(&on));
+                let length = length.unwrap_or(u32::MAX);
+                // SAFETY: `value` points at `length` bytes of `on`, alive
+                // for the call.
+                let set = unsafe {
+                    crate::os::linux::setsockopt(fd, level, name, value, length)
+                };
+                if set != 0 {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to turn on TCP_NODELAY of a link"
+                    );
+                }
+            }
+            _ => {
+                let _ = fd;
+            }
+        }
+    }
+
     /// Sends `message` as one binary message through `WebSocketFrame` of
     /// wasm-direct-http.
     pub async fn send(&self, message: &[u8]) -> Result<()> {
         let fd = self.socket.as_raw_fd();
         WebSocketFrame::new(BINARY, message).send(fd).await?;
         Ok(())
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
+    /// Sends one final binary message of the bytes of `buffer` from `start`
+    /// on and the `count` bytes behind them on the socket `from`: its head as
+    /// RFC 6455 clause 5.2 frames it, which `WebSocketFrame` of
+    /// wasm-direct-http writes only with a payload it holds, in the room of
+    /// `buffer` right in front of `start`, so the head and those bytes leave
+    /// in one eDMA `send_exact`, and the `count` bytes from `from` to the
+    /// socket of the link inside the kernel through the eDMA splice
+    /// `copy_piped` of wasm-direct-core but their last `PUSH`, which the eDMA
+    /// `recv_buf_exact` takes and the eDMA `send_exact` sends, so the last
+    /// segment of the splice leaves with them; a room shorter than the head
+    /// answers `InvalidInput`, and an end of `from` inside those bytes answers
+    /// `ConnectionAborted`, since the message then stands short of its head.
+    pub async fn splice(
+        &self,
+        buffer: &mut [u8],
+        start: usize,
+        from: RawFd,
+        count: u64,
+    ) -> Result<()> {
+        let fd = self.socket.as_raw_fd();
+        let message = buffer.len().saturating_sub(start).to_u64();
+        let length = count.saturating_add(message);
+        let mut head = Vec::from([FINAL_BINARY]);
+        match u16::try_from(length) {
+            Ok(short) => {
+                head.push(LENGTH_16);
+                head.extend_from_slice(&short.to_be_bytes());
+            }
+            Err(_) => {
+                head.push(LENGTH_64);
+                head.extend_from_slice(&length.to_be_bytes());
+            }
+        }
+        let at = start.saturating_sub(head.len());
+        let Some(room) = buffer.get_mut(at..start) else {
+            bail!(InvalidInput, "a room of {start} bytes");
+        };
+        if room.len() != head.len() {
+            bail!(InvalidInput, "a room of {start} bytes");
+        }
+        room.copy_from_slice(&head);
+        builtins::socket::send_exact(&buffer[at..], fd).await?;
+        let mut tail = [0; PUSH];
+        let push = tail.len().to_u64().min(count);
+        let spliced = count - push;
+        let copied =
+            builtins::pipe::copy_piped(from, STREAM, fd, STREAM, spliced);
+        if copied.await? != spliced {
+            bail!(ConnectionAborted, "a splice of {count} bytes ended");
+        }
+        let tail = tail.get_mut(..push.to_usize()).unwrap_or_default();
+        builtins::socket::recv_buf_exact(from, tail).await?;
+        builtins::socket::send_exact(&tail[..], fd).await
     }
 
     /// Appends the next message to `answer`, so a caller that keeps a head
@@ -116,6 +206,43 @@ impl Link {
     /// bytes, so `answer` grows by the bytes that arrive whatever length a
     /// head names.
     pub async fn receive(&self, answer: &mut Vec<u8>) -> Result<()> {
+        let length = self.head().await?;
+        self.payload(answer, length).await
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
+    /// Takes the next message as `receive` does, and when it carries bytes
+    /// ahead of its completion entry, sends the bytes `answer` holds and
+    /// then those bytes to `into` through the eDMA send and the eDMA splice
+    /// `copy_piped` of wasm-direct-core, so they pass from the socket of the
+    /// link to `into` inside the kernel, and appends only the completion
+    /// entry to `answer`; an end of the link inside those bytes answers
+    /// `ConnectionAborted`.
+    pub async fn forward(
+        &self,
+        into: RawFd,
+        answer: &mut Vec<u8>,
+    ) -> Result<()> {
+        let length = self.head().await?;
+        let count = length.saturating_sub(ENTRY);
+        if count == 0 {
+            return self.payload(answer, length).await;
+        }
+        builtins::socket::send_exact(&answer[..], into).await?;
+        let (fd, count) = (self.socket.as_raw_fd(), count.to_u64());
+        let spliced =
+            builtins::pipe::copy_piped(fd, STREAM, into, STREAM, count).await?;
+        if spliced != count {
+            bail!(ConnectionAborted, "a message of {length} bytes ended");
+        }
+        self.payload(answer, ENTRY).await
+    }
+
+    /// Reads the head of the next frame, a final binary one, and answers the
+    /// length of its payload.
+    async fn head(&self) -> Result<usize> {
         let fd = self.socket.as_raw_fd();
         let mut head = [0; 2];
         builtins::socket::recv_buf_exact(fd, &mut head).await?;
@@ -139,6 +266,13 @@ impl Link {
             }
             length => length.to_usize(),
         };
+        Ok(length)
+    }
+
+    /// Appends the `length` bytes of a payload to `answer` through the eDMA
+    /// `recv` on first progress, each read at most `CHUNK` bytes.
+    async fn payload(&self, answer: &mut Vec<u8>, length: usize) -> Result<()> {
+        let fd = self.socket.as_raw_fd();
         let end = answer.len().saturating_add(length);
         while answer.len() < end {
             let rest = (end - answer.len()).to_u64().min(CHUNK);
@@ -225,7 +359,7 @@ mod cases {
         socket.close().await
     }
 
-    /// Messages of 5, 300, 66,000 and 300,000 bytes come back whole through
+    /// Messages of 5, 300, 66,000 and 2,500,000 bytes come back whole through
     /// the 7-bit, the 16-bit and the 64-bit lengths, the last one across
     /// three reads of `CHUNK` bytes at most, the closing frame answers
     /// `ConnectionAborted`, and the close of the link ends the mount on its
@@ -251,7 +385,7 @@ mod cases {
             let driver = async {
                 let link = Link::open(address).await?;
                 let mut echoed = Vec::new();
-                for length in [5_u32, 300, 66_000, 300_000] {
+                for length in [5_u32, 300, 66_000, 2_500_000] {
                     let message: Vec<u8> =
                         (0..length).map(|i| i.to_le_bytes()[0]).collect();
                     let mut answer = Vec::new();

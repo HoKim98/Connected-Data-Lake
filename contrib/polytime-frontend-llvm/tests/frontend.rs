@@ -1680,6 +1680,55 @@ fn test_frontend_target_native_math() {
 }
 
 #[test]
+fn test_frontend_target_native_lanes() {
+    // A machine of the processor running the process that accelerates the
+    // math set takes one object in which the record of the binary32 power
+    // over every argument, which reads and writes zero memory, stays one
+    // record, its variants over vectors of lanes beside it for its callers,
+    // and each record keeps its entry.
+    let [x, y, z] = [0, 1, 2].map(self::float);
+    let mut special = self::record(
+        "special",
+        vec![x, y],
+        vec![Type::F32],
+        vec![Instruction::Return(vec![x])],
+    );
+    special.extension = Some(Extension {
+        namespace: "math".into(),
+        name: "pow_special_f32".into(),
+    });
+    let call = vec![
+        Instruction::Call {
+            record: 0,
+            arguments: vec![x, y],
+            results: vec![z],
+        },
+        Instruction::Return(vec![z]),
+    ];
+    let main = self::record("main", vec![x, y], vec![Type::F32], call);
+    let program = Program {
+        records: vec![special, main],
+        ..Program::default()
+    };
+    let mut loader = Loader {
+        memory: true,
+        ..Loader::default()
+    };
+    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&AotBackend, compile).unwrap();
+    for entry in [&b"\0e0\0"[..], b"\0e1\0", b"\0s0.16\0"] {
+        let named = loader.object.windows(entry.len()).any(|it| it == entry);
+        assert!(named, "{entry:?}");
+    }
+}
+
+#[test]
 fn test_frontend_target_native_vector() {
     // A machine of the processor running the process that accelerates the
     // vector set takes one object in which the record of a function of the

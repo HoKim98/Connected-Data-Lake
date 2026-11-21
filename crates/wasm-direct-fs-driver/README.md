@@ -11,7 +11,8 @@ directories, and every byte travels as the NVMe queue entries that
 `wasm-direct-fs-websocket` carries. The driver is the host side of that wire,
 the way an NVMe host driver is the host side of a submission queue: the
 kernel hands it each file work, it submits one command and reaps one
-completion, and it answers the kernel.
+completion, each read and write submitted ahead of the completions before
+it, and it answers the kernel.
 
 ## What it does
 
@@ -23,8 +24,25 @@ completion, and it answers the kernel.
   (the block drive keeps the C2H header of its NVMe host answer there and
   sends its command from behind that header), its length in 7, 16 or
   64 bits (RFC 6455 clause 5.2), its payload through the eDMA `recv` on first
-  progress at most 131,072 bytes a read, so the answer grows by the bytes that
-  arrive. The
+  progress at most 1,048,592 bytes a read (the answer of a read of 1 MiB with
+  its completion entry), so the answer grows by the bytes that arrive.
+  `Link::forward(into, &mut answer)` takes the next message the same way,
+  and when it carries bytes ahead of its completion entry, sends the bytes
+  `answer` holds to the descriptor `into` through the eDMA `send_exact` and
+  then those bytes through the eDMA splice `copy_piped` of wasm-direct-core,
+  so they pass from the socket of the link to `into` inside the kernel, and
+  appends only the completion entry to `answer`.
+  `Link::splice(&mut buffer, start, from, count)` sends one message of the
+  bytes of `buffer` from `start` on and the `count` bytes behind them on the
+  descriptor `from`: its head in the room of `buffer` in front of `start`,
+  so the head and those bytes leave in one eDMA `send_exact`, then the
+  `count` bytes from `from` to the socket of the link inside the kernel
+  through the eDMA splice `copy_piped` but their last 16, which the eDMA
+  `recv_buf_exact` takes and the eDMA `send_exact` sends, so the last
+  segment of the splice leaves with them; a room shorter than the head
+  answers `InvalidInput`. Each link carries TCP_NODELAY on its socket, the
+  option every socket the eDMA listen of wasm-direct-core accepts carries.
+  The
   closing frame of a stopping controller answers
   `ConnectionAborted`, and so does a payload cut short by the end of the
   connection. `Link::open_at(address, route)` opens the WebSocket at
@@ -69,21 +87,78 @@ completion, and it answers the kernel.
   `UNLINK` and `RMDIR` through `REMOVE`, `RENAME`, `READ`, `WRITE`, `READDIR`
   through `LIST`, `FSYNC` through `FLUSH`, and `INIT`, `OPEN`, `OPENDIR`,
   `STATFS`, `ACCESS`, `FLUSH`, `RELEASE` and `RELEASEDIR` within the drive.
+  `INIT` takes the reads the kernel sends ahead (`FUSE_ASYNC_READ`), the
+  writes it gathers in its page cache and writes back several at once
+  (`FUSE_WRITEBACK_CACHE`) and requests of up to 256 pages
+  (`FUSE_MAX_PAGES`, `FUSE_BIG_WRITES` with a `max_write` of 1 MiB), so a
+  read or a write of 1 MiB reaches the drive as one request, where 128 KiB
+  requests move 423 MB/s and 326 MB/s on the same disk. `INIT` also answers
+  a readahead window (`max_readahead`) of 4 MiB, four requests of 1 MiB, the
+  window the mount writes to `read_ahead_kb` of the backing device ahead of
+  `INIT`, since the kernel keeps the smaller of the two and offers 128 KiB
+  (the drive reads 256 MiB in 0.243 s against 0.275 s and 2000 cold reads of
+  4 KiB in 0.0117 s against 0.0129 s, by the median of three rounds in turn).
+  The drive sends a
+  `WRITE` as one command and a `READ` as one command per 61,440 bytes
+  (`PART`, 15 pages), all of them ahead in one flight, each answer received
+  behind the data of the one before, its completion entry of 16 bytes read
+  and the 16 data bytes it covered put back, so each answer frame stays
+  within one pooled block of 65,536 bytes of the core allocator in place of
+  fresh pages (971 MB/s against 897 MB/s by the median of three rounds in
+  turn, written with fsync at 767 MB/s against 779 MB/s). Each `READ` and
+  `WRITE` goes ahead on the link once the drive reads it, the way an NVMe
+  host keeps several submissions in flight; the link answers its commands
+  in their order, so each answer reaches the request at the head of the
+  flight, the answer of a `READ` becomes its reply in place (the
+  `fuse_out_header` of 16 bytes over the completion entry of 16 bytes, the
+  data behind it untouched, one copy of up to 1 MiB fewer: 0.587 of the disk
+  read against 0.580 by the median of three rounds in turn, 821 MB/s against
+  750 MB/s), the read of /dev/fuse and the receive of the link stay in flight
+  across the turns of the loop, each reply leaves for /dev/fuse as one more
+  work of the loop beside them and the receive of the next answer (0.554 of
+  the disk read against 0.446 by the median of three rounds in turn, 785 MB/s
+  against 687 MB/s, written at 484 MB/s against 453 MB/s), the mount gives
+  the backing device of the drive the whole share of the dirty pages of the
+  system (`max_ratio` 100 where FUSE names 1 under its strict limit, the
+  device named by the newest line of `/proc/self/mountinfo` at the mount
+  point, written through one eDMA write), so the writes the kernel gathers
+  wait less on their writeback (written with fsync at 630 MB/s against
+  541 MB/s, 0.590 of the disk read against 0.343, by the median of three
+  rounds in turn), and every other
+  request waits until the
+  answers in flight are written, so a truncate or an fsync follows every
+  write before it. A `WRITE` answers the kernel once its command leaves on
+  the link, the way the far side answers it once its work starts; its answer
+  comes back with no reply, and the first fault those answers name answers
+  the next `FLUSH` or `FSYNC`, the requests that wait for every answer in
+  flight (direct 4 KiB writes at 182 MB/s against 74 MB/s, written with
+  fsync at 685 MB/s against 584 MB/s, by the median of three rounds in turn;
+  the disk writes 4 KiB at 171 to 221 MB/s). In the Ubuntu x86_64 VM, by
+  the median of three rounds in turn, the drive on a worker of its own
+  reads 256 MiB at 760 MB/s
+  against 557 MB/s for one request per round trip on the runtime thread,
+  and writes them with fsync at 500 MB/s against 337 MB/s.
   Each node of the kernel names the path its lookup found, and a rename moves
   every node below it. `OPENDIR` answers a handle; the first `READDIR` of a
   pass lists the directory once into the listing of that handle, every later
   one of the pass reads it, and `RELEASEDIR` drops it, so each entry neither
   added nor removed since the pass began answers once (readdir(3)); the
   answer decodes records while the listing holds bytes, so the end of a
-  pass raises zero errors into the log of the controller.
+  pass raises zero errors into the log of the controller. Each `READDIR`
+  answers the name and the kind of each entry, and the kernel asks the
+  attributes of an entry through its own `LOOKUP`, one `STAT` of the link:
+  in the Ubuntu x86_64 VM ls -f of 2,000 files through the drive answers in
+  21 to 27 ms and ls -l in 170 to 200 ms.
   `Fuse::unmount` aborts the session of the drive and detaches it
   (umount2(2) with `MNT_FORCE` and `MNT_DETACH`), so the pending read of
   /dev/fuse answers also while a process holds a file or its working
   directory there, and `serve` closes the device and the link.
   `Fuse::hand(hand)` serves the way `serve` does until `hand` completes,
   then asks the lookup of `.wasm-direct-fs-driver-hand` under its mount
-  point in a work of its own through `spawn_local` of wasm-direct-core, so
-  its read in flight takes a request at once, answers that request, closes
+  point as a future of the hand itself, so its read in flight takes a
+  request at once, answers every request up to that lookup, so no work of
+  the drive outlives the hand on any runtime and a drive on a worker ends
+  with its worker, closes
   the link and answers the open device beside the JSON of its mount point
   and nodes (the serde JSON of wasm-direct-core), with zero requests read
   and unanswered; `Fuse::adopt(device, state, link)` serves that device in
@@ -181,16 +256,26 @@ among them.
 - Dependencies of the wasm-direct-core family and the rebuilt
   `wasm-direct-fs-websocket` alone; the cases run on the eDMA runtime as
   wasm-direct-core ships it.
-- The os mod holds mount(2) and umount2(2) alone, each with its ground above
+- The os mod holds mount(2), umount2(2) and setsockopt(2) alone, each with
+  its ground above
   it: wasm-direct-core holds zero mount works, the spawn of wasm-direct-core
   hands a child its three standard streams alone, and `mount -i -t fuse -o
   fd=3` beside a closed descriptor 3 answers status 32 on Linux.
+  The eDMA connect of wasm-direct-core makes its socket with zero options;
+  every splice entry of wasm-direct-core moves its bytes with SPLICE_F_MORE,
+  so a splice that ends a message keeps its last segment in the socket: in
+  the Ubuntu x86_64 VM, the far eDMA recv of the last 53,264 bytes of a
+  splice answers 208,443 us after the splice that moved them in 9 us, and
+  32 Writes of 1 MiB take 1,207,731 us; with TCP_NODELAY and the last 16
+  bytes through one send behind the splice, and the far namespace taking the
+  rest through a splice of its own, 1 MiB direct writes with fsync
+  move at 1083 MB/s against 837 MB/s.
 - Every value of the FUSE protocol and of the drive stands in `consts.rs`.
 
 ## Case run
 
 - `link::cases::messages_of_every_length`: messages of 5, 300, 66,000 and
-  300,000 bytes come back whole through each length form, the last across
+  2,500,000 bytes come back whole through each length form, the last across
   three reads of `CHUNK`, and the closing frame
   answers `ConnectionAborted`.
 - `link::cases::answers_outside_a_mount`: a 404 on a connection the

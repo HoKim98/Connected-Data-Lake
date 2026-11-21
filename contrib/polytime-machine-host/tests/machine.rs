@@ -1994,8 +1994,8 @@ fn test_machine_native_conversions() {
     // The native code of the LLVM frontend truncates floats with saturation
     // as `as` does, spells the record of a function of the vector set over
     // the lanes of its vectors as one vector operation, and the binary32
-    // exponential of the math set within one unit in the last place of the
-    // exponential of the host.
+    // fused product and sum and the binary32 scale by a power of two of the
+    // math set rounded once.
     let (s, u) = (Convert::TruncSatS, Convert::TruncSatU);
     let shapes = [
         (Type::F32, Type::I32, s),
@@ -2024,11 +2024,16 @@ fn test_machine_native_conversions() {
     let mut add = self::record(lanes[..8].to_vec(), vec![Type::I32; 4], body);
     add.extension = Some(self::identity("vector", "i32x4_add"));
     records.push(add);
-    let x = self::at(0, Type::F32);
-    let mut exp =
-        self::record(vec![x], vec![Type::F32], vec![Instruction::Trap]);
-    exp.extension = Some(self::identity("math", "exp_f32"));
-    records.push(exp);
+    let operands = [0, 1, 2].map(|it| self::at(it, Type::F32)).to_vec();
+    let mut fma =
+        self::record(operands, vec![Type::F32], vec![Instruction::Trap]);
+    fma.extension = Some(self::identity("math", "fma_f32"));
+    records.push(fma);
+    let operands = vec![self::at(0, Type::F32), self::at(1, Type::I32)];
+    let mut ldexp =
+        self::record(operands, vec![Type::F32], vec![Instruction::Trap]);
+    ldexp.extension = Some(self::identity("math", "ldexp_f32"));
+    records.push(ldexp);
     let program = self::program(records);
     let host = |_: &mut [u8], _: u32, _: &[Value], _: &mut [Value]| Ok(());
     let mut machine = HostMachine::try_from((&program, host)).unwrap();
@@ -2077,278 +2082,14 @@ fn test_machine_native_conversions() {
     let mut values = [Value::I32(0); 4];
     machine.enter(6, &arguments, &mut values).unwrap();
     assert_eq!(values, [11, 22, 33, 1].map(Value::I32));
-    let edges = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 89.0, -104.0];
-    for x in (-1100..=900)
-        .map(|k| f32::from(i16::try_from(k).unwrap()) / 10.0)
-        .chain(edges)
-    {
-        let mut values = [Value::I32(0)];
-        machine.enter(7, &[self::f32(x)], &mut values).unwrap();
-        let [Value::F32(bits)] = values else {
-            panic!("{values:?}")
-        };
-        let (answer, exp) = (f32::from_bits(bits), x.exp());
-        let ulps = bits.abs_diff(exp.to_bits());
-        assert!(
-            ulps <= 1 || (answer.is_nan() && exp.is_nan()),
-            "exp({x}) = {answer}, {exp}"
-        );
-    }
-}
-
-#[test]
-fn test_machine_native_waves() {
-    // The native code of the LLVM frontend spells the binary32 sine and
-    // cosine of the math set within two units in the last place of the sine
-    // and the cosine of the host, alone and inside a loop that calls both
-    // and the exponential over linear memory, over arguments near zero, near
-    // multiples of pi, from 2^20 on, at the largest binary32 values, infinity
-    // and NaN.
-    let [n, k, four, one, done, at] =
-        [0, 1, 2, 3, 4, 5].map(|it| self::at(it, Type::I32));
-    let [x, sine, cosine, exp] = [6, 7, 8, 9].map(|it| self::at(it, Type::F32));
-    let access = |offset| self::access(at, offset, Bytes::Four, false);
-    let call = |record, to| Instruction::Call {
-        record,
-        arguments: vec![x],
-        results: vec![to],
-    };
-    let body = vec![
-        self::constant(k, Value::I32(0)),
-        self::constant(four, Value::I32(4)),
-        self::constant(one, Value::I32(1)),
-        Instruction::Label(Label(0)),
-        Instruction::Compare {
-            op: Compare::Eq,
-            to: done,
-            a: k,
-            b: n,
-        },
-        Instruction::Branch {
-            condition: done,
-            to: Label(1),
-        },
-        self::binary(Binary::Mul, at, k, four),
-        Instruction::Load {
-            to: x,
-            access: access(1024),
-            signed: false,
-        },
-        call(1, sine),
-        call(2, cosine),
-        call(3, exp),
-        Instruction::Store {
-            from: sine,
-            access: access(2048),
-        },
-        Instruction::Store {
-            from: exp,
-            access: access(4096),
-        },
-        Instruction::Store {
-            from: cosine,
-            access: access(3072),
-        },
-        self::binary(Binary::Add, k, k, one),
-        Instruction::Jump(Label(0)),
-        Instruction::Label(Label(1)),
-        Instruction::Return(Vec::new()),
-    ];
-    let mut records = vec![self::record(vec![n], Vec::new(), body)];
-    for name in ["sin_f32", "cos_f32", "exp_f32"] {
-        let trap = vec![Instruction::Trap];
-        let mut record = self::record(vec![x], vec![Type::F32], trap);
-        record.extension = Some(self::identity("math", name));
-        records.push(record);
-    }
-    let edges = [
-        0.0,
-        -0.0,
-        1e-30,
-        ::core::f32::consts::PI,
-        -::core::f32::consts::TAU,
-        355.0,
-        103_993.0,
-        1_048_575.9,
-        1_048_576.0,
-        -3e9,
-        1e20,
-        f32::MAX,
-        f32::MIN,
-        f32::NAN,
-        f32::INFINITY,
-        f32::NEG_INFINITY,
-    ];
-    let inputs: Vec<_> = (-500..=500)
-        .map(|it| f32::from(i16::try_from(it).unwrap()) * 0.37)
-        .chain(edges)
-        .collect();
-    let mut program = self::program(records);
-    let bytes = inputs[985..].iter().flat_map(|it| it.to_le_bytes());
-    program.data = vec![Data {
-        at: 1024,
-        bytes: bytes.collect(),
-    }];
-    let mut machine = HostMachine::try_from(&program).unwrap();
-    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
-    let compile = Compile {
-        program: &program,
-        guard: &(),
-        placement: &(),
-        machines: &mut machines,
-    };
-    LlvmFrontend.target(&(), compile).unwrap();
-    let near = |answer: f32, want: f32| {
-        let ulps = answer.to_bits().abs_diff(want.to_bits());
-        ulps <= 2 || (answer.is_nan() && want.is_nan())
-    };
-    for &x in &inputs {
-        for (record, want) in [(1, x.sin()), (2, x.cos())] {
-            let mut values = [Value::I32(0)];
-            machine.enter(record, &[self::f32(x)], &mut values).unwrap();
-            let [Value::F32(bits)] = values else {
-                panic!("{values:?}")
-            };
-            let answer = f32::from_bits(bits);
-            assert!(near(answer, want), "{record} {x} = {answer}, {want}");
-        }
-    }
-    for count in [32_u16, 29] {
-        let arguments = [Value::I32(count.into())];
-        machine.enter(0, &arguments, &mut []).unwrap();
-        let memory = machine.memory();
-        let laid = &inputs[985..985 + usize::from(count)];
-        for (i, &x) in laid.iter().enumerate() {
-            let wants = [(2048, x.sin()), (3072, x.cos()), (4096, x.exp())];
-            for (offset, want) in wants {
-                let at = offset + 4 * i;
-                let bytes = memory[at..at + 4].try_into().unwrap();
-                let answer = f32::from_le_bytes(bytes);
-                assert!(near(answer, want), "{count} {i} {x}: {answer}");
-            }
-        }
-    }
-}
-
-#[test]
-fn test_machine_native_power() {
-    // The native code of the LLVM frontend spells the binary32 power of the
-    // math set within one unit in the last place of the power of the host,
-    // alone and inside a loop over linear memory, over bases from zero past
-    // one and below zero, whole, odd and broken exponents, answers past the
-    // binary32 range, zero, infinity and NaN.
-    let [n, k, four, one, done, at] =
-        [0, 1, 2, 3, 4, 5].map(|it| self::at(it, Type::I32));
-    let [x, y, power] = [6, 7, 8].map(|it| self::at(it, Type::F32));
-    let access = |offset| self::access(at, offset, Bytes::Four, false);
-    let body = vec![
-        self::constant(k, Value::I32(0)),
-        self::constant(four, Value::I32(4)),
-        self::constant(one, Value::I32(1)),
-        Instruction::Label(Label(0)),
-        Instruction::Compare {
-            op: Compare::Eq,
-            to: done,
-            a: k,
-            b: n,
-        },
-        Instruction::Branch {
-            condition: done,
-            to: Label(1),
-        },
-        self::binary(Binary::Mul, at, k, four),
-        Instruction::Load {
-            to: x,
-            access: access(1024),
-            signed: false,
-        },
-        Instruction::Load {
-            to: y,
-            access: access(2048),
-            signed: false,
-        },
-        Instruction::Call {
-            record: 1,
-            arguments: vec![x, y],
-            results: vec![power],
-        },
-        Instruction::Store {
-            from: power,
-            access: access(3072),
-        },
-        self::binary(Binary::Add, k, k, one),
-        Instruction::Jump(Label(0)),
-        Instruction::Label(Label(1)),
-        Instruction::Return(Vec::new()),
-    ];
-    let trap = vec![Instruction::Trap];
-    let mut pow = self::record(vec![x, y], vec![Type::F32], trap);
-    pow.extension = Some(self::identity("math", "pow_f32"));
-    let mut program =
-        self::program(vec![self::record(vec![n], Vec::new(), body), pow]);
-    let (inf, nan) = (f32::INFINITY, f32::NAN);
-    let bases = [0.0, -0.0, 1e-40, 0.3, 1.0, -1.0, 2.0, 3.5, -2.0, 1e30];
-    let exponents = [0.0, 0.5, 3.0, -2.0, -0.5, 7.25, 150.0, -150.0, inf];
-    let pairs: Vec<_> = (bases.into_iter().chain([inf, -inf, nan]))
-        .flat_map(|a| {
-            exponents
-                .into_iter()
-                .chain([-inf, nan])
-                .map(move |b| (a, b))
-        })
-        .collect();
-    let laid = |side: fn(&(f32, f32)) -> f32| {
-        pairs.iter().map(side).flat_map(f32::to_le_bytes).collect()
-    };
-    program.data = vec![
-        Data {
-            at: 1024,
-            bytes: laid(|it| it.0),
-        },
-        Data {
-            at: 2048,
-            bytes: laid(|it| it.1),
-        },
-    ];
-    let mut machine = HostMachine::try_from(&program).unwrap();
-    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
-    let compile = Compile {
-        program: &program,
-        guard: &(),
-        placement: &(),
-        machines: &mut machines,
-    };
-    LlvmFrontend.target(&(), compile).unwrap();
-    let near = |answer: f32, want: f32| {
-        let ulps = answer.to_bits().abs_diff(want.to_bits());
-        ulps <= 1 || (answer.is_nan() && want.is_nan())
-    };
-    let grid = (0..=64_u8).flat_map(|a| {
-        (0..=32_u8)
-            .map(move |b| (f32::from(a) / 16.0, f32::from(b) / 4.0 - 4.0))
-    });
-    for (a, b) in grid.chain(pairs.iter().copied()) {
-        let mut values = [Value::I32(0)];
-        machine
-            .enter(1, &[self::f32(a), self::f32(b)], &mut values)
-            .unwrap();
-        let [Value::F32(bits)] = values else {
-            panic!("{values:?}")
-        };
-        let (answer, want) = (f32::from_bits(bits), a.powf(b));
-        assert!(near(answer, want), "pow({a}, {b}) = {answer}, {want}");
-    }
-    for count in [pairs.len(), 29] {
-        let arguments = [Value::I32(u32::try_from(count).unwrap())];
-        machine.enter(0, &arguments, &mut []).unwrap();
-        let memory = machine.memory();
-        for (i, &(a, b)) in pairs[..count].iter().enumerate() {
-            let at = 3072 + 4 * i;
-            let bytes = memory[at..at + 4].try_into().unwrap();
-            let answer = f32::from_le_bytes(bytes);
-            assert!(near(answer, a.powf(b)), "{count} pow({a}, {b}): {answer}");
-        }
-    }
+    let tiny = f32::EPSILON;
+    let arguments = [1.0 + tiny, 1.0 - tiny, -1.0].map(self::f32);
+    let mut values = [Value::I32(0)];
+    machine.enter(7, &arguments, &mut values).unwrap();
+    assert_eq!(values, [self::f32(-tiny * tiny)]);
+    let arguments = [self::f32(1.0), Value::I32((-149_i32).cast_unsigned())];
+    machine.enter(8, &arguments, &mut values).unwrap();
+    assert_eq!(values, [self::f32(f32::from_bits(1))]);
 }
 
 #[test]

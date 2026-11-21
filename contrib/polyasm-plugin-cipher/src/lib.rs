@@ -17,8 +17,8 @@ pub mod consts;
 use ::core::{array, str::FromStr};
 
 use self::consts::{
-    CRC32, INVERSE_MIX_COLUMNS, INVERSE_SUBSTITUTION, MIX_COLUMNS,
-    QUARTER_ROUNDS, SUBSTITUTION,
+    CRC32, CRC32_SLICES, INVERSE_MIX_COLUMNS, INVERSE_SUBSTITUTION,
+    MIX_COLUMNS, QUARTER_ROUNDS, SUBSTITUTION,
 };
 
 /// The sixteen bytes of one AES state or round key.
@@ -52,6 +52,7 @@ macro_rules! cipher {
 
         $(
             $(#[$meta])*
+            #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(cipher, $name)]
             pub extern "polyasm" fn ${concat(__, $name)}(
                 $($argument: $ty),*
@@ -129,10 +130,37 @@ cipher! {
     }
 
     /// The state of CRC-32/ISO-HDLC after `bytes` from the state `crc`: one
-    /// step of [`CRC32`] for each byte in its order, the inversions of the
-    /// first and of the last state left to the caller.
+    /// step of [`CRC32_SLICES`] for each sixteen bytes, the twelve words of
+    /// the last twelve bytes of a block taken one block ahead, so the state
+    /// passes through the four words of its first four bytes alone, then one
+    /// step of [`CRC32`] for each byte past them in its order, the inversions
+    /// of the first and of the last state left to the caller.
     Crc32 = fn crc32(crc: u32, bytes: &[u8]) -> u32 {
-        bytes.iter().fold(crc, |crc, &byte| {
+        let word = |k: usize, at: usize| CRC32_SLICES[k][at];
+        let ahead = |block: &[u8; 16]| {
+            let high: [_; 12] = array::from_fn(|k| usize::from(block[15 - k]));
+            (0..12).fold(0, |sum, k| sum ^ word(k, high[k]))
+        };
+        let step = |crc: u32, block: &[u8; 16], high: u32| {
+            let [a, b, c, d, ..] = *block;
+            let first = crc ^ u32::from_le_bytes([a, b, c, d]);
+            let [w, x, y, z] = first.to_le_bytes();
+            let low = [z, y, x, w].map(usize::from);
+            (0..4).fold(high, |sum, k| sum ^ word(12 + k, low[k]))
+        };
+        let (blocks, rest) = bytes.as_chunks::<16>();
+        let crc = match blocks.split_first() {
+            Some((first, blocks)) => {
+                let start = (crc, first, ahead(first));
+                let (crc, last, high) =
+                    blocks.iter().fold(start, |(crc, block, high), next| {
+                        (step(crc, block, high), next, ahead(next))
+                    });
+                step(crc, last, high)
+            }
+            None => crc,
+        };
+        rest.iter().fold(crc, |crc, &byte| {
             let [low, ..] = crc.to_le_bytes();
             CRC32[usize::from(low ^ byte)] ^ (crc >> 8)
         })

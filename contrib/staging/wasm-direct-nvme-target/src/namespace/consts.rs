@@ -58,9 +58,17 @@ pub(super) const SHIFT: u32 = 12;
 /// structure.
 pub(super) const SIZE_AT: usize = 0;
 
+/// The offset `copy_piped` of wasm-direct-core takes for a socket, which
+/// reads and writes at its stream position.
+pub(super) const STREAM: i64 = -1;
+
 /// The Status Field of a command that completed successfully.
 pub(super) const SUCCESS: u16 = 0;
 
 /// The offset of the Namespace Utilization (NUSE) in the Identify Namespace
 /// data structure.
 pub(super) const USED_AT: usize = 16;
+
+/// The bytes of Writes to the device after which one fsync work starts its
+/// writeback, two Writes of 1 MiB.
+pub(super) const WRITEBACK: u64 = 2 << 20;

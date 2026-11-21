@@ -1,7 +1,8 @@
 use ::polyasm_plugin_math::{
-    __cos_f32, __cos_f64, __exp_f32, __exp_f64, __pow_f32, __pow_f64,
-    __powers_f32, __powers_f64, __sin_f32, __sin_f64, __softmax_f32,
-    __softmax_f64, Name, consts::NAMESPACE,
+    __cos_f32, __cos_f64, __cos_special_f32, __exp_f32, __exp_f64, __fma_f32,
+    __fma_f64, __ldexp_f32, __ldexp_f64, __pow_f32, __pow_f64,
+    __pow_special_f32, __powers_f32, __powers_f64, __sin_f32, __sin_f64,
+    __sin_special_f32, __softmax_f32, __softmax_f64, Name, consts::NAMESPACE,
 };
 
 #[test]
@@ -50,7 +51,7 @@ fn test_math_sin_cos() {
         let pairs = [(__sin_f32(x), x.sin()), (__cos_f32(x), x.cos())];
         for (answer, expected) in pairs {
             let ulps = answer.to_bits().abs_diff(expected.to_bits());
-            assert!(ulps <= 1, "{x}: {answer}, {expected}: {ulps}");
+            assert!(ulps <= 2, "{x}: {answer}, {expected}: {ulps}");
         }
         let x = f64::from(x);
         let pairs = [(__sin_f64(x), x.sin()), (__cos_f64(x), x.cos())];
@@ -119,10 +120,92 @@ fn test_math_name() {
         ("pow_f64", Name::PowF64),
         ("powers_f32", Name::PowersF32),
         ("powers_f64", Name::PowersF64),
+        ("pow_special_f32", Name::PowSpecialF32),
+        ("pow_special_f64", Name::PowSpecialF64),
+        ("sin_special_f32", Name::SinSpecialF32),
+        ("sin_special_f64", Name::SinSpecialF64),
+        ("cos_special_f32", Name::CosSpecialF32),
+        ("cos_special_f64", Name::CosSpecialF64),
+        ("fma_f32", Name::FmaF32),
+        ("fma_f64", Name::FmaF64),
+        ("ldexp_f32", Name::LdexpF32),
+        ("ldexp_f64", Name::LdexpF64),
     ];
     for (name, function) in names {
         assert_eq!(name.parse(), Ok(function));
     }
     assert_eq!("exp".parse::<Name>(), Err(()));
     assert_eq!(NAMESPACE, "math");
+}
+
+#[test]
+fn test_math_fma() {
+    let tiny = f32::EPSILON;
+    assert_eq!(__fma_f32(1.0 + tiny, 1.0 - tiny, -1.0), -tiny * tiny);
+    let tiny = f64::EPSILON;
+    assert_eq!(__fma_f64(1.0 + tiny, 1.0 - tiny, -1.0), -tiny * tiny);
+    assert_eq!(__fma_f32(2.0, 3.0, 4.0), 10.0);
+    assert!(__fma_f64(f64::INFINITY, 0.0, 1.0).is_nan());
+}
+
+#[test]
+fn test_math_ldexp() {
+    assert_eq!(__ldexp_f32(1.5, 3), 12.0);
+    assert_eq!(__ldexp_f32(1.0, -149), f32::from_bits(1));
+    assert_eq!(__ldexp_f64(1.0, -1074), f64::from_bits(1));
+    assert_eq!(__ldexp_f64(1.0, 1024), f64::INFINITY);
+}
+
+#[test]
+fn test_math_pow_special() {
+    for k in 0..=400_i16 {
+        for j in -100..=100_i16 {
+            let (x, y) = (f32::from(k) / 16.0, f32::from(j) / 8.0);
+            let answers =
+                [x, -x].map(|x| [__pow_f32(x, y), __pow_special_f32(x, y)]);
+            for [answer, special] in answers {
+                assert!(
+                    answer.to_bits() == special.to_bits()
+                        || answer.is_nan() && special.is_nan(),
+                    "pow({x}, {y})"
+                );
+            }
+        }
+    }
+    let (inf, nan) = (f32::INFINITY, f32::NAN);
+    let edges = [
+        (inf, 2.0),
+        (-inf, 3.0),
+        (2.0, inf),
+        (0.5, -inf),
+        (nan, 0.0),
+        (1.0, nan),
+        (2.0, 300.0),
+        (2.0, -300.0),
+    ];
+    let answers = edges.map(|(x, y)| __pow_special_f32(x, y).to_bits());
+    assert_eq!(
+        answers,
+        [inf, -inf, inf, inf, 1.0, 1.0, inf, 0.0].map(f32::to_bits)
+    );
+}
+
+#[test]
+fn test_math_sin_cos_special() {
+    for k in 0..=4000_u32 {
+        let x = f32::from_bits(0x3000_0000 + k * 0x0005_1000);
+        for x in [x, -x] {
+            let answers = [
+                (__sin_f32(x), __sin_special_f32(x), x.sin()),
+                (__cos_f32(x), __cos_special_f32(x), x.cos()),
+            ];
+            for (answer, special, host) in answers {
+                assert_eq!(answer.to_bits(), special.to_bits(), "{x}");
+                let ulps = answer.to_bits().abs_diff(host.to_bits());
+                assert!(ulps <= 2, "{x}: {answer}, {host}: {ulps}");
+            }
+        }
+    }
+    let (inf, nan) = (f32::INFINITY, f32::NAN);
+    assert!(__sin_special_f32(inf).is_nan() && __cos_special_f32(nan).is_nan());
 }

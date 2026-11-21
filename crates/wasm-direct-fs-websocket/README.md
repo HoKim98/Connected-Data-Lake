@@ -63,9 +63,14 @@ Windows volume or the links `cwd`, `exe` and `root` of a process of another
 user of Linux, takes the record of the kind its listing names with zero
 rights, zero bytes and the time of the epoch, in the form of
 `FileMetadata::PIPE` of wasm-direct-core, so the listing answers every entry
-its `listdir` stream names.
+its `listdir` stream names. The reach and the metadata of the entries go
+through `join_all` in chunks of `WIDTH` (64) eDMA works at once and their
+records follow the order of the stream, so in the Ubuntu x86_64 VM `ls -f` of
+2,000 files through a drive takes 22 to 23 ms where one awaited `statx` per
+entry took 49 to 189 ms.
 
-`Controller::answer(message, completion, reach)` answers one command message
+`Controller::default()` stands for one mount, and
+`controller.answer(message, completion, reach)` answers one command message
 the way an NVMe controller answers an entry of its submission queue: it
 decodes the `Command`, runs its work through the eDMA file works of
 wasm-direct-core (`File::create`, `File::open` with `read_buf`, `write_to`
@@ -79,7 +84,44 @@ walks each one past the drives its own runtime serves); a fault of `reach`
 answers as a fault of the work. A read appends the bytes of the file straight after the
 entry, a failed work leaves its fault alone, and a message out of form
 answers its error with nothing appended, so the side that serves the mount
-ends the connection. `RESIZE` sets the size of the file through the one os
+ends the connection. A `READ` or a `WRITE` of the kind and the path of the
+last one goes through the file that one opened, and any other command
+closes that file first, as `controller.close()` does at the end of the
+mount, so a run of reads or writes walks and opens its file once. A run of
+writes starts the writeback of its file through one eDMA fsync work of its
+own (`spawn_local` of `builtins::fs::fsync`) each time 8 MiB of writes pass
+and the one before has ended, and the command that ends the run awaits that
+work before the file closes and answers its fault, so the disk writes the
+run while its next writes arrive: the 256 MiB drive write with fsync in
+data-pond-ubuntu rises from 566 to 660 MB/s by the medians of three rounds
+in turn (1.17 times), the drive read and the direct 4 KiB reads at their
+rates. A `WRITE` answers as soon as its work starts: its file and a copy
+of its bytes move into one `spawn_local` work, and the next command, or
+the end of the mount, takes the file back once that work ends through
+`Controller::land`, a fault of the write answering as the fault of that
+command, the way the writeback of the kernel answers a fault at the fsync
+or close that follows; the side that serves the mount lands the write
+ahead before it hands a large `READ` to its read owner, so every read
+runs after the write before it. The answer of each write leaves while the
+disk takes its bytes, so the two wakes of the io-wq worker that the
+buffered write of ext4 takes leave the path of each request: the direct
+4 KiB write of the drive rises from 62 to 84 MB/s by the medians of three
+rounds in turn (1.35 times), the drive read from 799 to 901 MB/s, with
+the write with fsync and the direct 4 KiB reads at their rates. The next
+`WRITE` of the file on a range apart from the write ahead joins it with
+zero wait, up to `AHEAD` (four) at once: its bytes move into one eDMA
+`pwrite` of their own on the descriptor of the file, and that work then
+takes the file and the outcome of the write before it, so the disk takes
+the next write the moment the one before ends and the file closes after
+them all, a dropped `Controller` among them; a write over the range ahead and
+every other command land the writes ahead first, and the side that serves
+the mount lands them for every command but a `WRITE`. The write with fsync
+of the drive in data-pond-ubuntu rises from 645 to 685 MB/s by the medians
+of three rounds in turn (1.06 times), the direct 4 KiB write from 163 to
+185 MB/s (1.13 times), with the drive read and the 4 KiB reads at their
+rates, and four writes ahead in place of two raise the write with fsync
+from 703 to 799 MB/s (1.14 times), with every other rate kept. `RESIZE`
+sets the size of the file through the one os
 item of its platform (ftruncate(2) on Linux and macOS,
 `SetFileInformationByHandle` with `FileEndOfFileInfo` on Windows) on the
 descriptor of `File::open`, since wasm-direct-core holds no work that sets
@@ -161,7 +203,11 @@ on Windows CreateFileW holds each directory of the parent under
 a junction a user swaps in for a directory of the path answers
 `NotADirectory` on Linux and Windows and the fault of `ELOOP` on macOS, and
 the controller of a drive places a path that crosses a live drive with every
-link kept as a name, so the same walk meets it.
+link kept as a name, so the same walk meets it. On Linux the walk keeps the
+descriptor of each directory it passes, and their eDMA closes run through one
+`join_all` beside the work of the command, so a path nine directories deep
+reads 4 KiB direct through a drive in 84 to 87 us where one awaited close per
+directory took 95 to 98 us.
 
 The seventeen commands take the opcode of the NVMe command of the same purpose
 where one exists, and nine opcodes of their own above `CustomCommandBase`,
@@ -222,8 +268,9 @@ command share one form on the wire.
   Darwin eDMA kind of wasm-direct-core.
 - Every literal stands in the `consts.rs` of its mod; the opcodes of the
   NVMe commands come from wasm-direct-core by name.
-- `command`, `completion`, `controller` and `record` hold no task, timer or
-  poll, so the crate spends zero CPU at rest.
+- `command`, `completion`, `controller` and `record` hold no timer or poll,
+  and the one writeback work of `controller` lives only inside a run of
+  writes, so the crate spends zero CPU at rest.
 - Each mod stands frozen after its review: its files and its directory carry
   zero write bits.
 
@@ -291,7 +338,8 @@ command share one form on the wire.
   utimensat(2) answers its own error on Linux and macOS, and a Windows time
   at or before 1601-01-01 answers
   `InvalidInput`. Its one user, the mount route of the controller, hands each binary
-  message to `Controller::answer` and sends back the completion it appends.
+  message to the `Controller` of its mount, sends back the completion it
+  appends and closes it when the mount ends.
 - `os`: the items of each platform, each with its order, the routes of
   wasm-direct-core it measured and their numbers above it: a start of
   truncate(1) or fsutil costs a process start for each resize (1,560 us on

@@ -12,7 +12,6 @@ use ::alloc::{
 };
 use ::core::{
     array::from_fn,
-    f64::consts::{FRAC_1_SQRT_2, PI},
     iter::successors,
     mem::{offset_of, replace, take},
     slice::from_ref,
@@ -40,13 +39,12 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        AHEAD, ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, EXP_BOUND,
-        EXPONENTIAL, FAR, FETCHED, GLOBALS, GROUP, HALVED, HELD, HINT,
-        INVERSE_PI, LANES, LEAD, LINE, LOGARITHM, MAPPED, METADATA, NAME,
-        NAMESPACE, NARROW, NARROWEST, NATIVE, PACED, PACKED, PAIRED, PANEL,
-        PASS, POWER, POWERS, REACH, ROWS, RUNS, SELF, SERIES, SETS, SHIFTED,
-        SHORT, SINE, SPLIT, STRANDS, STREAM, STREAMED, SUMMED, TILE, TURN,
-        TURNED, V128, WAVE, WAVES, WIDE,
+        AHEAD, ARCHITECTURES, ATTRIBUTES, BAND, BLOCK, BULK, CHAINS, FAR,
+        FETCHED, GLOBALS, GROUP, HALVED, HELD, HINT, LANES, LEAD, LINE, MAPPED,
+        METADATA, NAME, NAMESPACE, NARROW, NARROWEST, NATIVE, PACED, PACKED,
+        PAIRED, PANEL, PASS, REACH, ROWS, RUNS, SELF, SETS, SHIFTED, SHORT,
+        SPLIT, STRANDS, STREAM, STREAMED, SUMMED, TILE, TURN, TURNED, V128,
+        WAVES, WIDE,
     },
     width,
 };
@@ -68,10 +66,11 @@ use crate::{
 /// other record but the records of the memory and the vector sets and the
 /// products, dot products and sums of the matrix set the machine accelerates,
 /// which it writes as internal copies of vector code, and of the math set,
-/// which it writes as internal copies of their bodies, the binary32
-/// exponential, sine and cosine as code over binary32 values and the binary32
-/// power as binary64 code over binary32 values, and keeps every variant of a
-/// function the vectorizer of LLVM calls.
+/// which it writes as internal copies of their bodies, the fused product and
+/// sum as one fused step and the scale by a power of two as one scale step,
+/// but the binary32 sine, cosine and power over every argument, which their
+/// callers call in vectors through their variants, and keeps every variant of
+/// a function the vectorizer of LLVM calls.
 pub(crate) fn write(
     program: &Program,
     native: Option<Spelling<'_>>,
@@ -157,11 +156,27 @@ pub(crate) fn write(
         callees.fold([false; 2], fold) == [true, false]
     });
     writer.widest = widest.collect();
+    let leaves = (0..).zip(&program.records).map(|(k, each)| {
+        let name = writer.spelled::<math::Name>(k, each, MATH);
+        let (fma, ldexp) = (math::Name::FmaF32, math::Name::LdexpF32);
+        let leaves = [fma, math::Name::FmaF64, ldexp, math::Name::LdexpF64];
+        name.is_some_and(|it| leaves.contains(&it))
+    });
+    let leaves: Vec<_> = leaves.collect();
+    let lanes = (0..).zip(&program.records).map(|(k, each)| {
+        let special = writer.spelled::<math::Name>(k, each, MATH);
+        let pure = each.body.iter().all(|it| self::pure(it, &leaves));
+        let (pow, sin) = (math::Name::PowSpecialF32, math::Name::SinSpecialF32);
+        let specials = [pow, sin, math::Name::CosSpecialF32];
+        special.is_some_and(|it| specials.contains(&it)) && pure
+    });
+    writer.lanes = lanes.collect();
     for (k, record) in program.records.iter().enumerate() {
         let parameters = record.parameters.iter().map(|each| each.ty);
         let parameters = parameters.map(self::passed).collect::<Vec<_>>();
         let results = self::answers(&record.results);
         let copied = writer.sets[k] || writer.math(k, record);
+        let copied = copied && !writer.lanes[k];
         out += &match native.defines.get(k) {
             Some(&true) => writer.record(k, record)? + &writer.entry(k, record),
             _ if copied => {
@@ -243,6 +258,11 @@ struct Writer<'p> {
     /// power of the math set the machine accelerates and zero products of the
     /// matrix set, which LLVM writes in vectors of 512 bits.
     widest: Vec<bool>,
+    /// Whether each record holds the sine, the cosine or the power over every
+    /// argument of the math set the machine accelerates and reads and writes
+    /// zero memory, which its callers call for their special lanes, in vectors
+    /// through the variants of [`self::variants`].
+    lanes: Vec<bool>,
     /// Whether the hardware of the machine traps every access of the program
     /// past the end of linear memory inside `REACH` bytes.
     guarded: bool,
@@ -307,12 +327,8 @@ impl Writer<'_> {
         let leaf =
             leaf || product.is_some_and(|name| self.matrix(name, record));
         let function = self.spelled(k, record, MATH);
-        let exp = function == Some(math::Name::ExpF32);
-        let leaf = leaf || (exp && self.exponential(record));
-        let leaf =
-            leaf || function.is_some_and(|it| self.trigonometric(it, record));
-        let pow = function == Some(math::Name::PowF32);
-        let leaf = leaf || (pow && self.power(record));
+        let leaf = leaf || function.is_some_and(|it| self.fused(it, record));
+        let leaf = leaf || function.is_some_and(|it| self.scaled(it, record));
         let unspelled = spelled.is_none() && lanes.is_none() && !math;
         let crc = self.spelled::<cipher::Name>(k, record, CIPHER);
         let unspelled = unspelled && product.is_none() && crc.is_none();
@@ -448,6 +464,11 @@ impl Writer<'_> {
             (true, _) => 1,
             (false, Some(true)) => 2,
             (false, _) => 0,
+        };
+        let group = if self.lanes.get(k) == Some(&true) {
+            3
+        } else {
+            group
         };
         let define = format!(
             "define {linkage}{results} @r{k}({parameters}) #{group}{identity} \
@@ -1992,172 +2013,51 @@ impl Writer<'_> {
         )
     }
 
-    /// Writes the body of the record of the binary32 exponential of the math
-    /// set as code over binary32 values, and answers whether the record takes
-    /// one binary32 value and answers one, whose record otherwise runs its
-    /// body: an argument whose size passes the bound of the set takes the
-    /// bound with its sign, whose answer rounds to zero or infinity, NaN
-    /// staying NaN, so the clamp takes one step of the fused steps and two
-    /// steps over the sign bit, `x · log2(e)` rounds
-    /// to its nearest whole number `k`, two fused steps take `k · ln(2)` from
-    /// `x` into `r`, the series of `e^r` sums in the order of Horner, its sum
-    /// scales by `2^k` in one step, so an answer below the normal range rounds
-    /// once, and the answer passes through its absolute value, which tells
-    /// every caller its sign bit stays clear.
-    fn exponential(&mut self, record: &Record) -> bool {
-        let (p, results) = (&record.parameters[..], &record.results[..]);
-        if p.len() != 1 || p[0].ty != Type::F32 || results != [Type::F32] {
-            return false;
-        }
-        let value = self.get(p[0]);
-        let size = format!("call float @llvm.fabs.f32(float {value})");
-        let size = self.temp(&size);
-        let past = self.temp(&format!("fcmp ogt float {size}, {EXP_BOUND:?}"));
-        let pick =
-            format!("select i1 {past}, float {EXP_BOUND:?}, float {size}");
-        let size = self.temp(&pick);
-        let sign = format!("float {size}, float {value}");
-        let x = self.temp(&format!("call float @llvm.copysign.f32({sign})"));
-        let hex = |value: f32| format!("0x{:016X}", f64::from(value).to_bits());
-        let fused = |[a, b, c]: [&str; 3]| {
-            format!("call float @llvm.fma.f32(float {a}, float {b}, float {c})")
-        };
-        let [log2, round, high, low] = EXPONENTIAL.map(hex);
-        let t = self.temp(&fused([&x, &log2, &round]));
-        let k = self.temp(&format!("fsub float {t}, {round}"));
-        let r = self.temp(&fused([&k, &high, &x]));
-        let r = self.temp(&fused([&k, &low, &r]));
-        let mut sum = hex(SERIES[0]);
-        for &term in &SERIES[1..] {
-            sum = self.temp(&fused([&sum, &r, &hex(term)]));
-        }
-        let sum = self.temp(&fused([&sum, &r, "1.0"]));
-        let y = self.temp(&fused([&sum, &r, "1.0"]));
-        let bits = self.temp(&format!("bitcast float {t} to i32"));
-        let whole = EXPONENTIAL[1].to_bits();
-        let whole = self.temp(&format!("sub i32 {bits}, {whole}"));
-        let scale = format!("float {y}, i32 {whole}");
-        let y = self.temp(&format!("call float @llvm.ldexp.f32.i32({scale})"));
-        let y = self.temp(&format!("call float @llvm.fabs.f32(float {y})"));
-        self.answer("float", &[format!("float {y}")]);
-        true
-    }
-
-    /// Writes the body of the record of the binary32 sine or cosine of the
-    /// math set as code over binary32 values, and answers whether `name`
-    /// names one of them and the record takes one binary32 value and answers
-    /// one, whose record otherwise runs its body: `|x| / π`, for the cosine
-    /// `|x| / π + 1/2`, rounds to its nearest whole number `n`, three fused
-    /// steps take `n · π`, for the cosine `(n - 1/2) · π`, from `|x|` into
-    /// `r`, and [`self::series`] answers from `r`; an argument below
-    /// `WAVE[6]` answers itself, for the cosine one, and an argument of
-    /// `WAVE[5]` or more, infinity or NaN the function [`self::reduction`]
-    /// writes, which a loop the vectorizer of LLVM writes in vectors calls
-    /// for the lanes that hold one.
-    fn trigonometric(&mut self, name: math::Name, record: &Record) -> bool {
-        let cosine = match name {
-            math::Name::SinF32 => false,
-            math::Name::CosF32 => true,
+    /// Writes the body of the record of the fused product and sum of the math
+    /// set at the width of `name` as the one `llvm.fma` of that width, and
+    /// answers whether `name` names one of them and the record takes three
+    /// values of that width and answers one, whose record otherwise runs its
+    /// body.
+    fn fused(&mut self, name: math::Name, record: &Record) -> bool {
+        let ty = match name {
+            math::Name::FmaF32 => Type::F32,
+            math::Name::FmaF64 => Type::F64,
             _ => return false,
         };
         let (p, results) = (&record.parameters[..], &record.results[..]);
-        if p.len() != 1 || p[0].ty != Type::F32 || results != [Type::F32] {
+        if p.len() != 3 || p.iter().any(|it| it.ty != ty) || results != [ty] {
             return false;
         }
-        let x = self.get(p[0]);
-        let [inverse, shift, high, middle, low, range, tiny] =
-            WAVE.map(self::hex);
-        let [half, offset] = [WAVE[2] / 2.0, 0.5].map(|it| match cosine {
-            true => self::hex(it),
-            false => self::hex(0.0),
-        });
-        let (c, small) = match cosine {
-            true => (1, self::hex(1.0)),
-            false => (0, x.clone()),
-        };
-        let variants = WAVES.map(|n| format!("_ZGV_LLVM_M{n}v_t{c}(t{c}.{n})"));
-        self.text += &format!(
-            "  br label %qa\nqa:\n  \
-             %qx = call float @llvm.fabs.f32(float {x})\n  \
-             %qi = fcmp olt float %qx, {tiny}\n  \
-             br i1 %qi, label %qe, label %qf\nqf:\n  \
-             %qh = fadd float %qx, {half}\n  \
-             %qn0 = call float @llvm.fma.f32(float %qh, float {inverse}, \
-             float {shift})\n  \
-             %qnb = bitcast float %qn0 to i32\n  \
-             %qo = shl i32 %qnb, 31\n  \
-             %qn1 = fsub float %qn0, {shift}\n  \
-             %qn = fsub float %qn1, {offset}\n  \
-             %qm = fneg float %qn\n  \
-             %qr0 = call float @llvm.fma.f32(float %qm, float {high}, \
-             float %qx)\n  \
-             %qr1 = call float @llvm.fma.f32(float %qm, float {middle}, \
-             float %qr0)\n  \
-             %qr = call float @llvm.fma.f32(float %qm, float {low}, \
-             float %qr1)\n{}  \
-             %qg = fcmp uge float %qx, {range}\n  \
-             br i1 %qg, label %ql, label %qe\nql:\n  \
-             %qt = call preserve_mostcc float @t{c}(float {x}) \
-             \"vector-function-abi-variant\"=\"{}\"\n  \
-             br label %qe\nqe:\n  \
-             %qy = phi float [ {small}, %qa ], [ %qz, %qf ], [ %qt, %ql ]\n  \
-             ret float %qy\n",
-            self::series(&x, cosine),
-            variants.join(","),
-        );
-        self.open = false;
-        self.rows.insert(self::reduction(&mut self.used));
+        let (e, of) = (self::name(ty), self::suffix(ty));
+        let [a, b, c] = [p[0], p[1], p[2]].map(|it| self.get(it));
+        let fused =
+            format!("call {e} @llvm.fma.{of}({e} {a}, {e} {b}, {e} {c})");
+        let y = self.temp(&fused);
+        self.answer(e, &[format!("{e} {y}")]);
         true
     }
 
-    /// Writes the body of the record of the binary32 power of the math set as
-    /// binary64 code over binary32 values, and answers whether the record
-    /// takes two binary32 values and answers one, whose record otherwise runs
-    /// its body: an exponent of zero and a base of one answer one at once,
-    /// [`self::exponent`] answers `2^E`, `E = y · log2(x)`, and a base below
-    /// zero, infinite or NaN, an infinite or NaN exponent and `|E|` of
-    /// `POWERS[1]` or more the function [`self::special`] writes, which a
-    /// loop the vectorizer of LLVM writes in vectors calls for the lanes that
-    /// hold one.
-    fn power(&mut self, record: &Record) -> bool {
+    /// Writes the body of the record of the scale by a power of two of the
+    /// math set at the width of `name` as the one `llvm.ldexp` of that width,
+    /// and answers whether `name` names one of them and the record takes a
+    /// value of that width and a 32-bit exponent and answers one, whose
+    /// record otherwise runs its body.
+    fn scaled(&mut self, name: math::Name, record: &Record) -> bool {
+        let ty = match name {
+            math::Name::LdexpF32 => Type::F32,
+            math::Name::LdexpF64 => Type::F64,
+            _ => return false,
+        };
         let (p, results) = (&record.parameters[..], &record.results[..]);
-        let binary32 = p.iter().all(|it| it.ty == Type::F32);
-        if p.len() != 2 || !binary32 || results != [Type::F32] {
+        let types = p.iter().map(|it| it.ty);
+        if !types.eq([ty, Type::I32]) || results != [ty] {
             return false;
         }
-        let [x, y] = [p[0], p[1]].map(|it| self.get(it));
-        let variants = WAVES.map(|n| format!("_ZGV_LLVM_M{n}vv_p(p.{n})"));
-        let infinity = f32::INFINITY.to_bits();
-        self.text += &format!(
-            "  br label %pa0\npa0:\n  \
-             %py0 = fcmp oeq float {y}, 0.0\n  \
-             %px1 = fcmp oeq float {x}, 1.0\n  \
-             %pone = or i1 %py0, %px1\n  \
-             br i1 %pone, label %pj, label %pf\npf:\n{}  \
-             %pEb = bitcast double %pEn to i64\n  \
-             %pEa = and i64 %pEb, {}\n  \
-             %pin = icmp ult i64 %pEa, {}\n  \
-             %pxb = bitcast float {x} to i32\n  \
-             %pxin = icmp ult i32 %pxb, {infinity}\n  \
-             %pyb = bitcast float {y} to i32\n  \
-             %pya = and i32 %pyb, {}\n  \
-             %pyin = icmp ult i32 %pya, {infinity}\n  \
-             %pc0 = and i1 %pxin, %pyin\n  \
-             %pc = and i1 %pc0, %pin\n  \
-             br i1 %pc, label %pj, label %pl\npl:\n  \
-             %pv = call preserve_mostcc float @p(float {x}, float {y}) \
-             \"vector-function-abi-variant\"=\"{}\"\n  \
-             br label %pj\npj:\n  \
-             %pw = phi float [ 1.0, %pa0 ], [ %pz, %pf ], [ %pv, %pl ]\n  \
-             ret float %pw\n",
-            self::exponent(&x, &y, false),
-            i64::MAX,
-            POWERS[1].to_bits(),
-            i32::MAX,
-            variants.join(","),
-        );
-        self.open = false;
-        self.rows.insert(self::special(&mut self.used));
+        let (e, of) = (self::name(ty), self::suffix(ty));
+        let [value, exponent] = [p[0], p[1]].map(|it| self.get(it));
+        let scale = format!("{e} {value}, i32 {exponent}");
+        let y = self.temp(&format!("call {e} @llvm.ldexp.{of}.i32({scale})"));
+        self.answer(e, &[format!("{e} {y}")]);
         true
     }
 
@@ -2710,7 +2610,13 @@ impl Writer<'_> {
                 ref arguments,
                 ref results,
             } => {
-                self.call(&format!("@r{record}"), arguments, results);
+                let k = record.to_usize();
+                match self.lanes.get(k) == Some(&true) {
+                    true => self.masked(k, arguments, results),
+                    false => {
+                        self.call(&format!("@r{record}"), arguments, results);
+                    }
+                }
             }
             Instruction::CallIndirect {
                 callee,
@@ -3194,6 +3100,42 @@ impl Writer<'_> {
             let value = self.temp(&format!("extractvalue {ty} {pair}, {k}"));
             self.set(to, &value);
         }
+    }
+
+    /// Writes one call of the record of ordinal `k` of binary32 values that
+    /// reads and writes zero memory, its result taken into its register,
+    /// through the function `@s<k>`, which keeps the general registers of its
+    /// callers and calls the record, and whose variants [`self::variants`]
+    /// writes the vectorizer of LLVM calls in vectors; the rows of the module
+    /// keep that function and its variants.
+    fn masked(
+        &mut self,
+        k: usize,
+        arguments: &[Register],
+        results: &[Register],
+    ) {
+        let (f, arity) = (format!("s{k}"), arguments.len());
+        let floats: Vec<_> =
+            (0..arity).map(|i| format!("float %qx{i}")).collect();
+        let floats = floats.join(", ");
+        self.rows.insert(format!(
+            "define internal preserve_mostcc float @{f}(ptr %m, {floats}) #3 \
+             {{\n  \
+             %qt = call swiftcc float @r{k}(ptr swiftself %m, {floats})\n  \
+             ret float %qt\n}}\n{}",
+            self::variants(&f, arity, &mut self.used),
+        ));
+        let lanes = "v".repeat(arity);
+        let names =
+            WAVES.map(|n| format!("_ZGV_LLVM_M{n}u{lanes}_{f}({f}.{n})"));
+        let values = self.values(arguments).join(", ");
+        let call = format!(
+            "call preserve_mostcc float @{f}(ptr %m, {values}) memory(none) \
+             \"vector-function-abi-variant\"=\"{}\"",
+            names.join(",")
+        );
+        let answer = self.temp(&call);
+        self.set(results[0], &answer);
     }
 
     /// Writes one call of the declaration of `row` over the `registers`, its
@@ -3766,103 +3708,18 @@ fn constant(value: Value) -> String {
     }
 }
 
-/// Answers the binary32 or binary64 `value` in the hexadecimal spelling of
-/// LLVM.
-fn hex(value: impl Into<f64>) -> String {
-    format!("0x{:016X}", value.into().to_bits())
-}
-
-/// Answers the lines that sum the series `SINE` of `sin(%qr)` in the order of
-/// Horner into `%qz`, its sign flipped where the high bit of `%qo` stands
-/// and, for the sine, where `x` is negative.
-fn series(x: &str, cosine: bool) -> String {
-    let mut text = "  %qq = fmul float %qr, %qr\n".to_string();
-    let mut sum = self::hex(SINE[3]);
-    for (k, &term) in SINE[..3].iter().rev().enumerate() {
-        text += &format!(
-            "  %qc{k} = call float @llvm.fma.f32(float {sum}, float %qq, \
-             float {})\n",
-            self::hex(term)
-        );
-        sum = format!("%qc{k}");
-    }
-    let sign = if cosine { 0 } else { i32::MIN };
-    text + &format!(
-        "  %qu = fmul float {sum}, %qq\n  \
-         %qy0 = call float @llvm.fma.f32(float %qu, float %qr, float %qr)\n  \
-         %qyb = bitcast float %qy0 to i32\n  \
-         %qab = bitcast float {x} to i32\n  \
-         %qsg = and i32 %qab, {sign}\n  \
-         %qso = xor i32 %qsg, %qo\n  \
-         %qzb = xor i32 %qyb, %qso\n  \
-         %qz = bitcast i32 %qzb to float\n"
-    )
-}
-
-/// Answers the functions of the large arguments of the binary32 sine, `@t0`,
-/// and cosine, `@t1`: the 96 bits of `INVERSE_PI` from the bit the exponent
-/// of `|x|` reaches on, times the significand of `|x|`, hold `|x| / π`
-/// modulo 2, for the cosine plus `1/2`, with 95 bits below its point; its
-/// nearest whole number `n` and the rest `f` take `r = f · π`, and
-/// [`self::series`] answers from `r`, infinity and NaN answering NaN, each
-/// with the variants [`self::variants`] writes into `used` and keeping the
-/// general registers of its callers.
-fn reduction(used: &mut BTreeSet<String>) -> String {
-    let [w0, w1, w2, w3] = INVERSE_PI;
-    let (half, scale) = (1_u128 << 94, PI / 9_223_372_036_854_775_808.0);
-    let (scale, mut text) =
-        (format!("0x{:016X}", scale.to_bits()), String::new());
-    for c in 0..2_u8 {
-        let phase = half * u128::from(c);
-        text += &format!(
-            "define internal preserve_mostcc float @t{c}(float %qa) #3 \
-             {{\n  \
-             %qx = call float @llvm.fabs.f32(float %qa)\n  \
-             %qb = bitcast float %qx to i32\n  \
-             %qe = lshr i32 %qb, 23\n  \
-             %qd = sub i32 311, %qe\n  \
-             %qdw = zext i32 %qd to i256\n  \
-             %qw = lshr i256 u0x{w0:016X}{w1:016X}{w2:016X}{w3:016X}, %qdw\n  \
-             %qwt = trunc i256 %qw to i96\n  \
-             %qmf = and i32 %qb, 8388607\n  \
-             %qmo = or i32 %qmf, 8388608\n  \
-             %qmz = zext i32 %qmo to i96\n  \
-             %qp0 = mul i96 %qwt, %qmz\n  \
-             %qp = add i96 %qp0, {phase}\n  \
-             %qh = add i96 %qp, {half}\n  \
-             %qn = lshr i96 %qh, 95\n  \
-             %qnh = shl i96 %qn, 95\n  \
-             %qf = sub i96 %qp, %qnh\n  \
-             %qfh = ashr i96 %qf, 32\n  \
-             %qft = trunc i96 %qfh to i64\n  \
-             %qfd = sitofp i64 %qft to double\n  \
-             %qrd = fmul double %qfd, {scale}\n  \
-             %qr = fptrunc double %qrd to float\n  \
-             %qnt = trunc i96 %qn to i32\n  \
-             %qo = shl i32 %qnt, 31\n{}  \
-             %qfin = fcmp one float %qx, 0x7FF0000000000000\n  \
-             %qnan = fsub float %qa, %qa\n  \
-             %qy = select i1 %qfin, float %qz, float %qnan\n  \
-             ret float %qy\n}}\n",
-            self::series("%qa", c == 1),
-        );
-        text += &self::variants(&format!("t{c}"), 1, used);
-    }
-    text
-}
-
 /// Answers the variants `@<f>.<lanes>` of the function `@<f>` of `arity`
 /// binary32 values the vectorizer of LLVM calls over vectors of `WAVES`
 /// lanes under a mask, each kept in `used`: each calls `@<f>`, which keeps
-/// the general registers of its callers, on each lane where the mask holds
-/// a lane, and joins its caller.
+/// the general registers of its callers, with the state its caller passes
+/// first on each lane where the mask holds a lane, and joins its caller.
 fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
     let mut text = String::new();
     for n in WAVES {
         used.insert(format!("ptr @{f}.{n}"));
         let v = format!("<{n} x float>");
-        let parameters: String =
-            (0..arity).map(|k| format!("{v} %qx{k}, ")).collect();
+        let vectors = (0..arity).map(|k| format!("{v} %qx{k}, "));
+        let parameters = "ptr %m, ".to_string() + &vectors.collect::<String>();
         let lanes: String = (0..arity)
             .map(|k| format!("  %qy{k} = extractelement {v} %qx{k}, i32 %qi\n"))
             .collect();
@@ -3876,7 +3733,7 @@ fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
              br i1 %qz, label %qe, label %ql\nql:\n  \
              %qi = phi i32 [ 0, %qa ], [ %qj, %ql ]\n  \
              %qv = phi {v} [ %qx0, %qa ], [ %qw, %ql ]\n{lanes}  \
-             %qt = call preserve_mostcc float @{f}({})\n  \
+             %qt = call preserve_mostcc float @{f}(ptr %m, {})\n  \
              %qw = insertelement {v} %qv, float %qt, i32 %qi\n  \
              %qj = add i32 %qi, 1\n  \
              %qd = icmp eq i32 %qj, {n}\n  \
@@ -3889,139 +3746,29 @@ fn variants(f: &str, arity: usize, used: &mut BTreeSet<String>) -> String {
     text
 }
 
-/// Answers the lines that take `2^E`, `E = y · log2(|x|)`, of the binary32
-/// values `x` and `y` into `%pz`, and `E` into `%pEn`: the significand `m` of
-/// `|x|` in binary64 from `sqrt(1/2)` below `sqrt(2)` and its exponent `e`,
-/// negative infinity for zero and, where `special` holds, infinity for
-/// infinity, `log2(|x|) = e + t · LOGARITHM(t)`, `t = m - 1`, `E` of NaN as
-/// zero, where `special` holds clamped to the bounds of `POWERS`, `E = k + f`
-/// with `k` whole, and `2^E = 2^k + f · 2^k · POWER(f)`, rounded once to
-/// binary32.
-fn exponent(x: &str, y: &str, special: bool) -> String {
-    let [shift, _, low, high] = POWERS.map(self::hex);
-    let (half, one) = (FRAC_1_SQRT_2.to_bits(), 1.0_f64.to_bits());
-    let (logarithm, q) = self::estrin("pq", "%pt", &LOGARITHM);
-    let (power, p) = self::estrin("pp", "%pg", &POWER);
-    let (e, infinity, bounds) = match special {
-        true => (
-            "%pei",
-            "  %pi = fcmp oeq float %pa, 0x7FF0000000000000\n  \
-             %pei = select i1 %pi, double 0x7FF0000000000000, double %pe0\n"
-                .to_string(),
-            format!(
-                "  %pEl = call double @llvm.maxnum.f64(double %pEn, \
-                 double {low})\n  \
-                 %pE = call double @llvm.minnum.f64(double %pEl, \
-                 double {high})\n"
-            ),
+/// Answers whether `instruction` reads and writes zero memory, globals and
+/// tables, calling at most the records `leaves` marks, which do the same.
+fn pure(instruction: &Instruction, leaves: &[bool]) -> bool {
+    match *instruction {
+        Instruction::Call { record, .. } => {
+            leaves.get(record.to_usize()) == Some(&true)
+        }
+        _ => matches!(
+            instruction,
+            Instruction::Label(_)
+                | Instruction::Jump(_)
+                | Instruction::Branch { .. }
+                | Instruction::Switch { .. }
+                | Instruction::Return(_)
+                | Instruction::Const { .. }
+                | Instruction::Move { .. }
+                | Instruction::Select { .. }
+                | Instruction::Unary { .. }
+                | Instruction::Binary { .. }
+                | Instruction::Compare { .. }
+                | Instruction::Convert { .. }
         ),
-        false => ("%pe0", String::new(), String::new()),
-    };
-    let exponent = if special { "%pE" } else { "%pEn" };
-    format!(
-        "  %pa = call float @llvm.fabs.f32(float {x})\n  \
-         %pd = fpext float %pa to double\n  \
-         %pb = bitcast double %pd to i64\n  \
-         %ps = sub i64 %pb, {half}\n  \
-         %pk = ashr i64 %ps, 52\n  \
-         %ph = shl i64 %pk, 52\n  \
-         %pmb = sub i64 %pb, %ph\n  \
-         %pm = bitcast i64 %pmb to double\n  \
-         %pt = fadd double %pm, -1.0\n{logarithm}  \
-         %pkf = sitofp i64 %pk to double\n  \
-         %p0 = fcmp oeq float %pa, 0.0\n  \
-         %pe0 = select i1 %p0, double 0xFFF0000000000000, \
-         double %pkf\n{infinity}  \
-         %pl2 = call double @llvm.fma.f64(double %pt, double {q}, \
-         double {e})\n  \
-         %py = fpext float {y} to double\n  \
-         %pE0 = fmul double %py, %pl2\n  \
-         %pEo = fcmp ord double %pE0, 0.0\n  \
-         %pEn = select i1 %pEo, double %pE0, double 0.0\n{bounds}  \
-         %pn0 = fadd double {exponent}, {shift}\n  \
-         %pn = fsub double %pn0, {shift}\n  \
-         %pg = fsub double {exponent}, %pn\n{power}  \
-         %pnb = bitcast double %pn0 to i64\n  \
-         %pns = shl i64 %pnb, 52\n  \
-         %pnc = add i64 %pns, {one}\n  \
-         %psc = bitcast i64 %pnc to double\n  \
-         %pgs = fmul double %pg, %psc\n  \
-         %pzd = call double @llvm.fma.f64(double {p}, double %pgs, \
-         double %psc)\n  \
-         %pz = fptrunc double %pzd to float\n"
-    )
-}
-
-/// Answers the lines that sum the binary64 `series` at `x` from its lowest
-/// power on by the scheme of Estrin, each pair of terms first, then each pair
-/// of pairs over the square of `x` and upward, every value named after
-/// `name`, and the name of the sum.
-fn estrin(name: &str, x: &str, series: &[f64]) -> (String, String) {
-    let mut terms: Vec<_> = series.iter().copied().map(self::hex).collect();
-    let (mut text, mut power, mut level) = (String::new(), x.to_string(), 0);
-    while terms.len() > 1 {
-        let mut sums = Vec::new();
-        for (i, pair) in terms.chunks(2).enumerate() {
-            let [low, high] = pair else {
-                sums.push(pair[0].clone());
-                continue;
-            };
-            let sum = format!("%{name}{level}.{i}");
-            text += &format!(
-                "  {sum} = call double @llvm.fma.f64(double {high}, \
-                 double {power}, double {low})\n"
-            );
-            sums.push(sum);
-        }
-        if sums.len() > 1 {
-            let square = format!("%{name}{level}.s");
-            text += &format!("  {square} = fmul double {power}, {power}\n");
-            power = square;
-        }
-        (terms, level) = (sums, level + 1);
     }
-    (text, terms.swap_remove(0))
-}
-
-/// Answers the function of the special arguments of the binary32 power,
-/// `@p`: [`self::exponent`] with infinity and the bounds of `E`, the sign of
-/// the answer flipped for a base whose sign bit stands and a whole odd
-/// exponent, and NaN for a finite base below zero and an exponent with a
-/// fraction, and for a NaN argument but an exponent of zero and a base of
-/// one, with the variants [`self::variants`] writes into `used`; the
-/// function keeps the general registers of its callers.
-fn special(used: &mut BTreeSet<String>) -> String {
-    let nan = self::hex(f32::NAN);
-    format!(
-        "define internal preserve_mostcc float @p(float %x, float %y) #3 \
-         {{\n{}  \
-         %tw = call float @llvm.trunc.f32(float %y)\n  \
-         %ty = fmul float %y, 0.5\n  \
-         %th = call float @llvm.trunc.f32(float %ty)\n  \
-         %whole = fcmp oeq float %tw, %y\n  \
-         %half = fcmp one float %th, %ty\n  \
-         %odd = and i1 %whole, %half\n  \
-         %xb = bitcast float %x to i32\n  \
-         %sign = icmp slt i32 %xb, 0\n  \
-         %flip = and i1 %sign, %odd\n  \
-         %zn = fneg float %pz\n  \
-         %z1 = select i1 %flip, float %zn, float %pz\n  \
-         %below = fcmp olt float %x, 0.0\n  \
-         %finite = fcmp ogt float %x, 0xFFF0000000000000\n  \
-         %part = fcmp une float %tw, %y\n  \
-         %g1 = and i1 %below, %finite\n  \
-         %g2 = and i1 %g1, %part\n  \
-         %g3 = fcmp uno float %x, %y\n  \
-         %g4 = fcmp une float %y, 0.0\n  \
-         %g5 = fcmp une float %x, 1.0\n  \
-         %g6 = and i1 %g3, %g4\n  \
-         %g7 = and i1 %g6, %g5\n  \
-         %g8 = or i1 %g2, %g7\n  \
-         %z = select i1 %g8, float {nan}, float %z1\n  \
-         ret float %z\n}}\n{}",
-        self::exponent("%x", "%y", true),
-        self::variants("p", 2, used),
-    )
 }
 
 /// Answers the float `2^k`, negated where `negative` holds, in the hexadecimal
