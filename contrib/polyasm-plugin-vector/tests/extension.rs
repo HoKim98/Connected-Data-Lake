@@ -277,7 +277,8 @@ macro_rules! check {
 }
 
 check! {
-    others: I8x16Shuffle, I8x16Swizzle, V128Bitselect, MapF32, MapF64, ZipF32,
+    others: I8x16Shuffle, I8x16Swizzle, V128Bitselect, F32x16Fma, F64x8Fma,
+        MapF32, MapF64, ZipF32,
         ZipF64, ReduceF32, ReduceF64, GatherU32, GatherSumU32;
     splat I8x16Splat = i8x16_splat Simd::splat;
     splat I16x8Splat = i16x8_splat Simd::splat;
@@ -556,6 +557,14 @@ check! {
     binary F64x2Add = f64x2_add |a: f64x2, b| a + b;
     binary F64x2Sub = f64x2_sub |a: f64x2, b| a - b;
     binary F64x2Mul = f64x2_mul |a: f64x2, b| a * b;
+    binary F32x16Add = f32x16_add |a: f32x16, b| a + b;
+    binary F32x16Mul = f32x16_mul |a: f32x16, b| a * b;
+    binary F64x8Add = f64x8_add |a: f64x8, b| a + b;
+    binary F64x8Mul = f64x8_mul |a: f64x8, b| a * b;
+    binary I32x16Add = i32x16_add |a: i32x16, b| a + b;
+    binary I32x16Mul = i32x16_mul |a: i32x16, b| a * b;
+    binary I64x8Add = i64x8_add |a: i64x8, b| a + b;
+    binary I64x8Mul = i64x8_mul |a: i64x8, b| a * b;
     binary F64x2Div = f64x2_div |a: f64x2, b| a / b;
     binary F64x2Min = f64x2_min |a: f64x2, b| self::lanes(a, b, f64::minimum);
     binary F64x2Max = f64x2_max |a: f64x2, b| self::lanes(a, b, f64::maximum);
@@ -738,4 +747,29 @@ fn test_vector_gather_sum() {
     assert_eq!(__gather_sum_u32(7, &from, &indices), sum);
     assert_eq!(__gather_sum_u32(7, &from, &[]), 7);
     assert_eq!("gather_sum_u32".parse(), Ok(Name::GatherSumU32));
+}
+
+#[test]
+fn test_vector_fma() {
+    use ::polyasm_plugin_vector::{__f32x16_fma, __f64x8_fma};
+    for (one, other) in self::seeds() {
+        let (a, b, c): ([f32; 16], [f32; 16], [f32; 16]) =
+            (sample(one), sample(other), sample(one + other));
+        let fused = f32x16::from_array(a)
+            .mul_add(f32x16::from_array(b), f32x16::from_array(c));
+        let answer = __f32x16_fma(a, b, c);
+        for (x, y) in answer.into_iter().zip(fused.to_array()) {
+            assert!(x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()));
+        }
+        let (a, b, c): ([f64; 8], [f64; 8], [f64; 8]) =
+            (sample(one), sample(other), sample(one + other));
+        let fused = f64x8::from_array(a)
+            .mul_add(f64x8::from_array(b), f64x8::from_array(c));
+        let answer = __f64x8_fma(a, b, c);
+        for (x, y) in answer.into_iter().zip(fused.to_array()) {
+            assert!(x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()));
+        }
+    }
+    assert_eq!("f32x16_fma".parse(), Ok(Name::F32x16Fma));
+    assert_eq!("f64x8_fma".parse(), Ok(Name::F64x8Fma));
 }

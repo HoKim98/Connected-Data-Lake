@@ -47,14 +47,25 @@ pub(crate) enum Function {
 
 impl Function {
     /// Answers the function `extension` names, where the host machine
-    /// accelerates its set.
+    /// accelerates its set and the function: the integer sums of the matrix
+    /// set and the map of binary32 elements of the vector set run their
+    /// fallbacks, joining every caller.
     pub(crate) fn of(extension: &Extension) -> Option<Self> {
+        use matrix::Name::{SumI32, SumI64};
         let Extension { namespace, name } = extension;
         match namespace.as_str() {
             math::consts::NAMESPACE => name.parse().ok().map(Self::Math),
-            matrix::consts::NAMESPACE => name.parse().ok().map(Self::Matrix),
+            matrix::consts::NAMESPACE => name
+                .parse()
+                .ok()
+                .filter(|it| !matches!(it, SumI32 | SumI64))
+                .map(Self::Matrix),
             cipher::consts::NAMESPACE => name.parse().ok().map(Self::Cipher),
-            vector::consts::NAMESPACE => name.parse().ok().map(Self::Vector),
+            vector::consts::NAMESPACE => name
+                .parse()
+                .ok()
+                .filter(|&it| it != vector::Name::MapF32)
+                .map(Self::Vector),
             memory::consts::NAMESPACE => name.parse().ok().map(Self::Memory),
             _ => None,
         }
@@ -384,6 +395,16 @@ vector! {
     F64x2Add = f64x2_add: run2;
     F64x2Sub = f64x2_sub: run2;
     F64x2Mul = f64x2_mul: run2;
+    F32x16Add = f32x16_add: run2;
+    F32x16Mul = f32x16_mul: run2;
+    F64x8Add = f64x8_add: run2;
+    F64x8Mul = f64x8_mul: run2;
+    I32x16Add = i32x16_add: run2;
+    I32x16Mul = i32x16_mul: run2;
+    I64x8Add = i64x8_add: run2;
+    I64x8Mul = i64x8_mul: run2;
+    F32x16Fma = f32x16_fma: run3;
+    F64x8Fma = f64x8_fma: run3;
     F64x2Div = f64x2_div: run2;
     F64x2Min = f64x2_min: run2;
     F64x2Max = f64x2_max: run2;

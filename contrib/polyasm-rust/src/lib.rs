@@ -71,7 +71,7 @@ use ::polytime::{
     plugin_fuel::FuelPlugin,
     plugin_loops::LoopsPlugin,
 };
-use ::rustc_abi::ExternAbi;
+use ::rustc_abi::{ExternAbi, HomogeneousAggregate};
 use ::rustc_attr_ir::{Linkage, find_attr};
 use ::rustc_codegen_llvm::LlvmCodegenBackend;
 use ::rustc_codegen_ssa::{
@@ -92,7 +92,10 @@ use ::rustc_middle::{
     },
     mir::{TerminatorKind, UnevaluatedConst},
     mono::{MonoItem, Visibility},
-    ty::{self, EarlyBinder, Instance, SymbolName, Ty, TyCtxt, TypingEnv},
+    ty::{
+        self, EarlyBinder, Instance, SymbolName, Ty, TyCtxt, TypingEnv,
+        layout::LayoutCx,
+    },
     util::Providers,
 };
 use ::rustc_session::{
@@ -101,10 +104,12 @@ use ::rustc_session::{
     output::out_filename,
 };
 use ::rustc_span::{Span, Symbol, def_id::DefId, sym};
+use ::rustc_target::callconv::{CastTarget, FnAbi, Uniform};
 use ::rustc_target::spec::{CfgAbi, MergeFunctions, Target, TargetTuple};
 
 use self::consts::{
-    ABI, IMAGES, KEPT, LANG_ITEMS, MARKERS, SUFFIX, TARGETS, UNROLLING,
+    ABI, IMAGES, KEPT, LANE, LANES, LANG_ITEMS, MARKERS, SUFFIX, TARGETS,
+    UNROLLING,
 };
 
 /// The markers of one compilation: the symbol of each body, the bits of the
@@ -331,6 +336,14 @@ fn extensions(_: &Session, providers: &mut Providers) {
 /// PolyASM target takes the queries of [`extensions`] too.
 fn queries(sess: &Session, providers: &mut Providers) {
     self::extensions(sess, providers);
+    providers.hooks.adjust_external_abi = |_, cx, abi, convention| {
+        if convention != ExternAbi::Polyasm {
+            return false;
+        }
+        abi.adjust_for_rust_abi(cx);
+        self::lanes(cx, abi);
+        true
+    };
     providers.hooks.external_inline_policy = |tcx, _, callee, _| {
         self::marker(tcx, callee).map_or(Ok(()), |_| Err(KEPT))
     };
@@ -361,6 +374,31 @@ fn queries(sess: &Session, providers: &mut Providers) {
         });
         tcx.arena.alloc_from_iter(symbols.chain(marked))
     };
+}
+
+/// Passes and answers every array of [`LANE`] lanes of [`LANES`] bytes as its
+/// lanes, the form the vector set of PolyASM takes and answers its vectors
+/// in, over the Rust ABI of each other value of an `extern "polyasm"`
+/// function, a structure of as many words among them.
+fn lanes<'tcx>(cx: &LayoutCx<'tcx>, abi: &mut FnAbi<'tcx, Ty<'tcx>>) {
+    let each = abi.args.iter_mut().chain(::std::iter::once(&mut abi.ret));
+    for arg in each {
+        let (layout, bytes) = (arg.layout, arg.layout.size.bytes());
+        let array = matches!(layout.ty.kind(), ty::Array(..));
+        if arg.is_ignore() || !array || !LANES.contains(&bytes) {
+            continue;
+        }
+        let Ok(HomogeneousAggregate::Homogeneous(unit)) =
+            layout.homogeneous_aggregate(cx)
+        else {
+            continue;
+        };
+        if LANE.contains(&unit.size.bytes()) {
+            let mut lanes = CastTarget::pair(unit, unit);
+            lanes.rest = Uniform::new(unit, layout.size - unit.size);
+            arg.cast_to(lanes);
+        }
+    }
 }
 
 /// Answers `target_arch = "polyasm"` on a PolyASM target.

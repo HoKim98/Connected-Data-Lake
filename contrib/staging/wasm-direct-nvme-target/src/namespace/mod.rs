@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{collections::VecDeque, vec::Vec};
 
 use wasm_direct_core::{
     builtins,
@@ -10,8 +10,8 @@ use wasm_direct_core::{
     fd::{AsRawFd, OwnedFd, RawFd},
     fs::FileOptions,
     future::{LocalJoinHandle, spawn_local},
-    futures::future::FusedFuture,
-    path::Path,
+    futures::{FutureExt, future::FusedFuture},
+    path::{Path, PathBuf},
     primitive::{SplitPrimitive, U64Primitive, UnsignedPrimitive},
     result::Result,
     sys::device::nvme::{
@@ -21,9 +21,10 @@ use wasm_direct_core::{
 };
 
 use self::consts::{
-    BLOCKS, CAPACITY_AT, CNS, DATA_SIZE_AT, FORMAT_AT, GUID_AT, IDENTIFY,
-    INTERNAL, INVALID_FIELD, INVALID_OPCODE, LENGTH, NAMESPACE, RANGE, SHIFT,
-    SIZE_AT, STREAM, SUCCESS, USED_AT, WRITEBACK,
+    AHEAD, BLOCKS, CAPACITY_AT, CNS, DATA_SIZE_AT, FORMAT_AT, GUID_AT,
+    IDENTIFY, INTERNAL, INVALID_FIELD, INVALID_OPCODE, LENGTH, NAMESPACE, PART,
+    RANGE, RUNS, SHIFT, SINK, SIZE_AT, STREAM, SUCCESS, USED_AT, WORKS,
+    WRITEBACK,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -42,16 +43,23 @@ use self::consts::{
 /// here, and a Write hands its in-capsule data to one eDMA write. A run of
 /// Writes starts the writeback of the device through one fsync work of its
 /// own each time `WRITEBACK` bytes pass, so the disk writes the run while its
-/// next Writes arrive and the Flush waits only for its last bytes. It holds
-/// no timer or poll, so a namespace at rest spends zero CPU.
+/// next Writes arrive and the Flush waits only for its last bytes. A Read of
+/// more than one logical block starts the read ahead of the `AHEAD` bytes
+/// behind it through splice works of its own from the device to the sink,
+/// up to `WORKS` in flight, so the device reads the next Reads of a run into
+/// its page cache while this one moves. It holds no timer or poll, so a
+/// namespace at rest spends zero CPU.
 ///
 /// Each logical block holds 4096 bytes, the page the block layer of a kernel
 /// moves, and the Identify Namespace data structure names the 128 bits of the
 /// identity of the namespace as its NGUID.
 pub struct Namespace {
     device: OwnedFd,
+    sink: OwnedFd,
     blocks: u64,
     id: u128,
+    ahead: VecDeque<LocalJoinHandle<Result<u64>>>,
+    until: VecDeque<u64>,
     writeback: Option<LocalJoinHandle<Result<()>>>,
     written: u64,
 }
@@ -68,10 +76,16 @@ impl Namespace {
         }
         let options = FileOptions::default().read_write();
         let device = builtins::fs::open_file(path, options).await?;
+        let options = FileOptions::default().write_only();
+        let sink = PathBuf::try_from(SINK)?;
+        let sink = builtins::fs::open_file(&sink, options).await?;
         Ok(Self {
             device,
+            sink,
             blocks,
             id,
+            ahead: VecDeque::new(),
+            until: VecDeque::new(),
             writeback: None,
             written: 0,
         })
@@ -111,24 +125,80 @@ impl Namespace {
     /// over more than one logical block inside the namespace, with its
     /// completion entry, so the caller moves those blocks from the page
     /// cache of the device to its socket through the eDMA splice
-    /// `copy_piped` of wasm-direct-core with zero copies of its own; every
-    /// other command, a Read of one logical block among them, answers
-    /// `None` and goes to `answer`.
+    /// `copy_piped` of wasm-direct-core with zero copies of its own, after
+    /// it starts the read ahead of the bytes behind them; every other
+    /// command, a Read of one logical block among them, answers `None` and
+    /// goes to `answer`.
     pub fn splice(
-        &self,
+        &mut self,
         entry: &Entry,
     ) -> Option<(RawFd, i64, u64, Completion)> {
         if !matches!(entry.opcode, NvmeCommandOpcode::Read) {
             return None;
         }
         let (offset, bytes) = self.range(entry)?;
+        if bytes >> SHIFT == 1 {
+            return None;
+        }
         let done = Completion {
             cid: entry.cid,
             status: SUCCESS,
             ..Completion::default()
         };
         let fd = self.device.as_raw_fd();
-        (bytes >> SHIFT > 1).then_some((fd, offset.to_signed(), bytes, done))
+        self.read_ahead(fd, offset, offset + bytes);
+        Some((fd, offset.to_signed(), bytes, done))
+    }
+
+    /// Starts the read ahead of the `AHEAD` bytes from `end`, the end of a
+    /// Read from `offset`, inside the namespace and past the bytes the read
+    /// ahead of its run covers when that Read starts inside them, each of the
+    /// last `RUNS` runs of Reads with a mark of its own: eDMA splices
+    /// `copy_piped` of wasm-direct-core of `PART` bytes each from the device
+    /// to the sink spawned beside the commands that follow, up to `WORKS` in
+    /// flight, so the device reads those blocks into its page cache side by
+    /// side while the Read moves and the next Read of the run splices them
+    /// from there. With `WORKS` read aheads still running the Read starts
+    /// none, and a read ahead that answered an error leaves one warn line,
+    /// since the Read itself moves its blocks either way.
+    fn read_ahead(&mut self, fd: RawFd, offset: u64, end: u64) {
+        let last = end.saturating_add(AHEAD).min(self.blocks << SHIFT);
+        let run = self
+            .until
+            .iter()
+            .position(|until| (offset..last).contains(until));
+        let mut start = match run.and_then(|run| self.until.remove(run)) {
+            Some(until) => until.max(end),
+            None => end,
+        };
+        self.ahead.retain_mut(|ahead| {
+            if !ahead.is_terminated() {
+                return true;
+            }
+            if let Some(Err(error)) = ahead.now_or_never() {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to read ahead on a namespace: {error}"
+                );
+            }
+            false
+        });
+        let sink = self.sink.as_raw_fd();
+        while self.ahead.len() < WORKS && start < last {
+            let count = (last - start).min(PART);
+            let work = builtins::pipe::copy_piped(
+                fd,
+                start.to_signed(),
+                sink,
+                STREAM,
+                count,
+            );
+            self.ahead.push_back(spawn_local(work));
+            start += count;
+        }
+        self.until.push_back(start);
+        if self.until.len() > RUNS {
+            self.until.pop_front();
+        }
     }
 
     /// Answers the Write `entry` whose `count` bytes of in-capsule data wait
@@ -180,11 +250,16 @@ impl Namespace {
         })
     }
 
-    /// Closes the device through the eDMA close, after the writeback work
-    /// of the last run of Writes.
+    /// Closes the device and the sink through the eDMA close, after the
+    /// writeback work of the last run of Writes and every read ahead.
     pub async fn close(mut self) -> Result<()> {
         let settled = self.settle().await;
-        settled.and(self.device.close().await)
+        let mut ahead = Ok(());
+        for work in self.ahead.drain(..) {
+            ahead = ahead.and(work.await.map(drop));
+        }
+        let device = self.device.close().await;
+        settled.and(ahead).and(device).and(self.sink.close().await)
     }
 
     /// Awaits the writeback work the last run of Writes started, so its

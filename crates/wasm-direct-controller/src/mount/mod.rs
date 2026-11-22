@@ -793,11 +793,11 @@ cfg_select! {
         use wasm_direct_nvme_target::{namespace::Namespace, tcp::Target};
 
         use self::consts::{
-            ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DELETE,
-            DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, INSTANCE, INTERNAL,
-            LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE, NODES, NQN,
-            PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH, STATUS, TARGET,
-            THREADS, UID, UNHELD, USERS, WRITE,
+            ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
+            DELETE, DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, INSTANCE,
+            INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
+            NODES, NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
+            STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
         };
 
         /// One command of a block drive on its pipe2 queue: the buffer of
@@ -1139,42 +1139,92 @@ cfg_select! {
                 closed.await.and(ended)
             }
 
+            // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+            // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+            // 최대한 낼 수 있어야 하며"
             /// Carries each command of `asks`, the pipe2 queue of a block
             /// drive, over `link` to the namespace of its disk and hands the
             /// buffer of the command, its head extended by the answer, its
             /// data and completion entry, to the pipe the command names,
-            /// until the queue closes; a Read that names the connection of
-            /// the host takes its answer through `Link::forward`, which moves
-            /// the head and the bytes of the answer to that connection inside
-            /// the kernel, and its buffer takes the completion entry; a Write
-            /// that names it goes through `Link::splice`, which moves the
-            /// rest of its data from that connection to the link inside the
-            /// kernel behind its head and the bytes of its buffer, which leave
-            /// together from the room in front of the capsule.
+            /// until the queue closes: `carry` sends each command as it
+            /// comes and puts it on a pipe2 queue of the commands in flight,
+            /// and `answers` takes the answers of the link in that order, as
+            /// the namespace of the disk answers each command in its order,
+            /// so the commands of every connection of the host stand on the
+            /// link together.
             async fn relay(link: &Link, asks: &TypedRx<Ask>) -> Result<()> {
+                let Pipe2 { rx, tx } = pipe::pipe2(QUEUE).await?;
+                let ended = {
+                    let carried = pin!(Self::carry(link, asks, &tx));
+                    let answered = pin!(Self::answers(link, &rx));
+                    match select(carried, answered).await {
+                        Either::Left((carried, _)) => carried,
+                        Either::Right((answered, _)) => answered,
+                    }
+                };
+                rx.close().await.and(tx.close().await).and(ended)
+            }
+
+            /// Sends each command of `asks` over `link` and puts it on
+            /// `flight`, the queue of the commands in flight; a command whose
+            /// send fails takes that fault on the pipe it names. A Write
+            /// that names the connection of the host goes through
+            /// `Link::splice`, which moves the rest of its data from that
+            /// connection to the link inside the kernel behind its head and
+            /// the bytes of its buffer, which leave together from the room
+            /// in front of the capsule.
+            async fn carry(
+                link: &Link,
+                asks: &TypedRx<Ask>,
+                flight: &TypedTx<Ask>,
+            ) -> Result<()> {
                 loop {
                     let (mut buffer, start, reply, into) = asks.next().await?;
-                    let asked = async {
-                        match into {
-                            Some((from, count @ 1..)) => {
-                                let room = &mut buffer;
-                                link.splice(room, start, from, count).await?
-                            }
-                            _ => {
-                                let message =
-                                    buffer.get(start..).unwrap_or_default();
-                                link.send(message).await?
-                            }
+                    let sent = match into {
+                        Some((from, count @ 1..)) => {
+                            let room = &mut buffer;
+                            link.splice(room, start, from, count).await
                         }
-                        buffer.truncate(start);
-                        match into {
-                            Some((into, 0)) => {
-                                link.forward(into, &mut buffer).await
-                            }
-                            _ => link.receive(&mut buffer).await,
+                        _ => {
+                            let message =
+                                buffer.get(start..).unwrap_or_default();
+                            link.send(message).await
                         }
                     };
-                    let asked = asked.await;
+                    match sent {
+                        Ok(()) => {
+                            flight.send((buffer, start, reply, into)).await?
+                        }
+                        Err(error) => reply.send(Err(error)).await?,
+                    }
+                }
+            }
+
+            /// Takes the answer of each command of `flight`, the queue of the
+            /// commands in flight, from `link` and hands the buffer of the
+            /// command, its head extended by the answer, to the pipe the
+            /// command names; a Read that names the connection of the host
+            /// takes its answer through `Link::forward`, which moves the head
+            /// and as many bytes of the answer as that head names to that
+            /// connection inside the kernel, and its buffer takes the rest of
+            /// the bytes and the completion entry.
+            async fn answers(link: &Link, flight: &TypedRx<Ask>) -> Result<()> {
+                loop {
+                    let (mut buffer, start, reply, into) =
+                        flight.next().await?;
+                    buffer.truncate(start);
+                    let asked = match into {
+                        Some((into, 0)) => {
+                            let [at, end] = DATA_LENGTH;
+                            let most = buffer
+                                .get(at..end)
+                                .and_then(|bytes| bytes.try_into().ok())
+                                .map(u32::from_le_bytes);
+                            let most = u64::from(most.unwrap_or(u32::MAX));
+                            link.forward(into, &mut buffer, most).await
+                        }
+                        _ => link.receive(&mut buffer).await,
+                    };
                     reply.send(asked.map(|()| buffer)).await?;
                 }
             }

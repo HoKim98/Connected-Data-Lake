@@ -215,15 +215,16 @@ impl Link {
     // 최대한 낼 수 있어야 하며"
     /// Takes the next message as `receive` does, and when it carries bytes
     /// ahead of its completion entry, sends the bytes `answer` holds and
-    /// then those bytes to `into` through the eDMA send and the eDMA splice
-    /// `copy_piped` of wasm-direct-core, so they pass from the socket of the
-    /// link to `into` inside the kernel, and appends only the completion
-    /// entry to `answer`; an end of the link inside those bytes answers
-    /// `ConnectionAborted`.
+    /// then at most `most` of those bytes to `into` through the eDMA send
+    /// and the eDMA splice `copy_piped` of wasm-direct-core, so they pass
+    /// from the socket of the link to `into` inside the kernel, and appends
+    /// only the rest of those bytes and the completion entry to `answer`;
+    /// an end of the link inside those bytes answers `ConnectionAborted`.
     pub async fn forward(
         &self,
         into: RawFd,
         answer: &mut Vec<u8>,
+        most: u64,
     ) -> Result<()> {
         let length = self.head().await?;
         let count = length.saturating_sub(ENTRY);
@@ -231,13 +232,13 @@ impl Link {
             return self.payload(answer, length).await;
         }
         builtins::socket::send_exact(&answer[..], into).await?;
-        let (fd, count) = (self.socket.as_raw_fd(), count.to_u64());
+        let (fd, count) = (self.socket.as_raw_fd(), count.to_u64().min(most));
         let spliced =
             builtins::pipe::copy_piped(fd, STREAM, into, STREAM, count).await?;
         if spliced != count {
             bail!(ConnectionAborted, "a message of {length} bytes ended");
         }
-        self.payload(answer, ENTRY).await
+        self.payload(answer, length - count.to_usize_or_max()).await
     }
 
     /// Reads the head of the next frame, a final binary one, and answers the

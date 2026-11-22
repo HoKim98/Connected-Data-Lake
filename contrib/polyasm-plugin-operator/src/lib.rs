@@ -166,8 +166,40 @@ operator! {
 }
 
 /// Writes `each` of the elements of `operands` at `i` into element `i` of
-/// `y`, for `count` elements at `strides`.
+/// `y`, for `count` elements at `strides`: one element at any strides and up
+/// to [`consts::SHORT`] dense or repeated elements in place, in the caller its
+/// fallback joins, and every other walk in [`self::apart`].
 fn each<T: Copy>(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[T]; 3],
+    y: &mut [T],
+    each: impl Fn(T, T, T) -> T,
+) {
+    match (strides, count) {
+        (_, 0 | 1) | ([1, 1, 1, 1] | [1, 0, 0, 1], ..=consts::SHORT) => {
+            self::walk(count, strides, operands, y, each);
+        }
+        _ => self::apart(count, strides, operands, y, each),
+    }
+}
+
+/// Writes the walk of [`self::each`] in a function of its own.
+#[inline(never)]
+fn apart<T: Copy>(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[T]; 3],
+    y: &mut [T],
+    each: impl Fn(T, T, T) -> T,
+) {
+    self::walk(count, strides, operands, y, each);
+}
+
+/// Writes `each` of the elements of `operands` at `i` into element `i` of
+/// `y`, for `count` elements at `strides`.
+#[inline(always)]
+fn walk<T: Copy>(
     count: usize,
     strides: [usize; 4],
     operands: [&[T]; 3],

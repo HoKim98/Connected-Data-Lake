@@ -95,12 +95,14 @@ cfg_select! {
         pub(super) const ASKS: i32 = 1;
 
         /// The Fabrics options of each block drive beside its address, port
-        /// and Subsystem NQN: one I/O queue and a keep alive of zero, so the
-        /// NVMe host of Linux sends zero commands at rest, and a reconnect
-        /// delay of one second, so after the hand the host reaches the
-        /// target of the release that follows within a second.
+        /// and Subsystem NQN: two I/O queues, whose commands stand on the link
+        /// of the drive together while the host leaves the other CPUs to the
+        /// target, a keep alive of zero, so the NVMe host of Linux sends zero
+        /// commands at rest, and a reconnect delay of one second, so after the
+        /// hand the host reaches the target of the release that follows within
+        /// a second.
         pub(super) const ATTACH: &str =
-            "transport=tcp,nr_io_queues=1,keep_alive_tmo=0,reconnect_delay=1";
+            "transport=tcp,nr_io_queues=2,keep_alive_tmo=0,reconnect_delay=1";
 
         /// The bits a number of logical blocks shifts by to its bytes: the
         /// 4,096 bytes of the one LBA Format of the namespace of each disk.
@@ -113,6 +115,11 @@ cfg_select! {
 
         /// The name of a directory itself (path_resolution(7)).
         pub(super) const CURRENT: &str = ".";
+
+        /// The bytes of the Data Length (DATAL) of the header of a C2HData
+        /// PDU (NVM Express TCP Transport Specification, clause 3.6.2.8):
+        /// the bytes of the answer of a Read that its PDU carries.
+        pub(super) const DATA_LENGTH: [usize; 2] = [16, 20];
 
         /// The write of `delete_controller` that ends an NVMe controller of
         /// the host.

@@ -21,11 +21,11 @@ use self::consts::{
     ADMIN, BACKLOG, BLOCK_SHIFT, C2H, C2H_HEADER, CAPABILITIES,
     CAPABILITIES_AT, CAPSULE, CNS, CONFIGURATION_AT, CONNECT, CONNECT_INVALID,
     CONTROLLER, CONTROLLER_BYTES, CONTROLLER_CNS, CONTROLLER_DWORDS,
-    CONTROLLER_TEXT, CONTROLLER_WORDS, DESCRIPTORS, ENABLE, FABRICS, HEADER,
-    IC, IC_BYTES, IDENTIFY, INVALID_FIELD, INVALID_NAMESPACE, INVALID_OPCODE,
-    IO, LAST, LIST, LOGICAL_BLOCKS, MAX_DATA, NAMESPACE, NAMESPACE_CNS, NQN,
-    OFFSET_AT, PROPERTY, QUEUES, READ, SEQUENCE, SHUTDOWN, STATUS_AT, SUCCESS,
-    TRANSFER, VERSION, VERSION_AT, WRITE,
+    CONTROLLER_TEXT, CONTROLLER_WORDS, DESCRIPTORS, ENABLE, FABRICS, FIRST,
+    HEADER, IC, IC_BYTES, IDENTIFY, INVALID_FIELD, INVALID_NAMESPACE,
+    INVALID_OPCODE, IO, LAST, LIST, LOGICAL_BLOCKS, MAX_DATA, NAMESPACE,
+    NAMESPACE_CNS, NQN, OFFSET_AT, PROPERTY, QUEUES, READ, SEQUENCE, SHUTDOWN,
+    STATUS_AT, SUCCESS, TRANSFER, VERSION, VERSION_AT, WRITE,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -52,13 +52,16 @@ use self::consts::{
 /// unanswered, since the controller raises zero events. It hands the
 /// Identify Namespace and each Read, Write and Flush, entry and in-capsule
 /// data, to the namespace the caller gives, the NVMe-over-WebSocket message
-/// of a command, and sends the data and the completion entry it answers. A
-/// write of up to the Maximum Data Transfer Size of 1 MiB travels inside
-/// its command capsule, so every command takes one receive of its PDU and
-/// one send of its answer; the data of a Write that arrives after its entry
-/// stays on the connection for the namespace, which moves it inside the
-/// kernel. Each connection waits on its eDMA receive and the
-/// target on its eDMA accept, so a target at rest spends zero CPU.
+/// of a command, and sends the data and the completion entry it answers; a
+/// Read that the host splits from one read of its buffer, with a second Read
+/// of the blocks right behind it waiting whole on the connection, reaches
+/// the namespace as one Read of the blocks of both. A write of up to the
+/// Maximum Data Transfer Size of 1 MiB travels inside its command capsule, so
+/// every command takes one receive of its PDU and one send of its answer; the
+/// data of a Write that arrives after its entry stays on the connection for the
+/// namespace, which moves it inside the kernel. Each connection waits on its
+/// eDMA receive and the target on its eDMA accept, so a target at rest spends
+/// zero CPU.
 pub struct Target {
     listener: OwnedFd,
 }
@@ -163,7 +166,8 @@ impl Target {
 
 impl<S> Queue<S> {
     /// Receives each PDU of the host on `fd`, one eDMA receive on first
-    /// progress of at most the largest capsule and one of any rest it left
+    /// progress of at most the header, an entry and one logical block and
+    /// one of any rest it left
     /// besides the rest of the data of a Write the namespace takes, and
     /// sends its answer in one eDMA send,
     /// until the host closes the connection; a PDU besides an ICReq and a
@@ -201,7 +205,7 @@ impl<S> Queue<S> {
                 let read = builtins::socket::recv(
                     fd,
                     &mut answer,
-                    largest.to_u64(),
+                    FIRST.to_u64(),
                     true,
                 );
                 match read.await? {
@@ -237,7 +241,10 @@ impl<S> Queue<S> {
             match pdu[0] {
                 kind if kind == IC[0] => Self::initialize(&mut answer),
                 CAPSULE => {
-                    let held = (fd, streamed);
+                    let capsule = answer.get(room + HEADER..);
+                    let twin =
+                        self.twin(capsule.unwrap_or_default(), &mut ahead);
+                    let held = (fd, streamed, twin);
                     self.capsule(&pdu, held, namespace, &mut answer).await?
                 }
                 kind => bail!(InvalidData, "a PDU of type {kind}"),
@@ -270,11 +277,16 @@ impl<S> Queue<S> {
     /// holds it. Data at an offset other than right behind the entry, the
     /// Controller PDU Data Alignment of zero, answers `InvalidData`. The
     /// connection `fd` goes to `io` beside whether the rest of the data of
-    /// the command waits on it.
+    /// the command waits on it. A Read with the `twin` the host split from
+    /// it goes to `io` as one Read of the blocks of both, whose entry takes
+    /// the place of the entry of the Read in `answer`, the bytes of the
+    /// twin answer in a C2HData PDU of its own behind the bytes of the Read,
+    /// and the completion entry answers both commands, each under its own
+    /// identifier and submission queue head.
     async fn capsule<N>(
         &mut self,
         pdu: &[u8],
-        fd: (RawFd, bool),
+        (fd, streamed, twin): (RawFd, bool, Option<Entry>),
         namespace: &N,
         answer: &mut Vec<u8>,
     ) -> Result<()>
@@ -289,7 +301,7 @@ impl<S> Queue<S> {
     {
         let header = usize::from(C2H_HEADER[0]);
         let capsule = answer.get(header..).unwrap_or_default();
-        let Ok((entry, data)) = Entry::read_from_prefix(capsule) else {
+        let Ok((mut entry, data)) = Entry::read_from_prefix(capsule) else {
             bail!(InvalidData, "a capsule of {} bytes", capsule.len());
         };
         let offset = usize::from(pdu[OFFSET_AT]);
@@ -298,6 +310,9 @@ impl<S> Queue<S> {
         {
             bail!(InvalidData, "a capsule of data offset {offset}");
         }
+        let more = twin
+            .as_ref()
+            .map_or(0, |twin| (twin.cdw12 & LOGICAL_BLOCKS).saturating_add(1));
         let completion = match self.id {
             None => {
                 let completion = self.connect(&entry, data);
@@ -306,26 +321,67 @@ impl<S> Queue<S> {
             }
             Some(0) => self.admin(&entry, header, namespace, answer).await,
             Some(_) => {
-                Some(self.io(&entry, header, fd, namespace, answer).await)
+                entry.cdw12 = entry.cdw12.saturating_add(more);
+                let bytes = header..header + size_of::<Entry>();
+                if let Some(capsule) = answer.get_mut(bytes) {
+                    capsule.copy_from_slice(entry.as_bytes());
+                }
+                let held = (fd, streamed, more);
+                Some(self.io(&entry, header, held, namespace, answer).await)
             }
         };
         let Some(mut completion) = completion else {
             answer.clear();
             return Ok(());
         };
+        let cid = twin.as_ref().map_or(entry.cid, |twin| twin.cid);
         match u32::try_from(answer.len() - header) {
             Ok(0) => answer.clear(),
-            Ok(count) => Self::data_header(answer, entry.cid, count),
+            Ok(count) => Self::data_header(answer, cid, count),
             Err(_) => bail!(InvalidData, "an answer of {} bytes", answer.len()),
         }
-        completion.cid = entry.cid;
         completion.sqid = self.id.unwrap_or_default();
-        completion.sqhead = self.advance();
         let length = u32::from(C2H_HEADER[1]);
-        answer.extend_from_slice(&[C2H[1], 0, C2H_HEADER[1], 0]);
-        answer.extend_from_slice(&length.to_le_bytes());
-        answer.extend_from_slice(completion.as_bytes());
+        let cids = [Some(entry.cid), twin.map(|twin| twin.cid)];
+        for cid in cids.into_iter().flatten() {
+            completion.cid = cid;
+            completion.sqhead = self.advance();
+            answer.extend_from_slice(&[C2H[1], 0, C2H_HEADER[1], 0]);
+            answer.extend_from_slice(&length.to_le_bytes());
+            answer.extend_from_slice(completion.as_bytes());
+        }
         Ok(())
+    }
+
+    /// Takes from `ahead` the CapsuleCmd right behind the capsule `capsule`
+    /// when the host split one read of its buffer into the two of them: a
+    /// Read of more than one logical block on an I/O queue, then, whole in
+    /// `ahead` with zero data, a Read of the same namespace and flags from
+    /// the logical block right behind it, both within the Maximum Data
+    /// Transfer Size, so the namespace serves the two as one Read.
+    fn twin(&self, capsule: &[u8], ahead: &mut Vec<u8>) -> Option<Entry> {
+        let whole = HEADER + size_of::<Entry>();
+        let (entry, _) = Entry::read_from_prefix(capsule).ok()?;
+        let pdu = ahead.get(..whole)?;
+        let (next, _) = Entry::read_from_prefix(&pdu[HEADER..]).ok()?;
+        let length = u32::from_le_bytes([pdu[4], pdu[5], pdu[6], pdu[7]]);
+        let blocks = entry.cdw12 & LOGICAL_BLOCKS;
+        let more = next.cdw12 & LOGICAL_BLOCKS;
+        let first = u64::from(entry.cdw11) << 32 | u64::from(entry.cdw10);
+        let start = u64::from(next.cdw11) << 32 | u64::from(next.cdw10);
+        let paired = self.id.is_some_and(|id| id != 0)
+            && pdu[0] == CAPSULE
+            && length.to_usize() == whole
+            && [entry.opcode.bits(), next.opcode.bits()] == [READ; 2]
+            && [entry.nsid, next.nsid] == [NAMESPACE; 2]
+            && blocks != 0
+            && entry.cdw12 & !LOGICAL_BLOCKS == next.cdw12 & !LOGICAL_BLOCKS
+            && first.checked_add(u64::from(blocks) + 1) == Some(start)
+            && (blocks + more + 2) << BLOCK_SHIFT <= TRANSFER;
+        paired.then(|| {
+            ahead.drain(..whole);
+            next
+        })
     }
 
     /// Answers whether the CapsuleCmd of the common header `pdu` and the
@@ -467,11 +523,13 @@ impl<S> Queue<S> {
     /// in front of `at`, so its bytes pass to the connection inside the
     /// kernel, and a Read of one logical block answers its bytes in place; a
     /// Write whose rest of data waits on `fd` hands `fd` to `namespace` too.
+    /// The header of a Read names its blocks less the `more` blocks of the
+    /// twin it carries, whose bytes the namespace answers in place.
     async fn io<N>(
         &mut self,
         entry: &Entry,
         at: usize,
-        (fd, streamed): (RawFd, bool),
+        (fd, streamed, more): (RawFd, bool, u32),
         namespace: &N,
         answer: &mut Vec<u8>,
     ) -> Completion
@@ -490,7 +548,8 @@ impl<S> Queue<S> {
             _ if entry.nsid != NAMESPACE => INVALID_NAMESPACE,
             READ if entry.cdw12 & LOGICAL_BLOCKS != 0 => {
                 let blocks = (entry.cdw12 & LOGICAL_BLOCKS).saturating_add(1);
-                Self::data_header(answer, entry.cid, blocks << BLOCK_SHIFT);
+                let count = blocks.saturating_sub(more) << BLOCK_SHIFT;
+                Self::data_header(answer, entry.cid, count);
                 let into = Some(fd);
                 return namespace(&mut self.state, entry, at, answer, into)
                     .await;

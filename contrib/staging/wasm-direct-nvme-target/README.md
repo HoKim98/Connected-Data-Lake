@@ -27,7 +27,7 @@ Each mod exposes one struct:
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `Namespace::open(&path, bytes, id).await`     | opens the file or block device through the eDMA open for reads and writes, as the whole 4096-byte blocks of `bytes`, named by the 128 bits of `id` |
 | `namespace.answer(&entry, data, &mut read).await` | answers one command, its entry and in-capsule data, with its completion entry: Read through one `builtins::pipe::pread`, Write through one `builtins::pipe::pwrite`, and each time 2 MiB of Writes pass with the writeback work before ended, one more writeback work of its own (`future::spawn_local` of `builtins::fs::fsync`), so the disk writes a run of Writes while its next Writes arrive (the 256 MiB block drive write with fsync in data-pond-ubuntu at 780 MB/s against 602 MB/s without it, 1.30 times; with 2 MiB at 892 MB/s against 726 MB/s with 8 MiB and 724 MB/s with 32 MiB, by the medians of three rounds in turn), Flush through `builtins::fs::fsync` after that work, Identify Namespace in place; the bytes of a Read land straight after the bytes `read` already holds |
-| `namespace.splice(&entry)`                    | the device, byte offset, byte count and completion entry of a Read of more than one logical block inside the namespace, so the caller moves its blocks from the page cache of the device to its socket through `builtins::pipe::copy_piped` with zero copies of its own; every other command answers `None` and goes to `answer` |
+| `namespace.splice(&entry)`                    | the device, byte offset, byte count and completion entry of a Read of more than one logical block inside the namespace, after it starts the read ahead of the 4 MiB behind it, so the caller moves its blocks from the page cache of the device to its socket through `builtins::pipe::copy_piped` with zero copies of its own; every other command answers `None` and goes to `answer` |
 | `namespace.receive(&entry, fd, count).await` | answers a Write of the namespace whose `count` bytes of data still wait on the socket `fd` with its completion entry: those bytes from `fd` to the device inside the kernel through `builtins::pipe::copy_piped`, then the writeback of `answer`; any other command or count answers `None` |
 | `namespace.close().await`                     | the eDMA close of the device                                                                           |
 | `Target::bind(address).await`                 | the eDMA bind and listen of the TCP socket of the target                                               |
@@ -75,6 +75,9 @@ Supported Size that holds it place the data of every write inside its command
 capsule, so a command that arrives whole takes one eDMA receive of its PDU on
 first progress behind the room of its C2H header (the bytes of the PDUs after
 it held for the next turn, any rest of a longer PDU in one more receive), one
+receive of at most its header, its entry and one logical block, so a write of
+more than one logical block leaves the rest of its data on the connection for
+the namespace, one
 eDMA work of the namespace and one eDMA send of its C2HData and CapsuleResp
 PDUs together; that one receive raises 4 KiB direct reads of a drive to
 59 MB/s against 54 MB/s in two receives, with 1 MiB reads at 1486 MB/s
@@ -82,6 +85,25 @@ against 1549 MB/s and 1 MiB writes at 812 MB/s against 797 MB/s, the medians
 of five rounds in turn. Each queue waits on its eDMA receive
 and the target on its eDMA accept, so a target at rest spends zero CPU; a host
 connected with `keep_alive_tmo=0` sends zero commands at rest.
+
+The host splits a 1 MiB direct read of a buffer of 257 pages into a Read of
+1,044,480 bytes and a Read of the 4,096 bytes right behind it, both in one
+eDMA receive of the target, which serves the pair as one Read of the
+namespace: the bytes of the first pass to the connection inside the kernel
+behind the header of its C2HData PDU, the bytes of the second follow in a
+C2HData PDU of their own, and one CapsuleResp answers each command. In the
+Ubuntu x86_64 VM, by the median of five rounds in turn, 1 MiB direct reads at
+1988 MB/s against 1881 MB/s.
+
+Each Read of more than one logical block starts the read ahead of the 32 MiB
+behind it: `copy_piped` works of 1 MiB each, spawned beside the commands that
+follow, move those blocks from the device to the null device, 32 at most in
+flight, so the device reads them into its page cache while the Read moves,
+and the next Read of the run splices them from there. Each of the last four runs
+of Reads keeps its own mark, so four readers of distinct ranges find their
+next blocks read ahead. In the Ubuntu x86_64
+VM, by the median of five rounds in turn, 1 MiB direct reads at 1747 MB/s
+against 1528 MB/s.
 
 The NVMe host driver of Linux reaches the target through one write of the
 Fabrics options to `/dev/nvme-fabrics`, for example

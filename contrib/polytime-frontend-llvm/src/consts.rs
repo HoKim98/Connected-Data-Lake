@@ -2,10 +2,6 @@
 
 use ::core::ffi::CStr;
 
-use ::polyasm_plugin_vector::Name::{
-    self as Lane, F32x4Abs, F32x4Ceil, F32x4Floor, F32x4Nearest, F32x4Neg,
-    F32x4Sqrt, F32x4Trunc,
-};
 use ::polytime_core::ir::{Architecture, Register, Type};
 
 /// The rows of `b` ahead of its loads whose lines each far tile of the tiled
@@ -101,9 +97,10 @@ pub(crate) const SUMMED: [u64; 3] = [4096, 2 << 20, 16 << 20];
 /// the matrix set runs its far tiles.
 pub(crate) const FETCHED: u64 = 1 << 20;
 
-/// The vectors of four or two rows of `c` each that the function of the last
-/// columns of a product of floats of the matrix set sums at once, so the
-/// chains of their sums overlap over the fused multiply-adds of the processor.
+/// The vectors of four or two rows of `c` each from whose rows on the
+/// function of the last columns of a product of floats of the matrix set
+/// takes them, half the rows it sums at once, so the chains of their sums
+/// overlap over the fused multiply-adds of the processor.
 pub(crate) const GROUP: u64 = 8;
 
 /// The columns of `c` below which the native spelling of a product of the
@@ -127,7 +124,9 @@ pub(crate) const PAIRED: [u64; 4] = [8, 4, 2, 1];
 
 /// The rows of `b` one panel of the native spelling of a product of the
 /// matrix set holds: the run of `BLOCK` bytes of each, copied in order into
-/// the frame, where the rows of `a` read it from the first level of the cache.
+/// the frame, where the rows of `a` read it from the first level of the cache,
+/// and the rows of `b` of each panel of the depth the far tiles of a product
+/// of floats walk, which stays in the second level of the cache.
 pub(crate) const PANEL: u64 = 128;
 
 /// The rows of `b` and the vectors of `LINE` bytes of a row of `c` each step
@@ -248,20 +247,6 @@ pub(crate) const IMPORT_NAME: &str = "wasm-import-name";
 /// set over every argument.
 pub(crate) const WAVES: [u32; 3] = [4, 8, 16];
 
-/// The lane function of the vector set whose operation the native spelling
-/// of the `map_f32` of the vector set applies to each vector, for each
-/// operation of the map in the order of the variants of its `Unary`, whose
-/// place the map takes as the word of the operation.
-pub(crate) const MAPPED: [Lane; 7] = [
-    F32x4Abs,
-    F32x4Neg,
-    F32x4Sqrt,
-    F32x4Ceil,
-    F32x4Floor,
-    F32x4Trunc,
-    F32x4Nearest,
-];
-
 /// The function of the C library WebAssembly calls for the exponential of a
 /// 32-bit and of a 64-bit float.
 pub(crate) const EXP: [&CStr; 2] = [c"expf", c"exp"];
@@ -291,7 +276,8 @@ pub(crate) const METADATA: &str = "!0 = !{}\n!1 = !{!\"polyasm\"}\n\
     !12 = distinct !{!12, !13}\n\
     !13 = !{!\"llvm.loop.vectorize.followup_epilogue\", !14, !15}\n\
     !14 = !{!\"llvm.loop.isvectorized\", i32 1}\n\
-    !15 = !{!\"llvm.loop.unroll.runtime.disable\"}\n";
+    !15 = !{!\"llvm.loop.unroll.runtime.disable\"}\n\
+    !16 = distinct !{!16, !17}\n!17 = !{!\"llvm.loop.align\", i32 64}\n";
 
 /// The attribute that holds the name of an extension function.
 pub(crate) const NAME: &str = "polyasm-name";

@@ -107,6 +107,12 @@ pub(super) const ENABLE: u32 = 1;
 /// stands in the first byte of Command Dword 1.
 pub(super) const FABRICS: u8 = 0x7F;
 
+/// The most bytes the first receive of a PDU takes: the common header, a
+/// command entry and one logical block, so a Write of one logical block
+/// arrives whole in one receive and a larger Write leaves the rest of its
+/// data on the connection for the namespace.
+pub(super) const FIRST: usize = 8 + 64 + 4096;
+
 /// The bytes of the common header of every PDU.
 pub(super) const HEADER: usize = 8;
 

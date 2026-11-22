@@ -54,6 +54,10 @@ pub type U64x2 = [u64; 2];
 pub type F32x4 = [f32; 4];
 /// Two lanes of `f64`.
 pub type F64x2 = [f64; 2];
+pub type F32x16 = [f32; 16];
+pub type F64x8 = [f64; 8];
+pub type I32x16 = [i32; 16];
+pub type I64x8 = [i64; 8];
 
 /// One operation over one element of a map, as the WebAssembly operation of
 /// its name.
@@ -227,6 +231,18 @@ macro_rules! vector {
             self::zip(a, b, $op)
         }
     };
+    (@fused ($v:ty) $name:ident $op:expr) => {
+        /// Answers in each lane the operation over the lanes of `a`, `b`
+        /// and `c`.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            a: $v,
+            b: $v,
+            c: $v,
+        ) -> $v {
+            array::from_fn(|k| ($op)(a[k], b[k], c[k]))
+        }
+    };
     (@compare ($v:ty => $r:ty) $name:ident $op:expr) => {
         /// Answers in each lane all ones where the comparison holds of the
         /// lanes of `a` and `b`, and zero elsewhere.
@@ -331,15 +347,23 @@ macro_rules! vector {
     };
     (@elements ($t:ty) $name:ident) => {
         /// Writes into each element of `to` the operation over the element
-        /// of `from` at its place.
+        /// of `from` at its place, through [`self::map`] of that operation.
         #[::core::polyasm::extension(vector, $name)]
         pub extern "polyasm" fn ${concat(__, $name)}(
             operation: Unary,
             to: &mut [$t],
             from: &[$t],
         ) {
-            for (to, &x) in to.iter_mut().zip(from) {
-                *to = x.unary(operation);
+            let mut each =
+                |operation| self::map(to, from, |x: $t| x.unary(operation));
+            match operation {
+                Unary::Abs => each(Unary::Abs),
+                Unary::Neg => each(Unary::Neg),
+                Unary::Sqrt => each(Unary::Sqrt),
+                Unary::Ceil => each(Unary::Ceil),
+                Unary::Floor => each(Unary::Floor),
+                Unary::Trunc => each(Unary::Trunc),
+                Unary::Nearest => each(Unary::Nearest),
             }
         }
     };
@@ -623,6 +647,16 @@ vector! {
     F64x2Add = f64x2_add: zip(F64x2) |a, b| a + b;
     F64x2Sub = f64x2_sub: zip(F64x2) |a, b| a - b;
     F64x2Mul = f64x2_mul: zip(F64x2) |a, b| a * b;
+    F32x16Add = f32x16_add: zip(F32x16) |a, b| a + b;
+    F32x16Mul = f32x16_mul: zip(F32x16) |a, b| a * b;
+    F64x8Add = f64x8_add: zip(F64x8) |a, b| a + b;
+    F64x8Mul = f64x8_mul: zip(F64x8) |a, b| a * b;
+    I32x16Add = i32x16_add: zip(I32x16) i32::wrapping_add;
+    I32x16Mul = i32x16_mul: zip(I32x16) i32::wrapping_mul;
+    I64x8Add = i64x8_add: zip(I64x8) i64::wrapping_add;
+    I64x8Mul = i64x8_mul: zip(I64x8) i64::wrapping_mul;
+    F32x16Fma = f32x16_fma: fused(F32x16) ::libm::fmaf;
+    F64x8Fma = f64x8_fma: fused(F64x8) ::libm::fma;
     F64x2Div = f64x2_div: zip(F64x2) |a, b| a / b;
     F64x2Min = f64x2_min: zip(F64x2) f64::minimum;
     F64x2Max = f64x2_max: zip(F64x2) f64::maximum;
@@ -653,6 +687,49 @@ vector! {
     ReduceF64 = reduce_f64: fold(f64);
     GatherU32 = gather_u32: gather(u32);
     GatherSumU32 = gather_sum_u32: summed(u32);
+}
+
+/// Writes into each element of `to` `f` over the element of `from` at its
+/// place: from [`consts::BLOCK`] to [`consts::SHORT`] elements in the block
+/// from the first element on and the block that ends on the last, each read
+/// whole before its first write; fewer than 4 elements one by one, else in
+/// runs of 16 elements, then in runs of 4, then one by one.
+#[inline(always)]
+fn map<T: Copy>(to: &mut [T], from: &[T], f: impl Fn(T) -> T) {
+    let count = to.len().min(from.len());
+    let (to, from) = (&mut to[..count], &from[..count]);
+    if (consts::BLOCK..=consts::SHORT).contains(&count) {
+        let head = from.first_chunk::<{ consts::BLOCK }>();
+        if let (Some(to), Some(run)) = (to.first_chunk_mut(), head) {
+            *to = run.map(&f);
+        }
+        let tail = from.last_chunk::<{ consts::BLOCK }>();
+        if count > consts::BLOCK
+            && let (Some(to), Some(run)) = (to.last_chunk_mut(), tail)
+        {
+            *to = run.map(&f);
+        }
+        return;
+    }
+    if count < 4 {
+        for (to, &x) in to.iter_mut().zip(from) {
+            *to = f(x);
+        }
+        return;
+    }
+    let (wide, to) = to.as_chunks_mut::<16>();
+    let (runs, from) = from.as_chunks::<16>();
+    for (to, run) in wide.iter_mut().zip(runs) {
+        *to = run.map(&f);
+    }
+    let (narrow, to) = to.as_chunks_mut::<4>();
+    let (runs, from) = from.as_chunks::<4>();
+    for (to, run) in narrow.iter_mut().zip(runs) {
+        *to = run.map(&f);
+    }
+    for (to, &x) in to.iter_mut().zip(from) {
+        *to = f(x);
+    }
 }
 
 /// Answers in each lane `f` over the lanes of `a` and `b`.
