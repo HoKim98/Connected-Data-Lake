@@ -12,6 +12,7 @@ use wasm_direct_console::mount::Mount as Drive;
 use wasm_direct_core::{
     builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
+    error::ErrorKind,
     fd::{AsRawFd, RawFd},
     futures::{
         FutureExt,
@@ -23,7 +24,10 @@ use wasm_direct_core::{
     result::Result,
     serde::BytesSerialize,
 };
-use wasm_direct_fs_websocket::controller::Controller;
+use wasm_direct_fs_websocket::{
+    command::Command as FileCommand, completion::Completion as FileCompletion,
+    controller::Controller,
+};
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse, WebSocketFrame};
 
 use crate::http::Http;
@@ -31,7 +35,7 @@ use crate::http::Http;
 use self::consts::{
     ANSWER, BINARY, CHUNK, CLOSE, CONTENT_TYPE, DRIVES, ENTRY, ENV,
     FINAL_BINARY, FINAL_CLOSE, HAND, HEAD, ID, JSON, LENGTH, LENGTH_16,
-    LENGTH_64, QUEUE, ROUTE, STOP, STREAM, WHOLE,
+    LENGTH_64, PIPE, QUEUE, ROUTE, STOP, STREAM, WHOLE,
 };
 
 /// The drive the mount owner runs: a mounted `Fuse` on Linux, and on
@@ -47,6 +51,10 @@ type Driver = cfg_select! {
 /// and the state of a drive handed to the release that follows.
 type Handover = (Drive, String, RawFd, Vec<u8>);
 
+/// The next frame of the mount driver: its payload and the count of the bytes
+/// the socket still holds behind it, or `None` at the end of the mount.
+type Frame = Result<Option<(Vec<u8>, u64)>>;
+
 /// The device, the byte offset and the byte count of the blocks an answer
 /// leaves to the send of its message, ahead of the completion entry.
 type Splice = (RawFd, i64, u64);
@@ -55,15 +63,38 @@ type Splice = (RawFd, i64, u64);
 /// FS-over-WebSocket answer holds every byte of its message, and an
 /// NVMe-over-WebSocket Read may leave the bytes of its blocks to a splice.
 trait Answered {
+    /// The completion leads the bytes of its splice, as an FS-over-WebSocket
+    /// read answers, in place of following them.
+    const LEAD: bool;
+
     /// The largest message the mount reads whole; a longer one reaches its
     /// answer as its command entry, its other bytes still in the socket.
     const WHOLE: usize;
 
-    /// The splice the send of the message runs ahead of its completion.
+    /// The splice the send of the message runs beside its completion.
     fn splice(self) -> Option<Splice>;
+
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고"
+    /// Writes into `completion` the answer of the command of `message` whose
+    /// answer met an Err, when that command is an FS-over-WebSocket Read or
+    /// Write: the fault `Other`, a kind outside the faults the drive names,
+    /// reaches the kernel as `EIO`, so the read or write waiting on it ends
+    /// at once.
+    fn fault(message: &[u8], completion: &mut Vec<u8>) {
+        let Ok(command) = FileCommand::decode(message) else {
+            return;
+        };
+        let opcode = command.opcode();
+        if opcode == FileCommand::READ || opcode == FileCommand::WRITE {
+            let fault = FileCompletion::fault(command.cid(), ErrorKind::Other);
+            fault.encode(completion);
+        }
+    }
 }
 
 impl Answered for () {
+    const LEAD: bool = false;
     const WHOLE: usize = usize::MAX;
 
     fn splice(self) -> Option<Splice> {
@@ -72,10 +103,30 @@ impl Answered for () {
 }
 
 impl Answered for Option<Splice> {
+    const LEAD: bool = false;
     const WHOLE: usize = WHOLE;
 
     fn splice(self) -> Option<Splice> {
         self
+    }
+
+    /// An NVMe-over-WebSocket answer meets an Err only at a message out of
+    /// form or at the end of its link, so `completion` stays empty.
+    fn fault(_: &[u8], _: &mut Vec<u8>) {}
+}
+
+/// The answer of an FS-over-WebSocket message: a read leaves the bytes of
+/// its file to a splice behind its completion.
+#[cfg(target_os = "linux")]
+struct Lead(Option<Splice>);
+
+#[cfg(target_os = "linux")]
+impl Answered for Lead {
+    const LEAD: bool = true;
+    const WHOLE: usize = usize::MAX;
+
+    fn splice(self) -> Option<Splice> {
+        self.0
     }
 }
 
@@ -441,9 +492,11 @@ impl Mount {
         queue.send(Some(Order::Open(id, tx, None))).await?;
         let (served, shut) = {
             let mut stopped = pin!(rx.next().fuse());
-            let served =
-                Self::mount(handle, stopped.as_mut(), &queue, &mut answer)
-                    .await;
+            let (stop, answer) = (stopped.as_mut(), &mut answer);
+            let served = match O::LEAD {
+                true => Self::mount_lead(handle, stop, &queue, answer).await,
+                false => Self::mount(handle, stop, &queue, answer).await,
+            };
             let shut = queue.send(Some(Order::Shut(id))).await;
             if !stopped.is_terminated() {
                 let _ = stopped.await; // the stop itself: a closed end
@@ -466,7 +519,12 @@ impl Mount {
     /// `Controller` of the mount, which holds the file of its last write
     /// until the mount ends, and the owner on `queue`; a message longer than
     /// `O::WHOLE` goes as its command entry with the count of its bytes the
-    /// socket still holds.
+    /// socket still holds. An Err of a read, an answer, a send or the closing
+    /// frame ends the mount: the Read or Write of an answer that met it takes
+    /// its `EIO` answer through `Answered::fault`, the `Controller` closes,
+    /// the eDMA `shutdown` of wasm-direct-core ends the connection, so the
+    /// driver meets the end of its link at once, and the mount answers that
+    /// Err.
     async fn mount<A, O, S>(
         handle: HttpHandle,
         mut stopped: Pin<&mut S>,
@@ -487,11 +545,11 @@ impl Mount {
         let fd = handle.as_raw_fd();
         let mut socket = handle.upgrade_ws().await?;
         let mut controller = Controller::default();
-        {
+        let served = {
             let (_frames, sender) = socket.split();
             let (mut completion, mut sending) = (Vec::new(), Vec::new());
             let mut splice = None;
-            loop {
+            let served = loop {
                 // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은
                 // 로컬에서의 벤치마킹 시 각각 H/W 성능과 드라이버 성능을
                 // 거의 동일하게 최대한 낼 수 있어야 하며"
@@ -507,7 +565,12 @@ impl Mount {
                             written.clear();
                             let answered =
                                 answer(held, &bytes, left, written, queue);
-                            Either::Left(Some(answered.await))
+                            let answered = answered.await;
+                            if answered.is_err() {
+                                written.clear();
+                                O::fault(&bytes, written);
+                            }
+                            Either::Left(Some(answered))
                         }
                         Either::Left((Ok(None), _)) => Either::Left(None),
                         Either::Left((Err(error), _)) => {
@@ -531,26 +594,184 @@ impl Mount {
                     }
                 };
                 let (sent, event) = join(send, event).await;
-                sent?;
+                if sent.is_err() {
+                    completion.clear();
+                    break sent;
+                }
                 sending.clear();
                 match event {
-                    Either::Left(Some(answered)) => {
-                        splice = answered?.splice();
+                    Either::Left(Some(Err(error))) => break Err(error),
+                    Either::Left(Some(Ok(answered))) => {
+                        splice = answered.splice();
                         mem::swap(&mut completion, &mut sending);
                     }
-                    Either::Left(None) => break,
+                    Either::Left(None) => break Ok(()),
                     Either::Right(next) => {
                         let closing = WebSocketFrame::new(CLOSE, &[]);
                         let closing = sender.send(closing).await;
                         let _ = next.await; // the answer or the end
-                        closing?;
-                        break;
+                        break closing;
                     }
                 }
+            };
+            // The `EIO` answer of the Read or Write whose answer met the Err
+            // leaves after the loop, so the loop awaits only what the frozen
+            // form awaits.
+            match served {
+                Err(error) if !completion.is_empty() => {
+                    let fault = WebSocketFrame::new(BINARY, &completion);
+                    sender.send(fault).await.and(Err(error))
+                }
+                served => served,
+            }
+        };
+        let closed = controller.close().await;
+        match served {
+            Ok(()) => closed.and(socket.close().await),
+            Err(error) => {
+                let shut = socket::shutdown(fd).await;
+                closed.and(shut).and(Err(error))
             }
         }
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의 벤치마킹
+    // 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게 최대한 낼 수 있어야
+    // 하며"
+    /// Answers the messages of an FS-over-WebSocket mount as `mount` answers
+    /// them, apart from a read of a file: its completion leads the bytes of
+    /// its splice through `lead`, and that answer leaves ahead of the work of
+    /// the next command, which may close the file; `mount` keeps the form of
+    /// the NVMe-over-WebSocket drive. An Err ends the mount as it ends
+    /// `mount`: the `EIO` answer of the Read or Write in flight, the close of
+    /// the `Controller`, the eDMA `shutdown` of the connection, then that Err.
+    async fn mount_lead<A, O, S>(
+        handle: HttpHandle,
+        mut stopped: Pin<&mut S>,
+        queue: &TypedTx<Option<Order>, RawFd>,
+        answer: &mut A,
+    ) -> Result<HttpResponse>
+    where
+        A: AsyncFnMut(
+            &mut Controller,
+            &[u8],
+            u64,
+            &mut Vec<u8>,
+            &TypedTx<Option<Order>, RawFd>,
+        ) -> Result<O>,
+        O: Answered,
+        S: Future,
+    {
+        let fd = handle.as_raw_fd();
+        let mut socket = handle.upgrade_ws().await?;
+        let mut controller = Controller::default();
+        let kept = pipe::pipe2::<u8>(PIPE).await?;
+        let served = {
+            let (_frames, sender) = socket.split();
+            let (mut completion, mut sending) = (Vec::new(), Vec::new());
+            let mut splice = None;
+            let served = loop {
+                // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은
+                // 로컬에서의 벤치마킹 시 각각 H/W 성능과 드라이버 성능을
+                // 거의 동일하게 최대한 낼 수 있어야 하며"
+                // The answer of each command leaves beside the read of the
+                // next one, and the work of that one runs in its order.
+                let mut next = pin!(Self::frame(fd, O::WHOLE));
+                let (written, stop) = (&mut completion, stopped.as_mut());
+                let (held, answer) = (&mut controller, &mut *answer);
+                let reading = next.as_mut();
+                let selecting = async move {
+                    match select(reading, stop).await {
+                        Either::Left((read, _)) => Either::Left(read),
+                        Either::Right((_, next)) => Either::Right(next),
+                    }
+                };
+                let answering = move |selected: Either<Frame, _>| async move {
+                    match selected {
+                        Either::Left(Ok(Some((bytes, left)))) => {
+                            written.clear();
+                            let answered =
+                                answer(held, &bytes, left, written, queue);
+                            let answered = answered.await;
+                            if answered.is_err() {
+                                written.clear();
+                                O::fault(&bytes, written);
+                            }
+                            Either::Left(Some(answered))
+                        }
+                        Either::Left(Ok(None)) => Either::Left(None),
+                        Either::Left(Err(error)) => {
+                            Either::Left(Some(Err(error)))
+                        }
+                        Either::Right(next) => Either::Right(next),
+                    }
+                };
+                // A read of a file leaves before the next work, which may
+                // close that file, while the frame of that work arrives.
+                let ahead = splice.is_none();
+                let send = async {
+                    if sending.is_empty() {
+                        return Ok(());
+                    }
+                    match splice.take() {
+                        Some(splice) => {
+                            Self::lead(fd, splice, &sending, &kept).await
+                        }
+                        None => {
+                            let frame = WebSocketFrame::new(BINARY, &sending);
+                            sender.send(frame).await
+                        }
+                    }
+                };
+                let (sent, event) = match ahead {
+                    true => {
+                        let event = async { answering(selecting.await).await };
+                        join(send, event).await
+                    }
+                    false => {
+                        let (sent, selected) = join(send, selecting).await;
+                        (sent, answering(selected).await)
+                    }
+                };
+                if sent.is_err() {
+                    completion.clear();
+                    break sent;
+                }
+                sending.clear();
+                match event {
+                    Either::Left(Some(Err(error))) => break Err(error),
+                    Either::Left(Some(Ok(answered))) => {
+                        splice = answered.splice();
+                        mem::swap(&mut completion, &mut sending);
+                    }
+                    Either::Left(None) => break Ok(()),
+                    Either::Right(next) => {
+                        let closing = WebSocketFrame::new(CLOSE, &[]);
+                        let closing = sender.send(closing).await;
+                        let _ = next.await; // the answer or the end
+                        break closing;
+                    }
+                }
+            };
+            // The `EIO` answer of the Read or Write whose answer met the Err
+            // leaves after the loop, so the loop awaits only what the frozen
+            // form awaits.
+            match served {
+                Err(error) if !completion.is_empty() => {
+                    let fault = WebSocketFrame::new(BINARY, &completion);
+                    sender.send(fault).await.and(Err(error))
+                }
+                served => served,
+            }
+        };
         let closed = controller.close().await;
-        closed.and(socket.close().await)
+        match served {
+            Ok(()) => closed.and(socket.close().await),
+            Err(error) => {
+                let shut = socket::shutdown(fd).await;
+                closed.and(shut).and(Err(error))
+            }
+        }
     }
 
     // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의 벤치마킹
@@ -565,7 +786,7 @@ impl Mount {
     /// its command entry and the count of the bytes the socket still holds
     /// behind it; the closing frame and the end of the connection answer
     /// `None`, and a frame of another kind answers `ConnectionAborted`.
-    async fn frame(fd: RawFd, whole: usize) -> Result<Option<(Vec<u8>, u64)>> {
+    async fn frame(fd: RawFd, whole: usize) -> Frame {
         let mut head = Vec::new();
         match socket::recv(fd, &mut head, HEAD, false).await? {
             0 => return Ok(None),
@@ -607,10 +828,11 @@ impl Mount {
     }
 
     /// Appends the `length` bytes of a payload on the socket `fd` to
-    /// `payload` through the eDMA `recv` on first progress, each read at
-    /// most `CHUNK` bytes, so `payload` grows by the bytes that arrive
-    /// whatever length a head names; an end of the connection inside them
-    /// answers `ConnectionAborted`.
+    /// `payload` through the eDMA `recv` of a full read, each read at most
+    /// `CHUNK` bytes and answered once they all arrive, so a message of one
+    /// command wakes its frame once and `payload` grows by at most `CHUNK`
+    /// bytes whatever length a head names; an end of the connection inside
+    /// them answers `ConnectionAborted`.
     async fn payload(
         fd: RawFd,
         payload: &mut Vec<u8>,
@@ -619,7 +841,7 @@ impl Mount {
         let end = payload.len().saturating_add(length);
         while payload.len() < end {
             let rest = (end - payload.len()).to_u64().min(CHUNK);
-            if socket::recv(fd, payload, rest, true).await? == u64::MIN {
+            if socket::recv(fd, payload, rest, false).await? == u64::MIN {
                 ::wasm_direct_core::error::bail!(
                     ConnectionAborted,
                     "a message of {length} bytes ended"
@@ -669,6 +891,87 @@ impl Mount {
             );
         }
         socket::send_exact(tail, fd).await
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의 벤치마킹
+    // 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게 최대한 낼 수 있어야
+    // 하며"
+    /// Sends on the socket `fd` one final binary message of `lead` and the
+    /// blocks `splice` names behind it, as an FS-over-WebSocket read
+    /// answers: its head and `lead` through the eDMA `send_exact`, the
+    /// blocks up to their last byte from the page cache of the device into
+    /// the pipe `kept` the mount holds for its life and from that pipe to the
+    /// socket inside the kernel through the eDMA `splice` of
+    /// wasm-direct-core, each splice at its first progress, and that last
+    /// byte, read through the eDMA `pread`, through the eDMA `send_exact`,
+    /// which pushes the bytes the splices leave behind; a device that ends
+    /// inside those blocks answers `UnexpectedEof` and a socket that ends
+    /// inside them `ConnectionAborted`, since the message then stands short
+    /// of its head and the mount ends with its pipe.
+    async fn lead(
+        fd: RawFd,
+        (device, offset, count): Splice,
+        lead: &[u8],
+        kept: &TypedPipe2<u8>,
+    ) -> Result<()> {
+        let length = count.saturating_add(lead.len().to_u64());
+        let last = count.min(1);
+        let count = count.saturating_sub(last);
+        let mut head = Vec::from([FINAL_BINARY]);
+        match u16::try_from(length) {
+            Ok(short) if short < u16::from(LENGTH_16) => {
+                head.push(short.to_be_bytes()[1]);
+            }
+            Ok(short) => {
+                head.push(LENGTH_16);
+                head.extend_from_slice(&short.to_be_bytes());
+            }
+            Err(_) => {
+                head.push(LENGTH_64);
+                head.extend_from_slice(&length.to_be_bytes());
+            }
+        }
+        head.extend_from_slice(lead);
+        socket::send_exact(&head[..], fd).await?;
+        let (tx, rx) = (kept.tx.as_raw_fd(), kept.rx.as_raw_fd());
+        let mut done = u64::MIN;
+        while done < count {
+            let (at, rest) =
+                (offset.saturating_add_unsigned(done), count - done);
+            let piped =
+                pipe::splice(device, at, tx, STREAM, rest, true).await?;
+            if piped == u64::MIN {
+                ::wasm_direct_core::error::bail!(
+                    UnexpectedEof,
+                    "{done} of {count} bytes spliced"
+                );
+            }
+            let mut sent = u64::MIN;
+            while sent < piped {
+                let rest = piped - sent;
+                match pipe::splice(rx, STREAM, fd, STREAM, rest, true).await? {
+                    u64::MIN => ::wasm_direct_core::error::bail!(
+                        ConnectionAborted,
+                        "{done} of {count} bytes spliced"
+                    ),
+                    spliced => sent = sent.saturating_add(spliced),
+                }
+            }
+            done = done.saturating_add(piped);
+        }
+        if last == 0 {
+            return Ok(());
+        }
+        let (at, mut byte) =
+            (offset.saturating_add_unsigned(count), Vec::<u8>::new());
+        let read = pipe::pread(device, at, &mut byte, last, false).await?;
+        if read != last {
+            ::wasm_direct_core::error::bail!(
+                UnexpectedEof,
+                "{read} of {last} bytes read"
+            );
+        }
+        socket::send_exact(&byte[..], fd).await
     }
 
     // 교시: "또한, 파일시스템에서 마운트가능한 디렉토리 및 장치는 우측 탭에
@@ -777,7 +1080,7 @@ cfg_select! {
         use wasm_direct_core::{
             RuntimeBuilder, builtins,
             default::TryDefault,
-            error::{Error, ErrorKind, bail},
+            error::{Error, bail},
             fd::{FromRawFd, IntoRawFd, OwnedFd},
             fs::{DIR_MODE, File, FileOptions},
             pipe::TypedRx,
@@ -788,7 +1091,6 @@ cfg_select! {
             zerocopy::{FromBytes, IntoBytes},
         };
         use wasm_direct_fs_driver::{fuse::Fuse, link::Link};
-        use wasm_direct_fs_websocket::command::Command as FileCommand;
         use wasm_direct_http::HttpClient;
         use wasm_direct_nvme_target::{namespace::Namespace, tcp::Target};
 
@@ -797,7 +1099,7 @@ cfg_select! {
             DELETE, DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
             NODES, NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
-            STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
+            SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
         };
 
         /// One command of a block drive on its pipe2 queue: the buffer of
@@ -817,6 +1119,11 @@ cfg_select! {
         /// The answer pipe of one connection of the NVMe host to a block
         /// drive, made at its first command.
         type Reply = Option<TypedPipe2<Result<Vec<u8>>>>;
+
+        /// The state of one connection of the NVMe host to a block drive:
+        /// its answer pipe and the queue of the relay of its own `Link`,
+        /// both made at its first command.
+        type Queue = (Reply, Option<TypedTx<Ask>>);
 
         /// The query of a drive: the UUID of the resource it mounts.
         #[derive(Deserialize)]
@@ -842,7 +1149,7 @@ cfg_select! {
         /// of its outcome.
         struct Far {
             asks: TypedRx<Option<(Vec<u8>, Vec<u8>)>>,
-            answers: TypedTx<(Vec<u8>, Result<()>)>,
+            answers: TypedTx<(Vec<u8>, Result<Lead>)>,
             queue: TypedTx<Option<Order>, RawFd>,
             ends: TypedTx<Result<()>>,
         }
@@ -977,7 +1284,7 @@ cfg_select! {
                     let route = format!("{RESOURCE}{resource}");
                     let link = Link::open_at(LOCAL, &route).await?;
                     let answer = pipe::pipe2(ANSWER).await?;
-                    Ok((target, link, answer))
+                    Ok((target, (link, route), answer))
                 };
                 let (
                     target,
@@ -1022,9 +1329,10 @@ cfg_select! {
             // 제출+대기하는 식으로 작업 큐를 구성해 처리해야 한다." and "제거
             // 과정엔 종료 과정이 당연히 포함된다."
             /// Runs a block drive in a work of its own: `target` serves the
-            /// queues of the NVMe host, each command going on the pipe2 queue
-            /// of the drive to the one reader that carries it over `link`,
-            /// while one eDMA write of the Fabrics options `line` connects
+            /// queues of the NVMe host, each queue carrying its commands over
+            /// a `Link` of its own to the namespace at `route`, beside `link`,
+            /// the link of the attach, which stands for the session, while
+            /// one eDMA write of the Fabrics options `line` connects
             /// the host, or the host connects again by itself to the
             /// controller `instance` the release before this one handed; that
             /// instance names the console `Mount` of `held`, which goes to
@@ -1038,9 +1346,9 @@ cfg_select! {
             /// ahead of the order that ends the drive, and the link and the
             /// pipes close. A fault ahead of the owner goes to `answer`.
             async fn block(
-                (target, link, line, instance): (
+                (target, (link, route), line, instance): (
                     Target,
-                    Link,
+                    (Link, String),
                     String,
                     Option<String>,
                 ),
@@ -1050,31 +1358,20 @@ cfg_select! {
                 answer: TypedTx<Result<Drive>>,
             ) -> Result<()> {
                 let id = rx.as_raw_fd();
-                let Pipe2 {
-                    rx: asks,
-                    tx: commands,
-                } = pipe::pipe2(QUEUE).await?;
-                let ask = commands.detach();
                 let namespace =
-                    async move |reply: &mut Reply,
+                    async move |state: &mut Queue,
                                 entry: &Entry,
                                 at: usize,
                                 read: &mut Vec<u8>,
                                 into: Option<RawFd>| {
-                        Self::command(ask, reply, entry, at, read, into).await
+                        let route = route.as_str();
+                        Self::command(route, state, entry, at, read, into).await
                     };
                 let (mut opened, mut handed) = (false, false);
                 let ended = {
                     let mut stopped = pin!(rx.next().fuse());
                     let ended = {
-                        let run = pin!(target.run(namespace));
-                        let relay = pin!(Self::relay(&link, &asks));
-                        let mut served = pin!(async {
-                            match select(run, relay).await {
-                                Either::Left((ran, _)) => ran,
-                                Either::Right((relayed, _)) => relayed,
-                            }
-                        });
+                        let mut served = pin!(target.run(namespace));
                         let session = pin!(async {
                             let instance = match instance {
                                 Some(instance) => instance,
@@ -1132,8 +1429,6 @@ cfg_select! {
                 let closed = async {
                     rx.close().await?;
                     link.close().await?;
-                    asks.close().await?;
-                    commands.close().await?;
                     answer.close().await
                 };
                 closed.await.and(ended)
@@ -1150,8 +1445,8 @@ cfg_select! {
             /// comes and puts it on a pipe2 queue of the commands in flight,
             /// and `answers` takes the answers of the link in that order, as
             /// the namespace of the disk answers each command in its order,
-            /// so the commands of every connection of the host stand on the
-            /// link together.
+            /// so the commands of a connection of the host stand on its link
+            /// together.
             async fn relay(link: &Link, asks: &TypedRx<Ask>) -> Result<()> {
                 let Pipe2 { rx, tx } = pipe::pipe2(QUEUE).await?;
                 let ended = {
@@ -1163,6 +1458,40 @@ cfg_select! {
                     }
                 };
                 rx.close().await.and(tx.close().await).and(ended)
+            }
+
+            // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+            // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+            // 최대한 낼 수 있어야 하며"
+            /// Opens a `Link` of its own to the namespace at `route` for one
+            /// connection of the NVMe host, the way NVMe/TCP gives each queue
+            /// a connection of its own, and spawns its relay on the pipe2
+            /// queue whose sending end it answers; the relay carries the
+            /// commands of that queue until its sending end drops with the
+            /// connection, then closes the link with its closing frame.
+            async fn queue(route: &str) -> Result<TypedTx<Ask>> {
+                let link = Link::open_at(LOCAL, route).await?;
+                let Pipe2 { rx, tx } = match pipe::pipe2(QUEUE).await {
+                    Ok(pipe) => pipe,
+                    Err(error) => return link.close().await.and(Err(error)),
+                };
+                runtime::spawn_local(async move {
+                    let relayed = match Self::relay(&link, &rx).await {
+                        Err(error)
+                            if *error.kind() == ErrorKind::ConnectionReset =>
+                        {
+                            Ok(())
+                        }
+                        relayed => relayed,
+                    };
+                    let closed = rx.close().await.and(link.close().await);
+                    if let Err(error) = closed.and(relayed) {
+                        ::wasm_direct_core::tracing::warn!(
+                            "failed to end the link of a queue: {error}"
+                        );
+                    }
+                });
+                Ok(tx)
             }
 
             /// Sends each command of `asks` over `link` and puts it on
@@ -1234,9 +1563,10 @@ cfg_select! {
             // 최대한 낼 수 있어야 하며"
             /// Answers the command `entry` of the NVMe host, whose capsule
             /// (the entry and its in-capsule data) `read` holds from `start`
-            /// on as the target received it, through the reader of the block
-            /// drive on `asks`: that capsule goes as one message from `read`
-            /// itself, beside the sending end of `reply`, the answer pipe of
+            /// on as the target received it, through the relay of the link
+            /// of its connection on `asks`, made at its first command: that
+            /// capsule goes as one message from `read` itself, beside the
+            /// sending end of `reply`, the answer pipe of
             /// the connection, whose eDMA recv takes `read` back with the
             /// bytes of a Read or an Identify and the completion entry from
             /// `start` on, so one buffer of the connection carries the
@@ -1254,8 +1584,8 @@ cfg_select! {
             /// the capsule with its count, so the reader moves them from the
             /// connection to the link inside the kernel.
             async fn command(
-                asks: TypedTx<Ask, RawFd>,
-                reply: &mut Reply,
+                route: &str,
+                (reply, asks): &mut Queue,
                 entry: &Entry,
                 start: usize,
                 read: &mut Vec<u8>,
@@ -1278,7 +1608,12 @@ cfg_select! {
                         Some(pipe) => pipe,
                         None => pipe::pipe2(ANSWER).await?,
                     };
-                    asks.send((buffer, start, pipe.tx.detach(), into)).await?;
+                    let queue = match asks.take() {
+                        Some(queue) => queue,
+                        None => Self::queue(route).await?,
+                    };
+                    queue.send((buffer, start, pipe.tx.detach(), into)).await?;
+                    *asks = Some(queue);
                     let outcome = pipe.rx.next().await?;
                     *reply = Some(pipe);
                     outcome
@@ -1875,7 +2210,10 @@ cfg_select! {
                             }
                             None => {
                                 let held = mem::take(&mut controller);
-                                (Vec::new(), held.close().await)
+                                (
+                                    Vec::new(),
+                                    held.close().await.map(|()| Lead(None)),
+                                )
                             }
                         };
                         answers.send(answer).await?;
@@ -1903,14 +2241,16 @@ cfg_select! {
             /// no work of a drive waits on a drive its own runtime serves,
             /// a listing of the directory that holds its own target among
             /// them, and every link of the path reaches the link-free walk
-            /// of `Controller` as a name.
+            /// of `Controller` as a name; a read of `SPLICE` bytes or more
+            /// with bytes past its offset answers through
+            /// `Controller::splice`, its bytes left to the splice of the send.
             async fn answer(
                 controller: &mut Controller,
                 message: &[u8],
                 _: u64,
                 completion: &mut Vec<u8>,
                 queue: &TypedTx<Option<Order>, RawFd>,
-            ) -> Result<()> {
+            ) -> Result<Lead> {
                 let reach = async |path: PathBuf| {
                     let run = RUN.trim_start_matches(SLASH);
                     if !path.split(SLASH).any(|name| name == run) {
@@ -1919,7 +2259,13 @@ cfg_select! {
                     let drives = Self::list(queue).await?;
                     Self::place(path, &drives)
                 };
-                controller.answer(message, completion, &reach).await
+                if FileCommand::decode(message)?.length() < SPLICE {
+                    let answered =
+                        controller.answer(message, completion, &reach);
+                    return answered.await.map(|()| Lead(None));
+                }
+                let spliced = controller.splice(message, completion, &reach);
+                spliced.await.map(Lead)
             }
 
             // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
@@ -2060,7 +2406,7 @@ cfg_select! {
         use wasm_direct_core::{
             RuntimeBuilder, builtins,
             default::TryDefault,
-            error::{Error, ErrorKind, bail},
+            error::{Error, bail},
             pipe::TypedRx,
             runtime,
             thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},

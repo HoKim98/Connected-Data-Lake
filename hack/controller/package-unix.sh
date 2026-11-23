@@ -216,7 +216,6 @@ Release: 1
 Summary: $CDL_DESCRIPTION
 License: $CDL_LICENSE
 URL: $CDL_ORIGIN
-BuildArch: $CDL_NATIVE_ARCH
 Requires: $CDL_DEPENDENCIES
 
 %description
@@ -230,7 +229,9 @@ $CDL_DESCRIPTION
 
 %files -f $CDL_STAGE/controller.files
 EOF
-        rpmbuild -bb --buildroot "$CDL_ROOT" \
+        # --target names the payload arch, so a build host of another
+        # arch packs it.
+        rpmbuild -bb --target "$CDL_NATIVE_ARCH" --buildroot "$CDL_ROOT" \
             --define "_topdir $CDL_STAGE" --define "_rpmdir $CDL_STAGE" \
             --define '_rpmfilename data-pond.rpm' \
             --define '_build_id_links none' --define 'debug_package %{nil}' \

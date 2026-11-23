@@ -70,6 +70,15 @@ the kernel through `namespace.receive`: in the Ubuntu x86_64 VM, by the
 median of five rounds in turn,
 1 MiB direct writes with fsync at 1083 MB/s against 837 MB/s.
 
+The namespace counts the bytes of its Writes, and once they reach 1 GiB
+(`WRITEBACK`) and the writeback work before them has ended, it starts one
+eDMA fsync work of the device beside the commands that follow, so the device
+writes its dirty pages back while the next Writes move, the fault of that
+work answers the command that awaits it, and the device closes only after
+it: in the Ubuntu x86_64 VM, by the median of five rounds in turn, 1 MiB
+direct writes with fsync at 839 MB/s against 767 MB/s with one such work
+each 2 MiB.
+
 The Maximum Data Transfer Size of 1 MiB and an I/O Queue Command Capsule
 Supported Size that holds it place the data of every write inside its command
 capsule, so a command that arrives whole takes one eDMA receive of its PDU on

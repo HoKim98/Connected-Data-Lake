@@ -10,6 +10,14 @@ use wasm_direct_core::error::ErrorKind;
 /// the group and the mode of each attribute itself.
 pub(super) const ACCESS: u32 = 34;
 
+/// The `max_background` and `congestion_threshold` words of `INIT` in the
+/// order of the machine, the way `MAX_PAGES` holds `max_pages` beside its
+/// `map_alignment`: 64 background requests and a congestion threshold of 48,
+/// so the readahead of two windows of `READAHEAD`, sixteen requests of
+/// `max_read` (`OPTIONS`) each, stays in flight beneath the congestion where
+/// the kernel defaults of 12 and 9 end a window early.
+pub(super) const BACKGROUND: u32 = (48 << 16) | 64;
+
 /// The files of the backing device of the drive and the values the mount
 /// writes there: `max_ratio`, the share of the dirty pages of the system the
 /// drive holds, at 100 percent where FUSE names 1 under its strict limit, and
@@ -135,6 +143,12 @@ pub(super) const INIT: u32 = 26;
 /// requests of up to `MAX_PAGES` pages (`FUSE_MAX_PAGES`).
 pub(super) const INIT_FLAGS: u32 = (1 << 22) | (1 << 16) | (1 << 5) | 1;
 
+/// The largest `READ` the drive answers in place, eight pages: its answer
+/// becomes its reply, since the four eDMA works of `PIPE` cost more than the
+/// copy of so few bytes (the direct reads of 4 KiB at 55, 47 and 50 MB/s
+/// through the pipe against 71, 63 and 69 MB/s in place).
+pub(super) const INPLACE: u32 = 32_768;
+
 /// The `INTERRUPT` request, answered by nothing: each request of the drive
 /// ends with its one command.
 pub(super) const INTERRUPT: u32 = 36;
@@ -192,25 +206,33 @@ pub(super) const OPENDIR: u32 = 27;
 
 /// The mount options of a drive ahead of the descriptor of /dev/fuse: the
 /// root a directory, open to every user, each request checked by the kernel
-/// against the owner, the group and the mode the volume holds for its entry.
+/// against the owner, the group and the mode the volume holds for its entry,
+/// and each `READ` of at most 128 pages (`max_read`), so its reply with its
+/// head stays within the slots of `PIPE`.
 pub(super) const OPTIONS: &str =
-    "rootmode=40000,allow_other,default_permissions,fd=";
+    "rootmode=40000,allow_other,default_permissions,max_read=524288,fd=";
 
 /// The bytes of each read of `MOUNTINFO`.
 pub(super) const PAGE: u64 = 4_096;
 
-/// The bytes of each `READ` command the drive sends: 15 pages, so each answer
-/// with its completion entry and its frame head stays within one pooled
-/// block of 65,536 bytes of the core allocator (`LinuxAllocator`), and a
-/// larger `READ` of the kernel goes as one command per `PART` bytes.
-pub(super) const PART: u32 = 61_440;
+/// The bytes of each `READ` command the drive sends: the largest `READ` of
+/// the kernel (`max_read` of `OPTIONS`), so each `READ` goes as one command
+/// whose data passes from the link into `PIPE` in one splice.
+pub(super) const PART: u32 = 524_288;
+
+/// The bytes of the pipe each `READ` reply passes through on its way to
+/// /dev/fuse: 256 slots of one page, the default of
+/// /proc/sys/fs/pipe-max-size, twice the pages of the largest `READ`
+/// (`max_read` of `OPTIONS`), so its head and data spliced from the socket
+/// in fragments stay within its slots.
+pub(super) const PIPE: i32 = 1_048_576;
 
 /// The `READ` request.
 pub(super) const READ: u32 = 15;
 
 /// The readahead window the drive answers at `INIT` (`max_readahead`): the 4
-/// MiB of four requests (`MAX_PAGES` each), the window `BACKING` writes ahead
-/// of `INIT`, since the kernel keeps the smaller of the two.
+/// MiB of eight requests (`max_read` of `OPTIONS` each), the window `BACKING`
+/// writes ahead of `INIT`, since the kernel keeps the smaller of the two.
 pub(super) const READAHEAD: u32 = 4_194_304;
 
 /// The `READDIR` request.
@@ -238,6 +260,11 @@ pub(super) const RIGHTS: u32 = 0o777;
 /// The `RMDIR` request.
 pub(super) const RMDIR: u32 = 11;
 
+/// The bytes in front of each request the drive reads from /dev/fuse: the room
+/// in which a `WRITE` takes the frame head, the entry and the path of its
+/// command, a path of `PATH_MAX` bytes among them.
+pub(super) const ROOM: usize = 4_096;
+
 /// The node of the root of a drive (`FUSE_ROOT_ID`).
 pub(super) const ROOT: u64 = 1;
 
@@ -249,6 +276,10 @@ pub(super) const SOURCE: &CStr = c"data-pond";
 
 /// The `STATFS` request.
 pub(super) const STATFS: u32 = 17;
+
+/// The offset of the pipe and of /dev/fuse in a splice: the position each
+/// holds of its own.
+pub(super) const STREAM: i64 = -1;
 
 /// The `SYMLINK` request: a symbolic link, its name and then its target.
 pub(super) const SYMLINK: u32 = 6;

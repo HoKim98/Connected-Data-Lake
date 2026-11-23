@@ -9,9 +9,8 @@ use ::core::{
 use ::libc::sighandler_t;
 use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
-use ::polyasm_plugin_matrix as matrix;
 use ::polyasm_plugin_memory as memory;
-use ::polyasm_plugin_vector::{self as vector, Binary, Unary};
+use ::polyasm_plugin_vector as vector;
 use ::polytime_core::ir::Families;
 
 use crate::State;
@@ -47,18 +46,6 @@ pub(crate) const BE: u8 = 0x6;
 /// The bytes the mapping of linear memory spans below its address: one page
 /// of the host, whose last bytes hold the `Native` words native code reads.
 pub(crate) const BELOW: usize = 1 << 12;
-
-/// The operations of a zip or a reduce of the vector set, by the bits of the
-/// parameter that names one.
-pub(crate) const BINARY: [Binary; 7] = [
-    Binary::Add,
-    Binary::Sub,
-    Binary::Mul,
-    Binary::Div,
-    Binary::Min,
-    Binary::Max,
-    Binary::Copysign,
-];
 
 /// The offset of the bytes of linear memory in the state.
 pub(crate) const BYTES: usize = offset_of!(State, native.bytes);
@@ -107,7 +94,6 @@ pub(crate) const EXTEND: usize = offset_of!(State, native.extend);
 /// The namespaces of the extension sets the machine accelerates.
 pub(crate) const EXTENSIONS: &[&str] = &[
     math::consts::NAMESPACE,
-    matrix::consts::NAMESPACE,
     cipher::consts::NAMESPACE,
     vector::consts::NAMESPACE,
     memory::consts::NAMESPACE,
@@ -257,18 +243,6 @@ pub(crate) const TAKEN: u64 = 2;
 
 /// The status of a trap of the guest.
 pub(crate) const TRAP: u32 = 1;
-
-/// The operations of a map of the vector set, by the bits of the parameter
-/// that names one.
-pub(crate) const UNARY: [Unary; 7] = [
-    Unary::Abs,
-    Unary::Neg,
-    Unary::Sqrt,
-    Unary::Ceil,
-    Unary::Floor,
-    Unary::Trunc,
-    Unary::Nearest,
-];
 
 /// The kind of the section of the unwind tables of an object.
 pub(crate) const UNWIND: u32 = 0x7000_0001;

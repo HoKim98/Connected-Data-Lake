@@ -1,20 +1,19 @@
-//! The engines of the extension functions the host machine accelerates: each
-//! function of the math, matrix, cipher and vector sets runs as the host
-//! processor spells it, over the values its record takes and copies of the
-//! regions of linear memory they name, and each function of the memory set
-//! runs over linear memory itself through the vector code of the host. A
-//! region past the end of linear memory, a product whose extents reach past
-//! its matrices and a lane past the lanes of its vector trap before the
-//! function runs.
+//! The engines of the extension functions the host machine accelerates: the
+//! fused product and sum and the scale of the math set, the AES rounds of the
+//! cipher set and the lane functions of the vector set run as the host
+//! processor spells them, over the values their records take and copies of
+//! the regions of linear memory they name, and the fetch of the memory set
+//! returns at once.
+//! A region past the end of linear memory and a lane past the lanes of its
+//! vector trap before the function runs.
 
 use ::alloc::{vec, vec::Vec};
-use ::core::{mem::size_of, ops::Range};
+use ::core::mem::size_of;
 
 use ::polyasm_plugin_cipher as cipher;
 use ::polyasm_plugin_math as math;
-use ::polyasm_plugin_matrix::{self as matrix, Shape};
 use ::polyasm_plugin_memory as memory;
-use ::polyasm_plugin_vector::{self as vector, U8x16};
+use ::polyasm_plugin_vector::{self as vector, U8x16, U32x16};
 use ::polytime_core::{
     Result,
     ir::{Extension, Record, Register, Type},
@@ -25,61 +24,80 @@ use ::wasm_direct_core::{
 };
 use ::zerocopy::{FromBytes, Immutable, IntoBytes};
 
-use crate::{
-    consts::{BINARY, LANES, UNARY},
-    engine,
-};
+use crate::{consts::LANES, engine};
 
 /// One extension function the host machine accelerates, by its set.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Function {
     /// A function of the math set.
     Math(math::Name),
-    /// A function of the matrix set.
-    Matrix(matrix::Name),
     /// A function of the cipher set.
     Cipher(cipher::Name),
     /// A function of the vector set.
     Vector(vector::Name),
-    /// A function of the memory set.
-    Memory(memory::Name),
+    /// The fetch of the memory set.
+    Fetch,
 }
 
 impl Function {
     /// Answers the function `extension` names, where the host machine
-    /// accelerates its set and the function: the integer sums of the matrix
-    /// set and the map of binary32 elements of the vector set run their
-    /// fallbacks, joining every caller.
+    /// accelerates its set and the function: the math set past its fused
+    /// product and sum and its scale, the ChaCha rounds and the CRC-32 of the
+    /// cipher set, the matrix set, the slice functions of the vector set and
+    /// the copies, the fill, the comparison and the searches of the memory set
+    /// run their fallbacks, joining every caller.
     pub(crate) fn of(extension: &Extension) -> Option<Self> {
-        use matrix::Name::{SumI32, SumI64};
+        use cipher::Name::{
+            ChachaDoubleRound as ChachaDouble, ChachaQuarterRound as Chacha,
+            Crc32,
+        };
+        use math::Name::{FmaF32, FmaF64, LdexpF32, LdexpF64};
+        use vector::Name::{
+            GatherSumU32, GatherU32, MapF32, MapF64, ReduceF32, ReduceF64,
+            ZipF32, ZipF64,
+        };
         let Extension { namespace, name } = extension;
         match namespace.as_str() {
-            math::consts::NAMESPACE => name.parse().ok().map(Self::Math),
-            matrix::consts::NAMESPACE => name
+            math::consts::NAMESPACE => name
                 .parse()
                 .ok()
-                .filter(|it| !matches!(it, SumI32 | SumI64))
-                .map(Self::Matrix),
-            cipher::consts::NAMESPACE => name.parse().ok().map(Self::Cipher),
+                .filter(|it| {
+                    matches!(it, FmaF32 | FmaF64 | LdexpF32 | LdexpF64)
+                })
+                .map(Self::Math),
+            cipher::consts::NAMESPACE => name
+                .parse()
+                .ok()
+                .filter(|it| !matches!(it, Chacha | ChachaDouble | Crc32))
+                .map(Self::Cipher),
             vector::consts::NAMESPACE => name
                 .parse()
                 .ok()
-                .filter(|&it| it != vector::Name::MapF32)
+                .filter(|it| {
+                    let maps = matches!(it, MapF32 | MapF64 | ZipF32 | ZipF64);
+                    let folds = matches!(it, ReduceF32 | ReduceF64);
+                    let gathers = matches!(it, GatherU32 | GatherSumU32);
+                    !maps && !folds && !gathers
+                })
                 .map(Self::Vector),
-            memory::consts::NAMESPACE => name.parse().ok().map(Self::Memory),
+            memory::consts::NAMESPACE => {
+                let fetch = name.parse().ok() == Some(memory::Name::Fetch);
+                fetch.then_some(Self::Fetch)
+            }
             _ => None,
         }
     }
 
     /// Answers whether the parameters and the results of `record` take the
-    /// shape of the function, which the record of a function of the memory
+    /// shape of the function, which the record of the fetch of the memory
     /// set leaves where the LTO of an image rewrites its callers, and the
     /// record of a function of the vector set where it answers the lanes of
     /// a vector.
     pub(crate) fn fits(self, record: &Record) -> bool {
         match self {
-            Self::Memory(name) => {
-                name.shape() == (record.parameters.len(), record.results.len())
+            Self::Fetch => {
+                let shape = (record.parameters.len(), record.results.len());
+                memory::Name::Fetch.shape() == shape
             }
             Self::Vector(_) => record.results.len() < 2,
             _ => true,
@@ -101,46 +119,11 @@ impl Function {
         };
         match self {
             Self::Math(name) => match name {
-                math::Name::ExpF32 => call.run1(math::__exp_f32),
-                math::Name::SoftmaxF32 => call.softmax(math::__softmax_f32),
-                math::Name::ExpF64 => call.run1(math::__exp_f64),
-                math::Name::SoftmaxF64 => call.softmax(math::__softmax_f64),
-                math::Name::SinF32 => call.run1(math::__sin_f32),
-                math::Name::CosF32 => call.run1(math::__cos_f32),
-                math::Name::SinF64 => call.run1(math::__sin_f64),
-                math::Name::CosF64 => call.run1(math::__cos_f64),
-                math::Name::PowF32 => call.run2(math::__pow_f32),
-                math::Name::PowF64 => call.run2(math::__pow_f64),
-                math::Name::PowersF32 => call.powers(math::__powers_f32),
-                math::Name::PowersF64 => call.powers(math::__powers_f64),
-                math::Name::PowSpecialF32 => call.run2(math::__pow_special_f32),
-                math::Name::PowSpecialF64 => call.run2(math::__pow_special_f64),
-                math::Name::SinSpecialF32 => call.run1(math::__sin_special_f32),
-                math::Name::SinSpecialF64 => call.run1(math::__sin_special_f64),
-                math::Name::CosSpecialF32 => call.run1(math::__cos_special_f32),
-                math::Name::CosSpecialF64 => call.run1(math::__cos_special_f64),
                 math::Name::FmaF32 => call.run3(math::__fma_f32),
                 math::Name::FmaF64 => call.run3(math::__fma_f64),
                 math::Name::LdexpF32 => call.run2(math::__ldexp_f32),
                 math::Name::LdexpF64 => call.run2(math::__ldexp_f64),
-            },
-            Self::Matrix(name) => match name {
-                matrix::Name::DotI32 => call.dot(matrix::__dot_i32),
-                matrix::Name::AxpyI32 => call.axpy(matrix::__axpy_i32),
-                matrix::Name::GemmI32 => call.gemm(matrix::__gemm_i32),
-                matrix::Name::SumI32 => call.sum(matrix::__sum_i32),
-                matrix::Name::DotI64 => call.dot(matrix::__dot_i64),
-                matrix::Name::AxpyI64 => call.axpy(matrix::__axpy_i64),
-                matrix::Name::GemmI64 => call.gemm(matrix::__gemm_i64),
-                matrix::Name::SumI64 => call.sum(matrix::__sum_i64),
-                matrix::Name::DotF32 => call.dot(matrix::__dot_f32),
-                matrix::Name::AxpyF32 => call.axpy(matrix::__axpy_f32),
-                matrix::Name::GemmF32 => call.gemm(matrix::__gemm_f32),
-                matrix::Name::SumF32 => call.sum(matrix::__sum_f32),
-                matrix::Name::DotF64 => call.dot(matrix::__dot_f64),
-                matrix::Name::AxpyF64 => call.axpy(matrix::__axpy_f64),
-                matrix::Name::GemmF64 => call.gemm(matrix::__gemm_f64),
-                matrix::Name::SumF64 => call.sum(matrix::__sum_f64),
+                name => bail!(Unsupported, "{name:?} runs its fallback"),
             },
             Self::Cipher(name) => match name {
                 cipher::Name::AesEncryptRound => {
@@ -161,16 +144,10 @@ impl Function {
                 cipher::Name::AesKeyAssist => {
                     call.run2(cipher::__aes_key_assist)
                 }
-                cipher::Name::ChachaQuarterRound => {
-                    call.run1(cipher::__chacha_quarter_round)
-                }
-                cipher::Name::ChachaDoubleRound => {
-                    call.run1(cipher::__chacha_double_round)
-                }
-                cipher::Name::Crc32 => call.crc(cipher::__crc32),
+                name => bail!(Unsupported, "{name:?} runs its fallback"),
             },
             Self::Vector(name) => self::vectors(&mut call, name),
-            Self::Memory(name) => call.memory(name),
+            Self::Fetch => Ok(()),
         }?;
         Ok(call.answer)
     }
@@ -179,9 +156,10 @@ impl Function {
 /// Runs the function of the vector set `name` names over `call`, each name
 /// with the form of its arguments: `run1` to `run3` for the arrays and the
 /// scalars, `extract` and `replace` for a lane of the vector of the lanes
-/// they name, `shuffle` for lanes of two vectors, `elements`, `pairs` and
-/// `fold` for slices, `gather` for the elements of indices and `summed` for
-/// their sum.
+/// they name, `shuffle` for lanes of two vectors, `loaded` and `stored` for
+/// the lanes of a slice, `lookup` for the sixteen elements of sixteen
+/// indices, and `masked` and `masks` for the bits of the comparisons of the
+/// bytes of slices; the slice functions run their fallbacks.
 macro_rules! vector {
     ($(
         $variant:ident = $name:ident: $form:ident $(($lanes:literal))?;
@@ -191,6 +169,7 @@ macro_rules! vector {
                 $(vector::Name::$variant => {
                     call.$form($($lanes,)? vector::${concat(__, $name)})
                 })+
+                name => bail!(Unsupported, "{name:?} runs its fallback"),
             }
         }
     };
@@ -405,6 +384,20 @@ vector! {
     I64x8Mul = i64x8_mul: run2;
     F32x16Fma = f32x16_fma: run3;
     F64x8Fma = f64x8_fma: run3;
+    F32x16Sub = f32x16_sub: run2;
+    F32x16Div = f32x16_div: run2;
+    F32x16Abs = f32x16_abs: run1;
+    F32x16Lt = f32x16_lt: run2;
+    F32x16Ne = f32x16_ne: run2;
+    F32x16Bitselect = f32x16_bitselect: run3;
+    F32x16LoadPartial = f32x16_load_partial: loaded;
+    F32x16StorePartial = f32x16_store_partial: stored;
+    F64x8LoadPartial = f64x8_load_partial: loaded;
+    F64x8StorePartial = f64x8_store_partial: stored;
+    I32x16LoadPartial = i32x16_load_partial: loaded;
+    I32x16StorePartial = i32x16_store_partial: stored;
+    I64x8LoadPartial = i64x8_load_partial: loaded;
+    I64x8StorePartial = i64x8_store_partial: stored;
     F64x2Div = f64x2_div: run2;
     F64x2Min = f64x2_min: run2;
     F64x2Max = f64x2_max: run2;
@@ -420,14 +413,9 @@ vector! {
     F64x2ConvertLowI32x4U = f64x2_convert_low_i32x4_u: run1;
     F32x4DemoteF64x2Zero = f32x4_demote_f64x2_zero: run1;
     F64x2PromoteLowF32x4 = f64x2_promote_low_f32x4: run1;
-    MapF32 = map_f32: elements;
-    MapF64 = map_f64: elements;
-    ZipF32 = zip_f32: pairs;
-    ZipF64 = zip_f64: pairs;
-    ReduceF32 = reduce_f32: fold;
-    ReduceF64 = reduce_f64: fold;
-    GatherU32 = gather_u32: gather;
-    GatherSumU32 = gather_sum_u32: summed;
+    I8x64EqMask = i8x64_eq_mask: masked;
+    I8x64NeMask = i8x64_ne_mask: masks;
+    U32x16Gather = u32x16_gather: lookup;
 }
 
 /// The engine of one extension record: the function it runs, the registers
@@ -523,235 +511,58 @@ impl Call<'_> {
         self.run3(f)
     }
 
-    /// Writes into the slice of parameter 1 `f` of the operation of
-    /// parameter 0 and the slice of parameter 3.
-    fn elements<T: Element>(
+    /// Answers `f` of the slice of its first parameters.
+    fn loaded<T: Element, R: Answered>(
         &mut self,
-        f: extern "polyasm" fn(vector::Unary, &mut [T], &[T]),
+        f: extern "polyasm" fn(&[T]) -> R,
     ) -> Result<()> {
-        let operation = Passed::take(self, 0)?;
-        let (mut to, from) = (self.slice(1)?, self.slice(3)?);
-        f(operation, &mut to, &from);
-        self.write(1, &to)
+        let from = self.slice(R::FIRST)?;
+        f(&from).give(self)
     }
 
-    /// Writes into the slice of parameter 1 `f` of the operation of
-    /// parameter 0 and the slices of parameters 3 and 5.
-    fn pairs<T: Element>(
+    /// Writes into the slice of parameter 0 `f` of it and the array at the
+    /// address of parameter 2.
+    fn stored<T: Element, A: Passed>(
         &mut self,
-        f: extern "polyasm" fn(vector::Binary, &mut [T], &[T], &[T]),
+        f: extern "polyasm" fn(&mut [T], A),
     ) -> Result<()> {
-        let operation = Passed::take(self, 0)?;
-        let (mut to, a, b) = (self.slice(1)?, self.slice(3)?, self.slice(5)?);
-        f(operation, &mut to, &a, &b);
-        self.write(1, &to)
+        let (mut to, a) = (self.slice(0)?, A::take(self, 2)?);
+        f(&mut to, a);
+        self.write(0, &to)
     }
 
-    /// Answers `f` of the operation of parameter 0, the value of parameter 1
-    /// and the slice of parameter 2.
-    fn fold<T: Element + Passed + Answered>(
-        &mut self,
-        f: extern "polyasm" fn(vector::Binary, T, &[T]) -> T,
-    ) -> Result<()> {
-        let operation = Passed::take(self, 0)?;
-        f(operation, T::take(self, 1)?, &self.slice(2)?).give(self)
-    }
-
-    /// Writes into the slice of parameter 0 `f` of the slices of parameters
-    /// 2 and 4, or traps where an index of parameter 4 passes the slice of
+    /// Answers `f` of the slice of parameters 0 and 1 and the value of
     /// parameter 2.
-    fn gather<T: Element>(
+    fn masked<T: Element + Passed, R: Answered>(
         &mut self,
-        f: extern "polyasm" fn(&mut [T], &[T], &[u32]),
+        f: extern "polyasm" fn(&[T], T) -> R,
     ) -> Result<()> {
-        let (mut to, from) = (self.slice(0)?, self.slice(2)?);
-        let indices: Vec<u32> = self.slice(4)?;
-        let count = from.len().to_u64();
-        let past = indices.iter().find(|&&it| u64::from(it) >= count);
-        if let Some(&index) = past {
-            bail!(Interrupted, "index {index} passes the {count} elements")
-        }
-        f(&mut to, &from, &indices);
-        self.write(0, &to)
-    }
-
-    /// Answers `f` of the value of parameter 0 and the slices of parameters
-    /// 1 and 3, or traps where an index of parameter 3 passes the slice of
-    /// parameter 1.
-    fn summed(
-        &mut self,
-        f: extern "polyasm" fn(u32, &[u32], &[u32]) -> u32,
-    ) -> Result<()> {
-        let (from, indices): (Vec<u32>, Vec<u32>) =
-            (self.slice(1)?, self.slice(3)?);
-        let count = from.len().to_u64();
-        let past = indices.iter().find(|&&it| u64::from(it) >= count);
-        if let Some(&index) = past {
-            bail!(Interrupted, "index {index} passes the {count} elements")
-        }
-        f(Passed::take(self, 0)?, &from, &indices).give(self)
-    }
-
-    /// Answers `f` of the value of parameter 0 and the bytes of parameters 1
-    /// and 2.
-    fn crc(&mut self, f: extern "polyasm" fn(u32, &[u8]) -> u32) -> Result<()> {
-        f(Passed::take(self, 0)?, self.bytes(1)?).give(self)
-    }
-
-    /// Writes into the slice of parameter 0 `f` of the slice of parameter 2.
-    fn softmax<T: Element>(
-        &mut self,
-        f: extern "polyasm" fn(&mut [T], &[T]),
-    ) -> Result<()> {
-        let (mut to, from) = (self.slice(0)?, self.slice(2)?);
-        f(&mut to, &from);
-        self.write(0, &to)
-    }
-
-    /// Writes into the slice of parameter 0 `f` of the slices of parameters
-    /// 2 and 4.
-    fn powers<T: Element>(
-        &mut self,
-        f: extern "polyasm" fn(&mut [T], &[T], &[T]),
-    ) -> Result<()> {
-        let (mut to, a, b) = (self.slice(0)?, self.slice(2)?, self.slice(4)?);
-        f(&mut to, &a, &b);
-        self.write(0, &to)
+        f(&self.slice(0)?, T::take(self, 2)?).give(self)
     }
 
     /// Answers `f` of the slices of parameters 0 and 2.
-    fn dot<T: Element>(
+    fn masks<T: Element, R: Answered>(
         &mut self,
-        f: extern "polyasm" fn(&[T], &[T]) -> T,
+        f: extern "polyasm" fn(&[T], &[T]) -> R,
     ) -> Result<()> {
-        let answer = f(&self.slice(0)?, &self.slice(2)?);
-        self.answer(answer);
-        Ok(())
+        f(&self.slice(0)?, &self.slice(2)?).give(self)
     }
 
-    /// Writes into the slice of parameter 3 `f` of the value of parameter 0,
-    /// the slice of parameter 1 and the slice of parameter 3.
-    fn axpy<T: Element>(
+    /// Answers `f` of the slice of parameters 1 and 2 and the array at the
+    /// address of parameter 3, or traps where an index of the array passes
+    /// the slice.
+    fn lookup(
         &mut self,
-        f: extern "polyasm" fn(T, &[T], &mut [T]),
+        f: extern "polyasm" fn(&[u32], &U32x16) -> U32x16,
     ) -> Result<()> {
-        let (alpha, x, mut y) =
-            (self.value(0)?, self.slice(1)?, self.slice(3)?);
-        f(alpha, &x, &mut y);
-        self.write(3, &y)
-    }
-
-    /// Writes into the slice of parameter 5 `f` of the shape at parameter 0
-    /// and the slices of parameters 1 and 3, or traps where the cells, the
-    /// rows or the columns the shape names reach past their slices.
-    fn gemm<T: Element>(
-        &mut self,
-        f: extern "polyasm" fn(Shape, &[T], &[T], &mut [T]),
-    ) -> Result<()> {
-        let (shape, a, b) = (self.shape(0)?, self.slice(1)?, self.slice(3)?);
-        let mut c = self.slice(5)?;
-        let Shape {
-            rows,
-            columns,
-            depth,
-            strides: [across, down, to],
-        } = shape;
-        let cells = rows > 0 && columns > 0;
-        let sums = cells && depth > 0;
-        let reaches = [
-            (cells, rows, to, columns, c.len()),
-            (sums, rows, across, depth, a.len()),
-            (sums, depth, down, columns, b.len()),
-        ];
-        let inside = reaches.iter().all(|&(used, lines, stride, width, n)| {
-            let last = (lines.wrapping_sub(1).checked_mul(stride))
-                .and_then(|first| first.checked_add(width.wrapping_sub(1)));
-            !used || last.is_some_and(|last| last < n)
-        });
-        if !inside {
-            bail!(Interrupted, "the product reaches past its matrices")
+        let (from, indices): (Vec<u32>, U32x16) =
+            (self.slice(1)?, Passed::take(self, 3)?);
+        let count = from.len().to_u64();
+        let past = indices.iter().find(|&&it| u64::from(it) >= count);
+        if let Some(&index) = past {
+            bail!(Interrupted, "index {index} passes the {count} elements")
         }
-        f(shape, &a, &b, &mut c);
-        self.write(5, &c)
-    }
-
-    /// Answers `f` of the slice of parameter 0.
-    fn sum<T: Element>(
-        &mut self,
-        f: extern "polyasm" fn(&[T]) -> T,
-    ) -> Result<()> {
-        let answer = f(&self.slice(0)?);
-        self.answer(answer);
-        Ok(())
-    }
-
-    /// Runs the function of the memory set `name` names: a copy, a fill or a
-    /// comparison over the regions of the addresses of parameters 0 and 1
-    /// and the count of bytes of parameter 2, or a search of the haystack of
-    /// parameters 0 and 1 for the bytes of parameters 2 to 4 or the needle of
-    /// parameters 2 and 3, which answers the tag and the offset of its
-    /// `Option`.
-    fn memory(&mut self, name: memory::Name) -> Result<()> {
-        let [a, b, c] = [2, 3, 4].map(|k| self.byte(k));
-        let found = match name {
-            memory::Name::Copy | memory::Name::CopyWithin => {
-                let (to, from) = (self.span(0, 2)?, self.span(1, 2)?);
-                self.linear.copy_within(from, to.start);
-                return Ok(());
-            }
-            memory::Name::Fill => {
-                let (to, value) = (self.span(0, 2)?, self.byte(1));
-                self.linear[to].fill(value);
-                return Ok(());
-            }
-            memory::Name::Compare => {
-                let (a, b) = (self.span(0, 2)?, self.span(1, 2)?);
-                let answer = self::compare(&self.linear[a], &self.linear[b]);
-                self.answer(answer);
-                return Ok(());
-            }
-            memory::Name::Find => ::memchr::memchr(a, self.bytes(0)?),
-            memory::Name::FindLast => ::memchr::memrchr(a, self.bytes(0)?),
-            memory::Name::FindTwo => ::memchr::memchr2(a, b, self.bytes(0)?),
-            memory::Name::FindLastTwo => {
-                ::memchr::memrchr2(a, b, self.bytes(0)?)
-            }
-            memory::Name::FindThree => {
-                ::memchr::memchr3(a, b, c, self.bytes(0)?)
-            }
-            memory::Name::FindLastThree => {
-                ::memchr::memrchr3(a, b, c, self.bytes(0)?)
-            }
-            memory::Name::FindSubstring => {
-                ::memchr::memmem::find(self.bytes(0)?, self.bytes(2)?)
-            }
-        };
-        let tag = u64::from(found.is_some());
-        let offset = found.unwrap_or_default().to_u64();
-        self.answer = [Some(tag), Some(offset)];
-        Ok(())
-    }
-
-    /// Answers the region of linear memory from the address of parameter
-    /// `at` on over the count of bytes of parameter `count`, or traps where
-    /// it passes the end of linear memory.
-    fn span(&self, at: usize, count: usize) -> Result<Range<usize>> {
-        let count = self.word(count)?;
-        let start = engine::span(self.linear, self.word(at)?, count, 1)?;
-        Ok(start..start + count.to_usize())
-    }
-
-    /// Answers the bytes of the address and the count of parameters `k` and
-    /// `k + 1`.
-    fn bytes(&self, k: usize) -> Result<&[u8]> {
-        Ok(&self.linear[self.span(k, k + 1)?])
-    }
-
-    /// Answers the byte the low bits of parameter `k` hold, zero past the
-    /// parameters of the record.
-    fn byte(&self, k: usize) -> u8 {
-        let word = self.words.get(k).map_or(0, |&(_, bits)| bits);
-        word.to_le_bytes()[0]
+        f(&from, &indices).give(self)
     }
 
     /// Answers the bits of parameter `k`.
@@ -806,23 +617,6 @@ impl Call<'_> {
         Ok(())
     }
 
-    /// Answers the shape at the address of parameter `k`, each extent and
-    /// each stride one word of the type of the parameter.
-    fn shape(&self, k: usize) -> Result<Shape> {
-        let words = match self.words.get(k) {
-            Some(&(Type::I64, _)) => self.array::<[u64; 6]>(k)?,
-            _ => self.array::<[u32; 6]>(k)?.map(u64::from),
-        };
-        let [rows, columns, depth, across, down, to] =
-            words.map(|word| word.to_usize());
-        Ok(Shape {
-            rows,
-            columns,
-            depth,
-            strides: [across, down, to],
-        })
-    }
-
     /// Writes `values` over the slice of the address and the count of
     /// parameters `k` and `k + 1`.
     fn write<T: Element>(&mut self, k: usize, values: &[T]) -> Result<()> {
@@ -845,17 +639,6 @@ impl Call<'_> {
         word.as_mut_bytes()[..bytes.len()].copy_from_slice(bytes);
         self.answer = [Some(word), None];
     }
-}
-
-/// Answers zero where `a` and `b` hold the same bytes, and otherwise the
-/// first byte of `a` that differs less the byte of `b` at its place, over
-/// runs of 32 bytes the host compares as vectors.
-fn compare(a: &[u8], b: &[u8]) -> i32 {
-    let runs = a.as_chunks::<32>().0.iter().zip(b.as_chunks::<32>().0);
-    let same = 32 * runs.take_while(|(x, y)| x == y).count();
-    let mut pairs = a[same..].iter().zip(&b[same..]);
-    let differ = pairs.find(|(x, y)| x != y);
-    differ.map_or(0, |(&x, &y)| i32::from(x) - i32::from(y))
 }
 
 /// One value an extension function takes: a scalar its parameter holds, or
@@ -920,23 +703,5 @@ impl Answered for bool {
 impl Answered for () {
     fn give(self, _call: &mut Call<'_>) -> Result<()> {
         Ok(())
-    }
-}
-
-/// The operation of a map, by the bits of its parameter.
-impl Passed for vector::Unary {
-    fn take(call: &Call<'_>, k: usize) -> Result<Self> {
-        let operation = UNARY.get(usize::from(call.value::<u8>(k)?)).copied();
-        operation
-            .ok_or_else(|| error!(InvalidData, "parameter {k} names zero maps"))
-    }
-}
-
-/// The operation of a zip or a reduce, by the bits of its parameter.
-impl Passed for vector::Binary {
-    fn take(call: &Call<'_>, k: usize) -> Result<Self> {
-        let operation = BINARY.get(usize::from(call.value::<u8>(k)?)).copied();
-        operation
-            .ok_or_else(|| error!(InvalidData, "parameter {k} names zero zips"))
     }
 }

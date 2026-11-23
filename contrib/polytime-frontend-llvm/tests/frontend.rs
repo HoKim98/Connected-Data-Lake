@@ -1501,9 +1501,7 @@ fn test_frontend_target_native() {
 fn test_frontend_target_native_memory() {
     // A machine of the processor running the process that accelerates the
     // memory set takes one object, over 32-bit and over 64-bit addresses, in
-    // which each record of the set stands as vector code, and a record of the
-    // set whose parameters depart from the shape of its function stands as
-    // its body.
+    // which each record of the set stands as its body.
     let names = [
         "copy",
         "copy_within",
@@ -1581,9 +1579,8 @@ fn test_frontend_target_native_memory() {
 fn test_frontend_target_native_matrix() {
     // A machine of the processor running the process that accelerates the
     // matrix set takes one object, over 32-bit and over 64-bit addresses, in
-    // which each product of the set stands as vector code, and the dot
-    // product and a product whose parameters depart from the shape of its
-    // function enter the engine; each record keeps its entry.
+    // which each function of the set enters the engine; each record keeps its
+    // entry.
     let names = ["gemm_i32", "gemm_i64", "gemm_f32", "gemm_f64", "dot_f32"];
     for ty in [Type::I32, Type::I64] {
         let records: Vec<_> = (names.iter().chain(&["gemm_f32"]))
@@ -1680,55 +1677,6 @@ fn test_frontend_target_native_math() {
 }
 
 #[test]
-fn test_frontend_target_native_lanes() {
-    // A machine of the processor running the process that accelerates the
-    // math set takes one object in which the record of the binary32 power
-    // over every argument, which reads and writes zero memory, stays one
-    // record, its variants over vectors of lanes beside it for its callers,
-    // and each record keeps its entry.
-    let [x, y, z] = [0, 1, 2].map(self::float);
-    let mut special = self::record(
-        "special",
-        vec![x, y],
-        vec![Type::F32],
-        vec![Instruction::Return(vec![x])],
-    );
-    special.extension = Some(Extension {
-        namespace: "math".into(),
-        name: "pow_special_f32".into(),
-    });
-    let call = vec![
-        Instruction::Call {
-            record: 0,
-            arguments: vec![x, y],
-            results: vec![z],
-        },
-        Instruction::Return(vec![z]),
-    ];
-    let main = self::record("main", vec![x, y], vec![Type::F32], call);
-    let program = Program {
-        records: vec![special, main],
-        ..Program::default()
-    };
-    let mut loader = Loader {
-        memory: true,
-        ..Loader::default()
-    };
-    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
-    let compile = Compile {
-        program: &program,
-        guard: &(),
-        placement: &(),
-        machines: &mut machines,
-    };
-    LlvmFrontend.target(&AotBackend, compile).unwrap();
-    for entry in [&b"\0e0\0"[..], b"\0e1\0", b"\0s0.16\0"] {
-        let named = loader.object.windows(entry.len()).any(|it| it == entry);
-        assert!(named, "{entry:?}");
-    }
-}
-
-#[test]
 fn test_frontend_target_native_vector() {
     // A machine of the processor running the process that accelerates the
     // vector set takes one object in which the record of a function of the
@@ -1777,6 +1725,81 @@ fn test_frontend_target_native_vector() {
         assert!(named, "{entry:?}");
     }
     assert_eq!(loader.opened, 2);
+}
+
+#[test]
+fn test_frontend_target_native_partial() {
+    // A machine of the processor running the process that accelerates the
+    // vector set takes one object in which the partial load, the bitselect
+    // and the partial store of sixteen binary32 lanes and the partial load
+    // and store of eight binary64 lanes each stand as vector operations,
+    // joining their caller, and each record keeps its entry.
+    let at = [0, 1].map(self::int);
+    let lanes: Vec<_> = (2..18).map(self::float).collect();
+    let masks: Vec<_> = (18..34).map(self::int).collect();
+    let picked: Vec<_> = (34..50).map(self::float).collect();
+    let doubles = (50..58).map(|index| Register {
+        index,
+        ty: Type::F64,
+    });
+    let doubles: Vec<_> = doubles.collect();
+    let both = [&lanes[..], &lanes, &masks].concat();
+    let mut records = Vec::new();
+    for (name, parameters, answers) in [
+        ("f32x16_load_partial", at.to_vec(), &lanes[..]),
+        ("f32x16_bitselect", both.clone(), &lanes[..]),
+        ("f32x16_store_partial", [&at[..], &lanes].concat(), &[][..]),
+        ("f64x8_load_partial", at.to_vec(), &doubles[..]),
+        ("f64x8_store_partial", [&at[..], &doubles].concat(), &[][..]),
+    ] {
+        let body = vec![Instruction::Return(answers.to_vec())];
+        let results = answers.iter().map(|it| it.ty).collect();
+        let mut record = self::record(name, parameters, results, body);
+        record.extension = Some(Extension {
+            namespace: "vector".into(),
+            name: name.into(),
+        });
+        records.push(record);
+    }
+    let call = |record, arguments, results| Instruction::Call {
+        record,
+        arguments,
+        results,
+    };
+    let body = vec![
+        call(0, at.to_vec(), lanes.clone()),
+        call(1, both, picked.clone()),
+        call(2, [&at[..], &picked].concat(), Vec::new()),
+        call(3, at.to_vec(), doubles.clone()),
+        call(4, [&at[..], &doubles].concat(), Vec::new()),
+        Instruction::Return(Vec::new()),
+    ];
+    let parameters = [&at[..], &masks].concat();
+    records.push(self::record("main", parameters, Vec::new(), body));
+    let program = Program {
+        records,
+        ..Program::default()
+    };
+    let mut loader = Loader {
+        memory: true,
+        ..Loader::default()
+    };
+    let mut machines: [&mut dyn Machine; 1] = [&mut loader];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&AotBackend, compile).unwrap();
+    assert!(loader.object.starts_with(b"\x7fELF"));
+    for k in 0..6 {
+        let entry = format!("\0e{k}\0");
+        let entry = entry.as_bytes();
+        let named = loader.object.windows(entry.len()).any(|it| it == entry);
+        assert!(named, "{entry:?}");
+    }
+    assert_eq!(loader.opened, 6);
 }
 
 /// A machine of the processor running the process, which keeps the object it

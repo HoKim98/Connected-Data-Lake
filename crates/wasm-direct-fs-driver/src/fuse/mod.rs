@@ -17,6 +17,7 @@ use wasm_direct_core::{
     fs::{FileMetadata, FileOptions},
     futures::{FutureExt, future::FusedFuture},
     path::PathBuf,
+    pipe::TypedPipe2,
     primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
@@ -32,16 +33,17 @@ use crate::{
 };
 
 use self::consts::{
-    ACCESS, BACKING, BATCH_FORGET, BDI, BLOCK, BLOCK_SIZE, BUFFER, CID, CREATE,
-    DEVICE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID, FATTR_MODE,
-    FATTR_MTIME, FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH, FORGET,
-    FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
-    INIT_FLAGS, INIT_OUT, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
+    ACCESS, BACKGROUND, BACKING, BATCH_FORGET, BDI, BLOCK, BLOCK_SIZE, BUFFER,
+    CID, CREATE, DEVICE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID,
+    FATTR_MODE, FATTR_MTIME, FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH,
+    FORGET, FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
+    INIT_FLAGS, INIT_OUT, INPLACE, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
     MAX_PAGES, MAX_WRITE, MINOR, MKDIR, MKNOD, MNT_DETACH, MNT_FORCE,
     MODE_BITS, MOUNTINFO, NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR, OPTIONS,
-    OUT_HEADER, PAGE, PART, READ, READAHEAD, READDIR, READLINK, RELEASE,
-    RELEASEDIR, RENAME, RIGHTS, RMDIR, ROOT, SETATTR, SOURCE, STATFS,
-    STATFS_OUT, SYMLINK, TARGET, UNKNOWN_INO, UNLINK, USER, VALID, WRITE, at,
+    OUT_HEADER, PAGE, PART, PIPE, READ, READAHEAD, READDIR, READLINK, RELEASE,
+    RELEASEDIR, RENAME, RIGHTS, RMDIR, ROOM, ROOT, SETATTR, SOURCE, STATFS,
+    STATFS_OUT, STREAM, SYMLINK, TARGET, UNKNOWN_INO, UNLINK, USER, VALID,
+    WRITE, at,
 };
 
 /// The fields of the head of one request the drive reads
@@ -63,8 +65,9 @@ enum Event {
     /// The lookup of `HAND` answered.
     Asked,
     /// The link answered the oldest `READ` or `WRITE` in flight: the buffer of
-    /// the answer and the outcome of its receive.
-    Received((Vec<u8>, Result<()>)),
+    /// the answer and the outcome of its receive, whether the reply of a
+    /// `READ` left through the pipe.
+    Received((Vec<u8>, Result<bool>)),
     /// The read of /dev/fuse ended: the buffer of the request and the outcome
     /// of the read.
     Read((Vec<u8>, Result<u64>)),
@@ -307,18 +310,23 @@ impl Fuse {
         hand: impl Future<Output = ()>,
     ) -> Result<Option<(OwnedFd, Vec<u8>)>> {
         let fd = self.device.as_raw_fd();
+        let pipe = builtins::pipe::pipe2::<u8>(PIPE).await?;
         let mut reply = Vec::new();
         let mut written = Ok(());
         let mut fault = 0;
         let mut flight = VecDeque::<(u64, u32, u32, u32)>::new();
-        let mut gathered: Option<(usize, Option<[u8; OUT_HEADER]>, i32)> = None;
         let mut hand = pin!(hand.fuse());
         let mut asked = pin!(None.map(Self::lookup));
         let mut reading = pin!(Some(Self::request(fd, Vec::new())));
         loop {
             let held = {
                 let receive =
-                    |(answer, keep)| Self::receive(&self.link, answer, keep);
+                    |(answer, next): (Vec<u8>, (u64, u32, u32, u32))| {
+                        let (unique, opcode, bytes, parts) = next;
+                        let read =
+                            (opcode == READ).then_some((unique, bytes, parts));
+                        Self::receive(&self.link, answer, read, (&pipe, fd))
+                    };
                 let mut receiving = pin!(None.map(receive));
                 let send = |reply| Self::reply(fd, reply);
                 let mut writing = pin!(None.map(send));
@@ -329,12 +337,9 @@ impl Fuse {
                     {
                         break other;
                     }
-                    // A part of a `READ` with parts behind it and a `WRITE`
-                    // take no reply.
+                    // A `WRITE` takes no reply.
                     let more =
-                        flight.front().is_some_and(|&(_, opcode, _, parts)| {
-                            parts > 1 || opcode == WRITE
-                        });
+                        flight.front().is_some_and(|&(_, op, ..)| op == WRITE);
                     let event = future::poll_fn(|cx| {
                         if hand.as_mut().poll(cx).is_ready() {
                             return Poll::Ready(Event::Hand);
@@ -382,104 +387,60 @@ impl Fuse {
                         Event::Asked => asked.set(None),
                         Event::Received((mut answer, received)) => {
                             receiving.set(None);
-                            let (unique, opcode, bytes, parts) =
+                            let (unique, opcode, ..) =
                                 flight.pop_front().unwrap_or_default();
-                            // A part after the first of a `READ` stands
-                            // behind the data of the parts before it: `from`
-                            // names where its entry starts, `covered` the 16
-                            // data bytes its entry took the place of (none
-                            // once a part before it came short or failed, so
-                            // its data leaves again), and `failed` the errno
-                            // of the first part that failed.
-                            let later = gathered.take();
-                            let (from, covered, mut failed) =
-                                later.unwrap_or((0, None, 0));
-                            let data = received.and_then(|()| {
-                                let message =
-                                    answer.get(from..).unwrap_or_default();
-                                Self::data(message).map(<[u8]>::len)
-                            });
-                            let got = match data {
-                                Ok(got) => got,
-                                Err(error) if failed == 0 => {
-                                    failed = Self::errno(&error);
-                                    0
-                                }
-                                Err(_) => 0,
-                            };
-                            if let Some((_, None, _)) = later {
-                                answer.truncate(from);
-                            }
-                            let entry = from.saturating_add(OUT_HEADER);
-                            if let (Some(covered), Some(entry)) =
-                                (covered, answer.get_mut(from..entry))
-                            {
-                                entry.copy_from_slice(&covered);
-                            }
-                            if parts > 1 {
-                                let end = answer.len();
-                                let held = end.saturating_sub(OUT_HEADER);
-                                let full =
-                                    failed == 0 && got == PART.to_usize();
-                                let covered = answer
-                                    .get(held..)
-                                    .and_then(|data| {
-                                        <[u8; OUT_HEADER]>::try_from(data).ok()
-                                    })
-                                    .filter(|_| full);
-                                let keep = match covered {
-                                    Some(_) => held,
-                                    None => end,
-                                };
-                                gathered = Some((keep, covered, failed));
-                                let rest = parts.saturating_sub(1);
-                                flight
-                                    .push_front((unique, opcode, bytes, rest));
-                                receiving.set(Some(receive((answer, keep))));
-                                continue;
-                            }
+                            let next = flight.front().copied();
                             // A `WRITE` answered the kernel once its command
                             // left; the first fault its answer names waits
                             // for the next `FLUSH` or `FSYNC`.
                             if opcode == WRITE {
-                                if fault == 0 {
-                                    fault = failed;
+                                let data = received.and_then(|_| {
+                                    Self::data(&answer).map(drop)
+                                });
+                                if let Err(error) = data
+                                    && fault == 0
+                                {
+                                    fault = Self::errno(&error);
                                 }
-                                if !flight.is_empty() {
-                                    receiving.set(Some(receive((answer, 0))));
-                                } else {
-                                    self.answer = answer;
+                                match next {
+                                    Some(next) => receiving
+                                        .set(Some(receive((answer, next)))),
+                                    None => self.answer = answer,
                                 }
                                 continue;
                             }
-                            reply.clear();
-                            reply.resize(OUT_HEADER, 0);
-                            let error = match failed {
+                            let error = match received {
+                                // The reply of a `READ` left through the pipe.
+                                Ok(true) => None,
                                 // 교시: "NVMe-over-WebSocket 과
                                 // FS-over-WebSocket 은 로컬에서의 벤치마킹 시
                                 // 각각 H/W 성능과 드라이버 성능을 거의 동일하게
                                 // 최대한 낼 수 있어야 하며"
-                                // The data of a READ stands behind the
-                                // completion entry of 16 bytes, the length of
-                                // `fuse_out_header`, so the answer itself
-                                // becomes the reply and its head takes the
-                                // place of the entry.
-                                0 => {
+                                // The short reply of a `READ` stands behind
+                                // the room of its head in the answer, so the
+                                // answer itself becomes the reply.
+                                Ok(false) => {
                                     mem::swap(&mut reply, &mut answer);
-                                    0
+                                    Some(0)
                                 }
-                                failed => failed,
+                                Err(error) => {
+                                    reply.clear();
+                                    reply.resize(OUT_HEADER, 0);
+                                    Some(Self::errno(&error))
+                                }
                             };
-                            Self::seal(&mut reply, error, unique);
                             self.answer = answer;
                             // After the unmount each answer in flight stays
                             // unwritten: the kernel holds its request no more.
                             let ended = matches!(other, Some((_, Err(_))));
-                            if !flight.is_empty() {
+                            if let Some(next) = next {
                                 let answer = mem::take(&mut self.answer);
-                                receiving.set(Some(receive((answer, 0))));
+                                receiving.set(Some(receive((answer, next))));
                             }
-                            if !ended {
+                            if let Some(error) = error
+                                && !ended
+                            {
+                                Self::seal(&mut reply, error, unique);
                                 let reply = mem::take(&mut reply);
                                 writing.set(Some(send(reply)));
                             }
@@ -492,11 +453,12 @@ impl Fuse {
                                 break None;
                             }
                         }
-                        Event::Read((request, read)) => {
+                        Event::Read((mut request, read)) => {
                             reading.set(None);
                             // A read that ended holds no request to parse.
+                            let fuse = request.get(ROOM..).unwrap_or_default();
                             let head = match read {
-                                Ok(_) => Self::head(&request).ok(),
+                                Ok(_) => Self::head(fuse).ok(),
                                 Err(_) => None,
                             };
                             let ahead = [READ, WRITE];
@@ -506,15 +468,17 @@ impl Fuse {
                                 other = Some((request, read));
                                 continue;
                             };
-                            let body =
-                                request.get(at::BODY..).unwrap_or_default();
                             let sent = match self.path(head.nodeid) {
                                 Ok(path) => {
                                     let message = &mut self.message;
                                     let link = &self.link;
                                     let opcode = head.opcode;
                                     Self::ahead(
-                                        link, message, opcode, &path, body,
+                                        link,
+                                        message,
+                                        opcode,
+                                        &path,
+                                        &mut request,
                                     )
                                     .await
                                 }
@@ -529,10 +493,15 @@ impl Fuse {
                                         bytes,
                                         parts,
                                     ));
-                                    if receiving.is_none() {
+                                    // The answer that waits in `ready` names
+                                    // the receive of the next one.
+                                    if receiving.is_none()
+                                        && ready.is_none()
+                                        && let Some(&next) = flight.front()
+                                    {
                                         let answer =
                                             mem::take(&mut self.answer);
-                                        let answer = (answer, 0);
+                                        let answer = (answer, next);
                                         receiving.set(Some(receive(answer)));
                                     }
                                     // 교시: "NVMe-over-WebSocket 과
@@ -575,8 +544,9 @@ impl Fuse {
             let Some((request, Ok(_))) = held else {
                 break;
             };
-            let body = request.get(at::BODY..).unwrap_or_default();
-            if let Ok(head) = Self::head(&request) {
+            let fuse = request.get(ROOM..).unwrap_or_default();
+            let body = fuse.get(at::BODY..).unwrap_or_default();
+            if let Ok(head) = Self::head(fuse) {
                 if [FORGET, BATCH_FORGET, INTERRUPT].contains(&head.opcode) {
                     self.forget(head, body);
                 } else {
@@ -635,12 +605,15 @@ impl Fuse {
     /// the buffer back beside the outcome: each read of /dev/fuse answers
     /// one request, so the read completes at its first progress (`nonblock`,
     /// core edma/io_uring/io.rs:156); a full read would wait for `BUFFER`
-    /// bytes of later requests.
+    /// bytes of later requests. The request lands `ROOM` bytes into the
+    /// buffer, so a `WRITE` takes the head of its command in front of its
+    /// data (`ahead`).
     async fn request(
         fd: RawFd,
         mut request: Vec<u8>,
     ) -> (Vec<u8>, Result<u64>) {
         request.clear();
+        request.resize(ROOM, 0);
         let read = builtins::pipe::read(fd, &mut request, BUFFER, true).await;
         (request, read)
     }
@@ -652,51 +625,147 @@ impl Fuse {
     }
 
     /// Receives the answer of the oldest command in flight on `link` into
-    /// `answer` behind its first `keep` bytes and hands the buffer back
-    /// beside the outcome.
+    /// `answer` and hands the buffer back beside the outcome; the answers of
+    /// a `READ` (`read`: its `unique`, its bytes and its parts) go through
+    /// `splice` with the pipe and /dev/fuse of `to`, and the outcome names
+    /// whether its reply left through the pipe.
     async fn receive(
         link: &Link,
         mut answer: Vec<u8>,
-        keep: usize,
-    ) -> (Vec<u8>, Result<()>) {
-        answer.truncate(keep);
-        let received = link.receive(&mut answer).await;
+        read: Option<(u64, u32, u32)>,
+        to: (&TypedPipe2<u8>, RawFd),
+    ) -> (Vec<u8>, Result<bool>) {
+        answer.clear();
+        let received = match read {
+            Some(read) => Self::splice(link, &mut answer, read, to).await,
+            None => link.receive(&mut answer).await.map(|()| false),
+        };
         (answer, received)
     }
 
-    /// Sends the `READ` or the `WRITE` (`opcode`) of `body` on `path`
-    /// through `link` ahead of its answer, each command encoded in `message`,
-    /// and names the bytes a `WRITE` carries, zero for a `READ`, beside the
-    /// commands it sent: a `READ` goes as one command per `PART` bytes, so
-    /// each answer frame stays within one pooled block.
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의 벤치마킹
+    // 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게 최대한 낼 수 있어야
+    // 하며"
+    /// Receives the answers of the `parts` commands of the `READ` of `unique`
+    /// for `size` bytes on `link` and writes its reply to /dev/fuse at `fd`
+    /// through `pipe`: the head of the reply (`fuse_out_header`) for `size`
+    /// bytes through one eDMA write into the pipe, the completion entry of
+    /// each answer into `answer`, the data behind it spliced from the link
+    /// into the pipe, and the whole reply spliced from the pipe into
+    /// /dev/fuse in one eDMA splice, the one write of a reply the kernel
+    /// takes (`fuse_dev_splice_write`), so the data reaches the kernel with
+    /// one copy, and answers `true`. A shorter reply (the end of a file)
+    /// leaves the pipe into `answer` behind the room of its head and answers
+    /// `false`, the data of each answer behind a short one dropped; a failed
+    /// command answers its status once the answers behind it arrive; the
+    /// reply of a request the kernel interrupted and dropped answers ENOENT
+    /// and leaves the pipe empty (fuse(4)).
+    async fn splice(
+        link: &Link,
+        answer: &mut Vec<u8>,
+        (unique, size, parts): (u64, u32, u32),
+        (pipe, fd): (&TypedPipe2<u8>, RawFd),
+    ) -> Result<bool> {
+        // A `READ` of at most `INPLACE` bytes answers in place: the answer
+        // becomes the reply, its completion entry the room of the head.
+        if size <= INPLACE {
+            link.receive(answer).await?;
+            return Self::data(answer).map(|_| false);
+        }
+        let (tx, rx) = (pipe.tx.as_raw_fd(), pipe.rx.as_raw_fd());
+        let count = OUT_HEADER.saturating_add(size.to_usize());
+        let len = Self::length(count);
+        let mut head = [len.to_ne_bytes(), 0_i32.to_ne_bytes()].concat();
+        head.extend_from_slice(&unique.to_ne_bytes());
+        builtins::pipe::write(&head[..], tx, OUT_HEADER.to_u64(), false)
+            .await?;
+        let (mut piped, mut whole, mut status) =
+            (OUT_HEADER.to_u64(), true, Ok(()));
+        for _ in 0..parts {
+            answer.clear();
+            let rest = link.entry(answer, OUT_HEADER).await?;
+            match Self::data(answer).map(drop) {
+                Ok(()) if whole && status.is_ok() => {
+                    link.pipe(rest.to_u64(), tx).await?;
+                    piped = piped.saturating_add(rest.to_u64());
+                    whole = rest == PART.to_usize();
+                }
+                Ok(()) => link.payload(answer, rest).await?,
+                Err(error) => {
+                    link.payload(answer, rest).await?;
+                    status = status.and(Err(error));
+                }
+            }
+        }
+        if status.is_ok() && piped == count.to_u64() {
+            return match builtins::pipe::splice(
+                rx, STREAM, fd, STREAM, piped, true,
+            )
+            .await
+            {
+                Err(error) if *error.kind() != ErrorKind::NotFound => {
+                    Err(error)
+                }
+                _ => Ok(true),
+            };
+        }
+        answer.clear();
+        builtins::pipe::read(rx, answer, piped, false).await?;
+        status.map(|()| false)
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
+    /// Sends the `READ` or the `WRITE` (`opcode`) of the request in
+    /// `request` on `path` through `link` ahead of its answer, the head of
+    /// each command encoded in `message`, and names the bytes a `WRITE`
+    /// carries or a `READ` asks, beside the commands it sent: a `READ` goes
+    /// as one command per `PART` bytes, and a `WRITE` as one command whose
+    /// entry and path take the room in front of its data, so the data leaves
+    /// from `request` itself through `Link::send_in`; a path longer than
+    /// that room answers `InvalidInput`.
     async fn ahead(
         link: &Link,
         message: &mut Vec<u8>,
         opcode: u32,
         path: &str,
-        body: &[u8],
+        request: &mut [u8],
     ) -> Result<(u32, u32)> {
+        let body = request.get(ROOM.saturating_add(at::BODY)..);
+        let body = body.unwrap_or_default();
         let offset = Self::u64_at(body, at::OFFSET)?;
         let size = Self::u32_at(body, at::SIZE)?;
-        let (command, size, data) = match opcode {
-            WRITE => {
-                let data = body.get(at::WRITE_DATA..).unwrap_or_default();
-                let data = data.get(..size.to_usize()).unwrap_or(data);
-                (Command::WRITE, 0, data)
+        if opcode == WRITE {
+            let start = ROOM.saturating_add(at::BODY);
+            let start = start.saturating_add(at::WRITE_DATA);
+            let data = request.get(start..).unwrap_or_default();
+            let bytes = data.len().min(size.to_usize());
+            let end = start.saturating_add(bytes);
+            message.clear();
+            Command::new(Command::WRITE, CID, path, offset, 0, &[])?
+                .encode(message);
+            let head = start.saturating_sub(message.len());
+            let room = request.get_mut(head..start).unwrap_or_default();
+            if room.len() != message.len() {
+                bail!(InvalidInput, "a path of {} bytes", path.len());
             }
-            _ => (Command::READ, size, &[][..]),
-        };
+            room.copy_from_slice(message);
+            let request = request.get_mut(..end).unwrap_or_default();
+            link.send_in(request, head).await?;
+            return Ok((Self::length(bytes), 1));
+        }
         let parts = size.div_ceil(PART).max(1);
         for part in 0..parts {
             let at = part.saturating_mul(PART);
             let length = size.saturating_sub(at).min(PART);
             let offset = offset.saturating_add(at.into());
             message.clear();
-            Command::new(command, CID, path, offset, length, data)?
+            Command::new(Command::READ, CID, path, offset, length, &[])?
                 .encode(message);
             link.send(message).await?;
         }
-        Ok((Self::length(data.len()), parts))
+        Ok((size, parts))
     }
 
     /// Writes `reply` to /dev/fuse at `fd` and hands the buffer back beside
@@ -785,7 +854,10 @@ impl Fuse {
             INIT => {
                 let flags = Self::u32_at(body, at::INIT_FLAGS)? & INIT_FLAGS;
                 let start = reply.len();
-                Self::put32(reply, &[MAJOR, MINOR, READAHEAD, flags, 0]);
+                Self::put32(
+                    reply,
+                    &[MAJOR, MINOR, READAHEAD, flags, BACKGROUND],
+                );
                 Self::put32(reply, &[MAX_WRITE, 1, MAX_PAGES]);
                 reply.resize(start + INIT_OUT, 0);
             }

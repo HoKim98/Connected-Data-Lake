@@ -194,13 +194,19 @@ fi
 # controller with zero partitions and a fixed UUID, the identity a disk of a
 # DaemonSet node carries from its firmware, which the block drive of the
 # controller reaches at the same resource across starts, on slot 0x10 of the
-# bus so every other device keeps its slot and each interface its name.
+# bus so every other device keeps its slot and each interface its name. The
+# disk opens its host file with cache=none,aio=native (O_DIRECT), so every
+# read of the VM reaches the host disk itself, as on a DaemonSet node; the
+# system disk opens its host file the same way, so each fsync of the FS
+# rows reaches the host disk itself.
+# The name takes debug-threads=on, so each vCPU thread on the host carries
+# CPU <n>/KVM in its comm and a ground reads the host core of each vCPU.
 [ -e "$CDL_ROOT/empty-nvme.img" ] || truncate -s 1G "$CDL_ROOT/empty-nvme.img"
-"$CDL_QEMU" -name data-pond-ubuntu "$@" \
+"$CDL_QEMU" -name data-pond-ubuntu,debug-threads=on "$@" \
     -cpu "$CDL_CPU" -smp 4 -m 4096 \
-    -drive "file=$CDL_ROOT/guest.qcow2,format=qcow2,if=virtio" \
+    -drive "file=$CDL_ROOT/guest.qcow2,format=qcow2,if=virtio,cache=none,aio=native" \
     -drive "file=$CDL_ROOT/seed.iso,format=raw,if=virtio,readonly=on" \
-    -drive "file=$CDL_ROOT/empty-nvme.img,format=raw,if=none,id=empty" \
+    -drive "file=$CDL_ROOT/empty-nvme.img,format=raw,if=none,id=empty,cache=none,aio=native" \
     -device nvme,id=nvme-empty,serial=cdl-empty,addr=0x10 \
     -device nvme-ns,bus=nvme-empty,drive=empty,nsid=1,uuid=7c3d5e2a-91b4-4f60-8a1e-2b9d4c6f0e15 \
     -netdev "$CDL_NETWORK" \

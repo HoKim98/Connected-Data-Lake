@@ -139,6 +139,38 @@ impl Link {
     // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
     // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
     // 최대한 낼 수 있어야 하며"
+    /// Sends the bytes of `buffer` from `start` on as one final binary
+    /// message: its head as RFC 6455 clause 5.2 frames it, in the room of
+    /// `buffer` right in front of `start`, so the head and the message leave
+    /// in one eDMA `send_exact` with zero copies of the message; a room
+    /// shorter than the head answers `InvalidInput`.
+    pub async fn send_in(&self, buffer: &mut [u8], start: usize) -> Result<()> {
+        let fd = self.socket.as_raw_fd();
+        let length = buffer.len().saturating_sub(start).to_u64();
+        let mut head = Vec::from([FINAL_BINARY]);
+        if let Ok(tiny) = u8::try_from(length)
+            && tiny < LENGTH_16
+        {
+            head.push(tiny);
+        } else if let Ok(short) = u16::try_from(length) {
+            head.push(LENGTH_16);
+            head.extend_from_slice(&short.to_be_bytes());
+        } else {
+            head.push(LENGTH_64);
+            head.extend_from_slice(&length.to_be_bytes());
+        }
+        let at = start.saturating_sub(head.len());
+        let room = buffer.get_mut(at..start).unwrap_or_default();
+        if room.len() != head.len() {
+            bail!(InvalidInput, "a room of {start} bytes");
+        }
+        room.copy_from_slice(&head);
+        builtins::socket::send_exact(&buffer[at..], fd).await
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
     /// Sends one final binary message of the bytes of `buffer` from `start`
     /// on and the `count` bytes behind them on the socket `from`: its head as
     /// RFC 6455 clause 5.2 frames it, which `WebSocketFrame` of
@@ -241,6 +273,43 @@ impl Link {
         self.payload(answer, length - count.to_usize_or_max()).await
     }
 
+    /// Takes the head of the next message and its first `entry` bytes into
+    /// `answer`, as `receive` does, and names the bytes of the message that
+    /// stand behind them, for `payload` or `pipe`.
+    pub async fn entry(
+        &self,
+        answer: &mut Vec<u8>,
+        entry: usize,
+    ) -> Result<usize> {
+        let length = self.head().await?;
+        let entry = entry.min(length);
+        self.payload(answer, entry).await?;
+        Ok(length - entry)
+    }
+
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+    // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+    // 최대한 낼 수 있어야 하며"
+    /// Splices the next `count` bytes of the message in flight into the pipe
+    /// `into` through the eDMA `splice` of wasm-direct-core, each splice at
+    /// its first progress, so the bytes pass from the socket into the pipe
+    /// with zero copies into user memory; an end of the link inside those
+    /// bytes answers `ConnectionAborted`.
+    pub async fn pipe(&self, count: u64, into: RawFd) -> Result<()> {
+        let fd = self.socket.as_raw_fd();
+        let mut done = u64::MIN;
+        while done < count {
+            let rest = count - done;
+            let spliced =
+                builtins::pipe::splice(fd, STREAM, into, STREAM, rest, true);
+            match spliced.await? {
+                u64::MIN => bail!(ConnectionAborted, "a message ended"),
+                spliced => done = done.saturating_add(spliced),
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the head of the next frame, a final binary one, and answers the
     /// length of its payload.
     async fn head(&self) -> Result<usize> {
@@ -272,7 +341,11 @@ impl Link {
 
     /// Appends the `length` bytes of a payload to `answer` through the eDMA
     /// `recv` on first progress, each read at most `CHUNK` bytes.
-    async fn payload(&self, answer: &mut Vec<u8>, length: usize) -> Result<()> {
+    pub async fn payload(
+        &self,
+        answer: &mut Vec<u8>,
+        length: usize,
+    ) -> Result<()> {
         let fd = self.socket.as_raw_fd();
         let end = answer.len().saturating_add(length);
         while answer.len() < end {

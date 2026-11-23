@@ -21,7 +21,7 @@ Each mod exposes one struct:
 | --------- | --------- | ----------------------------------------------------------- |
 | `command` | `Command` | One file command: the NVMe submission entry, its path and its data in one binary message |
 | `completion` | `Completion` | The completion of one file command: the NVMe completion entry and its data in one binary message |
-| `controller` | `Controller` | The controller side of a mount: each command answered through the eDMA file works of wasm-direct-core, its completion appended to one binary message |
+| `controller` | `Controller` | The controller side of a mount: each command answered through the eDMA file works of wasm-direct-core, its completion appended to one binary message; `splice` answers a read with the descriptor, offset and count of its held file for the eDMA splice `copy_piped` |
 | `record`  | `Record`  | One file or directory: the metadata of wasm-direct-core and its name, the data of a stat and of a listing |
 
 `Command::new(opcode, cid, path, offset, length, data)` writes the NVMe
@@ -85,7 +85,8 @@ answers as a fault of the work. A read appends the bytes of the file straight af
 entry, a failed work leaves its fault alone, and a message out of form
 answers its error with nothing appended, so the side that serves the mount
 ends the connection. A `READ` or a `WRITE` of the kind and the path of the
-last one goes through the file that one opened, and any other command
+last one goes through the file that one opened, a `TIMES` of its path
+keeps it open with its writeback running, and any other command
 closes that file first, as `controller.close()` does at the end of the
 mount, so a run of reads or writes walks and opens its file once. A run of
 writes starts the writeback of its file through one eDMA fsync work of its
@@ -120,7 +121,10 @@ of the drive in data-pond-ubuntu rises from 645 to 685 MB/s by the medians
 of three rounds in turn (1.06 times), the direct 4 KiB write from 163 to
 185 MB/s (1.13 times), with the drive read and the 4 KiB reads at their
 rates, and four writes ahead in place of two raise the write with fsync
-from 703 to 799 MB/s (1.14 times), with every other rate kept. `RESIZE`
+from 703 to 799 MB/s (1.14 times), with every other rate kept. A `TIMES`
+of the file of a run, the mtime a FUSE writeback sends inside a run of
+writes, keeps that file open with its writeback running, which raises the
+write with fsync from 569 to 657 MB/s (1.155 times). `RESIZE`
 sets the size of the file through the one os
 item of its platform (ftruncate(2) on Linux and macOS,
 `SetFileInformationByHandle` with `FileEndOfFileInfo` on Windows) on the

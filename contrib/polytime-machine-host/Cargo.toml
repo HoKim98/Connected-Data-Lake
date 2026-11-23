@@ -19,10 +19,8 @@ workspace = true
 [dependencies]
 libc = { workspace = true }
 libm = { workspace = true }
-memchr = { workspace = true, features = ["std"] }
 polyasm-plugin-cipher = { workspace = true }
 polyasm-plugin-math = { workspace = true }
-polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-memory = { workspace = true }
 polyasm-plugin-vector = { workspace = true }
 polytime-core = { workspace = true }

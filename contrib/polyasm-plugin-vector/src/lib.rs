@@ -1,7 +1,9 @@
 //! The vector extension instruction set of PolyASM: the 128-bit vector
 //! instructions of WebAssembly over lanes, the element-wise map, zip and
-//! reduce over binary32 and binary64 slices, and the gather of 32-bit
-//! elements through 32-bit indices, into a slice or summed.
+//! reduce over binary32 and binary64 slices, the gather of 32-bit elements
+//! through 32-bit indices, into a slice, summed or into the sixteen lanes of
+//! one vector, and the masks of the byte comparisons over a run of up to 64
+//! bytes, one bit a byte.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
 //! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
@@ -57,6 +59,8 @@ pub type F64x2 = [f64; 2];
 pub type F32x16 = [f32; 16];
 pub type F64x8 = [f64; 8];
 pub type I32x16 = [i32; 16];
+/// Sixteen lanes of `u32`.
+pub type U32x16 = [u32; 16];
 pub type I64x8 = [i64; 8];
 
 /// One operation over one element of a map, as the WebAssembly operation of
@@ -273,6 +277,62 @@ macro_rules! vector {
             array::from_fn(|k| (a[k] & c[k]) | (b[k] & !c[k]))
         }
     };
+    (@bitselect ($v:ty: $m:ty) $name:ident) => {
+        /// Answers the bits of each lane of `a` where `c` holds ones, and
+        /// those of `b` where `c` holds zeros.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            a: $v,
+            b: $v,
+            c: $m,
+        ) -> $v {
+            array::from_fn(|k| {
+                let (x, y, mask) = (a[k].to_bits(), b[k].to_bits(), c[k]);
+                let mask = mask.cast_unsigned();
+                f32::from_bits((x & mask) | (y & !mask))
+            })
+        }
+    };
+    (@load ($v:ty: $t:ty) $name:ident) => {
+        /// Answers the elements of `from` in the first lanes, as many as the
+        /// lanes hold, and zero in each lane past them.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(from: &[$t]) -> $v {
+            array::from_fn(|k| from.get(k).copied().unwrap_or_default())
+        }
+    };
+    (@store ($v:ty: $t:ty) $name:ident) => {
+        /// Writes the first lanes of `a` into the elements of `to`, as many
+        /// as `to` holds up to the lanes of `a`.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(to: &mut [$t], a: $v) {
+            for (to, x) in to.iter_mut().zip(a) {
+                *to = x;
+            }
+        }
+    };
+    (@mask ($t:ty: $m:ty) $name:ident $op:expr) => {
+        /// Answers one at each bit `k` where the comparison holds of the
+        /// element `k` of `a` and `value`, over the first elements of `a`, as
+        /// many as the bits hold, and zero at each bit past them.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: &[$t], value: $t) -> $m {
+            let bits = a.iter().zip(0..<$m>::BITS);
+            bits.fold(0, |mask, (&x, k)| mask | <$m>::from(($op)(x, value)) << k)
+        }
+    };
+    (@masks ($t:ty: $m:ty) $name:ident $op:expr) => {
+        /// Answers one at each bit `k` where the comparison holds of the
+        /// elements `k` of `a` and `b`, over the first elements of both, as
+        /// many as the bits hold, and zero at each bit past them.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: &[$t], b: &[$t]) -> $m {
+            let bits = a.iter().zip(b).zip(0..<$m>::BITS);
+            bits.fold(0, |mask, ((&x, &y), k)| {
+                mask | <$m>::from(($op)(x, y)) << k
+            })
+        }
+    };
     (@any ($v:ty) $name:ident) => {
         /// Answers `true` where a bit of `a` holds one.
         #[::core::polyasm::extension(vector, $name)]
@@ -410,16 +470,78 @@ macro_rules! vector {
     };
     (@summed ($t:ty) $name:ident) => {
         /// Answers `start` plus, wrapping, the element of `from` each index
-        /// of `indices` names, in order.
+        /// of `indices` names: the first index ahead of the rest, so a gather
+        /// of one index runs no loop, then, for a rest of a count in
+        /// [`consts::GATHERED`], the runs of sixteen indices through
+        /// [`__u32x16_gather`] into sixteen lanes of sums in a function of
+        /// its own, so the gather of fewer indices holds its registers alone,
+        /// then the indices past them four a step in two chains.
         #[::core::polyasm::extension(vector, $name)]
         pub extern "polyasm" fn ${concat(__, $name)}(
             start: $t,
             from: &[$t],
             indices: &[u32],
         ) -> $t {
-            indices.iter().fold(start, |sum, &index| {
-                let at = usize::try_from(index).unwrap_or(usize::MAX);
-                sum.wrapping_add(from[at])
+            let at = |index: u32| usize::try_from(index).unwrap_or(usize::MAX);
+            let Some((&first, rest)) = indices.split_first() else {
+                return start;
+            };
+            let sum = start.wrapping_add(from[at(first)]);
+            if rest.is_empty() {
+                return sum;
+            }
+            if consts::GATHERED.contains(&rest.len()) {
+                return ${concat($name, _runs)}(sum, from, rest);
+            }
+            ${concat($name, _quads)}(sum, from, rest)
+        }
+
+        /// Answers `sum` plus, wrapping, the element of `from` each index of
+        /// `rest` names: the runs of sixteen indices through
+        /// [`__u32x16_gather`] into sixteen lanes of sums, then the indices
+        /// past them four a step in two chains.
+        #[inline(never)]
+        fn ${concat($name, _runs)}(sum: $t, from: &[$t], rest: &[u32]) -> $t {
+            let (runs, last) = rest.as_chunks::<16>();
+            let mut lanes: I32x16 = [0; 16];
+            for run in runs {
+                let found = self::__u32x16_gather(from, run);
+                let found = found.map(u32::cast_signed);
+                lanes = self::__i32x16_add(lanes, found);
+            }
+            let each = |sum: $t, &lane: &i32| {
+                sum.wrapping_add(lane.cast_unsigned())
+            };
+            ${concat($name, _quads)}(lanes.iter().fold(sum, each), from, last)
+        }
+
+        /// Answers `sum` plus, wrapping, the element of `from` each index of
+        /// `rest` names, four a step in two chains.
+        #[inline(always)]
+        fn ${concat($name, _quads)}(sum: $t, from: &[$t], rest: &[u32]) -> $t {
+            let at = |index: u32| usize::try_from(index).unwrap_or(usize::MAX);
+            let (quads, last) = rest.as_chunks::<4>();
+            let [mut low, mut high] = [sum, 0];
+            for &[w, x, y, z] in quads {
+                low = low.wrapping_add(from[at(w)]).wrapping_add(from[at(x)]);
+                high = high.wrapping_add(from[at(y)]).wrapping_add(from[at(z)]);
+            }
+            for &index in last {
+                low = low.wrapping_add(from[at(index)]);
+            }
+            low.wrapping_add(high)
+        }
+    };
+    (@lookup ($v:ty: $t:ty) $name:ident) => {
+        /// Answers in each lane `k` the element of `from` the lane `k` of
+        /// `indices` names.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            from: &[$t],
+            indices: &U32x16,
+        ) -> $v {
+            indices.map(|index| {
+                from[usize::try_from(index).unwrap_or(usize::MAX)]
             })
         }
     };
@@ -657,6 +779,20 @@ vector! {
     I64x8Mul = i64x8_mul: zip(I64x8) i64::wrapping_mul;
     F32x16Fma = f32x16_fma: fused(F32x16) ::libm::fmaf;
     F64x8Fma = f64x8_fma: fused(F64x8) ::libm::fma;
+    F32x16Sub = f32x16_sub: zip(F32x16) |a, b| a - b;
+    F32x16Div = f32x16_div: zip(F32x16) |a, b| a / b;
+    F32x16Abs = f32x16_abs: map(F32x16) f32::abs;
+    F32x16Lt = f32x16_lt: compare(F32x16 => I32x16) |a, b| a < b;
+    F32x16Ne = f32x16_ne: compare(F32x16 => I32x16) |a, b| a != b;
+    F32x16Bitselect = f32x16_bitselect: bitselect(F32x16: I32x16);
+    F32x16LoadPartial = f32x16_load_partial: load(F32x16: f32);
+    F32x16StorePartial = f32x16_store_partial: store(F32x16: f32);
+    F64x8LoadPartial = f64x8_load_partial: load(F64x8: f64);
+    F64x8StorePartial = f64x8_store_partial: store(F64x8: f64);
+    I32x16LoadPartial = i32x16_load_partial: load(I32x16: i32);
+    I32x16StorePartial = i32x16_store_partial: store(I32x16: i32);
+    I64x8LoadPartial = i64x8_load_partial: load(I64x8: i64);
+    I64x8StorePartial = i64x8_store_partial: store(I64x8: i64);
     F64x2Div = f64x2_div: zip(F64x2) |a, b| a / b;
     F64x2Min = f64x2_min: zip(F64x2) f64::minimum;
     F64x2Max = f64x2_max: zip(F64x2) f64::maximum;
@@ -687,6 +823,9 @@ vector! {
     ReduceF64 = reduce_f64: fold(f64);
     GatherU32 = gather_u32: gather(u32);
     GatherSumU32 = gather_sum_u32: summed(u32);
+    I8x64EqMask = i8x64_eq_mask: mask(u8: u64) |a, b| a == b;
+    I8x64NeMask = i8x64_ne_mask: masks(u8: u64) |a, b| a != b;
+    U32x16Gather = u32x16_gather: lookup(U32x16: u32);
 }
 
 /// Writes into each element of `to` `f` over the element of `from` at its

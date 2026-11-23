@@ -96,5 +96,5 @@ pub(super) const USED_AT: usize = 16;
 pub(super) const WORKS: usize = 32;
 
 /// The bytes of Writes to the device after which one fsync work starts its
-/// writeback, two Writes of 1 MiB.
-pub(super) const WRITEBACK: u64 = 2 << 20;
+/// writeback, one thousand and twenty-four Writes of 1 MiB.
+pub(super) const WRITEBACK: u64 = 1 << 30;

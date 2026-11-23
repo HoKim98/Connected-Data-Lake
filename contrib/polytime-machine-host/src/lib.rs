@@ -13,7 +13,7 @@
 //! engine entries, the growth of linear memory and imports reach the engines
 //! of the machine through one entry, and the globals stand in bits the native
 //! code reads and writes during each run. The record of an extension function
-//! of the math, matrix, cipher, vector and memory sets enters its engine
+//! of the math, cipher, vector and memory sets enters its engine
 //! through a second entry, which runs the function of its set as the host
 //! processor spells it. The machine holds the guest state, linear memory at one
 //! address for its whole life and the globals of the program it lays, and
@@ -250,7 +250,7 @@ impl Environment for HostMachine {
 }
 
 /// The x86-64 target of the host, which spells the families of `SPELLS` and
-/// accelerates the memory family and the math, matrix, cipher, vector and
+/// accelerates the memory family and the math, cipher, vector and
 /// memory sets.
 impl Machine for HostMachine {
     fn capabilities(&self) -> Capabilities {

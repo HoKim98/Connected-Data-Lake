@@ -66,11 +66,39 @@ pub struct Controller {
     fault: Option<Error>,
     held: Option<(NvmeCommandOpcode, String, File)>,
     span: (u64, u64),
+    splice: Option<Option<(RawFd, i64, u64)>>,
     writeback: Option<LocalJoinHandle<Result<()>>>,
     written: usize,
 }
 
 impl Controller {
+    // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의 벤치마킹
+    // 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게 최대한 낼 수 있어야
+    // 하며"
+    /// Answers the command of `message` as `answer` does, apart from a read
+    /// with bytes past its offset: its completion holds no data, and its
+    /// answer names the descriptor of
+    /// its file, the offset and the count of its bytes, at most the size the
+    /// open measured past the offset, for the side that serves the mount to
+    /// splice from the page cache of the file to its socket, as
+    /// `File::copy_to_pipe` of wasm-direct-core does; the file stays open
+    /// until the next command of another kind or path, or the end of the
+    /// mount.
+    pub async fn splice<R>(
+        &mut self,
+        message: &[u8],
+        completion: &mut Vec<u8>,
+        reach: &R,
+    ) -> Result<Option<(RawFd, i64, u64)>>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        self.splice = Some(None);
+        let answered = self.answer(message, completion, reach).await;
+        let splice = self.splice.take().flatten();
+        answered.map(|()| splice)
+    }
+
     /// Answers the command of `message`, appending its completion to
     /// `completion`: the completion of the command with its data, or the
     /// fault of the kind of the error of its work. Every path the work
@@ -187,8 +215,9 @@ impl Controller {
 
     /// Runs the work of `command` on its path as `reach` answers it,
     /// appending its answer to `data`: a read or a write of the kind and the
-    /// path of the last one goes through its held file, every other command
-    /// closes that file first, a listing walks its own directory, and every
+    /// path of the last one goes through its held file, a `TIMES` of that
+    /// path leaves it held, every other command closes that file first, a
+    /// listing walks its own directory, and every
     /// other command runs on the entry beneath its parent through `beneath`.
     async fn work<R>(
         &mut self,
@@ -214,6 +243,18 @@ impl Controller {
                 if kind == opcode && path == command.path() =>
             {
                 Some(file)
+            }
+            // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의
+            // 벤치마킹 시 각각 H/W 성능과 드라이버 성능을 거의 동일하게
+            // 최대한 낼 수 있어야 하며"
+            // A `TIMES` of the held file, the mtime a FUSE writeback sends in
+            // the middle of a run of writes, lands after the writes ahead and
+            // keeps that file held with its writeback running.
+            Some(kept)
+                if opcode == Command::TIMES && kept.1 == command.path() =>
+            {
+                self.held = Some(kept);
+                None
             }
             Some((.., file)) => {
                 self.settle().await.and(file.close().await)?;
@@ -365,7 +406,15 @@ impl Controller {
         let (opcode, path) = (command.opcode(), command.path().into());
         if opcode == Command::READ {
             let count = u64::from(command.length());
-            let read = file.read_buf(data, offset, count).await.map(drop);
+            let left = file.metadata.size.saturating_sub(command.offset());
+            let spliced = count.min(left);
+            let read = match self.splice.as_mut() {
+                Some(splice) if spliced > 0 => {
+                    *splice = Some((file.as_raw_fd(), offset, spliced));
+                    Ok(())
+                }
+                _ => file.read_buf(data, offset, count).await.map(drop),
+            };
             self.held = Some((opcode, path, file));
             return read;
         }
@@ -1708,6 +1757,7 @@ mod cases {
             let asks = [
                 (Command::WRITE, 0, 0, &b"hello"[..]),
                 (Command::WRITE, 5, 0, b" mount"),
+                (Command::TIMES, 1_600_000_000, 0, b""),
                 (Command::READ, 6, 3, b""),
                 (Command::READ, 0, 5, b""),
             ];
@@ -1720,7 +1770,7 @@ mod cases {
                 held.answer(&message, &mut completion, &same).await.unwrap();
                 answers.push(ok(&completion));
             }
-            assert_eq!(answers, [&b""[..], b"", b"mou", b"hello"]);
+            assert_eq!(answers, [&b""[..], b"", b"", b"mou", b"hello"]);
             held.close().await.unwrap();
             let read = ask(&same, Command::READ, file, 6, 64, &[]).await;
             assert_eq!(ok(&read), b"mount");
@@ -1728,6 +1778,8 @@ mod cases {
             let (record, rest) = Record::decode(&stat).unwrap();
             assert_eq!((record.metadata().size, record.name()), (11, ""));
             assert!(record.metadata().is_file() && rest.is_empty());
+            let mtime = record.metadata().mtime.secs.cast_unsigned();
+            assert_eq!(mtime, 1_600_000_000);
             ok(&ask(&same, Command::RESIZE, file, 5, 0, &[]).await);
             let read = ask(&same, Command::READ, file, 0, 64, &[]).await;
             assert_eq!(ok(&read), b"hello");

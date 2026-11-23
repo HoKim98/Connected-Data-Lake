@@ -3,27 +3,30 @@
 //! elements.
 //!
 //! Each function is an `extern "polyasm" fn` of the namespace
-//! [`consts::NAMESPACE`] whose body, in the core instructions, is its fallback:
-//! a machine spells each function it accelerates with an engine of its own and
-//! every other one through that body. Each function writes `count` elements
-//! of `y`: element `i` of `a`, `b`, `c` and `y` lies at `i` times its stride
-//! in `strides`, and a stride of zero repeats the first element. Every
-//! operation rounds once into the element type. A machine that accelerates
-//! this set spells an engine for every [`Name`].
+//! [`consts::NAMESPACE`] whose body, in the core instructions and the vector
+//! set, is its fallback: a machine spells each function it accelerates with an
+//! engine of its own and every other one through that body. Each function
+//! writes `count` elements of `y`: element `i` of `a`, `b`, `c` and `y` lies
+//! at `i` times its stride in `strides`, and a stride of zero repeats the
+//! first element. Every operation rounds once into the element type. A
+//! machine that accelerates this set spells an engine for every [`Name`].
 
 #![feature(macro_metavar_expr_concat)]
-#![cfg_attr(bootstrap, allow(dead_code))]
+#![cfg_attr(bootstrap, allow(dead_code, unused_imports))]
 #![no_std]
 
 pub mod consts;
 
 use ::core::str::FromStr;
 
+use ::polyasm_plugin_vector::{self as vector, F32x16};
+
 /// Declares the functions of this set over each element type, with the fused
-/// product and sum of the type: the variants of [`Name`] and the
+/// product and sum of the type, its walk and the vector its walk takes for
+/// each operation, if any: the variants of [`Name`] and the
 /// `extern "polyasm" fn` of each.
 macro_rules! operator {
-    ($($ty:ident $Ty:ident: $fused:path;)+) => {
+    ($($ty:ident $Ty:ident: $fused:path, $each:path [$($L:ty)?];)+) => {
         /// One function of this set.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum Name {
@@ -76,7 +79,9 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                self::each(count, strides, [a, b, c], y, $fused);
+                $each(count, strides, [a, b, c], y, $fused $(, |a: $L, b, c| {
+                    vector::__f32x16_fma(a, b, c)
+                })?);
             }
 
             /// Writes `c + (value·a)·b` into `y`.
@@ -91,9 +96,12 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                $each(count, strides, [a, b, c], y, |a, b, c| {
                     c + value * a * b
-                });
+                } $(, |a: $L, b, c| {
+                    use vector::{__f32x16_add as add, __f32x16_mul as mul};
+                    add(c, mul(mul([value; 16], a), b))
+                })?);
             }
 
             /// Writes `c + (value·a)/b` into `y`.
@@ -108,9 +116,12 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                $each(count, strides, [a, b, c], y, |a, b, c| {
                     c + value * a / b
-                });
+                } $(, |a: $L, b, c| {
+                    use vector::{__f32x16_add as add, __f32x16_div as div};
+                    add(c, div(vector::__f32x16_mul([value; 16], a), b))
+                })?);
             }
 
             /// Writes the value from `a` toward `b` by the weight `c` into
@@ -125,14 +136,24 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                $each(count, strides, [a, b, c], y, |a, b, c| {
                     let span = b - a;
                     if c.abs() < 0.5 {
                         a + c * span
                     } else {
                         b - span * (1.0 - c)
                     }
-                });
+                } $(, |a: $L, b, c| {
+                    use vector::{
+                        __f32x16_add as add, __f32x16_mul as mul,
+                        __f32x16_sub as sub,
+                    };
+                    let span = sub(b, a);
+                    let near = vector::__f32x16_abs(c);
+                    let near = vector::__f32x16_lt(near, [0.5; 16]);
+                    let far = sub(b, mul(span, sub([1.0; 16], c)));
+                    vector::__f32x16_bitselect(add(a, mul(c, span)), far, near)
+                })?);
             }
 
             /// Writes `a` clamped between `b` and `c` into `y`, `max` before
@@ -147,22 +168,29 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                self::each(count, strides, [a, b, c], y, |a, b, c| {
+                $each(count, strides, [a, b, c], y, |a, b, c| {
                     if a.is_nan() || b.is_nan() || c.is_nan() {
                         <$ty>::NAN
                     } else {
                         let low = if a < b { b } else { a };
                         if c < low { c } else { low }
                     }
-                });
+                } $(, |a: $L, b, c| {
+                    use vector::{__f32x16_bitselect as pick, __f32x16_lt as lt};
+                    let low = pick(b, a, lt(a, b));
+                    let nan = |x, it| {
+                        pick([<$ty>::NAN; 16], it, vector::__f32x16_ne(x, x))
+                    };
+                    nan(a, nan(b, nan(c, pick(c, low, lt(c, low)))))
+                })?);
             }
         )+
     };
 }
 
 operator! {
-    f32 F32: self::fused32;
-    f64 F64: self::fused64;
+    f32 F32: self::fused32, self::each32 [F32x16];
+    f64 F64: self::fused64, self::each [];
 }
 
 /// Writes `each` of the elements of `operands` at `i` into element `i` of
@@ -181,6 +209,34 @@ fn each<T: Copy>(
             self::walk(count, strides, operands, y, each);
         }
         _ => self::apart(count, strides, operands, y, each),
+    }
+}
+
+/// Writes `each` of the elements of `operands` at `i` into element `i` of
+/// `y` as [`self::each`] does, more than one and up to [`consts::SHORT`]
+/// dense or repeated elements as `lanes` of one vector of sixteen lanes, read
+/// and written each in one partial load and store of the vector set.
+#[cfg(not(bootstrap))]
+fn each32(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[f32]; 3],
+    y: &mut [f32],
+    each: impl Fn(f32, f32, f32) -> f32,
+    lanes: impl Fn(F32x16, F32x16, F32x16) -> F32x16,
+) {
+    let [a, b, c] = operands;
+    let load = |x: &[f32], stride| match stride {
+        0 => [x[0]; 16],
+        _ => vector::__f32x16_load_partial(&x[..count]),
+    };
+    match (strides, count) {
+        ([1, 1, 1, 1] | [1, 0, 0, 1], 2..=consts::SHORT) => {
+            let [_, bt, ct, _] = strides;
+            let answer = lanes(load(a, 1), load(b, bt), load(c, ct));
+            vector::__f32x16_store_partial(&mut y[..count], answer);
+        }
+        _ => self::each(count, strides, operands, y, each),
     }
 }
 

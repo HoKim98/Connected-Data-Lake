@@ -98,7 +98,7 @@ fn test_operator_rounding() {
     assert_eq!(y[0], f64::EPSILON * 67_108_864.0 + f64::EPSILON / 4.0);
 }
 
-/// Runs `addcmul` over 21 elements of each element type: dense,
+/// Runs `addcmul` over 21 and 13 elements of each element type: dense,
 /// broadcast, and over a first operand of stride 2 beside dense ones.
 macro_rules! strides {
     ($($ty:ident),+) => {
@@ -126,6 +126,11 @@ macro_rules! strides {
                     level(3), 21, [2, 1, 1, 1], &a, &b, &c, &mut y,
                 );
                 assert_eq!(y, each(12));
+                let mut z = [<$ty>::default(); 13];
+                ::polyasm_plugin_operator::${concat(__addcmul_, $ty)}(
+                    level(3), 13, [1, 0, 0, 1], &a, &b, &c, &mut z,
+                );
+                assert_eq!(z[..], each(6)[..13]);
             )+
         }
     };

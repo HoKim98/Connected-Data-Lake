@@ -4,7 +4,7 @@
 | ------- | --------- | ------- | ----- | ----- | ---- | ---------------- |
 | A02 | Controller eDMA ownership | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A03 | Installed-controller capabilities and minimal automatic UX | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A04 | Windows installation-page winget instruction component | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| A04 | Windows installation-page winget instruction component | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A05 | Right-panel entry and exit animation component | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A06 | Full-width lists, welcome layout, and installation-page alignment | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A07 | Filesystem root page uses the ordinary directory presentation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
@@ -37,26 +37,26 @@
 | A34 | VSCode controller detection, consent, and unified installation command | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A35 | Local Windows control | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | A36 | x86_64 and aarch64 native packages and controllers | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B02 | Installation introduction | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B03 | OS detection and symbols | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B02 | Installation introduction | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B03 | OS detection and symbols | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B04 | Transparent application and tray icons | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B05 | Filesystem Open and Mount actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B06 | Installation command presentation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B07 | Clap environment and CLI configuration | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B08 | Crate and subsystem constants | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B09 | Source formatting and teaching comments | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B07 | Clap environment and CLI configuration | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B08 | Crate and subsystem constants | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B09 | Source formatting and teaching comments | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B10 | Controller implementation and packaging toolchain | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B11 | Native package installation and update entrypoints | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B12 | PolyASM crate and image mapping | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| B13 | Named package downloads and redirects | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B13 | Named package downloads and redirects | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B14 | JSON configuration and retention settings | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B15 | Diagnostic log lifecycle and rotation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B16 | Update DLL and temporary-file lifecycle | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B17 | Windows tray icon and menu actions | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B18 | Background desktop, mount and update operations | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B19 | Subsystem task and queue ownership | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B20 | Subsystem feature and runtime selection | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B21 | Empty-feature idle runtime | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B20 | Subsystem feature and runtime selection | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B21 | Empty-feature idle runtime | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B22 | Windows VPN connectivity | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B23 | Connection-preserving DLL handoff | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B24 | Connection-preserving resident rollout | ☐ 부재 | 관계없음 | 관계없음 | - | - |

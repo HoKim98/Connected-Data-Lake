@@ -91,21 +91,34 @@ it, and it answers the kernel.
   writes it gathers in its page cache and writes back several at once
   (`FUSE_WRITEBACK_CACHE`) and requests of up to 256 pages
   (`FUSE_MAX_PAGES`, `FUSE_BIG_WRITES` with a `max_write` of 1 MiB), so a
-  read or a write of 1 MiB reaches the drive as one request, where 128 KiB
-  requests move 423 MB/s and 326 MB/s on the same disk. `INIT` also answers
-  a readahead window (`max_readahead`) of 4 MiB, four requests of 1 MiB, the
-  window the mount writes to `read_ahead_kb` of the backing device ahead of
-  `INIT`, since the kernel keeps the smaller of the two and offers 128 KiB
+  write of 1 MiB reaches the drive as one request and a read as two of the
+  `max_read` below, where 128 KiB requests move 423 MB/s and 326 MB/s on
+  the same disk. `INIT` also answers a readahead window (`max_readahead`)
+  of 4 MiB, eight requests of that `max_read`, the window the mount writes
+  to `read_ahead_kb` of the backing device ahead of `INIT`, since the
+  kernel keeps the smaller of the two and offers 128 KiB
   (the drive reads 256 MiB in 0.243 s against 0.275 s and 2000 cold reads of
   4 KiB in 0.0117 s against 0.0129 s, by the median of three rounds in turn).
-  The drive sends a
-  `WRITE` as one command and a `READ` as one command per 61,440 bytes
-  (`PART`, 15 pages), all of them ahead in one flight, each answer received
-  behind the data of the one before, its completion entry of 16 bytes read
-  and the 16 data bytes it covered put back, so each answer frame stays
-  within one pooled block of 65,536 bytes of the core allocator in place of
-  fresh pages (971 MB/s against 897 MB/s by the median of three rounds in
-  turn, written with fsync at 767 MB/s against 779 MB/s). Each `READ` and
+  `INIT` also answers 64 background requests and a congestion threshold
+  of 48 (`max_background`, `congestion_threshold`), so two windows of
+  eight `READ`s each stay in flight beneath the congestion where the
+  kernel defaults of 12 and 9 end a window early and the connection
+  drains to zero before the next one (793 MB/s against 654 MB/s by the
+  median of ten rounds in turn over two measures).
+  The drive sends a `WRITE` as one command and a `READ` of at most 128
+  pages (`max_read` 524,288 of `OPTIONS`) as one command (`PART`), all of
+  them ahead in one flight: a `READ` of at most eight pages (`INPLACE`)
+  takes its answer as its reply in place (the `fuse_out_header` of 16 bytes
+  over the completion entry of 16 bytes), and the reply of a larger one
+  passes through a pipe of 1 MiB (`PIPE`, the default `pipe-max-size`, 256
+  slots): its `fuse_out_header` through one eDMA write, the completion
+  entry of its answer read and the data behind it spliced from the link
+  into the pipe through `Link::pipe`, and the whole reply spliced into
+  /dev/fuse in one eDMA splice (`fuse_dev_splice_write`), so the data
+  reaches the kernel with one copy, and the far side answers each such
+  `READ` through one eDMA splice `copy_piped` of the held file from its
+  page cache to the socket (716 MB/s against 571 MB/s by the median of five
+  rounds in turn). Each `READ` and
   `WRITE` goes ahead on the link once the drive reads it, the way an NVMe
   host keeps several submissions in flight; the link answers its commands
   in their order, so each answer reaches the request at the head of the
@@ -133,7 +146,14 @@ it, and it answers the kernel.
   the next `FLUSH` or `FSYNC`, the requests that wait for every answer in
   flight (direct 4 KiB writes at 182 MB/s against 74 MB/s, written with
   fsync at 685 MB/s against 584 MB/s, by the median of three rounds in turn;
-  the disk writes 4 KiB at 171 to 221 MB/s). In the Ubuntu x86_64 VM, by
+  the disk writes 4 KiB at 171 to 221 MB/s). The drive reads each request
+  of /dev/fuse behind a room of 4,096 bytes (`ROOM`) of its buffer, and a
+  `WRITE` leaves on the link from that buffer: its entry and its path go
+  into the room in front of its data and the frame head of the link
+  (`Link::send_in`) in front of them, so the data of a `WRITE` leaves
+  through one eDMA send with zero copies of its own (written with fsync at
+  847 MB/s against 653 MB/s, 0.69 of the disk write against 0.53, by the
+  median of five rounds in turn). In the Ubuntu x86_64 VM, by
   the median of three rounds in turn, the drive on a worker of its own
   reads 256 MiB at 760 MB/s
   against 557 MB/s for one request per round trip on the runtime thread,

@@ -17,4 +17,5 @@ version = { workspace = true }
 workspace = true
 
 [dependencies]
+polyasm-plugin-memory = { workspace = true }
 polyasm-plugin-vector = { workspace = true }

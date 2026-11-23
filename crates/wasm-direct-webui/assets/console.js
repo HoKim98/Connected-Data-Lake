@@ -198,7 +198,10 @@ async function installation(config) {
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 // 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 // The workspace of the controller: at once without `generation`, else once
-// its generation moves past `generation`; `signal` ends the request.
+// its generation moves past `generation`; `signal` ends the request. An
+// answer without the controllers of the account, the document of a resident
+// of the trash-era releases among them, counts as none, so the page shows the
+// installation commands whose one install command replaces that resident.
 async function workspace({ headers, url }, generation, signal) {
   const after = generation === undefined ? "" : `?after=${generation}`;
   try {
@@ -206,7 +209,8 @@ async function workspace({ headers, url }, generation, signal) {
       headers,
       signal,
     });
-    return answer.ok ? await answer.json() : null;
+    const body = answer.ok ? await answer.json() : null;
+    return body?.controllers ? body : null;
   } catch {
     return null;
   }

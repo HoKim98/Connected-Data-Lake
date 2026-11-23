@@ -2,9 +2,12 @@ use ::polyasm_plugin_memory::{Name, consts::NAMESPACE};
 
 #[test]
 fn test_memory_regions() {
-    use ::polyasm_plugin_memory::{__compare, __copy, __copy_within, __fill};
+    use ::polyasm_plugin_memory::{
+        __compare, __copy, __copy_within, __fetch, __fill,
+    };
 
     let mut bytes = *b"abcdef";
+    __fetch(bytes.as_ptr().wrapping_add(4096));
     let at = bytes.as_mut_ptr();
     // SAFETY: every region lies inside `bytes` or a literal.
     unsafe {
@@ -55,6 +58,39 @@ fn test_memory_searches() {
 }
 
 #[test]
+fn test_memory_runs() {
+    // The searches and the comparison over runs of 64 bytes and the bytes
+    // past the last run.
+    use ::polyasm_plugin_memory::{
+        __compare, __find, __find_last, __find_last_three, __find_substring,
+        __find_two,
+    };
+
+    let mut haystack = [b'.'; 200];
+    haystack[70] = b'a';
+    haystack[130] = b'b';
+    haystack[190] = b'a';
+    haystack[150..156].copy_from_slice(b"record");
+    assert_eq!(__find(&haystack, b'a'), Some(70));
+    assert_eq!(__find(&haystack, b'z'), None);
+    assert_eq!(__find_last(&haystack, b'a'), Some(190));
+    assert_eq!(__find_last(&haystack[..100], b'a'), Some(70));
+    assert_eq!(__find_two(&haystack, b'z', b'b'), Some(130));
+    assert_eq!(__find_last_three(&haystack, b'b', b'x', b'y'), Some(130));
+    assert_eq!(__find_substring(&haystack, b"record"), Some(150));
+    assert_eq!(__find_substring(&haystack, b"..b"), Some(128));
+    assert_eq!(__find_substring(&haystack, b"recorx"), None);
+    let mut other = haystack;
+    // SAFETY: both arrays hold the 200 bytes each call reads.
+    unsafe {
+        assert_eq!(__compare(haystack.as_ptr(), other.as_ptr(), 200), 0);
+        other[140] = b'/';
+        assert_eq!(__compare(haystack.as_ptr(), other.as_ptr(), 200), -1);
+        assert_eq!(__compare(haystack.as_ptr(), other.as_ptr(), 140), 0);
+    }
+}
+
+#[test]
 fn test_memory_names() {
     let names = [
         ("copy", Name::Copy),
@@ -68,6 +104,7 @@ fn test_memory_names() {
         ("find_three", Name::FindThree),
         ("find_last_three", Name::FindLastThree),
         ("find_substring", Name::FindSubstring),
+        ("fetch", Name::Fetch),
     ];
     for (name, function) in names {
         assert_eq!(name.parse(), Ok(function));
@@ -81,6 +118,7 @@ fn test_memory_names() {
         | Name::FindThree
         | Name::FindLastThree
         | Name::FindSubstring => "search",
+        Name::Fetch => "hint",
     };
     assert_eq!(every(Name::FindSubstring), "search");
     let shapes = [(Name::Fill, (3, 0)), (Name::Compare, (3, 1))];
@@ -89,6 +127,7 @@ fn test_memory_names() {
         (Name::FindTwo, (4, 2)),
         (Name::FindSubstring, (4, 2)),
         (Name::FindLastThree, (5, 2)),
+        (Name::Fetch, (1, 0)),
     ]);
     for (function, shape) in shapes {
         assert_eq!(function.shape(), shape, "{function:?}");

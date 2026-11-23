@@ -278,8 +278,12 @@ macro_rules! check {
 
 check! {
     others: I8x16Shuffle, I8x16Swizzle, V128Bitselect, F32x16Fma, F64x8Fma,
+        F32x16Bitselect, F32x16LoadPartial, F32x16StorePartial,
+        F64x8LoadPartial, F64x8StorePartial, I32x16LoadPartial,
+        I32x16StorePartial, I64x8LoadPartial, I64x8StorePartial,
         MapF32, MapF64, ZipF32,
-        ZipF64, ReduceF32, ReduceF64, GatherU32, GatherSumU32;
+        ZipF64, ReduceF32, ReduceF64, GatherU32, GatherSumU32, I8x64EqMask,
+        I8x64NeMask, U32x16Gather;
     splat I8x16Splat = i8x16_splat Simd::splat;
     splat I16x8Splat = i16x8_splat Simd::splat;
     splat I32x4Splat = i32x4_splat Simd::splat;
@@ -565,6 +569,11 @@ check! {
     binary I32x16Mul = i32x16_mul |a: i32x16, b| a * b;
     binary I64x8Add = i64x8_add |a: i64x8, b| a + b;
     binary I64x8Mul = i64x8_mul |a: i64x8, b| a * b;
+    binary F32x16Sub = f32x16_sub |a: f32x16, b| a - b;
+    binary F32x16Div = f32x16_div |a: f32x16, b| a / b;
+    unary F32x16Abs = f32x16_abs |a: f32x16| a.abs();
+    binary F32x16Lt = f32x16_lt |a: f32x16, b| a.simd_lt(b).to_simd();
+    binary F32x16Ne = f32x16_ne |a: f32x16, b| a.simd_ne(b).to_simd();
     binary F64x2Div = f64x2_div |a: f64x2, b| a / b;
     binary F64x2Min = f64x2_min |a: f64x2, b| self::lanes(a, b, f64::minimum);
     binary F64x2Max = f64x2_max |a: f64x2, b| self::lanes(a, b, f64::maximum);
@@ -750,6 +759,53 @@ fn test_vector_gather_sum() {
 }
 
 #[test]
+fn test_vector_masks() {
+    // The masks answer one bit a byte over the first bytes, up to 64, and
+    // zero past them.
+    use ::polyasm_plugin_vector::{__i8x64_eq_mask, __i8x64_ne_mask};
+
+    let a: [u8; 70] = array::from_fn(|k| u8::try_from(k % 7).unwrap());
+    let b: [u8; 70] = array::from_fn(|k| u8::try_from(k % 5).unwrap());
+    let bits = |f: &dyn Fn(usize) -> bool| {
+        (0..64)
+            .filter(|&k| f(k))
+            .fold(0_u64, |mask, k| mask | 1 << k)
+    };
+    assert_eq!(__i8x64_eq_mask(&a, 3), bits(&|k| a[k] == 3));
+    assert_eq!(__i8x64_ne_mask(&a, &b), bits(&|k| a[k] != b[k]));
+    assert_eq!(__i8x64_eq_mask(&a[..3], 3), 0);
+    assert_eq!(__i8x64_eq_mask(&a[..4], 3), 1 << 3);
+    assert_eq!(__i8x64_eq_mask(&[], 3), 0);
+    assert_eq!(__i8x64_ne_mask(&a[..9], &b), 0x1e0);
+    assert_eq!("i8x64_eq_mask".parse(), Ok(Name::I8x64EqMask));
+    assert_eq!("i8x64_ne_mask".parse(), Ok(Name::I8x64NeMask));
+}
+
+#[test]
+fn test_vector_gather_runs() {
+    // The gather of sixteen lanes answers the element each index names, and
+    // the summed gather over runs of sixteen indices and the indices past
+    // them answers the sum in order.
+    use ::polyasm_plugin_vector::{__gather_sum_u32, __u32x16_gather};
+
+    let from: [u32; 64] = array::from_fn(|k| {
+        0x9e37_79b9_u32.wrapping_mul(u32::try_from(k).unwrap() + 1)
+    });
+    let indices: [u32; 40] =
+        array::from_fn(|k| (7 * u32::try_from(k).unwrap() + 5) % 64);
+    let run: [u32; 16] = array::from_fn(|k| indices[k]);
+    let lanes = run.map(|k| from[usize::try_from(k).unwrap()]);
+    assert_eq!(__u32x16_gather(&from, &run), lanes);
+    for count in [1, 2, 16, 17, 21, 32, 40] {
+        let sum = indices[..count].iter().fold(3_u32, |sum, &k| {
+            sum.wrapping_add(from[usize::try_from(k).unwrap()])
+        });
+        assert_eq!(__gather_sum_u32(3, &from, &indices[..count]), sum);
+    }
+    assert_eq!("u32x16_gather".parse(), Ok(Name::U32x16Gather));
+}
+
+#[test]
 fn test_vector_fma() {
     use ::polyasm_plugin_vector::{__f32x16_fma, __f64x8_fma};
     for (one, other) in self::seeds() {
@@ -772,4 +828,71 @@ fn test_vector_fma() {
     }
     assert_eq!("f32x16_fma".parse(), Ok(Name::F32x16Fma));
     assert_eq!("f64x8_fma".parse(), Ok(Name::F64x8Fma));
+}
+
+#[test]
+fn test_vector_partial() {
+    use ::polyasm_plugin_vector::{
+        __f32x16_bitselect, __f32x16_load_partial, __f32x16_store_partial,
+        __f64x8_load_partial, __f64x8_store_partial, __i32x16_load_partial,
+        __i32x16_store_partial, __i64x8_load_partial, __i64x8_store_partial,
+    };
+    for (one, other) in self::seeds() {
+        let (a, b): ([f32; 16], [f32; 16]) = (sample(one), sample(other));
+        let mask: [i32; 16] = sample(one + other);
+        let answer = __f32x16_bitselect(a, b, mask);
+        for k in 0..16 {
+            let mask = mask[k].cast_unsigned();
+            let bits = (a[k].to_bits() & mask) | (b[k].to_bits() & !mask);
+            assert_eq!(answer[k].to_bits(), bits);
+        }
+    }
+    let from: [f32; 20] =
+        array::from_fn(|k| 1.5 + f32::from(u8::try_from(k).unwrap()));
+    for count in [0, 1, 8, 13, 16, 20] {
+        let lanes = __f32x16_load_partial(&from[..count]);
+        let mut to = [-1.0_f32; 20];
+        __f32x16_store_partial(&mut to[..count], lanes);
+        for k in 0..20 {
+            let held = if k < count.min(16) { from[k] } else { 0.0 };
+            assert_eq!(lanes.get(k).copied().unwrap_or_default(), held);
+            assert_eq!(to[k], if k < count.min(16) { from[k] } else { -1.0 });
+        }
+    }
+    let from: [f64; 12] =
+        array::from_fn(|k| 1.5 + f64::from(u8::try_from(k).unwrap()));
+    for count in [0, 1, 5, 8, 12] {
+        let lanes = __f64x8_load_partial(&from[..count]);
+        let mut to = [-1.0_f64; 12];
+        __f64x8_store_partial(&mut to[..count], lanes);
+        for k in 0..12 {
+            let held = if k < count.min(8) { from[k] } else { 0.0 };
+            assert_eq!(lanes.get(k).copied().unwrap_or_default(), held);
+            assert_eq!(to[k], if k < count.min(8) { from[k] } else { -1.0 });
+        }
+    }
+    assert_eq!("f32x16_bitselect".parse(), Ok(Name::F32x16Bitselect));
+    assert_eq!("f32x16_load_partial".parse(), Ok(Name::F32x16LoadPartial));
+    assert_eq!("f32x16_store_partial".parse(), Ok(Name::F32x16StorePartial));
+    assert_eq!("f64x8_load_partial".parse(), Ok(Name::F64x8LoadPartial));
+    assert_eq!("f64x8_store_partial".parse(), Ok(Name::F64x8StorePartial));
+    let from: [i32; 20] = array::from_fn(|k| 7 - i32::try_from(k).unwrap());
+    let wide: [i64; 12] = array::from_fn(|k| 9 - i64::try_from(k).unwrap());
+    for count in [0, 1, 5, 8, 12] {
+        let lanes = __i32x16_load_partial(&from[..count]);
+        let mut to = [-100_i32; 20];
+        __i32x16_store_partial(&mut to[..count], lanes);
+        let pairs = __i64x8_load_partial(&wide[..count]);
+        let mut into = [-100_i64; 12];
+        __i64x8_store_partial(&mut into[..count], pairs);
+        for k in 0..12 {
+            assert_eq!(lanes[k], if k < count { from[k] } else { 0 });
+            assert_eq!(to[k], if k < count { from[k] } else { -100 });
+            let held = if k < count.min(8) { wide[k] } else { 0 };
+            assert_eq!(pairs.get(k).copied().unwrap_or_default(), held);
+            assert_eq!(into[k], if k < count.min(8) { wide[k] } else { -100 });
+        }
+    }
+    assert_eq!("i32x16_load_partial".parse(), Ok(Name::I32x16LoadPartial));
+    assert_eq!("i64x8_store_partial".parse(), Ok(Name::I64x8StorePartial));
 }

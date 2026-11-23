@@ -15,3 +15,6 @@ version = { workspace = true }
 
 [lints]
 workspace = true
+
+[dependencies]
+polyasm-plugin-vector = { workspace = true }

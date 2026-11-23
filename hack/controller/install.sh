@@ -46,7 +46,9 @@ case "$(uname -s)" in
                 rhel|centos) CDL_FORMAT=rpm; CDL_DISTRIBUTION=rhel; CDL_FAMILY=fedora; break ;;
                 opensuse) CDL_FORMAT=rpm; CDL_DISTRIBUTION=opensuse; CDL_FAMILY=suse; break ;;
                 suse) CDL_FORMAT=rpm; CDL_DISTRIBUTION=suse; CDL_FAMILY=suse; break ;;
-                arch) CDL_FORMAT=pacman; CDL_DISTRIBUTION=arch; CDL_FAMILY=arch; break ;;
+                # Arch Linux is one rolling release; the VERSION_ID that its
+                # container image writes names the build of that image.
+                arch) CDL_FORMAT=pacman; CDL_DISTRIBUTION=arch; CDL_FAMILY=arch; CDL_RELEASE=rolling; break ;;
                 alpine) CDL_FORMAT=apk; CDL_DISTRIBUTION=alpine; CDL_FAMILY=alpine; break ;;
             esac
         done

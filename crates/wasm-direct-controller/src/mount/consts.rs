@@ -66,6 +66,13 @@ pub(super) const LENGTH_16: u8 = 126;
 /// clause 5.2).
 pub(super) const LENGTH_64: u8 = 127;
 
+/// The bytes of the pipe each FS-over-WebSocket read passes through on its
+/// way from the device to the socket: 256 slots of one page, the default of
+/// /proc/sys/fs/pipe-max-size, twice the pages of the largest `READ` of the
+/// drive (`max_read` of 524,288 bytes), so one splice from the device fills
+/// it with a whole read.
+pub(super) const PIPE: i32 = 1_048_576;
+
 /// The orders the pipe of the mount owner holds at once (the worker pipe of
 /// wasm-direct-core `thread::pool` holds 64 signals).
 pub(super) const QUEUE: i32 = 64;
@@ -95,14 +102,16 @@ cfg_select! {
         pub(super) const ASKS: i32 = 1;
 
         /// The Fabrics options of each block drive beside its address, port
-        /// and Subsystem NQN: two I/O queues, whose commands stand on the link
-        /// of the drive together while the host leaves the other CPUs to the
-        /// target, a keep alive of zero, so the NVMe host of Linux sends zero
-        /// commands at rest, and a reconnect delay of one second, so after the
-        /// hand the host reaches the target of the release that follows within
-        /// a second.
-        pub(super) const ATTACH: &str =
-            "transport=tcp,nr_io_queues=2,keep_alive_tmo=0,reconnect_delay=1";
+        /// and Subsystem NQN: four I/O queues for its Reads beside four write
+        /// queues for its Writes and Flushes, so the Reads and the Writes of
+        /// four streams stand on links of their own together, since the
+        /// target serves the commands of each connection in turn, a keep
+        /// alive of zero, so the NVMe host of Linux sends zero commands at
+        /// rest, and a reconnect delay of one second, so after the hand the
+        /// host reaches the target of the release that follows within a
+        /// second.
+        pub(super) const ATTACH: &str = "transport=tcp,nr_io_queues=4,\
+            nr_write_queues=4,keep_alive_tmo=0,reconnect_delay=1";
 
         /// The bits a number of logical blocks shifts by to its bytes: the
         /// 4,096 bytes of the one LBA Format of the namespace of each disk.
@@ -224,6 +233,10 @@ cfg_select! {
 
         /// The delimiter of the names of a path (path_resolution(7)).
         pub(super) const SLASH: char = '/';
+
+        /// The bytes of the smallest read a mount answers through a splice,
+        /// two pages, so a read of one page answers with its bytes.
+        pub(super) const SPLICE: u32 = 8_192;
 
         /// The status of the process, one `Name:` line each
         /// (proc_pid_status(5)).
