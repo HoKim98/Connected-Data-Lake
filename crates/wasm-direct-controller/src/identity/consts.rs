@@ -12,6 +12,10 @@ pub(super) const ARCH: Arch = cfg_select! {
 /// 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";
 
+/// The mark of a controller in the answer of `GET /v1/info`, which the
+/// console reads before it takes the answering one as a controller.
+pub(super) const CONTROLLER: bool = true;
+
 /// The dash of the UUID form (RFC 9562 clause 4).
 pub(super) const DASH: char = '-';
 

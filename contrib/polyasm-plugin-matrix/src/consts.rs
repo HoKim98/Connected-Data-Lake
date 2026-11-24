@@ -25,8 +25,9 @@ pub(crate) const LINE: usize = 64;
 /// The distance in bytes ahead of its loads at which a dot product fetches
 /// each line of both slices through the fetch of the memory set from
 /// [`DISTANT`] bytes of both slices together on, the bytes of the shorter slice
-/// up to which it fetches, from which on it runs in chains of twice the
-/// vectors with zero fetch, and the count of slices it fetches.
+/// up to which it fetches, from which on it runs in chains of four times (the
+/// eight-byte types) or twice the vectors with zero fetch, and the count of
+/// slices it fetches.
 pub(crate) const DOTTED: (usize, usize, usize) = (4096, 4 << 20, 2);
 
 /// The distance in bytes ahead of its loads at which a sum fetches each line
@@ -87,9 +88,9 @@ pub(crate) const RESIDENT: ::core::ops::Range<usize> = 8 << 20..24 << 20;
 /// four rows fetches the pair of the four rows past them.
 pub(crate) const STRIDED: usize = 256 << 10;
 
-/// The bytes of both slices of a dot product together over which
-/// it runs in chains of twice the vectors with zero fetch, as it runs from the
-/// bytes it fetches up to on.
+/// The bytes of both slices of a dot product together over which it runs in
+/// chains of four times (the eight-byte types) or twice the vectors with zero
+/// fetch, as it runs from the bytes it fetches up to on.
 pub(crate) const WIDE: ::core::ops::RangeInclusive<usize> =
     32 << 10..=512 << 10;
 
@@ -97,6 +98,11 @@ pub(crate) const WIDE: ::core::ops::RangeInclusive<usize> =
 /// row a step at which it fetches the line through the fetch of the memory
 /// set.
 pub(crate) const STREAMED: usize = 8192;
+
+/// The bytes of the one slice of a sum past one MiB over which it reads its
+/// runs of chains of `V` vectors with zero fetch.
+pub(crate) const SOLE: ::core::ops::Range<usize> = (1 << 20) + 1..2 << 20;
+
 /// The bytes of the one column of `b` from which on a product of one column
 /// of a type of eight lanes or fewer reads `b` from its first vector on its
 /// bound, the elements before it in one vector.

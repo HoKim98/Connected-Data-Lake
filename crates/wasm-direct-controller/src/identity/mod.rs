@@ -4,6 +4,7 @@ mod consts;
 
 use alloc::{format, string::String};
 
+use serde::Serialize;
 use wasm_direct_console::controller_info::ControllerInfo;
 use wasm_direct_core::{result::Result, serde::BytesSerialize};
 use wasm_direct_host::host::Host;
@@ -11,7 +12,23 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::http::Http;
 
-use self::consts::{ARCH, CONTENT_TYPE, DASH, DASHES, JSON, PLATFORM, ROUTE};
+use self::consts::{
+    ARCH, CONTENT_TYPE, CONTROLLER, DASH, DASHES, JSON, PLATFORM, ROUTE,
+};
+
+// 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." and "항상 내가
+// console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
+/// The answer of `GET /v1/info` as the console of console.mobilex.kr reads
+/// it: `controller` marks a controller and `controllerId` names it, beside
+/// the console `ControllerInfo` of the controller.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Answer<'a> {
+    controller: bool,
+    controller_id: &'a str,
+    #[serde(flatten)]
+    info: &'a ControllerInfo,
+}
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는
 // 경우 그 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한
@@ -66,7 +83,12 @@ impl Identity {
 
     /// Answers the request `handle` with the identity in JSON.
     async fn send(self, handle: HttpHandle) -> Result<HttpResponse> {
-        let body = self.info.to_json_bytes().await?;
+        let answer = Answer {
+            controller: CONTROLLER,
+            controller_id: &self.info.id,
+            info: &self.info,
+        };
+        let body = answer.to_json_bytes().await?;
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
         response.body(body).await
@@ -75,7 +97,7 @@ impl Identity {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{format, string::String, vec, vec::Vec};
     use core::net::SocketAddr;
 
     use wasm_direct_console::controller_info::ControllerInfo;
@@ -130,8 +152,9 @@ mod cases {
     }
 
     /// The identity answers `GET /v1/info` in JSON, the form the console
-    /// reads; the case serves its one connection to the end in place, so it
-    /// ends with every work of the connection done.
+    /// reads, with `controller` true and `controllerId` ahead of the
+    /// `ControllerInfo`; the case serves its one connection to the end in
+    /// place, so it ends with every work of the connection done.
     #[test]
     fn identity_in_json() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -159,7 +182,10 @@ mod cases {
             server.unwrap();
             let (status, kind, served) = answer.unwrap();
             assert_eq!((status, kind.as_str()), (200, "application/json"));
-            assert_eq!(served, info.to_json_bytes().await.unwrap());
+            let head =
+                format!(r#"{{"controller":true,"controllerId":"{}","#, info.id);
+            let whole = info.to_json_bytes().await.unwrap();
+            assert_eq!(served, [head.as_bytes(), &whole[1..]].concat());
             let read: ControllerInfo = served.parse_json_bytes().await.unwrap();
             assert_eq!((read.id, read.name), (info.id, info.name));
         })

@@ -11,7 +11,8 @@ use wasm_direct_core::{
 };
 
 use self::consts::{
-    LOGS, LOGS_ENV, LOGS_ID, NAME, SETTINGS, SETTINGS_ENV, SETTINGS_ID,
+    FORMER_COMMANDS, FORMER_IDS, LOGS, LOGS_ENV, LOGS_ID, NAME, SERVICE,
+    SETTINGS, SETTINGS_ENV, SETTINGS_ID,
 };
 
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다. std::env
@@ -38,8 +39,24 @@ impl Args {
     pub fn parse(
         extend: impl FnOnce(Command) -> Command,
     ) -> Result<(Self, ArgMatches)> {
-        let mut matches = extend(Self::command()).get_matches();
+        let command = extend(Self::command());
+        let given = command.clone().get_matches();
+        let mut matches = Self::service(command, given);
         Ok((Self::of(&mut matches)?, matches))
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    /// Answers `given`, or, for an answer with an argument of an earlier
+    /// package, the answer of `command` to the arguments of the service
+    /// definition of this package, so an earlier controller and its service
+    /// definition start this one with its subsystems.
+    fn service(command: Command, given: ArgMatches) -> ArgMatches {
+        if FORMER_IDS.iter().any(|id| given.contains_id(id)) {
+            command.get_matches_from(SERVICE)
+        } else {
+            given
+        }
     }
 
     /// The Clap command of the controller.
@@ -52,7 +69,12 @@ impl Args {
             .long(LOGS_ID)
             .env(LOGS_ENV)
             .default_value(LOGS);
-        Command::new(NAME).arg(settings).arg(logs)
+        let former = FORMER_IDS.map(|id| Arg::new(id).long(id));
+        Command::new(NAME)
+            .arg(settings)
+            .arg(logs)
+            .args(former)
+            .subcommands(FORMER_COMMANDS.map(Command::new))
     }
 
     /// Takes the paths out of the answer `matches` of Clap.
@@ -74,7 +96,7 @@ mod cases {
 
     use super::{
         Args,
-        consts::{LOGS, NAME, SETTINGS},
+        consts::{LOGS, NAME, SERVICE, SETTINGS},
     };
 
     /// The paths of the platform stand by default, each argument takes the
@@ -108,5 +130,49 @@ mod cases {
         let args = Args::of(matches).unwrap();
         assert_eq!(&**args.settings, SETTINGS);
         assert!(matches.get_flag("http"));
+    }
+
+    /// An answer with an argument of an earlier package, from its service
+    /// definition with either command or from its successor start, takes
+    /// every switch of the service definition of this package with the paths
+    /// of the platform, and an answer without one stays.
+    #[test]
+    fn arguments_of_former_services() {
+        let switches = SERVICE[1..].iter().map(|&switch| {
+            let id = switch.trim_start_matches("--");
+            Arg::new(id).long(id).action(ArgAction::SetTrue)
+        });
+        let command = Args::command().args(switches);
+        let adopt = r#"--adopt={"sessions":[],"mounts":[],"tunnel":null}"#;
+        let starts: [&[&str]; 3] = [
+            &[
+                NAME,
+                "--subsystem",
+                "vpn",
+                "--state",
+                "/var/lib/pond",
+                "activate",
+            ],
+            &[
+                NAME,
+                "--subsystem",
+                "vpn",
+                "--config",
+                "/etc/pond.json",
+                "daemon",
+            ],
+            &[NAME, "--subsystem=vpn", "--config=/etc/pond.json", adopt],
+        ];
+        for given in starts {
+            let given = command.clone().try_get_matches_from(given).unwrap();
+            let mut matches = Args::service(command.clone(), given);
+            let args = Args::of(&mut matches).unwrap();
+            assert_eq!((&**args.settings, &**args.logs), (SETTINGS, LOGS));
+            let mut ids = SERVICE[1..].iter().map(|id| &id[2..]);
+            assert!(ids.all(|id| matches.get_flag(id)));
+        }
+        let given = command.clone().try_get_matches_from([NAME, "--http"]);
+        let matches = Args::service(command, given.unwrap());
+        assert!(matches.get_flag("http") && !matches.get_flag("vpn"));
     }
 }

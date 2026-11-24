@@ -14,6 +14,22 @@ pub(super) const INSTALL: &str = "sxs.";
 /// The mark between the device name and the identity of its install.
 pub(super) const SIDE: char = '+';
 
+/// The service of the WinFsp driver ahead of its side-by-side suffix
+/// (WinFsp `inc/winfsp/fsctl.h`, `FSP_FSCTL_DRIVER_NAME`).
+pub(super) const SERVICE: &str = "WinFsp";
+
+/// The service control program that starts the driver.
+pub(super) const CONTROL: &str = r"C:\Windows\System32\sc.exe";
+
+/// The command of `CONTROL` that starts a service.
+pub(super) const START: &str = "start";
+
+/// The directory the service control program runs in.
+pub(super) const ROOT: &str = r"C:\";
+
+/// The milliseconds the start of the driver takes at most.
+pub(super) const STARTED: u32 = 10_000;
+
 /// The name that opens a volume, ahead of its parameters
 /// (`FSP_FSCTL_VOLUME_PARAMS_PREFIX`).
 pub(super) const PARAMETERS: &str = r"\VolumeParams=";

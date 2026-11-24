@@ -2,11 +2,10 @@
 
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 use core::net::{SocketAddr, SocketAddrV4};
 
-use serde::Serialize;
-use wasm_direct_console::provider::Provider;
+use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     builtins::pipe,
     clap::{Arg, ArgAction, ArgMatches, Command},
@@ -35,15 +34,29 @@ use self::consts::{
 struct Link<'a> {
     destination: &'a str,
     kind: &'a str,
-    payload: &'a Provider,
+    payload: &'a Payload,
     ttl_seconds: Option<u64>,
+}
+
+/// The OpenID Connect provider of an anonymous link in the form the
+/// invitation read of the console takes: its audience, its client, its
+/// issuer, the controller that owns it and its id, the pair of the last two
+/// as the account of the console holds it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Payload {
+    audience: Option<String>,
+    client_id: String,
+    issuer: String,
+    owner_controller: String,
+    provider_id: String,
 }
 
 /// A request to the share owner: the provider to share, beside the sending
 /// end of the pipe that takes the answer of the link service.
 struct Request {
     answer: TypedTx<Result<Vec<u8>>, RawFd>,
-    provider: Provider,
+    provider: Payload,
 }
 
 // 교시: "(3) Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
@@ -60,11 +73,11 @@ struct Request {
 /// provider in JSON makes its anonymous link at `go.mobilex.kr` (the console
 /// page with the key of the link as its invitation) and answers the JSON of
 /// the link service: the `url`, the `key` and the `expiresAt` of the link.
-/// It asks the name servers of the machine through `Resolver` and anchors
-/// the TLS connection in the certificate authorities of the machine through
-/// `Trust`. The switch `--share` turns it on; with zero requests it waits on
-/// its pipe, so the scheduler gives it zero CPU, and its stop on the same
-/// pipe ends it.
+/// It asks the name servers the machine names at each link through
+/// `Resolver` and anchors the TLS connection in the certificate authorities
+/// of the machine through `Trust`. The switch `--share` turns it on; with
+/// zero requests it waits on its pipe, so the scheduler gives it zero CPU,
+/// and its stop on the same pipe ends it.
 pub struct Share {
     queue: TypedPipe2<Option<Request>>,
 }
@@ -119,16 +132,15 @@ impl Share {
         closed.and(self.queue.tx.close().await)
     }
 
-    /// Reads the name servers and the certificate authorities of the
+    /// Reads the certificate authorities of the
     /// machine once, then waits on the eDMA recv of its pipe for each
     /// request and answers it through the pipe of the request, until its
     /// stop.
     async fn serve(&self) -> Result<()> {
-        let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         while let Some(request) = self.queue.rx.next().await? {
             let Request { answer, provider } = request;
-            let link = Self::link(&resolver, &trust, &provider, None).await;
+            let link = Self::link(&trust, &provider, None).await;
             answer.send(link).await?;
         }
         Ok(())
@@ -139,12 +151,11 @@ impl Share {
     /// service) over one TLS connection and answers the body of the answer
     /// of the link service.
     async fn link(
-        resolver: &Resolver,
         trust: &Trust,
-        provider: &Provider,
+        provider: &Payload,
         life: Option<u64>,
     ) -> Result<Vec<u8>> {
-        let addresses = resolver.resolve(GO).await?;
+        let addresses = Resolver::open().await?.resolve(GO).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let link = Link {
@@ -207,7 +218,6 @@ mod cases {
     use core::net::{SocketAddr, SocketAddrV4};
 
     use serde::Deserialize;
-    use wasm_direct_console::provider::Provider;
     use wasm_direct_core::{
         RuntimeBuilder, default::TryDefault, print::println,
         serde::BytesDeserialize,
@@ -217,7 +227,7 @@ mod cases {
     use wasm_direct_tls::{response::Response, trust::Trust};
 
     use super::{
-        Share,
+        Payload, Share,
         consts::{GO, INVITE, PORT},
     };
 
@@ -247,11 +257,18 @@ mod cases {
         runtime.block_on(async {
             let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let provider = Provider {
-                client: String::from("data-pond"),
+            let provider = Payload {
+                audience: None,
+                client_id: String::from("data-pond"),
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                owner_controller: String::from(
+                    "8dbb10cc-2526-4f3a-b042-89c90c89db36",
+                ),
+                provider_id: String::from(
+                    "deeda4e6-d92f-8d9e-838f-49bb950dd3b2",
+                ),
             };
-            let made = Share::link(&resolver, &trust, &provider, Some(LIFE));
+            let made = Share::link(&trust, &provider, Some(LIFE));
             let made = made.await;
             let made: Made = made.unwrap().parse_json_bytes().await.unwrap();
             println!("LINK key={} life={LIFE} s", made.key);

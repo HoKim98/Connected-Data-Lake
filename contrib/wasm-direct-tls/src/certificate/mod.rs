@@ -17,7 +17,7 @@ use self::consts::{
 };
 
 /// The kind of the subject public key of a certificate among those ring
-/// verifies.
+/// accepts.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Ed25519,
@@ -26,14 +26,14 @@ enum Kind {
     Rsa,
 }
 
-/// The verification of ring for one signature kind of a certificate.
-type Verification = &'static dyn VerificationAlgorithm;
+/// The algorithm of ring for one signature kind of a certificate.
+type Scheme = &'static dyn VerificationAlgorithm;
 
 // 교시: "wasm-direct-store, wasm-direct-tls, wasm-direct-webui 도 다 니놈들이
 // 만든 것이다. 원칙을 적용하도록 처음부터 다시 작성해라."
 /// An X.509 certificate of a TLS server or of its certificate authority, as
 /// the Kubernetes API, the services of the console and the trust stores of
-/// the machines present them: a key of a kind ring verifies (RSA of 2048 to
+/// the machines present them: a key of a kind ring accepts (RSA of 2048 to
 /// 8192 bits, ECDSA on P-256 or P-384, Ed25519), the signature algorithm and
 /// the signature of its issuer, the names of its issuer and its subject, its
 /// DNS names and its certificate authority flag.
@@ -54,7 +54,7 @@ impl<'a> Certificate<'a> {
     // 교시: "쿠버네티스와의 통신 자체는 내가 기존에 말한 방식 그대로, 프로세스
     // 생성 없이 한다."
     /// Decodes the DER certificate `der` under any signature algorithm. A
-    /// key outside the kinds ring verifies (another curve, an RSA modulus
+    /// key outside the kinds ring accepts (another curve, an RSA modulus
     /// outside 2048 to 8192 bits) answers invalid data in its bare kind with
     /// zero log lines, so a store of many kinds opens quietly; every DER
     /// fault answers invalid data too, and a certificate cut short answers an
@@ -124,7 +124,7 @@ impl<'a> Certificate<'a> {
 
     /// Answers success when the certificate authority `issuer` signed this
     /// certificate: `issuer` holds the certificate authority flag, its
-    /// subject equals the issuer of this certificate, ring verifies the
+    /// subject equals the issuer of this certificate, ring accepts the
     /// signature algorithm of this certificate under the key kind of
     /// `issuer`, and the signature holds under its key. Every other
     /// certificate answers invalid data; another issuer answers it in its
@@ -437,7 +437,7 @@ mod cases {
         }
     }
 
-    /// Certificate authorities of the key kinds ring verifies beside RSA
+    /// Certificate authorities of the key kinds ring accepts beside RSA
     /// (Ed25519, P-256, P-384) stand signed by themselves; a signature kind
     /// beside a key of another kind or another curve, and a handshake
     /// signature under a key outside RSA, answer invalid data; a key on

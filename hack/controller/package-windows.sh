@@ -252,8 +252,8 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
     # 교시: "서명은 추후 교시할 때까지 사용하지 않는다."
     # The package manager checks no signature of an unsigned package, so the
     # installer checks the package against this row of the manifest over TLS.
-    CDL_ROW=$(printf '{"kind":"wasm-direct-installer","platform":"windows","arch":"%s","format":"msix","sha256":"%s","url":"%s"}' \
-        "$CDL_ARCH" "$CDL_PACKAGE_SHA" "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")
+    CDL_ROW=$(printf '{"kind":"wasm-direct-installer","platform":"windows","arch":"%s","format":"msix","version":"%s","sha256":"%s","url":"%s"}' \
+        "$CDL_ARCH" "$CDL_VERSION" "$CDL_PACKAGE_SHA" "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_OUTPUT")")
     sed -i -e "/^{\"kind\":\"wasm-direct-installer\",\"platform\":\"windows\",\"arch\":\"$CDL_ARCH\",/d" \
         -e "1a $CDL_ROW," "$CDL_SOURCE/manifest.json"
     # 교시: "Windows 설치의 경우, Winget 으로 패키징하라."

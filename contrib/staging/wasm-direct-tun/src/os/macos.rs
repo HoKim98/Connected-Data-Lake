@@ -1,6 +1,6 @@
 //! The external items of macOS that `Tun` must use.
 
-use core::ffi::{c_int, c_uint, c_ulong, c_void};
+use core::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
 // 을 뚫어 사용하라고 했다." and "반드시 사용해야만 하는 OS-의존성 외부
@@ -22,7 +22,12 @@ use core::ffi::{c_int, c_uint, c_ulong, c_void};
 // and its netmask only through the `SIOCAIFADDR` request of ioctl(2) on a
 // socket and its `IFF_UP` flag through `SIOCGIFFLAGS` and `SIOCSIFFLAGS`,
 // and the kernel routes its network only after a message of a `PF_ROUTE`
-// socket, which socket(2) makes.
+// socket, which socket(2) makes; that message names the interface of its
+// route only by the index of a `struct sockaddr_dl` (`net/if_dl.h`), since a
+// gateway at an address that two interfaces hold resolves to the first of
+// them (netstat -rn on Datas-iMac.local names 100.64/10 on utun4 while utun5
+// holds the same address and asked for that route last), and
+// if_nametoindex(3) turns the name of the interface into that index.
 // wasm-direct-core offers no work that names an interface or makes such a
 // socket: its builtins are clock, epipe, fs, fs_stream, pipe, process,
 // process_pipe, socket, socket_stream, stdio and time; the sockets of
@@ -58,6 +63,10 @@ unsafe extern "C" {
         value: *mut c_void,
         length: *mut c_uint,
     ) -> c_int;
+
+    /// Answers the index of the interface whose name `name` holds up to its
+    /// closing NUL, or 0 when no interface holds it (if_nametoindex(3)).
+    pub(crate) unsafe fn if_nametoindex(name: *const c_char) -> c_uint;
 
     /// Runs the control `request` of the socket `fd` on the structure its
     /// one variadic argument points to, or answers -1 on a failure

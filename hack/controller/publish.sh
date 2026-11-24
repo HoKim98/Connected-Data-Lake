@@ -219,6 +219,17 @@ done < "$CDL_DIRECTORY/install.sh" > "$CDL_STAGE/controller.sh"
 install -m 644 "$CDL_STAGE/controller.sh" "$CDL_INSTALL/controller.sh"
 install -m 644 "$CDL_STAGE/installers.tsv" "$CDL_DOWNLOADS/installers.tsv"
 
+# 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를 무중단 배포하라."
+# Each controller row of the manifest names the blob of its binary, so the
+# update owner of every release reads its successor in one 200 answer, the
+# owners of 2026.11.433 to 442 that take the 307 place as a path included;
+# the named links keep their 307 for the people who download them.
+if [ -f "$CDL_DOWNLOADS/manifest.json" ]; then
+    sed '/"format":"binary"/s#"url":"\([^"]*\)/downloads/[^"]*","sha256":"\([0-9a-f]*\)"#"url":"\1/downloads/blobs/\2.blob","sha256":"\2"#' \
+        "$CDL_DOWNLOADS/manifest.json" > "$CDL_STAGE/manifest.json"
+    install -m 644 "$CDL_STAGE/manifest.json" "$CDL_DOWNLOADS/manifest.json"
+fi
+
 ###########################################################
 #   Assemble the Release Image Volume                     #
 ###########################################################

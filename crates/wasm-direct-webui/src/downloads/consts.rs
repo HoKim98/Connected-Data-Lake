@@ -15,6 +15,10 @@ pub(super) const DOCUMENT: &str = ".json";
 /// 10.2.2).
 pub(super) const LOCATION: &str = "location";
 
+/// The scheme of the location of a blob, written before the host of the
+/// request (RFC 9110 clause 4.2.2).
+pub(super) const SCHEME: &str = "https://";
+
 /// The separator of the segments of a request path (RFC 3986 clause 3.3).
 pub(super) const SEPARATOR: char = '/';
 

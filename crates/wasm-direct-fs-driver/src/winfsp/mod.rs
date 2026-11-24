@@ -28,8 +28,8 @@ use crate::{
 use self::consts::{
     ADDRESS_AT, ALIGN, ALLOCATION, ALLOCATION_AT, ANSWER, ANSWER_SIZE,
     ATTRIBUTES, ATTRIBUTES_AT, BACKSLASH, BASIC, BUFFER_AT, CID, CLASS_AT,
-    CLEANUP, CLOSE, COMPONENT, COMPONENT_AT, CONTEXT_AT, CREATE, DEFINE,
-    DELETE, DESIRED_AT, DEVICE, DEVICE_ERROR, DIR_INFO, DIR_INFO_AT,
+    CLEANUP, CLOSE, COMPONENT, COMPONENT_AT, CONTEXT_AT, CONTROL, CREATE,
+    DEFINE, DELETE, DESIRED_AT, DEVICE, DEVICE_ERROR, DIR_INFO, DIR_INFO_AT,
     DISABLE_CACHE, DISPOSITION, DISPOSITION_EX, DISPOSITION_SHIFT, END,
     END_OF_FILE, EPOCH, FAULTS, FILE_ALL_ACCESS, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_NORMAL, FILE_CREATE, FILE_CREATED, FILE_DIRECTORY_FILE,
@@ -42,10 +42,10 @@ use self::consts::{
     NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT, OPENED_INFO_AT,
     OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
     QUERY_DIRECTORY, QUERY_INFORMATION, QUERY_VOLUME_INFORMATION, READ, REMOVE,
-    RENAME, RENAME_EX, REQUESTS, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
-    SERIAL_AT, SET_INFORMATION, SIDE, SIZE_AT, SLASH, STATUS_AT, STOP, SUCCESS,
-    TARGET, TICKS, TIMES_AT, TOKEN_AT, TRANSACT, UNIT, VALUE_AT, VERSION,
-    VOLUME, VOLUME_NAME, WRITE, WRITE_TIME_AT,
+    RENAME, RENAME_EX, REQUESTS, ROOT, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
+    SERIAL_AT, SERVICE, SET_INFORMATION, SIDE, SIZE_AT, SLASH, START, STARTED,
+    STATUS_AT, STOP, SUCCESS, TARGET, TICKS, TIMES_AT, TOKEN_AT, TRANSACT,
+    UNIT, VALUE_AT, VERSION, VOLUME, VOLUME_NAME, WRITE, WRITE_TIME_AT,
 };
 
 /// One open of a file of a volume: the path of the file at the resource and
@@ -91,9 +91,10 @@ impl WinFsp {
     /// transact of zero answers and zero requests, the `Transact0` of the
     /// WinFsp library), so the creates of the volume reach `transact`.
     pub async fn open(serial: u32) -> Result<Self> {
+        let identity = Self::install().await?;
         let mut name = String::from(DEVICE);
         name.push(SIDE);
-        name.push_str(&Self::install().await?);
+        name.push_str(&identity);
         name.push_str(PARAMETERS);
         name.extend(
             Self::parameters(serial)
@@ -102,7 +103,13 @@ impl WinFsp {
         );
         let options = FileOptions::default().read_only();
         let path = PathBuf::try_from(name)?;
-        let volume = builtins::fs::open_file(&path, options).await?;
+        let volume = match builtins::fs::open_file(&path, options).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                Self::start(&identity).await?;
+                builtins::fs::open_file(&path, options).await?
+            }
+            opened => opened?,
+        };
         let mut bytes = [0; NAME_SIZE];
         let fd = volume.as_raw_fd();
         let named =
@@ -262,6 +269,25 @@ impl WinFsp {
             bail!(Other, "DefineDosDeviceW {flags:#x} answered {code}");
         }
         Ok(())
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
+    /// Starts the driver of the install `identity`, the service
+    /// `WinFsp+<identity>`, through the service control program on the eDMA
+    /// process start of wasm-direct-core, as the WinFsp library starts it
+    /// ahead of each volume (`src/dll/fsctl.c`, `FspFsctlStartService`): the
+    /// driver starts on demand, so after a boot of the machine it stands
+    /// stopped and its disk device answers `NotFound` until this start.
+    async fn start(identity: &str) -> Result<()> {
+        let mut service = String::from(SERVICE);
+        service.push(SIDE);
+        service.push_str(identity);
+        let line = [START, service.as_str()];
+        let id = builtins::process::spawn(CONTROL, &line, ROOT, "", "");
+        let id = id.await?;
+        let ended = builtins::process::wait(id, STARTED).await;
+        builtins::process::release(id).await.and(ended.map(drop))
     }
 
     /// The identity of the newest side-by-side install of WinFsp: the

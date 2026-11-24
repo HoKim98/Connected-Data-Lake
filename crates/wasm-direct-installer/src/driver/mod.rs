@@ -26,9 +26,9 @@ use crate::os::windows::{
 };
 
 use self::consts::{
-    ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DRIVER, INSTALLED, NETSH,
-    PATH, PNPUTIL, REPLIES, RUNNING, SHOW, TAPCTL, THREADS, WAIT, WAITS,
-    WINFSP, WORKING,
+    ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DELETE, DRIVER, ENDPOINT,
+    INSTALLED, NETSH, PATH, PNPUTIL, REPLIES, RUNNING, TAPCTL, THREADS, WAIT,
+    WAITS, WINFSP, WORKING,
 };
 
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
@@ -66,9 +66,10 @@ impl Driver {
     }
 
     /// Installs WinFsp from its package, adds the TAP-Windows6 driver to the
-    /// driver store, the inbound rule of the network of the account to the
-    /// firewall while no rule carries its name and the interface of the
-    /// network while no interface carries its name, each ending with
+    /// driver store, the inbound rules of the network of the account and of
+    /// the endpoint of the VPN owner to the firewall in place of every rule
+    /// under their name, and the interface of the network while no
+    /// interface carries its name, each ending with
     /// success; the interface comes from copies of tapctl and its runtime in
     /// `directory`, unlinked after its start, since Windows keeps a process
     /// outside the package from starting a program of the package directory
@@ -78,9 +79,11 @@ impl Driver {
         let driver = format!(r"{}\{DRIVER}", self.root);
         let [add, install] = ADDING;
         Self::run(PNPUTIL, &[add, &driver, install]).await?;
-        if Self::code(NETSH, &SHOW).await? != 0 {
-            Self::run(NETSH, &ALLOW).await?;
-        }
+        // 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로
+        // 간주하여, 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
+        Self::code(NETSH, &DELETE).await?;
+        Self::run(NETSH, &ALLOW).await?;
+        Self::run(NETSH, &ENDPOINT).await?;
         let alias = ADAPTER.encode_utf16().chain([0]).collect::<Vec<_>>();
         let mut luid = 0;
         // SAFETY: `alias` holds the name with its NUL and `luid` names the
@@ -200,7 +203,12 @@ mod cases {
         RuntimeBuilder, default::TryDefault, error::ErrorKind,
     };
 
-    use super::*;
+    use super::{consts::NAME, *};
+
+    /// The arguments of netsh that show the inbound rules of the network of
+    /// the account and of the endpoint of the VPN owner, ending in 0 while a
+    /// rule stands.
+    const SHOW: [&str; 5] = ["advfirewall", "firewall", "show", "rule", NAME];
 
     /// The full name of a package that stands nowhere.
     const ABSENT: &str = "DataPond.Case_1.0.0.0_x64__0000000000000";

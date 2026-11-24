@@ -173,7 +173,8 @@ macro_rules! math {
             }
 
             /// Writes into each element of `to` the element of `base` at its
-            /// place raised to the element of `exponent` at its place.
+            /// place raised to the element of `exponent` at its place: one
+            /// element at once, every longer walk element by element.
             #[cfg(not(bootstrap))]
             #[::core::polyasm::extension(math, ${concat(powers_, $ty)})]
             pub extern "polyasm" fn ${concat(__powers_, $ty)}(
@@ -181,6 +182,10 @@ macro_rules! math {
                 base: &[$ty],
                 exponent: &[$ty],
             ) {
+                if let ([to], [x], [y]) = (&mut *to, base, exponent) {
+                    *to = ${concat(__pow_, $ty)}(*x, *y);
+                    return;
+                }
                 for ((to, &x), &y) in to.iter_mut().zip(base).zip(exponent) {
                     *to = ${concat(__pow_, $ty)}(x, y);
                 }

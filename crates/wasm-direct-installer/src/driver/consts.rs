@@ -7,10 +7,12 @@ pub(super) const ADAPTER: &str = "Data Pond";
 pub(super) const ADDING: [&str; 2] = ["/add-driver", "/install"];
 
 /// The arguments of netsh that add the inbound rule of the network of the
-/// account: every program and protocol between addresses of the network on
-/// every profile, the rule the firewall needs to hand the packets the VPN
-/// owner writes into the interface to the programs of the machine.
-pub(super) const ALLOW: [&str; 11] = [
+/// account: every program and protocol to addresses of the network on every
+/// profile, the rule the firewall needs to hand the packets the VPN owner
+/// writes into the interface to the programs of the machine, and under which
+/// each release the update owner starts listens on its address of the
+/// network with zero question of the firewall.
+pub(super) const ALLOW: [&str; 10] = [
     "advfirewall",
     "firewall",
     "add",
@@ -21,7 +23,6 @@ pub(super) const ALLOW: [&str; 11] = [
     "protocol=any",
     "profile=any",
     "localip=100.64.0.0/10",
-    "remoteip=100.64.0.0/10",
 ];
 
 /// The standard handle each program of a driver takes, closed.
@@ -36,8 +37,30 @@ pub(super) const COPIES: [&str; 2] = [TAPCTL, RUNTIME];
 pub(super) const CREATING: [&str; 5] =
     ["create", "--hwid", HARDWARE, "--name", ADAPTER];
 
+/// The arguments of netsh that delete the inbound rules under the name of
+/// the network of the account, ending in 0 while a rule carried that name.
+pub(super) const DELETE: [&str; 5] =
+    ["advfirewall", "firewall", "delete", "rule", NAME];
+
 /// The information file of the TAP-Windows6 driver inside the package.
 pub(super) const DRIVER: &str = r"tap\OemVista.inf";
+
+/// The arguments of netsh that add the inbound rule of the endpoint of the
+/// VPN owner: UDP datagrams to the port of WireGuard from every address on
+/// every profile, so each release the update owner starts binds the endpoint
+/// with zero question of the firewall.
+pub(super) const ENDPOINT: [&str; 10] = [
+    "advfirewall",
+    "firewall",
+    "add",
+    "rule",
+    NAME,
+    "dir=in",
+    "action=allow",
+    "protocol=UDP",
+    "localport=51820",
+    "profile=any",
+];
 
 /// The hardware ID of a device of the TAP-Windows6 driver.
 pub(super) const HARDWARE: &str = r"root\tap0901";
@@ -72,11 +95,6 @@ pub(super) const RUNNING: i32 = -1;
 
 /// The C runtime of the package that tapctl loads from its own directory.
 pub(super) const RUNTIME: &str = "vcruntime140.dll";
-
-/// The arguments of netsh that show the inbound rule of the network of the
-/// account, ending in 0 while the rule stands.
-pub(super) const SHOW: [&str; 5] =
-    ["advfirewall", "firewall", "show", "rule", NAME];
 
 /// The program inside the package that makes a device of the TAP-Windows6
 /// driver under a name.

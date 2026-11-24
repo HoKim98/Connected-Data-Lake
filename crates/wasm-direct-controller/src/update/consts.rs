@@ -1,6 +1,8 @@
 //! The automatic update of the controller.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+#[cfg(target_os = "windows")]
+use core::time::Duration;
 
 /// The processor architecture of the machine, chosen at build time.
 pub(super) const ARCH: &str = cfg_select! {
@@ -12,6 +14,11 @@ pub(super) const ARCH: &str = cfg_select! {
 /// of a user (launchctl(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const ASUSER: &str = "asuser";
+
+/// The file of procfs that lists the process IDs of the children of one
+/// thread (proc_pid_task(5)).
+#[cfg(target_os = "linux")]
+pub(super) const CHILDREN: &str = "children";
 
 /// The path of each standard stream of the release that follows: empty, so
 /// the process start of wasm-direct-core leaves the stream closed.
@@ -55,6 +62,11 @@ pub(super) const DIRECTORY_ENV: &str = cfg_select! {
 /// `--update-directory`.
 pub(super) const DIRECTORY_ID: &str = "update-directory";
 
+/// The longest wait of a controller on Windows for the end of the controller
+/// before it after its stop: 120 s.
+#[cfg(target_os = "windows")]
+pub(super) const END: Duration = Duration::from_secs(120);
+
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_UPDATE";
 
@@ -68,6 +80,13 @@ pub(super) const EXECUTABLE: &str = "/proc/self/exe";
 /// install the controller.
 #[cfg(unix)]
 pub(super) const EXECUTABLE_MODE: u16 = 0o755;
+
+/// The family of the package of the controller on Windows, the name and the
+/// publisher ID of the identity the release stages give each package
+/// (`HoKim.DataPond.Local_2026.11.444.0_x64__mdmymqgspe4ht` on DataPond-VM),
+/// whose application the shell starts.
+#[cfg(target_os = "windows")]
+pub(super) const FAMILY: &str = "HoKim.DataPond.Local_mdmymqgspe4ht";
 
 /// The method that reads the manifest (RFC 9110 clause 9.3.1).
 pub(super) const GET: &str = "GET";
@@ -84,6 +103,11 @@ pub(super) const HOST: &str = "get.mobilex.kr";
 /// The switch of the subsystem, `--update`.
 pub(super) const ID: &str = "update";
 
+/// The kind of the rows of the MSIX package of the controller in the
+/// manifest, one for each architecture of Windows.
+#[cfg(target_os = "windows")]
+pub(super) const INSTALLER: &str = "wasm-direct-installer";
+
 /// The kind of the rows of the controller in the manifest.
 pub(super) const KIND: &str = "wasm-direct-controller";
 
@@ -91,6 +115,10 @@ pub(super) const KIND: &str = "wasm-direct-controller";
 /// inside the gui domain of the console user (launchctl(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const LAUNCHCTL: &str = "/bin/launchctl";
+
+/// The link of procfs to the executable of a process (proc_pid_exe(5)).
+#[cfg(target_os = "linux")]
+pub(super) const LINK: &str = "exe";
 
 /// The name of the response header of the place of a redirect (RFC 9110
 /// clause 10.2.2), lowercase as `Response` keeps it.
@@ -102,6 +130,11 @@ pub(super) const LOGS_ID: &str = "logs";
 
 /// The prefix of the long form of an argument of Clap.
 pub(super) const LONG: &str = "--";
+
+/// The assignment that names the main process of a service unit to the
+/// service manager (sd_notify(3)).
+#[cfg(target_os = "linux")]
+pub(super) const MAIN: &str = "MAINPID=";
 
 /// The path of the manifest of the releases on `HOST`.
 pub(super) const MANIFEST: &str = "/downloads/manifest.json";
@@ -115,8 +148,39 @@ pub(super) const NAME: usize = cfg_select! {
     _ => 32_768,
 };
 
+/// The milliseconds of the eDMA process wait on `NOTIFY`: 5 s, within
+/// which systemd-notify(1) ends once the service manager took its message.
+#[cfg(target_os = "linux")]
+pub(super) const NOTIFIED: u32 = 5_000;
+
+/// The program that sends a message to the service manager as its parent
+/// process, the main process of a unit of `NotifyAccess=main`
+/// (systemd-notify(1)).
+#[cfg(target_os = "linux")]
+pub(super) const NOTIFY: &str = "/usr/bin/systemd-notify";
+
+/// The environment value systemd hands a service whose unit takes messages
+/// from it: the path of the socket of those messages (systemd.exec(5)).
+#[cfg(target_os = "linux")]
+pub(super) const NOTIFY_ENV: &str = "NOTIFY_SOCKET";
+
+/// The argument of the socket of the messages to the service manager.
+#[cfg(target_os = "linux")]
+pub(super) const NOTIFY_ID: &str = "update-notify-socket";
+
 /// The status of a whole answer (RFC 9110 clause 15.3.1).
 pub(super) const OK: u16 = 200;
+
+/// The extension of the file of a package the package manager of Windows
+/// deploys.
+#[cfg(target_os = "windows")]
+pub(super) const PACKAGE: &str = ".msix";
+
+/// The bytes of one read of the connection to the controller before this
+/// one on Windows while it ends, and of the children file of a thread in
+/// procfs on Linux, the page the reads of `Mount::take` take.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) const PAGE: u64 = 4_096;
 
 /// The seconds between two reads of the manifest by default: "컨트롤러는
 /// 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다."
@@ -152,13 +216,18 @@ pub(super) const PORT: u16 = 443;
 #[cfg(target_os = "linux")]
 pub(super) const PROCESS: &str = "/proc/self";
 
+/// The directory of procfs that holds one directory per process (proc(5)).
+#[cfg(target_os = "linux")]
+pub(super) const PROCESSES: &str = "/proc";
+
 /// The messages the pipe of the update owner holds at once: its stop.
 pub(super) const QUEUE: i32 = 1;
 
-/// The bytes the body of a release holds at most: 64 MiB, above the
-/// 26,260,992 bytes of the largest release the manifest names (Windows
-/// x86_64) and the 16 MiB of `ResponseDecoder::new` of wasm-direct-http.
-pub(super) const RELEASE: usize = 64 << 20;
+/// The bytes the body of a release holds at most: 128 MiB, above the
+/// 68,204,086 bytes of the largest file the manifest names (the MSIX package
+/// of Windows x86_64 of 2026.11.444) and the 16 MiB of `ResponseDecoder::new`
+/// of wasm-direct-http.
+pub(super) const RELEASE: usize = 128 << 20;
 
 /// The status `builtins::process::status` of wasm-direct-core answers while
 /// its process runs.
@@ -189,6 +258,11 @@ pub(super) const STOP: &str = "/v1/stop";
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const TAKEOVER: &str = "/var/run/data-pond.sock";
 
+/// The directory of procfs that holds one directory per thread of the
+/// calling process, each with the file `CHILDREN` (proc_pid_task(5)).
+#[cfg(target_os = "linux")]
+pub(super) const TASKS: &str = "/proc/self/task";
+
 /// The status of a download the release deployment answers with the place
 /// of its blob (RFC 9110 clause 15.4.8).
 pub(super) const TEMPORARY_REDIRECT: u16 = 307;
@@ -203,8 +277,3 @@ pub(super) const TRAY: &str = "tray";
 /// leaves the controller as the one of that session (true(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const TRUE: &str = "/usr/bin/true";
-
-/// The milliseconds of one eDMA process wait on the release that follows
-/// the controller on Linux and macOS: 120 s.
-#[cfg(not(target_os = "windows"))]
-pub(super) const WAIT: u32 = 120_000;

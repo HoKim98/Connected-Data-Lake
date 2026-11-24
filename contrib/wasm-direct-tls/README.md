@@ -278,7 +278,7 @@ comes from `builtins::clock::fill_random` directly.
 - The outer signature algorithm turned to sha384WithRSAEncryption decodes and
   answers `InvalidData` under its authority (the signature fails under
   SHA-384); turned to sha1WithRSAEncryption it decodes and answers
-  `InvalidData`, a signature kind ring leaves unverified. A SET in place of
+  `InvalidData`, a signature kind outside those ring accepts. A SET in place of
   the certificate SEQUENCE answers `InvalidData`; a certificate cut by one
   byte and an empty one answer `UnexpectedEof`.
 - Case `kinds_of_keys`, on self-signed authorities `CN=a` of an Ed25519 key,

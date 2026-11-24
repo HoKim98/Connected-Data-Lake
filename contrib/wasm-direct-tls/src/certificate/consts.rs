@@ -6,14 +6,14 @@ use ring::signature::{
     RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512,
 };
 
-use super::{Kind, Verification};
+use super::{Kind, Scheme};
 
-/// The signature kinds ring verifies, each the object identifier of the
+/// The signature kinds ring accepts, each the object identifier of the
 /// signature algorithm of a certificate, the key kind of its issuer and the
-/// verification of ring: PKCS #1 v1.5 RSA with SHA-256, SHA-384 and SHA-512
+/// algorithm of ring: PKCS #1 v1.5 RSA with SHA-256, SHA-384 and SHA-512
 /// (RFC 4055 clause 5), ECDSA with SHA-256 and SHA-384 (RFC 5758 clause
 /// 3.2) and Ed25519 (RFC 8410 clause 3).
-pub(super) const ALGORITHMS: [(&[u8], Kind, Verification); 8] = [
+pub(super) const ALGORITHMS: [(&[u8], Kind, Scheme); 8] = [
     (SHA256_WITH_RSA, Kind::Rsa, &RSA_PKCS1_2048_8192_SHA256),
     (SHA384_WITH_RSA, Kind::Rsa, &RSA_PKCS1_2048_8192_SHA384),
     (SHA512_WITH_RSA, Kind::Rsa, &RSA_PKCS1_2048_8192_SHA512),
@@ -61,7 +61,7 @@ pub(super) const INTEGER: u8 = 0x02;
 /// The tag of the issuerUniqueID of a TBSCertificate, `[1] IMPLICIT`.
 pub(super) const ISSUER_ID: u8 = 0x81;
 
-/// The key kinds ring verifies, each the object identifier of the algorithm
+/// The key kinds ring accepts, each the object identifier of the algorithm
 /// of a subject public key, the named curve of its parameters (empty for a
 /// key without one) and its kind: rsaEncryption and id-RSASSA-PSS (RFC 4055
 /// clause 1.2), id-ecPublicKey on P-256 and P-384 (RFC 5480 clause 2.1.1.1)
@@ -95,7 +95,7 @@ pub(super) const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 pub(super) const RSASSA_PSS: &[u8] =
     &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
 
-/// The bytes of an RSA modulus ring verifies, 2048 to 8192 bits.
+/// The bytes of an RSA modulus ring accepts, 2048 to 8192 bits.
 pub(super) const RSA_BYTES: RangeInclusive<usize> = 256..=1024;
 
 /// The object identifier of rsaEncryption, 1.2.840.113549.1.1.1.

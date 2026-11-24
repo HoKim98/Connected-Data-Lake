@@ -365,6 +365,23 @@ async fn controller(
                             _ => {}
                         }
                     }
+                    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                    // 연결이 끊기지 않게 하는 것을 포함한다."
+                    // Windows admits one adapter of the network of the
+                    // account per machine, which the controller before this
+                    // one holds until its end, so this one hands it the stop
+                    // and waits for that end ahead of its own open.
+                    cfg_select! {
+                        all(
+                            feature = "update",
+                            feature = "vpn",
+                            target_os = "windows"
+                        ) => {
+                            let succeed = update.map(Update::succeed);
+                            let update = OptionFuture::from(succeed).await;
+                        }
+                        _ => {}
+                    }
                     // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에
                     // 등록된다."
                     // 교시: "즉, 하나의 계정이 그 자체로 하나의 클러스터가

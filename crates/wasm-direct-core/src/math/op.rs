@@ -94,6 +94,7 @@ pub struct View {
 
 impl View {
     /// A view of `extents` with `strides` at `address`.
+    #[inline(always)]
     #[must_use]
     pub fn new(
         address: u64,
@@ -117,6 +118,7 @@ impl View {
     }
 
     /// A row-major view of `extents` at `address`.
+    #[inline(always)]
     #[must_use]
     pub fn dense(address: u64, encoding: u64, extents: &[usize]) -> Self {
         let mut view = Self::new(address, encoding, extents, &[]);

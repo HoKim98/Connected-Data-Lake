@@ -17,16 +17,17 @@
 
 pub mod consts;
 
-use ::core::str::FromStr;
+use ::core::{array, slice, str::FromStr};
 
-use ::polyasm_plugin_vector::{self as vector, F32x16};
+use ::polyasm_plugin_vector::{self as vector, F32x16, U32x16};
 
 /// Declares the functions of this set over each element type, with the fused
-/// product and sum of the type, its walk and the vector its walk takes for
-/// each operation, if any: the variants of [`Name`] and the
+/// product and sum of the type, the walk of its products and sums, the walk
+/// of its other operations and the vector its walks take for each operation,
+/// if any: the variants of [`Name`] and the
 /// `extern "polyasm" fn` of each.
 macro_rules! operator {
-    ($($ty:ident $Ty:ident: $fused:path, $each:path [$($L:ty)?];)+) => {
+    ($($ty:ident $Ty:ident: $fused:path, $spread:path, $each:path [$($L:ty)?];)+) => {
         /// One function of this set.
         #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum Name {
@@ -79,7 +80,7 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                $each(count, strides, [a, b, c], y, $fused $(, |a: $L, b, c| {
+                $spread(count, strides, [a, b, c], y, $fused $(, |a: $L, b, c| {
                     vector::__f32x16_fma(a, b, c)
                 })?);
             }
@@ -96,7 +97,7 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                $each(count, strides, [a, b, c], y, |a, b, c| {
+                $spread(count, strides, [a, b, c], y, |a, b, c| {
                     c + value * a * b
                 } $(, |a: $L, b, c| {
                     use vector::{__f32x16_add as add, __f32x16_mul as mul};
@@ -116,7 +117,7 @@ macro_rules! operator {
                 c: &[$ty],
                 y: &mut [$ty],
             ) {
-                $each(count, strides, [a, b, c], y, |a, b, c| {
+                $spread(count, strides, [a, b, c], y, |a, b, c| {
                     c + value * a / b
                 } $(, |a: $L, b, c| {
                     use vector::{__f32x16_add as add, __f32x16_div as div};
@@ -189,8 +190,8 @@ macro_rules! operator {
 }
 
 operator! {
-    f32 F32: self::fused32, self::each32 [F32x16];
-    f64 F64: self::fused64, self::each [];
+    f32 F32: self::fused32, self::each32::<true>, self::each32::<false> [F32x16];
+    f64 F64: self::fused64, self::each, self::each [];
 }
 
 /// Writes `each` of the elements of `operands` at `i` into element `i` of
@@ -215,9 +216,10 @@ fn each<T: Copy>(
 /// Writes `each` of the elements of `operands` at `i` into element `i` of
 /// `y` as [`self::each`] does, more than one and up to [`consts::SHORT`]
 /// dense or repeated elements as `lanes` of one vector of sixteen lanes, read
-/// and written each in one partial load and store of the vector set.
+/// and written each in one partial load and store of the vector set; where
+/// `SPREAD` holds, the longer walks through [`self::apart32`].
 #[cfg(not(bootstrap))]
-fn each32(
+fn each32<const SPREAD: bool>(
     count: usize,
     strides: [usize; 4],
     operands: [&[f32]; 3],
@@ -236,7 +238,62 @@ fn each32(
             let answer = lanes(load(a, 1), load(b, bt), load(c, ct));
             vector::__f32x16_store_partial(&mut y[..count], answer);
         }
-        _ => self::each(count, strides, operands, y, each),
+        _ if !SPREAD => self::each(count, strides, operands, y, each),
+        (_, 0 | 1) => self::walk(count, strides, operands, y, each),
+        _ => self::apart32(count, strides, operands, y, each, lanes),
+    }
+}
+
+/// Writes the walk of [`self::each32`] in a function of its own: dense `a`
+/// and `y` beside one element of `b` and of `c` as `lanes` of each sixteen
+/// elements, the elements past the last sixteen in one partial load and
+/// store of the vector set; `a` at a stride beside dense `b`, `c` and `y`
+/// as `lanes` of each sixteen elements of `a` through the gather of the
+/// vector set; every other walk through [`self::walk`].
+#[cfg(not(bootstrap))]
+#[inline(never)]
+fn apart32(
+    count: usize,
+    strides: [usize; 4],
+    operands: [&[f32]; 3],
+    y: &mut [f32],
+    each: impl Fn(f32, f32, f32) -> f32,
+    lanes: impl Fn(F32x16, F32x16, F32x16) -> F32x16,
+) {
+    let [a, b, c] = operands;
+    match (strides, b.first(), c.first()) {
+        ([1, 0, 0, 1], Some(&b), Some(&c)) => {
+            let (y, a) = (&mut y[..count], &a[..count]);
+            let ((ys, yr), (xs, xr)) = (y.as_chunks_mut::<16>(), a.as_chunks());
+            for (y, &x) in ys.iter_mut().zip(xs) {
+                *y = lanes(x, [b; 16], [c; 16]);
+            }
+            if !xr.is_empty() {
+                let x = vector::__f32x16_load_partial(xr);
+                let answer = lanes(x, [b; 16], [c; 16]);
+                vector::__f32x16_store_partial(yr, answer);
+            }
+        }
+        ([at, 1, 1, 1], ..) if at >= 2 && count >= 16 => {
+            let whole = count / 16 * 16;
+            // SAFETY: binary32 and `u32` share their size and alignment.
+            let bits: &[u32] =
+                unsafe { slice::from_raw_parts(a.as_ptr().cast(), a.len()) };
+            let place = |k: usize| u32::try_from(k * at).unwrap_or(u32::MAX);
+            let indices: U32x16 = array::from_fn(place);
+            let (bs, cs) = (b[..whole].as_chunks().0, c[..whole].as_chunks().0);
+            let ys = y[..whole].as_chunks_mut::<16>().0.iter_mut();
+            for (k, ((y, &b), &c)) in ys.zip(bs).zip(cs).enumerate() {
+                let x = vector::__u32x16_gather(&bits[k * 16 * at..], &indices);
+                *y = lanes(x.map(f32::from_bits), b, c);
+            }
+            if count > whole {
+                let operands = [&a[whole * at..], &b[whole..], &c[whole..]];
+                let (rest, y) = (count - whole, &mut y[whole..]);
+                self::walk(rest, strides, operands, y, each);
+            }
+        }
+        _ => self::walk(count, strides, operands, y, each),
     }
 }
 
@@ -273,6 +330,13 @@ fn walk<T: Copy>(
         }
         (1, 0, 0, 1, Some(&b), Some(&c)) => {
             for (y, &a) in y[..count].iter_mut().zip(&a[..count]) {
+                *y = each(a, b, c);
+            }
+        }
+        (1.., 1, 1, 1, ..) if size_of::<T>() == 4 => {
+            let (y, b, c) = (&mut y[..count], &b[..count], &c[..count]);
+            let a = a.iter().step_by(at);
+            for (((y, &a), &b), &c) in y.iter_mut().zip(a).zip(b).zip(c) {
                 *y = each(a, b, c);
             }
         }

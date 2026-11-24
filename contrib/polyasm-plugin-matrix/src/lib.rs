@@ -87,7 +87,7 @@ macro_rules! matrix {
                 a: &[$ty],
                 b: &[$ty],
             ) -> $ty {
-                self::total::<$ty, $lanes, { consts::BLOCK / ($lanes * ::core::mem::size_of::<$ty>()) }, { 2 * consts::BLOCK / ($lanes * ::core::mem::size_of::<$ty>()) }, $few>(
+                self::total::<$ty, $lanes, { consts::BLOCK / ($lanes * ::core::mem::size_of::<$ty>()) }, { (if ::core::mem::size_of::<$ty>() == 8 { 4 } else { 2 }) * consts::BLOCK / ($lanes * ::core::mem::size_of::<$ty>()) }, $few>(
                     (a, b),
                     consts::DOTTED,
                     ($add, |x, y| vector::$vadd(x, y), |x, y| vector::$sadd(x, y)),
@@ -251,8 +251,10 @@ fn total<
 /// runs of [`self::runs`] in [`consts::CHAINS`] chains of `V` vectors each,
 /// which fetch the first line of each run they read below
 /// [`consts::DISTANT`] bytes of all the slices together or over
-/// [`consts::RESIDENT`] bytes of a slice, and each line of the
-/// next run the distance of `fetch` ahead from there on; then the vectors
+/// [`consts::RESIDENT`] bytes of a slice, which read with zero fetch over
+/// [`consts::SOLE`] bytes of the one slice of a sum, and which fetch each
+/// line of the next run the distance of `fetch` ahead from there on; then the
+/// vectors
 /// past the last run each in its place of the chains, then the vectors of
 /// each chain and the two chains through `sum` and the lanes in halves down
 /// to `S` lanes, beside them the vectors of `S` lanes past the last vector of
@@ -358,17 +360,22 @@ fn wide<
             self::runs::<T, L, W, false, false>((wa, wb), wide, ahead, &step);
         for (chain, wide) in chains.iter_mut().zip(wide) {
             for (k, acc) in chain.iter_mut().enumerate() {
-                *acc = sum(wide[k], wide[k + V]);
+                let rest = (k + V..W).step_by(V);
+                *acc = rest.fold(wide[k], |s, j| sum(s, wide[j]));
             }
         }
         (pa, pb) = (rest, more);
     }
     let resident = consts::RESIDENT.contains(&bytes);
-    chains = match bytes * slices < consts::DISTANT || resident {
-        true => {
+    let sole = slices == 1 && consts::SOLE.contains(&bytes);
+    chains = match (bytes * slices < consts::DISTANT || resident, sole) {
+        (_, true) => {
+            self::runs::<T, L, V, false, false>((pa, pb), chains, ahead, &step)
+        }
+        (true, false) => {
             self::runs::<T, L, V, true, true>((pa, pb), chains, ahead, &step)
         }
-        false => {
+        (false, false) => {
             self::runs::<T, L, V, true, false>((pa, pb), chains, ahead, &step)
         }
     };

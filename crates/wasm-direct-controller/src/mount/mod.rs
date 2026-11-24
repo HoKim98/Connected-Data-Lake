@@ -167,6 +167,7 @@ enum Order {
     End(TypedTx<Option<()>>),
     /// One fault line of a work of the owner, which the owner hands to the
     /// log owner.
+    #[cfg(any(target_os = "linux", windows))]
     Fault(String),
 }
 
@@ -390,6 +391,7 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Order::Take(predecessor) => self.take(predecessor).await,
                 Order::End(ended) => end = Some(ended),
+                #[cfg(any(target_os = "linux", windows))]
                 Order::Fault(line) => {
                     let _ = self.log.send(line).await;
                 }
@@ -469,6 +471,7 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Some(Order::Take(predecessor)) => predecessor.close().await?,
                 Some(Order::End(ended)) => ended.close().await?,
+                #[cfg(any(target_os = "linux", windows))]
                 Some(Order::Fault(line)) => {
                     let _ = self.log.send(line).await;
                 }

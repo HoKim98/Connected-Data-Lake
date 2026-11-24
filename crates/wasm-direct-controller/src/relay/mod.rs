@@ -190,7 +190,7 @@ impl Relay {
         closed.and(self.queue.tx.close().await)
     }
 
-    /// Reads the key of the controller, the name servers and the certificate
+    /// Reads the key of the controller and the certificate
     /// authorities of the machine once, then holds one session for the
     /// account at hand: a session the relay closes opens again at once, a
     /// failed one after `RETRY` or the next account, a new account ends the
@@ -203,7 +203,6 @@ impl Relay {
     async fn serve(&self, account: Option<User>) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
-        let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         let queue = &self.queue;
         let mut hand = true;
@@ -214,7 +213,7 @@ impl Relay {
         let mut stopped = false;
         while let Some(at) = user {
             let carried = async {
-                let wss = Self::connect(&resolver, &trust, key, &at).await?;
+                let wss = Self::connect(&trust, key, &at).await?;
                 if mem::take(&mut hand)
                     && let Some(follower) = &self.follower
                 {
@@ -295,16 +294,16 @@ impl Relay {
 
     /// Asks the relay for `path` through `method` with `body` under the
     /// token of `user` over one TLS connection to the first address the
-    /// name of the relay resolves to.
+    /// name of the relay resolves to through the name servers the machine
+    /// names at that call.
     pub async fn fetch(
-        resolver: &Resolver,
         trust: &Trust,
         user: &User,
         method: &str,
         path: &str,
         body: &[u8],
     ) -> Result<Response> {
-        let addresses = resolver.resolve(RELAY).await?;
+        let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let token = Self::token(user);
@@ -321,13 +320,8 @@ impl Relay {
     /// Registers the controller under the token of `user` and the key `key`
     /// over one TLS connection to the relay; the relay commits the
     /// registration ahead of its 101 answer.
-    pub async fn connect(
-        resolver: &Resolver,
-        trust: &Trust,
-        key: &str,
-        user: &User,
-    ) -> Result<Wss> {
-        let addresses = resolver.resolve(RELAY).await?;
+    pub async fn connect(trust: &Trust, key: &str, user: &User) -> Result<Wss> {
+        let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let token = Self::token(user);
@@ -413,11 +407,13 @@ impl Relay {
     /// `DATA` within the credits of its stream, and the end of an answer
     /// leaves as `CLOSE`. A new account, `Stop`, the end of the receiving
     /// half or a fault ends the carrying: the closing frame of the client
-    /// leaves, each chunk that waits for its credit takes a broken pipe, the
-    /// owner answers on until the receiving half met the closing frame of the
-    /// relay and every answer task ended, and then the closing alert of the
-    /// client leaves (RFC 6455 clause 7.1.1); answers the new account, when
-    /// one came, and sets `stopped` when `Stop` came.
+    /// leaves, the local connection of each stream shuts down, so a request
+    /// the local HTTP owner holds reads the end of its client and its answer
+    /// task ends, each chunk that waits for its credit takes a broken pipe,
+    /// the owner answers on until the receiving half met the closing frame of
+    /// the relay and every answer task ended, and then the closing alert of
+    /// the client leaves (RFC 6455 clause 7.1.1); answers the new account,
+    /// when one came, and sets `stopped` when `Stop` came.
     async fn own(
         rx: &TypedRx<Message>,
         mut sender: Sender,
@@ -541,8 +537,11 @@ impl Relay {
             Ok((next, received)) => (next, received, Ok(())),
             Err(error) => (None, None, Err(error)),
         };
-        let ended = sender.end().await;
+        let mut ended = sender.end().await;
         for stream in streams.into_values() {
+            if let Some(fd) = stream.fd {
+                ended = ended.and(socket::shutdown(fd).await);
+            }
             if let Some(Pending { answer, .. }) = stream.pending {
                 answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
             }
@@ -714,7 +713,7 @@ mod cases {
                     async move { Http::ok(handle).await?.body(body).await }
                 })
             });
-            let wss = Relay::connect(&resolver, &trust, &key, &user).await;
+            let wss = Relay::connect(&trust, &key, &user).await;
             let wss = wss.unwrap();
             let serving = async {
                 let fd = server.accept().await?.unwrap();
@@ -791,9 +790,9 @@ mod cases {
                     async move { Http::ok(handle).await?.body(body).await }
                 })
             });
-            let before = Relay::connect(&resolver, &trust, &key, &user).await;
+            let before = Relay::connect(&trust, &key, &user).await;
             let before = before.unwrap();
-            let after = Relay::connect(&resolver, &trust, &key, &user).await;
+            let after = Relay::connect(&trust, &key, &user).await;
             let after = after.unwrap();
             let ended = Relay::session(before, local, async {}).await;
             ended.unwrap();

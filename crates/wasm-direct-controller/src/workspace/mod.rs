@@ -6,6 +6,7 @@ use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
+    pin::pin,
 };
 
 use serde::{Deserialize, Serialize};
@@ -14,12 +15,12 @@ use wasm_direct_console::{
     user::User,
 };
 use wasm_direct_core::{
-    builtins::{clock, pipe},
+    builtins::{clock, pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::ErrorKind,
-    fd::RawFd,
+    fd::{AsRawFd, RawFd},
     future::spawn_local,
-    futures::future::join_all,
+    futures::future::{Either, join_all, select},
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
@@ -33,8 +34,8 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use crate::{http::Http, identity::Identity, relay::Relay};
 
 use self::consts::{
-    ANSWER, AUTHORIZATION, CONTENT_TYPE, ENV, GET, ID, INFO, JSON, LIST, OK,
-    PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WORKSPACE,
+    ANSWER, AUTHORIZATION, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON, LIST,
+    OK, PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WORKSPACE,
 };
 
 /// A message to the workspace owner.
@@ -47,6 +48,9 @@ enum Message {
     Change,
     /// A change of the drives of this controller, from the mount owner.
     Drives,
+    /// The end of the client of a request: the descriptor of the sending
+    /// end of the pipe of that request.
+    Leave(RawFd),
     /// A request: the generation of the workspace its page shows, if any,
     /// and the sending end of the pipe that takes the workspace.
     Request(Option<i64>, TypedTx<Result<View>, RawFd>),
@@ -203,6 +207,7 @@ impl Workspace {
                 Message::Account(_)
                 | Message::Change
                 | Message::Drives
+                | Message::Leave(_)
                 | Message::Request(..),
             ) = rx.next().await
             {}
@@ -217,7 +222,7 @@ impl Workspace {
     // 교시: "아무 요청이 없는 상태에서는 프로세서 사용량이 0에 가까워야 한다.
     // 이는 상식이다. 이는 원칙이다." and "사용자가 수동으로 새로고침 버튼을
     // 누르는 오만한 UX 가 없어야 한다."
-    /// Reads the key of the controller, the name servers and the
+    /// Reads the key of the controller and the
     /// certificate authorities of the machine once and takes its first
     /// generation from the wall clock, so each owner starts at a generation
     /// of its own, then waits on the eDMA recv of its pipe: an account takes
@@ -232,7 +237,6 @@ impl Workspace {
     async fn serve(&self, mut account: Option<User>) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
-        let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
@@ -244,6 +248,18 @@ impl Workspace {
                 }
                 Message::Change => (None, false),
                 Message::Drives => (None, true),
+                Message::Leave(fd) => {
+                    let at = held.iter().position(
+                        |answer: &TypedTx<Result<View>, RawFd>| {
+                            answer.as_raw_fd() == fd
+                        },
+                    );
+                    if let Some(at) = at {
+                        let reset = Err(ErrorKind::ConnectionReset.into());
+                        held.swap_remove(at).send(reset).await?;
+                    }
+                    continue;
+                }
                 Message::Request(after, answer)
                     if after == Some(generation) =>
                 {
@@ -267,7 +283,7 @@ impl Workspace {
             };
             for answer in answers {
                 let user = account.as_ref();
-                let document = Self::document(&resolver, &trust, user).await;
+                let document = Self::document(&trust, user).await;
                 let view = document.map(|document| View {
                     document,
                     generation,
@@ -277,7 +293,7 @@ impl Workspace {
             if notice
                 && let Some(user) = &account
                 && let Err(error) =
-                    Self::notice(&resolver, &trust, user, key, &self.log).await
+                    Self::notice(&trust, user, key, &self.log).await
             {
                 let line = format!(
                     "failed to hand the notice of the workspace of {key}: \
@@ -295,19 +311,16 @@ impl Workspace {
     /// pages; a controller that takes no notice leaves every other one
     /// noticed, and each notice that fails leaves one line on `log`.
     async fn notice(
-        resolver: &Resolver,
         trust: &Trust,
         user: &User,
         own: &str,
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
-        let keys = Relay::fetch(resolver, trust, user, GET, LIST, &[]).await?;
+        let keys = Relay::fetch(trust, user, GET, LIST, &[]).await?;
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let notices = keys.iter().filter(|key| *key != own).map(|key| {
             let path = format!("{REMOTE}{key}{WORKSPACE}");
-            async move {
-                Relay::fetch(resolver, trust, user, POST, &path, &[]).await
-            }
+            async move { Relay::fetch(trust, user, POST, &path, &[]).await }
         });
         for notice in join_all(notices).await {
             if let Err(error) = notice {
@@ -345,7 +358,6 @@ impl Workspace {
     /// that answers no readable telemetry stands without it, and no account
     /// answers an empty workspace.
     async fn document(
-        resolver: &Resolver,
         trust: &Trust,
         account: Option<&User>,
     ) -> Result<Document> {
@@ -353,7 +365,7 @@ impl Workspace {
         let Some(user) = account else {
             return Ok(Document { controllers });
         };
-        let addresses = resolver.resolve(RELAY).await?;
+        let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let token = Relay::token(user);
@@ -441,7 +453,8 @@ impl Workspace {
                 }
                 _ => {
                     let Query { after } = handle.query()?;
-                    let view = Self::request(requests, after).await?;
+                    let client = handle.as_raw_fd();
+                    let view = Self::request(requests, after, client).await?;
                     view.to_json_bytes().await.map(Some)
                 }
             }
@@ -462,16 +475,29 @@ impl Workspace {
 
     /// Hands the workspace owner a request of the generation `after`
     /// through `requests` and waits on the eDMA recv of a pipe of its own
-    /// for the workspace.
+    /// for the workspace beside one eDMA read of `client`, the connection of
+    /// the request; the end of that client hands the owner `Leave`, which
+    /// the owner answers with `ConnectionReset` while it still holds the
+    /// request, so the pipe takes exactly one answer either way.
     async fn request(
         requests: TypedTx<Message, RawFd>,
         after: Option<i64>,
+        client: RawFd,
     ) -> Result<View> {
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
+        let fd = answer.as_raw_fd();
         let outcome = async {
             requests.send(Message::Request(after, answer)).await?;
-            pipe.rx.next().await?
+            let mut end = Vec::<u8>::new();
+            let left = pin!(socket::recv(client, &mut end, END, true));
+            match select(pin!(pipe.rx.next()), left).await {
+                Either::Left((view, _)) => view?,
+                Either::Right((_, next)) => {
+                    requests.send(Message::Leave(fd)).await?;
+                    next.await?
+                }
+            }
         };
         let outcome = outcome.await;
         pipe.rx.close().await?;
@@ -483,7 +509,7 @@ impl Workspace {
 #[cfg(test)]
 mod cases {
     use alloc::{format, string::String};
-    use core::net::SocketAddr;
+    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
@@ -491,7 +517,6 @@ mod cases {
         error::ErrorKind, fd::AsRawFd, future::spawn_local,
         futures::future::join, serde::BytesSerialize,
     };
-    use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_http::{
         HttpHandle, HttpMethod, HttpRoutePattern, HttpServer, StaticHttpRouter,
     };
@@ -503,6 +528,11 @@ mod cases {
         Message, Workspace,
         consts::{ANSWER, ID, INFO, TELEMETRY, WORKSPACE},
     };
+
+    /// The address of the case that accepts nothing, so a connection to it
+    /// stands open with zero bytes until its listener closes.
+    const STILL: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 17_351);
 
     /// No account answers an empty workspace; under the token of the case
     /// account of this run (its subject ends with 8 random bytes drawn
@@ -525,9 +555,8 @@ mod cases {
             let identity = Identity::read().await.unwrap();
             let key = identity.info().id.clone();
             let body = identity.info().to_json_bytes().await.unwrap();
-            let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let none = Workspace::document(&resolver, &trust, None).await;
+            let none = Workspace::document(&trust, None).await;
             assert!(none.unwrap().controllers.is_empty());
             let mut run = 0_u64.to_ne_bytes();
             builtins::clock::fill_random(&mut run).await.unwrap();
@@ -561,7 +590,7 @@ mod cases {
                     response.send().await
                 })
             });
-            let wss = Relay::connect(&resolver, &trust, &key, &user).await;
+            let wss = Relay::connect(&trust, &key, &user).await;
             let wss = wss.unwrap();
             let serving = async {
                 for _ in [INFO, TELEMETRY] {
@@ -571,7 +600,7 @@ mod cases {
                 }
                 server.close().await
             };
-            let document = Workspace::document(&resolver, &trust, Some(&user));
+            let document = Workspace::document(&trust, Some(&user));
             let relayed = Relay::session(wss, local, document);
             let (served, document) = join(serving, relayed).await;
             served.unwrap();
@@ -600,7 +629,6 @@ mod cases {
         runtime.block_on(async {
             let identity = Identity::read().await.unwrap();
             let key = identity.info().id.clone();
-            let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
             let mut run = 0_u64.to_ne_bytes();
             builtins::clock::fill_random(&mut run).await.unwrap();
@@ -628,7 +656,7 @@ mod cases {
                     Http::ok(handle).await?.send().await
                 })
             });
-            let wss = Relay::connect(&resolver, &trust, &key, &user).await;
+            let wss = Relay::connect(&trust, &key, &user).await;
             let wss = wss.unwrap();
             let serving = async {
                 let fd = server.accept().await?.unwrap();
@@ -638,8 +666,7 @@ mod cases {
             };
             let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
             let detached = log.tx.detach();
-            let notice =
-                Workspace::notice(&resolver, &trust, &user, "", &detached);
+            let notice = Workspace::notice(&trust, &user, "", &detached);
             let relayed = Relay::session(wss, local, notice);
             let (served, noticed) = join(serving, relayed).await;
             served.unwrap();
@@ -656,8 +683,10 @@ mod cases {
     /// relay: a request of no generation takes the workspace at once; a
     /// request of the generation at hand stays held while a request of
     /// another generation, sent after it, takes the workspace at once, and a
-    /// change answers the held one with the next generation; the stop
-    /// answers a request held again with `Interrupted` and ends the owner.
+    /// change answers the held one with the next generation; a request held
+    /// again whose client ends takes `ConnectionReset`, the owner serving on;
+    /// the stop answers a request held again with `Interrupted` and ends the
+    /// owner.
     #[test]
     fn held_until_a_change() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -674,19 +703,32 @@ mod cases {
             let stop = workspace.stop();
             let root = builtins::pipe::pipe2(ANSWER).await.unwrap();
             let owner = spawn_local(workspace.run(None, root.tx.detach()));
-            let first = Workspace::request(requests.detach(), None).await;
+            let still = builtins::socket::bind_tcp(STILL).await.unwrap();
+            builtins::socket::listen(still.as_raw_fd(), 1)
+                .await
+                .unwrap();
+            let client = builtins::socket::connect_tcp(STILL).await.unwrap();
+            let fd = client.as_raw_fd();
+            let first = Workspace::request(requests.detach(), None, fd).await;
             let generation = first.unwrap().generation;
             let held = builtins::pipe::pipe2(ANSWER).await.unwrap();
             let message = Message::Request(Some(generation), held.tx.detach());
             requests.send(message).await.unwrap();
             let other = Some(generation.wrapping_sub(1));
-            let other = Workspace::request(requests.detach(), other).await;
+            let other = Workspace::request(requests.detach(), other, fd).await;
             assert_eq!(other.unwrap().generation, generation);
             change().await.unwrap();
             let moved = held.rx.next().await.unwrap().unwrap();
             assert_eq!(moved.generation, generation.wrapping_add(1));
             assert!(moved.document.controllers.is_empty());
             let again = Some(moved.generation);
+            let left = Workspace::request(requests.detach(), again, fd);
+            let (left, closed) = join(left, still.close()).await;
+            closed.unwrap();
+            assert!(matches!(
+                left,
+                Err(error) if *error.kind() == ErrorKind::ConnectionReset,
+            ));
             let message = Message::Request(again, held.tx.detach());
             requests.send(message).await.unwrap();
             stop.await.unwrap();
@@ -696,6 +738,7 @@ mod cases {
                 Err(error) if *error.kind() == ErrorKind::Interrupted,
             ));
             owner.await.unwrap();
+            client.close().await.unwrap();
             held.rx.close().await.unwrap();
             held.tx.close().await.unwrap();
             root.rx.close().await.unwrap();

@@ -32,7 +32,6 @@ use wasm_direct_core::{
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
 };
-use wasm_direct_dns::resolver::Resolver;
 use wasm_direct_host::host::Host;
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use wasm_direct_tls::trust::Trust;
@@ -43,7 +42,7 @@ use self::consts::{
     ADDRESS, ADDRESS_LENGTH, ANSWER, CONTENT_TYPE, CONTROL, DASH, DESTINATION,
     DONTWAIT, ENV, FAMILY, FORWARDED, GET, HEX, HOSTS, ID, JSON, KEY, KEYS,
     LIST, NAME, NETWORK, NONCE, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX,
-    PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SENDER, SOURCE, VERSION,
+    PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SENDER, SOURCE, SPARE, VERSION,
 };
 
 cfg_select! {
@@ -248,7 +247,8 @@ enum Event {
 /// The VPN owner of the controller: it holds the virtual interface of the
 /// network of the account, 100.64.0.0/10, where the machine stands at the
 /// address its identity names, the UDP endpoint of the machine at port
-/// 51820 and the table of its peers, each with the key of its pair. Each
+/// 51820, at 51821 while the controller before it holds 51820 through its
+/// handover, and the table of its peers, each with the key of its pair. Each
 /// packet the machine sends to a peer leaves the interface through one eDMA
 /// read and the endpoint as one datagram sealed under that key to the
 /// endpoint of that peer, and each datagram of a peer that opens under its
@@ -278,6 +278,7 @@ pub struct Vpn {
     address: Ipv4Addr,
     endpoint: OwnedFd,
     log: TypedTx<String, RawFd>,
+    port: u16,
     queue: TypedPipe2<Message>,
     tun: Tun,
 }
@@ -292,7 +293,9 @@ impl Vpn {
 
     /// Opens the interface of the network of the account at the address of
     /// this machine, the endpoint and the pipes of the accounts and of the
-    /// owner when the switch stands in `switches`, else answers `None`; a
+    /// owner when the switch stands in `switches`, else answers `None`; the
+    /// endpoint stands at `SPARE` while another socket, the endpoint of the
+    /// controller before this one, holds `PORT`; a
     /// fault of the address, the endpoint or a pipe closes what stands and
     /// answers that fault; a fault of the serve hands one line to the log
     /// owner through `log`.
@@ -309,7 +312,14 @@ impl Vpn {
         let opened = async {
             tun.address(address, PREFIX).await?;
             let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT));
-            let endpoint = socket::bind_udp(any).await?;
+            let (endpoint, port) = match socket::bind_udp(any).await {
+                Ok(endpoint) => (endpoint, PORT),
+                Err(error) if *error.kind() == ErrorKind::AddrInUse => {
+                    let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, SPARE));
+                    (socket::bind_udp(any).await?, SPARE)
+                }
+                Err(error) => return Err(error),
+            };
             cfg_select! {
                 windows => {
                     let mut on = 1;
@@ -334,16 +344,17 @@ impl Vpn {
                 }
             };
             match pipes.await {
-                Ok(pipes) => Ok((endpoint, pipes)),
+                Ok(pipes) => Ok((endpoint, port, pipes)),
                 Err(error) => endpoint.close().await.and(Err(error)),
             }
         };
         match opened.await {
-            Ok((endpoint, (accounts, queue))) => Ok(Some(Self {
+            Ok((endpoint, port, (accounts, queue))) => Ok(Some(Self {
                 accounts,
                 address,
                 endpoint,
                 log,
+                port,
                 queue,
                 tun,
             })),
@@ -458,7 +469,7 @@ impl Vpn {
         Ok(())
     }
 
-    /// Reads the name servers and the certificate authorities of the
+    /// Reads the certificate authorities of the
     /// machine once, then waits on the eDMA read of the interface, the eDMA
     /// recv of the endpoint, the eDMA recv of its pipe and the two asks of
     /// the relay together, each read standing until it completes: a packet
@@ -482,7 +493,6 @@ impl Vpn {
         mut account: Option<User>,
         changed: Option<&impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
-        let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let (mut asking, mut early) = (None, None);
@@ -494,9 +504,7 @@ impl Vpn {
         let mut asked = pin!(Fuse::terminated());
         if let Some(user) = &account {
             let user = user.clone();
-            found.set(
-                Self::public(&resolver, &trust, user, self.address).fuse(),
-            );
+            found.set(Self::public(&trust, user, self.address).fuse());
         }
         loop {
             let sources = select(read.as_mut(), received.as_mut());
@@ -526,11 +534,11 @@ impl Vpn {
                     {
                         asking = Some(destination);
                         let ask = Self::rendezvous(
-                            &resolver,
                             &trust,
                             user.clone(),
                             self.address,
                             public,
+                            self.port,
                             destination,
                         );
                         asked.set(ask.fuse());
@@ -560,7 +568,6 @@ impl Vpn {
                     match message? {
                         Message::Account(user) => {
                             let ask = Self::public(
-                                &resolver,
                                 &trust,
                                 user.clone(),
                                 self.address,
@@ -853,7 +860,7 @@ impl Vpn {
         public: Option<Ipv4Addr>,
         sealed: &mut Vec<u8>,
     ) -> Result<Peer> {
-        let endpoints = Self::endpoints(public).await?;
+        let endpoints = Self::endpoints(public, self.port).await?;
         let (private, key) = Pair::generate()?;
         let mut pair = Pair::new(private, &key, &peer.key, peer.endpoints)?;
         self.signal(&mut pair, PUNCH, None, sealed);
@@ -865,15 +872,18 @@ impl Vpn {
         })
     }
 
-    /// The endpoints of this machine at the port of the network: at
+    /// The endpoints of this machine at `port`, the port of its endpoint: at
     /// `public`, the address the gateway in front of the relay saw it at,
     /// else at every address of the machine, then at each IPv4 address of
     /// its interfaces outside the loopback and the network of the account.
-    async fn endpoints(public: Option<Ipv4Addr>) -> Result<Vec<SocketAddrV4>> {
+    async fn endpoints(
+        public: Option<Ipv4Addr>,
+        port: u16,
+    ) -> Result<Vec<SocketAddrV4>> {
         let public = public.unwrap_or(Ipv4Addr::UNSPECIFIED);
-        let mut endpoints = Vec::from([SocketAddrV4::new(public, PORT)]);
+        let mut endpoints = Vec::from([SocketAddrV4::new(public, port)]);
         for address in Self::interfaces().await? {
-            let endpoint = SocketAddrV4::new(address, PORT);
+            let endpoint = SocketAddrV4::new(address, port);
             let inside =
                 address.to_bits() & !(u32::MAX >> PREFIX) == NETWORK.to_bits();
             if !address.is_loopback()
@@ -890,12 +900,11 @@ impl Vpn {
     /// network among the keys the relay lists under the token of `user`;
     /// zero such keys answer not found.
     async fn key(
-        resolver: &Resolver,
         trust: &Trust,
         user: &User,
         address: Ipv4Addr,
     ) -> Result<String> {
-        let keys = Relay::fetch(resolver, trust, user, GET, KEYS, &[]).await?;
+        let keys = Relay::fetch(trust, user, GET, KEYS, &[]).await?;
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let mut keys = keys.into_iter();
         let at = |key: &String| Self::id(key).map(Self::address);
@@ -914,41 +923,40 @@ impl Vpn {
     /// the answer of `GET /v1/vpn` through the relay at the key of the
     /// machine at `address` under `user`.
     async fn public(
-        resolver: &Resolver,
         trust: &Trust,
         user: User,
         address: Ipv4Addr,
     ) -> Result<Ipv4Addr> {
-        let key = Self::key(resolver, trust, &user, address).await?;
+        let key = Self::key(trust, &user, address).await?;
         let path = format!("{REMOTE}{key}{PATH}");
-        let answer = Relay::fetch(resolver, trust, &user, GET, &path, &[]);
+        let answer = Relay::fetch(trust, &user, GET, &path, &[]);
         answer.await?.body.as_slice().parse_json_bytes().await
     }
 
     /// The pair of this machine at `address` and the machine at
     /// `destination` under `user`: its key among the keys of the account,
-    /// then the record of this machine at `public` with a key made for the
-    /// pair posted to `/remote/<key>/v1/vpn`, whose answer names the record
-    /// of the peer; a fault answer carries no record, so its parse answers
-    /// invalid data.
+    /// then the record of this machine at `public` and `port` with a key
+    /// made for the pair posted to `/remote/<key>/v1/vpn`, whose answer names
+    /// the record of the peer; a fault answer carries no record, so its parse
+    /// answers invalid data.
     async fn rendezvous(
-        resolver: &Resolver,
         trust: &Trust,
         user: User,
         address: Ipv4Addr,
         public: Option<Ipv4Addr>,
+        port: u16,
         destination: Ipv4Addr,
     ) -> Result<(Ipv4Addr, Box<Pair>)> {
-        let key = Self::key(resolver, trust, &user, destination).await?;
+        let key = Self::key(trust, &user, destination).await?;
         let (private, own) = Pair::generate()?;
         let record = Peer {
             address,
-            endpoints: Self::endpoints(public).await?,
+            endpoints: Self::endpoints(public, port).await?,
             key: own,
         };
         let record = record.to_json_bytes().await?;
         let path = format!("{REMOTE}{key}{PATH}");
-        let answer = Relay::fetch(resolver, trust, &user, POST, &path, &record);
+        let answer = Relay::fetch(trust, &user, POST, &path, &record);
         let answer = answer.await?;
         let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
         let pair = Pair::new(private, &own, &peer.key, peer.endpoints)?;
@@ -1231,7 +1239,6 @@ mod cases {
         result::Result,
         serde::{BytesDeserialize, BytesSerialize},
     };
-    use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_host::host::Host;
     use wasm_direct_http::{
         HttpClient, HttpHandle, HttpRoutePattern, HttpServer, StaticHttpRouter,
@@ -1243,8 +1250,8 @@ mod cases {
     use super::{
         Pair, Peer, Vpn,
         consts::{
-            FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PORT, PREFIX,
-            PUNCH, REACHED, REMOTE, ROUTE,
+            FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PREFIX, PUNCH,
+            REACHED, REMOTE, ROUTE,
         },
     };
 
@@ -1401,15 +1408,15 @@ mod cases {
     /// the network and short of its broadcast; without its switch the VPN
     /// owner stays absent. With it the owner opens the interface at the
     /// address of this machine, which a local socket binds, and its endpoint
-    /// at port 51820, where the send of wasm-direct-core on a bound UDP
-    /// socket answers the error of `EDESTADDRREQ`, the ground of its os item
-    /// `sendto`. The rendezvous of a peer with its public key, the port of
-    /// an endpoint of the case and a second endpoint of the case, under an
-    /// `x-forwarded-for` header whose last entry names the address of that
-    /// endpoint and whose first one names another, answers the record of
-    /// this machine with its own, at every address and at each address of
-    /// its interfaces outside the loopback, both sides agree one key, the
-    /// count of the pairs then answers one, a
+    /// at port 51820, or 51821 beside a controller that holds 51820, where the
+    /// send of wasm-direct-core on a bound UDP socket answers the error of
+    /// `EDESTADDRREQ`, the ground of its os item `sendto`. The rendezvous of a
+    /// peer with its public key, the port of an endpoint of the case and a
+    /// second endpoint of the case, under an `x-forwarded-for` header whose
+    /// last entry names the address of that endpoint and whose first one names
+    /// another, answers the record of this machine with its own, at every
+    /// address and at each address of its interfaces outside the loopback, both
+    /// sides agree one key, the count of the pairs then answers one, a
     /// punch naming each endpoint of the case reaches that endpoint first,
     /// and a datagram toward that peer reaches both endpoints as one sealed
     /// datagram, holding neither its data nor the two addresses of its IPv4
@@ -1421,10 +1428,10 @@ mod cases {
     /// the way an address translation in front of a peer moves the port of
     /// its datagrams, so the first one names that port as the endpoint of
     /// the peer: the answer of the case naming its first endpoint and its
-    /// punch naming 127.0.0.1:51820 bring the answer naming 127.0.0.1:51820
-    /// to both endpoints and to that port, and the next datagram toward that
-    /// peer then reaches that port alone, ahead of the answer to the next
-    /// punch at the two endpoints. Through the live relay, under an
+    /// punch naming 127.0.0.1 at that port bring the answer naming 127.0.0.1 at
+    /// that port to both endpoints and to that port, and the next datagram
+    /// toward that peer then reaches that port alone, ahead of the answer to
+    /// the next punch at the two endpoints. Through the live relay, under an
     /// account of this run (its subject ends with 8 random bytes drawn
     /// through eDMA, the form of the relay case), with this machine
     /// registered at its key and a far peer of the case at a key of its
@@ -1433,20 +1440,23 @@ mod cases {
     /// packet toward the far peer stays inside and asks the relay for the
     /// pair, its record reaches the far peer from that same address at the
     /// port of the network, and the punch of the far peer naming
-    /// 127.0.0.1:51820 from a port of its own ahead of its answer, the way a
-    /// peer behind an address translation that moves its port answers,
+    /// 127.0.0.1 at that port from a port of its own ahead of its answer, the
+    /// way a peer behind an address translation that moves its port answers,
     /// waits for that answer: the punch of the pair reaches the endpoint of
-    /// the case, the answer naming 127.0.0.1:51820 reaches that endpoint and
-    /// that port, and the next packet reaches that port alone, each sealed
+    /// the case, the answer naming 127.0.0.1 at that port reaches that endpoint
+    /// and that port, and the next packet reaches that port alone, each sealed
     /// under the key of the pair. A packet toward that peer once the endpoint
     /// of the case closes brings the port unreachable of ICMP back to the
     /// endpoint, which leaves the owner serving, so the next sealed packet of
     /// the peer still reaches the local socket, and the root of the owner holds
     /// zero faults through the whole case. Its stop ends it with the interface
-    /// gone, so the same bind answers `AddrNotAvailable`, and on Windows,
-    /// where the interface of the installer stands, with its device closed,
-    /// so the device opens again, since TAP-Windows6 admits one open of a
-    /// device at a time.
+    /// gone, so the same bind answers as it did ahead of the open:
+    /// `AddrNotAvailable` on a machine where no other interface holds the
+    /// address, and success beside the interface of a running controller at
+    /// that address or, on Windows, beside the interface of the installer,
+    /// where Windows admits the bind with the device closed; on Windows it ends
+    /// with its device closed, so the device opens again, since TAP-Windows6
+    /// admits one open of a device at a time.
     #[test]
     fn packets_through_the_account_network() {
         let network = NETWORK.to_bits();
@@ -1466,14 +1476,19 @@ mod cases {
             assert!(absent.unwrap().is_none());
             let given = ["controller", "--vpn"];
             let switches = command.try_get_matches_from(given).unwrap();
-            let vpn = Vpn::open(&switches, log.tx.detach()).await.unwrap();
-            let vpn = vpn.unwrap();
-            let fd = vpn.endpoint.as_raw_fd();
-            let ground = socket::send_exact(Vec::from(PAYLOAD), fd).await;
-            assert_eq!(*ground.unwrap_err().kind(), ErrorKind::Other);
             let id = Host::read().await.unwrap().id();
             let own = Vpn::address(id);
             let local = SocketAddrV4::new(own, INNER);
+            let held = match socket::bind_udp(SocketAddr::V4(local)).await {
+                Ok(held) => held.close().await.map_err(|error| *error.kind()),
+                Err(error) => Err(*error.kind()),
+            };
+            let vpn = Vpn::open(&switches, log.tx.detach()).await.unwrap();
+            let vpn = vpn.unwrap();
+            let port = vpn.port;
+            let fd = vpn.endpoint.as_raw_fd();
+            let ground = socket::send_exact(Vec::from(PAYLOAD), fd).await;
+            assert_eq!(*ground.unwrap_err().kind(), ErrorKind::Other);
             let bound = socket::bind_udp(SocketAddr::V4(local)).await.unwrap();
             let peer = SocketAddrV4::new(Vpn::address(!id), INNER);
             let case = socket::bind_udp(SocketAddr::V4(PEER)).await.unwrap();
@@ -1527,13 +1542,13 @@ mod cases {
             let (status, body) = answer.unwrap();
             assert_eq!(status, 200);
             let answered: Peer = body.parse_json_bytes().await.unwrap();
-            let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT);
+            let any = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
             assert_eq!(answered.address, own);
             let (head, interfaces) = answered.endpoints.split_first().unwrap();
             assert_eq!(*head, any);
             assert!(!interfaces.is_empty());
             for endpoint in interfaces {
-                assert_eq!(endpoint.port(), PORT);
+                assert_eq!(endpoint.port(), port);
                 assert!(!endpoint.ip().is_loopback());
             }
             let mut pair =
@@ -1563,7 +1578,7 @@ mod cases {
             assert_eq!(packet.get(ip + udp..), Some(PAYLOAD));
             let into = socket::connect_udp(SocketAddr::from((
                 Ipv4Addr::LOCALHOST,
-                PORT,
+                port,
             )))
             .await
             .unwrap();
@@ -1583,7 +1598,7 @@ mod cases {
             for payload in [PAYLOAD, NEXT] {
                 assert_eq!(entered(bound.as_raw_fd(), &root).await, payload);
             }
-            let loopback = SocketAddrV4::new(Ipv4Addr::LOCALHOST, PORT);
+            let loopback = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
             let reached = control(REACHED, loopback);
             let sent = into.as_raw_fd();
             signal(sent, &mut pair, address, REACHED, PEER).await;
@@ -1604,7 +1619,6 @@ mod cases {
                 assert_eq!(opened(at, &mut pair).await.1, reached);
             }
             let key = Identity::read().await.unwrap().info().id.clone();
-            let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
             let mut run = 0_u64.to_ne_bytes();
             clock::fill_random(&mut run).await.unwrap();
@@ -1628,7 +1642,7 @@ mod cases {
             });
             let moved = socket::connect_udp(SocketAddr::from((
                 Ipv4Addr::LOCALHOST,
-                PORT,
+                port,
             )))
             .await
             .unwrap();
@@ -1673,8 +1687,7 @@ mod cases {
                     }
                     near.close().await
                 };
-                let seen =
-                    Relay::fetch(&resolver, &trust, &user, GET, &path, &[]);
+                let seen = Relay::fetch(&trust, &user, GET, &path, &[]);
                 let (served, seen) = join(served, seen).await;
                 served?;
                 let seen: Ipv4Addr =
@@ -1696,9 +1709,9 @@ mod cases {
                 out.close().await?;
                 Ok::<_, Error>((seen, posted, forwarded, packet))
             };
-            let session = Relay::connect(&resolver, &trust, &theirs, &user);
+            let session = Relay::connect(&trust, &theirs, &user);
             let work = Relay::session(session.await.unwrap(), FAR, work);
-            let session = Relay::connect(&resolver, &trust, &key, &user);
+            let session = Relay::connect(&trust, &key, &user);
             let relayed = Relay::session(session.await.unwrap(), OWN, work);
             let relayed =
                 match select(pin!(relayed), pin!(root.rx.next())).await {
@@ -1709,7 +1722,7 @@ mod cases {
                 relayed.unwrap().unwrap().unwrap();
             assert_eq!(Some(seen), forwarded);
             assert_eq!(posted.address, own);
-            assert!(posted.endpoints.iter().all(|at| at.port() == PORT));
+            assert!(posted.endpoints.iter().all(|at| at.port() == port));
             let [ip, udp] = HEADERS;
             assert_eq!(packet.get(16..20), Some(&remote.ip().octets()[..]));
             assert_eq!(packet.get(ip + udp..), Some(PAYLOAD));
@@ -1720,7 +1733,7 @@ mod cases {
             out.close().await.unwrap();
             let into = socket::connect_udp(SocketAddr::from((
                 Ipv4Addr::LOCALHOST,
-                PORT,
+                port,
             )))
             .await
             .unwrap();
@@ -1737,16 +1750,15 @@ mod cases {
             moved.close().await.unwrap();
             stop.await.unwrap();
             ended.await.unwrap();
+            let gone = socket::bind_udp(SocketAddr::V4(local)).await;
+            let gone = gone.map(drop).map_err(|error| *error.kind());
+            assert_eq!(gone, held);
             cfg_select! {
                 windows => {
                     let reopened = super::Tun::open(super::consts::NAME).await;
                     reopened.unwrap().close().await.unwrap();
                 }
-                _ => {
-                    let gone = socket::bind_udp(SocketAddr::V4(local)).await;
-                    let gone = gone.map(drop).unwrap_err();
-                    assert_eq!(*gone.kind(), ErrorKind::AddrNotAvailable);
-                }
+                _ => {}
             }
             root.tx.close().await.unwrap();
             if let Ok(fault) = root.rx.next().await {

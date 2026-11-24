@@ -11,22 +11,23 @@ use core::{
 
 use wasm_direct_core::{
     builtins,
-    error::{Error, bail},
+    error::{Error, ErrorKind, bail},
     fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     primitive::U64Primitive,
     result::Result,
 };
 
-use crate::os::macos::{connect, getsockopt, ioctl, socket};
+use crate::os::macos::{connect, getsockopt, if_nametoindex, ioctl, socket};
 
 use self::consts::{
     ADD_ADDRESS, ADDRESS_AT, ADDRESSES, ADDRESSES_AT, ALIAS, ANY, BITS,
     CLOSE_ON_EXEC, CONTROL, CONTROL_ADDRESS, CONTROL_LENGTH, CONTROL_NAME,
-    DATAGRAM, DESTINATION_AT, FLAGS_AT, GET_FLAGS, GET_INFO, HEAD, ID_AT, INET,
-    INET_FAMILY, INET_HEAD, INET_LENGTH, INET6_HEAD, INFO, INFO_NAME_AT,
-    INTERFACE_NAME, IP_AT, MASK_AT, MESSAGE, MESSAGE_HEAD, MESSAGE_LENGTH,
-    NAME, NAME_LENGTH, NONBLOCK, NONBLOCKING, PACKET, PREFIX, RAW, REQUEST,
-    ROUTE, ROUTE_ADD, ROUTE_FLAGS, ROUTE_FLAGS_AT, ROUTE_PROTOCOL, SET_FLAGS,
+    DATAGRAM, DESTINATION_AT, FLAGS_AT, GET_FLAGS, GET_INFO, HEAD, ID_AT,
+    INDEX_AT, INET, INET_FAMILY, INET_HEAD, INET_LENGTH, INET6_HEAD, INFO,
+    INFO_NAME_AT, INTERFACE_NAME, IP_AT, LINK, LINK_FAMILY, LINK_LENGTH,
+    MASK_AT, MESSAGE, MESSAGE_HEAD, MESSAGE_LENGTH, NAME, NAME_LENGTH,
+    NONBLOCK, NONBLOCKING, PACKET, PREFIX, RAW, REQUEST, ROUTE, ROUTE_ADD,
+    ROUTE_CHANGE, ROUTE_FLAGS, ROUTE_FLAGS_AT, ROUTE_PROTOCOL, SET_FLAGS,
     SYSTEM, SYSTEM_CONTROL, SYSTEM_FAMILY, UNIT_AT, UP, VERSION_SHIFT,
     VERSION6,
 };
@@ -113,7 +114,16 @@ impl Tun {
         });
         socket.close().await.and(set)?;
         let network = Ipv4Addr::from_bits(address.to_bits() & mask.to_bits());
-        Self::route(network, address, mask).await
+        let mut name = Vec::from(self.name.as_bytes());
+        name.push(0);
+        // SAFETY: `name` holds the name of the interface with its closing
+        // NUL and lives through the call.
+        let index = unsafe { if_nametoindex(name.as_ptr().cast()) };
+        match u16::try_from(index) {
+            Ok(0) => Err(Error::last_os_error()),
+            Ok(index) => Self::route(network, index, mask).await,
+            Err(_) => bail!(InvalidData, "an interface index of {index}"),
+        }
     }
 
     /// Reads the next packet the kernel routes through the interface into
@@ -190,12 +200,19 @@ impl Tun {
         }
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
     /// Adds the route of the IPv4 `network` of `mask` through the interface
-    /// of `address` with one message of a routing socket: one eDMA write,
-    /// which answers the error of the kernel when it declines the route.
+    /// of `index` with one message of a routing socket, its gateway the
+    /// `struct sockaddr_dl` of that index, since a gateway at an address
+    /// that two interfaces hold names the first of them: one eDMA write,
+    /// which answers the error of the kernel when it declines the route; a
+    /// route of the network that another interface holds, such as the one of
+    /// the controller before an update, moves to this interface through one
+    /// more write that changes it.
     async fn route(
         network: Ipv4Addr,
-        address: Ipv4Addr,
+        index: u16,
         mask: Ipv4Addr,
     ) -> Result<()> {
         let mut message = [0; MESSAGE];
@@ -205,10 +222,11 @@ impl Tun {
             .copy_from_slice(&ROUTE_FLAGS.to_ne_bytes());
         message[ADDRESSES_AT..ADDRESSES_AT + 4]
             .copy_from_slice(&ADDRESSES.to_ne_bytes());
-        let (parts, _) = message[MESSAGE_HEAD..].as_chunks_mut::<INET>();
-        for (part, value) in parts.iter_mut().zip([network, address, mask]) {
-            *part = Self::inet(value);
-        }
+        let (destination, parts) = message[MESSAGE_HEAD..].split_at_mut(INET);
+        let (gateway, netmask) = parts.split_at_mut(LINK);
+        destination.copy_from_slice(&Self::inet(network));
+        gateway.copy_from_slice(&Self::link(index));
+        netmask.copy_from_slice(&Self::inet(mask));
         // SAFETY: socket(2) takes three plain values.
         let fd = unsafe { socket(ROUTE, RAW, ROUTE_PROTOCOL) };
         if fd < 0 {
@@ -219,6 +237,13 @@ impl Tun {
         let routing = unsafe { OwnedFd::from_raw_fd(fd)? };
         let count = message.len().to_u64();
         let added = builtins::pipe::write(&message[..], fd, count, false).await;
+        let added = match added {
+            Err(error) if *error.kind() == ErrorKind::AlreadyExists => {
+                message[2..4].copy_from_slice(&ROUTE_CHANGE);
+                builtins::pipe::write(&message[..], fd, count, false).await
+            }
+            added => added,
+        };
         routing.close().await.and(added.map(drop))
     }
 
@@ -228,6 +253,14 @@ impl Tun {
         inet[..2].copy_from_slice(&[INET_LENGTH, INET_FAMILY]);
         inet[IP_AT..IP_AT + 4].copy_from_slice(&address.octets());
         inet
+    }
+
+    /// The bytes of a `struct sockaddr_dl` of the interface of `index`.
+    fn link(index: u16) -> [u8; LINK] {
+        let mut link = [0; LINK];
+        link[..2].copy_from_slice(&[LINK_LENGTH, LINK_FAMILY]);
+        link[INDEX_AT..INDEX_AT + 2].copy_from_slice(&index.to_ne_bytes());
+        link
     }
 
     /// Runs the request `code` of ioctl(2) on `fd` with the bytes of the
@@ -326,8 +359,10 @@ mod cases {
     /// `CTLIOCGINFO` on macOS, the ground of the os items; an interface of
     /// the case opens, takes its address and the route of its network,
     /// carries a datagram of a local socket to the peer out as one packet
-    /// and a packet of the peer in to a local socket, and leaves with its
-    /// close.
+    /// and a packet of the peer in to a local socket, a second interface takes
+    /// the same address and the route of the same network, so the next
+    /// datagram to the peer leaves through the second interface, and each
+    /// leaves with its close.
     #[test]
     fn packets_both_ways() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -391,6 +426,25 @@ mod cases {
             )
             .await;
             bound.close().await.unwrap();
+            let next = Tun::open(TUNNEL).await.unwrap();
+            next.address(LOCAL, PREFIX).await.unwrap();
+            let out = builtins::socket::connect_udp(SocketAddr::V4(peer))
+                .await
+                .unwrap();
+            let sent = builtins::socket::send_exact(
+                Vec::from(PAYLOAD),
+                out.as_raw_fd(),
+            )
+            .await;
+            out.close().await.unwrap();
+            sent.unwrap();
+            loop {
+                next.receive(&mut packet).await.unwrap();
+                if packet.get(16..20) == Some(&PEER.octets()) {
+                    break;
+                }
+            }
+            next.close().await.unwrap();
             let mut gone = [0; REQUEST];
             gone[..tun.name().len()].copy_from_slice(tun.name().as_bytes());
             assert!(tun.name().len() < NAME);

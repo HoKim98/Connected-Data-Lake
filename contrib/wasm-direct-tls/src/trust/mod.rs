@@ -14,7 +14,7 @@ use crate::certificate::Certificate;
 // 를 가진다." and "버전은 get.mobilex.kr 에서 공표하며"
 /// The certificate authorities the machine trusts for TLS servers, the DER
 /// certificates of its store in store order that `Certificate` reads (keys
-/// of the kinds ring verifies, under any signature): the first certificate
+/// of the kinds ring accepts, under any signature): the first certificate
 /// authority bundle present on Linux and macOS, the `ROOT` system store on
 /// Windows.
 /// `Deref<Target = [Vec<u8>]>` reads them as the `authorities` of a

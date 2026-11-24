@@ -80,8 +80,11 @@ pub(super) const EXTRA: usize = 0;
 /// The method of `NSApplication` that ends its start.
 pub(super) const FINISH: &CStr = c"finishLaunching";
 
-/// The icon of the menu bar beside the executable in its package.
-pub(super) const ICON: &str = "data-pond.png";
+/// The icon of the menu bar where the package installs it
+/// (`hack/controller/package-macos.sh`), one path for every release that
+/// follows, wherever its executable lands.
+pub(super) const ICON: &str =
+    "/Library/Application Support/Data Pond/bin/data-pond.png";
 
 /// The switch of the subsystem, `--tray`.
 pub(super) const ID: &str = "tray";
@@ -141,9 +144,6 @@ pub(super) const OTHER: (&CStr, &CStr) = (
     c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
 );
 
-/// The bytes of the path of the executable, `PATH_MAX` of the macOS SDK.
-pub(super) const PATH: usize = 1024;
-
 /// The method of `NSApplication` that sets its activation policy.
 pub(super) const POLICY: &CStr = c"setActivationPolicy:";
 
@@ -182,9 +182,6 @@ pub(super) const SHARED: &CStr = c"sharedApplication";
 
 /// The size of the icon in the menu bar, in points.
 pub(super) const SIDE: f64 = 18.0;
-
-/// The separator of the path of the executable.
-pub(super) const SLASH: char = '/';
 
 /// The class of the menu bar of AppKit, its method that answers the menu
 /// bar of the system, and its methods that add and remove a status item.

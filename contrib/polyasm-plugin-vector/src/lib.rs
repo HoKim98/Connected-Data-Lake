@@ -471,7 +471,8 @@ macro_rules! vector {
     (@summed ($t:ty) $name:ident) => {
         /// Answers `start` plus, wrapping, the element of `from` each index
         /// of `indices` names: one index at once, every longer gather from the
-        /// first index eight a step, then four a step, in two chains.
+        /// first index eight a step, then four a step, in two chains, each
+        /// pair of elements summed before it joins its chain.
         #[::core::polyasm::extension(vector, $name)]
         pub extern "polyasm" fn ${concat(__, $name)}(
             start: $t,
@@ -489,15 +490,15 @@ macro_rules! vector {
             let (eights, rest) = indices.as_chunks::<8>();
             let [mut low, mut high] = [start, 0];
             for &[q, r, s, t, w, x, y, z] in eights {
-                low = low.wrapping_add(from[at(q)]).wrapping_add(from[at(r)]);
-                high = high.wrapping_add(from[at(s)]).wrapping_add(from[at(t)]);
-                low = low.wrapping_add(from[at(w)]).wrapping_add(from[at(x)]);
-                high = high.wrapping_add(from[at(y)]).wrapping_add(from[at(z)]);
+                low = low.wrapping_add(from[at(q)].wrapping_add(from[at(r)]));
+                high = high.wrapping_add(from[at(s)].wrapping_add(from[at(t)]));
+                low = low.wrapping_add(from[at(w)].wrapping_add(from[at(x)]));
+                high = high.wrapping_add(from[at(y)].wrapping_add(from[at(z)]));
             }
             let (quads, last) = rest.as_chunks::<4>();
             for &[w, x, y, z] in quads {
-                low = low.wrapping_add(from[at(w)]).wrapping_add(from[at(x)]);
-                high = high.wrapping_add(from[at(y)]).wrapping_add(from[at(z)]);
+                low = low.wrapping_add(from[at(w)].wrapping_add(from[at(x)]));
+                high = high.wrapping_add(from[at(y)].wrapping_add(from[at(z)]));
             }
             for &index in last {
                 low = low.wrapping_add(from[at(index)]);

@@ -109,8 +109,8 @@ const UNITS = ["B", "KiB", "MiB", "GiB", "TiB"];
 const CALLBACK = "/auth/callback";
 const DISCOVERY = "/.well-known/openid-configuration";
 const SCOPE = "openid";
+const SECRET = 32;
 const SIGN_IN = "signIn";
-const VERIFIER = 32;
 
 // 교시: "로컬 컨트롤러가 아닌 https://relay.mobilex.kr/remote/<key> 로 백엔드
 // 접근한다." and "token 이 일치하면 동일한 사용자 접근으로 간주한다."
@@ -449,13 +449,22 @@ async function request({ headers, url }, path, body) {
 
 // 교시: "(3) Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
 // 얻는다. (4) Ops 는 이 익명링크를 사용자들에게 뿌린다."
+// The share owner takes the provider in the form the invitation read takes:
+// the local controller owns it, and its issuer names it among the providers
+// of that controller.
 function provider(controller, entry) {
   const item = document.createElement("li");
   const share = text("button", "Share");
   const link = document.createElement("output");
   share.addEventListener("click", async () => {
     link.textContent = (
-      await request(controller, "/v1/account/providers/share", entry)
+      await request(controller, "/v1/account/providers/share", {
+        audience: null,
+        clientId: entry.client,
+        issuer: entry.issuer,
+        ownerController: identity,
+        providerId: entry.issuer,
+      })
     ).url;
   });
   item.append(text("strong", entry.issuer), text("small", entry.client), share, link);
@@ -514,20 +523,20 @@ async function invite(config, key) {
   ).json();
   const provider = link.payload;
   const discovery = await (await fetch(`${provider.issuer}${DISCOVERY}`)).json();
-  const verifier = base64url(crypto.getRandomValues(new Uint8Array(VERIFIER)));
-  const digest = await crypto.subtle.digest(
+  const secret = base64url(crypto.getRandomValues(new Uint8Array(SECRET)));
+  const challenge = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(verifier),
+    new TextEncoder().encode(secret),
   );
   sessionStorage.setItem(SIGN_IN, JSON.stringify({
-    client: provider.client,
+    client: provider.clientId,
     token: discovery.token_endpoint,
-    verifier,
+    secret,
   }));
   const url = new URL(discovery.authorization_endpoint);
   url.search = new URLSearchParams({
-    client_id: provider.client,
-    code_challenge: base64url(new Uint8Array(digest)),
+    client_id: provider.clientId,
+    code_challenge: base64url(new Uint8Array(challenge)),
     code_challenge_method: "S256",
     redirect_uri: `${config.consoleOrigin}${CALLBACK}`,
     response_type: "code",
@@ -540,14 +549,14 @@ async function invite(config, key) {
 // 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에
 // 있다."
 async function signIn(config, code) {
-  const { client, token, verifier } = JSON.parse(sessionStorage.getItem(SIGN_IN));
+  const { client, secret, token } = JSON.parse(sessionStorage.getItem(SIGN_IN));
   sessionStorage.removeItem(SIGN_IN);
   history.replaceState(null, "", "/");
   const answer = await (await fetch(token, {
     body: new URLSearchParams({
       client_id: client,
       code,
-      code_verifier: verifier,
+      code_verifier: secret,
       grant_type: "authorization_code",
       redirect_uri: `${config.consoleOrigin}${CALLBACK}`,
     }),

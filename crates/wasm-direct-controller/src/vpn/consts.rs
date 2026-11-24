@@ -123,6 +123,10 @@ pub(super) const SENDER: usize = 4;
 /// The source address in an IPv4 header (RFC 791 clause 3.1).
 pub(super) const SOURCE: Range<usize> = 12..16;
 
+/// The UDP port the endpoint of a machine stands at while the controller
+/// before it holds `PORT` through its handover.
+pub(super) const SPARE: u16 = 51_821;
+
 /// The version of an IPv4 header in its first four bits (RFC 791 clause
 /// 3.1).
 pub(super) const VERSION: u8 = 4;

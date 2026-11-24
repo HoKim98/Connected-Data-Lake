@@ -99,19 +99,35 @@ pub(super) const INET6_HEAD: [u8; HEAD] = [0, 0, 0, 30];
 /// (`UTUN_OPT_IFNAME`).
 pub(super) const INTERFACE_NAME: c_int = 2;
 
+/// The offset of the index of the interface in a `struct sockaddr_dl`
+/// (`sdl_index`).
+pub(super) const INDEX_AT: usize = 2;
+
 /// The offset of the four bytes of the IPv4 address of a
 /// `struct sockaddr_in` (`sin_addr`).
 pub(super) const IP_AT: usize = 4;
+
+/// The bytes of a `struct sockaddr_dl` without a name or an address
+/// (`net/if_dl.h`).
+pub(super) const LINK: usize = 20;
+
+/// The address family of an interface (`AF_LINK`).
+pub(super) const LINK_FAMILY: u8 = 18;
+
+/// The length a `struct sockaddr_dl` names in its `sdl_len` byte.
+pub(super) const LINK_LENGTH: u8 = 20;
 
 /// The offset of the netmask of a `struct ifaliasreq` (`ifra_mask`).
 pub(super) const MASK_AT: usize = 48;
 
 /// The bytes of the message that adds the route of a network: a
-/// `struct rt_msghdr` and three `struct sockaddr_in`.
-pub(super) const MESSAGE: usize = 140;
+/// `struct rt_msghdr`, the `struct sockaddr_in` of its destination, the
+/// `struct sockaddr_dl` of its interface and the `struct sockaddr_in` of its
+/// netmask.
+pub(super) const MESSAGE: usize = 144;
 
 /// The length a `struct rt_msghdr` names in `rtm_msglen` for `MESSAGE`.
-pub(super) const MESSAGE_LENGTH: u16 = 140;
+pub(super) const MESSAGE_LENGTH: u16 = 144;
 
 /// The bytes of a `struct rt_msghdr`, where the sockaddrs of its message
 /// begin.
@@ -151,6 +167,11 @@ pub(super) const ROUTE: c_int = 17;
 /// (`RTM_VERSION`, then `RTM_ADD`), the bytes 2 and 3 of a
 /// `struct rt_msghdr`.
 pub(super) const ROUTE_ADD: [u8; 2] = [5, 1];
+
+/// The message type and version of a message that changes a route
+/// (`RTM_VERSION`, then `RTM_CHANGE`), the bytes 2 and 3 of a
+/// `struct rt_msghdr`.
+pub(super) const ROUTE_CHANGE: [u8; 2] = [5, 3];
 
 /// The offset of the flags of a `struct rt_msghdr` (`rtm_flags`).
 pub(super) const ROUTE_FLAGS_AT: usize = 8;

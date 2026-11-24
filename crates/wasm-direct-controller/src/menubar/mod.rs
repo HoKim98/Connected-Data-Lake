@@ -15,7 +15,6 @@ use wasm_direct_core::{
     builtins::{pipe, process},
     clap::{Arg, ArgAction, ArgMatches, Command},
     default::TryDefault,
-    error::ErrorKind,
     fd::RawFd,
     fs,
     path::PathBuf,
@@ -29,14 +28,14 @@ use self::consts::{
     APPLICATION, APPLICATION_DEFINED, AUTORELEASE, BUTTON, CLOSED, CONSOLE,
     DATA, DATA1, DATE, EMPTY, END, ENV, EVERY, EXTRA, FINISH, ICON, ID, IMAGE,
     INIT, ITEM, LENGTH, MENU, MENU_ADD, MENU_ITEMS, MESSAGE, MODE, NAME, NEXT,
-    OBJECT, OPEN, OPENER, OTHER, PATH, POLICY, POST, QUEUE, RUN_MODAL, RUNNING,
-    SEND, SET_IMAGE, SET_MENU, SET_SIZE, SET_TARGET, SET_TITLE, SHARED, SIDE,
-    SLASH, STATUS_BAR, STOP, STRING, TAG, TEXT, THREADS, TYPE, WORKING,
+    OBJECT, OPEN, OPENER, OTHER, POLICY, POST, QUEUE, RUN_MODAL, RUNNING, SEND,
+    SET_IMAGE, SET_MENU, SET_SIZE, SET_TARGET, SET_TITLE, SHARED, SIDE,
+    STATUS_BAR, STOP, STRING, TAG, TEXT, THREADS, TYPE, WORKING,
 };
 use crate::os::macos::{
-    _NSGetExecutablePath, class_addMethod, objc_allocateClassPair,
-    objc_autoreleasePoolPop, objc_autoreleasePoolPush, objc_getClass,
-    objc_msgSend, objc_registerClassPair, sel_registerName,
+    class_addMethod, objc_allocateClassPair, objc_autoreleasePoolPop,
+    objc_autoreleasePoolPush, objc_getClass, objc_msgSend,
+    objc_registerClassPair, sel_registerName,
 };
 
 /// An object, a class or a selector of the Objective-C runtime.
@@ -77,10 +76,10 @@ impl MenuBar {
         command.arg(switch)
     }
 
-    /// Reads the icon beside the executable through one eDMA read when the
-    /// switch stands in `switches`, else answers `None`; an icon that stays
-    /// unread leaves the name of the controller in its place, its fault
-    /// lines going to the log owner through `log`.
+    /// Reads the icon where the package installs it through one eDMA read
+    /// when the switch stands in `switches`, else answers `None`; an icon
+    /// that stays unread leaves the name of the controller in its place, its
+    /// fault lines going to the log owner through `log`.
     pub async fn open(
         switches: &ArgMatches,
         log: TypedTx<String, RawFd>,
@@ -207,19 +206,9 @@ impl MenuBar {
         served
     }
 
-    /// Reads the icon of the menu bar beside the executable, whose path
-    /// dyld names.
+    /// Reads the icon of the menu bar where the package installs it.
     async fn icon() -> Result<Vec<u8>> {
-        let mut name = [0; PATH];
-        let mut size = u32::try_from(PATH).unwrap_or(u32::MAX);
-        let named =
-            unsafe { _NSGetExecutablePath(name.as_mut_ptr(), &mut size) };
-        if named != 0 {
-            return Err(ErrorKind::InvalidFilename.into());
-        }
-        let name = unsafe { CStr::from_ptr(name.as_ptr()) }.to_str()?;
-        let directory = name.rsplit_once(SLASH).unzip().0.unwrap_or_default();
-        let path = PathBuf::try_from(directory)?.join(ICON);
+        let path = PathBuf::try_from(ICON)?;
         fs::read(&path).await
     }
 
@@ -430,8 +419,8 @@ mod cases {
 
     use super::{MenuBar, consts::ID, image, string, target};
 
-    /// The menu bar opens only under its switch, and an icon it reads beside
-    /// the executable of the case makes an image; strings and
+    /// The menu bar opens only under its switch, and an icon it reads where
+    /// the package installs it makes an image; strings and
     /// the target class stand on any thread, the class made once, and
     /// bytes out of form make no image.
     #[test]

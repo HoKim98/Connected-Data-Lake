@@ -1,5 +1,15 @@
 //! The arguments of the controller and their environment values.
 
+/// The commands of the service definition of an earlier package, `activate`
+/// and `daemon`.
+pub(super) const FORMER_COMMANDS: [&str; 2] = ["activate", "daemon"];
+
+/// The arguments of the service definition and of the successor start of an
+/// earlier package, each one with its value: `--adopt`, `--config`, `--state`
+/// and `--subsystem`.
+pub(super) const FORMER_IDS: [&str; 4] =
+    ["adopt", "config", "state", "subsystem"];
+
 /// The directory of the log files of the controller on its platform.
 pub(super) const LOGS: &str = cfg_select! {
     target_os = "macos" => "/Library/Logs/Data Pond",
@@ -15,6 +25,37 @@ pub(super) const LOGS_ID: &str = "logs";
 
 /// The name of the controller binary.
 pub(super) const NAME: &str = "wasm-direct-controller";
+
+/// The arguments of the service definition of this package on its platform.
+pub(super) const SERVICE: &[&str] = cfg_select! {
+    target_os = "macos" => &[
+        NAME,
+        "--http",
+        "--account",
+        "--desktop",
+        "--filesystem",
+        "--mount",
+        "--relay",
+        "--share",
+        "--update",
+        "--vpn",
+        "--workspace",
+    ],
+    _ => &[
+        NAME,
+        "--http",
+        "--account",
+        "--desktop",
+        "--filesystem",
+        "--mount",
+        "--relay",
+        "--share",
+        "--tray",
+        "--update",
+        "--vpn",
+        "--workspace",
+    ],
+};
 
 /// The single JSON settings file of the controller on its platform.
 pub(super) const SETTINGS: &str = cfg_select! {

@@ -361,7 +361,7 @@ impl Deployment {
     /// started by the eDMA process start of wasm-direct-core: the shell runs
     /// it at the integrity of the desktop user with the parameters of its
     /// manifest, and the start ends with the shell.
-    async fn start(full_name: &str) -> Result<()> {
+    pub async fn start(full_name: &str) -> Result<()> {
         let (Some((name, _)), Some((_, publisher))) =
             (full_name.split_once('_'), full_name.rsplit_once('_'))
         else {

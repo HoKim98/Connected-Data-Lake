@@ -11,6 +11,10 @@ pub(super) const AUTHORIZATION: &str = "authorization";
 /// 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";
 
+/// The bytes the read of the client of a held request asks for: its end
+/// answers zero of them.
+pub(super) const END: u64 = 1;
+
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_WORKSPACE";
 

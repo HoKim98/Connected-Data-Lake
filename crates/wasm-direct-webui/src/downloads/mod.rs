@@ -16,7 +16,7 @@ use wasm_direct_fs::{
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use self::consts::{
-    BLOB, BLOBS, DOCUMENT, LOCATION, SEPARATOR, TEMPORARY_REDIRECT,
+    BLOB, BLOBS, DOCUMENT, LOCATION, SCHEME, SEPARATOR, TEMPORARY_REDIRECT,
 };
 
 // 교시: "Windows winget 설치 패키지 링크는
@@ -32,7 +32,9 @@ use self::consts::{
 // "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게
 // 한다."
 /// The downloads of a release store: the request path `/downloads/<name>`
-/// of a package answers `307` to `/downloads/blobs/<sha256sum>.blob`, the
+/// of a package answers `307` to
+/// `https://<host>/downloads/blobs/<sha256sum>.blob` on the host of the
+/// request, the
 /// blob of the contents of the store file `downloads/<name>`, and the path of
 /// a JSON document of the releases (the manifest and the package names the
 /// update owners of the installed controllers read) answers `200` with those
@@ -76,7 +78,8 @@ impl Downloads {
         }
         match Stat::of(&self.releases, name).await.ok() {
             Some(stat) => {
-                let location = format!("{BLOBS}{}{BLOB}", stat.key());
+                let (host, key) = (handle.host(), stat.key());
+                let location = format!("{SCHEME}{host}{BLOBS}{key}{BLOB}");
                 let mut response = handle.response(TEMPORARY_REDIRECT).await?;
                 response.append_header(LOCATION, &location);
                 response.send().await
@@ -173,7 +176,11 @@ mod cases {
                 "b00361a396177a9cb410ff61f20015ad",
             );
             let expected = [
-                (307, format!("/downloads/blobs/{key}.blob"), Vec::new()),
+                (
+                    307,
+                    format!("https://localhost/downloads/blobs/{key}.blob"),
+                    Vec::new(),
+                ),
                 (200, String::new(), b"[]".to_vec()),
                 (404, String::new(), Vec::new()),
                 (404, String::new(), Vec::new()),

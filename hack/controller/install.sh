@@ -189,7 +189,10 @@ as_root() {
 
 case "$CDL_FORMAT" in
     deb)
-        as_root apt-get update
+        # apt-get update ends with code 100 on one stale source of the
+        # machine while it updates every other list, so the install goes on
+        # and apt-get install names any dependency the lists still lack.
+        as_root apt-get update || :
         as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y --reinstall "$CDL_PACKAGE"
         ;;
     rpm)
