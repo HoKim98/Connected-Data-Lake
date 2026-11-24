@@ -29,8 +29,13 @@ way, and owner names in labels or through pointers.
 `Resolver::open()` reads the IPv4 name servers of the machine: the
 `nameserver` lines of `/etc/resolv.conf` through one eDMA read of the whole
 file on Linux and macOS, the DNS server list of `GetNetworkParams` on
-Windows. `resolve(name)` asks them in their order and answers the addresses
-of the first reply that holds any: for each server two random bytes of the
+Windows, and the hosts file of the machine (`/etc/hosts` on Linux and macOS,
+`C:\Windows\System32\drivers\etc\hosts` on Windows) through one eDMA read of
+the whole file. `resolve(name)` answers the IPv4 addresses of the lines of
+the hosts file that name `name`, in their order and in any case of letters;
+for a name of no such line it asks the servers in their order and answers
+the addresses of the first reply that holds any: for each server two random
+bytes of the
 runtime name the question, one eDMA UDP socket connects to the server, the
 question leaves in one send, and one receive of the reply races the sleep of
 wasm-direct-core for five seconds.
@@ -59,7 +64,7 @@ stands as its own unit beside them.
 | ------------------------------------------------------------ | --------------------------------------------------- |
 | `error::{bail, error}` and `result::Result`                  | every fault of a name or a reply with its kind      |
 | the IPv4 sockets of `net` (`SocketAddr` holds `V4`)          | the reason the question asks type `A`               |
-| `fs::read` and `path::PathBuf`                               | `/etc/resolv.conf` in one eDMA read on Linux and macOS |
+| `fs::read` and `path::PathBuf`                               | `/etc/resolv.conf` on Linux and macOS and the hosts file of every OS, one eDMA read each |
 | `builtins::clock::fill_random`                               | the identifier of each question                     |
 | `builtins::socket::{connect_udp, send_exact, recv}` and `fd::OwnedFd::close` | one UDP exchange per server          |
 | `builtins::time::sleep` and the `futures` re-export (`select`) | the wait of five seconds for each reply           |
@@ -70,8 +75,8 @@ stands as its own unit beside them.
 
 - `#![no_std]` with `alloc`; zero `std` paths, zero locks, zero atomics.
 - One dependency, `wasm-direct-core`, with its features `alloc`,
-  `builtins-clock`, `builtins-socket` and `builtins-time`, and `builtins-fs`
-  on Unix; the cases add `foreign-lang-items` and `runtime` with the eDMA
+  `builtins-clock`, `builtins-fs`, `builtins-socket` and `builtins-time`;
+  the cases add `foreign-lang-items` and `runtime` with the eDMA
   backend each target ships (`edma-io-uring` on Linux, `edma-windows` on
   Windows), since the case binary links `std` beneath its harness; the macOS
   cases run on the async Darwin eDMA kind of wasm-direct-core.
@@ -144,7 +149,13 @@ stands as its own unit beside them.
   read; a line takes its first two words, so comments, `search`, `options`,
   a trailing comment, a carriage return and an IPv6 or scoped server stay
   out, and a line out of UTF-8 reads empty; zero IPv4 servers answer
-  `NotFound`. Windows: the first call of `GetNetworkParams` names the length,
+  `NotFound`. Every OS: an absent hosts file holds no line, and any other
+  fault of its read answers that fault; a line of the hosts file takes the
+  bytes ahead of its first `#`, its first word as an IPv4 address and the
+  rest as its names, so a comment, an IPv6 line, a carriage return and a
+  line out of UTF-8 answer nothing, and a name that a line holds answers
+  every address of those lines with zero name servers asked.
+  Windows: the first call of `GetNetworkParams` names the length,
   the buffer of words keeps the pointers of the list aligned, the list ends
   at its null pointer, and an empty entry stays out. Each exchange connects
   one UDP socket, so the kernel takes datagrams of that server alone, the

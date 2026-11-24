@@ -13,13 +13,15 @@ use wasm_direct_core::{
     builtins::{clock, socket, time},
     error::{ErrorKind, bail},
     fd::{AsRawFd, RawFd},
+    fs,
     futures::future::{Either, select},
+    path::PathBuf,
     result::Result,
 };
 
 use crate::query::Query;
 
-use self::consts::{PORT, REPLY, WAIT};
+use self::consts::{COMMENT, HOSTS, LINE, PORT, REPLY, WAIT};
 
 // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
 // 얻는다." and "릴레이 서버는 https://relay.mobilex.kr/local/<key> WS endpoint
@@ -27,20 +29,27 @@ use self::consts::{PORT, REPLY, WAIT};
 /// The recursive name servers of the machine, IPv4 ones on port 53 (the
 /// `nameserver` lines of `/etc/resolv.conf` on Linux and macOS, the DNS
 /// server list of `GetNetworkParams` on Windows), asked in their order for
-/// the IPv4 addresses of a name over one eDMA UDP socket each.
+/// the IPv4 addresses of a name over one eDMA UDP socket each, after the
+/// lines of the hosts file of the machine.
 pub struct Resolver {
+    hosts: Vec<u8>,
     servers: Vec<SocketAddr>,
 }
 
 impl Resolver {
-    /// Reads the IPv4 name servers of the machine; a machine with none
-    /// answers `NotFound`.
+    /// Reads the IPv4 name servers of the machine and its hosts file in one
+    /// eDMA read of the whole file; a machine with no name server answers
+    /// `NotFound`, and an absent hosts file holds no line.
     pub async fn open() -> Result<Self> {
         let servers = Self::machine().await?;
         if servers.is_empty() {
             bail!(NotFound, "zero IPv4 name servers");
         }
-        Ok(Self { servers })
+        let hosts = match fs::read(&PathBuf::try_new(HOSTS)?).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
+            hosts => hosts?,
+        };
+        Ok(Self { hosts, servers })
     }
 
     /// The name servers, in the order the resolver asks them.
@@ -48,13 +57,18 @@ impl Resolver {
         &self.servers
     }
 
-    /// Asks the name servers in their order for the IPv4 addresses of
-    /// `name` and answers those of the first reply that holds any; once
+    /// Answers the IPv4 addresses of the lines of the hosts file that name
+    /// `name`; for a name without such a line, asks the name servers in
+    /// their order and answers those of the first reply that holds any; once
     /// every server answers a fault, the fault of the last one: `TimedOut`
     /// after five seconds without a reply, `NotFound` for a name absent or
     /// without addresses, the faults of `Query` for a name out of form and a
     /// reply out of form, and the faults of the socket.
     pub async fn resolve(&self, name: &str) -> Result<Vec<Ipv4Addr>> {
+        let addresses = self.lines(name);
+        if !addresses.is_empty() {
+            return Ok(addresses);
+        }
         let servers = self.servers.split_last();
         let (last, servers) = servers.ok_or(ErrorKind::NotFound)?;
         for server in servers {
@@ -63,6 +77,24 @@ impl Resolver {
             }
         }
         Self::ask(*last, name).await
+    }
+
+    /// The IPv4 addresses of the lines of the hosts file that name `name`,
+    /// in their order: each line an address and its names, a `#` starting
+    /// its comment (hosts(5)).
+    fn lines(&self, name: &str) -> Vec<Ipv4Addr> {
+        let mut addresses = Vec::new();
+        for line in self.hosts.split(|byte| *byte == LINE) {
+            let line = line.split(|byte| *byte == COMMENT).next();
+            let line = str::from_utf8(line.unwrap_or_default());
+            let mut words = line.unwrap_or_default().split_ascii_whitespace();
+            if let Some(Ok(address)) = words.next().map(str::parse)
+                && words.any(|word| word.eq_ignore_ascii_case(name))
+            {
+                addresses.push(address);
+            }
+        }
+        addresses
     }
 
     /// Asks `server` once for the IPv4 addresses of `name` under an
@@ -147,9 +179,7 @@ cfg_select! {
         }
     }
     _ => {
-        use wasm_direct_core::{fs, path::PathBuf};
-
-        use self::consts::{LINE, NAMESERVER, RESOLV_CONF};
+        use self::consts::{NAMESERVER, RESOLV_CONF};
 
         impl Resolver {
             /// Answers the IPv4 name servers of the `nameserver` lines of
@@ -234,16 +264,47 @@ mod cases {
             let silent = socket::bind_udp(silent_server).await.unwrap();
             let machine = Resolver::open().await.unwrap();
             let alone = Resolver {
+                hosts: Vec::new(),
                 servers: Vec::from([silent_server]),
             };
             let fault = alone.resolve("go.mobilex.kr").await.unwrap_err();
             assert_eq!(*fault.kind(), ErrorKind::TimedOut);
             let mut servers = Vec::from([silent_server]);
             servers.extend_from_slice(machine.servers());
-            let both = Resolver { servers };
+            let both = Resolver {
+                hosts: Vec::new(),
+                servers,
+            };
             let addresses = both.resolve("go.mobilex.kr").await.unwrap();
             assert!(!addresses.is_empty());
             silent.close().await.unwrap();
+        })
+    }
+
+    /// The lines of the hosts file answer the names they hold, in their
+    /// order and in any case of letters, ahead of every name server; a
+    /// comment, an IPv6 line and a name of no line answer nothing of them.
+    #[test]
+    fn lines_of_the_hosts_file() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let hosts = b"# 127.0.0.9 get.example\r\n127.0.0.2 get.example\r\n\
+                ::1 get.example\n127.0.0.3\tGET.Example # get.invalid\n";
+            let alone = Resolver {
+                hosts: Vec::from(hosts.as_slice()),
+                servers: Vec::new(),
+            };
+            let both =
+                [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3)];
+            for name in ["get.example", "Get.Example"] {
+                let addresses = alone.resolve(name).await.unwrap();
+                assert_eq!(addresses, both, "{name}");
+            }
+            for name in ["get.invalid", "127.0.0.2", "absent.invalid"] {
+                let fault = alone.resolve(name).await.unwrap_err();
+                assert_eq!(*fault.kind(), ErrorKind::NotFound, "{name}");
+            }
         })
     }
 }

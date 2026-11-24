@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+     Use of this source code is governed by a GPL-3-style license that can be
+     found in the LICENSE file. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>@IDENTIFIER@.session</string>
+    <!-- 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다." -->
+    <!-- launchd loads this agent into the gui domain of each login, and its
+         one request hands the controller into that session with its menu
+         bar; the agent ends with the answer. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/sh</string>
+        <string>-c</string>
+        <string>exec /usr/bin/curl -fsS -o /dev/null --retry 30 --retry-connrefused --retry-delay 1 -X POST "http://127.0.0.1:17832/v1/session?uid=$(/usr/bin/id -u)"</string>
+    </array>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>

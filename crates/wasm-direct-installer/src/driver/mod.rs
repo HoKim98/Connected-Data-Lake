@@ -9,9 +9,11 @@ use core::ptr::null_mut;
 
 use wasm_direct_core::{
     RuntimeBuilder,
-    builtins::{pipe, process},
+    builtins::{self, pipe, process},
     default::TryDefault,
     error::bail,
+    fs::{self, File},
+    path::PathBuf,
     pipe::TypedTx,
     primitive::{Primitive, ShortPrimitive},
     result::Result,
@@ -24,8 +26,9 @@ use crate::os::windows::{
 };
 
 use self::consts::{
-    ADAPTER, ADDING, ALLOW, CLOSED, CREATING, DRIVER, INSTALLED, NETSH, PATH,
-    PNPUTIL, REPLIES, SHOW, TAPCTL, THREADS, WAIT, WINFSP, WORKING,
+    ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DRIVER, INSTALLED, NETSH,
+    PATH, PNPUTIL, REPLIES, RUNNING, SHOW, TAPCTL, THREADS, WAIT, WAITS,
+    WINFSP, WORKING,
 };
 
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
@@ -66,8 +69,11 @@ impl Driver {
     /// driver store, the inbound rule of the network of the account to the
     /// firewall while no rule carries its name and the interface of the
     /// network while no interface carries its name, each ending with
-    /// success.
-    pub async fn install(&self) -> Result<()> {
+    /// success; the interface comes from copies of tapctl and its runtime in
+    /// `directory`, unlinked after its start, since Windows keeps a process
+    /// outside the package from starting a program of the package directory
+    /// (`Access is denied`, DataPond-ARM, release 409).
+    pub async fn install(&self, directory: &str) -> Result<()> {
         self.winfsp().await?;
         let driver = format!(r"{}\{DRIVER}", self.root);
         let [add, install] = ADDING;
@@ -84,16 +90,38 @@ impl Driver {
         {
             return Ok(());
         }
-        let tapctl = format!(r"{}\{TAPCTL}", self.root);
-        Self::run(&tapctl, &CREATING).await
+        let mut copies = Vec::with_capacity(COPIES.len());
+        for name in COPIES {
+            let source = PathBuf::try_new(format!(r"{}\{name}", self.root))?;
+            let copy = PathBuf::try_new(format!(r"{directory}\{name}"))?;
+            let bytes = fs::read(&source).await?;
+            let file = File::create(&copy, false).await?;
+            let written = file.write_all(bytes).await;
+            file.close().await?;
+            copies.push(copy);
+            written?;
+        }
+        let tapctl = format!(r"{directory}\{TAPCTL}");
+        let created = Self::run(&tapctl, &CREATING).await;
+        for copy in copies {
+            builtins::fs::unlink(&copy).await?;
+        }
+        created
     }
 
     /// Starts `program` with `arguments` through one eDMA process start and
-    /// answers the exit code it ends in.
+    /// answers the exit code it ends in, waiting again while the status of
+    /// its process reads running after a wait that ends unanswered.
     async fn code(program: &str, arguments: &[&str]) -> Result<i32> {
         let id =
             process::spawn(program, arguments, WORKING, CLOSED, CLOSED).await?;
-        let waited = process::wait(id, WAIT).await;
+        let mut waited = process::wait(id, WAIT).await;
+        for _ in 1..WAITS {
+            if waited.is_ok() || process::status(id).await? != RUNNING {
+                break;
+            }
+            waited = process::wait(id, WAIT).await;
+        }
         process::release(id).await?;
         waited
     }
@@ -181,6 +209,10 @@ mod cases {
     /// tap\OemVista.inf with its files, tapctl.exe and its runtime.
     const ROOT: &str = r"C:\Users\controller\AppData\Local\Temp\driver-case";
 
+    /// The directory of the case that takes the copies of tapctl.exe and its
+    /// runtime.
+    const COPIED: &str = r"C:\Users\controller\AppData\Local\Temp";
+
     /// A package that stands nowhere answers `NotFound`, and the drivers of
     /// a package install twice with one rule and one interface of the
     /// network of the account, which the first install makes when absent.
@@ -195,7 +227,7 @@ mod cases {
                 root: String::from(ROOT),
             };
             for _ in 0..2 {
-                driver.install().await.unwrap();
+                driver.install(COPIED).await.unwrap();
             }
             assert_eq!(Driver::code(NETSH, &SHOW).await.unwrap(), 0);
         });

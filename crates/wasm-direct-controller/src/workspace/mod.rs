@@ -100,6 +100,7 @@ struct View {
 pub struct Workspace {
     accounts: TypedPipe2<User>,
     follower: Option<TypedTx<User, RawFd>>,
+    log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Message>,
 }
 
@@ -115,10 +116,12 @@ impl Workspace {
     /// Opens the pipes of the workspace owner through one eDMA work each
     /// when the switch stands in `switches`, else answers `None`; each new
     /// account of its pipe also leaves on `follower`, the sending end of the
-    /// pipe of the owner that follows the account, when given.
+    /// pipe of the owner that follows the account, when given; the owner
+    /// hands each line of its faults to the log owner through `log`.
     pub async fn open(
         switches: &ArgMatches,
         follower: Option<TypedTx<User, RawFd>>,
+        log: TypedTx<String, RawFd>,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
@@ -128,6 +131,7 @@ impl Workspace {
         Ok(Some(Self {
             accounts,
             follower,
+            log,
             queue,
         }))
     }
@@ -273,12 +277,13 @@ impl Workspace {
             if notice
                 && let Some(user) = &account
                 && let Err(error) =
-                    Self::notice(&resolver, &trust, user, key).await
+                    Self::notice(&resolver, &trust, user, key, &self.log).await
             {
-                ::wasm_direct_core::tracing::warn!(
+                let line = format!(
                     "failed to hand the notice of the workspace of {key}: \
                      {error}"
                 );
+                let _ = self.log.send(line).await;
             }
         }
     }
@@ -288,12 +293,13 @@ impl Workspace {
     /// as `POST /v1/workspace` through `https://relay.mobilex.kr/remote/<key>`,
     /// asked together, so each moves its generation and answers its held
     /// pages; a controller that takes no notice leaves every other one
-    /// noticed.
+    /// noticed, and each notice that fails leaves one line on `log`.
     async fn notice(
         resolver: &Resolver,
         trust: &Trust,
         user: &User,
         own: &str,
+        log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
         let keys = Relay::fetch(resolver, trust, user, GET, LIST, &[]).await?;
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
@@ -305,9 +311,10 @@ impl Workspace {
         });
         for notice in join_all(notices).await {
             if let Err(error) = notice {
-                ::wasm_direct_core::tracing::warn!(
+                let line = format!(
                     "failed to hand the notice of the workspace: {error}"
                 );
+                let _ = log.send(line).await;
             }
         }
         Ok(())
@@ -629,7 +636,10 @@ mod cases {
                 fd.close().await?;
                 server.close().await
             };
-            let notice = Workspace::notice(&resolver, &trust, &user, "");
+            let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
+            let detached = log.tx.detach();
+            let notice =
+                Workspace::notice(&resolver, &trust, &user, "", &detached);
             let relayed = Relay::session(wss, local, notice);
             let (served, noticed) = join(serving, relayed).await;
             served.unwrap();
@@ -637,6 +647,8 @@ mod cases {
             assert!(methods.rx.next().await.unwrap());
             methods.rx.close().await.unwrap();
             methods.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 
@@ -653,7 +665,9 @@ mod cases {
         runtime.block_on(async {
             let command = Workspace::switch(Command::new(ID));
             let switches = command.get_matches_from([ID, "--workspace"]);
-            let workspace = Workspace::open(&switches, None).await.unwrap();
+            let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
+            let workspace = Workspace::open(&switches, None, log.tx.detach());
+            let workspace = workspace.await.unwrap();
             let workspace = workspace.unwrap();
             let requests = workspace.queue.tx.detach();
             let change = workspace.change();
@@ -686,6 +700,8 @@ mod cases {
             held.tx.close().await.unwrap();
             root.rx.close().await.unwrap();
             root.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 }

@@ -65,8 +65,18 @@ pub(super) const FORMAT: &str = "msix";
 /// The method of the read of the manifest of the releases.
 pub(super) const GET: &str = "GET";
 
+/// The switch of `ICACLS` ahead of the rights it grants.
+pub(super) const GRANT: &str = "/grant";
+
+/// The directory of the settings file and the log files of the controller,
+/// the defaults of its `--settings` and `--logs`.
+pub(super) const HOME: &str = "C:/Program Files/wasm-direct/Data Pond";
+
 /// The host of the releases, whose manifest names the SHA-256 of the package.
 pub(super) const HOST: &str = "get.mobilex.kr";
+
+/// The program of Windows that grants an account rights on a directory.
+pub(super) const ICACLS: &str = r"C:\Windows\System32\icacls.exe";
 
 /// The kind of the row of the package in the manifest of the releases: the
 /// MSIX package that the installer deploys.
@@ -124,6 +134,10 @@ pub(super) const RESULT_ID: Guid = Guid(
     0x4bd7,
     [0xbc, 0xf1, 0x38, 0x1c, 0x8c, 0x82, 0xe0, 0x4a],
 );
+
+/// The rights of `ICACLS` behind an account: the change of the directory and
+/// of everything it comes to hold.
+pub(super) const RIGHTS: &str = ":(OI)(CI)M";
 
 /// The scheme ahead of the path of a package file.
 pub(super) const SCHEME: &str = "file:///";

@@ -110,6 +110,7 @@ struct Stream {
 pub struct Relay {
     accounts: TypedPipe2<User>,
     follower: Option<TypedTx<User, RawFd>>,
+    log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Message>,
 }
 
@@ -127,10 +128,12 @@ impl Relay {
     /// eDMA work each when the switch stands in `switches`, else answers
     /// `None`; each new account of its pipe also leaves on `follower`, the
     /// sending end of the pipe of the owner that follows the account, when
-    /// given, once the first session of that account stands.
+    /// given, once the first session of that account stands; the owner hands
+    /// each line of its faults to the log owner through `log`.
     pub async fn open(
         switches: &ArgMatches,
         follower: Option<TypedTx<User, RawFd>>,
+        log: TypedTx<String, RawFd>,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
@@ -140,6 +143,7 @@ impl Relay {
         Ok(Some(Self {
             accounts,
             follower,
+            log,
             queue,
         }))
     }
@@ -229,9 +233,9 @@ impl Relay {
                 }
                 Ok(None) => Some(at),
                 Err(error) => {
-                    ::wasm_direct_core::tracing::warn!(
-                        "the relay session of {key} ended: {error}"
-                    );
+                    let line =
+                        format!("the relay session of {key} ended: {error}");
+                    let _ = self.log.send(line).await;
                     spawn_local(Self::retry(queue.tx.detach()));
                     Self::wait(&queue.rx, Some(at), &mut hand).await?
                 }

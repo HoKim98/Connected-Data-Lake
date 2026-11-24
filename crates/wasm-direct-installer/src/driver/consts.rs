@@ -27,6 +27,10 @@ pub(super) const ALLOW: [&str; 11] = [
 /// The standard handle each program of a driver takes, closed.
 pub(super) const CLOSED: &str = "";
 
+/// The files of the package that start outside it to make the interface of
+/// the network of the account: tapctl and the runtime it loads beside it.
+pub(super) const COPIES: [&str; 2] = [TAPCTL, RUNTIME];
+
 /// The arguments of tapctl that make the interface of the network of the
 /// account: one device of the TAP-Windows6 driver under its name.
 pub(super) const CREATING: [&str; 5] =
@@ -62,6 +66,13 @@ pub(super) const PNPUTIL: &str = r"C:\Windows\System32\pnputil.exe";
 /// its installation ends in.
 pub(super) const REPLIES: i32 = 1;
 
+/// The status `builtins::process::status` of wasm-direct-core answers while
+/// its process runs.
+pub(super) const RUNNING: i32 = -1;
+
+/// The C runtime of the package that tapctl loads from its own directory.
+pub(super) const RUNTIME: &str = "vcruntime140.dll";
+
 /// The arguments of netsh that show the inbound rule of the network of the
 /// account, ending in 0 while the rule stands.
 pub(super) const SHOW: [&str; 5] =
@@ -75,9 +86,16 @@ pub(super) const TAPCTL: &str = "tapctl.exe";
 /// Windows Installer holds through the installation.
 pub(super) const THREADS: usize = 1;
 
-/// The milliseconds a program that installs a driver takes at most, the
-/// limit of the process wait of wasm-direct-core.
+/// The limit in milliseconds of one process wait of wasm-direct-core on a
+/// program that installs a driver: a wait ends 120_000 and answers
+/// `ResourceBusy` for 210_000 and 420_000 (DataPond-VM, ladder 451).
 pub(super) const WAIT: u32 = 120_000;
+
+/// The process waits of `WAIT` a program that installs a driver takes at
+/// most: 600 s, four times the 140 s the device installation of the first
+/// interface through tapctl takes in DataPond-ARM (setupapi.dev.log,
+/// release 410).
+pub(super) const WAITS: usize = 5;
 
 /// The Windows Installer package of WinFsp inside the package.
 pub(super) const WINFSP: &str = "winfsp.msi";

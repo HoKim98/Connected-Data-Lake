@@ -125,6 +125,13 @@ for CDL_SIZE in 16 24 32 48 64 96 256; do
 done
 install -m 644 "$CDL_ASSETS/wasm-direct-controller.service" \
     "$CDL_PAYLOAD/usr/lib/systemd/system/wasm-direct-controller.service"
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+# The tray item of the one resident goes onto the session bus of each
+# desktop user through this policy of dbus-daemon(1), which every session
+# bus reads from session.d.
+mkdir -p "$CDL_PAYLOAD/usr/share/dbus-1/session.d"
+install -m 644 "$CDL_ASSETS/wasm-direct-controller.conf" \
+    "$CDL_PAYLOAD/usr/share/dbus-1/session.d/wasm-direct-controller.conf"
 # 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고, 예외는 없다."
 # The block drive of an empty disk connects the NVMe host of the kernel
 # through /dev/nvme-fabrics, the device of the module nvme-fabrics, which

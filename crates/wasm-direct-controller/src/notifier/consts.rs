@@ -41,11 +41,17 @@ pub(super) const CLICKED: &str = "clicked";
 /// The process start of the console takes zero output files.
 pub(super) const CLOSED: &str = "";
 
+/// The switch of `systemd-run` that drops the unit of the opener at its end.
+pub(super) const COLLECT: &str = "--collect";
+
 /// The console, which "Open" shows in the browser of the desktop.
 pub(super) const CONSOLE: &str = "https://console.mobilex.kr/";
 
 /// The signature of a dictionary of properties.
 pub(super) const DICTIONARY: &str = "a{sv}";
+
+/// The result of a job of systemd that reached its goal.
+pub(super) const DONE: &str = "done";
 
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_TRAY";
@@ -97,11 +103,23 @@ pub(super) const ITEM_PROPERTIES: [(&str, &str, &str); 7] = [
     ("ItemIsMenu", BOOLEAN, TRUE),
 ];
 
+/// The signal of systemd of the end of a job.
+pub(super) const JOB_REMOVED: &str = "JobRemoved";
+
+/// The rule of the system bus for the signal of the end of a job of
+/// systemd.
+pub(super) const JOBS: &str = "type='signal',sender='org.freedesktop.systemd1',interface='org.\
+     freedesktop.systemd1.Manager',member='JobRemoved'";
+
 /// The property of a menu item that holds its text.
 pub(super) const LABEL: &str = "label";
 
 /// The signature of the layout of the menu: its revision and its root.
 pub(super) const LAYOUT: &str = "u(ia{sv}av)";
+
+/// The switch of `systemd-run` that names the user manager of a user, its
+/// text ahead of the user and after it.
+pub(super) const MACHINE: (&str, &str) = ("--machine=", "@.host");
 
 /// The rule of the message bus for the signal of a new owner of the name
 /// of the watcher.
@@ -166,6 +184,9 @@ pub(super) const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// The stops the pipe of the tray owner holds at once: its one stop.
 pub(super) const QUEUE: i32 = 1;
 
+/// The switch of `systemd-run` that drops its own output.
+pub(super) const QUIET: &str = "--quiet";
+
 /// The method of the watcher that takes an item.
 pub(super) const REGISTER: &str = "RegisterStatusNotifierItem";
 
@@ -179,8 +200,16 @@ pub(super) const REVISION: u32 = 1;
 /// The identifier of the root of the menu.
 pub(super) const ROOT: i32 = 0;
 
+/// The program that starts the opener in the user manager of the user of
+/// the session bus.
+pub(super) const RUNNER: &str = "/usr/bin/systemd-run";
+
 /// The status of a process of wasm-direct-core that runs.
 pub(super) const RUNNING: i32 = -1;
+
+/// The address of the session bus of a user, its text ahead of the user
+/// and after it.
+pub(super) const SESSION: (&str, &str) = ("unix:path=/run/user/", "/bus");
 
 /// The menu item "Stop", its identifier.
 pub(super) const STOP: i32 = 3;
@@ -194,11 +223,28 @@ pub(super) const STRUCTURE: usize = 8;
 /// The value of `CHILDREN` of the root of the menu.
 pub(super) const SUBMENU: &str = "submenu";
 
+/// The method of systemd that hands the connection its signals.
+pub(super) const SUBSCRIBE: &str = "Subscribe";
+
+/// The address of the system bus.
+pub(super) const SYSTEM: &str = "unix:path=/run/dbus/system_bus_socket";
+
+/// The bus name, the object path and the interface of systemd.
+pub(super) const SYSTEMD: (&str, &str, &str) = (
+    "org.freedesktop.systemd1",
+    "/org/freedesktop/systemd1",
+    "org.freedesktop.systemd1.Manager",
+);
+
 /// The value of the one boolean property, true.
 pub(super) const TRUE: &str = "true";
 
 /// The type code of an unsigned 32-bit integer.
 pub(super) const UINT32: &str = "u";
+
+/// The unit of the user manager of a user, its text ahead of the user and
+/// after it.
+pub(super) const UNIT: (&str, &str) = ("user@", ".service");
 
 /// The error of a method the tray holds nowhere.
 pub(super) const UNKNOWN_METHOD: &str =
@@ -211,6 +257,13 @@ pub(super) const UNKNOWN_PROPERTY: &str =
 /// The answer to the opening of the menu: its layout needs no update,
 /// since it stays as it is.
 pub(super) const UPDATE: bool = false;
+
+/// The switch of `systemd-run` for the user manager.
+pub(super) const USER: &str = "--user";
+
+/// The directory of the runtime directories of the users, each named by
+/// its user.
+pub(super) const USERS: &str = "/run/user";
 
 /// The type code of a variant.
 pub(super) const VARIANT: &str = "v";

@@ -8,7 +8,7 @@
 
 extern crate alloc;
 
-use alloc::format;
+use alloc::{format, string::String};
 
 #[cfg(feature = "account")]
 use wasm_direct_controller::account::Account;
@@ -67,11 +67,11 @@ use wasm_direct_controller::{
 use wasm_direct_core::future::spawn_local;
 #[cfg(feature = "http")]
 use wasm_direct_core::futures::future::OptionFuture;
-use wasm_direct_core::{
-    clap::ArgMatches, futures::future::join, result::Result,
-};
 #[cfg(all(feature = "tray", target_os = "macos"))]
-use wasm_direct_core::{pipe::TypedTx, thread::pool::ThreadArgs};
+use wasm_direct_core::thread::pool::ThreadArgs;
+use wasm_direct_core::{
+    clap::ArgMatches, futures::future::join, pipe::TypedTx, result::Result,
+};
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
 // 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
@@ -163,32 +163,57 @@ async fn main() -> Result<()> {
         _ => {}
     }
     let root = Root::new().await?;
+    let settings = Settings::load(&args.settings).await?;
+    let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
     // 트레이 아이콘을 가져야 한다."
     // AppKit serves the menu bar on the main thread alone, so the menu bar
     // takes the main thread and the owners run on a worker.
     cfg_select! {
         all(feature = "tray", target_os = "macos") => {
-            if let Some(bar) = MenuBar::open(&switches).await? {
+            if let Some(bar) = MenuBar::open(&switches, tx.detach()).await? {
                 let sender = root.sender();
-                return bar.host(sender, worker, (args, switches, root)).await;
+                let hosted = (args, switches, root, settings, log, tx);
+                return bar.host(sender, worker, hosted).await;
             }
         }
         _ => {}
     }
-    controller(args, switches, root).await
+    controller(args, switches, root, settings, log, tx).await
 }
 
 /// The controller of the arguments `args` and `switches` around the root
-/// owner `root`: its settings, its log and the owner of each subsystem
-/// whose switch stands in `switches`, until the root owner ends.
+/// owner `root`, its settings `settings` and its log `log` with the sending
+/// end `tx`: the owner of each subsystem whose switch stands in
+/// `switches`, until the root owner ends; a build whose subsystems read
+/// neither `args` nor `settings` leaves them unread.
 async fn controller(
+    #[cfg_attr(
+        not(any(feature = "account", feature = "update")),
+        expect(unused_variables)
+    )]
     args: Args,
     switches: ArgMatches,
     root: Root,
+    #[cfg_attr(
+        not(any(
+            all(
+                feature = "vpn",
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows"
+                )
+            ),
+            feature = "relay",
+            feature = "workspace"
+        )),
+        expect(unused_variables)
+    )]
+    settings: Settings,
+    log: Log,
+    tx: TypedTx<String>,
 ) -> Result<()> {
-    let settings = Settings::load(&args.settings).await?;
-    let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     let ended = async move {
         // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
         let signaled = cfg_select! {
@@ -207,13 +232,13 @@ async fn controller(
         // 환경에서는 트레이 아이콘을 가져야 한다."
         let trayed = cfg_select! {
             all(feature = "tray", target_os = "linux") => {
-                Notifier::open(&switches).await?.map(|tray| {
+                Notifier::open(&switches, tx.detach()).await?.map(|tray| {
                     let stop = tray.stop();
                     (stop, spawn_local(tray.run(root.sender())))
                 })
             }
             all(feature = "tray", windows) => {
-                Tray::open(&switches).await?.map(|tray| {
+                Tray::open(&switches, tx.detach()).await?.map(|tray| {
                     let stop = tray.stop();
                     (stop, spawn_local(tray.run(root.sender())))
                 })
@@ -230,7 +255,9 @@ async fn controller(
                 feature = "http" => {
                     // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라."
                     let mount = cfg_select! {
-                        feature = "mount" => Mount::open(&switches).await?,
+                        feature = "mount" => {
+                            Mount::open(&switches, tx.detach()).await?
+                        }
                         _ => None::<()>,
                     };
                     let desktop = cfg_select! {
@@ -254,7 +281,7 @@ async fn controller(
                             feature = "update",
                             target_os = "linux"
                         ) => match (
-                            Update::open(&args, &switches).await?,
+                            Update::open(&args, &switches, tx.detach()).await?,
                             &mount,
                         ) {
                             (Some(update), Some(mount)) => {
@@ -268,7 +295,7 @@ async fn controller(
                         },
                         feature = "update" => {
                             OptionFuture::from(
-                                Update::open(&args, &switches)
+                                Update::open(&args, &switches, tx.detach())
                                     .await?
                                     .map(Update::precede),
                             )
@@ -276,10 +303,24 @@ async fn controller(
                         }
                         _ => None::<()>,
                     };
-                    let mut http = Http::bind(&switches).await?;
+                    let mut http = Http::bind(&switches, tx.detach()).await?;
                     if let Some(http) = &mut http {
                         Identity::read().await?.register(http);
                         Stop::register(http, root.sender());
+                        // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고,
+                        // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+                        cfg_select! {
+                            all(
+                                feature = "tray",
+                                feature = "update",
+                                target_os = "macos"
+                            ) => {
+                                if let Some(update) = &update {
+                                    update.register(http);
+                                }
+                            }
+                            _ => {}
+                        }
                         // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션
                         // 숫자, 파일시스템 마운트 수 등 수량을 아주 간단히
                         // 보여주고"
@@ -335,14 +376,22 @@ async fn controller(
                     let tunnel = cfg_select! {
                         all(
                             feature = "vpn",
-                            any(target_os = "linux", target_os = "macos", target_os = "windows")
-                        ) => Vpn::open(&switches).await.unwrap_or_else(|error| {
-                            ::wasm_direct_core::tracing::warn!(
-                                "failed to open the network of the account: \
-                                 {error}"
-                            );
-                            None
-                        }),
+                            any(
+                                target_os = "linux",
+                                target_os = "macos",
+                                target_os = "windows"
+                            )
+                        ) => match Vpn::open(&switches, tx.detach()).await {
+                            Ok(tunnel) => tunnel,
+                            Err(error) => {
+                                let line = format!(
+                                    "failed to open the network of the \
+                                     account: {error}"
+                                );
+                                tx.send(line).await?;
+                                None
+                            }
+                        },
                         _ => None::<()>,
                     };
                     // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가
@@ -365,7 +414,9 @@ async fn controller(
                             )
                         ) => match (&tunnel, &mut http) {
                             (Some(vpn), Some(http)) => {
-                                match Http::listen(vpn.peers()).await {
+                                match Http::listen(vpn.peers(), tx.detach())
+                                    .await
+                                {
                                     Ok(mut peers) => {
                                         cfg_select! {
                                             feature = "desktop" => {
@@ -421,10 +472,11 @@ async fn controller(
                                         Some(peers)
                                     }
                                     Err(error) => {
-                                        ::wasm_direct_core::tracing::warn!(
+                                        let line = format!(
                                             "failed to listen in the network \
                                              of the account: {error}"
                                         );
+                                        tx.send(line).await?;
                                         None
                                     }
                                 }
@@ -448,6 +500,7 @@ async fn controller(
                                     ) => tunnel.as_ref().map(Vpn::accounts),
                                     _ => None,
                                 },
+                                tx.detach(),
                             )
                             .await?
                         }
@@ -463,6 +516,7 @@ async fn controller(
                                         .map(Workspace::accounts),
                                     _ => None,
                                 },
+                                tx.detach(),
                             )
                             .await?
                         }
@@ -768,7 +822,7 @@ async fn controller(
 /// What the worker of the controller takes beside the menu bar of the main
 /// thread: the arguments, the switches and the root owner of the controller.
 #[cfg(all(feature = "tray", target_os = "macos"))]
-type Hosted = (Args, ArgMatches, Root);
+type Hosted = (Args, ArgMatches, Root, Settings, Log, TypedTx<String>);
 
 // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
 /// The worker of the controller beside the menu bar of the main thread:
@@ -778,8 +832,9 @@ type Hosted = (Args, ArgMatches, Root);
 async fn worker(
     hosted: ThreadArgs<(Hosted, TypedTx<Result<()>>)>,
 ) -> Result<()> {
-    let ((args, switches, root), ends) = hosted.signal.next().await?;
-    let ended = controller(args, switches, root).await;
+    let ((args, switches, root, settings, log, tx), ends) =
+        hosted.signal.next().await?;
+    let ended = controller(args, switches, root, settings, log, tx).await;
     let sent = ends.send(ended).await.and(ends.close().await);
     sent.and(MenuBar::stop().await)
 }

@@ -17,7 +17,7 @@ use wasm_direct_core::{
     digest::{SHA256, digest},
     error::{ErrorKind, bail},
     fd::AsRawFd,
-    fs,
+    fs::{self, DIR_MODE},
     path::{Path, PathBuf},
     pipe::TypedPipe2,
     primitive::{Primitive, ShortPrimitive},
@@ -42,9 +42,10 @@ use crate::{
 
 use self::consts::{
     APPLICATION, APPS, ARCH, CLOSED, COMPLETED, COMPLETION_IDS, CONTROLLER,
-    ENDING, EXPLORER, EXTENSION, FILTER, FORMAT, GET, HOST, KIND, MANAGER,
-    MANAGER_ID, MANIFEST, MULTITHREADED, OPTIONS, OPTIONS_ID, OWNER, PLATFORM,
-    PORT, PROGRAM, RESULT_ID, SCHEME, START, TASKKILL, URI, URI_ID, WORKING,
+    ENDING, EXPLORER, EXTENSION, FILTER, FORMAT, GET, GRANT, HOME, HOST,
+    ICACLS, KIND, MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OPTIONS,
+    OPTIONS_ID, OWNER, PLATFORM, PORT, PROGRAM, RESULT_ID, RIGHTS, SCHEME,
+    START, TASKKILL, URI, URI_ID, WORKING,
 };
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind,
@@ -162,10 +163,15 @@ impl Deployment {
         // 교시: "컨트롤러가 죽어있는 등 무중단 배포가 불가능한 경우에만 수동
         // 업데이트를 허가한다." A package that the processes of a running
         // controller hold registers once they end, and the deployment answers
-        // it unregistered, so the install command ends them itself. A forced
-        // shutdown of the package ends the installer with the controller
-        // (DataPond-VM, ForceAppShutdown and ForceTargetAppShutdown alike),
-        // and the deferred registration runs the installer to its end.
+        // it registered all the same (DataPond-VM, the 390 resident running),
+        // so the install command ends them ahead of its deployment. The
+        // package manager still counts the application running with zero
+        // processes of the controller left (DataPond-VM, release 401), so
+        // the deployment ends what it counts of the package it updates, and
+        // the deferred registration stands beside it.
+        answer(unsafe {
+            (options.set_force_target_shutdown)(deployment.options, true)
+        })?;
         answer(unsafe {
             (options.set_defer_registration)(deployment.options, true)
         })?;
@@ -252,10 +258,15 @@ impl Deployment {
     /// payload written beside the program, deployed once it carries the
     /// SHA-256 of its row of the manifest of the releases, then unlinked, a
     /// payload cut short by a fault of its write included,
-    /// the drivers it carries installed; a package that the processes of a
-    /// running controller of the account `user` hold deploys again once they
-    /// end, and the registered package then starts its application; a
-    /// package that another process still holds answers `ResourceBusy`.
+    /// the drivers it carries installed from the program directory and the
+    /// directory of the settings
+    /// and log files of the controller made for `user`; the processes of the
+    /// running controllers of the account `user` end ahead of the one
+    /// deployment, since the package manager answers a registration it defers
+    /// as registered and a deployment 0.4 s after their end still counts them
+    /// running (DataPond-VM, release 400), and the registered package then
+    /// starts its application; a package that another process still holds
+    /// answers `ResourceBusy`.
     pub async fn install(&self, user: &str) -> Result<()> {
         let program = Self::program()?;
         let package = Package::open(&program).await?;
@@ -265,22 +276,19 @@ impl Deployment {
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
         let sha256 = Self::row().await?;
-        let mut added = match package.write(&path).await {
-            Ok(_) => self.deploy(&path, &sha256).await,
-            Err(error) => Err(error),
-        };
         // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
         // 컨트롤러가 설치되어야 한다."
-        if let Ok(false) = added {
-            added = match Self::close(CONTROLLER, user).await {
-                Ok(()) => self.deploy(&path, &sha256).await,
-                Err(error) => Err(error),
-            };
-        }
+        let added = match package.write(&path).await {
+            Ok(_) => self.deploy(&path, &sha256, user).await,
+            Err(error) => Err(error),
+        };
         let unlinked = builtins::fs::unlink(&path).await;
         let registered = added?;
         unlinked?;
-        Driver::open(package.full_name())?.install().await?;
+        Driver::open(package.full_name())?
+            .install(directory)
+            .await?;
+        Self::home(user).await?;
         if !registered {
             bail!(
                 ResourceBusy,
@@ -296,11 +304,18 @@ impl Deployment {
     /// Deploys the package file at the full path `path` once its bytes,
     /// read whole through one eDMA work, carry the SHA-256 `sha256`; a
     /// package of another SHA-256 answers `InvalidData` and never reaches
-    /// the package manager.
-    async fn deploy(&self, path: &Path, sha256: &str) -> Result<bool> {
+    /// the package manager; the controllers of the account `user` end
+    /// between the two.
+    async fn deploy(
+        &self,
+        path: &Path,
+        sha256: &str,
+        user: &str,
+    ) -> Result<bool> {
         if Self::hex(&fs::read(path).await?) != sha256 {
             bail!(InvalidData, "a package of another SHA-256 than its row");
         }
+        Self::close(CONTROLLER, user).await?;
         self.add(path).await
     }
 
@@ -374,6 +389,25 @@ impl Deployment {
         let arguments = [force, tree, FILTER, &owner, name, image];
         let id = process::spawn(TASKKILL, &arguments, WORKING, CLOSED, CLOSED)
             .await?;
+        let waited = process::wait(id, START).await;
+        process::release(id).await?;
+        waited.map(drop)
+    }
+
+    // 교시: "Windows 에서 컨트롤러는 Program Files/wasm-direct/Data Pond 에
+    // 설치된다. 로그 파일, 설정 파일도 모두 여기에 존재하며, 로그 파일의 경우
+    // logs 하위 디렉토리에서 관리한다."
+    /// Makes the directory of the settings file and the log files of the
+    /// controller through one recursive eDMA mkdir and grants the account
+    /// `user`, whose controller runs at the integrity of the desktop user,
+    /// the change of what it holds through the `icacls` of Windows, started
+    /// by the eDMA process start of wasm-direct-core.
+    async fn home(user: &str) -> Result<()> {
+        builtins::fs::mkdir(&PathBuf::try_new(HOME)?, DIR_MODE, true).await?;
+        let rights = format!("{user}{RIGHTS}");
+        let arguments = [HOME, GRANT, &rights];
+        let id =
+            process::spawn(ICACLS, &arguments, WORKING, CLOSED, CLOSED).await?;
         let waited = process::wait(id, START).await;
         process::release(id).await?;
         waited.map(drop)
@@ -493,7 +527,7 @@ mod cases {
                 let file = File::create(&path, false).await.unwrap();
                 file.write_all(bytes.clone()).await.unwrap();
                 file.close().await.unwrap();
-                let fault = deployment.deploy(&path, &sha256).await;
+                let fault = deployment.deploy(&path, &sha256, SOMEONE).await;
                 assert_eq!(*fault.err().unwrap().kind(), kind);
             }
             builtins::fs::unlink(&path).await.unwrap();

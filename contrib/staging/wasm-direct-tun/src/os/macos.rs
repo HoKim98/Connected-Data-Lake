@@ -14,8 +14,10 @@ use core::ffi::{c_int, c_uint, c_ulong, c_void};
 // the kernel control `com.apple.net.utun_control`: socket(2) makes that
 // socket, the `CTLIOCGINFO` request of ioctl(2) turns the control name into
 // its id, connect(2) at a `struct sockaddr_ctl` of that id makes the
-// interface, getsockopt(2) of `UTUN_OPT_IFNAME` names it, and the `FIONBIO`
-// request of ioctl(2) makes its reads answer `EAGAIN`, so each eDMA read
+// interface, getsockopt(2) of `UTUN_OPT_IFNAME` names it, the `FIOCLEX`
+// request of ioctl(2) closes it at each exec, so a process started beside the
+// interface holds none of it, and the `FIONBIO` request of ioctl(2) makes its
+// reads answer `EAGAIN`, so each eDMA read
 // waits in the kqueue kind; an interface takes its address, its destination
 // and its netmask only through the `SIOCAIFADDR` request of ioctl(2) on a
 // socket and its `IFF_UP` flag through `SIOCGIFFLAGS` and `SIOCSIFFLAGS`,

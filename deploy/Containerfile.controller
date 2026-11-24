@@ -8,15 +8,15 @@
 # 교시: "docker image tag 는 "latest" 고정이다. 예외는 없다."
 
 # The build context contains the native Ubuntu controller.deb package.
-# Its metadata owns all runtime dependencies and its payload owns the drivers,
-# desktop plugins, configuration, licenses and service lifecycle hooks.
+# Its metadata owns all runtime dependencies and its payload owns the
+# desktop plugins, licenses and service lifecycle hooks; the controller runs
+# on the defaults while its settings file stands absent.
 FROM ubuntu:latest
 COPY controller.deb /var/tmp/controller.deb
 RUN apt-get update \
-    && WASM_DIRECT_CONTROLLER_LISTEN=127.0.0.1:0 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /var/tmp/controller.deb \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /var/tmp/controller.deb \
     && /etc/init.d/wasm-direct-controller stop \
-    && install -m 600 /opt/wasm-direct/bin/configuration.json /etc/wasm-direct/controller.json \
-    && rm -rf /var/lib/wasm-direct-controller /run/wasm-direct-controller \
+    && rm -rf /var/lib/wasm-direct-controller/* /run/wasm-direct-controller \
     && rm -f /var/tmp/controller.deb \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -24,4 +24,4 @@ ENV GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
 ENV LD_LIBRARY_PATH=/opt/wasm-direct/lib
 ENV GST_REGISTRY_DISABLE=yes GST_REGISTRY_UPDATE=no GST_REGISTRY_FORK=no GST_DEBUG_NO_COLOR=1 ORC_CODE=backup
 ENTRYPOINT ["/opt/wasm-direct/bin/wasm-direct-controller"]
-CMD ["--subsystem", "accounts,lifecycle,inventory,filesystem,desktop,vpn,relay", "--config", "/etc/wasm-direct/controller.json", "--state", "/var/lib/wasm-direct-controller", "daemon"]
+CMD ["--http", "--account", "--desktop", "--filesystem", "--mount", "--relay", "--share", "--update", "--vpn", "--workspace"]

@@ -1,15 +1,23 @@
-//! The downloads of a release deployment, each answered with HTTP 307 to its
-//! blob.
+//! The downloads of a release deployment, each package answered with HTTP 307
+//! to its blob and each JSON document of the releases with its contents.
 
 mod consts;
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 
-use wasm_direct_core::result::Result;
-use wasm_direct_fs::stat::Stat;
+use wasm_direct_core::{
+    fs::{self, File, FileOptions},
+    result::Result,
+};
+use wasm_direct_fs::{
+    name::Name, object_path::ObjectPath, row::Row, row_path::RowPath,
+    stat::Stat,
+};
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
-use self::consts::{BLOB, BLOBS, LOCATION, SEPARATOR, TEMPORARY_REDIRECT};
+use self::consts::{
+    BLOB, BLOBS, DOCUMENT, LOCATION, SEPARATOR, TEMPORARY_REDIRECT,
+};
 
 // 교시: "Windows winget 설치 패키지 링크는
 // https://get.mobilex.kr/downloads/wasm-direct-installer-windows-11-x86_64.msix
@@ -20,9 +28,15 @@ use self::consts::{BLOB, BLOBS, LOCATION, SEPARATOR, TEMPORARY_REDIRECT};
 // 다운로드하게 하고, 사용자 입장에서의 파일명은
 // wasm-direct-installer-windows-11-x86_64.winget 처럼 downloads/ 뒤의 파일명을
 // 그대로 사용하게 한다. deb 등 나머지 OS 패키지도 동일하게 한다."
+// 교시: "컨트롤러는 30분 단위 주기로 버전을 확인해 무중단 롤아웃을 한다." and
+// "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게
+// 한다."
 /// The downloads of a release store: the request path `/downloads/<name>`
-/// answers `307` to `/downloads/blobs/<sha256sum>.blob`, the blob of the
-/// contents of the store file `downloads/<name>`.
+/// of a package answers `307` to `/downloads/blobs/<sha256sum>.blob`, the
+/// blob of the contents of the store file `downloads/<name>`, and the path of
+/// a JSON document of the releases (the manifest and the package names the
+/// update owners of the installed controllers read) answers `200` with those
+/// contents.
 pub struct Downloads {
     releases: String,
 }
@@ -36,10 +50,30 @@ impl Downloads {
     /// Answers `handle` with `307` to the blob of the store file of the
     /// request path: the object key of its row, the SHA-256 of its contents
     /// in lowercase hexadecimal, comes from one eDMA read of the row file
-    /// through `Stat::of` of wasm-direct-fs. A name absent from the store
+    /// through `Stat::of` of wasm-direct-fs. The path of a JSON document
+    /// answers `200` with the contents carried in its row, and larger
+    /// contents go from the object file of the key to the connection through
+    /// one eDMA splice of `copy_from_file`. A name absent from the store
     /// answers `404`.
     pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
         let name = handle.path().trim_start_matches(SEPARATOR);
+        if name.ends_with(DOCUMENT) {
+            let Some(row) = self.row(name).await.ok() else {
+                return handle.not_found().await?.send().await;
+            };
+            let row = Row::decode(&row)?;
+            let mut response = handle.ok().await?;
+            return match row.contents() {
+                Some(contents) => response.body(contents).await,
+                None => {
+                    let object = ObjectPath::new(&self.releases, row.key())?;
+                    let options = FileOptions::default().read_only();
+                    let file = File::open(&object.object()?, options).await?;
+                    response.set_content_length(file.metadata.size);
+                    response.copy_from_file(file).await
+                }
+            };
+        }
         match Stat::of(&self.releases, name).await.ok() {
             Some(stat) => {
                 let location = format!("{BLOBS}{}{BLOB}", stat.key());
@@ -49,6 +83,13 @@ impl Downloads {
             }
             None => handle.not_found().await?.send().await,
         }
+    }
+
+    /// Answers the row of the store file `name` through one eDMA read of its
+    /// row file.
+    async fn row(&self, name: &str) -> Result<Vec<u8>> {
+        let path = RowPath::new(&self.releases, &Name::new(name)?)?;
+        fs::read(&path.row()?).await
     }
 }
 
@@ -71,8 +112,14 @@ mod cases {
 
     use super::Downloads;
 
-    /// The request paths of the case: a download, then an absent name.
-    const PATHS: [&str; 2] = ["/downloads/a.winget", "/downloads/absent"];
+    /// The request paths of the case: a download, a JSON document, then an
+    /// absent name and an absent document.
+    const PATHS: [&str; 4] = [
+        "/downloads/a.winget",
+        "/downloads/manifest.json",
+        "/downloads/absent",
+        "/downloads/absent.json",
+    ];
 
     /// The release store of the case.
     const RELEASES: &str = ".downloads";
@@ -83,15 +130,15 @@ mod cases {
     }
 
     /// Requests each path of `PATHS` over one connection to `address`.
-    async fn fetch(address: SocketAddr) -> Result<Vec<(u16, String)>> {
+    async fn fetch(address: SocketAddr) -> Result<Vec<(u16, String, Vec<u8>)>> {
         let mut client = HttpClient::connect(address).await?;
         let mut answers = Vec::new();
         for path in PATHS {
             let response = client.get(path).send().await?.response().await?;
             let location = response.headers().get_str("location");
-            let answer = (response.status(), location.unwrap_or("").into());
-            response.body().await?;
-            answers.push(answer);
+            let location = String::from(location.unwrap_or(""));
+            let status = response.status();
+            answers.push((status, location, response.body().await?));
         }
         client.close().await?;
         Ok(answers)
@@ -105,6 +152,10 @@ mod cases {
         runtime.block_on(async {
             let writer = Writer::new(RELEASES);
             writer.write("downloads/a.winget", b"abc").await.unwrap();
+            writer
+                .write("downloads/manifest.json", b"[]")
+                .await
+                .unwrap();
             let router = StaticHttpRouter::<()>::default();
             let mut server = HttpServer::bind_with_router(address, 8, router)
                 .await
@@ -122,8 +173,10 @@ mod cases {
                 "b00361a396177a9cb410ff61f20015ad",
             );
             let expected = [
-                (307, format!("/downloads/blobs/{key}.blob")),
-                (404, String::new()),
+                (307, format!("/downloads/blobs/{key}.blob"), Vec::new()),
+                (200, String::new(), b"[]".to_vec()),
+                (404, String::new(), Vec::new()),
+                (404, String::new(), Vec::new()),
             ];
             assert_eq!(answers.unwrap(), expected);
             Deleter::new(RELEASES).delete("downloads").await.unwrap();

@@ -29,6 +29,10 @@ pub(super) const ANY: &str = "%d";
 /// The bits of an IPv4 address.
 pub(super) const BITS: u32 = 32;
 
+/// The request that marks a descriptor to close at each exec (`FIOCLEX`,
+/// `_IO('f', 1)`).
+pub(super) const CLOSE_ON_EXEC: c_ulong = 0x2000_6601;
+
 /// The protocol of a kernel control socket and the level of its options
 /// (`SYSPROTO_CONTROL`).
 pub(super) const CONTROL: c_int = 2;

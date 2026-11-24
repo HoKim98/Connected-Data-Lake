@@ -127,8 +127,8 @@ pub unsafe extern "polyasm" fn __fill(to: *mut u8, value: u8, length: usize) {
 }
 
 /// Answers zero where the `length` bytes from `a` on match those from `b` on,
-/// and otherwise the first byte of `a` that differs less the byte of `b` at
-/// its place, through [`self::differ`].
+/// zero bytes at once, and otherwise the first byte of `a` that differs less
+/// the byte of `b` at its place, through [`self::differ`].
 ///
 /// # Safety
 ///
@@ -140,6 +140,9 @@ pub unsafe extern "polyasm" fn __compare(
     b: *const u8,
     length: usize,
 ) -> i32 {
+    if length == 0 {
+        return 0;
+    }
     // SAFETY: forwarded from the caller.
     let (a, b) = unsafe {
         (

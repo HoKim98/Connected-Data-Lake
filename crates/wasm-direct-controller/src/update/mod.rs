@@ -4,6 +4,7 @@ mod consts;
 
 use alloc::{format, string::String, vec, vec::Vec};
 use core::{
+    future,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
     time::Duration,
@@ -34,19 +35,30 @@ use wasm_direct_http::{
     HttpClient,
     wire::{HttpRequest, ResponseDecoder},
 };
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+use wasm_direct_http::{HttpHandle, HttpResponse};
 use wasm_direct_tls::{response::Response, trust::Trust};
 
 use crate::args::Args;
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+use crate::http::Http;
 
 #[cfg(unix)]
 use self::consts::EXECUTABLE_MODE;
 #[cfg(not(target_os = "linux"))]
 use self::consts::NAME;
+#[cfg(not(target_os = "windows"))]
+use self::consts::WAIT;
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIRECTORY, DIRECTORY_ENV, DIRECTORY_ID, ENV, GET,
     HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, OK, PERIOD, PERIOD_ENV,
     PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RUNNING, SCHEME, SETTINGS_ID,
     STOP, TEMPORARY_REDIRECT,
+};
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+use self::consts::{
+    ASUSER, COMMAND, CONSOLE, HAND, LAUNCHCTL, SESSION, SHELL, TAKEOVER, TRAY,
+    TRUE,
 };
 #[cfg(target_os = "linux")]
 use self::consts::{EXECUTABLE, PID_ENV, PID_ID, PROCESS};
@@ -56,6 +68,14 @@ use self::consts::{EXECUTABLE, PID_ENV, PID_ID, PROCESS};
 /// its bytes in lowercase hex and the URL of those bytes, each one empty
 /// where the row leaves it out, so a row of another kind, of a later
 /// platform or of a later field keeps the read of the whole manifest.
+/// The query of the hand into a session: the user ID of the console user
+/// whose launch agent asks it.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+#[derive(Deserialize)]
+struct Session {
+    uid: u32,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Row {
@@ -87,7 +107,8 @@ struct Row {
 /// one before its own local HTTP owner binds its listening socket beside
 /// it, and hands it the stop at `/v1/stop` over that connection once its own
 /// owners stand, so the local address answers through the whole handover.
-/// It asks the name servers of the machine through `Resolver` and anchors
+/// It asks the name servers of the machine, read again in each period,
+/// through `Resolver` and anchors
 /// the TLS connection in the certificate authorities of the machine through
 /// `Trust`. The switch `--update` turns it on, `--update-period` names the
 /// seconds of its period, 1800 by default, and `--update-directory` its
@@ -98,6 +119,7 @@ struct Row {
 pub struct Update {
     arguments: Vec<String>,
     directory: PathBuf,
+    log: TypedTx<String, RawFd>,
     period: Duration,
     predecessor: Option<OwnedFd>,
     queue: TypedPipe2<Option<()>>,
@@ -136,10 +158,12 @@ impl Update {
     /// switch stands in `switches`, and on Linux writes the process ID of the
     /// controller into the PID file of its service unit when `switches` names
     /// one, else answers `None`; the release that follows takes the paths of
-    /// `args` and every switch of `switches`.
+    /// `args` and every switch of `switches`, and the owner hands each line
+    /// of its faults to the log owner through `log`.
     pub async fn open(
         args: &Args,
         switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
@@ -162,6 +186,7 @@ impl Update {
         Ok(Some(Self {
             arguments,
             directory,
+            log,
             period,
             predecessor: None,
             queue,
@@ -188,6 +213,32 @@ impl Update {
         async move { queue.send(None).await }
     }
 
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    /// Registers the hand into the session of a console user at
+    /// `/v1/session` of the local HTTP owner `http`, which the launch agent
+    /// of the package asks at each login of that user; the release of the
+    /// hand takes the arguments of this controller with `--tray`.
+    #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+    pub fn register(&self, http: &mut Http) {
+        let mut arguments = self.arguments.clone();
+        let tray = format!("{LONG}{TRAY}");
+        let held = arguments.contains(&tray);
+        if !held {
+            arguments.push(tray);
+        }
+        let (directory, log) = (self.directory.clone(), self.log.detach());
+        http.register(SESSION, move || {
+            let (arguments, directory) = (arguments.clone(), directory.clone());
+            let log = log.detach();
+            Some(move |handle| {
+                let (arguments, directory) =
+                    (arguments.clone(), directory.clone());
+                Self::hand(handle, held, arguments, directory, log.detach())
+            })
+        })
+    }
+
     /// Reads the manifest in each period until its stop, then closes the
     /// pipe inside the work of the owner; a fault hands its outcome to the
     /// root owner through `root`, and the owner then waits for its stop, so
@@ -204,34 +255,39 @@ impl Update {
     }
 
     /// Hands the stop to the controller before this one over `predecessor`,
-    /// when it stands, then reads the name servers and the certificate
+    /// when it stands, and its session to this release (`console`), then
+    /// reads the certificate
     /// authorities of the machine and the SHA-256 of its own executable
     /// once, then takes and starts the release that follows from the
-    /// manifest and waits out the period beside the eDMA recv of its pipe,
-    /// until its stop; a stop of the controller before this one, a read, a
-    /// write or a start of the release that fails writes one warning line
-    /// and leaves the controller on its release until the next period, and
-    /// a stop beside that read ends it at once, its dropped eDMA works
-    /// aborted.
+    /// manifest and waits out the period beside the eDMA recv of its pipe
+    /// and the end of that release, until its stop; a stop of the controller
+    /// before this one, a read, a write or a start of the release that fails
+    /// writes one warning line and leaves the controller on its release until
+    /// the next period, and a stop beside that read ends it at once, its
+    /// dropped eDMA works aborted.
     async fn serve(&self, predecessor: Option<OwnedFd>) -> Result<()> {
-        if let Some(predecessor) = predecessor
-            && let Err(error) = Self::hand_over(predecessor).await
-        {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to stop the controller before this one: {error}"
-            );
+        if let Some(predecessor) = predecessor {
+            match Self::hand_over(predecessor).await {
+                Ok(()) => self.console().await,
+                Err(error) => {
+                    let line = format!(
+                        "failed to stop the controller before this one: {error}"
+                    );
+                    let _ = self.log.send(line).await;
+                }
+            }
         }
-        let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
         let own = Self::own().await?;
         let mut successor = (None, String::new());
         let mut stopped = pin!(self.queue.rx.next());
         loop {
-            let release =
-                pin!(self.release(&resolver, &trust, &own, &mut successor));
-            let release = match select(release, stopped.as_mut()).await {
-                Either::Left((release, _)) => release,
-                Either::Right((stopped, _)) => return stopped.map(drop),
+            let release = {
+                let release = pin!(self.release(&trust, &own, &mut successor));
+                match select(release, stopped.as_mut()).await {
+                    Either::Left((release, _)) => release,
+                    Either::Right((stopped, _)) => return stopped.map(drop),
+                }
             };
             match release {
                 Ok(Some(path)) => ::wasm_direct_core::tracing::info!(
@@ -239,14 +295,50 @@ impl Update {
                      {path:?}"
                 ),
                 Ok(None) => {}
-                Err(error) => ::wasm_direct_core::tracing::warn!(
-                    "failed to take the release that follows the controller: {error}"
-                ),
+                Err(error) => {
+                    let line = format!(
+                        "failed to take the release that follows the controller: {error}"
+                    );
+                    let _ = self.log.send(line).await;
+                }
             }
             let waited = pin!(time::sleep(self.period));
-            match select(waited, stopped.as_mut()).await {
-                Either::Left((waited, _)) => waited?,
+            let ended = pin!(Self::end(successor.0));
+            match select(select(waited, ended), stopped.as_mut()).await {
+                Either::Left((Either::Left((waited, _)), _)) => waited?,
+                Either::Left((Either::Right((ended, _)), _)) => ended?,
                 Either::Right((stopped, _)) => return stopped.map(drop),
+            }
+        }
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
+    /// Waits for the end of the release that follows the controller, which
+    /// `id` names, through eDMA process waits of `WAIT` in turn while its
+    /// status reads running on Linux and macOS, and stays pending while no
+    /// such release runs, so the handle of a release that ends before its
+    /// handover leaves at its end. On Windows one process wait holds the
+    /// thread that asks it for its whole limit, the thread of the local HTTP
+    /// owner that answers the stop the release that follows hands over, so
+    /// there it stays pending and the status read of each period in
+    /// `release` takes the handle of a release that ended.
+    async fn end(id: Option<u64>) -> Result<()> {
+        let Some(id) = id else {
+            return future::pending().await;
+        };
+        cfg_select! {
+            target_os = "windows" => {
+                let _ = id;
+                future::pending().await
+            }
+            _ => {
+                while process::wait(id, WAIT).await.is_err() {
+                    if process::status(id).await? != RUNNING {
+                        break;
+                    }
+                }
+                Ok(())
             }
         }
     }
@@ -261,13 +353,15 @@ impl Update {
     /// streams closed, answering its path, or `None` when the manifest names
     /// no release beside its own, while the release `successor` names by
     /// its handle and its SHA-256 still runs, or when that release ended
-    /// before its handover, since its handover ends this controller; the
+    /// before its handover, since its handover ends this controller; it
+    /// reads the name servers of the machine at each read of the manifest,
+    /// so a change of the hosts file or the name servers after the start
+    /// reaches the next period; the
     /// handle of a release that ended leaves first with one warning line,
     /// so a release that falls short of its handover starts once and the
     /// controller stays on its own release.
     async fn release(
         &self,
-        resolver: &Resolver,
         trust: &Trust,
         own: &str,
         successor: &mut (Option<u64>, String),
@@ -279,18 +373,20 @@ impl Update {
             }
             process::release(id).await?;
             successor.0 = None;
-            ::wasm_direct_core::tracing::warn!(
+            let line = format!(
                 "the release that follows the controller ended with {status} \
                  before its handover"
             );
+            let _ = self.log.send(line).await;
         }
-        let Some(row) = Self::follower(resolver, trust, own).await? else {
+        let resolver = Resolver::open().await?;
+        let Some(row) = Self::follower(&resolver, trust, own).await? else {
             return Ok(None);
         };
         if row.sha256 == successor.1 {
             return Ok(None);
         }
-        let path = self.download(resolver, trust, &row).await?;
+        let path = self.download(&resolver, trust, &row).await?;
         let arguments = self.arguments.iter().map(String::as_str);
         let arguments: Vec<_> = arguments.collect();
         let directory = &self.directory;
@@ -311,6 +407,107 @@ impl Update {
             return Err(ErrorKind::InvalidData.into());
         }
         Ok(())
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
+    /// Answers 200 and then starts the release of this controller with
+    /// `arguments` inside the gui domain of the user the query of `handle`
+    /// names, through `/bin/launchctl asuser` (`start`), so the launch agent
+    /// holds its answer before that release hands this controller the stop
+    /// through `precede`, and one controller serves with its menu bar on the
+    /// screen of that user; a fault of that start writes one warning line. A
+    /// controller that `held` its menu bar already starts `TRUE` alone, so
+    /// the asking again of one login starts zero more, and an asuser start
+    /// that ends within `HAND` with a fault (141 in the bootstrap of an ended
+    /// session) connects to the socket `TAKEOVER` before its answer, so
+    /// launchd starts the launch daemon of the controller in the system
+    /// domain, which takes the stop of this one and hands its release into
+    /// the session (`console`).
+    #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+    async fn hand(
+        handle: HttpHandle,
+        held: bool,
+        arguments: Vec<String>,
+        directory: PathBuf,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<HttpResponse> {
+        let Session { uid } = handle.query()?;
+        let (uid, executable) = (format!("{uid}"), Self::executable()?);
+        if !held {
+            let mut line = vec![ASUSER, &*uid, &**executable];
+            line.extend(arguments.iter().map(String::as_str));
+            let answered = Http::ok(handle).await?.send().await;
+            if let Err(error) = Self::start(LAUNCHCTL, &line, &directory).await
+            {
+                let line = format!(
+                    "failed to hand the controller into the session: {error}"
+                );
+                let _ = log.send(line).await;
+            }
+            return answered;
+        }
+        let line = [ASUSER, &*uid, TRUE];
+        if !Self::start(LAUNCHCTL, &line, &directory).await? {
+            let takeover = PathBuf::try_from(TAKEOVER)?;
+            socket::connect_unix(&takeover).await?.close().await?;
+        }
+        Http::ok(handle).await?.send().await
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
+    /// Starts `program` with `line` in `directory` with its standard streams
+    /// closed through the eDMA process start of wasm-direct-core, waits for
+    /// its end within `HAND` and releases it; answers false for a start that
+    /// ended within `HAND` with a status other than 0.
+    #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+    async fn start(
+        program: &str,
+        line: &[&str],
+        directory: &PathBuf,
+    ) -> Result<bool> {
+        let id = process::spawn(program, line, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let ended = process::wait(id, HAND).await.is_ok();
+        let status = process::status(id).await?;
+        process::release(id).await?;
+        Ok(!ended || status == 0)
+    }
+
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    /// Starts the release of a controller without `--tray`, which took the
+    /// stop of the controller before it, inside the gui domain of the console
+    /// user through `SHELL` `CONSOLE` by the eDMA process start of
+    /// wasm-direct-core, as `hand` does for the launch agent, so an install
+    /// over the controller of a session and the takeover of an ended one
+    /// leave one controller with its menu bar; a fault writes one warning
+    /// line.
+    async fn console(&self) {
+        cfg_select! {
+            all(feature = "http", feature = "tray", target_os = "macos") => {
+                let tray = format!("{LONG}{TRAY}");
+                if self.arguments.contains(&tray) {
+                    return;
+                }
+                let started = async {
+                    let executable = Self::executable()?;
+                    let mut line = vec![COMMAND, CONSOLE, SHELL, &**executable];
+                    line.extend(self.arguments.iter().map(String::as_str));
+                    line.push(&tray);
+                    Self::start(SHELL, &line, &self.directory).await
+                };
+                if let Err(error) = started.await {
+                    let line = format!(
+                        "failed to hand the controller into the session of \
+                         the console user: {error}"
+                    );
+                    let _ = self.log.send(line).await;
+                }
+            }
+            _ => {}
+        }
     }
 
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
@@ -536,7 +733,7 @@ impl Update {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{format, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
     use core::{net::SocketAddr, time::Duration};
 
     use wasm_direct_core::{
@@ -626,7 +823,10 @@ mod cases {
             let command = Update::switch(Command::new("controller"));
             let switches =
                 command.try_get_matches_from(["controller", "--update"]);
-            let update = Update::open(&args(), &switches.unwrap()).await;
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let update =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
             let update = update.unwrap().unwrap();
             let first = update.download(&resolver, &trust, &row).await.unwrap();
             let path = update.download(&resolver, &trust, &row).await.unwrap();
@@ -645,6 +845,8 @@ mod cases {
             builtins::fs::unlink(&path).await.unwrap();
             update.queue.rx.close().await.unwrap();
             update.queue.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
             let row = Update::follower(&resolver, &trust, &row.sha256).await;
             assert!(row.unwrap().is_none());
         })
@@ -666,7 +868,10 @@ mod cases {
             assert!(command.clone().try_get_matches_from(zero).is_err());
             let given = ["controller", "--update", "--update-period", "3600"];
             let switches = command.clone().try_get_matches_from(given);
-            let update = Update::open(&args(), &switches.unwrap()).await;
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let update =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
             let update = update.unwrap().unwrap();
             assert_eq!(update.period.as_secs(), 3600);
             let arguments = [
@@ -686,15 +891,19 @@ mod cases {
             ended.unwrap();
             stopped.unwrap();
             let switches = command.try_get_matches_from(["controller"]);
-            let closed = Update::open(&args(), &switches.unwrap()).await;
+            let closed =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
             assert!(closed.unwrap().is_none());
             root.rx.close().await.unwrap();
             root.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 
-    /// A release that ended before its handover holds the read of the
-    /// manifest while it runs and, once it ended, leaves its handle and
+    /// A release that ended before its handover answers the wait of its end
+    /// once it ends, then leaves its handle and
     /// keeps the controller on its own release with zero files written: the
     /// case starts its own executable, which lists its cases and ends, as
     /// the release that follows the manifest names.
@@ -711,7 +920,10 @@ mod cases {
             let command = Update::switch(Command::new("controller"));
             let switches =
                 command.try_get_matches_from(["controller", "--update"]);
-            let update = Update::open(&args(), &switches.unwrap()).await;
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let update =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
             let update = update.unwrap().unwrap();
             let program = Update::executable().unwrap();
             let id = process::spawn(
@@ -722,9 +934,12 @@ mod cases {
                 "",
             );
             let mut successor = (Some(id.await.unwrap()), row.sha256.clone());
+            cfg_select! {
+                target_os = "windows" => {}
+                _ => Update::end(successor.0).await.unwrap(),
+            }
             while successor.0.is_some() {
-                let release =
-                    update.release(&resolver, &trust, &own, &mut successor);
+                let release = update.release(&trust, &own, &mut successor);
                 assert!(release.await.unwrap().is_none());
                 time::sleep(Duration::from_millis(10)).await.unwrap();
             }
@@ -733,6 +948,8 @@ mod cases {
             assert!(builtins::fs::statx(&path).await.is_err());
             update.queue.rx.close().await.unwrap();
             update.queue.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 
@@ -800,14 +1017,20 @@ mod cases {
                 command.try_get_matches_from(arguments).unwrap()
             };
             let plain = switches(&["controller", "--update"]);
-            let update = Update::open(&args(), &plain).await.unwrap().unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let update = Update::open(&args(), &plain, log.tx.detach())
+                .await
+                .unwrap()
+                .unwrap();
             let path = update.directory.join(&format!("{KIND}.pid"));
             let file = fs::File::create(&path, false).await.unwrap();
             file.write_all(b"4194304123").await.unwrap();
             file.close().await.unwrap();
             let name: &str = &path;
             let named = ["controller", "--update", "--update-pid-file", name];
-            Update::open(&args(), &switches(&named)).await.unwrap();
+            Update::open(&args(), &switches(&named), log.tx.detach())
+                .await
+                .unwrap();
             let id = fs::read(&path).await.unwrap();
             let thread = PathBuf::try_from("/proc/thread-self").unwrap();
             let thread = builtins::fs::read_link(&thread).await.unwrap();
@@ -815,6 +1038,8 @@ mod cases {
             println!("PID {id} THREAD {thread:?}");
             assert!(thread.starts_with(&format!("{id}/")), "{id}");
             builtins::fs::unlink(&path).await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 }

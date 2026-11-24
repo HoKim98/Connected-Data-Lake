@@ -25,8 +25,6 @@
     <!-- 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다." -->
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
     <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
-    <!-- 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다." -->
-    <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
   </Properties>
   <Resources>
     <!-- 교시: "영어 사용을 원칙으로 한다." -->

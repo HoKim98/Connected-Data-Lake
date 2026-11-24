@@ -217,9 +217,14 @@ case "$CDL_FORMAT" in
             as_root /usr/sbin/installer -pkg "$CDL_HOMEBREW_PACKAGE" -target /
         fi
         NONINTERACTIVE=1 HOMEBREW_NO_ASK=1 brew update
+        # Homebrew installs a cask by its name in a tap alone, so the cask
+        # joins the local tap of Data Pond under the name of its file.
+        brew tap-new --no-git data-pond/local >/dev/null 2>&1 || :
+        CDL_TAP=$(brew --repository data-pond/local)
+        mkdir -p "$CDL_TAP/Casks"
+        cp "$CDL_PACKAGE" "$CDL_TAP/Casks/$CDL_NAME"
         NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 \
-            HOMEBREW_DEVELOPER=1 \
-            brew reinstall --cask "$CDL_PACKAGE"
+            brew reinstall --cask "data-pond/local/${CDL_NAME%.rb}"
         ;;
     pkg)
         # The macOS installer writes its progress to stderr beside every message.

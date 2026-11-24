@@ -8,9 +8,28 @@ pub(super) const ARCH: &str = cfg_select! {
     target_arch = "x86_64" => "x86_64",
 };
 
+/// The subcommand of `LAUNCHCTL` that runs a program inside the gui domain
+/// of a user (launchctl(1)).
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const ASUSER: &str = "asuser";
+
 /// The path of each standard stream of the release that follows: empty, so
 /// the process start of wasm-direct-core leaves the stream closed.
 pub(super) const CLOSED: &str = "";
+
+/// The option of `SHELL` that runs its next argument as the command line
+/// (sh(1)).
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const COMMAND: &str = "-c";
+
+/// The command line of `SHELL` through which a launch daemon that took the
+/// stop of the controller before it starts its release with its arguments
+/// inside the gui domain of the console user, whom the owner of
+/// `/dev/console` names (stat(1)); the login window (0) takes zero start.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const CONSOLE: &str = "u=$(/usr/bin/stat -f %u /dev/console) && \
+                                  [ \"$u\" != 0 ] && \
+                                  exec /bin/launchctl asuser \"$u\" \"$@\"";
 
 /// The address of the local HTTP owner of the controller, the
 /// `controllerUrl` of the console, `http://127.0.0.1:17832`, as the `ADDRESS`
@@ -53,6 +72,12 @@ pub(super) const EXECUTABLE_MODE: u16 = 0o755;
 /// The method that reads the manifest (RFC 9110 clause 9.3.1).
 pub(super) const GET: &str = "GET";
 
+/// The milliseconds of the eDMA process wait on `LAUNCHCTL` `ASUSER` of a
+/// hand: 2 s, within which an asuser start in the bootstrap of an ended
+/// session ends (141) while the release of a hand keeps running.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const HAND: u32 = 2_000;
+
 /// The host that publishes the releases of the controller.
 pub(super) const HOST: &str = "get.mobilex.kr";
 
@@ -61,6 +86,11 @@ pub(super) const ID: &str = "update";
 
 /// The kind of the rows of the controller in the manifest.
 pub(super) const KIND: &str = "wasm-direct-controller";
+
+/// The interface of launchd that starts the release of the controller
+/// inside the gui domain of the console user (launchctl(1)).
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const LAUNCHCTL: &str = "/bin/launchctl";
 
 /// The name of the response header of the place of a redirect (RFC 9110
 /// clause 10.2.2), lowercase as `Response` keeps it.
@@ -137,13 +167,44 @@ pub(super) const RUNNING: i32 = -1;
 /// The scheme of the URL of a release.
 pub(super) const SCHEME: &str = "https://";
 
+/// The route of the hand into the session of a console user on the local
+/// HTTP owner, which the launch agent of the package asks at each login.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const SESSION: &str = "^/v1/session$";
+
 /// The argument of the single JSON settings file of the controller, as the
 /// arguments of the controller name it.
 pub(super) const SETTINGS_ID: &str = "settings";
 
+/// The Bourne shell that runs `CONSOLE`, also its `$0` (sh(1)).
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const SHELL: &str = "/bin/sh";
+
 /// The path of the stop of the controller on its local HTTP owner.
 pub(super) const STOP: &str = "/v1/stop";
+
+/// The Unix socket of the takeover daemon of the package
+/// (`deploy/controller/macos/takeover.plist`), at whose connection launchd
+/// starts the launch daemon of the controller in the system domain.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const TAKEOVER: &str = "/var/run/data-pond.sock";
 
 /// The status of a download the release deployment answers with the place
 /// of its blob (RFC 9110 clause 15.4.8).
 pub(super) const TEMPORARY_REDIRECT: u16 = 307;
+
+/// The switch of the menu bar, `--tray`, which the release in the session
+/// of the console user takes.
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const TRAY: &str = "tray";
+
+/// The program that `LAUNCHCTL` `ASUSER` runs for a hand that a controller
+/// with `TRAY` takes: it ends 0 inside the gui domain of a live session and
+/// leaves the controller as the one of that session (true(1)).
+#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
+pub(super) const TRUE: &str = "/usr/bin/true";
+
+/// The milliseconds of one eDMA process wait on the release that follows
+/// the controller on Linux and macOS: 120 s.
+#[cfg(not(target_os = "windows"))]
+pub(super) const WAIT: u32 = 120_000;

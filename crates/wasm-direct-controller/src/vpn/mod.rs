@@ -277,6 +277,7 @@ pub struct Vpn {
     accounts: TypedPipe2<User>,
     address: Ipv4Addr,
     endpoint: OwnedFd,
+    log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Message>,
     tun: Tun,
 }
@@ -293,8 +294,12 @@ impl Vpn {
     /// this machine, the endpoint and the pipes of the accounts and of the
     /// owner when the switch stands in `switches`, else answers `None`; a
     /// fault of the address, the endpoint or a pipe closes what stands and
-    /// answers that fault.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// answers that fault; a fault of the serve hands one line to the log
+    /// owner through `log`.
+    pub async fn open(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
@@ -338,6 +343,7 @@ impl Vpn {
                 accounts,
                 address,
                 endpoint,
+                log,
                 queue,
                 tun,
             })),
@@ -616,9 +622,9 @@ impl Vpn {
                 && let Some(changed) = changed
                 && let Err(error) = changed().await
             {
-                ::wasm_direct_core::tracing::warn!(
-                    "failed to hand the change of the pairs: {error}"
-                );
+                let line =
+                    format!("failed to hand the change of the pairs: {error}");
+                let _ = self.log.send(line).await;
             }
         }
     }
@@ -1455,11 +1461,13 @@ mod cases {
         runtime.block_on(async {
             let command = Vpn::switch(Command::new("controller"));
             let switches = command.clone().try_get_matches_from(["controller"]);
-            let absent = Vpn::open(&switches.unwrap()).await.unwrap();
-            assert!(absent.is_none());
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let absent = Vpn::open(&switches.unwrap(), log.tx.detach()).await;
+            assert!(absent.unwrap().is_none());
             let given = ["controller", "--vpn"];
             let switches = command.try_get_matches_from(given).unwrap();
-            let vpn = Vpn::open(&switches).await.unwrap().unwrap();
+            let vpn = Vpn::open(&switches, log.tx.detach()).await.unwrap();
+            let vpn = vpn.unwrap();
             let fd = vpn.endpoint.as_raw_fd();
             let ground = socket::send_exact(Vec::from(PAYLOAD), fd).await;
             assert_eq!(*ground.unwrap_err().kind(), ErrorKind::Other);
@@ -1747,6 +1755,8 @@ mod cases {
             root.rx.close().await.unwrap();
             changes.tx.close().await.unwrap();
             changes.rx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 }

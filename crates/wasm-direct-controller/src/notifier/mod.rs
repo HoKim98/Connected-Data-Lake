@@ -2,14 +2,19 @@
 
 mod consts;
 
-use alloc::{string::String, vec::Vec};
-use core::pin::pin;
+use alloc::{format, string::String, vec::Vec};
+use core::pin::{Pin, pin};
 
 use wasm_direct_core::{
-    builtins::{pipe, process},
+    builtins::{fs_stream, pipe, process},
     clap::{Arg, ArgAction, ArgMatches, Command},
     fd::RawFd,
-    futures::future::{Either, select},
+    fs::FileType,
+    futures::{
+        TryStreamExt,
+        future::{Either, select},
+    },
+    path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -17,14 +22,15 @@ use wasm_direct_dbus::{bus::Bus, message::Message};
 
 use self::consts::{
     ABOUT, ABOUT_TEXT, ABOUT_TO_SHOW, ADD_MATCH, BOOLEAN, BUS, BUS_ENV, BUS_ID,
-    BUS_PATH, BYTE, CHILDREN, CLICKED, CLOSED, CONSOLE, DICTIONARY, ENV, EVENT,
-    EXPIRE, GET, GET_ALL, GET_GROUP, GET_LAYOUT, GROUP, ICON, ID, INVALID_ARGS,
-    ITEM, ITEM_LAYOUT, ITEM_PROPERTIES, LABEL, LAYOUT, MATCH, MENU,
-    MENU_INTERFACE, MENU_ITEMS, MENU_PROPERTIES, NAME, NOTHING, NOTIFICATIONS,
-    NOTIFY, NOTIFY_SIGNATURE, OPEN, OPENER, OWNER_CHANGED, PROPERTIES, QUEUE,
-    REGISTER, REPLACES, REVISION, ROOT, RUNNING, STOP, STRING, STRUCTURE,
-    SUBMENU, TRUE, UINT32, UNKNOWN_METHOD, UNKNOWN_PROPERTY, UPDATE, VARIANT,
-    WATCHER, WORD, WORKING,
+    BUS_PATH, BYTE, CHILDREN, CLICKED, CLOSED, COLLECT, CONSOLE, DICTIONARY,
+    DONE, ENV, EVENT, EXPIRE, GET, GET_ALL, GET_GROUP, GET_LAYOUT, GROUP, ICON,
+    ID, INVALID_ARGS, ITEM, ITEM_LAYOUT, ITEM_PROPERTIES, JOB_REMOVED, JOBS,
+    LABEL, LAYOUT, MACHINE, MATCH, MENU, MENU_INTERFACE, MENU_ITEMS,
+    MENU_PROPERTIES, NAME, NOTHING, NOTIFICATIONS, NOTIFY, NOTIFY_SIGNATURE,
+    OPEN, OPENER, OWNER_CHANGED, PROPERTIES, QUEUE, QUIET, REGISTER, REPLACES,
+    REVISION, ROOT, RUNNER, RUNNING, SESSION, STOP, STRING, STRUCTURE, SUBMENU,
+    SUBSCRIBE, SYSTEM, SYSTEMD, TRUE, UINT32, UNIT, UNKNOWN_METHOD,
+    UNKNOWN_PROPERTY, UPDATE, USER, USERS, VARIANT, WATCHER, WORD, WORKING,
 };
 
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
@@ -43,6 +49,7 @@ use self::consts::{
 pub struct Notifier {
     queue: TypedPipe2<Option<()>>,
     address: String,
+    log: TypedTx<String, RawFd>,
 }
 
 impl Notifier {
@@ -57,15 +64,23 @@ impl Notifier {
     }
 
     /// Opens the pipe of the tray owner through one eDMA work when the
-    /// switch stands in `switches`, else answers `None`.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// switch stands in `switches`, else answers `None`; each fault line of
+    /// the owner goes to the log owner through `log`.
+    pub async fn open(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
         let address = switches.get_one::<String>(BUS_ID);
         let address = address.cloned().unwrap_or_default();
         let queue = pipe::pipe2(QUEUE).await?;
-        Ok(Some(Self { queue, address }))
+        Ok(Some(Self {
+            queue,
+            address,
+            log,
+        }))
     }
 
     /// The stop of the tray owner, for the end of the controller through
@@ -89,9 +104,12 @@ impl Notifier {
     /// takes its answer, and the stop closes the connection, so the item
     /// leaves the tray. A bus that stays unopened or ends ahead of the stop
     /// hands its fault to the root owner, and the owner then waits for its
-    /// stop.
+    /// stop. With no address, the owner follows the user managers.
     async fn serve(&self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
         let mut stopped = pin!(self.queue.rx.next());
+        if self.address.is_empty() {
+            return Self::follow(&root, &self.log, stopped).await;
+        }
         let mut bus = match Self::register(&self.address).await {
             Ok(bus) => bus,
             Err(error) => {
@@ -107,8 +125,9 @@ impl Notifier {
             };
             let answered = match read {
                 Ok(message) => {
-                    let openers = &mut openers;
-                    Self::answer(&mut bus, message, &root, openers).await
+                    let (log, openers) = (&self.log, &mut openers);
+                    Self::answer(&mut bus, message, &root, log, openers, None)
+                        .await
                 }
                 Err(error) => Err(error),
             };
@@ -118,6 +137,161 @@ impl Notifier {
             }
         };
         served.and(bus.close().await)
+    }
+
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    /// Serves the item for the one resident of the system, whose environment
+    /// names no session bus: the user managers that run stand in
+    /// `/run/user`, the system bus hands the end of each job of systemd
+    /// (`JobRemoved` after `Subscribe`), and the session bus of one user
+    /// manager takes the item to its end, then the next user manager takes
+    /// it. Each wait is the eDMA read of one bus or of the stop. A machine
+    /// whose system bus stays unopened holds no desktop, so the owner then
+    /// waits for its stop alone, and a system bus that ends opens again.
+    /// Each bus that stays unopened or ends hands one line to the log owner
+    /// through `log`.
+    async fn follow<F>(
+        root: &TypedTx<Result<()>, RawFd>,
+        log: &TypedTx<String, RawFd>,
+        mut stopped: Pin<&mut F>,
+    ) -> Result<()>
+    where
+        F: Future<Output = Result<Option<()>>>,
+    {
+        let mut openers = Vec::new();
+        loop {
+            let mut system = match Self::subscribe().await {
+                Ok(system) => system,
+                Err(error) => {
+                    let line =
+                        format!("the tray reached no system bus: {error}");
+                    let _ = log.send(line).await;
+                    return stopped.await.map(drop);
+                }
+            };
+            let mut session = Self::running(log).await;
+            let found = loop {
+                if let Some(session) = session.take() {
+                    break Ok(session);
+                }
+                let next = pin!(system.next());
+                let read = match select(next, stopped.as_mut()).await {
+                    Either::Left((read, _)) => read,
+                    Either::Right((stopped, _)) => {
+                        break Err(Either::Left(stopped));
+                    }
+                };
+                match read {
+                    Ok(mut signal) => {
+                        if let Some(user) = started(&mut signal) {
+                            session = Self::user(user, log).await;
+                        }
+                    }
+                    Err(error) => break Err(Either::Right(error)),
+                }
+            };
+            let closed = system.close().await;
+            let (mut bus, machine) = match (found, closed) {
+                (Ok(found), Ok(())) => found,
+                (Err(Either::Left(stopped)), closed) => {
+                    return stopped.map(drop).and(closed);
+                }
+                (Ok(_), Err(error)) | (Err(Either::Right(error)), _) => {
+                    let line = format!("the tray left the system bus: {error}");
+                    let _ = log.send(line).await;
+                    continue;
+                }
+            };
+            let ended = loop {
+                let read = match select(pin!(bus.next()), stopped.as_mut())
+                    .await
+                {
+                    Either::Left((read, _)) => read,
+                    Either::Right((stopped, _)) => break Either::Left(stopped),
+                };
+                let answered = match read {
+                    Ok(message) => {
+                        let openers = &mut openers;
+                        let machine = Some(machine.as_str());
+                        let bus = &mut bus;
+                        Self::answer(bus, message, root, log, openers, machine)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = answered {
+                    break Either::Right(error);
+                }
+            };
+            let closed = bus.close().await;
+            let ended = match ended {
+                Either::Left(stopped) => return stopped.map(drop).and(closed),
+                Either::Right(ended) => ended,
+            };
+            let closed = closed.err();
+            let line = format!(
+                "the tray left the session bus: {ended}, close {closed:?}"
+            );
+            let _ = log.send(line).await;
+        }
+    }
+
+    /// Connects to the system bus and asks it for the end of each job of
+    /// systemd, whose signals systemd sends to a connection that subscribes.
+    async fn subscribe() -> Result<Bus> {
+        let mut bus = Bus::open(SYSTEM).await?;
+        let mut rule = Message::call(BUS, BUS_PATH, BUS, ADD_MATCH, STRING);
+        rule.string(JOBS);
+        bus.call(&rule).await?;
+        let (name, path, interface) = SYSTEMD;
+        let subscribe =
+            Message::call(name, path, interface, SUBSCRIBE, NOTHING);
+        bus.call(&subscribe).await.map(drop)?;
+        Ok(bus)
+    }
+
+    /// The session bus of the first user manager of `/run/user` that takes
+    /// the item, with the switch of its machine for the opener; each session
+    /// bus that stays unopened hands one line to the log owner through `log`.
+    async fn running(log: &TypedTx<String, RawFd>) -> Option<(Bus, String)> {
+        let directory = PathBuf::try_from(USERS).ok()?;
+        let entries = fs_stream::listdir(&directory).await.ok()?;
+        let entries: Vec<_> = entries.try_collect().await.ok()?;
+        let users = entries
+            .iter()
+            .filter(|entry| matches!(entry.ty(), FileType::Directory))
+            .filter_map(|entry| entry.name().ok()?.to_str().ok()?.parse().ok());
+        for user in users.collect::<Vec<u32>>() {
+            if let Some(session) = Self::user(user, log).await {
+                return Some(session);
+            }
+        }
+        None
+    }
+
+    /// The session bus of the user manager of `user` with the item, and the
+    /// switch of its machine for the opener; a session bus that stays
+    /// unopened hands one line to the log owner through `log`.
+    async fn user(
+        user: u32,
+        log: &TypedTx<String, RawFd>,
+    ) -> Option<(Bus, String)> {
+        let (head, tail) = SESSION;
+        let address = format!("{head}{user}{tail}");
+        match Self::register(&address).await {
+            Ok(bus) => {
+                let (head, tail) = MACHINE;
+                Some((bus, format!("{head}{user}{tail}")))
+            }
+            Err(error) => {
+                let line = format!(
+                    "the tray reached no session bus at {address}: {error}"
+                );
+                let _ = log.send(line).await;
+                None
+            }
+        }
     }
 
     /// Connects to the bus of `address`, asks the bus for each new owner of
@@ -151,12 +325,15 @@ impl Notifier {
     /// out of its signature takes the error of invalid arguments, and every
     /// other call takes the error of an unknown method; only a fault of the
     /// bus itself ends the owner. Replies to the messages of the tray end
-    /// here. `openers` holds the handles of the openers of "Open".
+    /// here. `openers` holds the handles of the openers of "Open", and a
+    /// fault of an act hands one line to the log owner through `log`.
     async fn answer(
         bus: &mut Bus,
         mut call: Message,
         root: &TypedTx<Result<()>, RawFd>,
+        log: &TypedTx<String, RawFd>,
         openers: &mut Vec<u64>,
+        machine: Option<&str>,
     ) -> Result<()> {
         if call.sender() == BUS && call.member() == OWNER_CHANGED {
             let owner = call.read_string().and(call.read_string());
@@ -244,7 +421,7 @@ impl Notifier {
                 if event != CLICKED {
                     return Ok(());
                 }
-                return Self::act(bus, id, root, openers).await;
+                return Self::act(bus, id, root, log, openers, machine).await;
             }
             _ => call.error(UNKNOWN_METHOD),
         };
@@ -254,18 +431,20 @@ impl Notifier {
     /// Acts on a click on the menu item `id`: "Open" shows the console in
     /// the browser of the desktop; "About" hands the notifications of the
     /// desktop the About notification; "Stop" hands the root owner its stop.
+    /// A fault of "Open" hands one line to the log owner through `log`.
     async fn act(
         bus: &mut Bus,
         id: i32,
         root: &TypedTx<Result<()>, RawFd>,
+        log: &TypedTx<String, RawFd>,
         openers: &mut Vec<u64>,
+        machine: Option<&str>,
     ) -> Result<()> {
         match id {
             OPEN => {
-                if let Err(error) = Self::console(openers).await {
-                    ::wasm_direct_core::tracing::warn!(
-                        "failed to open the console: {error}"
-                    );
+                if let Err(error) = Self::console(openers, machine).await {
+                    let line = format!("failed to open the console: {error}");
+                    let _ = log.send(line).await;
                 }
                 Ok(())
             }
@@ -300,8 +479,13 @@ impl Notifier {
     /// process of wasm-direct-core keeps the end of each child until its
     /// release, and a running one stays, so `openers` keeps each handle and
     /// each later "Open" first asks the status of each and releases each
-    /// that ended, with zero waits.
-    async fn console(openers: &mut Vec<u64>) -> Result<()> {
+    /// that ended, with zero waits. With the switch `machine` of a user
+    /// manager, `systemd-run` starts the opener in that user manager, which
+    /// holds the display of the desktop.
+    async fn console(
+        openers: &mut Vec<u64>,
+        machine: Option<&str>,
+    ) -> Result<()> {
         let mut running = Vec::with_capacity(openers.len() + 1);
         for opener in openers.drain(..) {
             let status = process::status(opener).await;
@@ -310,12 +494,37 @@ impl Notifier {
                 running.push(opener);
             }
         }
-        let opener =
-            process::spawn(OPENER, &[CONSOLE], WORKING, CLOSED, CLOSED);
-        running.push(opener.await?);
+        let opener = match machine {
+            Some(machine) => {
+                let arguments =
+                    [USER, machine, COLLECT, QUIET, OPENER, CONSOLE];
+                process::spawn(RUNNER, &arguments, WORKING, CLOSED, CLOSED)
+                    .await
+            }
+            None => {
+                process::spawn(OPENER, &[CONSOLE], WORKING, CLOSED, CLOSED)
+                    .await
+            }
+        };
+        running.push(opener?);
         *openers = running;
         Ok(())
     }
+}
+
+/// The user of the user manager whose start ended in `signal`: the signal
+/// `JobRemoved` of systemd for the unit `user@<uid>.service` with the result
+/// `done`.
+fn started(signal: &mut Message) -> Option<u32> {
+    if signal.member() != JOB_REMOVED {
+        return None;
+    }
+    signal.read_int32().and(signal.read_string()).ok()?;
+    let unit = signal.read_string().ok()?;
+    let result = signal.read_string().ok()?;
+    let (head, tail) = UNIT;
+    let user = unit.strip_prefix(head)?.strip_suffix(tail)?;
+    (result == DONE).then(|| user.parse().ok()).flatten()
 }
 
 /// Writes the variant of the type code `kind` and of the value `value` into
@@ -339,6 +548,8 @@ fn labelled(message: &mut Message, label: &str) {
 
 #[cfg(test)]
 mod cases {
+    use alloc::string::String;
+
     use wasm_direct_core::{
         RuntimeBuilder, builtins::pipe, clap::Command, default::TryDefault,
         futures::future::join, pipe::TypedPipe2, result::Result,
@@ -348,10 +559,12 @@ mod cases {
     use super::{
         Notifier,
         consts::{
-            BUS, BUS_PATH, CLICKED, GET, GET_ALL, GET_LAYOUT, ID, INVALID_ARGS,
-            ITEM, MENU, MENU_INTERFACE, PROPERTIES, REGISTER, STOP, STRING,
-            UNKNOWN_METHOD, UNKNOWN_PROPERTY, WATCHER,
+            BUS, BUS_PATH, CLICKED, DONE, GET, GET_ALL, GET_LAYOUT, ID,
+            INVALID_ARGS, ITEM, JOB_REMOVED, MENU, MENU_INTERFACE, PROPERTIES,
+            REGISTER, STOP, STRING, SYSTEMD, UNKNOWN_METHOD, UNKNOWN_PROPERTY,
+            WATCHER,
         },
+        started,
     };
 
     /// The interface of the item.
@@ -359,6 +572,26 @@ mod cases {
 
     /// The session bus of the user of the case.
     const SESSION: &str = "unix:path=/run/user/1001/bus";
+
+    /// The end of the start of a user manager names its user; the end of
+    /// a failed start or of another unit names none.
+    #[test]
+    fn the_start_of_a_user_manager_names_its_user() {
+        let removed = |unit: &str, result: &str| {
+            let (name, path, interface) = SYSTEMD;
+            let mut signal =
+                Message::call(name, path, interface, JOB_REMOVED, "uoss");
+            signal.uint32(7).string("/org/freedesktop/systemd1/job/7");
+            signal.string(unit).string(result);
+            let bytes = signal.bytes(1);
+            let (mut signal, _) = Message::parse(&bytes).unwrap().unwrap();
+            started(&mut signal)
+        };
+        assert_eq!(removed("user@1000.service", DONE), Some(1000));
+        assert_eq!(removed("user@1000.service", "failed"), None);
+        assert_eq!(removed("user-runtime-dir@1000.service", DONE), None);
+        assert_eq!(removed("user@root.service", DONE), None);
+    }
 
     /// The case owns the name of the watcher, so the tray hands it the
     /// item; the item answers its properties, an absent property, a call
@@ -380,7 +613,9 @@ mod cases {
             let switches =
                 command.get_matches_from([ID, "--tray", "--tray-bus", SESSION]);
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
-            let tray = Notifier::open(&switches).await.unwrap().unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let tray = Notifier::open(&switches, log.tx.detach()).await;
+            let tray = tray.unwrap().unwrap();
             let stop = tray.stop();
             let host = async {
                 let mut item = loop {
@@ -433,6 +668,8 @@ mod cases {
             watcher.close().await.unwrap();
             root.tx.close().await.unwrap();
             root.rx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         });
     }
 }

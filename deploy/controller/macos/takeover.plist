@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+     Use of this source code is governed by a GPL-3-style license that can be
+     found in the LICENSE file. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>@IDENTIFIER@.takeover</string>
+    <!-- 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다." -->
+    <!-- launchd holds this socket for the controller of an ended session,
+         whose bootstrap reaches launchd no more, and at its connection
+         starts the launch daemon of the controller in the system domain,
+         which takes the stop of that controller and the next hand. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/launchctl</string>
+        <string>kickstart</string>
+        <string>system/@IDENTIFIER@</string>
+    </array>
+    <key>Sockets</key>
+    <dict>
+        <key>Listener</key>
+        <dict>
+            <key>SockPathName</key>
+            <string>/var/run/data-pond.sock</string>
+            <key>SockPathMode</key>
+            <integer>384</integer>
+        </dict>
+    </dict>
+    <key>inetdCompatibility</key>
+    <dict>
+        <key>Wait</key>
+        <false/>
+    </dict>
+</dict>
+</plist>

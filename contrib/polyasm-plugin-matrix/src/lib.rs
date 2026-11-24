@@ -14,7 +14,7 @@
 
 pub mod consts;
 
-use ::core::{array, mem::MaybeUninit, ptr, slice, str::FromStr};
+use ::core::{array, hint, mem::MaybeUninit, ptr, slice, str::FromStr};
 use ::polyasm_plugin_memory as memory;
 use ::polyasm_plugin_vector as vector;
 
@@ -231,22 +231,33 @@ fn total<
 
 /// Answers the sum of [`self::total`] over slices of `S` elements or more of
 /// one count, in a function of its own, so each caller holds the shorter
-/// path alone: the elements before the first vector of `a` on its bound, for
+/// path alone: fewer than twice `L` elements of a type of two lanes or fewer
+/// as one vector of `L` lanes through `step`, the `L` lanes in halves and the
+/// elements past them one by one; fewer than [`consts::CHAINS`] times `V`
+/// vectors and one more of a wider type through `step` in two chains, a
+/// pair of vectors a step, the lanes in halves down to `S` lanes, the elements
+/// past the last vector in vectors of `S` lanes through `few`, the `S` lanes in
+/// halves and the elements past them one by one; else the elements before
+/// the first vector
+/// of `a` on its bound, for
 /// slices of the first bytes of [`consts::FAR`] or more whose slices together
 /// lie outside its ranges, and the first half vector of a slice on that bound
-/// whose slices together lie inside one, so its runs read across lines, one by
-/// one; for slices of the bytes of `fetch` it fetches up to or more, the runs
+/// whose slices together lie inside one, so its runs read across lines, in
+/// vectors of `S` lanes through `few` and the elements past them one by one;
+/// for slices of the bytes of `fetch` it fetches up to or more, or of
+/// [`consts::WIDE`] bytes of both slices of a dot product together, the runs
 /// of [`self::runs`] in [`consts::CHAINS`] chains of `W` vectors each with
 /// zero fetch, each chain then folded into a chain of `V` vectors; then the
 /// runs of [`self::runs`] in [`consts::CHAINS`] chains of `V` vectors each,
 /// which fetch the first line of each run they read below
-/// [`consts::DISTANT`] bytes of all the slices together and each line of the
+/// [`consts::DISTANT`] bytes of all the slices together or over
+/// [`consts::RESIDENT`] bytes of a slice, and each line of the
 /// next run the distance of `fetch` ahead from there on; then the vectors
-/// past the last run each in its place of the chains, then the chains vector
-/// by vector through `sum` and the lanes in halves down to `S` lanes, then
-/// the vectors of `S` lanes past the last vector of `L` lanes through `few`,
-/// the `S` lanes in halves, and the elements past the last of them one by
-/// one.
+/// past the last run each in its place of the chains, then the vectors of
+/// each chain and the two chains through `sum` and the lanes in halves down
+/// to `S` lanes, beside them the vectors of `S` lanes past the last vector of
+/// `L` lanes through `few`, then both together and the `S` lanes in halves,
+/// and the elements past the last of them one by one beside them.
 #[inline(never)]
 fn wide<
     T: Copy + Default,
@@ -267,6 +278,51 @@ fn wide<
 ) -> T {
     let (count, b) = (a.len(), &b[..a.len()]);
     let one = |acc, (&x, &y): (&T, &T)| each(acc, x, y);
+    if S <= 2 && count < 2 * L {
+        let ((va, ra), (vb, rb)) = (a.as_chunks::<L>(), b.as_chunks::<L>());
+        let mut lanes = step([T::default(); L], va[0], vb[0]);
+        let mut half = L / 2;
+        while half > 0 {
+            for k in 0..half {
+                lanes[k] = add(lanes[k], lanes[k + half]);
+            }
+            half /= 2;
+        }
+        return ra.iter().zip(rb).fold(lanes[0], one);
+    }
+    if S > 2 && count < (consts::CHAINS * V + 1) * L {
+        let ((va, ra), (vb, rb)) = (a.as_chunks::<L>(), b.as_chunks::<L>());
+        let ((pa, la), (pb, lb)) = (va.as_chunks::<2>(), vb.as_chunks::<2>());
+        let mut chains = [[T::default(); L]; 2];
+        for (&[x, z], &[y, w]) in pa.iter().zip(pb) {
+            chains = [step(chains[0], x, y), step(chains[1], z, w)];
+        }
+        if let (Some(&x), Some(&y)) = (la.first(), lb.first()) {
+            chains[0] = step(chains[0], x, y);
+        }
+        let mut lanes = sum(chains[0], chains[1]);
+        let mut half = L / 2;
+        while half >= S {
+            for k in 0..half {
+                lanes[k] = add(lanes[k], lanes[k + half]);
+            }
+            half /= 2;
+        }
+        let ((sa, rest), sb) = (ra.as_chunks::<S>(), rb.as_chunks::<S>().0);
+        let mut low: [T; S] = array::from_fn(|k| lanes[k]);
+        for (&x, &y) in sa.iter().zip(sb) {
+            low = few(low, x, y);
+        }
+        let mut half = S / 2;
+        while half > 0 {
+            for k in 0..half {
+                low[k] = add(low[k], low[k + half]);
+            }
+            half /= 2;
+        }
+        let tail = rest.iter().zip(&rb[ra.len() - rest.len()..]);
+        return tail.fold(low[0], one);
+    }
     let lead = a.as_ptr().align_offset(size_of::<[T; L]>());
     let (bytes, (near, across)) = (count * size_of::<T>(), consts::FAR);
     let crossed = across.iter().any(|it| it.contains(&(bytes * slices)));
@@ -275,7 +331,15 @@ fn wide<
         (lead, false) if lead < L && bytes >= near => lead,
         _ => 0,
     };
-    let first = a[..lead].iter().zip(&b[..lead]).fold(T::default(), one);
+    let (fa, fr) = a[..lead].as_chunks::<S>();
+    let mut front = [T::default(); S];
+    for (&x, &y) in fa.iter().zip(b[..lead].as_chunks::<S>().0) {
+        front = few(front, x, y);
+    }
+    let first = fr
+        .iter()
+        .zip(&b[lead - fr.len()..lead])
+        .fold(T::default(), one);
     let (a, b) = (&a[lead..], &b[lead..]);
     let (va, ta) = a.as_chunks::<L>();
     let (vb, tb) = b.as_chunks::<L>();
@@ -284,7 +348,8 @@ fn wide<
     let (mut pa, ra) = va.split_at(va.len() / pair * pair);
     let (mut pb, rb) = vb.split_at(vb.len() / pair * pair);
     let ahead = (ahead, slices);
-    if bytes >= fetched {
+    let paired = slices == 2 && consts::WIDE.contains(&(bytes * slices));
+    if bytes >= fetched || paired {
         let pairs = consts::CHAINS * W;
         let (wa, rest) = pa.split_at(pa.len() / pairs * pairs);
         let (wb, more) = pb.split_at(pb.len() / pairs * pairs);
@@ -298,7 +363,8 @@ fn wide<
         }
         (pa, pb) = (rest, more);
     }
-    chains = match bytes * slices < consts::DISTANT {
+    let resident = consts::RESIDENT.contains(&bytes);
+    chains = match bytes * slices < consts::DISTANT || resident {
         true => {
             self::runs::<T, L, V, true, true>((pa, pb), chains, ahead, &step)
         }
@@ -312,8 +378,9 @@ fn wide<
             *acc = step(*acc, x, y);
         }
     }
-    let flat = chains.into_iter().flatten();
-    let mut lanes = flat.fold([T::default(); L], &sum);
+    let fold = |it: [[T; L]; V]| it[1..].iter().fold(it[0], |s, &v| sum(s, v));
+    let [top, bottom] = chains.map(fold);
+    let mut lanes = sum(top, bottom);
     let mut half = L / 2;
     while half >= S {
         for k in 0..half {
@@ -321,11 +388,11 @@ fn wide<
         }
         half /= 2;
     }
-    let mut low: [T; S] = array::from_fn(|k| lanes[k]);
     let (sa, rest) = ta.as_chunks::<S>();
     for (&x, &y) in sa.iter().zip(tb.as_chunks::<S>().0) {
-        low = few(low, x, y);
+        front = few(front, x, y);
     }
+    let mut low: [T; S] = array::from_fn(|k| add(lanes[k], front[k]));
     let mut half = S / 2;
     while half > 0 {
         for k in 0..half {
@@ -334,7 +401,7 @@ fn wide<
         half /= 2;
     }
     let tail = rest.iter().zip(&tb[ta.len() - rest.len()..]);
-    tail.fold(add(first, low[0]), one)
+    add(low[0], tail.fold(first, one))
 }
 
 /// Answers `chains` with each run of `xs` and `ys` of [`consts::CHAINS`]
@@ -394,26 +461,16 @@ fn runs<
 
 /// Writes the product `a · b` of the extents `shape` into `c`, each cell the
 /// sum of its products over the rows of `b` in order through `step`: zero in
-/// every cell for a depth of zero; for one column of `b` on consecutive
-/// elements and four rows or more of `a` of two, four or eight elements one
-/// after the other through [`self::shorts`], for one column of `b` on fewer
-/// consecutive elements than one vector else through [`self::short`], for
-/// one column of `b` on consecutive elements else, over a depth of two
-/// vectors or more or a type
-/// of two lanes or fewer, the rows in blocks of four through
-/// [`self::columns`], then one dot product through `dot` a row; for two
-/// columns over eight lanes, four or eight columns below `L`, on consecutive
+/// every cell for a depth of zero; for one column of `b` and a depth of one
+/// of a type of two lanes or fewer one product of one lane through `part` and
+/// `step` a cell; for one column of `b` on consecutive
+/// elements through [`self::columned`]; for two, four or eight
+/// columns below `L`, on consecutive
 /// rows of `b` through [`self::narrows`], the vectors of its rows adding
 /// through `merge`; for fewer columns than one vector through
 /// [`self::narrowed`]; for one row of `a` through [`self::line`] or
-/// [`self::single`]; else through [`self::band`], where
-/// the runs of `b` go to no panel and a run of four vectors of `b` spans
-/// [`consts::QUADS`] bytes at most, over rows that leave a block of `R` rows
-/// part filled or a depth of [`consts::SHALLOW`] rows at most, in blocks of
-/// four rows the columns in runs of four vectors of `L` lanes, then in blocks
-/// of `R` rows in runs of two vectors, then of one vector, then the columns
-/// past the last vector through [`self::last`]. A product whose extents reach
-/// past its matrices traps before it writes a cell.
+/// [`self::single`]; else through [`self::wider`]. A product whose extents
+/// reach past its matrices traps before it writes a cell.
 #[inline(always)]
 fn product<
     T: Copy + Default,
@@ -452,42 +509,21 @@ fn product<
         return;
     }
     let (a, b) = (&a[..end(rows, at, depth)], &b[..end(depth, down, columns)]);
-    if columns == 1 && down == 1 {
-        if rows >= 4 {
-            let (slices, sums) = ((a, b, &mut *c), (&add, &part));
-            match (depth, at == depth) {
-                (2, true) => {
-                    return self::shorts::<T, L, 2>(shape, slices, &step, sums);
-                }
-                (4, true) => {
-                    return self::shorts::<T, L, 4>(shape, slices, &step, sums);
-                }
-                (8, true) => {
-                    return self::shorts::<T, L, 8>(shape, slices, &step, sums);
-                }
-                _ => {}
-            }
-        }
-        if depth < L {
-            let sums = (&add, &part);
-            return self::short::<T, L>(shape, (a, b, c), &step, sums);
-        }
-        let blocks = match depth >= 2 * L || S <= 2 {
-            true => rows / 4 * 4,
-            false => 0,
-        };
-        if blocks > 0 {
-            let (slices, sums) = ((a, b, &mut *c), (&part, &merge));
-            self::columns::<T, L>(shape, slices, &step, sums);
-        }
-        for row in blocks..rows {
-            c[row * to] = dot(&a[row * at..][..depth], b);
+    if S <= 2 && columns == 1 && depth == 1 {
+        let ys = part(b);
+        for row in 0..rows {
+            let xs = part(&a[row * at..][..1]);
+            c[row * to] = step([T::default(); L], xs, ys)[0];
         }
         return;
     }
+    if columns == 1 && down == 1 {
+        let sums = (&dot, (&add, &part, &merge));
+        return self::columned::<T, L, S>(shape, (a, b, c), &step, sums);
+    }
     let (at, sums) = ((a, b, &mut *c), (&add, &part, &merge));
     match (columns, down == columns) {
-        (2, true) if 2 < L && L <= 8 => {
+        (2, true) if 2 < L => {
             return self::narrows::<T, L, 2>(shape, at, &step, sums);
         }
         (4, true) if 4 < L => {
@@ -507,32 +543,154 @@ fn product<
         let (lined, dense) = consts::LINED;
         let dense = down == columns && columns >= dense * L;
         match columns >= lined * L || dense {
-            true => self::line::<T, L>(shape, at, &step, parts),
+            true if size_of_val(b) >= consts::RESIDENT.start => {
+                self::line::<T, L, true>(shape, at, &step, parts)
+            }
+            true => self::line::<T, L, false>(shape, at, &step, parts),
             false => self::single::<T, L>(shape, at, &step, (&add, parts)),
         }
         return;
+    }
+    let sums = (&dot, sums);
+    self::wider::<T, L, R, S>(shape, (a, b, c), &step, sums, parts);
+}
+
+/// Writes the product `a · b` of the extents `shape` of one column of `b` on
+/// consecutive elements: for four rows or more of `a` of two, four or eight
+/// elements one after the other through [`self::shorts`], for fewer
+/// consecutive elements than one vector else through [`self::short`], else,
+/// over a depth of two vectors or more or a type of two lanes or fewer, the
+/// rows in blocks of four through [`self::columns`], then one dot product
+/// through `dot` a row, in a function of its own, so the entry of
+/// [`self::product`] stays short.
+#[inline(never)]
+fn columned<T: Copy + Default, const L: usize, const S: usize>(
+    shape: Shape,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    (dot, (add, part, merge)): (
+        &impl Fn(&[T], &[T]) -> T,
+        (
+            &impl Fn(T, T) -> T,
+            &impl Fn(&[T]) -> [T; L],
+            &impl Fn([T; L], [T; L]) -> [T; L],
+        ),
+    ),
+) {
+    let Shape {
+        rows,
+        depth,
+        strides: [at, _, to],
+        ..
+    } = shape;
+    if rows >= 4 {
+        let (slices, sums) = ((a, b, &mut *c), (add, part));
+        match (depth, at == depth) {
+            (2, true) => {
+                return self::shorts::<T, L, 2>(shape, slices, step, sums);
+            }
+            (4, true) => {
+                return self::shorts::<T, L, 4>(shape, slices, step, sums);
+            }
+            (8, true) => {
+                return self::shorts::<T, L, 8>(shape, slices, step, sums);
+            }
+            _ => {}
+        }
+    }
+    if depth < L {
+        return self::short::<T, L>(shape, (a, b, c), step, (add, part));
+    }
+    let blocks = match depth >= 2 * L || S <= 2 {
+        true => rows / 4 * 4,
+        false => 0,
+    };
+    if blocks > 0 {
+        let slices = (a, b, &mut *c);
+        self::columns::<T, L>(shape, slices, step, (part, merge));
+    }
+    for row in blocks..rows {
+        c[row * to] = dot(&a[row * at..][..depth], b);
+    }
+}
+
+/// Writes the product `a · b` of the extents `shape` of `L` columns or more
+/// over two rows or more of `a` through [`self::band`]: for `b` off the bound
+/// of a vector of a type of eight lanes or fewer, its rows a whole count of
+/// vectors apart and [`consts::BOUNDED`] vectors wide or more, the columns
+/// before the bound through the parts of `parts`, then the columns from the
+/// bound on as a product of their own, so every vector of `b` reads on its
+/// bound; where a run of four vectors of `b` spans [`consts::QUADS`] bytes at
+/// most, over rows that leave a block of `R` rows part filled, over two blocks
+/// of `R` rows at most or a depth of [`consts::SHALLOW`] rows at most, in
+/// blocks of four rows the columns in runs of four vectors of `L`
+/// lanes, then in blocks of `R` rows in runs of two vectors, then of one
+/// vector, through [`self::tall`] for a type of eight lanes over a depth past
+/// [`consts::SHALLOW`] rows and a whole count of blocks of twice
+/// [`consts::ROWS`] rows, then the columns past the last vector through
+/// [`self::last`], in a function of its own, so the entry of [`self::product`]
+/// stays short.
+#[inline(never)]
+fn wider<T: Copy + Default, const L: usize, const R: usize, const S: usize>(
+    shape: Shape,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    sums: (
+        &impl Fn(&[T], &[T]) -> T,
+        (
+            &impl Fn(T, T) -> T,
+            &impl Fn(&[T]) -> [T; L],
+            &impl Fn([T; L], [T; L]) -> [T; L],
+        ),
+    ),
+    parts: (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
+) {
+    let Shape {
+        rows,
+        columns,
+        depth,
+        ..
+    } = shape;
+    if L <= 8 && columns >= consts::BOUNDED * L {
+        let lead = b.as_ptr().align_offset(size_of::<[T; L]>());
+        let whole = shape.strides[1].is_multiple_of(L);
+        if lead > 0 && whole {
+            let edge = Shape {
+                columns: lead,
+                ..shape
+            };
+            let at = (a, b, &mut *c);
+            self::band::<T, L, R, 1, true>(edge, (0, lead), at, step, parts);
+            let rest = Shape {
+                columns: columns - lead,
+                ..shape
+            };
+            let at = (a, &b[lead..], &mut c[lead..]);
+            return self::wider::<T, L, R, S>(rest, at, step, sums, parts);
+        }
     }
     let (pairs, whole) = (columns / (2 * L) * (2 * L), columns / L * L);
     let bytes = depth * 2 * L * size_of::<T>();
     let packs = R >= 8 && rows >= 4 * R && depth <= consts::DEEP;
     let packs = packs && bytes >= consts::PACKED;
     let fits = depth * 4 * L * size_of::<T>() <= consts::QUADS;
-    let strip = fits && (rows % R != 0 || depth <= consts::SHALLOW);
-    let quads = usize::from(!packs && strip) * (columns / (4 * L) * (4 * L));
+    let strip =
+        fits && (rows % R != 0 || depth <= consts::SHALLOW || rows <= 2 * R);
+    let quads = usize::from(strip) * (columns / (4 * L) * (4 * L));
     for column in (0..quads).step_by(4 * L) {
         let run = (column, L);
         self::band::<T, L, 4, 4, false>(
             shape,
             run,
             (a, b, &mut *c),
-            &step,
+            step,
             parts,
         );
     }
     for column in (quads..pairs).step_by(2 * L) {
-        if packs {
+        if packs && !strip {
             let at = (a, b, &mut *c);
-            self::packed::<T, L, R>(shape, column, at, &step, parts);
+            self::packed::<T, L, R>(shape, column, at, step, parts);
             continue;
         }
         let run = (column, L);
@@ -540,24 +698,45 @@ fn product<
             shape,
             run,
             (a, b, &mut *c),
-            &step,
+            step,
             parts,
         );
     }
-    if whole > pairs {
+    let deep = rows.is_multiple_of(2 * consts::ROWS) && depth > consts::SHALLOW;
+    if whole > pairs && L == 8 && deep {
+        self::tall::<T, L>(shape, pairs, (a, b, &mut *c), step, parts);
+    } else if whole > pairs {
         let run = (pairs, L);
         self::band::<T, L, R, 1, false>(
             shape,
             run,
             (a, b, &mut *c),
-            &step,
+            step,
             parts,
         );
     }
     if columns > whole {
-        let sums = (&dot, sums);
-        self::last::<T, L, R, S>(shape, whole, (a, b, c), &step, sums, parts);
+        self::last::<T, L, R, S>(shape, whole, (a, b, c), step, sums, parts);
     }
+}
+
+/// Writes the run of `c` of one vector from `column` of the product `a · b`
+/// of the extents `shape` through [`self::band`] in blocks of twice
+/// [`consts::ROWS`] rows, in a function of its own, so the entry of
+/// [`self::wider`] stays short.
+#[inline(never)]
+fn tall<T: Copy + Default, const L: usize>(
+    shape: Shape,
+    column: usize,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    parts: (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
+) {
+    let run = (column, L);
+    let at = (a, b, c);
+    self::band::<T, L, { 2 * consts::ROWS }, 1, false>(
+        shape, run, at, step, parts,
+    );
 }
 
 /// Writes the product `a · b` of the extents `shape` of fewer columns than
@@ -723,18 +902,21 @@ fn packed<T: Copy + Default, const L: usize, const R: usize>(
     self::band::<T, L, R, 2, false>(inner, (0, L), at, step, parts);
 }
 
-/// Writes the one row of `c` where `a` holds one row: each cell zero, then,
-/// for a row of `c` of [`consts::FOURS`] bytes at most, for each four rows of
-/// `b` in order the elements of `a` at their places in every lane summed
-/// through `step` with the vectors of those rows of `b` into the vectors of
-/// `c`, one load and one store of each vector of `c` for the four, then each
-/// row past the last four alone, the lanes past the last vector through the
+/// Writes the one row of `c` where `a` holds one row: for a row of `c` of
+/// [`consts::FOURS`] bytes at most and `b` below the first bytes of
+/// [`consts::RESIDENT`], for each eight rows of `b` in order the
+/// elements of `a` at their places in every lane summed through `step` with
+/// the vectors of those rows of `b` into the vectors of `c`, one load and one
+/// store of each vector of `c` for the eight, the first eight from zero, else
+/// each cell zero first, then each
+/// row past the last eight alone, the lanes past the last vector through the
 /// parts of `parts`, so each cell sums its rows of `b` in order and `b`
-/// reads in the order of its elements, four rows at a time for the shorter
-/// rows, in a function of its own, so the entry of [`self::product`] stays
-/// short.
+/// reads in the order of its elements, eight rows at a time for the shorter
+/// rows, where `FETCH` holds each vector of a row fetching the line
+/// [`consts::STREAMED`] bytes past it, in a function of its own, so the entry
+/// of [`self::product`] stays short.
 #[inline(never)]
-fn line<T: Copy + Default, const L: usize>(
+fn line<T: Copy + Default, const L: usize, const FETCH: bool>(
     Shape {
         columns,
         depth,
@@ -746,18 +928,20 @@ fn line<T: Copy + Default, const L: usize>(
     (part, put): (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
 ) {
     let c = &mut c[..columns];
-    c.fill(T::default());
-    let fours = columns * size_of::<T>() <= consts::FOURS;
-    let steps = if fours { depth / 4 * 4 } else { 0 };
-    for k in (0..steps).step_by(4) {
-        let xs = [a[k], a[k + 1], a[k + 2], a[k + 3]];
-        // SAFETY: the four rows from `k` lie inside the depth, the extents
+    let fours = !FETCH && columns * size_of::<T>() <= consts::FOURS;
+    let steps = if fours { depth / 8 * 8 } else { 0 };
+    if steps == 0 {
+        c.fill(T::default());
+    }
+    for k in (0..steps).step_by(8) {
+        let xs: [T; 8] = array::from_fn(|j| a[k + j]);
+        // SAFETY: the eight rows from `k` lie inside the depth, the extents
         // [`self::product`] cuts `b` to.
         let row = |j: usize| unsafe { b.as_ptr().add((k + j) * down) };
-        let rows = [row(0), row(1), row(2), row(3)];
+        let rows: [*const T; 8] = array::from_fn(row);
         let (cs, rest) = c.as_chunks_mut::<L>();
         for (v, acc) in cs.iter_mut().enumerate() {
-            let mut sum = *acc;
+            let mut sum = if k == 0 { [T::default(); L] } else { *acc };
             for (&x, &row) in xs.iter().zip(&rows) {
                 // SAFETY: the vector `v` lies inside the columns of each row.
                 let y = unsafe { row.add(v * L).cast::<[T; L]>().read() };
@@ -766,7 +950,11 @@ fn line<T: Copy + Default, const L: usize>(
             *acc = sum;
         }
         if !rest.is_empty() {
-            let mut sum = part(rest);
+            let mut sum = if k == 0 {
+                [T::default(); L]
+            } else {
+                part(rest)
+            };
             for (j, &x) in xs.iter().enumerate() {
                 let start = (k + j) * down + cs.len() * L;
                 sum = step(sum, [x; L], part(&b[start..][..rest.len()]));
@@ -777,8 +965,12 @@ fn line<T: Copy + Default, const L: usize>(
     for (k, &x) in (steps..).zip(&a[steps..depth]) {
         let (ys, tail) = b[k * down..][..columns].as_chunks::<L>();
         let (cs, rest) = c.as_chunks_mut::<L>();
-        for (acc, &y) in cs.iter_mut().zip(ys) {
-            *acc = step(*acc, [x; L], y);
+        for (acc, y) in cs.iter_mut().zip(ys) {
+            if FETCH {
+                let at = y.as_ptr().cast::<u8>();
+                memory::__fetch(at.wrapping_add(consts::STREAMED));
+            }
+            *acc = step(*acc, [x; L], *y);
         }
         if !rest.is_empty() {
             put(rest, step(part(rest), [x; L], part(tail)));
@@ -789,7 +981,10 @@ fn line<T: Copy + Default, const L: usize>(
 /// Writes the cells of the run of `c` of `N` vectors from the first place of
 /// `run` over every row, the lanes of its last vector through the parts of
 /// `parts` where `PART` holds, as many as the second place of `run` names:
-/// the rows in blocks of `R` rows, then of four where `R` passes four, then
+/// the rows in blocks of `R` rows, then five to seven rows past them, where
+/// `R` names eight, as one more block of eight whose rows past the last row
+/// read and write the last row, each such cell written again holding the
+/// same sum, then of four where `R` passes four, then
 /// three rows past a block, where `PART` holds, as one more block of four
 /// over the last four rows, each cell written twice holding the same sum,
 /// else of two and one, each through [`self::block`].
@@ -818,6 +1013,11 @@ fn band<
             parts,
         );
         row += R;
+    }
+    if R == 8 && shape.rows - row >= 5 {
+        let at = (row, run);
+        self::block::<T, L, N, R, PART>(shape, at, (a, b, c), step, parts);
+        return;
     }
     if R > 4 && shape.rows - row >= 4 {
         let at = (row, run);
@@ -857,10 +1057,11 @@ fn band<
 /// sum of its row, summed through `step` over the element of its row of `a`
 /// in every lane and the vector of `b` at its place, one row of `b` a step,
 /// the last vector read and written through the parts of `parts` where `PART`
-/// holds, and for a run of two vectors of sixteen lanes every vector written
-/// through them in [`self::stores`], the rows in two halves of their own
-/// loops, so each loop unrolls whole, each row read from its own start, so the
-/// address of its element is one add a step.
+/// holds, and for a run of two or four vectors of sixteen lanes every vector
+/// written through them in [`self::stores`], the rows in two halves of their
+/// own loops, so each loop unrolls whole, each row read from its own start, so
+/// the address of its element is one add a step; a row of the block past the
+/// last row reads and writes the last row.
 #[inline(always)]
 fn block<
     T: Copy + Default,
@@ -870,6 +1071,7 @@ fn block<
     const PART: bool,
 >(
     Shape {
+        rows,
         depth,
         strides: [at, down, to],
         ..
@@ -880,10 +1082,14 @@ fn block<
     (part, put): (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
 ) {
     let mut sums = [[[T::default(); L]; N]; G];
+    let place = |g: usize| (row + g).min(rows - 1);
     // SAFETY: the rows lie inside the rows of `a`, the extents
     // [`self::product`] cuts `a` to.
     let xs: [*const T; G] =
-        array::from_fn(|g| unsafe { a.as_ptr().add((row + g) * at) });
+        array::from_fn(|g| unsafe { a.as_ptr().add(place(g) * at) });
+    // SAFETY: [`self::product`] writes every cell of a depth of zero before
+    // it reaches a block, so the loop below runs once or more.
+    unsafe { hint::assert_unchecked(depth > 0) };
     for k in 0..depth {
         let line = k * down + column;
         // SAFETY: the run lies inside the columns of `b` and `k` inside its
@@ -912,18 +1118,18 @@ fn block<
             }
         }
     }
-    if N == 2 && L >= 16 {
+    if (N == 2 || N == 4) && L >= 16 {
         let (top, bottom) = sums.split_at(G / 2);
         for (g, sum) in top.iter().enumerate() {
-            self::stores::<T, L, N>(&mut *c, (row + g) * to + column, sum, put);
+            self::stores::<T, L, N>(&mut *c, place(g) * to + column, sum, put);
         }
         for (g, sum) in (G / 2..).zip(bottom) {
-            self::stores::<T, L, N>(&mut *c, (row + g) * to + column, sum, put);
+            self::stores::<T, L, N>(&mut *c, place(g) * to + column, sum, put);
         }
         return;
     }
     for (g, sum) in sums.iter().enumerate() {
-        let place = (row + g) * to + column;
+        let place = place(g) * to + column;
         for (v, &s) in sum.iter().enumerate() {
             // SAFETY: the row and the run lie inside the cells of `c`, the
             // extents [`self::product`] cuts `c` to.
@@ -957,8 +1163,9 @@ fn stores<T: Copy, const L: usize, const N: usize>(
 
 /// Writes the cells of the rows of `c` in blocks of four of the product `a ·
 /// b` of the extents `shape` for one column of `b` on consecutive elements
-/// through [`self::column`], in a function of its own, so its loops hold the
-/// registers alone.
+/// through [`self::column`], fetching ahead where `a` spans
+/// [`consts::STRIDED`] bytes or more, in a function of its own, so its loops
+/// hold the registers alone.
 #[inline(never)]
 fn columns<T: Copy + Default, const L: usize>(
     shape: Shape,
@@ -966,23 +1173,35 @@ fn columns<T: Copy + Default, const L: usize>(
     step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
     sums: (&impl Fn(&[T]) -> [T; L], &impl Fn([T; L], [T; L]) -> [T; L]),
 ) {
+    let far = size_of_val(a) >= consts::STRIDED;
     for row in (0..shape.rows / 4 * 4).step_by(4) {
-        self::column::<T, L>(shape, row, (a, b, &mut *c), step, sums);
+        let at = (a, b, &mut *c);
+        match far {
+            true => self::column::<T, L, true>(shape, row, at, step, sums),
+            false => self::column::<T, L, false>(shape, row, at, step, sums),
+        }
     }
 }
 
 /// Writes the cells of four rows of the one column of `c` from `row`, where
-/// `b` holds that column on consecutive elements: each cell the sum of the
-/// vectors of its row of `a` and of `b` through `step` in two chains of `L`
-/// lanes, a pair of vectors a step, the rows in two halves of their own loops,
+/// `b` holds that column on consecutive elements: each cell, over a column of
+/// [`consts::PEELED`] bytes or more of a type of eight lanes or fewer, the
+/// elements of its row of `a` and of `b` before the first vector of `b` on
+/// its bound as one vector of the first chain through `part`, then the sum
+/// of the vectors of its row of `a` and of `b` through `step` in two chains
+/// of `L` lanes, a pair of vectors a step, each step fetching the pair of the
+/// four
+/// rows past them where `FETCH` holds, the rows in two halves of their own
+/// loops,
 /// so each loop unrolls whole, then the elements past the last pair,
 /// where they remain, as one vector of the first chain through `part`, and of
 /// the second where they pass one vector, where the two chains add through
 /// `merge`, then the vectors of the four rows in pairs of lanes through
 /// `merge`, two rows into one vector and those two into one, then that
-/// vector with itself, so its first four lanes hold the four cells.
+/// vector with its lanes swapped inside each run of the lanes of one row, so
+/// the first lane of each run holds the cell of its row.
 #[inline(always)]
-fn column<T: Copy + Default, const L: usize>(
+fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
     Shape {
         depth,
         strides: [at, _, to],
@@ -996,15 +1215,34 @@ fn column<T: Copy + Default, const L: usize>(
         &impl Fn([T; L], [T; L]) -> [T; L],
     ),
 ) {
-    let pairs = depth / (2 * L) * (2 * L);
+    let peeled = L <= 8 && depth * size_of::<T>() >= consts::PEELED;
+    let lead = match peeled {
+        true => b.as_ptr().align_offset(size_of::<[T; L]>()).min(depth),
+        false => 0,
+    };
+    let pairs = lead + (depth - lead) / (2 * L) * (2 * L);
     let mut sums = [[[T::default(); L]; 2]; 4];
-    for k in (0..pairs).step_by(2 * L) {
+    if lead > 0 {
+        let ys = part(&b[..lead]);
+        for (g, sum) in sums.iter_mut().enumerate() {
+            sum[0] = step(sum[0], part(&a[(row + g) * at..][..lead]), ys);
+        }
+    }
+    for k in (lead..pairs).step_by(2 * L) {
         // SAFETY: the pair lies inside the depth, the extents
         // [`self::product`] cuts `a` and `b` to.
         let ys: [[T; L]; 2] = array::from_fn(|v| unsafe {
             b.as_ptr().add(k + v * L).cast::<[T; L]>().read()
         });
         let (top, bottom) = sums.split_at_mut(2);
+        if FETCH {
+            for g in 4..8 {
+                for v in 0..2 {
+                    let next = (row + g) * at + k + v * L;
+                    memory::__fetch(a.as_ptr().wrapping_add(next).cast());
+                }
+            }
+        }
         for (g, sum) in top.iter_mut().enumerate() {
             for (v, acc) in sum.iter_mut().enumerate() {
                 // SAFETY: the pair lies inside the row `row + g` of `a`, the
@@ -1058,22 +1296,25 @@ fn column<T: Copy + Default, const L: usize>(
         merge(half(0), half(1))
     };
     let mut all = pair(pair(rows[0], rows[1]), pair(rows[2], rows[3]));
-    let mut width = L / 4;
-    while width > 1 {
-        (all, width) = (pair(all, all), width / 2);
+    let (width, mut span) = (L / 4, 1);
+    while span < width {
+        all = merge(all, array::from_fn(|k| all[k ^ span]));
+        span *= 2;
     }
-    for (g, &cell) in all[..4].iter().enumerate() {
+    for g in 0..4 {
         // SAFETY: the cell of the row `row + g` lies inside `c`, the extents
         // [`self::product`] cuts `c` to.
-        unsafe { *c.get_unchecked_mut((row + g) * to) = cell };
+        unsafe { *c.get_unchecked_mut((row + g) * to) = all[g * width] };
     }
 }
 
 /// Writes the cells of the rows of `c` of the product `a · b` of the extents
 /// `shape` of `C` columns, `C` below `L` and dividing it, where `b` holds its
-/// rows one after the other: the rows in blocks of four, then one by one,
-/// through [`self::narrow`], in a function of its own, so its loops hold the
-/// registers alone.
+/// rows one after the other: over four columns and a depth of whole steps of
+/// `L / 2` rows the rows in blocks of eight for eight lanes, then of four,
+/// through [`self::eights`], else in blocks of four through
+/// [`self::narrow`], then one by one through [`self::narrow`], in a function
+/// of its own, so its loops hold the registers alone.
 #[inline(never)]
 fn narrows<T: Copy + Default, const L: usize, const C: usize>(
     shape: Shape,
@@ -1085,8 +1326,19 @@ fn narrows<T: Copy + Default, const L: usize, const C: usize>(
         &impl Fn([T; L], [T; L]) -> [T; L],
     ),
 ) {
+    let eights = C == 4 && L >= 8 && shape.depth.is_multiple_of(L / 2);
+    let octets = shape.rows / 8 * 8 * usize::from(eights && L <= 8);
     let blocks = shape.rows / 4 * 4;
-    for row in (0..blocks).step_by(4) {
+    for row in (0..octets).step_by(8) {
+        let at = (a, b, &mut *c);
+        self::eights::<T, L, 8>(shape, row, at, step, sums.2);
+    }
+    for row in (octets..blocks).step_by(4) {
+        if eights {
+            let at = (a, b, &mut *c);
+            self::eights::<T, L, 4>(shape, row, at, step, sums.2);
+            continue;
+        }
         self::narrow::<T, L, C, 4, 2>(shape, row, (a, b, &mut *c), step, sums);
     }
     for row in blocks..shape.rows {
@@ -1107,6 +1359,7 @@ fn narrows<T: Copy + Default, const L: usize, const C: usize>(
 /// add through `merge`; where `high` rows or more of the block remain, the
 /// lanes of each pair of rows add in pairs through `merge`, level by level,
 /// so each vector holds the cells of `high` rows one row after the other,
+/// one store of the vector where the rows of `c` lie one after the other,
 /// else the lanes of each column move to the places of that column in each
 /// `C` lanes and the lanes add in halves through `add` down to `C` lanes, one
 /// a column.
@@ -1150,7 +1403,8 @@ fn narrow<
             let from = a.as_ptr().add((row + g) * at + k);
             match high {
                 2 => self::spread::<T, L, 2>(from),
-                _ => self::spread::<T, L, 4>(from),
+                4 => self::spread::<T, L, 4>(from),
+                _ => self::spread::<T, L, 8>(from),
             }
         }
     };
@@ -1205,12 +1459,40 @@ fn narrow<
             }
             (count, span) = (count / 2, span * 2);
         }
+        if to == C {
+            for (i, &lanes) in vectors[..count].iter().enumerate() {
+                let cell = (row + i * span) * to;
+                // SAFETY: the `span` rows from `row + i * span` lie inside the
+                // rows of the block, each of `C` cells one after the other,
+                // inside the cells of `c`, the extents [`self::product`] cuts
+                // `c` to.
+                unsafe {
+                    c.as_mut_ptr().add(cell).cast::<[T; L]>().write(lanes)
+                };
+            }
+            return;
+        }
         for (i, lanes) in vectors[..count].iter().enumerate() {
             for (r, lanes) in lanes.as_chunks::<C>().0.iter().enumerate() {
                 let cells = c[(row + i * span + r) * to..][..C].iter_mut();
                 for (cell, &lane) in cells.zip(lanes) {
                     *cell = lane;
                 }
+            }
+        }
+        return;
+    }
+    if C == 2 && high == 8 && L == 16 && to == C && Q % 2 == 0 {
+        let fold = |x: [T; L], span: usize| -> [T; L] {
+            array::from_fn(|l| add(x[l], x[l ^ span]))
+        };
+        for (g, pair) in rows.as_chunks::<2>().0.iter().enumerate() {
+            let [top, bottom] = pair.map(|it| fold(it, 4));
+            let both = array::from_fn(|l| [top, bottom][l / 4 % 2][l]);
+            let lanes = fold(fold(both, 2), 1);
+            let cells = &mut c[(row + 2 * g) * to..][..2 * C];
+            for (cell, l) in cells.iter_mut().zip([0, 8, 4, 12]) {
+                *cell = lanes[l];
             }
         }
         return;
@@ -1228,6 +1510,111 @@ fn narrow<
         for (cell, &lane) in cells.zip(&lanes) {
             *cell = lane;
         }
+    }
+}
+
+/// Writes the cells of `Q` rows of `c` from `row` over its four columns,
+/// where `b` holds its rows one after the other over a depth of whole steps
+/// of `L / 2` rows: each step moves the two vectors of `b` of its rows once
+/// into two vectors of two columns each, lane `l` holding row `k + l % (L /
+/// 2)` of column `l / (L / 2)` of its pair, and each vector of a row of `a`
+/// holds the `L / 2` elements of that row from `k` on in both halves, one
+/// load through [`self::spread`], so one load of `a` serves two products and
+/// each lane sums the products of one column through `step`, the rows in two
+/// halves of their own loops, so each loop unrolls whole; then the lanes of
+/// the two vectors of each row add in pairs through `merge`, so the vector of
+/// each row holds `L / 4` lanes of each column one column after the other,
+/// and the lanes of each pair of rows add in pairs, level by level, into
+/// vectors of `L / 4` rows one row after the other, one store of each where
+/// the rows of `c` lie one after the other, else one cell a lane.
+#[inline(always)]
+fn eights<T: Copy + Default, const L: usize, const Q: usize>(
+    Shape {
+        depth,
+        strides: [at, _, to],
+        ..
+    }: Shape,
+    row: usize,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    merge: &impl Fn([T; L], [T; L]) -> [T; L],
+) {
+    let pair = |x: [T; L], y: [T; L]| {
+        let half = |odd: usize| -> [T; L] {
+            array::from_fn(|k| match k < L / 2 {
+                true => x[2 * k + odd],
+                false => y[2 * k + odd - L],
+            })
+        };
+        merge(half(0), half(1))
+    };
+    let mut sums = [[[T::default(); L]; 2]; Q];
+    let (rows, quarter) = (L / 2, L / 4);
+    let moved = |[low, high]: [[T; L]; 2]| -> [[T; L]; 2] {
+        array::from_fn(|p| {
+            array::from_fn(|l| {
+                let (at, column) = (l % rows, 2 * p + l / rows);
+                match at < quarter {
+                    true => low[at * 4 + column],
+                    false => high[(at - quarter) * 4 + column],
+                }
+            })
+        })
+    };
+    // SAFETY: each `k` below holds `L / 2` rows of `b` from `k` on inside the
+    // depth, and the rows `row + g` and their `L / 2` elements from `k` on
+    // inside the rows of `a`, the extents [`self::product`] cuts `a` and `b`
+    // to.
+    let whole = |k: usize| unsafe {
+        let from = b.as_ptr().add(k * 4).cast::<[T; L]>();
+        let xs: [[T; L]; Q] = array::from_fn(|g| {
+            let from = a.as_ptr().add((row + g) * at + k);
+            match rows {
+                4 => self::spread::<T, L, 4>(from),
+                _ => self::spread::<T, L, 8>(from),
+            }
+        });
+        ([from.read(), from.add(1).read()], xs)
+    };
+    for k in (0..depth).step_by(rows) {
+        let (ys, xs) = whole(k);
+        let ys = moved(ys);
+        let (top, bottom) = sums.split_at_mut(Q / 2);
+        for (sum, &x) in top.iter_mut().zip(&xs) {
+            for (acc, &y) in sum.iter_mut().zip(&ys) {
+                *acc = step(*acc, x, y);
+            }
+        }
+        for (sum, &x) in bottom.iter_mut().zip(&xs[Q / 2..]) {
+            for (acc, &y) in sum.iter_mut().zip(&ys) {
+                *acc = step(*acc, x, y);
+            }
+        }
+    }
+    let mut vectors: [[T; L]; Q] =
+        array::from_fn(|g| pair(sums[g][0], sums[g][1]));
+    let (mut count, mut span) = (Q, 1);
+    while span < quarter {
+        for i in 0..count / 2 {
+            vectors[i] = pair(vectors[2 * i], vectors[2 * i + 1]);
+        }
+        (count, span) = (count / 2, span * 2);
+    }
+    let vectors: &[[T; L]] = &vectors[..count];
+    if to == 4 {
+        for (i, &lanes) in vectors.iter().enumerate() {
+            // SAFETY: the four rows from `row`, each of four cells one after
+            // the other, lie inside the cells of `c`, the extents
+            // [`self::product`] cuts `c` to.
+            unsafe {
+                let cell = c.as_mut_ptr().add((row + i * span) * 4);
+                cell.cast::<[T; L]>().write(lanes);
+            }
+        }
+        return;
+    }
+    for (n, &lane) in vectors.as_flattened().iter().enumerate() {
+        c[(row + n / 4) * to + n % 4] = lane;
     }
 }
 

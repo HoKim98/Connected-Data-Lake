@@ -46,7 +46,8 @@ use self::{
 /// Answers every request of the deployment: `/config.json` with the settings
 /// of the deployment for its page, `/downloads/` with the catalog of the
 /// downloads, `/downloads/<name>` with the redirection to the blob of that
-/// download, `/downloads/blobs/<blob>` with that blob, `/winget/<endpoint>`
+/// download or, for a JSON document of the releases, with its contents,
+/// `/downloads/blobs/<blob>` with that blob, `/winget/<endpoint>`
 /// with the WinGet REST source of the releases, `/auth/callback` with `303`
 /// to the page of the console under the query of the account management
 /// system that signed the user in, every other path with its

@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, format, string::String};
 use core::{net::SocketAddr, pin::pin};
 
 use wasm_direct_core::{
@@ -44,8 +44,11 @@ type Server = HttpServer<StaticHttpRouter<&'static str>>;
 /// the pipe of the owner closes the listening socket, the second shuts down
 /// each connection still live through its eDMA work, and the owner waits for
 /// the end of each connection work, closes its pipe through its own eDMA
-/// works and hands that outcome to the root owner.
+/// works and hands that outcome to the root owner; each fault of a
+/// connection end or of a shutdown hands one line to the log owner through
+/// its detached sender.
 pub struct Http {
+    log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Option<RawFd>>,
     server: Server,
 }
@@ -61,12 +64,16 @@ impl Http {
     /// Binds the listening socket at the address of the local controller
     /// and opens the pipe of the owner through their eDMA works when the
     /// switch stands in `switches`, else answers `None`; the route of every
-    /// path that no other route takes answers 404 through `absent`.
-    pub async fn bind(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// path that no other route takes answers 404 through `absent`, and
+    /// each fault line goes to the log owner through `log`.
+    pub async fn bind(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
-        Self::listen(ADDRESS).await.map(Some)
+        Self::listen(ADDRESS, log).await.map(Some)
     }
 
     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능
@@ -76,13 +83,17 @@ impl Http {
     /// owner through their eDMA works, such as the address of this machine
     /// in the network of the account that the controllers of its other
     /// machines reach; the route of every path that no other route takes
-    /// answers 404 through `absent`.
-    pub async fn listen(address: SocketAddr) -> Result<Self> {
+    /// answers 404 through `absent`, and each fault line goes to the log
+    /// owner through `log`.
+    pub async fn listen(
+        address: SocketAddr,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Self> {
         let router = StaticHttpRouter::default();
         let server =
             HttpServer::bind_with_router(address, BACKLOG, router).await?;
         let queue = pipe::pipe2(QUEUE).await?;
-        let mut http = Self { queue, server };
+        let mut http = Self { log, queue, server };
         http.route(ABSENT, EVERY, || Some(Self::absent));
         Ok(http)
     }
@@ -223,8 +234,8 @@ impl Http {
     /// through `root`; a failure of the listening socket reaches the root
     /// owner at once, so the root owner sends the stops.
     pub async fn run(self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
-        let Self { queue, server } = self;
-        let outcome = Self::serve(server, &queue, &root).await;
+        let Self { log, queue, server } = self;
+        let outcome = Self::serve(server, &queue, &root, &log).await;
         let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
         root.send(outcome.and(closed)).await
@@ -246,11 +257,13 @@ impl Http {
     /// work ends at the end of the stream and the work ends; the owner reads
     /// its pipe on until the last work hands its descriptor back. The read
     /// of the pipe waits beside every accept, so each read runs to its
-    /// completion.
+    /// completion. A fault of a connection end or of a shutdown hands one
+    /// line to the log owner through `log`.
     async fn serve(
         server: Server,
         queue: &TypedPipe2<Option<RawFd>>,
         root: &TypedTx<Result<()>, RawFd>,
+        log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
         let mut listening = Some(server);
         let mut live = BTreeMap::new();
@@ -272,13 +285,13 @@ impl Http {
                 (Either::Left(Ok(Some(fd))), Some(server)) => {
                     let id = fd.as_raw_fd();
                     let handled = server.handle_raw_many(id);
-                    let queue = queue.tx.detach();
+                    let (queue, log) = (queue.tx.detach(), log.detach());
                     runtime::spawn_local(async move {
                         handled.await;
                         if let Err(error) = queue.send(Some(id)).await {
-                            ::wasm_direct_core::tracing::warn!(
-                                "failed to end a connection: {error}"
-                            );
+                            let line =
+                                format!("failed to end a connection: {error}");
+                            let _ = log.send(line).await;
                         }
                     });
                     live.insert(id, fd);
@@ -307,10 +320,11 @@ impl Http {
                             for fd in live.values() {
                                 let shut = socket::shutdown(fd.as_raw_fd());
                                 if let Err(error) = shut.await {
-                                    ::wasm_direct_core::tracing::warn!(
+                                    let line = format!(
                                         "failed to shut a connection down: \
                                          {error}"
                                     );
+                                    let _ = log.send(line).await;
                                 }
                             }
                         }
@@ -484,8 +498,10 @@ mod cases {
         runtime.block_on(async {
             let command = Http::switch(Command::new(ID));
             let off = command.try_get_matches_from([ID]).unwrap();
-            assert!(Http::bind(&off).await.unwrap().is_none());
-            let mut http = Http::listen(CASE).await.unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let bound = Http::bind(&off, log.tx.detach()).await.unwrap();
+            assert!(bound.is_none());
+            let mut http = Http::listen(CASE, log.tx.detach()).await.unwrap();
             http.register("^/v1/info$", || {
                 Some(|handle: HttpHandle| async move {
                     Http::ok(handle).await?.body(b"info".to_vec()).await
@@ -534,6 +550,8 @@ mod cases {
             assert!(queue.rx.next().await.unwrap().is_ok());
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
             let (asked, kept) = asked.unwrap();
             let (((console, other), (allowed, denied)), (closed, gone, fault)) =
                 asked;

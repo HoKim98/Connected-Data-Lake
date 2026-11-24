@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use core::{
     mem,
     pin::{Pin, pin},
@@ -165,6 +165,9 @@ enum Order {
     /// that stop and closes it once every drive has ended, ahead of the end
     /// of the mounts.
     End(TypedTx<Option<()>>),
+    /// One fault line of a work of the owner, which the owner hands to the
+    /// log owner.
+    Fault(String),
 }
 
 // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라. 마운트 드라이버는
@@ -208,6 +211,7 @@ enum Order {
 /// it.
 pub struct Mount {
     queue: TypedPipe2<Option<Order>>,
+    log: TypedTx<String, RawFd>,
 }
 
 impl Mount {
@@ -218,13 +222,18 @@ impl Mount {
         command.arg(switch)
     }
 
-    /// Opens the pipe of the owner when the switch stands in `switches`.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// Opens the pipe of the owner when the switch stands in `switches`;
+    /// each fault line of the owner and of its works goes to the log owner
+    /// through `log`.
+    pub async fn open(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
         let queue = pipe::pipe2(QUEUE).await?;
-        Ok(Some(Self { queue }))
+        Ok(Some(Self { queue, log }))
     }
 
     /// Registers the mounts at `GET /v1/mount`, the drives at `/v1/mounts`
@@ -381,15 +390,18 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Order::Take(predecessor) => self.take(predecessor).await,
                 Order::End(ended) => end = Some(ended),
+                Order::Fault(line) => {
+                    let _ = self.log.send(line).await;
+                }
             }
             if changed
                 && end.is_none()
                 && let Some(drives) = drives
                 && let Err(error) = drives().await
             {
-                ::wasm_direct_core::tracing::warn!(
-                    "failed to hand the change of the drives: {error}"
-                );
+                let line =
+                    format!("failed to hand the change of the drives: {error}");
+                let _ = self.log.send(line).await;
             }
             if let Some((answer, handed, _)) =
                 hand.take_if(|(_, _, live)| *live == 0)
@@ -457,6 +469,9 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Some(Order::Take(predecessor)) => predecessor.close().await?,
                 Some(Order::End(ended)) => ended.close().await?,
+                Some(Order::Fault(line)) => {
+                    let _ = self.log.send(line).await;
+                }
                 None => {}
             }
         }
@@ -1071,7 +1086,6 @@ impl Mount {
 
 cfg_select! {
     target_os = "linux" => {
-        use alloc::format;
         use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
         use serde::Deserialize;
@@ -1218,7 +1232,11 @@ cfg_select! {
                 let order = match mounted.await {
                     Ok(fuse) => {
                         #[cfg(feature = "update")]
-                        Self::inherit(fuse.as_raw_fd());
+                        if let Err(error) = Self::inherit(fuse.as_raw_fd()) {
+                            let line =
+                                format!("failed to hand the drive on: {error}");
+                            let _ = queue.send(Some(Order::Fault(line))).await;
+                        }
                         Order::Drive(fuse, drive.target.clone(), rx)
                     }
                     Err(error) => {
@@ -1313,9 +1331,9 @@ cfg_select! {
                     let ended =
                         Self::block(served, held, rx, queue, answer).await;
                     if let Err(error) = ended {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to end a block drive: {error}"
-                        );
+                        let line =
+                            format!("failed to end a block drive: {error}");
+                        let _ = queue.send(Some(Order::Fault(line))).await;
                     }
                 });
                 let drive = attached.next().await;
@@ -1364,7 +1382,7 @@ cfg_select! {
                                 at: usize,
                                 read: &mut Vec<u8>,
                                 into: Option<RawFd>| {
-                        let route = route.as_str();
+                        let route = (route.as_str(), queue);
                         Self::command(route, state, entry, at, read, into).await
                     };
                 let (mut opened, mut handed) = (false, false);
@@ -1468,8 +1486,12 @@ cfg_select! {
             /// a connection of its own, and spawns its relay on the pipe2
             /// queue whose sending end it answers; the relay carries the
             /// commands of that queue until its sending end drops with the
-            /// connection, then closes the link with its closing frame.
-            async fn queue(route: &str) -> Result<TypedTx<Ask>> {
+            /// connection, then closes the link with its closing frame; a
+            /// fault of that end goes to the owner on `owner`.
+            async fn queue(
+                route: &str,
+                owner: TypedTx<Option<Order>, RawFd>,
+            ) -> Result<TypedTx<Ask>> {
                 let link = Link::open_at(LOCAL, route).await?;
                 let Pipe2 { rx, tx } = match pipe::pipe2(QUEUE).await {
                     Ok(pipe) => pipe,
@@ -1486,9 +1508,10 @@ cfg_select! {
                     };
                     let closed = rx.close().await.and(link.close().await);
                     if let Err(error) = closed.and(relayed) {
-                        ::wasm_direct_core::tracing::warn!(
+                        let line = format!(
                             "failed to end the link of a queue: {error}"
                         );
+                        let _ = owner.send(Some(Order::Fault(line))).await;
                     }
                 });
                 Ok(tx)
@@ -1582,9 +1605,10 @@ cfg_select! {
             /// entry. For a Write, `into` names the connection with the rest
             /// of the bytes of its logical blocks on it, which goes beside
             /// the capsule with its count, so the reader moves them from the
-            /// connection to the link inside the kernel.
+            /// connection to the link inside the kernel. A command that finds
+            /// no answer hands its fault line to the owner on `owner`.
             async fn command(
-                route: &str,
+                (route, owner): (&str, TypedTx<Option<Order>, RawFd>),
                 (reply, asks): &mut Queue,
                 entry: &Entry,
                 start: usize,
@@ -1610,7 +1634,7 @@ cfg_select! {
                     };
                     let queue = match asks.take() {
                         Some(queue) => queue,
-                        None => Self::queue(route).await?,
+                        None => Self::queue(route, owner).await?,
                     };
                     queue.send((buffer, start, pipe.tx.detach(), into)).await?;
                     *asks = Some(queue);
@@ -1630,17 +1654,21 @@ cfg_select! {
                     *read = answer;
                     Ok(completion)
                 });
-                answered.unwrap_or_else(|error| {
-                    read.resize(start, 0);
-                    ::wasm_direct_core::tracing::warn!(
-                        "failed to carry a command of a block drive: {error}"
-                    );
-                    Completion {
-                        cid: entry.cid,
-                        status: INTERNAL,
-                        ..Completion::default()
+                match answered {
+                    Ok(completion) => completion,
+                    Err(error) => {
+                        read.resize(start, 0);
+                        let line = format!(
+                            "failed to carry a command of a block drive: {error}"
+                        );
+                        let _ = owner.send(Some(Order::Fault(line))).await;
+                        Completion {
+                            cid: entry.cid,
+                            status: INTERNAL,
+                            ..Completion::default()
+                        }
                     }
-                })
+                }
             }
 
             /// Writes the Fabrics options `line` to `/dev/nvme-fabrics`
@@ -1794,7 +1822,8 @@ cfg_select! {
             /// comes once that controller closed its listening socket and
             /// shut its last connections down, so each link of this owner
             /// reaches this controller alone; then adopts each handed drive.
-            /// A fault writes one warning line, and the owner serves on.
+            /// A fault hands one line to the log owner, and the owner serves
+            /// on.
             async fn take(&self, predecessor: OwnedFd) {
                 let mut client = HttpClient::from_fd(predecessor);
                 let handed = async {
@@ -1818,19 +1847,19 @@ cfg_select! {
                 let handed = match handed {
                     Ok(handed) => handed,
                     Err(error) => {
-                        ::wasm_direct_core::tracing::warn!(
+                        let line = format!(
                             "failed to take the drives of the controller \
                              before this one: {error}"
                         );
+                        let _ = self.log.send(line).await;
                         return;
                     }
                 };
                 for (drive, root, fd, state) in handed {
                     if let Err(error) = self.adopt(drive, root, fd, state).await
                     {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to adopt a drive: {error}"
-                        );
+                        let line = format!("failed to adopt a drive: {error}");
+                        let _ = self.log.send(line).await;
                     }
                 }
             }
@@ -1888,9 +1917,8 @@ cfg_select! {
                         queue.send(Some(Order::Drive(fuse, target, rx))).await
                     };
                     if let Err(error) = adopted.await {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to adopt a drive: {error}"
-                        );
+                        let line = format!("failed to adopt a drive: {error}");
+                        let _ = queue.send(Some(Order::Fault(line))).await;
                     }
                 });
                 Ok(())
@@ -1900,24 +1928,22 @@ cfg_select! {
             // 끊기지 않게 하는 것을 포함한다."
             /// Clears the flags of `fd`, the /dev/fuse descriptor of a drive,
             /// through fcntl(2) of the os item, so the release that follows
-            /// inherits it at its start; a failure writes one warning line
-            /// and the drive serves on.
+            /// inherits it at its start; a failure answers its error, and the
+            /// drive serves on.
             #[cfg(feature = "update")]
-            fn inherit(fd: RawFd) {
+            fn inherit(fd: RawFd) -> Result<()> {
                 // SAFETY: `fd` names a descriptor its drive holds open.
                 if unsafe { crate::os::linux::fcntl(fd, consts::F_SETFD, 0) }
                     != 0
                 {
-                    let error = Error::last_os_error();
-                    ::wasm_direct_core::tracing::warn!(
-                        "failed to hand the drive on: {error}"
-                    );
+                    return Err(Error::last_os_error());
                 }
+                Ok(())
             }
 
             /// Runs `fuse`, the drive at `target`, beside the read of `rx`,
             /// the receiving end of its stop pipe, on a worker of the owner
-            /// of its own; its end goes to tracing.
+            /// of its own; a fault of its end goes to the owner as one line.
             fn spawn(
                 &self,
                 fuse: Fuse,
@@ -1928,9 +1954,8 @@ cfg_select! {
                 runtime::spawn_local(async move {
                     let driven = Self::pool(fuse, target, rx, queue).await;
                     if let Err(error) = driven {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to end a drive: {error}"
-                        );
+                        let line = format!("failed to end a drive: {error}");
+                        let _ = queue.send(Some(Order::Fault(line))).await;
                     }
                 });
             }
@@ -2398,8 +2423,6 @@ cfg_select! {
         }
     }
     windows => {
-        use alloc::format;
-
         use serde::Deserialize;
         use wasm_direct_capacity::volume::Volume;
         use wasm_direct_console::mount_state::MountState;
@@ -2511,7 +2534,8 @@ cfg_select! {
 
             /// Runs the drive `asked` at the letter `letter` beside the read
             /// of `rx`, the receiving end of its stop pipe, in a work of the
-            /// owner of its own; its end goes to tracing.
+            /// owner of its own; a fault of its end goes to the owner as one
+            /// line.
             fn spawn(
                 &self,
                 asked: Asked,
@@ -2522,9 +2546,8 @@ cfg_select! {
                 runtime::spawn_local(async move {
                     let driven = Self::drive(asked, letter, rx, queue).await;
                     if let Err(error) = driven {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to end a drive: {error}"
-                        );
+                        let line = format!("failed to end a drive: {error}");
+                        let _ = queue.send(Some(Order::Fault(line))).await;
                     }
                 });
             }
@@ -2820,7 +2843,7 @@ cfg_select! {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
     use core::net::SocketAddr;
 
     use wasm_direct_core::{
@@ -2978,8 +3001,12 @@ mod cases {
         let runtime = builder.build_local().unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], 17_326));
         runtime.block_on(async {
-            assert!(Mount::open(&off).await.unwrap().is_none());
-            let mount = Mount::open(&on).await.unwrap().unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            assert!(
+                Mount::open(&off, log.tx.detach()).await.unwrap().is_none()
+            );
+            let mount =
+                Mount::open(&on, log.tx.detach()).await.unwrap().unwrap();
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             let router = StaticHttpRouter::<&str>::default();
             let mut server = HttpServer::bind_with_router(address, 8, router)
@@ -3052,7 +3079,9 @@ mod cases {
             .try_get_matches_from([ID, "--mount"])
             .unwrap();
         runtime.block_on(async {
-            let mount = Mount::open(&on).await.unwrap().unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let mount =
+                Mount::open(&on, log.tx.detach()).await.unwrap().unwrap();
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             let router = StaticHttpRouter::<&str>::default();
             let mut server = HttpServer::bind_with_router(address, 8, router)
@@ -3127,7 +3156,7 @@ mod cases {
 
     cfg_select! {
         target_os = "linux" => {
-            use alloc::{format, string::String};
+            use alloc::format;
 
             use wasm_direct_console::{
                 mount::Mount as Drive, mount_state::MountState,
@@ -3176,7 +3205,7 @@ mod cases {
                         status.unwrap()
                     };
                     let before = probe().await;
-                    Mount::inherit(file.as_raw_fd());
+                    Mount::inherit(file.as_raw_fd()).unwrap();
                     let after = probe().await;
                     file.close().await.unwrap();
                     builtins::fs::unlink(&path).await.unwrap();
@@ -3214,7 +3243,11 @@ mod cases {
                             .await
                             .unwrap();
                     }
-                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+                    let mount = Mount::open(&on, log.tx.detach())
+                        .await
+                        .unwrap()
+                        .unwrap();
                     let rooted: TypedPipe2<Result<()>> =
                         pipe::pipe2(1).await.unwrap();
                     let router = StaticHttpRouter::<&str>::default();
@@ -3342,8 +3375,15 @@ mod cases {
                             .await
                             .unwrap();
                     }
-                    let mount = Mount::open(&on).await.unwrap().unwrap();
-                    let taker = Mount::open(&on).await.unwrap().unwrap();
+                    let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+                    let mount = Mount::open(&on, log.tx.detach())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let taker = Mount::open(&on, log.tx.detach())
+                        .await
+                        .unwrap()
+                        .unwrap();
                     let rooted: TypedPipe2<Result<()>> =
                         pipe::pipe2(1).await.unwrap();
                     let router = StaticHttpRouter::<&str>::default();
@@ -3592,7 +3632,11 @@ mod cases {
                     .try_get_matches_from([ID, "--mount"])
                     .unwrap();
                 runtime.block_on(async {
-                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+                    let mount = Mount::open(&on, log.tx.detach())
+                        .await
+                        .unwrap()
+                        .unwrap();
                     let root: TypedPipe2<Result<()>> =
                         pipe::pipe2(1).await.unwrap();
                     let router = StaticHttpRouter::<&str>::default();
@@ -3858,7 +3902,11 @@ mod cases {
                     let file = File::create(&path, false).await.unwrap();
                     file.write_to(0, b"pond").await.unwrap();
                     file.close().await.unwrap();
-                    let mount = Mount::open(&on).await.unwrap().unwrap();
+                    let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+                    let mount = Mount::open(&on, log.tx.detach())
+                        .await
+                        .unwrap()
+                        .unwrap();
                     let root: TypedPipe2<Result<()>> =
                         pipe::pipe2(1).await.unwrap();
                     let router = StaticHttpRouter::<&str>::default();

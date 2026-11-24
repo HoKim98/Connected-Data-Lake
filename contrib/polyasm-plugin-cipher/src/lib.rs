@@ -133,7 +133,9 @@ cipher! {
     /// step of [`CRC32_SLICES`] for each sixteen bytes, the twelve words of
     /// the last twelve bytes of a block taken one block ahead, so the state
     /// passes through the four words of its first four bytes alone, then one
-    /// step of [`CRC32`] for each byte past them in its order, the inversions
+    /// step of the first eight tables of [`CRC32_SLICES`] for eight bytes
+    /// past them, then one step of [`CRC32`] for each byte past those in
+    /// its order, the inversions
     /// of the first and of the last state left to the caller.
     Crc32 = fn crc32(crc: u32, bytes: &[u8]) -> u32 {
         let word = |k: usize, at: usize| CRC32_SLICES[k][at];
@@ -160,6 +162,13 @@ cipher! {
             }
             None => crc,
         };
+        let (eights, rest) = rest.as_chunks::<8>();
+        let crc = eights.iter().fold(crc, |crc, eight| {
+            let [a, b, c, d, e, f, g, h] = *eight;
+            let [w, x, y, z] = (crc ^ u32::from_le_bytes([a, b, c, d])).to_le_bytes();
+            let bytes = [w, x, y, z, e, f, g, h].map(usize::from);
+            (0..8).fold(0, |sum, k| sum ^ word(7 - k, bytes[k]))
+        });
         rest.iter().fold(crc, |crc, &byte| {
             let [low, ..] = crc.to_le_bytes();
             CRC32[usize::from(low ^ byte)] ^ (crc >> 8)

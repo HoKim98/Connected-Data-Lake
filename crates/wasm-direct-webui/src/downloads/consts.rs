@@ -7,6 +7,10 @@ pub(super) const BLOB: &str = ".blob";
 /// release deployment.
 pub(super) const BLOBS: &str = "/downloads/blobs/";
 
+/// The suffix of the name of a JSON document of the releases (RFC 8259
+/// clause 11), such as `manifest.json` and `controller-windows.json`.
+pub(super) const DOCUMENT: &str = ".json";
+
 /// The header that names the target of a redirection (RFC 9110 clause
 /// 10.2.2).
 pub(super) const LOCATION: &str = "location";

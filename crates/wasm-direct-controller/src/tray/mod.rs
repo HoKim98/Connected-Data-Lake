@@ -57,15 +57,17 @@ use self::consts::{
 /// window, and "Stop" hands the root owner `Ok(())`, the stop of the
 /// controller.
 pub struct Tray {
+    log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Option<()>>,
     system: String,
 }
 
 /// What the tray owner takes on its worker: the sending end of the root
-/// owner, the system directory of Windows, and the reply pipes of its
-/// window and of its end.
+/// owner, that of the log owner, the system directory of Windows, and the
+/// reply pipes of its window and of its end.
 struct Owned {
     root: TypedTx<Result<()>, RawFd>,
+    log: TypedTx<String, RawFd>,
     system: String,
     windows: TypedTx<Result<usize>>,
     ends: TypedTx<Result<()>>,
@@ -86,15 +88,19 @@ impl Tray {
     }
 
     /// Opens the pipe of the tray owner through one eDMA work when the
-    /// switch stands in `switches`, else answers `None`.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// switch stands in `switches`, its fault lines going to the log owner
+    /// through `log`, else answers `None`.
+    pub async fn open(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
         let system = switches.get_one::<String>(SYSTEM_ID);
         let system = String::from(system.map_or(SYSTEM, String::as_str));
         let queue = pipe::pipe2(QUEUE).await?;
-        Ok(Some(Self { queue, system }))
+        Ok(Some(Self { log, queue, system }))
     }
 
     /// The stop of the tray owner, for the end of the controller through
@@ -127,6 +133,7 @@ impl Tray {
         let ends = pipe::pipe2(REPLIES).await?;
         let owned = Owned {
             root,
+            log: self.log.detach(),
             system: self.system.clone(),
             windows: windows.tx,
             ends: ends.tx,
@@ -189,16 +196,20 @@ impl Tray {
     async fn own(args: ThreadArgs<Owned>) -> Result<()> {
         let Owned {
             root,
+            log,
             system,
             windows,
             ends,
         } = args.signal.next().await?;
-        let icon = Self::icon().await.unwrap_or_else(|error| {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to read the icon of the tray: {error}"
-            );
-            null_mut()
-        });
+        let icon = match Self::icon().await {
+            Ok(icon) => icon,
+            Err(error) => {
+                let line =
+                    format!("failed to read the icon of the tray: {error}");
+                let _ = log.send(line).await;
+                null_mut()
+            }
+        };
         let name = wide(NAME);
         let class = WindowClass {
             style: 0,
@@ -234,7 +245,9 @@ impl Tray {
         } else {
             let sent = windows.send(Ok(window.expose_provenance())).await;
             match sent {
-                Ok(()) => Self::serve_window(window, icon, &system, root).await,
+                Ok(()) => {
+                    Self::serve_window(window, icon, &system, &log, root).await
+                }
                 Err(error) => Err(error),
             }
         };
@@ -258,6 +271,7 @@ impl Tray {
         window: *mut c_void,
         icon: *mut c_void,
         system: &str,
+        log: &TypedTx<String, RawFd>,
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
         let mut tip = [0; 64];
@@ -320,9 +334,9 @@ impl Tray {
             match usize::try_from(chosen) {
                 Ok(OPEN) => {
                     if let Err(error) = Self::console(system).await {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to open the console: {error}"
-                        );
+                        let line =
+                            format!("failed to open the console: {error}");
+                        let _ = log.send(line).await;
                     }
                 }
                 Ok(ABOUT) => unsafe {
@@ -408,6 +422,8 @@ fn wide(text: &str) -> Vec<u16> {
 
 #[cfg(test)]
 mod cases {
+    use alloc::string::String;
+
     use wasm_direct_core::{
         RuntimeBuilder, builtins::pipe, clap::Command, default::TryDefault,
         futures::future::join, pipe::TypedPipe2, result::Result,
@@ -426,8 +442,10 @@ mod cases {
             let command = Tray::switch(Command::new(ID));
             let switches = command.get_matches_from([ID, "--tray"]);
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
             for _ in 0..2 {
-                let tray = Tray::open(&switches).await.unwrap().unwrap();
+                let tray = Tray::open(&switches, log.tx.detach());
+                let tray = tray.await.unwrap().unwrap();
                 let stop = tray.stop();
                 let (ended, stopped) =
                     join(tray.run(root.tx.detach()), stop).await;
@@ -437,6 +455,8 @@ mod cases {
             root.tx.close().await.unwrap();
             assert!(root.rx.next().await.is_err());
             root.rx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 }

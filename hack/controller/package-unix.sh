@@ -307,11 +307,20 @@ EOF
         [ "$CDL_EXECUTABLE" = 'Library/Application Support/Data Pond/bin/wasm-direct-controller' ] \
             || fail 'The macOS executable must use the Data Pond application support directory.'
         CDL_MACOS_ASSETS=$CDL_DIRECTORY/../../deploy/controller/macos
-        mkdir -p "$CDL_ROOT/Library/LaunchDaemons" "$CDL_STAGE/scripts"
+        mkdir -p "$CDL_ROOT/Library/LaunchAgents" "$CDL_ROOT/Library/LaunchDaemons" "$CDL_STAGE/scripts"
         sed "s/@IDENTIFIER@/$CDL_MACOS_IDENTIFIER/g" \
             "$CDL_MACOS_ASSETS/launchd.plist" \
             > "$CDL_ROOT/Library/LaunchDaemons/DataPond.plist"
         chmod 644 "$CDL_ROOT/Library/LaunchDaemons/DataPond.plist"
+        # 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+        sed "s/@IDENTIFIER@/$CDL_MACOS_IDENTIFIER/g" \
+            "$CDL_MACOS_ASSETS/launchagent.plist" \
+            > "$CDL_ROOT/Library/LaunchAgents/DataPond.plist"
+        chmod 644 "$CDL_ROOT/Library/LaunchAgents/DataPond.plist"
+        sed "s/@IDENTIFIER@/$CDL_MACOS_IDENTIFIER/g" \
+            "$CDL_MACOS_ASSETS/takeover.plist" \
+            > "$CDL_ROOT/Library/LaunchDaemons/DataPondTakeover.plist"
+        chmod 644 "$CDL_ROOT/Library/LaunchDaemons/DataPondTakeover.plist"
         install -m 755 "$CDL_DIRECTORY/macos/postinstall" "$CDL_STAGE/scripts/postinstall"
         mkdir -p "$CDL_STAGE/packages"
         pkgbuild --root "$CDL_ROOT" --identifier "$CDL_MACOS_IDENTIFIER" \

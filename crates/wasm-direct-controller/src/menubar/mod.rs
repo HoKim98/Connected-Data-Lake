@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
 use core::{
     convert::identity,
     ffi::{CStr, c_void},
@@ -65,6 +65,7 @@ struct Pair {
 /// the stop of the controller.
 pub struct MenuBar {
     icon: Option<Vec<u8>>,
+    log: TypedTx<String, RawFd>,
 }
 
 impl MenuBar {
@@ -78,17 +79,25 @@ impl MenuBar {
 
     /// Reads the icon beside the executable through one eDMA read when the
     /// switch stands in `switches`, else answers `None`; an icon that stays
-    /// unread leaves the name of the controller in its place.
-    pub async fn open(switches: &ArgMatches) -> Result<Option<Self>> {
+    /// unread leaves the name of the controller in its place, its fault
+    /// lines going to the log owner through `log`.
+    pub async fn open(
+        switches: &ArgMatches,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
-        let icon = Self::icon().await.inspect_err(|error| {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to read the icon of the menu bar: {error}"
-            );
-        });
-        Ok(Some(Self { icon: icon.ok() }))
+        let icon = match Self::icon().await {
+            Ok(icon) => Some(icon),
+            Err(error) => {
+                let line =
+                    format!("failed to read the icon of the menu bar: {error}");
+                let _ = log.send(line).await;
+                None
+            }
+        };
+        Ok(Some(Self { icon, log }))
     }
 
     /// The stop of the menu bar from any thread, for the end of the
@@ -180,9 +189,9 @@ impl MenuBar {
                 Some(END) => break Ok(()),
                 Some(OPEN) => {
                     if let Err(error) = Self::console(&mut openers).await {
-                        ::wasm_direct_core::tracing::warn!(
-                            "failed to open the console: {error}"
-                        );
+                        let line =
+                            format!("failed to open the console: {error}");
+                        let _ = self.log.send(line).await;
                     }
                 }
                 Some(ABOUT) => {
@@ -412,8 +421,11 @@ fn about(application: Id) -> i64 {
 
 #[cfg(test)]
 mod cases {
+    use alloc::string::String;
+
     use wasm_direct_core::{
-        RuntimeBuilder, clap::Command, default::TryDefault,
+        RuntimeBuilder, builtins::pipe, clap::Command, default::TryDefault,
+        pipe::TypedPipe2,
     };
 
     use super::{MenuBar, consts::ID, image, string, target};
@@ -428,12 +440,18 @@ mod cases {
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
             let command = MenuBar::switch(Command::new(ID));
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
             let off = command.clone().get_matches_from([ID]);
-            assert!(MenuBar::open(&off).await.unwrap().is_none());
+            let absent = MenuBar::open(&off, log.tx.detach()).await;
+            assert!(absent.unwrap().is_none());
             let on = command.get_matches_from([ID, "--tray"]);
-            let bar = MenuBar::open(&on).await.unwrap().unwrap();
+            let bar = MenuBar::open(&on, log.tx.detach()).await;
+            let bar = bar.unwrap().unwrap();
             let icon = bar.icon.as_deref();
             assert!(icon.is_none_or(|icon| !image(icon).is_null()));
+            drop(bar);
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         });
         assert!(!string("Data Pond").is_null());
         assert!(image(b"out of form").is_null());

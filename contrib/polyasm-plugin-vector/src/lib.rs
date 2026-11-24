@@ -470,12 +470,8 @@ macro_rules! vector {
     };
     (@summed ($t:ty) $name:ident) => {
         /// Answers `start` plus, wrapping, the element of `from` each index
-        /// of `indices` names: the first index ahead of the rest, so a gather
-        /// of one index runs no loop, then, for a rest of a count in
-        /// [`consts::GATHERED`], the runs of sixteen indices through
-        /// [`__u32x16_gather`] into sixteen lanes of sums in a function of
-        /// its own, so the gather of fewer indices holds its registers alone,
-        /// then the indices past them four a step in two chains.
+        /// of `indices` names: one index at once, every longer gather from the
+        /// first index eight a step, then four a step, in two chains.
         #[::core::polyasm::extension(vector, $name)]
         pub extern "polyasm" fn ${concat(__, $name)}(
             start: $t,
@@ -490,38 +486,15 @@ macro_rules! vector {
             if rest.is_empty() {
                 return sum;
             }
-            if consts::GATHERED.contains(&rest.len()) {
-                return ${concat($name, _runs)}(sum, from, rest);
+            let (eights, rest) = indices.as_chunks::<8>();
+            let [mut low, mut high] = [start, 0];
+            for &[q, r, s, t, w, x, y, z] in eights {
+                low = low.wrapping_add(from[at(q)]).wrapping_add(from[at(r)]);
+                high = high.wrapping_add(from[at(s)]).wrapping_add(from[at(t)]);
+                low = low.wrapping_add(from[at(w)]).wrapping_add(from[at(x)]);
+                high = high.wrapping_add(from[at(y)]).wrapping_add(from[at(z)]);
             }
-            ${concat($name, _quads)}(sum, from, rest)
-        }
-
-        /// Answers `sum` plus, wrapping, the element of `from` each index of
-        /// `rest` names: the runs of sixteen indices through
-        /// [`__u32x16_gather`] into sixteen lanes of sums, then the indices
-        /// past them four a step in two chains.
-        #[inline(never)]
-        fn ${concat($name, _runs)}(sum: $t, from: &[$t], rest: &[u32]) -> $t {
-            let (runs, last) = rest.as_chunks::<16>();
-            let mut lanes: I32x16 = [0; 16];
-            for run in runs {
-                let found = self::__u32x16_gather(from, run);
-                let found = found.map(u32::cast_signed);
-                lanes = self::__i32x16_add(lanes, found);
-            }
-            let each = |sum: $t, &lane: &i32| {
-                sum.wrapping_add(lane.cast_unsigned())
-            };
-            ${concat($name, _quads)}(lanes.iter().fold(sum, each), from, last)
-        }
-
-        /// Answers `sum` plus, wrapping, the element of `from` each index of
-        /// `rest` names, four a step in two chains.
-        #[inline(always)]
-        fn ${concat($name, _quads)}(sum: $t, from: &[$t], rest: &[u32]) -> $t {
-            let at = |index: u32| usize::try_from(index).unwrap_or(usize::MAX);
             let (quads, last) = rest.as_chunks::<4>();
-            let [mut low, mut high] = [sum, 0];
             for &[w, x, y, z] in quads {
                 low = low.wrapping_add(from[at(w)]).wrapping_add(from[at(x)]);
                 high = high.wrapping_add(from[at(y)]).wrapping_add(from[at(z)]);

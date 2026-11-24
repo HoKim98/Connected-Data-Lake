@@ -13,19 +13,39 @@ case "$CDL_IDENTIFIER" in
     ''|.*|*[!a-zA-Z0-9.-]*) printf '%s\n' 'Invalid launch daemon identifier.' >&2; exit 1 ;;
 esac
 /bin/launchctl enable "system/$CDL_IDENTIFIER"
-if ! /bin/launchctl print "system/$CDL_IDENTIFIER" >/dev/null 2>&1; then
-    /bin/launchctl bootstrap system "$CDL_PLIST"
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+# A controller that answers outside the launch daemon holds the menu bar of a
+# session, and the launch daemon of this package hands its release into that
+# session itself once it takes the stop of that controller.
+CDL_HELD=0
+if ! /bin/launchctl print "system/$CDL_IDENTIFIER" 2>/dev/null | /usr/bin/grep -q '^[[:space:]]*pid = ' &&
+    /usr/bin/curl -fsS -m 5 -o /dev/null http://127.0.0.1:17832/v1/info 2>/dev/null; then
+    CDL_HELD=1
 fi
 # 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이 일절 없어야 한다."
-# A loaded job whose resident ended starts again, so the one install command
-# always completes with the controller running.
-/bin/launchctl print "system/$CDL_IDENTIFIER" | /usr/bin/grep -q 'state = running' ||
-    /bin/launchctl kickstart "system/$CDL_IDENTIFIER"
+# A loaded job of an earlier release leaves with the arguments launchd holds
+# for it, and the bootstrap loads the launch daemon of this package, so the
+# one install command always completes with this release running.
+/bin/launchctl bootout "system/$CDL_IDENTIFIER" 2>/dev/null || :
+/bin/launchctl bootstrap system "$CDL_PLIST"
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+# The takeover daemon holds the socket through which the controller of an
+# ended session asks launchd for the launch daemon of this package.
+/bin/launchctl bootout "system/$CDL_IDENTIFIER.takeover" 2>/dev/null || :
+/bin/launchctl bootstrap system /Library/LaunchDaemons/DataPondTakeover.plist
 CDL_CONSOLE_USER=$(/usr/bin/stat -f %u /dev/console)
 /usr/bin/security verify-cert -q -L -p codeSign -c "$CDL_ROOT/bin/code-signing.pem" ||
     /bin/launchctl asuser "$CDL_CONSOLE_USER" /usr/bin/security add-trusted-cert -d \
         -r trustRoot -p codeSign -k /Library/Keychains/System.keychain \
         "$CDL_ROOT/bin/code-signing.pem"
+# 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+# The launch agent hands the controller into the session of the signed-in
+# console user at once, and launchd loads it into each later login.
+if [ "$CDL_CONSOLE_USER" != 0 ]; then
+    /bin/launchctl bootout "gui/$CDL_CONSOLE_USER/$CDL_IDENTIFIER.session" 2>/dev/null || :
+    [ "$CDL_HELD" = 1 ] ||
+        /bin/launchctl bootstrap "gui/$CDL_CONSOLE_USER" /Library/LaunchAgents/DataPond.plist
+fi
 # 교시: "컨트롤러 설치, 설치 마법사 등 대체불가능한 작업은 화면 사용을 허가한다."
 # The privacy pane opens on the screen of the signed-in console user; a Mac at
 # its login window completes the package with the controller running.

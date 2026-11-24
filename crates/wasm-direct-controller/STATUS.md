@@ -9,11 +9,11 @@
 | A06 | Full-width lists, welcome layout, and installation-page alignment | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A07 | Filesystem root page uses the ordinary directory presentation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A08 | Background process launch | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A09 | One Windows resident and the ordered English native tray | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A09 | One Windows resident and the ordered English native tray | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A10 | Immediate controller shutdown | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A11 | Existing Windows local HTTP service and two native display streams | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A12 | Immediate Windows pointer, keyboard, native windows, and desktop actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A13 | Stable resource UUID and display-alias separation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A14 | Automatic resource enumeration, registration, and refresh | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A15 | Windows FS-over-WebSocket native filesystem mount driver | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | A16 | Windows NVMe-over-WebSocket initiator integration | ☐ 구현금지 | 관계없음 | 관계없음 | - | - |
@@ -22,8 +22,8 @@
 | A19 | Local HTTP resource backend and stateless console boundary | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A20 | Direct resource connection and VPN hole punching | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A21 | Controller transport selection and low-volume relay rendezvous | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A22 | latest-tag image publication and prior-image cleanup | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| A23 | static/public assets in a separate SCRATCH image volume | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| A22 | latest-tag image publication and prior-image cleanup | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
+| A23 | static/public assets in a separate SCRATCH image volume | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A24 | Controller migration cleanup | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A25 | Linux FS mount and gvfs or runtime-directory presentation | 관계없음 | ☐ 부재 | 관계없음 | - | - |
 | A26 | Linux NVMe mount and cross-controller native interaction | 관계없음 | ☐ 부재 | 관계없음 | - | - |
@@ -36,10 +36,10 @@
 | A33 | VSCode-native console shell, commands, counts, panels, and actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A34 | VSCode controller detection, consent, and unified installation command | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | A35 | Local Windows control | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| A36 | x86_64 and aarch64 native packages and controllers | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A36 | x86_64 and aarch64 native packages and controllers | ☐ 부재 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B02 | Installation introduction | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B03 | OS detection and symbols | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| B04 | Transparent application and tray icons | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B04 | Transparent application and tray icons | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B05 | Filesystem Open and Mount actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B06 | Installation command presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B07 | Clap environment and CLI configuration | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -47,12 +47,12 @@
 | B09 | Source formatting and teaching comments | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B10 | Controller implementation and packaging toolchain | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B11 | Native package installation and update entrypoints | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B12 | PolyASM crate and image mapping | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| B12 | PolyASM crate and image mapping | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B13 | Named package downloads and redirects | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B14 | JSON configuration and retention settings | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B15 | Diagnostic log lifecycle and rotation | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B16 | Update DLL and temporary-file lifecycle | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| B17 | Windows tray icon and menu actions | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| B17 | Windows tray icon and menu actions | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B18 | Background desktop, mount and update operations | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B19 | Subsystem task and queue ownership | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B20 | Subsystem feature and runtime selection | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -61,21 +61,21 @@
 | B23 | Connection-preserving DLL handoff | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B24 | Connection-preserving resident rollout | ☐ 부재 | 관계없음 | 관계없음 | - | - |
 | B25 | Release discovery and update polling | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B26 | Windows WinGet installation | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| B27 | Windows package removal | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| B28 | Linux distribution packages | 관계없음 | ☐ 부재 | 관계없음 | - | - |
-| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☐ 부재 | - | - |
-| B30 | Platform package installer | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B31 | Ubuntu controller container | 관계없음 | ☐ 부재 | 관계없음 | - | - |
-| B32 | Platform installation guidance | 관계없음 | ☐ 부재 | ☐ 부재 | - | - |
+| B26 | Windows WinGet installation | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
+| B27 | Windows package removal | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
+| B28 | Linux distribution packages | 관계없음 | ☑ 실행가능 | 관계없음 | - | - |
+| B29 | macOS Homebrew package | 관계없음 | 관계없음 | ☑ 실행가능 | - | - |
+| B30 | Platform package installer | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| B31 | Ubuntu controller container | 관계없음 | ☑ 실행가능 | 관계없음 | - | - |
+| B32 | Platform installation guidance | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B33 | Package migration cleanup | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B34 | Public asset and installer image volumes | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| B34 | Public asset and installer image volumes | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B35 | Package signing | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | B36 | Dashboard control and response time | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | B37 | Multiple-node controller interaction: native VM desktop, VPN and file exchange | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| B38 | macOS and plank dashboard layout | 관계없음 | ☐ 부재 | ☐ 부재 | - | - |
+| B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B39 | Modec and channel integration | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
-| B40 | Clippy-clean configuration and ledger owners | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| B40 | Clippy-clean configuration and ledger owners | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B41 | Container desktop environments (DGX Spark 37) | 관계없음 | ☐ 부재 | 관계없음 | - | - |
 | B42 | One account cluster across every OS | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | D01 | Working release/catalog consistency | ☐ 부재 | 관계없음 | 관계없음 | - | - |

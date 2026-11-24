@@ -249,15 +249,18 @@ impl Desktop {
                         leave(&mut viewers).await;
                     }
                 }
-                Order::Count(answer) => count(answer, &viewers).await,
+                Order::Count(answer) => {
+                    count(answer, &viewers, &self.log).await;
+                }
             }
             if viewers.len() != before
                 && let Some(changed) = &changed
                 && let Err(error) = changed().await
             {
-                ::wasm_direct_core::tracing::warn!(
+                let line = format!(
                     "failed to hand the change of the viewers: {error}"
                 );
+                let _ = self.log.send(line).await;
             }
         };
         leave(&mut viewers).await;
@@ -266,7 +269,7 @@ impl Desktop {
             match self.queue.rx.next().await {
                 Ok(Some(Order::Ended)) => release(&mut capture).await,
                 Ok(Some(Order::Count(answer))) => {
-                    count(answer, &viewers).await;
+                    count(answer, &viewers, &self.log).await;
                 }
                 _ => {}
             }
@@ -860,16 +863,16 @@ async fn release(capture: &mut Option<(u64, bool)>) {
 }
 
 /// Answers the asker on `answer` with the number of `viewers`, the remote
-/// desktop sessions the owner serves.
+/// desktop sessions the owner serves; a fault leaves one line on `log`.
 async fn count(
     answer: TypedTx<u32, RawFd>,
     viewers: &[(RawFd, TypedTx<Vec<u8>>)],
+    log: &TypedTx<String, RawFd>,
 ) {
     let sessions = u32::try_from(viewers.len()).unwrap_or(u32::MAX);
     if let Err(error) = answer.send(sessions).await {
-        ::wasm_direct_core::tracing::warn!(
-            "failed to answer the sessions: {error}"
-        );
+        let line = format!("failed to answer the sessions: {error}");
+        let _ = log.send(line).await;
     }
 }
 
@@ -1015,9 +1018,10 @@ mod cases {
             let log: TypedPipe2<String> = pipe::pipe2(QUEUE).await.unwrap();
             let opened = Desktop::open(&on, log.tx.detach()).await;
             let desktop = opened.unwrap().unwrap();
-            let mut remote = Http::listen(REMOTE).await.unwrap();
+            let mut remote =
+                Http::listen(REMOTE, log.tx.detach()).await.unwrap();
             desktop.register(&mut remote);
-            let mut local = Http::listen(LOCAL).await.unwrap();
+            let mut local = Http::listen(LOCAL, log.tx.detach()).await.unwrap();
             Desktop::reach(&mut local, |key| match key {
                 ABSENT => None,
                 SILENT => Some(STILL),
@@ -1078,7 +1082,8 @@ mod cases {
                 authority: None,
                 log: log.tx.detach(),
             };
-            let mut http = Http::listen(VIEWERS).await.unwrap();
+            let mut http =
+                Http::listen(VIEWERS, log.tx.detach()).await.unwrap();
             desktop.register(&mut http);
             let stop = http.stop();
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();

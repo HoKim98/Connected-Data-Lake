@@ -229,8 +229,13 @@ pub(crate) struct AddPackageOptions {
     /// IUnknown.
     pub(crate) unknown: Unknown,
     /// The three functions of IInspectable and DependencyPackageUris through
-    /// AllowUnsigned.
-    _functions: [usize; 30],
+    /// ForceTargetAppShutdown.
+    _functions: [usize; 18],
+    /// Ends the running processes of the package the deployment updates.
+    pub(crate) set_force_target_shutdown:
+        unsafe extern "system" fn(*mut c_void, bool) -> i32,
+    /// ForceUpdateFromAnyVersion through AllowUnsigned.
+    _options: [usize; 11],
     /// Allows a package without a signature.
     pub(crate) set_allow_unsigned:
         unsafe extern "system" fn(*mut c_void, bool) -> i32,

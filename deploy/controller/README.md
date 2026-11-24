@@ -34,7 +34,8 @@ matching Ubuntu libraries and ELF dependency metadata for package assembly.
 [Native packaging](../../hack/controller/package-unix.sh) produces the selected
 distribution format or a macOS Installer package from a complete local payload.
 The macOS package contains the native controller, configuration template and
-launchd job. The unsigned package and its Homebrew cask are generated together.
+launchd job with the launch agent that hands the controller into the session of
+each login. The unsigned package and its Homebrew cask are generated together.
 Homebrew installs GStreamer and its official dependencies, installs the package,
 and owns package removal. The installation hook starts the existing launchd job
 and preserves a resident configuration across package replacement.

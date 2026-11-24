@@ -21,8 +21,8 @@ use crate::os::macos::{connect, getsockopt, ioctl, socket};
 
 use self::consts::{
     ADD_ADDRESS, ADDRESS_AT, ADDRESSES, ADDRESSES_AT, ALIAS, ANY, BITS,
-    CONTROL, CONTROL_ADDRESS, CONTROL_LENGTH, CONTROL_NAME, DATAGRAM,
-    DESTINATION_AT, FLAGS_AT, GET_FLAGS, GET_INFO, HEAD, ID_AT, INET,
+    CLOSE_ON_EXEC, CONTROL, CONTROL_ADDRESS, CONTROL_LENGTH, CONTROL_NAME,
+    DATAGRAM, DESTINATION_AT, FLAGS_AT, GET_FLAGS, GET_INFO, HEAD, ID_AT, INET,
     INET_FAMILY, INET_HEAD, INET_LENGTH, INET6_HEAD, INFO, INFO_NAME_AT,
     INTERFACE_NAME, IP_AT, MASK_AT, MESSAGE, MESSAGE_HEAD, MESSAGE_LENGTH,
     NAME, NAME_LENGTH, NONBLOCK, NONBLOCKING, PACKET, PREFIX, RAW, REQUEST,
@@ -150,10 +150,11 @@ impl Tun {
         self.control.close().await
     }
 
-    /// Connects the kernel control socket `fd` to the utun control at
-    /// `unit`, names the interface it made and makes its reads answer
-    /// `EAGAIN`.
+    /// Marks the kernel control socket `fd` to close at each exec, connects
+    /// it to the utun control at `unit`, names the interface it made and
+    /// makes its reads answer `EAGAIN`.
     fn attach(fd: RawFd, unit: u32) -> Result<String> {
+        Self::control(fd, CLOSE_ON_EXEC, &mut [])?;
         let mut info = [0; INFO];
         info[INFO_NAME_AT..INFO_NAME_AT + CONTROL_NAME.len()]
             .copy_from_slice(CONTROL_NAME);

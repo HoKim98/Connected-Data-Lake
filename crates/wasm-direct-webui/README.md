@@ -26,7 +26,7 @@ for its page, `/downloads/` with the `Catalog` of its release store,
 | ----------- | ----------- | ------------------------------------------------------------------------------------------------- |
 | `blobs`     | `Blobs`     | The blobs of a release store: each answers its contents under the name of its download             |
 | `catalog`   | `Catalog`   | The catalog of a release store: `/downloads/` answers the JSON array of its download names         |
-| `downloads` | `Downloads` | The downloads of a release store: `/downloads/<name>` answers `307` to the blob of its contents    |
+| `downloads` | `Downloads` | The downloads of a release store: a package answers `307` to its blob, a JSON document `200`       |
 | `site`      | `Site`      | The site of a deployment: `/` answers the page or the installation script, every other path its file |
 | `winget`    | `Winget`    | The WinGet REST source of a release store: information, search and manifest from its manifest row  |
 
@@ -38,7 +38,11 @@ file `downloads/<name>`, the SHA-256 of its contents in lowercase
 hexadecimal, read through `Stat::of` of wasm-direct-fs in one eDMA read of
 the row file, with zero bytes of the contents. The user keeps the name after
 `downloads/`, and the bytes come from the blob of the same contents. A name
-absent from the store answers `404`.
+absent from the store answers `404`. A JSON document of the releases
+(`manifest.json` and `controller-<platform>.json`, which the update owners
+of the installed controllers read) answers `200` with the contents carried
+in its row, and larger contents go from the object file of the key through
+one eDMA splice of `copy_from_file`, the form of `Blobs`.
 
 `Blobs::new(assets.releases)` serves the blobs of the same store.
 `/downloads/blobs/<sha256sum>.blob` answers `200` with
@@ -250,7 +254,8 @@ with their own ConfigMap and their own asset image.
   through an `HttpServer` and an `HttpClient` of wasm-direct-http on
   loopback, and removes the store through its Delete command. The download
   answers `307` to `/downloads/blobs/ba7816bf...20015ad.blob`, the SHA-256 of
-  `abc`, and an absent name answers `404`. The root sends only a single name
+  `abc`, `manifest.json` answers `200` with `[]`, and an absent name and an
+  absent document answer `404`. The root sends only a single name
   after `/downloads/` to `Downloads`, so `/downloads/blobs/<blob>` keeps the
   site and answers zero redirection to itself. A `.`, `..` or empty name
   meets the invalid input of `Name::new` of wasm-direct-fs and answers

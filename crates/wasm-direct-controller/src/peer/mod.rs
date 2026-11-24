@@ -89,7 +89,7 @@ impl Peer {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{format, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
     use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use wasm_direct_core::{
@@ -149,7 +149,9 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let mut remote = Http::listen(REMOTE).await.unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let mut remote =
+                Http::listen(REMOTE, log.tx.detach()).await.unwrap();
             remote.register("^/v1/case$", || {
                 Some(|handle: HttpHandle| async move {
                     let query = handle.query_str().unwrap_or_default();
@@ -157,7 +159,7 @@ mod cases {
                     Http::ok(handle).await?.body(body.into_bytes()).await
                 })
             });
-            let mut local = Http::listen(LOCAL).await.unwrap();
+            let mut local = Http::listen(LOCAL, log.tx.detach()).await.unwrap();
             Peer::reach(&mut local, |key| match key {
                 ABSENT => None,
                 SILENT => Some(STILL),
@@ -188,6 +190,8 @@ mod cases {
             root.rx.next().await.unwrap().unwrap();
             root.rx.close().await.unwrap();
             root.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
             let (reached, absent, silent, lacking) = asked.unwrap();
             assert_eq!(reached, (200, b"/v1/case path=/".to_vec()));
             assert_eq!(absent, 404);

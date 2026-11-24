@@ -2,6 +2,12 @@
 
 use core::time::Duration;
 
+/// The start of a comment of the hosts file (hosts(5)).
+pub(super) const COMMENT: u8 = b'#';
+
+/// The end of a line of the hosts file and of `resolv.conf`.
+pub(super) const LINE: u8 = b'\n';
+
 /// The port of a name server (RFC 1035, 4.2.1).
 pub(super) const PORT: u16 = 53;
 
@@ -22,13 +28,18 @@ cfg_select! {
         /// (`NO_ERROR` of winerror.h).
         pub(super) const FILLED: u32 = 0;
 
+        /// The static table of names of the machine, the hosts file in the
+        /// default `DataBasePath` of the TCP/IP parameters of Windows.
+        pub(super) const HOSTS: &str =
+            "C:\\Windows\\System32\\drivers\\etc\\hosts";
+
         /// The bytes of one word of the buffer, the alignment of its
         /// pointers.
         pub(super) const WORD: usize = 8;
     }
     _ => {
-        /// The end of a line of `resolv.conf`.
-        pub(super) const LINE: u8 = b'\n';
+        /// The static table of names of the machine (hosts(5)).
+        pub(super) const HOSTS: &str = "/etc/hosts";
 
         /// The keyword of a name server line (resolv.conf(5)).
         pub(super) const NAMESERVER: &str = "nameserver";
