@@ -14,6 +14,22 @@
 //! instruction gives them, as [`I8x16`] and [`U8x16`] do for the signed and the
 //! unsigned one; lane `k` holds the bits from `k` times the lane width on. A
 //! machine that accelerates this set spells an engine for every [`Name`].
+//!
+//! The vector unit of an RNGD card spells the binary32 slices of this set,
+//! each one TUC Start command (opcode 16) of the Vector form (unit mask 43)
+//! over one Main image, between DMA_W commands (opcode 22) whose direct
+//! descriptors carry the slices into slice SRAM and the result back, and the
+//! Wait command (opcode 17) on the Start, fetch conversion 0 and commit cast
+//! 0 (F32). `zip_f32` routes each pair of flits through the unit of its
+//! operation: the FMA unit (10) with AddF (1), SubF (2) or MulF (3), the
+//! Clip Add unit (16) for a sum of two runs, the Divider (15), and the Clip
+//! Max (17) and Clip Min (18) units; `map_f32` takes the FPU (11) with the
+//! code Sqrt (2) for the square root; and `reduce_f32` takes the reduce unit
+//! with FloatAdd (3) or FloatMax (4) over its one row. Expected: each lane
+//! operation bits equal to this body, and a fold equal within the rounding
+//! of the order of the reduce tree. The 128-bit and 512-bit lane functions
+//! and the binary64 slices keep this body on the host: one vector costs less
+//! there than one card call.
 
 #![expect(
     clippy::as_conversions,

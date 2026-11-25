@@ -2,7 +2,11 @@
 
 mod consts;
 
+#[cfg(target_os = "windows")]
+use alloc::boxed::Box;
 use alloc::{format, string::String, vec, vec::Vec};
+#[cfg(target_os = "windows")]
+use core::pin::Pin;
 use core::{
     future,
     net::{SocketAddr, SocketAddrV4},
@@ -40,14 +44,14 @@ use wasm_direct_http::{
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use wasm_direct_http::{HttpHandle, HttpResponse};
-#[cfg(target_os = "windows")]
-use wasm_direct_installer::deployment::Deployment;
 use wasm_direct_tls::{response::Response, trust::Trust};
 
 use crate::args::Args;
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use crate::http::Http;
 
+#[cfg(all(feature = "tray", target_os = "windows"))]
+use self::consts::ASSETS;
 #[cfg(unix)]
 use self::consts::EXECUTABLE_MODE;
 #[cfg(not(target_os = "linux"))]
@@ -69,7 +73,7 @@ use self::consts::{
     PAGE, PID_ENV, PID_ID, PROCESS, PROCESSES, TASKS,
 };
 #[cfg(target_os = "windows")]
-use self::consts::{END, FAMILY, INSTALLER, PACKAGE, PAGE};
+use self::consts::{END, PACKAGED, PAGE, RUN, SCHTASKS, STARTED};
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind of
 /// its program, the platform and the architecture it runs on, the SHA-256 of
@@ -129,6 +133,8 @@ pub struct Update {
     log: TypedTx<String, RawFd>,
     #[cfg(target_os = "linux")]
     notify: bool,
+    #[cfg(target_os = "windows")]
+    handing: Option<Pin<Box<dyn future::Future<Output = Result<()>>>>>,
     period: Duration,
     predecessor: Option<OwnedFd>,
     queue: TypedPipe2<Option<()>>,
@@ -180,7 +186,12 @@ impl Update {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
-        let arguments = Self::arguments(args, switches);
+        let arguments = cfg_select! {
+            all(feature = "tray", target_os = "windows") => {
+                Self::assets(Self::arguments(args, switches))?
+            }
+            _ => Self::arguments(args, switches),
+        };
         let directory = switches.get_one::<String>(DIRECTORY_ID);
         let directory = directory.map_or(DIRECTORY, String::as_str);
         let directory = PathBuf::try_from(directory)?;
@@ -198,6 +209,8 @@ impl Update {
         Ok(Some(Self {
             arguments,
             directory,
+            #[cfg(target_os = "windows")]
+            handing: None,
             log,
             #[cfg(target_os = "linux")]
             notify: switches.get_one::<String>(NOTIFY_ID).is_some(),
@@ -226,25 +239,79 @@ impl Update {
     /// end of that controller, which frees the one adapter of the network of
     /// the account that Windows admits per machine for the open of this
     /// controller; the wait lasts at most `END`, a fault or the end of that
-    /// wait writes one warning line, and `run` then hands over nothing.
+    /// wait writes one warning line, and the rest of that wait (`handing`)
+    /// goes on in `run`. Once that controller ended, `deployed` starts the
+    /// deployment of the package of this release, and a fault of it writes
+    /// one warning line while this controller keeps serving.
     #[cfg(target_os = "windows")]
     pub async fn succeed(mut self) -> Self {
         if let Some(predecessor) = self.predecessor.take() {
-            let handed = pin!(Self::hand_over(predecessor));
-            let line = match select(handed, pin!(time::sleep(END))).await {
-                Either::Left((Ok(()), _)) => None,
+            let mut handed = Box::pin(Self::hand_over(predecessor));
+            let ended = pin!(time::sleep(END));
+            let line = match select(handed.as_mut(), ended).await {
+                Either::Left((Ok(()), _)) => self.deployed().await,
                 Either::Left((Err(error), _)) => Some(format!(
                     "failed to stop the controller before this one: {error}"
                 )),
-                Either::Right(_) => Some(String::from(
-                    "the controller before this one stands past its stop",
-                )),
+                Either::Right(_) => {
+                    self.handing = Some(handed);
+                    Some(String::from(
+                        "the controller before this one stands past its stop",
+                    ))
+                }
             };
             if let Some(line) = line {
                 let _ = self.log.send(line).await;
             }
         }
         self
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    /// Starts the deployment of the package of this release through
+    /// `deploy` and answers its warning line: none for a status of 0, else
+    /// the status of `schtasks` or the fault of its start.
+    #[cfg(target_os = "windows")]
+    async fn deployed(&self) -> Option<String> {
+        match self.deploy().await {
+            Ok(0) => None,
+            Ok(status) => Some(format!(
+                "the deployment of the package of the controller ends in \
+                 {status}"
+            )),
+            Err(error) => Some(format!(
+                "failed to deploy the package of the controller: {error}"
+            )),
+        }
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라." The package manager deploys a package without a
+    // signature that holds Executable activations for an elevated caller
+    // alone (DataPond-ARM, release 445, events 796 and 401), so a controller
+    // run from its temporary directory leaves the deployment of the package
+    // of its release to the task the installer registers at its elevated
+    // install.
+    /// Starts the task `RUN` names through the `schtasks` of Windows,
+    /// started by the eDMA process start of wasm-direct-core in the
+    /// temporary directory, when the executable of this controller stands
+    /// apart from the packaged one, and answers the status of `schtasks`:
+    /// the installer that task keeps deploys the package of the release the
+    /// manifest names, whose application then hands this controller the
+    /// stop; a packaged controller starts none and answers 0.
+    #[cfg(target_os = "windows")]
+    async fn deploy(&self) -> Result<i32> {
+        let executable = Self::executable()?;
+        if executable.as_bytes().ends_with(PACKAGED.as_bytes()) {
+            return Ok(0);
+        }
+        let directory = &self.directory;
+        let id = process::spawn(SCHTASKS, &RUN, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, STARTED).await;
+        process::release(id).await?;
+        waited
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -308,8 +375,11 @@ impl Update {
     /// at once, its dropped eDMA works aborted. On Linux a stop with a
     /// started release under a unit that names `NOTIFY_SOCKET` names that
     /// release the main process of the unit first (`main`), and a fault of
-    /// it writes one warning line.
-    async fn serve(&self, predecessor: Option<OwnedFd>) -> Result<()> {
+    /// it writes one warning line. On Windows the rest of the wait for the
+    /// end of the controller before this one that `succeed` left
+    /// (`handing`) goes first beside the eDMA recv of its pipe, and that end
+    /// starts `deployed`, whose warning line it writes.
+    async fn serve(&mut self, predecessor: Option<OwnedFd>) -> Result<()> {
         if let Some(predecessor) = predecessor {
             match Self::hand_over(predecessor).await {
                 Ok(()) => self.console().await,
@@ -324,6 +394,26 @@ impl Update {
         let own = Self::own().await?;
         let mut successor = (None, String::new());
         let mut stopped = pin!(self.queue.rx.next());
+        cfg_select! {
+            target_os = "windows" => {
+                if let Some(handing) = self.handing.take() {
+                    let line = match select(handing, stopped.as_mut()).await {
+                        Either::Left((Ok(()), _)) => self.deployed().await,
+                        Either::Left((Err(error), _)) => Some(format!(
+                            "failed to stop the controller before this one: \
+                             {error}"
+                        )),
+                        Either::Right((stopped, _)) => {
+                            return stopped.map(drop);
+                        }
+                    };
+                    if let Some(line) = line {
+                        let _ = self.log.send(line).await;
+                    }
+                }
+            }
+            _ => {}
+        }
         let stopped = loop {
             if let Err(error) = self.clear(&own).await {
                 let line = format!(
@@ -502,18 +592,7 @@ impl Update {
         }
         let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
-        cfg_select! {
-            target_os = "windows" => {
-                let name = format!("{KIND}-{own}");
-                if Self::executable()?.as_bytes().ends_with(name.as_bytes()) {
-                    let package = self.package(&resolver, &trust, own);
-                    return package.await.map(Some);
-                }
-            }
-            _ => {}
-        }
-        let row = Self::follower(&resolver, &trust, KIND, own).await?;
-        let Some(row) = row else {
+        let Some(row) = Self::follower(&resolver, &trust, own).await? else {
             return Ok(None);
         };
         if row.sha256 == successor.1 {
@@ -713,6 +792,31 @@ impl Update {
         arguments
     }
 
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    /// Adds `--tray-assets` with the directory of the executable of this
+    /// controller to `arguments` when that executable stands packaged and
+    /// they hold no such argument, so the tray of the release that follows
+    /// from the temporary directory reads its icon from the package that
+    /// starts it, and a release from the temporary directory passes on the
+    /// directory it took.
+    #[cfg(all(feature = "tray", target_os = "windows"))]
+    fn assets(mut arguments: Vec<String>) -> Result<Vec<String>> {
+        let assets = format!("{LONG}{ASSETS}");
+        let executable = Self::executable()?;
+        let path = executable.as_bytes();
+        let directory = path.strip_suffix(PACKAGED.as_bytes());
+        if let (false, Some(directory)) =
+            (arguments.contains(&assets), directory)
+        {
+            let directory = String::from_utf8(directory.to_vec())
+                .map_err(|_| ErrorKind::InvalidFilename)?;
+            arguments.push(assets);
+            arguments.push(directory);
+        }
+        Ok(arguments)
+    }
+
     /// Answers the response of `GET` of `path` on `host` over one TLS
     /// connection to the first IPv4 address the name servers name for it,
     /// its body read into `decoder`.
@@ -737,13 +841,12 @@ impl Update {
     }
 
     /// Reads the manifest of the releases at `get.mobilex.kr` over one TLS
-    /// connection and answers the row of `kind` for the platform and the
-    /// architecture of the machine whose SHA-256 differs from `own`, or
+    /// connection and answers the row of the controller for the platform and
+    /// the architecture of the machine whose SHA-256 differs from `own`, or
     /// `None` when that row names `own` or stands absent.
     async fn follower(
         resolver: &Resolver,
         trust: &Trust,
-        kind: &str,
         own: &str,
     ) -> Result<Option<Row>> {
         let decoder = ResponseDecoder::new();
@@ -752,45 +855,9 @@ impl Update {
         let rows: Vec<Row> = response.body.parse_json_bytes().await?;
         let mut rows = rows.into_iter();
         let row = rows.find(|row| {
-            (&*row.kind, &*row.platform, &*row.arch) == (kind, PLATFORM, ARCH)
+            (&*row.kind, &*row.platform, &*row.arch) == (KIND, PLATFORM, ARCH)
         });
         Ok(row.filter(|row| row.sha256 != own))
-    }
-
-    // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을
-    // 원칙으로 한다." and "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
-    // 연결이 끊기지 않게 하는 것을 포함한다."
-    /// Deploys the MSIX package of the platform and the architecture of the
-    /// machine from the manifest through the package manager of
-    /// wasm-direct-installer, for a controller that an update owner started
-    /// from the temporary directory outside its package, and starts the
-    /// application of that package through the shell, whose controller
-    /// precedes this one and takes its stop, answering the path of the file
-    /// of the package; that file leaves the directory after its deployment,
-    /// and a package that running processes hold answers `ResourceBusy`.
-    #[cfg(target_os = "windows")]
-    async fn package(
-        &self,
-        resolver: &Resolver,
-        trust: &Trust,
-        own: &str,
-    ) -> Result<PathBuf> {
-        let row = Self::follower(resolver, trust, INSTALLER, own).await?;
-        let row = row.ok_or(ErrorKind::NotFound)?;
-        let path = self.download(resolver, trust, &row).await?;
-        let name = format!("{KIND}-{}{PACKAGE}", row.sha256);
-        let package = self.directory.join(&name);
-        builtins::fs::rename(&path, &package).await?;
-        let added = match Deployment::open() {
-            Ok(deployment) => deployment.add(&package).await,
-            Err(error) => Err(error),
-        };
-        let unlinked = builtins::fs::unlink(&package).await;
-        if !added? {
-            return Err(ErrorKind::ResourceBusy.into());
-        }
-        unlinked?;
-        Deployment::start(FAMILY).await.map(|()| package)
     }
 
     /// Reads the bytes of the release of `row` from its URL, following the
@@ -1036,7 +1103,7 @@ mod cases {
             assert_eq!(own.len(), 64);
             let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let row = Update::follower(&resolver, &trust, KIND, &own).await;
+            let row = Update::follower(&resolver, &trust, &own).await;
             let row = row.unwrap().unwrap();
             assert_eq!((&*row.platform, &*row.arch), (PLATFORM, ARCH));
             let lower = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
@@ -1071,8 +1138,7 @@ mod cases {
             update.queue.tx.close().await.unwrap();
             log.rx.close().await.unwrap();
             log.tx.close().await.unwrap();
-            let row =
-                Update::follower(&resolver, &trust, KIND, &row.sha256).await;
+            let row = Update::follower(&resolver, &trust, &row.sha256).await;
             assert!(row.unwrap().is_none());
         })
     }
@@ -1140,7 +1206,7 @@ mod cases {
             let own = Update::own().await.unwrap();
             let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let row = Update::follower(&resolver, &trust, KIND, &own).await;
+            let row = Update::follower(&resolver, &trust, &own).await;
             let row = row.unwrap().unwrap();
             let command = Update::switch(Command::new("controller"));
             let switches =

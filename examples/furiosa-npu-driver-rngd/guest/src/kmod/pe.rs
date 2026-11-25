@@ -1234,21 +1234,21 @@ unsafe extern "C" fn poll_pe_tasks(data: *mut c_void) -> i32 {
                 unsafe { __cond_resched() };
                 continue;
             }
-            // A PE DMA task waiting on a channel keeps the worker polling
-            // without pause, as the reference handler's PDMA poll does.
-            Ok(false) if state.peer_dma_count.load(Ordering::Acquire) != 0 => {
-                unsafe { __cond_resched() };
-            }
-            // Between completions the worker polls its CQ every one to five
-            // microseconds, requests outstanding or none, as the reference
-            // driver's PE handler does while its PE stands open: a
-            // completion reaches its submitter within one poll, the
-            // submitter wakes nobody, and the worker leaves the processor to
-            // the serve between polls.
+            // A PE DMA task waiting on a channel, or a request whose reply
+            // stands outstanding, keeps the worker polling without pause, as
+            // the reference handler's PDMA poll does: the reply reaches its
+            // submitter within one CQ read.
             Ok(false)
-                if (state.sq_ready.load(Ordering::Acquire) && !parks())
+                if state.peer_dma_count.load(Ordering::Acquire) != 0
                     || state.outstanding.load(Ordering::Acquire) != 0 =>
             unsafe {
+                __cond_resched();
+            },
+            // Between requests the worker polls its CQ every one to five
+            // microseconds, as the reference driver's PE handler does while
+            // its PE stands open, and leaves the processor to the serve
+            // between polls.
+            Ok(false) if state.sq_ready.load(Ordering::Acquire) && !parks() => unsafe {
                 usleep_range_state(1, 5, 2);
             },
             Ok(false) => unsafe { usleep_range_state(20, 50, 2) },

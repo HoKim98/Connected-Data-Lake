@@ -10,6 +10,12 @@ pub(super) const ARCH: &str = cfg_select! {
     target_arch = "x86_64" => "x86_64",
 };
 
+/// The argument of the directory of the package of a packaged controller on
+/// Windows, `--tray-assets`, where the tray of the release that follows it
+/// from the temporary directory reads its icon.
+#[cfg(all(feature = "tray", target_os = "windows"))]
+pub(super) const ASSETS: &str = "tray-assets";
+
 /// The subcommand of `LAUNCHCTL` that runs a program inside the gui domain
 /// of a user (launchctl(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
@@ -81,13 +87,6 @@ pub(super) const EXECUTABLE: &str = "/proc/self/exe";
 #[cfg(unix)]
 pub(super) const EXECUTABLE_MODE: u16 = 0o755;
 
-/// The family of the package of the controller on Windows, the name and the
-/// publisher ID of the identity the release stages give each package
-/// (`HoKim.DataPond.Local_2026.11.444.0_x64__mdmymqgspe4ht` on DataPond-VM),
-/// whose application the shell starts.
-#[cfg(target_os = "windows")]
-pub(super) const FAMILY: &str = "HoKim.DataPond.Local_mdmymqgspe4ht";
-
 /// The method that reads the manifest (RFC 9110 clause 9.3.1).
 pub(super) const GET: &str = "GET";
 
@@ -102,11 +101,6 @@ pub(super) const HOST: &str = "get.mobilex.kr";
 
 /// The switch of the subsystem, `--update`.
 pub(super) const ID: &str = "update";
-
-/// The kind of the rows of the MSIX package of the controller in the
-/// manifest, one for each architecture of Windows.
-#[cfg(target_os = "windows")]
-pub(super) const INSTALLER: &str = "wasm-direct-installer";
 
 /// The kind of the rows of the controller in the manifest.
 pub(super) const KIND: &str = "wasm-direct-controller";
@@ -171,10 +165,10 @@ pub(super) const NOTIFY_ID: &str = "update-notify-socket";
 /// The status of a whole answer (RFC 9110 clause 15.3.1).
 pub(super) const OK: u16 = 200;
 
-/// The extension of the file of a package the package manager of Windows
-/// deploys.
+/// The end of the path of the executable of a packaged controller on
+/// Windows, the image the package of the installer registers.
 #[cfg(target_os = "windows")]
-pub(super) const PACKAGE: &str = ".msix";
+pub(super) const PACKAGED: &str = r"\wasm-direct-controller.exe";
 
 /// The bytes of one read of the connection to the controller before this
 /// one on Windows while it ends, and of the children file of a thread in
@@ -223,11 +217,16 @@ pub(super) const PROCESSES: &str = "/proc";
 /// The messages the pipe of the update owner holds at once: its stop.
 pub(super) const QUEUE: i32 = 1;
 
-/// The bytes the body of a release holds at most: 128 MiB, above the
-/// 68,204,086 bytes of the largest file the manifest names (the MSIX package
-/// of Windows x86_64 of 2026.11.444) and the 16 MiB of `ResponseDecoder::new`
-/// of wasm-direct-http.
-pub(super) const RELEASE: usize = 128 << 20;
+/// The bytes the body of a release holds at most: 64 MiB, above the
+/// 26,260,992 bytes of the largest release the manifest names (Windows
+/// x86_64) and the 16 MiB of `ResponseDecoder::new` of wasm-direct-http.
+pub(super) const RELEASE: usize = 64 << 20;
+
+/// The arguments of `SCHTASKS` that start the task the installer registers
+/// at its elevated install, which deploys the package of the release the
+/// manifest names.
+#[cfg(target_os = "windows")]
+pub(super) const RUN: [&str; 3] = ["/Run", "/TN", "DataPond-Update"];
 
 /// The status `builtins::process::status` of wasm-direct-core answers while
 /// its process runs.
@@ -235,6 +234,10 @@ pub(super) const RUNNING: i32 = -1;
 
 /// The scheme of the URL of a release.
 pub(super) const SCHEME: &str = "https://";
+
+/// The program of Windows that starts a task of the task scheduler.
+#[cfg(target_os = "windows")]
+pub(super) const SCHTASKS: &str = r"C:\Windows\System32\schtasks.exe";
 
 /// The route of the hand into the session of a console user on the local
 /// HTTP owner, which the launch agent of the package asks at each login.
@@ -248,6 +251,10 @@ pub(super) const SETTINGS_ID: &str = "settings";
 /// The Bourne shell that runs `CONSOLE`, also its `$0` (sh(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const SHELL: &str = "/bin/sh";
+
+/// The milliseconds of the eDMA process wait on `SCHTASKS` `RUN`: 30 s.
+#[cfg(target_os = "windows")]
+pub(super) const STARTED: u32 = 30_000;
 
 /// The path of the stop of the controller on its local HTTP owner.
 pub(super) const STOP: &str = "/v1/stop";

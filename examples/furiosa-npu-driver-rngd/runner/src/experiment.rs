@@ -77,10 +77,10 @@ use crate::{
     Fault, Layout, Outcome,
     consts::{
         experiment::{
-            CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
+            CARD_RUN, CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
             FS_WORKS_TARGET, GATEWAY_BASE_GIB, GATEWAY_FEATURES, LAGS,
-            LEASE_TTL_MS, LOCK, NORMAL_95, OWNER, POLL_SECONDS, POLYLOGY, PORT,
-            TICK_NS, VM_BASE_GIB, VM_HOST_RESERVE_GIB,
+            LEASE_TTL_MS, LOCAL_LOG_ROOT, LOCK, NORMAL_95, OWNER, POLL_SECONDS,
+            POLYLOGY, PORT, SERVING, TICK_NS, VM_BASE_GIB, VM_HOST_RESERVE_GIB,
         },
         kbuild::MODULE,
     },
@@ -333,6 +333,12 @@ pub struct Experiment {
     /// output lands in `control/<block>-probe.txt`.
     #[arg(long, allow_hyphen_values = true)]
     pub block_probe: Option<String>,
+    /// Writes each block's server log into the VM's memory while the server
+    /// runs, and into `control/<block>-server.log` once it ends: the server
+    /// log lines leave the 9p share of `control/` during the measured
+    /// requests.
+    #[arg(long)]
+    pub local_server_log: bool,
     /// Serves the arm under study in one block and holds it serving in
     /// place of the measured requests: the node's `127.0.0.1:PORT` forwards
     /// to the server inside the VM, and this machine's `PORT` reaches it
@@ -471,6 +477,9 @@ impl Experiment {
         if let Some(probe) = &self.block_probe {
             out.push(format!("--block-probe={probe}"));
         }
+        if self.local_server_log {
+            out.push("--local-server-log".to_owned());
+        }
         out
     }
 }
@@ -585,7 +594,7 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
             "-C".to_owned(),
             layout.mirror().display().to_string(),
             format!("M={}", official.join("src").display()),
-            "CC=gcc-13".to_owned(),
+            format!("CC={}", layout.cc),
             "-j16".to_owned(),
             "modules".to_owned(),
         ],
@@ -655,7 +664,14 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
             }),
         );
     }
-    let mut line = format!("sudo -n {}", at("runner"));
+    // The node role runs on the NUMA node its VMs take.
+    let mut line = match arguments.vm_numa {
+        Some(node) => format!(
+            "sudo -n numactl --cpunodebind={node} --membind={node} {}",
+            at("runner")
+        ),
+        None => format!("sudo -n {}", at("runner")),
+    };
     for word in arguments.forwarded(&remote) {
         line.push(' ');
         line.push_str(&shell_word(&word));
@@ -1599,9 +1615,8 @@ pub(crate) fn vocabulary(config: &Value) -> u64 {
 }
 
 /// The gateway's command line over the run root `run_directory`: its
-/// binary under `gateway/`, its fs root `fs/`, its cache, home, watcher and
-/// ahead-of-time object directories under `scratch` and its listener on
-/// `host`.
+/// binary under `gateway/`, its fs root `fs/`, its cache, home and watcher
+/// directories under `scratch` and its listener on `host`.
 pub(crate) fn gateway_command(
     run_directory: &Path,
     scratch: &Path,
@@ -1627,8 +1642,6 @@ pub(crate) fn gateway_command(
         format!("{host}:{port}"),
         "--max-local-threads".to_owned(),
         "1".to_owned(),
-        "--polytime-aot-directory".to_owned(),
-        scratch("polytime-aot"),
     ]
 }
 
@@ -1694,12 +1707,8 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
                 PORT
             ));
             if let Some(words) = command.as_array_mut() {
-                // Goal 2 reads every stage's own time: the resident timing
-                // per stage, and the PE profile slots the stage compiles
-                // carry.
-                if arguments.goal == Goal::Compiler {
-                    words.push(json!("--polytime-resident-timing"));
-                }
+                // Goal 2 reads every stage's own time from the run and task
+                // lines the card session of the gateway traces per record.
                 words.extend(
                     arguments
                         .gateway_arguments
@@ -1712,7 +1721,10 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
             } else {
                 "gateway"
             };
-            json!({"name": name, "kind": "gateway", "module": null, "command": command})
+            // the gateway's RNGD machine reaches the cards through the own
+            // module's nodes, as the run of goal 4 does
+            json!({"name": name, "kind": "gateway", "module": at(&format!("own/{MODULE}.ko")),
+                "parameters": [], "command": command})
         }
     };
     // Goal 2 runs the official arm on the own module as well, whose PE
@@ -1769,6 +1781,7 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         "load_seconds": arguments.load_seconds, "ours": name, "blocks": blocks,
         "warmup_blocks": warmup_blocks, "arms": arms, "trace": traced,
         "probe": arguments.block_probe, "hold": arguments.hold,
+        "local_log": arguments.local_server_log,
         "vm_seconds": arguments.vm_seconds}),
     )
 }
@@ -1796,8 +1809,6 @@ fn run_plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
             namespace.to_owned(),
             "--name".to_owned(),
             name.to_owned(),
-            "--polytime-aot-directory".to_owned(),
-            "/tmp/polytime-aot".to_owned(),
         ];
         command.extend(arguments.gateway_arguments.iter().cloned());
         command.push(at("guest.poly"));
@@ -1817,6 +1828,7 @@ fn run_plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         .collect::<Outcome<Vec<_>>>()?;
     Ok(
         json!({"goal": arguments.goal.number(), "work": work, "command": command(work)?,
+        "module": at(&format!("own/{MODULE}.ko")),
         "files": at("files"), "setups": setups, "inputs": arguments.input,
         "warmup": arguments.warmup, "requests": arguments.requests,
         "load_seconds": arguments.load_seconds, "vm_seconds": arguments.vm_seconds}),
@@ -2512,28 +2524,23 @@ fn ready_official(server: &mut Child, deadline: Instant) -> Outcome<()> {
     Err(Fault::new("server startup"))
 }
 
-/// Warm-up requests until the gateway's deployment leaves its warm-up: its
-/// phase record serves; NPU comparisons require the serving phase.
+/// Warm-up requests until the gateway's deployment serves: its deploy line
+/// names it serving, and on goals 2 and 3 the card session's line stands
+/// for the rows of an answered warm-up request; NPU comparisons require the
+/// rows on the card.
 pub(crate) fn ready_gateway(
     server: &mut Child,
     log: &Path,
     plan: &Value,
     deadline: Instant,
 ) -> Outcome<Vec<Value>> {
-    let mut sent = Vec::new();
-    // A tracing line carries its time, level and target ahead of the
-    // message: the phase word follows the message text wherever it sits.
-    let phase = |text: &str| {
-        text.lines().rev().find_map(|line| {
-            let line = plain(line);
-            line.split_once("Polytime phase ")
-                .and_then(|(_, rest)| rest.split_whitespace().next())
-                .map(str::to_owned)
-        })
-    };
+    let mut sent: Vec<Value> = Vec::new();
+    let served = plan["served"].as_str().unwrap_or_default();
+    let serving = format!("{}{served}{}", SERVING[0], SERVING[1]);
     let (lengths, decodes) =
         (list(plan, "prompt_lengths"), list(plan, "max_tokens"));
     let require_device = matches!(plan["goal"].as_u64(), Some(2 | 3));
+    let mut stands = false;
     while Instant::now() < deadline {
         if let Ok(Some(status)) = server.try_wait() {
             return Err(Fault::new(format!(
@@ -2541,34 +2548,26 @@ pub(crate) fn ready_gateway(
             )));
         }
         let text = std::fs::read_to_string(log).unwrap_or_default();
-        let current = phase(&text);
-        if current.as_deref() == Some("serving") {
-            return Ok(sent);
-        }
-        if current.as_deref() == Some("cpu") {
-            return if require_device {
-                Err(Fault::new(
-                    "the NPU comparison requires phase serving; the deployment chose cpu",
-                ))
-            } else {
-                Ok(sent)
-            };
-        }
-        if !require_device
-            && sent.len() >= 2
-            && !text.contains("Polytime candidate")
-        {
-            return Ok(sent);
-        }
-        if matches!(
-            current.as_deref(),
-            Some("planning" | "deploying" | "admitting")
-        ) {
+        stands = text.contains(&serving);
+        if !stands {
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
+        if !require_device || text.contains(CARD_RUN) {
+            return Ok(sent);
+        }
+        let answered = sent.iter().any(|answer| {
+            (answer["status"].as_str())
+                .is_some_and(|status| status.starts_with("HTTP/1.1 2"))
+        });
+        if answered {
+            return Err(Fault::new(
+                "the NPU comparison requires the rows on the card; the deployment answered with zero card runs",
+            ));
+        }
         // The warm-up walks every shape with the measured prompts: the
-        // observation sees the shapes the measured requests take.
+        // card session forms the text of each shape the measured requests
+        // take.
         let index = sent.len();
         let length = lengths
             .get(index % lengths.len().max(1))
@@ -2602,10 +2601,13 @@ pub(crate) fn ready_gateway(
             }
         }
     }
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let state = if stands {
+        "serves; its warm-up answers stand short of the card session's line"
+    } else {
+        "registers; its deploy line names it serving nowhere"
+    };
     Err(Fault::new(format!(
-        "gateway warm-up deadline: phase {}; phase serving is required",
-        phase(&text).as_deref().unwrap_or("unknown")
+        "gateway warm-up deadline: the deployment {served} {state}"
     )))
 }
 
@@ -3044,7 +3046,12 @@ fn block(
         .iter()
         .filter_map(|word| word.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
-    let log = control.join(format!("{tag}-server.log"));
+    let kept = control.join(format!("{tag}-server.log"));
+    let local = plan["local_log"].as_bool().unwrap_or(false);
+    let log = match local {
+        true => Path::new(LOCAL_LOG_ROOT).join(format!("{tag}-server.log")),
+        false => kept.clone(),
+    };
     let file = std::fs::File::create(&log)
         .map_err(|source| fault(log.display(), source))?;
     let error = file
@@ -3134,6 +3141,11 @@ fn block(
     if let Err(error) = server.wait() {
         ::wasm_direct_core::tracing::warn!(
             "failed to wait for the server: {error}"
+        );
+    }
+    if local && let Err(error) = std::fs::copy(&log, &kept) {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to keep the server log: {error}"
         );
     }
     if traced && gateway {
@@ -3249,6 +3261,16 @@ fn run_once(
         .collect::<Vec<_>>();
     let mut record = json!({"tag": tag, "input": input});
     record["resets"] = act(arguments, &resets)
+        .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
+    // The own module serves the cards the work's machines take.
+    let mut load =
+        vec![json!({"op": "insmod", "path": plan["module"], "params": []})];
+    load.extend(
+        functions
+            .iter()
+            .map(|function| json!({"op": "probe", "function": function})),
+    );
+    record["load"] = act(arguments, &load)
         .unwrap_or_else(|failed| json!({"error": failed.to_string()}));
     let directory = Path::new("/tmp/run").join(tag);
     make_directory(&directory)?;

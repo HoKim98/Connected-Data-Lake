@@ -5,6 +5,12 @@ pub(crate) const REPOSITORY: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
 
 pub(crate) mod experiment {
+    /// The message of the card session's line for each record whose stages
+    /// run on the card: a gateway arm of goal 2 or 3 serves on the card once
+    /// its log carries it.
+    pub(crate) const CARD_RUN: &str =
+        "the stages of the record run on the card";
+
     /// The accelerator class polylogy keeps on file for the cards.
     pub(crate) const CLASS: &str = "furiosa.ai/rngd";
 
@@ -37,6 +43,11 @@ pub(crate) mod experiment {
     /// The milliseconds a polylogy lease lives between renewals.
     pub(crate) const LEASE_TTL_MS: u64 = 600_000;
 
+    /// The VM's memory file system that holds each block's server log under
+    /// `--local-server-log`; the log lands in `control/` once the server
+    /// ends.
+    pub(crate) const LOCAL_LOG_ROOT: &str = "/run";
+
     /// The node's hardware lock: a directory whose `owner` file names its
     /// holder. A run over the cards `--available` names holds the lock of
     /// that card set, this path with `.` and the card numbers joined by `-`.
@@ -58,6 +69,12 @@ pub(crate) mod experiment {
 
     /// The port every arm's server listens on inside the VM.
     pub(crate) const PORT: u16 = 8000;
+
+    /// The words around the deployment name in the gateway's deploy line
+    /// once the deployment serves: `Deployment <name> serving: replayed
+    /// <answered>/<recorded> recorded requests in <ms> ms`.
+    pub(crate) const SERVING: [&str; 2] =
+        ["Deployment ", " serving: replayed "];
 
     /// Nanoseconds per tick of the PE counter the profile slots sum
     /// (25 MHz).
@@ -100,15 +117,35 @@ pub(crate) mod shim {
     pub(crate) const PACKAGE: &str =
         "wasm-direct-example-furiosa-npu-driver-rngd-guest";
 
+    /// The flags of every crate of the freestanding half, the standard
+    /// library it builds from source included: the workspace flags, switch
+    /// lowering without jump tables, as the kernel's own Rust objects take
+    /// it, so objtool walks every branch of the folded object, and static
+    /// relocations through the PLT, the relocation kinds the module loader
+    /// applies.
+    pub(crate) const RUSTFLAGS: &str = "target.x86_64-unknown-none.rustflags=\
+         [\"--cfg=tokio_unstable\", \"-Cjump-tables=no\", \
+         \"-Crelocation-model=static\", \"-Znext-solver=globally\", \
+         \"-Zplt=yes\"]";
+
     /// The target the freestanding half builds for.
     pub(crate) const TARGET: &str = "x86_64-unknown-none";
 }
 
 pub(crate) mod toolchain {
-    /// The packages that carry the kernel Rust tree and the kernel's
-    /// compiler.
-    pub(crate) const PACKAGES: [&str; 3] =
-        ["rustc-1.91", "libstd-rust-1.91", "libstd-rust-1.91-dev"];
+    /// The `auto.conf` key of the C compiler that built the kernel objects.
+    pub(crate) const CC_TEXT: &str = "CONFIG_CC_VERSION_TEXT=";
+
+    /// The packages that carry the kernel's compiler, each as the name
+    /// before and after the `major.minor` series of that compiler.
+    pub(crate) const PACKAGES: [(&str, &str); 3] = [
+        ("libstd-rust-", ""),
+        ("libstd-rust-", "-dev"),
+        ("rustc-", ""),
+    ];
+
+    /// The `auto.conf` key of the rustc that built the kernel objects.
+    pub(crate) const RUSTC_TEXT: &str = "CONFIG_RUSTC_VERSION_TEXT=";
 }
 
 pub(crate) mod vm {

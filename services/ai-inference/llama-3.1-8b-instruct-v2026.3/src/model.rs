@@ -104,7 +104,7 @@ use cdl_model_ai_inference::{
     fp8::Linear,
     layer::{
         self, Cache, Embedding, Linear as Dense, RmsNorm, RotaryEmbedding,
-        parameter, repeat_kv,
+        parameter,
     },
     model::{Model, Tensors},
     rotary::RotaryEmbeddingLayer,
@@ -347,10 +347,39 @@ impl LlamaAttention {
         // BACKEND:308 query.view(batch_size, q_len, …) · HF:262 hidden_shape
         // CPU: 설정 정수.
         let (heads, width) = (self.num_heads, self.head_dim);
-        let query_states =
+        // UTILS:47 q_heads // k_heads  (한 key head가 받는 query head) · HF:233
+        // CPU: 설정 정수.
+        let (kv, groups) = (self.num_kv_heads, self.num_key_value_groups);
+        // UTILS:47 repeat_interleave(…, -3)의 행: key head마다 query head·위치
+        // CPU: 설정 정수.
+        let rows = groups * positions;
+        // BACKEND:308 query = query.view(batch_size, q_len, …) · HF:263
+        // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
+        let mut query_states =
             // BACKEND:308 query = query.view(batch_size, q_len, …) · HF:263
-            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
-            query.view(&[1, positions, heads, width]).transpose(1, 2);
+            // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
+            Tensor::empty(code::BF16, &[1, kv, groups, positions, width]);
+        // BACKEND:308 query.view(…)  (key head마다 query head를 모은 행) ·
+        // HF:263 RNGD DPE Convert turn(BF16 selection 곱); 위치 1은 연속
+        // 복사(DMA_W).
+        op::copy(
+            // BACKEND:308 query  (key head, query head, 위치, 채널) · HF:263
+            // CPU: 출력 View.
+            query_states.out(),
+            query
+                // BACKEND:308 query.view(batch_size, q_len, …) · HF:263
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .view(&[1, positions, kv, groups, width])
+                // BACKEND:308 [B, S, H, D]를 key head 앞으로 · HF:263
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .transpose(1, 2)
+                // BACKEND:308 query head를 위치 앞으로 · HF:263
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .transpose(2, 3),
+        )
+        // BACKEND:308 query = query.view(…) · HF:263
+        // CPU: Answer를 Option으로 전달.
+        .ok()?;
         let key_states = key
             // BACKEND:366 key = key.view(batch_size, kv_len, …) · HF:264
             // CPU: View 메타데이터. 읽는 row descriptor의 stride.
@@ -371,26 +400,25 @@ impl LlamaAttention {
             // BACKEND:209-218 write_to_paged_cache(…) · HF:273 update(…)
             // RNGD dma Scatter(prefill)·Convert(decode), DMA_W mode 2.
             cache.update(key_states, value_states, cache_position, end)?;
-        // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:208
-        // RNGD decode는 Attend broadcast 축; prefill은 dma Fill·Convert.
-        let key_states = repeat_kv(keys, self.num_key_value_groups)?;
-        // UTILS:48 value.repeat_interleave(…, -3) · HF:209
-        // RNGD decode는 Attend broadcast 축; prefill은 dma Fill·Convert.
-        let value_states = repeat_kv(values, self.num_key_value_groups)?;
-        let scores_shape = [1, heads, positions, end];
+        let scores_shape = [1, kv, rows, end];
+        // ATT:95-101 masked_attn_score  (key head, query head, 위치, key 위치)
+        // CPU: 설정 정수.
+        let masks_shape = [1, kv, groups, positions, end];
         // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:211
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
         let mut scores = Tensor::empty(code::BF16, &scores_shape);
         // ATT:93 query @ key.transpose(-2, -1) · HF:211 torch.matmul(…)
-        // RNGD decode Attend Q·Kᵀ 1회(0x2f); prefill gemm(0x27). 공식 0x2f(107)
+        // RNGD DPE key head마다 Q·Kᵀ 묶음 곱(0x2b). 공식 0x2f iter [4,16](107)
         op::matmul(
             // ATT:93 attn_score · HF:211 attn_weights
             // CPU: 출력 View.
             scores.out(),
-            query_states,
+            // UTILS:47 key.repeat_interleave(…, -3)  (같은 key head의 행) ·
+            // HF:208 CPU: View 메타데이터. 읽는 row descriptor의 stride.
+            query_states.view().view(&[1, kv, rows, width]),
             // ATT:93 key.transpose(-2, -1) · HF:211 key_states.transpose(2, 3)
             // CPU: View 메타데이터. 읽는 row descriptor의 stride.
-            key_states.view().transpose(2, 3),
+            keys.transpose(2, 3),
         )
         // ATT:93 attn_score = … · HF:211
         // CPU: Answer를 Option으로 전달.
@@ -403,33 +431,77 @@ impl LlamaAttention {
         op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
         // ATT:95-101 _apply_attention_mask(…) · HF:214 + causal_mask
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
-        let mut masked = Tensor::empty(code::BF16, &scores_shape);
+        let mut masked = Tensor::empty(code::BF16, &masks_shape);
         // ATT:95-101 _apply_attention_mask(attn_mask, …) · HF:214
-        // RNGD decode Attend의 mask 가산; prefill chain. 공식 select(139…152)
-        op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
+        // RNGD vector chain의 mask 가산(0x2b). 공식 select(139…152)
+        op::add(
+            // ATT:95-101 masked_attn_score · HF:214
+            // CPU: 출력 View.
+            masked.out(),
+            // ATT:93 attn_score  (key head, query head, 위치, key 위치) ·
+            // HF:211 CPU: View 메타데이터. 읽는 row descriptor의 stride.
+            scaled.view().view(&masks_shape),
+            // ATT:95-101 attn_mask  (query head마다 같은 mask) · HF:214
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+            attention_mask.unsqueeze(1),
+            1.0,
+        )
+        // ATT:95-101 _apply_attention_mask(…) · HF:214
+        // CPU: Answer를 Option으로 전달.
+        .ok()?;
         // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:216
         // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
-        let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
+        let mut attn_weights = Tensor::empty(code::BF16, &masks_shape);
         // ATT:116 torch.softmax(masked_attn_score, dim=-1) · HF:216
-        // RNGD Attend·vector-softmax Main(0x20b, 0x2b). 공식 162·174·180
-        op::softmax(attn_weights.out(), masked.view(), 3, false).ok()?;
+        // RNGD vector-softmax Main(0x20b, 0x2b). 공식 162·174·180
+        op::softmax(attn_weights.out(), masked.view(), 4, false).ok()?;
         let mut attended =
             // ATT:118 return attn_weight @ value · HF:218
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
-            Tensor::empty(code::BF16, &[1, heads, positions, width]);
+            Tensor::empty(code::BF16, &[1, kv, rows, width]);
         // ATT:118 return attn_weight @ value · HF:218 torch.matmul(…)
-        // RNGD decode Vᵀ transpose(0x33)·P·V; prefill 곱·합. 공식 0x2f(192)
-        op::matmul(attended.out(), attn_weights.view(), value_states.view())
+        // RNGD DPE key head마다 P·V 묶음 곱(0x2b). 공식 0x2f(192)
+        op::matmul(
             // ATT:118 attn_weight @ value · HF:218
-            // CPU: Answer를 Option으로 전달.
-            .ok()?;
+            // CPU: 출력 View.
+            attended.out(),
+            // ATT:116 attn_weight  (key head마다의 행) · HF:216
+            // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+            attn_weights.view().view(&scores_shape),
+            // UTILS:48 value.repeat_interleave(…, -3)  (같은 value head) ·
+            // HF:209 CPU: View 메타데이터. 읽는 row descriptor의 stride.
+            values,
+        )
+        // ATT:118 attn_weight @ value · HF:218
+        // CPU: Answer를 Option으로 전달.
+        .ok()?;
         let mut transposed =
             // BACKEND:393 attn_output.reshape(batch_size, q_len, …) · HF:219
             // CPU 할당; stage 안에서는 장치 linear memory arena 자리.
-            Tensor::empty(code::BF16, &[1, positions, heads, width]);
+            Tensor::empty(code::BF16, &[1, positions, kv, groups, width]);
         // BACKEND:393 [B, H, L, D]를 [B, L, H * D]로 · HF:219
-        // RNGD dma Convert strided 복사(prefill); decode는 Attend 행의 Y.
-        op::copy(transposed.out(), attended.view().transpose(1, 2)).ok()?;
+        // RNGD DPE Convert turn(prefill); 위치 1은 연속 복사(DMA_W).
+        op::copy(
+            // BACKEND:393 attn_output  ([B, L, H, D]) · HF:219
+            // CPU: 출력 View.
+            transposed.out(),
+            attended
+                // ATT:118 attn_weight @ value  (key head, query head, 위치) ·
+                // HF:218 CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .view()
+                // ATT:118 (key head, query head, 위치, 채널) · HF:218
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .view(&[1, kv, groups, positions, width])
+                // BACKEND:393 위치를 key head 앞으로 · HF:219
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .transpose(1, 3)
+                // BACKEND:393 key head를 query head 앞으로 · HF:219
+                // CPU: View 메타데이터. 읽는 row descriptor의 stride.
+                .transpose(2, 3),
+        )
+        // BACKEND:393 [B, H, L, D]를 [B, L, H * D]로 · HF:219
+        // CPU: Answer를 Option으로 전달.
+        .ok()?;
         // BACKEND:393 output = attn_output.reshape(…) · HF:290
         // CPU: 복사된 행의 View 메타데이터.
         Some(transposed.reshaped(&[1, positions, heads * width]))

@@ -63,7 +63,7 @@ use self::consts::{
     ANSWER, AUTHORITY_ENV, AUTHORITY_ID, BACKLOG, BINARY, CHUNK, CLOSED,
     CLOSING, DISPLAY_ENV, DISPLAY_ID, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD,
     HEAD_LIMIT, ID, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE,
-    QUIET, ROUTE, SINK, SINK_PORT, SOURCE, STATUS, UPGRADED, VIEW, WAIT,
+    QUIET, ROUTE, SINK, SINK_PORT, SOURCE, START, STATUS, UPGRADED, VIEW, WAIT,
     WORKING,
 };
 
@@ -298,7 +298,7 @@ impl Desktop {
     /// Starts the capture pipeline: a loopback listener on the first free
     /// port of `PORTS`, the pipeline connecting to it, and the reading task
     /// of the one connection it accepts, which hands the owner each picture
-    /// and then `Ended`; a pipeline that connects nothing within `WAIT`,
+    /// and then `Ended`; a pipeline that connects nothing within `START`,
     /// measured by the sleep of the eDMA runtime, ends with `TimedOut`.
     async fn start(&self) -> Result<u64> {
         let (listener, port) = listen().await?;
@@ -309,7 +309,7 @@ impl Desktop {
         let process =
             process::spawn(LAUNCH, &arguments, WORKING, CLOSED, CLOSED).await?;
         let accepted = socket::accept(listener.as_raw_fd());
-        let slept = time::sleep(WAIT);
+        let slept = time::sleep(START);
         let accepted = match select(pin!(accepted), pin!(slept)).await {
             Either::Left((accepted, _)) => accepted,
             Either::Right(_) => Err(ErrorKind::TimedOut.into()),

@@ -101,7 +101,7 @@
 use alloc::vec::Vec;
 
 use cdl_model_ai_inference::{
-    layer::{self, Cache, Embedding, Linear, RmsNorm, parameter, repeat_kv},
+    layer::{self, Cache, Embedding, Linear, RmsNorm, parameter},
     model::{Model, Tensors},
     rotary::RotaryEmbeddingLayer,
 };
@@ -311,10 +311,6 @@ impl Qwen2Attention {
         // BACKEND:308 query.view(batch_size, q_len, …) · HF:216 hidden_shape
         // CPU: integers of the configuration.
         let (heads, width) = (self.num_heads, self.head_dim);
-        let query_states =
-            // BACKEND:308 query = query.view(batch_size, q_len, …) · HF:218
-            // CPU: view metadata; the reading row's descriptor strides.
-            query.view(&[1, positions, heads, width]).transpose(1, 2);
         let key_states = key
             // BACKEND:366 key = key.view(batch_size, kv_len, ...) · HF:219
             // CPU: view metadata; the reading row's descriptor strides.
@@ -335,42 +331,47 @@ impl Qwen2Attention {
             // BACKEND:209-218 write_to_paged_cache(...) · HF:228 update(…)
             // RNGD dma Scatter (prefill), Convert (decode): DMA_W mode 2.
             cache.update(key_states, value_states, cache_position, end)?;
+        let (kv_heads, groups) = (self.num_kv_heads, self.num_key_value_groups);
         // UTILS:47 key.repeat_interleave(q_heads // k_heads, -3) · HF:170
         // RNGD dpe attend: broadcast axis of the Attend row, 0 commands.
-        let key_states = repeat_kv(keys, self.num_key_value_groups)?;
+        let key_states = keys.unsqueeze(2);
         // UTILS:48 value.repeat_interleave(q_heads // v_heads, -3) · HF:171
         // RNGD dpe attend: broadcast axis of the Attend row, 0 commands.
-        let value_states = repeat_kv(values, self.num_key_value_groups)?;
-        let scores_shape = [1, heads, positions, end];
-        // ATT:93 attn_score = query @ key.transpose(-2, -1) * scale · HF:173
-        // CPU: allocation; arena place inside a stage.
-        let mut scores = Tensor::empty(code::F32, &scores_shape);
-        // ATT:93 query @ key.transpose(-2, -1) · HF:173 torch.matmul(…)
-        // RNGD dpe attend: Q·Kᵀ pass with the scale (0x2f) = ATT_EDF 0x9f00.
-        op::matmul(
-            // ATT:93 attn_score (FP32 sums) · HF:173 attn_weights
-            // CPU: the output view.
-            scores.out(),
-            query_states,
-            // ATT:93 key.transpose(-2, -1) · HF:173 key_states.transpose(2, 3)
+        let value_states = values.unsqueeze(2);
+        // UTILS:47 the query heads of each key head: [B, Hk, G, L, D] · HF:170
+        // RNGD dpe attend: one Attend row a cluster (7 heads), 0 commands.
+        let grouped = query
+            // BACKEND:308 query.view(batch_size, q_len, …) · HF:216
             // CPU: view metadata; the reading row's descriptor strides.
-            key_states.view().transpose(2, 3),
-        )
-        // ATT:93 attn_score = ... · HF:173
-        // CPU: the call's answer.
-        .ok()?;
-        // ATT:93 ... * scale  (BF16 scores) · HF:173 * scaling
-        // CPU: allocation; arena place inside a stage.
-        let mut scaled = Tensor::empty(code::BF16, &scores_shape);
-        // ATT:93 attn_score = query @ key.T * scale · HF:173 * scaling
-        // RNGD dpe attend: VRD Mul 0.125 in Q·Kᵀ = ATT_EDF 0x9f00; BF16 commit.
-        op::mul_scalar(scaled.out(), scores.view(), self.scaling).ok()?;
+            .view(&[1, positions, kv_heads, groups, width])
+            // UTILS:47 [B, L, Hk, G, D] read as [B, Hk, G, L, D] · HF:170
+            // CPU: view metadata; the reading row's descriptor strides.
+            .permute(&[0, 2, 3, 1, 4]);
+        let scores_shape = [1, heads, positions, end];
+        let grouped_scores = [1, kv_heads, groups, positions, end];
         // ATT:95 masked_attn_score = _apply_attention_mask(...) · HF:176
         // CPU: allocation; arena place inside a stage.
         let mut masked = Tensor::empty(code::BF16, &scores_shape);
-        // ATT:95 _apply_attention_mask(attn_mask, ...) · HF:176 + causal_mask
-        // RNGD dpe attend: mask Add in softmax pass (0x2b); ATT_EDF 0x8340.
-        op::add(masked.out(), scaled.view(), attention_mask, 1.0).ok()?;
+        // ATT:93 query @ key.transpose(-2, -1) * scale · HF:173 * scaling
+        // RNGD dpe attend: Q·Kᵀ pass with VRD Mul (0x2f) = ATT_EDF 0x9f00.
+        op::gemm(
+            // ATT:95 masked_attn_score (BF16 scores) · HF:176 attn_weights
+            // CPU: the output view.
+            masked.out().view(&grouped_scores),
+            grouped,
+            // ATT:93 key.transpose(-2, -1) · HF:173 key_states.transpose(2, 3)
+            // CPU: view metadata; the reading row's descriptor strides.
+            key_states.transpose(3, 4),
+            // ATT:95 _apply_attention_mask(…) · HF:176 + causal_mask
+            // RNGD dpe attend: mask Add (0x2b) of ATT_EDF 0x8340 on the sums.
+            Some(attention_mask.unsqueeze(1)),
+            // ATT:93 ... * scale · HF:173 * scaling
+            // RNGD dpe attend: VRD Mul 0.125 in Q·Kᵀ = ATT_EDF 0x9f00.
+            self.scaling,
+        )
+        // ATT:93-95 attn_score, masked_attn_score · HF:173-176
+        // CPU: the call's answer.
+        .ok()?;
         // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:178
         // CPU: allocation; arena place inside a stage.
         let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
@@ -383,10 +384,20 @@ impl Qwen2Attention {
             Tensor::empty(code::BF16, &[1, heads, positions, width]);
         // ATT:118 return attn_weight @ value · HF:180 torch.matmul(…)
         // RNGD dpe attend: Vᵀ on transpose (0x33), P·V (0x27); ATT_EDF 0xbfe0.
-        op::matmul(attended.out(), attn_weights.view(), value_states.view())
-            // ATT:118 attn_weight @ value · HF:180
-            // CPU: the call's answer.
-            .ok()?;
+        op::matmul(
+            // ATT:118 attn_weight @ value  ([B, Hk, G, L, D]) · HF:180
+            // CPU: view metadata of the output rows.
+            attended
+                .out()
+                .view(&[1, kv_heads, groups, positions, width]),
+            // ATT:118 attn_weight  ([B, Hk, G, L, S]) · HF:180
+            // CPU: view metadata of the weights.
+            attn_weights.view().view(&grouped_scores),
+            value_states,
+        )
+        // ATT:118 attn_weight @ value · HF:180
+        // CPU: the call's answer.
+        .ok()?;
         let mut transposed =
             // BACKEND:393 attn_output.reshape(batch_size, q_len, …) · HF:181
             // CPU: allocation; arena place inside a stage.

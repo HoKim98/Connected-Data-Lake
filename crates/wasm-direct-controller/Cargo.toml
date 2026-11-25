@@ -94,7 +94,6 @@ wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }
 
 [target.'cfg(windows)'.dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-windows"] }
-wasm-direct-installer = { workspace = true }
 
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.

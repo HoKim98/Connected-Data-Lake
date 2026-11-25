@@ -270,7 +270,7 @@ The binary parses its arguments with the switch of each built subsystem, loads i
 
 ### 4. Packages
 
-- Package name: `Data Pond`.
+- Package display name: `Data Pond`; package identity `HoKim.DataPond` in the Store and `HoKim.DataPond.Local` in the local winget package.
 - Publisher display name: Ho Kim.
 - Architectures: x64 and arm64.
 - Install location: `Program Files/wasm-direct/Data Pond`.
@@ -291,9 +291,9 @@ The binary parses its arguments with the switch of each built subsystem, loads i
 
 ### 7. Further Windows Store Registration Data
 
-- Capabilities: `runFullTrust`, `internetClient`, `internetClientServer`, `privateNetworkClientServer`.
-- Identity: `Data Pond` with the publisher of the signing certificate once signing starts.
-- Minimum system: Windows 11.
+- Capabilities: the restricted capabilities `allowElevation`, `runFullTrust` and `unvirtualizedResources`, with the inbound TCP and UDP firewall rules of the package on every profile.
+- Identity: `HoKim.DataPond` with the publisher `CN=38393CCC-BF2A-473C-89BF-897CC2583158`; the local winget package carries `HoKim.DataPond.Local` with the unsigned publisher field `OID.2.25.311729368913984317654407730594956997722=1` last, the form Windows takes for an unsigned package.
+- Minimum system: Windows 11 (`10.0.22000.0`).
 
 ### 8. winget Package
 

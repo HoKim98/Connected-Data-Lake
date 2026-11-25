@@ -8,6 +8,19 @@
 //! a machine spells each function it accelerates with an engine of its own and
 //! every other one through that body. A machine that accelerates this set
 //! spells an engine for every [`Name`].
+//!
+//! The vector unit of an RNGD card spells the binary32 functions of this
+//! set, each one TUC Start command (opcode 16) of the Vector form (unit mask
+//! 43) over one Main image between DMA_W commands (opcode 22) and the Wait
+//! command (opcode 17) on the Start: `exp_f32` the Exp unit (12), `sin_f32`
+//! and `cos_f32` the FPU (11) with the codes Sin (9) and Cos (10) over
+//! `|x| <= 2π`, `pow_f32` the FPU logarithm (code 8) of the base, the Mul0
+//! unit (13) by the exponent and the Exp unit in turn, and `softmax_f32`
+//! the reduce unit FloatMax (4), the FMA SubF (2), the Exp unit, the reduce
+//! unit FloatAdd (3) and the FPU Div (1) in turn. Expected: each value
+//! within the tolerance of the official EDF task of the same function. The
+//! other binary32 functions and the binary64 functions keep this body on the
+//! host.
 
 #![feature(core_float_math)]
 #![feature(macro_metavar_expr_concat)]

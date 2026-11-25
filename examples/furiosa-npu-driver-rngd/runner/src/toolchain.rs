@@ -8,18 +8,45 @@
 //! unpacks elsewhere, so kbuild's `-L $(objtree)/rust/` takes a private mirror
 //! of the headers directory whose `rust` entry points at the unpacked tree.
 //!
-//! The second is the compiler identity. Ubuntu's `rustc 1.91.1` built the
-//! kernel objects, and `CONFIG_RUSTC_VERSION_TEXT` records its version
-//! string. The unpacked Ubuntu compiler, loaded through its own shared
-//! libraries, builds the module.
+//! The second is the compiler identity. `CONFIG_RUSTC_VERSION_TEXT` and
+//! `CONFIG_CC_VERSION_TEXT` of the headers record the Ubuntu rustc and the C
+//! compiler that built the kernel objects. The unpacked Ubuntu rustc of that
+//! series, loaded through its own shared libraries, builds the module.
 //!
 //! Every package lands unpacked in the work directory.
 
 use std::path::{Path, PathBuf};
 
 use crate::{
-    Fault, Layout, Outcome, consts::toolchain::PACKAGES, make_directory, run,
+    Fault, Layout, Outcome,
+    consts::toolchain::{CC_TEXT, PACKAGES, RUSTC_TEXT},
+    make_directory, run,
 };
+
+/// The compiler identity of the kernel objects of `release`, read from the
+/// `auto.conf` of its headers: the `major.minor` series of the rustc
+/// `CONFIG_RUSTC_VERSION_TEXT` names, and the C compiler program
+/// `CONFIG_CC_VERSION_TEXT` names.
+pub fn identity(release: &str) -> (String, String) {
+    let path =
+        format!("/usr/src/linux-headers-{release}/include/config/auto.conf");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        ::wasm_direct_core::tracing::warn!("{path}: {error}");
+        String::new()
+    });
+    let value = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .map(|value| value.trim_matches('"').to_owned())
+            .unwrap_or_default()
+    };
+    let rustc = value(RUSTC_TEXT);
+    let version = rustc.split_whitespace().nth(1).unwrap_or_default();
+    let series = version.rsplit_once('.').map_or(version, |(head, _)| head);
+    let cc = value(CC_TEXT);
+    let program = cc.split_whitespace().next().unwrap_or_default();
+    (series.to_owned(), program.to_owned())
+}
 
 /// Prepares the mirror and the compiler, and answers the mirror.
 pub fn prepare(layout: &Layout) -> Outcome<PathBuf> {
@@ -70,9 +97,9 @@ fn compiler(layout: &Layout) -> Outcome<PathBuf> {
     if compiler.is_file() {
         return Ok(compiler);
     }
-    let root = layout.toolchain().join("rustc191");
-    for package in PACKAGES {
-        unpack(layout, package, &root)?;
+    let root = layout.kernel_rustc_root();
+    for (head, tail) in PACKAGES {
+        unpack(layout, &format!("{head}{}{tail}", layout.rust), &root)?;
     }
     Ok(compiler)
 }

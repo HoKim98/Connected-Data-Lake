@@ -295,8 +295,8 @@ impl Tokenizer {
         })
     }
 
-    /// Tokens the document defines, ordinary and added: the width of the
-    /// greedy selection over a logits row.
+    /// Tokens the document defines, ordinary and added: the bound of the ids
+    /// a prompt names.
     pub fn len(&self) -> usize {
         // FAST:551 get_vocab_size(with_added_tokens=True)
         // CPU: the token count.
@@ -331,11 +331,13 @@ impl Tokenizer {
         self.added.iter().any(|&(_, id)| id == token)
     }
 
-    /// The bytes one ordinary or added token stands for.
+    /// The bytes one ordinary or added token stands for, zero bytes for a
+    /// reserved id of the logits row past them.
     pub fn piece(&self, token: usize) -> Option<&[u8]> {
         // DEC:151-157 class ByteLevel(Decoder)
-        // CPU: the token's bytes.
-        self.pieces.get(token).map(Vec::as_slice)
+        // CPU: the token's bytes; a reserved id of the logits row past the
+        // document's tokens stands for zero bytes.
+        Some(self.pieces.get(token).map_or(&[][..], Vec::as_slice))
     }
 
     /// The bytes one ordinary or added token stands for, owned.

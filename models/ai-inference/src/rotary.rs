@@ -157,29 +157,31 @@ pub fn apply_rotary_emb(
         // ROPE:208 .transpose(-2, -3)
         // CPU: view metadata.
         .transpose(z.rank - 2, z.rank - 3);
-    // ROPE:209 z_rot = ... .reshape(z_shape)
-    // CPU: allocation; arena place inside a stage.
-    let mut z_rot = Tensor::empty(z.encoding, z.sizes());
-    // ROPE:209 z_rot = ... .reshape(z_shape)
-    // RNGD DMA_W: one strided copy descriptor; WAIT.
-    op::copy(z_rot.out(), rotated).ok()?;
     // ROPE:235 z_rot.transpose(-2, -1)  (its extents)
     // CPU: the extents of the answer.
     let mut stacked = z.sizes().to_vec();
     // ROPE:232 is_interleaved  (the chunked Neox layout)
     // CPU: a branch of the configuration.
-    if !is_interleaved {
+    let z_rot = if is_interleaved {
+        // ROPE:209 z_rot = ... .reshape(z_shape)
+        // CPU: allocation; arena place inside a stage.
+        let mut z_rot = Tensor::empty(z.encoding, z.sizes());
+        // ROPE:209 z_rot = ... .reshape(z_shape)
+        // RNGD DPE: the Convert turn (BF16 selection products); DMA_W else.
+        op::copy(z_rot.out(), rotated).ok()?;
+        z_rot
+    } else {
         // ROPE:235 z_rot.transpose(-2, -1)
         // CPU: the swapped extents.
         stacked.swap(rank - 1, rank);
-        // ROPE:235 z_rot = z_rot.transpose(-2, -1).contiguous()
+        // ROPE:209 .reshape(z_shape); ROPE:235 .transpose(-2, -1).contiguous()
         // CPU: allocation; arena place inside a stage.
         let mut chunked = Tensor::empty(z.encoding, &stacked);
-        // ROPE:235 z_rot = z_rot.transpose(-2, -1).contiguous()
-        // RNGD DMA_W: one strided copy descriptor; WAIT.
-        op::copy(chunked.out(), z_rot.view().transpose(rank - 1, rank)).ok()?;
-        z_rot = chunked;
-    }
+        // ROPE:209 .reshape(z_shape); ROPE:235 .transpose(-2, -1).contiguous()
+        // RNGD DPE: one Convert turn (BF16 selection products) of both views.
+        op::copy(chunked.out(), rotated.transpose(rank - 1, rank)).ok()?;
+        chunked
+    };
     // ROPE:238 z_rot = z_rot.reshape(*z_rot.shape[:-2], -1)
     // CPU: the extents of the answer.
     let mut flat = z.sizes()[..rank].to_vec();

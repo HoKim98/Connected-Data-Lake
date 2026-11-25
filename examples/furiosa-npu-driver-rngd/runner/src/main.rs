@@ -2,8 +2,8 @@
 //!
 //! The driver has two halves that two compilers build. `cargo` builds
 //! `guest/src/*.rs` for `x86_64-unknown-none` as a freestanding archive, and
-//! Ubuntu's `rustc 1.91.1` builds `guest/src/kmod/*.rs` against the kernel
-//! module tree. This runner drives both halves and the guest that loads the
+//! the Ubuntu rustc that built the kernel builds `guest/src/kmod/*.rs` against
+//! the kernel module tree. This runner drives both halves and the guest that loads the
 //! result.
 //!
 //! Every artifact this runner writes lands under `--work-dir`, outside the
@@ -76,6 +76,10 @@ pub struct Layout {
     pub target: PathBuf,
     /// The kernel release the module is built against.
     pub release: String,
+    /// The `major.minor` series of the rustc that built the kernel objects.
+    pub rust: String,
+    /// The C compiler that built the kernel objects.
+    pub cc: String,
     /// The parallel jobs every cargo build takes.
     pub jobs: usize,
 }
@@ -106,17 +110,22 @@ impl Layout {
         self.toolchain().join(format!("kbuild-{}", self.release))
     }
 
+    /// The directory the packages of the kernel's own rustc unpack into.
+    pub fn kernel_rustc_root(&self) -> PathBuf {
+        self.toolchain().join(format!("rustc-{}", self.rust))
+    }
+
     /// The kernel's own rustc, unpacked beside the kernel Rust libraries.
     pub fn kernel_rustc(&self) -> PathBuf {
-        self.toolchain()
-            .join("rustc191/usr/lib/rust-1.91/bin/rustc")
+        self.kernel_rustc_root()
+            .join(format!("usr/lib/rust-{}/bin/rustc", self.rust))
     }
 
     /// The shared libraries the kernel's own rustc loads.
     pub fn kernel_rustc_libraries(&self) -> Vec<PathBuf> {
-        let root = self.toolchain().join("rustc191");
+        let root = self.kernel_rustc_root();
         vec![
-            root.join("usr/lib/rust-1.91/lib"),
+            root.join(format!("usr/lib/rust-{}/lib", self.rust)),
             root.join("usr/lib/x86_64-linux-gnu"),
         ]
     }
@@ -295,11 +304,14 @@ fn main() -> ExitCode {
         .repository
         .canonicalize()
         .unwrap_or_else(|_| arguments.repository.clone());
+    let (rust, cc) = toolchain::identity(&arguments.kernel_release);
     let layout = Layout {
         repository,
         work: arguments.work_dir.clone(),
         target: arguments.target_dir.clone(),
         release: arguments.kernel_release.clone(),
+        rust,
+        cc,
         jobs: arguments.jobs,
     };
     let answer = match arguments.command.clone().unwrap_or(Work::Build) {

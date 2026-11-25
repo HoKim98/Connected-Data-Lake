@@ -105,6 +105,11 @@ pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
 /// The prefix of the port argument of the sink of a capture pipeline.
 pub(super) const SINK_PORT: &str = "port=";
 
+/// The time a capture pipeline takes at most to connect to its listener: the
+/// first pipeline after a rest loads its program and plugins cold, past 10 s
+/// at host load 71 (DataPond-VM, fault desktop 547).
+pub(super) const START: Duration = Duration::from_secs(30);
+
 /// The bytes of the status line that tell the upgrade of wasm-direct-http
 /// from any other answer, `HTTP/1.1 101`.
 pub(super) const STATUS: usize = 12;
@@ -119,9 +124,8 @@ pub(super) const UPGRADED: &[u8] = b"HTTP/1.1 101\r\nUpgrade: websocket\r\n\
 /// owner, the key at its end.
 pub(super) const VIEW: &str = "^/v1/desktop/[0-9a-f-]+$";
 
-/// The time a capture pipeline takes at most to connect to its listener,
-/// and the HTTP owner of another machine to upgrade a connection of a
-/// viewer.
+/// The time the HTTP owner of another machine takes at most to upgrade a
+/// connection of a viewer.
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 
 /// The working directory of a capture pipeline.

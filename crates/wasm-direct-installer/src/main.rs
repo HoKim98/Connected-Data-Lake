@@ -22,7 +22,7 @@ use wasm_direct_core::{fs::File, path::PathBuf};
 #[cfg(windows)]
 use wasm_direct_installer::deployment::Deployment;
 
-use self::consts::{LOG, NAME, SILENT, USER, USER_ENV};
+use self::consts::{LOG, NAME, REMOVED, SILENT, UPDATE, USER, USER_ENV};
 
 // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
 // 한다." and "GUI 도 없다." and "모든 환경변수와 CLI 인자는 Clap 을 통해서
@@ -31,14 +31,23 @@ use self::consts::{LOG, NAME, SILENT, USER, USER_ENV};
 async fn main() -> Result<()> {
     let silent = Arg::new(SILENT).long(SILENT).action(ArgAction::SetTrue);
     let log = Arg::new(LOG).long(LOG);
+    let update = Arg::new(UPDATE).long(UPDATE).action(ArgAction::SetTrue);
+    let removed = Arg::new(REMOVED).long(REMOVED).action(ArgAction::SetTrue);
     let user = Arg::new(USER).long(USER).env(USER_ENV).required(true);
-    let command = Command::new(NAME).arg(silent).arg(log).arg(user);
+    let command = Command::new(NAME).arg(silent).arg(log).arg(update);
+    let command = command.arg(removed).arg(user);
     let matches = command.get_matches();
     cfg_select! {
         windows => {
             let user = matches.get_one::<String>(USER);
             let user = user.map_or("", String::as_str);
             let installed = match Deployment::open() {
+                Ok(deployment) if matches.get_flag(UPDATE) => {
+                    deployment.update(user).await
+                }
+                Ok(deployment) if matches.get_flag(REMOVED) => {
+                    deployment.removed().await
+                }
                 Ok(deployment) => deployment.install(user).await,
                 Err(error) => Err(error),
             };

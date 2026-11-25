@@ -1,0 +1,22 @@
+[package]
+name = "polyasm-plugin-lane"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-transfer = { workspace = true }
+polyasm-plugin-vector = { workspace = true }

@@ -4,7 +4,7 @@
 
 mod consts;
 
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{
     ffi::c_void,
     net::{SocketAddr, SocketAddrV4},
@@ -17,10 +17,11 @@ use wasm_direct_core::{
     digest::{SHA256, digest},
     error::{ErrorKind, bail},
     fd::AsRawFd,
-    fs::{self, DIR_MODE},
+    fs::{self, DIR_MODE, File, FileOptions},
+    futures::TryStreamExt,
     path::{Path, PathBuf},
     pipe::TypedPipe2,
-    primitive::{Primitive, ShortPrimitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
     serde::BytesDeserialize,
 };
@@ -32,7 +33,9 @@ use crate::{
     driver::Driver,
     os::windows::{
         AddPackageOptions, AsyncOperation, Completion, DeploymentResult,
-        DeploymentResult2, GetModuleFileNameW, Guid, PackageManager,
+        DeploymentResult2, ERROR_INSUFFICIENT_BUFFER, GetModuleFileNameW,
+        GetPackagesByPackageFamily, Guid, MOVEFILE_DELAY_UNTIL_REBOOT,
+        MoveFileExW, PackageManager, PackageManager2, REMOVE_FOR_ALL_USERS,
         RoActivateInstance, RoGetActivationFactory, RoInitialize, Unknown,
         UriFactory, WindowsCreateString, WindowsDeleteString,
         WindowsGetStringRawBuffer,
@@ -41,18 +44,21 @@ use crate::{
 };
 
 use self::consts::{
-    APPLICATION, APPS, ARCH, CLOSED, COMPLETED, COMPLETION_IDS, CONTROLLER,
-    ENDING, EXPLORER, EXTENSION, FILTER, FORMAT, GET, GRANT, HOME, HOST,
-    ICACLS, KIND, MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OPTIONS,
-    OPTIONS_ID, OWNER, PLATFORM, PORT, PROGRAM, RESULT_ID, RIGHTS, SCHEME,
-    START, TASKKILL, URI, URI_ID, WORKING,
+    APPLICATION, APPS, ARCH, BODY, CLOSED, COMPLETED, COMPLETION_IDS,
+    CONTROLLER, CREATE, DEFINITION, DELETE, ENDING, EXPLORER, EXTENSION,
+    FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS, ICACLS, KEPT,
+    KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
+    MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
+    OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, SCHEME,
+    SCHTASKS, STAGED, START, TASKKILL, TASKS, TEMPORARY_REDIRECT, URI, URI_ID,
+    WORKING,
 };
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind,
-/// the platform, the architecture and the format of its file and the
-/// SHA-256 of its bytes in lowercase hex, each one empty where the row
-/// leaves it out, so a row of another kind or of a later field keeps the
-/// read of the whole manifest.
+/// the platform, the architecture and the format of its file, the SHA-256
+/// of its bytes in lowercase hex and the URL of those bytes, each one empty
+/// where the row leaves it out, so a row of another kind or of a later field
+/// keeps the read of the whole manifest.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Row {
@@ -61,6 +67,7 @@ struct Row {
     kind: String,
     platform: String,
     sha256: String,
+    url: String,
 }
 
 /// One string of the Windows Runtime, ended on drop.
@@ -260,7 +267,8 @@ impl Deployment {
     /// payload cut short by a fault of its write included,
     /// the drivers it carries installed from the program directory and the
     /// directory of the settings
-    /// and log files of the controller made for `user`; the processes of the
+    /// and log files of the controller made for `user`, the program kept with
+    /// its task through `keep`; the processes of the
     /// running controllers of the account `user` end ahead of the one
     /// deployment, since the package manager answers a registration it defers
     /// as registered and a deployment 0.4 s after their end still counts them
@@ -275,11 +283,11 @@ impl Deployment {
         };
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
-        let sha256 = Self::row().await?;
+        let row = Self::row(FORMAT).await?;
         // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
         // 컨트롤러가 설치되어야 한다."
         let added = match package.write(&path).await {
-            Ok(_) => self.deploy(&path, &sha256, user).await,
+            Ok(_) => self.deploy(&path, &row.sha256, user).await,
             Err(error) => Err(error),
         };
         let unlinked = builtins::fs::unlink(&path).await;
@@ -289,6 +297,7 @@ impl Deployment {
             .install(directory)
             .await?;
         Self::home(user).await?;
+        Self::keep(&program, user).await?;
         if !registered {
             bail!(
                 ResourceBusy,
@@ -296,6 +305,276 @@ impl Deployment {
             );
         }
         Self::start(package.full_name()).await
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    /// Deploys the package of the row the manifest of the releases names for
+    /// the machine, run as the kept installer by the task `TASK` that the
+    /// update owner of a controller run from its temporary directory starts:
+    /// the package downloaded into the directory of the program, deployed
+    /// once it carries the SHA-256 of its row, then unlinked, a package cut
+    /// short by a fault of its download included, and its application
+    /// started, which hands the stop to the controller that started the task,
+    /// then the earlier releases of its family removed through `clear`;
+    /// a package that another process still holds answers `ResourceBusy`.
+    pub async fn update(&self, user: &str) -> Result<()> {
+        let program = Self::program()?;
+        let package = Package::open(&program).await?;
+        let Some(directory) = program.parent() else {
+            bail!(InvalidFilename, "a program without a directory");
+        };
+        let name = format!("{}{EXTENSION}", package.full_name());
+        let path = PathBuf::try_new(directory)?.join(&name);
+        let row = Self::row(FORMAT).await?;
+        let added = match Self::download(&row, &path).await {
+            Ok(()) => self.deploy(&path, &row.sha256, user).await,
+            Err(error) => Err(error),
+        };
+        let unlinked = builtins::fs::unlink(&path).await;
+        let registered = added?;
+        unlinked?;
+        if !registered {
+            bail!(
+                ResourceBusy,
+                "a process past the controller holds the package"
+            );
+        }
+        Self::start(package.full_name()).await?;
+        self.clear(package.full_name()).await?;
+        Self::renew().await
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라." The task runs the installer its last install kept
+    // (DataPond-VM: the installer of 17:25Z at the updates to 448 up to 451,
+    // which holds no `clear`), so each update keeps the installer of the
+    // release it deploys.
+    /// Puts the installer of the row of `FORMAT_KEPT` at `KEPT_PROGRAM` once
+    /// its bytes, read whole through one eDMA work, carry the SHA-256 of its
+    /// row: the download lands at `KEPT_DOWNLOAD`, the running image moves
+    /// aside to `KEPT_REMOVED`, the download takes its name, and Windows ends
+    /// `KEPT_REMOVED` at its next start; an installer of another SHA-256
+    /// answers `InvalidData` and leaves the kept one in place.
+    async fn renew() -> Result<()> {
+        let row = Self::row(FORMAT_KEPT).await?;
+        let download = PathBuf::try_new(KEPT_DOWNLOAD)?;
+        Self::download(&row, &download).await?;
+        if Self::hex(&fs::read(&download).await?) != row.sha256 {
+            builtins::fs::unlink(&download).await?;
+            bail!(InvalidData, "an installer of another SHA-256 than its row");
+        }
+        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
+        builtins::fs::rename(&kept, &PathBuf::try_new(KEPT_REMOVED)?).await?;
+        builtins::fs::rename(&download, &kept).await?;
+        let path = format!("{}\0", KEPT_REMOVED.replace('/', "\\"));
+        let path: Vec<u16> = path.encode_utf16().collect();
+        let flags = MOVEFILE_DELAY_UNTIL_REBOOT;
+        if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), flags) } == 0 {
+            bail!(
+                PermissionDenied,
+                "the end of {KEPT_REMOVED} at the next start"
+            );
+        }
+        Ok(())
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라." The package manager deploys a package without a
+    // signature that holds Executable activations for an elevated caller
+    // alone (DataPond-ARM, release 445, events 796 and 401), so the
+    // installer, elevated at its install, leaves the deployment of each
+    // later release to a task of that same run level.
+    /// Keeps a copy of the program `program` at `KEPT_PROGRAM`, in a
+    /// directory under Program Files that the account `user` reads and never
+    /// writes, and registers each hidden task of `TASKS` of `user` at its
+    /// highest run level, whose action runs that copy with the switch of the
+    /// task, through `schtasks`.
+    async fn keep(program: &PathBuf, user: &str) -> Result<()> {
+        builtins::fs::mkdir(&PathBuf::try_new(KEPT)?, DIR_MODE, true).await?;
+        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
+        Self::write(&kept, &fs::read(program).await?).await?;
+        let [head, principal, command, arguments, silent, end] = DEFINITION;
+        let copy = KEPT_PROGRAM.replace('/', "\\");
+        let path = PathBuf::try_new(KEPT_TASK)?;
+        let [create, force, name, xml] = CREATE;
+        let file = KEPT_TASK.replace('/', "\\");
+        for (task, switch, triggers) in TASKS {
+            let text = [
+                head, triggers, principal, user, command, &copy, arguments,
+                switch, silent, user, end,
+            ];
+            let text = text.concat();
+            let definition = text.encode_utf16().flat_map(u16::to_le_bytes);
+            let definition: Vec<u8> = definition.collect();
+            Self::write(&path, &definition).await?;
+            let registered =
+                Self::schtasks(&[create, force, name, task, xml, &file]).await;
+            builtins::fs::unlink(&path).await?;
+            registered?;
+        }
+        Ok(())
+    }
+
+    // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을
+    // 원칙으로 한다." Windows removes the package through its own procedure,
+    // which runs no program of the package, so the task `REMOVAL` of the
+    // installer follows each removal of a package of the machine.
+    /// Ends the tasks of `TASKS` and the kept installer once the package of
+    /// Data Pond leaves the account of the process, run as the kept installer
+    /// by the task `REMOVAL`: while the family of the package it carries
+    /// stands registered for that account, it ends at once. Its own running
+    /// image moves aside to `KEPT_REMOVED`, which Windows ends at its next
+    /// start before `KEPT`, so a program a reinstall keeps meanwhile stays.
+    pub async fn removed(&self) -> Result<()> {
+        let program = Self::program()?;
+        let package = Package::open(&program).await?;
+        let full_name = package.full_name();
+        let (Some((identity, _)), Some((_, publisher))) =
+            (full_name.split_once('_'), full_name.rsplit_once('_'))
+        else {
+            bail!(InvalidData, "a package named {full_name}");
+        };
+        let family = format!("{identity}_{publisher}\0");
+        let family: Vec<u16> = family.encode_utf16().collect();
+        let (mut count, mut length) = (0, 0);
+        let status = unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                ptr::null_mut(),
+                &mut length,
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 && status != ERROR_INSUFFICIENT_BUFFER {
+            bail!(Other, "the packages of {identity} answer {status}");
+        }
+        if count > 0 {
+            return Ok(());
+        }
+        let [delete, force, name] = DELETE;
+        for (task, _, _) in TASKS {
+            Self::schtasks(&[delete, force, name, task]).await?;
+        }
+        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
+        builtins::fs::rename(&kept, &PathBuf::try_new(KEPT_REMOVED)?).await?;
+        for path in [KEPT_REMOVED, KEPT] {
+            let path = format!("{}\0", path.replace('/', "\\"));
+            let path: Vec<u16> = path.encode_utf16().collect();
+            let flags = MOVEFILE_DELAY_UNTIL_REBOOT;
+            if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), flags) } == 0 {
+                bail!(PermissionDenied, "the end of {KEPT} at the next start");
+            }
+        }
+        Ok(())
+    }
+
+    // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을
+    // 원칙으로 한다." Windows keeps the files of each earlier release in
+    // `STAGED` once a later one registers (DataPond-VM: 390, 444 and 448
+    // beside 449), so the update removes them through the package manager.
+    /// Removes for every account each release of the family of `full_name`
+    /// that Windows keeps in `STAGED` beside the ones registered for the
+    /// account of the process.
+    async fn clear(&self, full_name: &str) -> Result<()> {
+        let (Some((identity, _)), Some((_, publisher))) =
+            (full_name.split_once('_'), full_name.rsplit_once('_'))
+        else {
+            bail!(InvalidData, "a package named {full_name}");
+        };
+        let family = format!("{identity}_{publisher}\0");
+        let family: Vec<u16> = family.encode_utf16().collect();
+        let (mut count, mut length) = (0, 0);
+        let status = unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                ptr::null_mut(),
+                &mut length,
+                ptr::null_mut(),
+            )
+        };
+        if status != 0 && status != ERROR_INSUFFICIENT_BUFFER {
+            bail!(Other, "the packages of {identity} answer {status}");
+        }
+        let mut names = vec![ptr::null_mut(); count.to_usize()];
+        let mut buffer = vec![0; length.to_usize()];
+        let status = unsafe {
+            GetPackagesByPackageFamily(
+                family.as_ptr(),
+                &mut count,
+                names.as_mut_ptr(),
+                &mut length,
+                buffer.as_mut_ptr(),
+            )
+        };
+        if status != 0 {
+            bail!(Other, "the packages of {identity} answer {status}");
+        }
+        let registered: Vec<String> = buffer
+            .split(|unit| *unit == 0)
+            .map(String::from_utf16_lossy)
+            .collect();
+        let staged = PathBuf::try_new(STAGED)?;
+        let entries = builtins::fs_stream::listdir(&staged).await?;
+        let entries: Vec<_> = entries.try_collect().await?;
+        let (head, tail) = (format!("{identity}_"), format!("_{publisher}"));
+        let earlier = entries
+            .iter()
+            .filter_map(|entry| entry.name().ok()?.to_str().ok())
+            .filter(|name| name.starts_with(&head) && name.ends_with(&tail))
+            .filter(|name| !registered.iter().any(|kept| kept == name));
+        for name in earlier {
+            self.remove(name).await?;
+        }
+        Ok(())
+    }
+
+    /// Removes the package `full_name` for every account through the
+    /// package manager, the end awaited on one eDMA read of a pipe that the
+    /// delegate of the operation writes.
+    async fn remove(&self, full_name: &str) -> Result<()> {
+        let name = Text::new(full_name)?;
+        let unknown: &Unknown = unsafe { table(self.manager) };
+        let mut remover = ptr::null_mut();
+        answer(unsafe {
+            (unknown.query_interface)(self.manager, &REMOVAL_ID, &mut remover)
+        })?;
+        let functions: &PackageManager2 = unsafe { table(remover) };
+        let mut operation = ptr::null_mut();
+        let started = answer(unsafe {
+            (functions.remove_package_with_options_async)(
+                remover,
+                name.0,
+                REMOVE_FOR_ALL_USERS,
+                &mut operation,
+            )
+        });
+        release(remover);
+        started?;
+        let ended = Self::end(operation).await;
+        release(operation);
+        let status = ended?;
+        if status != COMPLETED {
+            bail!(Other, "the removal of {full_name} ends in status {status}");
+        }
+        Ok(())
+    }
+
+    /// Runs the `schtasks` of Windows with `arguments` through the eDMA
+    /// process start of wasm-direct-core; a status other than 0 answers a
+    /// fault.
+    async fn schtasks(arguments: &[&str]) -> Result<()> {
+        let id = process::spawn(SCHTASKS, arguments, WORKING, CLOSED, CLOSED)
+            .await?;
+        let waited = process::wait(id, START).await;
+        process::release(id).await?;
+        let status = waited?;
+        if status != 0 {
+            bail!(Other, "{SCHTASKS} {arguments:?} ends in {status}");
+        }
+        Ok(())
     }
 
     // 교시: "서명은 추후 교시할 때까지 사용하지 않는다." The package manager
@@ -319,33 +598,90 @@ impl Deployment {
         self.add(path).await
     }
 
-    /// Answers the SHA-256 of the package of the installer for the
-    /// architecture of the machine, its row of the manifest of the releases
-    /// at `get.mobilex.kr` read over one TLS connection to the first IPv4
-    /// address the name servers of the machine name for it, anchored in the
-    /// certificate authorities of the machine.
-    async fn row() -> Result<String> {
+    /// Answers the row of the installer of the format `format` for the
+    /// architecture of the machine in the manifest of the releases at
+    /// `get.mobilex.kr`.
+    async fn row(format: &str) -> Result<Row> {
+        let decoder = ResponseDecoder::new();
+        let response = Self::fetch(HOST, MANIFEST, decoder).await?;
+        let rows: Vec<Row> = response.body.parse_json_bytes().await?;
+        let mut rows = rows.into_iter();
+        let row = rows.find(|row| {
+            let fields = (&*row.kind, &*row.platform, &*row.arch, &*row.format);
+            fields == (KIND, PLATFORM, ARCH, format)
+        });
+        Ok(row.ok_or(ErrorKind::NotFound)?)
+    }
+
+    /// Answers the response of `GET` of `path` on `host` over one TLS
+    /// connection to the first IPv4 address the name servers of the machine
+    /// name for it, anchored in the certificate authorities of the machine,
+    /// its body read into `decoder`.
+    async fn fetch(
+        host: &str,
+        path: &str,
+        decoder: ResponseDecoder,
+    ) -> Result<Response> {
         let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
-        let addresses = resolver.resolve(HOST).await?;
+        let addresses = resolver.resolve(host).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let request = HttpRequest {
             method: GET,
-            host: HOST,
-            path: MANIFEST,
+            host,
+            path,
             headers: &[],
             body: &[],
         };
-        let decoder = ResponseDecoder::new();
-        let response = Response::fetch_into(address, &trust, request, decoder);
-        let rows: Vec<Row> = response.await?.body.parse_json_bytes().await?;
-        let mut rows = rows.into_iter();
-        let row = rows.find(|row| {
-            let fields = (&*row.kind, &*row.platform, &*row.arch, &*row.format);
-            fields == (KIND, PLATFORM, ARCH, FORMAT)
-        });
-        Ok(row.ok_or(ErrorKind::NotFound)?.sha256)
+        Response::fetch_into(address, &trust, request, decoder).await
+    }
+
+    /// Writes the package of `row` into a new file at `path`, its bytes read
+    /// from its URL, following the `307` of the release deployment to its
+    /// blob on the same host, each response body holding up to `BODY` bytes;
+    /// a status other than 200 answers `InvalidData`.
+    async fn download(row: &Row, path: &PathBuf) -> Result<()> {
+        let url = row.url.strip_prefix(HTTPS);
+        let url = url.ok_or(ErrorKind::InvalidInput)?;
+        let (host, place) = url.split_at(url.find('/').unwrap_or(url.len()));
+        let decoder = || ResponseDecoder::with_body_capacity(BODY);
+        let mut response = Self::fetch(host, place, decoder()).await?;
+        if response.status == TEMPORARY_REDIRECT {
+            let mut headers = response.headers.iter();
+            let moved = headers.find(|(name, _)| name == LOCATION);
+            let (_, moved) = moved.ok_or(ErrorKind::InvalidData)?.clone();
+            let url = moved.strip_prefix(HTTPS);
+            let place = url.and_then(|url| url.strip_prefix(host));
+            let place = place.unwrap_or(&moved);
+            response = Self::fetch(host, place, decoder()).await?;
+        }
+        if response.status != OK {
+            bail!(InvalidData, "the package answers {}", response.status);
+        }
+        Self::write(path, &response.body).await
+    }
+
+    /// Writes `bytes` through one eDMA write into a new file at `path`; a
+    /// file of that name leaves first, so the exclusive create makes the
+    /// file the installer's own and a link in its place answers a fault.
+    async fn write(path: &PathBuf, bytes: &[u8]) -> Result<()> {
+        match builtins::fs::unlink(path).await {
+            Err(error) if *error.kind() != ErrorKind::NotFound => {
+                return Err(error);
+            }
+            _ => {}
+        }
+        let options = FileOptions::default().create().exclusive();
+        let options = options.no_follow().write_only();
+        let file = File::open(path, options).await?;
+        let length = bytes.len().to_u64();
+        let written = file.write_all(bytes).await;
+        let closed = file.close().await;
+        if written? != length {
+            bail!(WriteZero, "a write of {length} bytes cut short");
+        }
+        closed
     }
 
     /// The SHA-256 of `bytes` in lowercase hex.
@@ -360,8 +696,10 @@ impl Deployment {
     /// Starts the application of the package `full_name` through the shell
     /// started by the eDMA process start of wasm-direct-core: the shell runs
     /// it at the integrity of the desktop user with the parameters of its
-    /// manifest, and the start ends with the shell.
-    pub async fn start(full_name: &str) -> Result<()> {
+    /// manifest; the start ends with the shell, or with the installer when
+    /// the shell runs past `START`, as the openers of the notifier stay held
+    /// while they run.
+    async fn start(full_name: &str) -> Result<()> {
         let (Some((name, _)), Some((_, publisher))) =
             (full_name.split_once('_'), full_name.rsplit_once('_'))
         else {
@@ -370,9 +708,10 @@ impl Deployment {
         let target = format!("{APPS}{name}_{publisher}!{APPLICATION}");
         let id = process::spawn(EXPLORER, &[&target], WORKING, CLOSED, CLOSED)
             .await?;
-        let waited = process::wait(id, START).await;
-        process::release(id).await?;
-        waited.map(drop)
+        if process::wait(id, START).await.is_ok() {
+            process::release(id).await?;
+        }
+        Ok(())
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이

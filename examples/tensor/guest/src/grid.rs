@@ -26,6 +26,7 @@ use wasm_direct_core::{
         },
         elementary::{Powers, SquareRoots},
         neural::silu,
+        op::{self, code},
         sampling::argmax,
         shape::{Matrix, Runtime},
         tensor::{self, Matmul, Product, Tensor},
@@ -195,6 +196,38 @@ fn multiply<T: Element>(
         Matmul::<TILE_EDGE>::product(&left, &right, &mut output)?;
     }
     Some(output.as_slice().last().map_or(0, |&last| last.bits()))
+}
+
+/// Answers the BF16 tensor of `extents` whose element `i` is `i mod period`
+/// counted from the seed, times `scale`.
+fn brain(extents: &[usize], period: u8, scale: f32) -> op::Tensor {
+    let count = extents.iter().product::<usize>();
+    let bytes = (0..count).flat_map(|index| {
+        let value = f32::from(periodic(index, period)) * scale;
+        u16::try_from(value.to_bits() >> 16)
+            .unwrap_or_default()
+            .to_le_bytes()
+    });
+    op::Tensor::from_bytes(code::BF16, extents, &bytes.collect::<Vec<_>>())
+}
+
+/// Writes `x · weightᵀ` of an `m` by `k` BF16 input and an `n` by `k` BF16
+/// weight, stored `[out, in]` as `nn.Linear` stores it, into an `m` by `n`
+/// binary32 output through `op::linear` `times` times, and answers the last
+/// element of the output.
+fn linear([m, k, n]: [usize; 3], times: usize, row: &Row) -> Option<u64> {
+    let build = || {
+        let output = op::Tensor::new(code::F32, &[m, n]);
+        let weight = brain(&[n, k], GRID_RIGHT, GRID_SCALE);
+        [brain(&[m, k], GRID_LEFT, 1.0), weight, output]
+    };
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let [x, weight, y] = unsafe { &mut *row.state(build) };
+    for _ in 0..times {
+        op::linear(y.out(), x.view(), weight.view(), None).ok()?;
+    }
+    let last = y.bytes().last_chunk::<4>()?;
+    Some(u64::from(u32::from_le_bytes(*last)))
 }
 
 /// Writes `left * scale + right` over `count` elements `times` times,
@@ -658,6 +691,31 @@ typed! { multiply "matmul":
     "wide_512" [128, 512, 2048], "vector_100" [100, 100, 1],
     "vector_128" [128, 128, 1], "vector_512" [512, 512, 1],
     "vector_2048" [2048, 2048, 1]
+}
+
+/// Publishes the works of the linear layer over BF16 at each row count and
+/// projection of Qwen2.5-0.5B: one row (a decode step) and 512 rows (a
+/// prefill), the attention, the up and the down projection, and one row of
+/// its head over the vocabulary, and one row of the up and the down
+/// projection of Llama-3.1-8B, whose weights pass every cache.
+macro_rules! linears {
+    ($($size:literal $extent:expr),+) => {$(
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("linear_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = $extent.map(arrive);
+            let answer = linear(extent, arrive(1), &ROW);
+            Ok(answer.unwrap_or(u64::MAX))
+        }
+    )+};
+}
+
+linears! {
+    "1_896_896" [1, 896, 896], "1_896_4864" [1, 896, 4_864],
+    "1_4864_896" [1, 4_864, 896], "512_896_896" [512, 896, 896],
+    "512_896_4864" [512, 896, 4_864], "512_4864_896" [512, 4_864, 896],
+    "1_896_151936" [1, 896, 151_936], "1_4096_14336" [1, 4_096, 14_336],
+    "1_14336_4096" [1, 14_336, 4_096]
 }
 
 typed! { fuse "fused":

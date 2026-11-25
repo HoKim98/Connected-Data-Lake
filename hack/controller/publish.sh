@@ -223,11 +223,26 @@ install -m 644 "$CDL_STAGE/installers.tsv" "$CDL_DOWNLOADS/installers.tsv"
 # Each controller row of the manifest names the blob of its binary, so the
 # update owner of every release reads its successor in one 200 answer, the
 # owners of 2026.11.433 to 442 that take the 307 place as a path included;
-# the named links keep their 307 for the people who download them.
+# the named links keep their 307 for the people who download them. The
+# installer rows (exe and msix) name their blob too: the update owner of the
+# earlier controllers (2026.11.390) reads every row and wants the SHA-256 in
+# the url of each ("driver metadata requires HTTPS and SHA-256"), so with the
+# blob in every row it crosses to this release by its own update.
 if [ -f "$CDL_DOWNLOADS/manifest.json" ]; then
-    sed '/"format":"binary"/s#"url":"\([^"]*\)/downloads/[^"]*","sha256":"\([0-9a-f]*\)"#"url":"\1/downloads/blobs/\2.blob","sha256":"\2"#' \
+    sed -e '/"format":"binary"/s#"url":"\([^"]*\)/downloads/[^"]*","sha256":"\([0-9a-f]*\)"#"url":"\1/downloads/blobs/\2.blob","sha256":"\2"#' \
+        -e '/"format":"exe"/s#"sha256":"\([0-9a-f]*\)","url":"\([^"]*\)/downloads/[^"]*"#"sha256":"\1","url":"\2/downloads/blobs/\1.blob"#' \
+        -e '/"format":"msix"/s#"sha256":"\([0-9a-f]*\)","url":"\([^"]*\)/downloads/[^"]*"#"sha256":"\1","url":"\2/downloads/blobs/\1.blob"#' \
         "$CDL_DOWNLOADS/manifest.json" > "$CDL_STAGE/manifest.json"
     install -m 644 "$CDL_STAGE/manifest.json" "$CDL_DOWNLOADS/manifest.json"
+    # The installer reads its rows from installer.json, a JSON document of
+    # their own, so the release after this one leaves them out of the
+    # manifest that the update owners of 2026.11.390 read in whole.
+    {
+        printf '[\n'
+        grep '^{"kind":"wasm-direct-installer",' "$CDL_STAGE/manifest.json" | sed '$s/,$//'
+        printf ']\n'
+    } > "$CDL_STAGE/installer.json"
+    install -m 644 "$CDL_STAGE/installer.json" "$CDL_DOWNLOADS/installer.json"
 fi
 
 ###########################################################

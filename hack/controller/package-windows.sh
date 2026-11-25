@@ -269,6 +269,12 @@ if "$CDL_MAKEAPPX" pack /f "$(wslpath -w "$CDL_MAPPING")" \
         --origin "$CDL_ORIGIN"
     CDL_INSTALLER_SHA=$(sha256sum "$CDL_INSTALLER")
     CDL_INSTALLER_SHA=${CDL_INSTALLER_SHA%% *}
+    # 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    # 무중단 배포하라." Each update keeps the installer of the release it
+    # deploys, checked against this row of the manifest over TLS.
+    CDL_ROW=$(printf '{"kind":"wasm-direct-installer","platform":"windows","arch":"%s","format":"exe","version":"%s","sha256":"%s","url":"%s"}' \
+        "$CDL_ARCH" "$CDL_VERSION" "$CDL_INSTALLER_SHA" "${CDL_ORIGIN%/}/downloads/$(basename -- "$CDL_INSTALLER")")
+    sed -i -e "1a $CDL_ROW," "$CDL_SOURCE/manifest.json"
     CDL_WINGET_SHA=$(sha256sum "${CDL_INSTALLER%.exe}.winget")
     CDL_WINGET_SHA=${CDL_WINGET_SHA%% *}
     CDL_CATALOG=$(dirname -- "$CDL_OUTPUT")/installers.tsv

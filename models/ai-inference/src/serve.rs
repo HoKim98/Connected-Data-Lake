@@ -468,9 +468,9 @@ impl<M: Model, T: Template> Service<M, T> {
             // CHAT:146-147 self.output_refiner_cls = …("gpt_oss")
             // CPU: the template's grammar, its start position.
             placement.grammar.clone(),
-            // ENGINE:677 async def generate(…)  (the vocabulary)
-            // CPU: the vocabulary width.
-            tokenizer.len(),
+            // LOGITS:106 logits[..., : self.org_vocab_size]  (the vocabulary)
+            // CPU: the whole logits row; the selection clamps to its width.
+            usize::MAX,
             stops,
             // PROTOCOL:473 logprobs=self.top_logprobs if self.logprobs …
             // CPU: the report width.
@@ -685,9 +685,9 @@ impl<M: Model, T: Template> Service<M, T> {
             &tokens,
             limit,
             None,
-            // ENGINE:677 async def generate(…)  (the vocabulary)
-            // CPU: the vocabulary width.
-            tokenizer.len(),
+            // LOGITS:106 logits[..., : self.org_vocab_size]  (the vocabulary)
+            // CPU: the whole logits row; the selection clamps to its width.
+            usize::MAX,
             stops,
             request.logprobs,
         ) else {

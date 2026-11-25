@@ -7,6 +7,11 @@ pub(super) const ABOUT: usize = 2;
 pub(super) const ABOUT_TEXT: &str = "Data Pond\n\nControl your files, devices and remote desktops from the \
      console at https://console.mobilex.kr.";
 
+/// The argument of the directory of the package that holds `ICON`,
+/// `--tray-assets`, which the update owner of a packaged controller hands
+/// the release that follows it from the temporary directory.
+pub(super) const ASSETS_ID: &str = "tray-assets";
+
 /// The separator of the path of the executable.
 pub(super) const BACKSLASH: char = '\\';
 

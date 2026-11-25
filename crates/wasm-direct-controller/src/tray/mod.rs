@@ -38,9 +38,9 @@ use crate::os::windows::{
 };
 
 use self::consts::{
-    ABOUT, ABOUT_TEXT, BACKSLASH, CLOSED, CONSOLE, ENV, EXPLORER, ICON, ID,
-    MENU, NAME, NAME_UNITS, OPEN, PNG, QUEUE, REPLIES, SIZES, STOP, SYSTEM,
-    SYSTEM_ENV, SYSTEM_ID, TASKBAR, THREADS,
+    ABOUT, ABOUT_TEXT, ASSETS_ID, BACKSLASH, CLOSED, CONSOLE, ENV, EXPLORER,
+    ICON, ID, MENU, NAME, NAME_UNITS, OPEN, PNG, QUEUE, REPLIES, SIZES, STOP,
+    SYSTEM, SYSTEM_ENV, SYSTEM_ID, TASKBAR, THREADS,
 };
 
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
@@ -57,18 +57,20 @@ use self::consts::{
 /// window, and "Stop" hands the root owner `Ok(())`, the stop of the
 /// controller.
 pub struct Tray {
+    assets: Option<String>,
     log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Option<()>>,
     system: String,
 }
 
 /// What the tray owner takes on its worker: the sending end of the root
-/// owner, that of the log owner, the system directory of Windows, and the
-/// reply pipes of its window and of its end.
+/// owner, that of the log owner, the system directory of Windows, the
+/// directory of the icon, and the reply pipes of its window and of its end.
 struct Owned {
     root: TypedTx<Result<()>, RawFd>,
     log: TypedTx<String, RawFd>,
     system: String,
+    assets: Option<String>,
     windows: TypedTx<Result<usize>>,
     ends: TypedTx<Result<()>>,
 }
@@ -76,15 +78,16 @@ struct Owned {
 impl Tray {
     /// Adds the switch `--tray` of the subsystem and the system directory of
     /// Windows `--tray-system-root`, each also taken from its environment
-    /// value (`WASM_DIRECT_CONTROLLER_TRAY`, `SystemRoot`), to the Clap
-    /// command.
+    /// value (`WASM_DIRECT_CONTROLLER_TRAY`, `SystemRoot`), and the directory
+    /// of the icon `--tray-assets` to the Clap command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let system = Arg::new(SYSTEM_ID)
             .long(SYSTEM_ID)
             .env(SYSTEM_ENV)
             .default_value(SYSTEM);
-        command.arg(switch).arg(system)
+        let assets = Arg::new(ASSETS_ID).long(ASSETS_ID);
+        command.arg(switch).arg(system).arg(assets)
     }
 
     /// Opens the pipe of the tray owner through one eDMA work when the
@@ -99,8 +102,14 @@ impl Tray {
         }
         let system = switches.get_one::<String>(SYSTEM_ID);
         let system = String::from(system.map_or(SYSTEM, String::as_str));
+        let assets = switches.get_one::<String>(ASSETS_ID).cloned();
         let queue = pipe::pipe2(QUEUE).await?;
-        Ok(Some(Self { log, queue, system }))
+        Ok(Some(Self {
+            assets,
+            log,
+            queue,
+            system,
+        }))
     }
 
     /// The stop of the tray owner, for the end of the controller through
@@ -135,6 +144,7 @@ impl Tray {
             root,
             log: self.log.detach(),
             system: self.system.clone(),
+            assets: self.assets.clone(),
             windows: windows.tx,
             ends: ends.tx,
         };
@@ -198,10 +208,11 @@ impl Tray {
             root,
             log,
             system,
+            assets,
             windows,
             ends,
         } = args.signal.next().await?;
-        let icon = match Self::icon().await {
+        let icon = match Self::icon(assets).await {
             Ok(icon) => icon,
             Err(error) => {
                 let line =
@@ -365,9 +376,10 @@ impl Tray {
     }
 
     /// Reads the icon file of the size of the small icons of the screen,
-    /// the first size of `SIZES` at least that large, beside the executable
-    /// through one eDMA read and makes the icon of its PNG.
-    async fn icon() -> Result<*mut c_void> {
+    /// the first size of `SIZES` at least that large, in the directory
+    /// `assets` names, else beside the executable, through one eDMA read and
+    /// makes the icon of its PNG.
+    async fn icon(assets: Option<String>) -> Result<*mut c_void> {
         let mut name = [0; NAME_UNITS];
         let units = u32::try_from(NAME_UNITS).unwrap_or(u32::MAX);
         let length =
@@ -381,6 +393,7 @@ impl Tray {
         let size = SIZES.into_iter().find(|size| *size >= small);
         let size = size.unwrap_or(SIZES[SIZES.len() - 1]);
         let directory = directory.unwrap_or_default();
+        let directory = assets.as_deref().unwrap_or(directory);
         let path = format!("{directory}{ICON}{size}{PNG}");
         let bytes = fs::read(&PathBuf::try_from(path)?).await?;
         let length = u32::try_from(bytes.len())

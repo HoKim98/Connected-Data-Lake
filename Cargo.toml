@@ -28,10 +28,15 @@ members = [
     "contrib/polyasm",
     "contrib/polyasm-format",
     "contrib/polyasm-plugin-cipher",
+    "contrib/polyasm-plugin-dense",
+    "contrib/polyasm-plugin-function",
+    "contrib/polyasm-plugin-lane",
     "contrib/polyasm-plugin-math",
     "contrib/polyasm-plugin-matrix",
     "contrib/polyasm-plugin-memory",
     "contrib/polyasm-plugin-operator",
+    "contrib/polyasm-plugin-tensor",
+    "contrib/polyasm-plugin-transfer",
     "contrib/polyasm-plugin-vector",
     "contrib/polyasm-rust",
     "contrib/polydoom/*",
@@ -138,10 +143,15 @@ modec = { path = "contrib/modec" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
 polyasm-plugin-cipher = { path = "contrib/polyasm-plugin-cipher" }
+polyasm-plugin-dense = { path = "contrib/polyasm-plugin-dense" }
+polyasm-plugin-function = { path = "contrib/polyasm-plugin-function" }
+polyasm-plugin-lane = { path = "contrib/polyasm-plugin-lane" }
 polyasm-plugin-math = { path = "contrib/polyasm-plugin-math" }
 polyasm-plugin-matrix = { path = "contrib/polyasm-plugin-matrix" }
 polyasm-plugin-memory = { path = "contrib/polyasm-plugin-memory" }
 polyasm-plugin-operator = { path = "contrib/polyasm-plugin-operator" }
+polyasm-plugin-tensor = { path = "contrib/polyasm-plugin-tensor" }
+polyasm-plugin-transfer = { path = "contrib/polyasm-plugin-transfer" }
 polyasm-plugin-vector = { path = "contrib/polyasm-plugin-vector" }
 polydoom-engine = { path = "contrib/polydoom/engine" }
 polydoom-pure = { path = "contrib/polydoom/pure" }

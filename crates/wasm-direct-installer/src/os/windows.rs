@@ -128,6 +128,76 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+// 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
+// 한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은
+// 모두 그 "반드시" 사용해야 하는 근거를 ... 명확히 입증한 다음
+// src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: Windows removes a package through its own procedure, which runs
+// no program of the package, so the kept installer that a removal wakes
+// learns whether the package of Data Pond still stands for the account from
+// the store of packages of Windows, named through the package APIs of
+// appmodel.h alone; `GetPackagesByPackageFamily` counts the packages of one
+// family registered for the account of the calling process. wasm-direct-core
+// offers no work that names a package: its builtins are clock, epipe, fs,
+// fs_stream, pipe, process, process_pipe, socket, socket_stream, stdio and
+// time, and the names Package, Appx and WindowsApps answer zero lines in its
+// public works.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Writes into `count` how many packages of the family `family`, UTF-16
+    /// with its NUL, stand registered for the account of the calling
+    /// process, their full names into `names` and `buffer` of `length`
+    /// units, and answers 0, or `ERROR_INSUFFICIENT_BUFFER` while `length`
+    /// falls short of those names, or another status on a failure
+    /// (GetPackagesByPackageFamily).
+    pub(crate) unsafe fn GetPackagesByPackageFamily(
+        family: *const u16,
+        count: *mut u32,
+        names: *mut *mut u16,
+        length: *mut u32,
+        buffer: *mut u16,
+    ) -> i32;
+}
+
+// 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
+// 한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은
+// 모두 그 "반드시" 사용해야 하는 근거를 ... 명확히 입증한 다음
+// src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the task of a removal runs the kept installer itself, and Windows
+// keeps the file of a running program as its image, so the unlink of
+// wasm-direct-core leaves that file in place (a run on DataPond-VM: after the
+// removal of package 2026.11.448.0 both tasks stand ended while the kept
+// directory still lists wasm-direct-installer.exe). wasm-direct-core offers
+// no work that ends a file after its program ends: its builtins are clock,
+// epipe, fs, fs_stream, pipe, process, process_pipe, socket, socket_stream,
+// stdio and time, and the names MoveFileEx and DELAY_UNTIL_REBOOT answer zero
+// lines in its public works. Windows ends such a file, and then its emptied
+// directory, at its next start through `MoveFileExW` with
+// `MOVEFILE_DELAY_UNTIL_REBOOT`, the path Windows Installer takes for a file
+// in use.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Marks the file or empty directory `existing`, UTF-16 with its NUL, for
+    /// removal at the next start of Windows while `new` stands null and
+    /// `flags` holds `MOVEFILE_DELAY_UNTIL_REBOOT`, and answers nonzero once
+    /// it stands marked (MoveFileExW).
+    pub(crate) unsafe fn MoveFileExW(
+        existing: *const u16,
+        new: *const u16,
+        flags: u32,
+    ) -> i32;
+}
+
+/// The status of a call whose buffer falls short of what it answers
+/// (ERROR_INSUFFICIENT_BUFFER).
+pub(crate) const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+/// The flag of `MoveFileExW` that leaves the move to the next start of
+/// Windows (MOVEFILE_DELAY_UNTIL_REBOOT).
+pub(crate) const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 4;
+
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
 // 을 뚫어 사용하라고 했다." and "반드시 사용해야만 하는 OS-의존성 외부
 // 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를 ... 명확히
@@ -310,6 +380,26 @@ pub(crate) struct PackageManager {
         *mut *mut c_void,
     ) -> i32,
 }
+
+/// The table of IPackageManager2 up to RemovePackageWithOptionsAsync.
+#[repr(C)]
+pub(crate) struct PackageManager2 {
+    /// IUnknown.
+    pub(crate) unknown: Unknown,
+    /// The three functions of IInspectable.
+    _functions: [usize; 3],
+    /// Starts the removal of the package of a full name with its options.
+    pub(crate) remove_package_with_options_async: unsafe extern "system" fn(
+        *mut c_void,
+        *mut c_void,
+        u32,
+        *mut *mut c_void,
+    ) -> i32,
+}
+
+/// The option of a removal that removes the package for every account of
+/// the machine (RemovalOptions.RemoveForAllUsers).
+pub(crate) const REMOVE_FOR_ALL_USERS: u32 = 524_288;
 
 /// The table of IUriRuntimeClassFactory up to CreateUri.
 #[repr(C)]

@@ -192,9 +192,6 @@ EOF
         for CDL_HOOK in postinst prerm postrm; do
             install -m 755 "$CDL_DIRECTORY/debian/$CDL_HOOK" "$CDL_ROOT/DEBIAN/$CDL_HOOK"
         done
-        if [ -f "$CDL_ROOT/etc/wasm-direct/controller.json" ]; then
-            printf '%s\n' /etc/wasm-direct/controller.json > "$CDL_ROOT/DEBIAN/conffiles"
-        fi
         dpkg-deb --root-owner-group --build "$CDL_ROOT" "$CDL_PACKAGE"
         ;;
     rpm)
@@ -204,9 +201,6 @@ EOF
         while IFS= read -r CDL_FILE; do
             CDL_FILE=${CDL_FILE#"$CDL_ROOT"}
             case "$CDL_FILE" in *'%'*|*'"'*|*"$CDL_LF"*) fail 'Invalid RPM payload path.' ;; esac
-            if [ "$CDL_FILE" = /etc/wasm-direct/controller.json ]; then
-                printf '%%config(noreplace) ' >> "$CDL_STAGE/controller.files"
-            fi
             printf '"%s"\n' "$CDL_FILE" >> "$CDL_STAGE/controller.files"
         done < "$CDL_STAGE/rpm-paths"
         cat > "$CDL_STAGE/controller.spec" <<EOF
@@ -260,9 +254,6 @@ EOF
         done
         set +f
         IFS=$CDL_OLD_IFS
-        if [ -f "$CDL_ROOT/etc/wasm-direct/controller.json" ]; then
-            printf 'backup = etc/wasm-direct/controller.json\n' >> "$CDL_ROOT/.PKGINFO"
-        fi
         install -m 644 "$CDL_DIRECTORY/arch/install" "$CDL_ROOT/.INSTALL"
         bsdtar -cf "$CDL_STAGE/mtree" --format=mtree \
             --options='!all,use-set,type,uid,gid,mode,time,size,sha256' \

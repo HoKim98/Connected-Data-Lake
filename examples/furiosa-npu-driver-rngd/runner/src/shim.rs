@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     Layout, Outcome, capture,
-    consts::shim::{ARCHIVE, PACKAGE, TARGET},
+    consts::shim::{ARCHIVE, PACKAGE, RUSTFLAGS, TARGET},
     make_directory, run, write_file,
 };
 
@@ -62,6 +62,9 @@ fn build_archive(layout: &Layout) -> Outcome<PathBuf> {
         TARGET,
         "--crate-type",
         "staticlib",
+        "-Zbuild-std=alloc,core",
+        "--config",
+        RUSTFLAGS,
         "--target-dir",
     ]
     .iter()

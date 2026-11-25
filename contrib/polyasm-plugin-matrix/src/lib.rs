@@ -8,6 +8,22 @@
 //! every other one through that body. Integer elements wrap as the integer
 //! instructions of WebAssembly do. A machine that accelerates this set spells
 //! an engine for every [`Name`].
+//!
+//! An RNGD card spells the binary32 and 32-bit integer functions of this
+//! set: `gemm_f32` on the DPE, the TUC Start command (opcode 16) of the
+//! Register File Load form (unit mask 577) loading the panels of `b` into the
+//! TRF of each slice and the Start of the Product form (unit mask 39)
+//! streaming the rows of `a` through the MAC rows, which sum in binary32 and
+//! commit F32 packets of eight channels; `sum`, `dot` and `axpy` on the
+//! vector unit, one Start of the Vector form (unit mask 43): `sum` the
+//! reduce unit with FloatAdd (3) or IntAdd (0), `dot` the FMA MulF (3) or the
+//! FXP Mul (8) ahead of that reduce, and `axpy` the Mul0 unit (13) with
+//! `alpha` in its scalar word ahead of the FMA AddF (1) or the FXP Mul and
+//! Add (8, 6) over a pair of runs; DMA_W commands (opcode 22) carry the
+//! operands in and the result out and the Wait command (opcode 17) on each
+//! Start closes it. Expected: the integer functions bits equal to this body,
+//! and the binary32 sums equal within the rounding of the summation order of
+//! the card. The 64-bit elements keep this body on the host.
 
 #![feature(macro_metavar_expr_concat)]
 #![no_std]
