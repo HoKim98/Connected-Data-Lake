@@ -29,8 +29,8 @@ use ::wasm_direct_core::{error::bail, primitive::U64Primitive};
 
 use crate::{
     consts::{
-        ARCHITECTURES, ATTRIBUTES, BULK, GLOBALS, HELD, HINT, LANES, METADATA,
-        NAME, NAMESPACE, NATIVE, REACH, SELF, V128,
+        ARCHITECTURES, ATTRIBUTES, BULK, GLOBALS, HALVES, HELD, HINT, LANES,
+        METADATA, NAME, NAMESPACE, NATIVE, REACH, SELF, SINGLES, V128,
     },
     width,
 };
@@ -459,18 +459,35 @@ impl Writer<'_> {
     /// its body.
     fn vector(&mut self, name: vector::Name, record: &Record) -> bool {
         use vector::Name::{
-            F32x16Bitselect, F32x16DotBf16x32Add, F32x16DotBf16x32WordsAdd,
-            F32x16LoadPartial, F32x16StorePartial, F64x8LoadPartial,
-            F64x8StorePartial, I8x64EqMask, I8x64NeMask, I32x16LoadPartial,
-            I32x16StorePartial, I64x8LoadPartial, I64x8StorePartial,
-            U32x16Gather,
+            Bf16x64SiluGated, Bf16x64SiluRaise, F32x16Bitselect,
+            F32x16DotBf16E2m1Add, F32x16DotBf16x32Add,
+            F32x16DotBf16x32WordsAdd, F32x16Exp, F32x16LoadBf16,
+            F32x16LoadPartial, F32x16NarrowBf16, F32x16NarrowBf16Pairs,
+            F32x16RoundBf16, F32x16StoreBf16, F32x16StorePartial,
+            F32x16WidenBf16, F32x16WidenE4m3, F64x8LoadPartial,
+            F64x8StorePartial, I8x64EqMask, I8x64NeMask, I32x16Evens,
+            I32x16LoadPartial, I32x16Odds, I32x16StorePartial,
+            I64x8LoadPartial, I64x8StorePartial, U16x32WidenE2m1, U32x16Gather,
         };
         let (p, results) = (&record.parameters[..], &record.results[..]);
         match name {
             I8x64EqMask | I8x64NeMask => return self.mask(name, p, results),
             F32x16Bitselect => return self.bitselect(p, results),
+            F32x16NarrowBf16 => return self.narrowed(p, results),
+            F32x16WidenBf16 => return self.widened(p, results),
+            F32x16Exp => return self.exponential(p, results),
+            U16x32WidenE2m1 => return self.unpacked(p, results),
+            F32x16NarrowBf16Pairs => return self.paired(p, results),
+            F32x16WidenE4m3 => return self.fp8(p, results),
+            F32x16RoundBf16 => return self.rounded(p, results),
+            F32x16LoadBf16 | F32x16StoreBf16 => {
+                return self.brained(p, results);
+            }
+            I32x16Evens => return self.deinterleaved(0, p, results),
+            I32x16Odds => return self.deinterleaved(1, p, results),
             F32x16DotBf16x32Add => return self.dotted(p, results),
             F32x16DotBf16x32WordsAdd => return self.worded(p, results),
+            F32x16DotBf16E2m1Add => return self.coded(p, results),
             F32x16LoadPartial | F32x16StorePartial => {
                 return self.partial(p, results, (Type::F32, 16));
             }
@@ -484,6 +501,8 @@ impl Writer<'_> {
                 return self.partial(p, results, (Type::I64, 8));
             }
             U32x16Gather => return self.gather(p, results),
+            Bf16x64SiluRaise => return self.raise(p, results),
+            Bf16x64SiluGated => return self.gated_raised(p, results),
             _ => {}
         }
         if results.is_empty() {
@@ -608,6 +627,748 @@ impl Writer<'_> {
         self.lanes(&answer, results)
     }
 
+    /// Writes the body of the `f32x16_narrow_bf16` of the vector set over the
+    /// address of the sixteen BFloat16 bits it answers in `p`, then the lanes
+    /// of a vector of binary32 elements or its address, as the Rust ABI of
+    /// PolyASM passes them, as the BFloat16 bits of each lane in one vector
+    /// of LLVM, to nearest with ties to even and every NaN the one quiet NaN
+    /// `0x7fc0`, the bits its body answers, and answers whether `p` and
+    /// `results` hold the address and the lanes or the addresses of the
+    /// function.
+    fn narrowed(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 17 && p[1..].iter().all(|it| it.ty == Type::F32);
+        if !results.is_empty() || !(lanes || p.len() == 2) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let v = match lanes {
+            true => self.gathered("float", &p[1..]),
+            false => {
+                let at = self.wide(p[1]);
+                let from = self.read(&at, "64", &bytes);
+                self.temp(&format!(
+                    "load <16 x float>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        };
+        let halves = self.brain(&v);
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "32", &bytes);
+        self.line(&format!(
+            "store <16 x i16> {halves}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Answers the steps of the exponential of the vector set over the `n`
+    /// binary32 lanes `x`: `t = x · log2(e) + 1.5 · 2^23`, `k` the
+    /// nearest whole of `x · log2(e)`, and `1 + r · (1 + r · series)` of `r
+    /// = x - k · ln 2` in two fused steps, the series of
+    /// [`vector::consts::EXP_SERIES`] in the order of Horner.
+    fn series(&mut self, x: &str, n: usize) -> (String, String, String) {
+        let [_, log2, round, high, low] = vector::consts::EXP;
+        let splat = |c: f32| format!("splat (float {})", self::single(c));
+        let float = format!("<{n} x float>");
+        let v = (float.as_str(), n, "f32");
+        let t = self.operation(
+            "@fma",
+            v,
+            &[x.to_string(), splat(log2), splat(round)],
+        );
+        let k = self.operation("fsub", v, &[t.clone(), splat(round)]);
+        let r =
+            self.operation("@fma", v, &[k.clone(), splat(high), x.to_string()]);
+        let r = self.operation("@fma", v, &[k.clone(), splat(low), r]);
+        let [first, series @ ..] = vector::consts::EXP_SERIES;
+        let mut sum = splat(first);
+        for c in series {
+            sum = self.operation("@fma", v, &[sum, r.clone(), splat(c)]);
+        }
+        let y = self.operation("@fma", v, &[sum, r.clone(), splat(1.0)]);
+        let y = self.operation("@fma", v, &[y, r, splat(1.0)]);
+        (t, k, y)
+    }
+
+    /// Answers the BFloat16 bits of each lane of the vector `v` of sixteen
+    /// binary32 elements as one vector of sixteen halves of LLVM, to nearest
+    /// with ties to even and every NaN the one quiet NaN `0x7fc0`: on a
+    /// processor of the BF16 conversion one conversion where no lane holds
+    /// NaN or a subnormal value (which the conversion quiets with its payload
+    /// and flushes), those through the bits of [`Writer::rounded_bits`].
+    fn brain(&mut self, v: &str) -> String {
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        if !held.split(',').any(|it| it == "+avx512bf16") {
+            return self.rounded_bits(v);
+        }
+        let halves = self.temp(&format!(
+            "call <16 x bfloat> @llvm.x86.avx512bf16.cvtneps2bf16.512(<16 x \
+             float> {v})"
+        ));
+        let quick =
+            self.temp(&format!("bitcast <16 x bfloat> {halves} to <16 x i16>"));
+        // The classes QNaN, SNaN and subnormal of the lanes.
+        let odd = self.temp(&format!(
+            "call <16 x i1> @llvm.x86.avx512.fpclass.ps.512(<16 x float> {v}, \
+             i32 161)"
+        ));
+        let bits = self.temp(&format!("bitcast <16 x i1> {odd} to i16"));
+        let any = self.temp(&format!("icmp ne i16 {bits}, 0"));
+        let [near, far, done] = [(); 3].map(|()| self.number());
+        self.end(&format!("br i1 {any}, label %b{far}, label %b{near}"));
+        self.text += &format!("b{near}:\n");
+        self.open = true;
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{far}:\n");
+        self.open = true;
+        let slow = self.rounded_bits(v);
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{done}:\n");
+        self.open = true;
+        self.temp(&format!(
+            "phi <16 x i16> [ {quick}, %b{near} ], [ {slow}, %b{far} ]"
+        ))
+    }
+
+    /// Answers the BFloat16 bits of each lane of the vector `v` as
+    /// [`Writer::brain`] answers them, through the bits of each lane: the
+    /// rounding bias of its low half added, the high half kept, and NaN
+    /// `0x7fc0`.
+    fn rounded_bits(&mut self, v: &str) -> String {
+        self.rounded_bits_of(v, 16)
+    }
+
+    /// Answers the BFloat16 bits of each of the `n` binary32 lanes of `v` as
+    /// [`Writer::rounded_bits`] answers them over sixteen.
+    fn rounded_bits_of(&mut self, v: &str, n: usize) -> String {
+        let (float, int) = (format!("<{n} x float>"), format!("<{n} x i32>"));
+        let bits = self.temp(&format!("bitcast {float} {v} to {int}"));
+        let high = self.temp(&format!("lshr {int} {bits}, splat (i32 16)"));
+        let odd = self.temp(&format!("and {int} {high}, splat (i32 1)"));
+        let bias = self.temp(&format!("add {int} {odd}, splat (i32 32767)"));
+        let sum = self.temp(&format!("add {int} {bits}, {bias}"));
+        let rounded = self.temp(&format!("lshr {int} {sum}, splat (i32 16)"));
+        let size =
+            self.temp(&format!("and {int} {bits}, splat (i32 2147483647)"));
+        let nan = self
+            .temp(&format!("icmp ugt {int} {size}, splat (i32 2139095040)"));
+        let answer = self.temp(&format!(
+            "select <{n} x i1> {nan}, {int} splat (i32 32704), {int} {rounded}"
+        ));
+        self.temp(&format!("trunc {int} {answer} to <{n} x i16>"))
+    }
+
+    /// Answers the BFloat16 bits of each of the `n` binary32 lanes of `v`, a
+    /// multiple of sixteen, as [`Writer::brain`] answers them over sixteen:
+    /// on a processor of the BF16 conversion one conversion a run of sixteen
+    /// where no lane of the `n` holds NaN or a subnormal value, those
+    /// through the bits of [`Writer::rounded_bits_of`].
+    fn brains(&mut self, v: &str, n: usize) -> String {
+        if n == 16 {
+            return self.brain(v);
+        }
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        if !held.split(',').any(|it| it == "+avx512bf16") {
+            return self.rounded_bits_of(v, n);
+        }
+        let float = format!("<{n} x float>");
+        let mut halves = Vec::new();
+        let mut odd = Vec::new();
+        for run in 0..n / 16 {
+            let places = (16 * run..16 * run + 16)
+                .map(|k| format!("i32 {k}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let part = self.temp(&format!(
+                "shufflevector {float} {v}, {float} poison, <16 x i32> \
+                 <{places}>"
+            ));
+            let half = self.temp(&format!(
+                "call <16 x bfloat> @llvm.x86.avx512bf16.cvtneps2bf16.512(<16 \
+                 x float> {part})"
+            ));
+            halves.push(
+                self.temp(&format!(
+                    "bitcast <16 x bfloat> {half} to <16 x i16>"
+                )),
+            );
+            // The classes QNaN, SNaN and subnormal of the lanes.
+            let class = self.temp(&format!(
+                "call <16 x i1> @llvm.x86.avx512.fpclass.ps.512(<16 x float> \
+                 {part}, i32 161)"
+            ));
+            odd.push(self.temp(&format!("bitcast <16 x i1> {class} to i16")));
+        }
+        let mut any = odd[0].clone();
+        for bits in &odd[1..] {
+            any = self.temp(&format!("or i16 {any}, {bits}"));
+        }
+        let any = self.temp(&format!("icmp ne i16 {any}, 0"));
+        // The runs joined in pairs up to the `n` lanes.
+        let mut lanes = 16;
+        while halves.len() > 1 {
+            let places = (0..2 * lanes)
+                .map(|k| format!("i32 {k}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let v = format!("<{lanes} x i16>");
+            halves = halves
+                .chunks(2)
+                .map(|pair| {
+                    self.temp(&format!(
+                        "shufflevector {v} {}, {v} {}, <{} x i32> <{places}>",
+                        pair[0],
+                        pair[1],
+                        2 * lanes
+                    ))
+                })
+                .collect();
+            lanes *= 2;
+        }
+        let quick = halves[0].clone();
+        let [near, far, done] = [(); 3].map(|()| self.number());
+        self.end(&format!("br i1 {any}, label %b{far}, label %b{near}"));
+        self.text += &format!("b{near}:\n");
+        self.open = true;
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{far}:\n");
+        self.open = true;
+        let slow = self.rounded_bits_of(v, n);
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{done}:\n");
+        self.open = true;
+        self.temp(&format!(
+            "phi <{n} x i16> [ {quick}, %b{near} ], [ {slow}, %b{far} ]"
+        ))
+    }
+
+    /// Writes the body of the `f32x16_round_bf16` of the vector set over the
+    /// lanes of a vector of binary32 elements answering the lanes, or over the
+    /// address of the vector it answers and of the vector it reads, as the
+    /// Rust ABI of PolyASM passes them, as one vector of LLVM: the BFloat16
+    /// bits of each lane ([`Writer::brain`]) back in the high half of its
+    /// lane, the bits its body answers, and answers whether `p` and
+    /// `results` hold the lanes or the addresses of the function.
+    fn rounded(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 16
+            && p.iter().all(|it| it.ty == Type::F32)
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::F32);
+        if !lanes && !(results.is_empty() && p.len() == 2) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let value = match lanes {
+            true => self.gathered("float", p),
+            false => {
+                let at = self.wide(p[1]);
+                let from = self.read(&at, "64", &bytes);
+                self.temp(&format!(
+                    "load <16 x float>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        };
+        let halves = self.brain(&value);
+        let words =
+            self.temp(&format!("zext <16 x i16> {halves} to <16 x i32>"));
+        let words =
+            self.temp(&format!("shl <16 x i32> {words}, splat (i32 16)"));
+        let answer =
+            self.temp(&format!("bitcast <16 x i32> {words} to <16 x float>"));
+        if lanes {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x float> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `f32x16_narrow_bf16_pairs` of the vector set
+    /// over the address of the 32 BFloat16 bits it answers in `p`, then the
+    /// lanes of two vectors of binary32 elements or their addresses, as the
+    /// Rust ABI of PolyASM passes them, as the BFloat16 bits of each lane of
+    /// both ([`Writer::brain`]) in turn in one vector of LLVM, the bits its
+    /// body answers, and answers whether `p` and `results` hold the address
+    /// and the lanes or the addresses of the function.
+    fn paired(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 33 && p[1..].iter().all(|it| it.ty == Type::F32);
+        if !results.is_empty() || !(lanes || p.len() == 3) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [a, b] = [1, 2].map(|k| {
+            let v = match lanes {
+                true => self.gathered("float", &p[16 * k - 15..=16 * k]),
+                false => {
+                    let at = self.wide(p[k]);
+                    let from = self.read(&at, "64", &bytes);
+                    self.temp(&format!(
+                        "load <16 x float>, ptr {from}, align 1, !tbaa !5"
+                    ))
+                }
+            };
+            self.brain(&v)
+        });
+        let answer = self.temp(&format!(
+            "shufflevector <16 x i16> {a}, <16 x i16> {b}, <32 x i32> <{}>",
+            self::turns()
+        ));
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <32 x i16> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `f32x16_widen_bf16` of the vector set over the
+    /// address of the sixteen binary32 lanes it answers and the address of
+    /// the sixteen BFloat16 bits it reads in `p`, as the Rust ABI of PolyASM
+    /// passes them, or over the bits as sixteen lanes answering the lanes,
+    /// as each lane the bits in its high half in one vector of LLVM, the
+    /// bits its body answers, and answers whether `p` and `results` hold the
+    /// addresses or the lanes of the function.
+    fn widened(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 16
+            && p.iter().all(|it| it.ty == Type::I32)
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::F32);
+        if !lanes && !(results.is_empty() && p.len() == 2) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let words = match lanes {
+            true => {
+                let v = self.gathered("i32", p);
+                self.temp(&format!("and <16 x i32> {v}, splat (i32 65535)"))
+            }
+            false => {
+                let at = self.wide(p[1]);
+                let from = self.read(&at, "32", &bytes);
+                let halves = self.temp(&format!(
+                    "load <16 x i16>, ptr {from}, align 1, !tbaa !5"
+                ));
+                self.temp(&format!("zext <16 x i16> {halves} to <16 x i32>"))
+            }
+        };
+        let bits =
+            self.temp(&format!("shl <16 x i32> {words}, splat (i32 16)"));
+        let answer =
+            self.temp(&format!("bitcast <16 x i32> {bits} to <16 x float>"));
+        if lanes {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x float> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `f32x16_exp` of the vector set over the lanes of
+    /// a vector of binary32 elements answering the lanes, or over the address
+    /// of the vector it answers and of the vector it reads, as the Rust ABI
+    /// of PolyASM passes them, as the steps of its body in vectors of LLVM:
+    /// the size bounded by the bound of [`vector::consts::EXP`] with the sign
+    /// of the value, `k` the nearest whole of `x · log2(e)`, `r` in two fused
+    /// steps, the series of [`vector::consts::EXP_SERIES`] in the order of
+    /// Horner, `1 + r · (1 + r · series)` scaled by the two powers of two of
+    /// whole halves of `k` and its absolute value, or by the one power `2^k`
+    /// where every lane stays below 87 in size, the bits its body answers,
+    /// and answers whether `p` and `results` hold the lanes or the addresses
+    /// of the function.
+    fn exponential(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 16
+            && p.iter().all(|it| it.ty == Type::F32)
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::F32);
+        if !lanes && !(results.is_empty() && p.len() == 2) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let value = match lanes {
+            true => self.gathered("float", p),
+            false => {
+                let at = self.wide(p[1]);
+                let from = self.read(&at, "64", &bytes);
+                self.temp(&format!(
+                    "load <16 x float>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        };
+        let answer = self.exponent(&value, 16);
+        if lanes {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x float> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Answers the exponential of each of the `n` binary32 lanes of the
+    /// vector `value` as [`Writer::exponential`] writes it over sixteen: the
+    /// one power `2^k` where every lane stays below 87 in size, else the two
+    /// powers of whole halves of `k`, the bits of the body of `f32x16_exp`
+    /// for each lane.
+    fn exponent(&mut self, value: &str, n: usize) -> String {
+        let [bound, _, round, ..] = vector::consts::EXP;
+        let splat = |c: f32| format!("splat (float {})", self::single(c));
+        let (float, int, mask) = (
+            format!("<{n} x float>"),
+            format!("<{n} x i32>"),
+            format!("<{n} x i1>"),
+        );
+        let v = (float.as_str(), n, "f32");
+        let size = self.operation("@fabs", v, from_ref(&value.to_string()));
+        // Each lane below 87 in size holds `k` within the normal powers of
+        // two: `y · 2^k` rounds once as the two powers of the body round it.
+        let far =
+            self.temp(&format!("fcmp uge {float} {size}, {}", splat(87.0)));
+        let far = self.temp(&format!(
+            "call i1 @llvm.vector.reduce.or.v{n}i1({mask} {far})"
+        ));
+        let [near, wide, done] = [(); 3].map(|()| self.number());
+        self.end(&format!("br i1 {far}, label %b{wide}, label %b{near}"));
+        self.text += &format!("b{near}:\n");
+        self.open = true;
+        let (t, _, y) = self.series(value, n);
+        let bits = self.temp(&format!("bitcast {float} {t} to {int}"));
+        let whole = self.temp(&format!(
+            "sub {int} {bits}, splat (i32 {})",
+            round.to_bits().cast_signed() - 127
+        ));
+        let whole = self.temp(&format!("shl {int} {whole}, splat (i32 23)"));
+        let power = self.temp(&format!("bitcast {int} {whole} to {float}"));
+        let quick = self.operation("fmul", v, &[y, power]);
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{wide}:\n");
+        self.open = true;
+        let over =
+            self.temp(&format!("fcmp olt {float} {}, {size}", splat(bound)));
+        let size = self.temp(&format!(
+            "select {mask} {over}, {float} {}, {float} {size}",
+            splat(bound)
+        ));
+        let [sign, rest] = [value, size.as_str()]
+            .map(|it| self.temp(&format!("bitcast {float} {it} to {int}")));
+        let sign =
+            self.temp(&format!("and {int} {sign}, splat (i32 -2147483648)"));
+        let rest =
+            self.temp(&format!("and {int} {rest}, splat (i32 2147483647)"));
+        let x = self.temp(&format!("or {int} {sign}, {rest}"));
+        let x = self.temp(&format!("bitcast {int} {x} to {float}"));
+        let (_, k, y) = self.series(&x, n);
+        let middle =
+            self.operation("@fma", v, &[k.clone(), splat(0.5), splat(round)]);
+        let half = self.operation("fsub", v, &[middle, splat(round)]);
+        let rest = self.operation("fsub", v, &[k, half.clone()]);
+        let floor = -(round.to_bits().cast_signed());
+        let mut power = |whole: String| {
+            let biased =
+                self.operation("fadd", v, &[whole, splat(round + 127.0)]);
+            let biased =
+                self.temp(&format!("bitcast {float} {biased} to {int}"));
+            let biased =
+                self.temp(&format!("add {int} {biased}, splat (i32 {floor})"));
+            let bits = self
+                .temp(&format!("mul {int} {biased}, splat (i32 {})", 1 << 23));
+            self.temp(&format!("bitcast {int} {bits} to {float}"))
+        };
+        let [rest, half] = [rest, half].map(&mut power);
+        let scaled = self.operation("fmul", v, &[y, rest]);
+        let scaled = self.operation("fmul", v, &[scaled, half]);
+        let slow = self.operation("@fabs", v, &[scaled]);
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{done}:\n");
+        self.open = true;
+        self.temp(&format!(
+            "phi {float} [ {quick}, %b{near} ], [ {slow}, %b{wide} ]"
+        ))
+    }
+
+    /// Writes the body of the `u16x32_widen_e2m1` of the vector set over the
+    /// address of the 32 BFloat16 bits it answers in `p`, then the sixteen
+    /// bytes of the codes as lanes or their address, as the Rust ABI of
+    /// PolyASM passes them, as one vector of LLVM: the codes of each byte, the
+    /// low code first, each `m` of its three low bits zero, `0x3f00` for one
+    /// and `0x3f00 + 64 · m` past one, its high bit the sign `0x8000` (on a
+    /// processor of word permutes one permute of the table of the codes), the
+    /// bits its body answers, and answers whether `p` and `results` hold the
+    /// address and the lanes or the addresses of the function.
+    fn unpacked(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let lanes = p.len() == 17 && p[1..].iter().all(|it| it.ty == Type::I32);
+        if !results.is_empty() || !(lanes || p.len() == 2) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let codes = match lanes {
+            true => {
+                let v = self.gathered("i32", &p[1..]);
+                self.temp(&format!("trunc <16 x i32> {v} to <16 x i8>"))
+            }
+            false => {
+                let at = self.wide(p[1]);
+                let from = self.read(&at, "16", &bytes);
+                self.temp(&format!(
+                    "load <16 x i8>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        };
+        let answer = self.codes(&codes);
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <32 x i16> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the 32 BFloat16 bits of the E2M1 codes of the sixteen bytes
+    /// `codes`, as [`Writer::unpacked`] widens them, and answers their
+    /// vector.
+    fn codes(&mut self, codes: &str) -> String {
+        let low = self.temp(&format!("and <16 x i8> {codes}, splat (i8 15)"));
+        let high = self.temp(&format!("lshr <16 x i8> {codes}, splat (i8 4)"));
+        let each = self.temp(&format!(
+            "shufflevector <16 x i8> {low}, <16 x i8> {high}, <32 x i32> <{}>",
+            self::turns()
+        ));
+        let each = self.temp(&format!("zext <32 x i8> {each} to <32 x i16>"));
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        // A processor of word permutes reads each code's bits from the table
+        // of the codes, the table twice over the 32 words.
+        if held.split(',').any(|it| it == "+avx512bw") {
+            let table = vector::consts::E2M1_BF16.repeat(2);
+            let table = table
+                .iter()
+                .map(|&bits| format!("i16 {}", bits.cast_signed()));
+            let table = table.collect::<Vec<_>>().join(", ");
+            return self.temp(&format!(
+                "call <32 x i16> @llvm.x86.avx512.permvar.hi.512(<32 x i16> \
+                 <{table}>, <32 x i16> {each})"
+            ));
+        }
+        let m = self.temp(&format!("and <32 x i16> {each}, splat (i16 7)"));
+        let sign = self.temp(&format!("and <32 x i16> {each}, splat (i16 8)"));
+        let sign = self.temp(&format!("shl <32 x i16> {sign}, splat (i16 12)"));
+        let steps = self.temp(&format!("shl <32 x i16> {m}, splat (i16 6)"));
+        let past =
+            self.temp(&format!("add <32 x i16> {steps}, splat (i16 16128)"));
+        let few = self.temp(&format!("mul <32 x i16> {m}, splat (i16 16128)"));
+        let below =
+            self.temp(&format!("icmp ult <32 x i16> {m}, splat (i16 2)"));
+        let size = self.temp(&format!(
+            "select <32 x i1> {below}, <32 x i16> {few}, <32 x i16> {past}"
+        ));
+        self.temp(&format!("or <32 x i16> {size}, {sign}"))
+    }
+
+    /// Writes the body of the `f32x16_dot_bf16_e2m1_add` of the vector set
+    /// over the lanes of a vector of sixteen binary32 sums, the address and
+    /// the count of a slice of BFloat16 elements and the address and the
+    /// count of a slice of the bytes of E2M1 codes in `p`, as loads of LLVM
+    /// masked to the first elements, as many as the slices hold up to 32
+    /// elements and sixteen bytes, over regions inside linear memory, the
+    /// codes widened as [`Writer::codes`] widens them and the pair dot of
+    /// [`Writer::dotted`], and answers whether the processor running the
+    /// process holds that pair dot and `p` and `results` hold the lanes of
+    /// the function.
+    fn coded(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        let held = held.split(',').any(|it| it == "+avx512bf16");
+        let sums = p.iter().take(16).all(|it| it.ty == Type::F32);
+        if !held || p.len() != 20 || results.len() != 16 || !sums {
+            return false;
+        }
+        let c = self.gathered("float", &p[..16]);
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [(a, a_mask, a_span), (codes, codes_mask, codes_span)] =
+            [(&p[16..18], 32, 2), (&p[18..20], 16, 1)].map(
+                |(slice, most, size)| {
+                    let (at, count) =
+                        (self.wide(slice[0]), self.wide(slice[1]));
+                    let n = self.temp(&format!(
+                        "call i64 @llvm.umin.i64(i64 {count}, i64 {most})"
+                    ));
+                    let span = self.temp(&format!("mul i64 {n}, {size}"));
+                    let high = self.temp(&format!("shl i64 -1, {n}"));
+                    let low = self.temp(&format!("xor i64 {high}, -1"));
+                    let bits =
+                        self.temp(&format!("trunc i64 {low} to i{most}"));
+                    let mask = self.temp(&format!(
+                        "bitcast i{most} {bits} to <{most} x i1>"
+                    ));
+                    (at, mask, span)
+                },
+            );
+        let from = self.read(&a, &a_span, &bytes);
+        let a = self.temp(&format!(
+            "call <32 x i16> @llvm.masked.load.v32i16.p0(ptr align 1 {from}, \
+             <32 x i1> {a_mask}, <32 x i16> zeroinitializer), !tbaa !5"
+        ));
+        let from = self.read(&codes, &codes_span, &bytes);
+        let codes = self.temp(&format!(
+            "call <16 x i8> @llvm.masked.load.v16i8.p0(ptr align 1 {from}, \
+             <16 x i1> {codes_mask}, <16 x i8> zeroinitializer), !tbaa !5"
+        ));
+        let weights = self.codes(&codes);
+        let [a, b] = [a, weights].map(|it| {
+            self.temp(&format!("bitcast <32 x i16> {it} to <32 x bfloat>"))
+        });
+        let call = format!(
+            "call <16 x float> @llvm.x86.avx512bf16.dpbf16ps.512(<16 x float> \
+             {c}, <32 x bfloat> {a}, <32 x bfloat> {b})"
+        );
+        let answer = self.temp(&call);
+        self.lanes(&answer, results)
+    }
+
+    /// Writes the body of the `f32x16_widen_e4m3` of the vector set over the
+    /// sixteen bytes of the codes as lanes or their address answering the
+    /// lanes, or over the address of the vector it answers and the codes, as
+    /// the Rust ABI of PolyASM passes them, as one vector of LLVM: each code
+    /// its sign, its exponent plus 120 and its mantissa in place, the mantissa
+    /// times `2^-9` under the exponent zero, `0x7ff00000` for `S.1111.111`,
+    /// the bits its body answers, and answers whether `p` and `results` hold
+    /// one of these forms.
+    fn fp8(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let answered =
+            results.len() == 16 && results.iter().all(|&ty| ty == Type::F32);
+        let first = usize::from(!answered);
+        if !answered && !results.is_empty() {
+            return false;
+        }
+        let codes = &p[first.min(p.len())..];
+        let lanes =
+            codes.len() == 16 && codes.iter().all(|it| it.ty == Type::I32);
+        if !lanes && codes.len() != 1 {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let codes = match lanes {
+            true => {
+                let v = self.gathered("i32", codes);
+                self.temp(&format!("and <16 x i32> {v}, splat (i32 255)"))
+            }
+            false => {
+                let at = self.wide(codes[0]);
+                let from = self.read(&at, "16", &bytes);
+                let held = self.temp(&format!(
+                    "load <16 x i8>, ptr {from}, align 1, !tbaa !5"
+                ));
+                self.temp(&format!("zext <16 x i8> {held} to <16 x i32>"))
+            }
+        };
+        let v = "<16 x i32>";
+        let sign = self.temp(&format!("and {v} {codes}, splat (i32 128)"));
+        let sign = self.temp(&format!("shl {v} {sign}, splat (i32 24)"));
+        let exponent = self.temp(&format!("lshr {v} {codes}, splat (i32 3)"));
+        let exponent =
+            self.temp(&format!("and {v} {exponent}, splat (i32 15)"));
+        let mantissa = self.temp(&format!("and {v} {codes}, splat (i32 7)"));
+        let biased = self.temp(&format!("add {v} {exponent}, splat (i32 120)"));
+        let biased = self.temp(&format!("shl {v} {biased}, splat (i32 23)"));
+        let place = self.temp(&format!("shl {v} {mantissa}, splat (i32 20)"));
+        let normal = self.temp(&format!("or {v} {biased}, {place}"));
+        let small =
+            self.temp(&format!("uitofp {v} {mantissa} to <16 x float>"));
+        let small = self.temp(&format!(
+            "fmul <16 x float> {small}, splat (float {})",
+            self::single(f32::from_bits(118 << 23))
+        ));
+        let small = self.temp(&format!("bitcast <16 x float> {small} to {v}"));
+        let zero =
+            self.temp(&format!("icmp eq {v} {exponent}, zeroinitializer"));
+        let size = self.temp(&format!(
+            "select <16 x i1> {zero}, {v} {small}, {v} {normal}"
+        ));
+        let low = self.temp(&format!("and {v} {codes}, splat (i32 127)"));
+        let nan = self.temp(&format!("icmp eq {v} {low}, splat (i32 127)"));
+        let size = self.temp(&format!(
+            "select <16 x i1> {nan}, {v} splat (i32 2146435072), {v} {size}"
+        ));
+        let bits = self.temp(&format!("or {v} {size}, {sign}"));
+        let answer = self.temp(&format!("bitcast {v} {bits} to <16 x float>"));
+        if answered {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x float> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `i32x16_evens` (`parity` zero) or the
+    /// `i32x16_odds` (`parity` one) of the vector set over the lanes of two
+    /// vectors of sixteen 32-bit lanes answering the lanes, or over the
+    /// address of the vector it answers and of both vectors, as the Rust ABI
+    /// of PolyASM passes them, as one `shufflevector` of LLVM taking every
+    /// other lane of both from the lane `parity` on, the bits its body
+    /// answers, and answers whether `p` and `results` hold one of these
+    /// forms.
+    fn deinterleaved(
+        &mut self,
+        parity: usize,
+        p: &[Register],
+        results: &[Type],
+    ) -> bool {
+        let words = |it: &[Register]| it.iter().all(|it| it.ty == Type::I32);
+        let lanes = p.len() == 32
+            && words(p)
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::I32);
+        if !lanes && !(results.is_empty() && p.len() == 3) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [a, b] = [0, 1].map(|k| match lanes {
+            true => self.gathered("i32", &p[16 * k..16 * k + 16]),
+            false => {
+                let at = self.wide(p[k + 1]);
+                let from = self.read(&at, "64", &bytes);
+                self.temp(&format!(
+                    "load <16 x i32>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        });
+        let order = (0..16)
+            .map(|k| format!("i32 {}", 2 * k + parity))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let answer = self.temp(&format!(
+            "shufflevector <16 x i32> {a}, <16 x i32> {b}, <16 x i32> <{order}>"
+        ));
+        if lanes {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x i32> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
     /// Writes the body of the `f32x16_dot_bf16x32_add` of the vector set over
     /// the lanes of a vector of sixteen binary32 sums in `p` and the addresses
     /// of two vectors of thirty-two BFloat16 elements after them, as the Rust
@@ -721,6 +1482,59 @@ impl Writer<'_> {
         self.lanes(&load, results)
     }
 
+    /// Writes the body of the `f32x16_load_bf16` or the `f32x16_store_bf16`
+    /// of the vector set over the address and the count of a slice of
+    /// BFloat16 bits in `p[0]` and `p[1]` and, for the store, the sixteen
+    /// lanes after them, as one load or store of LLVM of sixteen halves
+    /// masked to the first lanes, as many as the slice holds up to sixteen,
+    /// over a region inside linear memory, each half the high bits of its
+    /// binary32 lane ([`Writer::brain`] for the store), the bits their bodies
+    /// answer, and answers whether `p` and `results` hold the words of the
+    /// function.
+    fn brained(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let load = p.len() == 2
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::F32);
+        let store = p.len() == 18
+            && results.is_empty()
+            && p[2..].iter().all(|it| it.ty == Type::F32);
+        if !load && !store {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let (at, held) = (self.wide(p[0]), self.wide(p[1]));
+        let n =
+            self.temp(&format!("call i64 @llvm.umin.i64(i64 {held}, i64 16)"));
+        let span = self.temp(&format!("shl i64 {n}, 1"));
+        let high = self.temp(&format!("shl i64 -1, {n}"));
+        let low = self.temp(&format!("xor i64 {high}, -1"));
+        let bits = self.temp(&format!("trunc i64 {low} to i16"));
+        let mask = self.temp(&format!("bitcast i16 {bits} to <16 x i1>"));
+        if store {
+            let to = self.inside(&at, &span, &bytes);
+            let lanes = self.gathered("float", &p[2..]);
+            let halves = self.brain(&lanes);
+            self.line(&format!(
+                "call void @llvm.masked.store.v16i16.p0(<16 x i16> {halves}, \
+                 ptr align 1 {to}, <16 x i1> {mask}), !tbaa !5"
+            ));
+            self.end("ret void");
+            return true;
+        }
+        let from = self.read(&at, &span, &bytes);
+        let halves = self.temp(&format!(
+            "call <16 x i16> @llvm.masked.load.v16i16.p0(ptr align 1 {from}, \
+             <16 x i1> {mask}, <16 x i16> zeroinitializer), !tbaa !5"
+        ));
+        let words =
+            self.temp(&format!("zext <16 x i16> {halves} to <16 x i32>"));
+        let words =
+            self.temp(&format!("shl <16 x i32> {words}, splat (i32 16)"));
+        let answer =
+            self.temp(&format!("bitcast <16 x i32> {words} to <16 x float>"));
+        self.lanes(&answer, results)
+    }
+
     /// Writes the body of the `i8x64_eq_mask` or the `i8x64_ne_mask` of the
     /// vector set over the address and the count of a slice of bytes in
     /// `p[0]` and `p[1]` and the byte of `p[2]` or the slice of `p[2]` and
@@ -827,6 +1641,211 @@ impl Writer<'_> {
         let to = self.wide(p[0]);
         let to = self.inside(&to, "64", &bytes);
         self.line(&format!("store {v} {found}, ptr {to}, align 1, !tbaa !5"));
+        self.end("ret void");
+        true
+    }
+
+    /// Answers the fewest of the counts `held` of the slices of a call.
+    fn fewest(&mut self, held: &[String]) -> String {
+        let mut n = held[0].clone();
+        for held in &held[1..] {
+            n = self
+                .temp(&format!("call i64 @llvm.umin.i64(i64 {n}, i64 {held})"));
+        }
+        n
+    }
+
+    /// Writes the steps of a native function over the `n` elements of its
+    /// slices, 64 lanes a step: `step` over the first element of each whole
+    /// step with no mask, then over the first element past them under the
+    /// mask of the last elements, where they stand.
+    fn steps(
+        &mut self,
+        n: &str,
+        step: &mut dyn FnMut(&mut Self, &str, Option<&str>),
+    ) {
+        let whole = self.temp(&format!("and i64 {n}, -64"));
+        let [enter, head, body, latch, tail, last, done] =
+            [(); 7].map(|()| self.number());
+        let [at, next] = [(); 2].map(|()| format!("%t{}", self.number()));
+        self.end(&format!("br label %b{enter}"));
+        self.text += &format!("b{enter}:\n");
+        self.open = true;
+        self.end(&format!("br label %b{head}"));
+        self.text += &format!("b{head}:\n");
+        self.open = true;
+        self.line(&format!(
+            "{at} = phi i64 [ 0, %b{enter} ], [ {next}, %b{latch} ]"
+        ));
+        let more = self.temp(&format!("icmp ult i64 {at}, {whole}"));
+        self.end(&format!("br i1 {more}, label %b{body}, label %b{tail}"));
+        self.text += &format!("b{body}:\n");
+        self.open = true;
+        step(self, &at, None);
+        self.end(&format!("br label %b{latch}"));
+        self.text += &format!("b{latch}:\n");
+        self.open = true;
+        self.line(&format!("{next} = add i64 {at}, 64"));
+        self.end(&format!("br label %b{head}"));
+        self.text += &format!("b{tail}:\n");
+        self.open = true;
+        let rest = self.temp(&format!("sub i64 {n}, {whole}"));
+        let any = self.temp(&format!("icmp ne i64 {rest}, 0"));
+        self.end(&format!("br i1 {any}, label %b{last}, label %b{done}"));
+        self.text += &format!("b{last}:\n");
+        self.open = true;
+        let high = self.temp(&format!("shl i64 -1, {rest}"));
+        let low = self.temp(&format!("xor i64 {high}, -1"));
+        let mask = self.temp(&format!("bitcast i64 {low} to <64 x i1>"));
+        step(self, &whole, Some(&mask));
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{done}:\n");
+        self.open = true;
+    }
+
+    /// Answers the 64 lanes of the elements `(element, suffix)` from the
+    /// element `at` on of the slice at the pointer `from`, under `mask` where
+    /// it stands, zero past its lanes.
+    fn loaded64(
+        &mut self,
+        (element, suffix): (&str, &str),
+        from: &str,
+        at: &str,
+        mask: Option<&str>,
+    ) -> String {
+        let v = format!("<64 x {element}>");
+        let place = self
+            .temp(&format!("getelementptr {element}, ptr {from}, i64 {at}"));
+        match mask {
+            Some(mask) => self.temp(&format!(
+                "call {v} @llvm.masked.load.{suffix}.p0(ptr align 1 {place}, \
+                 <64 x i1> {mask}, {v} zeroinitializer), !tbaa !5"
+            )),
+            None => {
+                self.temp(&format!("load {v}, ptr {place}, align 1, !tbaa !5"))
+            }
+        }
+    }
+
+    /// Writes the 64 lanes `value` of the elements `(element, suffix)` from
+    /// the element `at` on of the slice at the pointer `to`, under `mask`
+    /// where it stands.
+    fn stored64(
+        &mut self,
+        (element, suffix): (&str, &str),
+        value: &str,
+        (to, at): (&str, &str),
+        mask: Option<&str>,
+    ) {
+        let v = format!("<64 x {element}>");
+        let place =
+            self.temp(&format!("getelementptr {element}, ptr {to}, i64 {at}"));
+        match mask {
+            Some(mask) => self.line(&format!(
+                "call void @llvm.masked.store.{suffix}.p0({v} {value}, ptr \
+                 align 1 {place}, <64 x i1> {mask}), !tbaa !5"
+            )),
+            None => self.line(&format!(
+                "store {v} {value}, ptr {place}, align 1, !tbaa !5"
+            )),
+        }
+    }
+
+    /// Answers the binary32 lanes of the 64 BFloat16 elements from the
+    /// element `at` on of the slice at the pointer `from`, under `mask` where
+    /// it stands, zero past its lanes.
+    fn widened64(
+        &mut self,
+        from: &str,
+        at: &str,
+        mask: Option<&str>,
+    ) -> String {
+        let int = "<64 x i32>";
+        let halves = self.loaded64(HALVES, from, at, mask);
+        let words = self.temp(&format!("zext <64 x i16> {halves} to {int}"));
+        let words = self.temp(&format!("shl {int} {words}, splat (i32 16)"));
+        self.temp(&format!("bitcast {int} {words} to <64 x float>"))
+    }
+
+    /// Writes the body of the `bf16x64_silu_raise` of the vector set over the
+    /// addresses and the counts of the binary32 slice it writes and of the
+    /// BFloat16 gate in `p[0]` to `p[3]`, as many elements as both slices
+    /// hold, 64 lanes a step ([`Writer::steps`]), the last step masked to the
+    /// elements left: the exponential of the negated gate
+    /// ([`Writer::exponent`]), the bits its body answers, and answers whether
+    /// `p` and `results` hold the words of the function.
+    fn raise(&mut self, p: &[Register], results: &[Type]) -> bool {
+        if p.len() != 4 || !results.is_empty() {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [(raised, raised_held), (gate, gate_held)] =
+            [0, 2].map(|k| (self.wide(p[k]), self.wide(p[k + 1])));
+        let n = self.fewest(&[raised_held, gate_held]);
+        let span = self.temp(&format!("shl i64 {n}, 1"));
+        let gate = self.read(&gate, &span, &bytes);
+        let span = self.temp(&format!("shl i64 {n}, 2"));
+        let raised = self.inside(&raised, &span, &bytes);
+        let splat = |c: f32| format!("splat (float {})", self::single(c));
+        self.steps(&n, &mut |w, at, mask| {
+            let gate = w.widened64(&gate, at, mask);
+            let v = ("<64 x float>", 64, "f32");
+            let negated = w.operation("fsub", v, &[splat(-0.0), gate]);
+            let lanes = w.exponent(&negated, 64);
+            w.stored64(SINGLES, &lanes, (&raised, at), mask);
+        });
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `bf16x64_silu_gated` of the vector set over the
+    /// addresses and the counts of the BFloat16 slices of `y` and of the
+    /// gate, of the binary32 slice of the exponentials of the first pass and
+    /// of the BFloat16 up projection in `p[0]` to `p[7]`, as many elements as
+    /// the four slices hold, 64 lanes a step ([`Writer::steps`]), the last
+    /// step masked to the elements left: one added to each exponential, the
+    /// gate over it, its BFloat16 bits back in the high halves
+    /// ([`Writer::brains`]), times the up projection and narrowed into `y`,
+    /// the bits its body answers, and answers whether `p` and `results` hold
+    /// the words of the function.
+    fn gated_raised(&mut self, p: &[Register], results: &[Type]) -> bool {
+        if p.len() != 8 || !results.is_empty() {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [
+            (y, y_held),
+            (gate, gate_held),
+            (raised, raised_held),
+            (up, up_held),
+        ] = [0, 2, 4, 6].map(|k| (self.wide(p[k]), self.wide(p[k + 1])));
+        let n = self.fewest(&[y_held, gate_held, raised_held, up_held]);
+        let span = self.temp(&format!("shl i64 {n}, 1"));
+        let [gate, up] = [gate, up].map(|at| self.read(&at, &span, &bytes));
+        let wide = self.temp(&format!("shl i64 {n}, 2"));
+        let raised = self.read(&raised, &wide, &bytes);
+        let y = self.inside(&y, &span, &bytes);
+        let splat = |c: f32| format!("splat (float {})", self::single(c));
+        self.steps(&n, &mut |w, at, mask| {
+            let (float, int) = ("<64 x float>", "<64 x i32>");
+            let [value, ups] =
+                [&gate, &up].map(|from| w.widened64(from, at, mask));
+            let lanes = w.loaded64(SINGLES, &raised, at, mask);
+            let v = (float, 64, "f32");
+            let below = w.operation("fadd", v, &[splat(1.0), lanes]);
+            // The division as the body divides: a reciprocal and two
+            // corrections through FMA (the same bits at every BF16 gate
+            // value) ran 1.2 x slower here too, the road bound by its count
+            // of vector operations, not by the divider.
+            let quotient = w.operation("fdiv", v, &[value, below]);
+            let act = w.brains(&quotient, 64);
+            let act = w.temp(&format!("zext <64 x i16> {act} to {int}"));
+            let act = w.temp(&format!("shl {int} {act}, splat (i32 16)"));
+            let act = w.temp(&format!("bitcast {int} {act} to {float}"));
+            let out = w.operation("fmul", v, &[act, ups]);
+            let halves = w.brains(&out, 64);
+            w.stored64(HALVES, &halves, (&y, at), mask);
+        });
         self.end("ret void");
         true
     }
@@ -2193,6 +3212,19 @@ fn constant(value: Value) -> String {
 fn power(k: u32, negative: bool) -> String {
     let bits = (u64::from(negative) << 63) | (u64::from(1023 + k) << 52);
     format!("0x{bits:016X}")
+}
+
+/// Answers the mask of `shufflevector` that takes the lanes of two vectors of
+/// sixteen in turn, the first of the first vector first.
+fn turns() -> String {
+    let lanes = (0..32).map(|k| format!("i32 {}", k / 2 + 16 * (k % 2)));
+    lanes.collect::<Vec<_>>().join(", ")
+}
+
+/// Answers the binary32 `value` in the hexadecimal spelling of LLVM, the bits
+/// of the binary64 that holds it.
+fn single(value: f32) -> String {
+    format!("0x{:016X}", f64::from(value).to_bits())
 }
 
 /// Answers the low `bits` bits of `number` extended with their sign.

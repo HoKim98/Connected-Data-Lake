@@ -11,7 +11,7 @@ use wasm_direct_core::{
     futures::future::{Either, select},
     result::Result,
 };
-use wasm_direct_http::{HttpClient, HttpHandle, HttpResponse};
+use wasm_direct_http::{HttpClient, HttpHandle, HttpMethod, HttpResponse};
 
 use crate::http::Http;
 
@@ -46,10 +46,16 @@ impl Peer {
     /// runtime, 504 through `TimedOut`, an answer other than 200
     /// `InvalidData`, and a connection that fails the status of its error.
     async fn send(
-        handle: HttpHandle,
+        mut handle: HttpHandle,
         peer: fn(&str) -> Option<SocketAddr>,
     ) -> Result<HttpResponse> {
         let asked = async {
+            // 교시: "남은일같은소리하네복구다끝냈냐고" A `POST` goes on with
+            // its body, the change of the files of another machine.
+            let body = match *handle.method() {
+                HttpMethod::POST => Some(handle.body().await?),
+                _ => None,
+            };
             let path = handle.path().strip_prefix(PREFIX);
             let (key, route) =
                 path.and_then(|path| path.split_once(SLASH)).unzip();
@@ -59,7 +65,8 @@ impl Peer {
                 route = format!("{route}{QUERY}{query}");
             }
             let slept = time::sleep(WAIT);
-            match select(pin!(Self::get(address, route)), pin!(slept)).await {
+            let asked = Self::get(address, route, body);
+            match select(pin!(asked), pin!(slept)).await {
                 Either::Left((body, _)) => body,
                 Either::Right(_) => Err(ErrorKind::TimedOut.into()),
             }
@@ -70,12 +77,21 @@ impl Peer {
         }
     }
 
-    /// Asks `GET route` of the HTTP owner at `address` over one connection
-    /// of its own and answers the body of its 200.
-    async fn get(address: SocketAddr, route: String) -> Result<Vec<u8>> {
+    /// Asks `GET route` of the HTTP owner at `address`, or `POST route` with
+    /// `body` when given, over one connection of its own and answers the
+    /// body of its 200.
+    async fn get(
+        address: SocketAddr,
+        route: String,
+        body: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
         let mut client = HttpClient::connect(address).await?;
         let asked = async {
-            let response = client.get(&route).send().await?.response().await?;
+            let request = match body {
+                Some(body) => client.post(&route).body(body).await?,
+                None => client.get(&route).send().await?,
+            };
+            let response = request.response().await?;
             match response.status() {
                 OK => response.body().await,
                 _ => Err(ErrorKind::InvalidData.into()),

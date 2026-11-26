@@ -13,7 +13,7 @@ use ::polytime_core::Result;
 use ::wasm_direct_core::error::{Error, bail};
 
 use crate::consts::{
-    O_CLOEXEC, O_RDONLY, PAGE_IS_WRITTEN, PAGEMAP, PAGEMAP_SCAN,
+    MADV_COLLAPSE, O_CLOEXEC, O_RDONLY, PAGE_IS_WRITTEN, PAGEMAP, PAGEMAP_SCAN,
     PM_SCAN_CHECK_WPASYNC, PM_SCAN_WP_MATCHING, SC_PAGESIZE, SYS_USERFAULTFD,
     UFFD_API, UFFD_FEATURE_WP_ASYNC, UFFD_FEATURE_WP_HUGETLBFS_SHMEM,
     UFFD_USER_MODE_ONLY, UFFDIO_API, UFFDIO_REGISTER, UFFDIO_REGISTER_MODE_WP,
@@ -32,8 +32,9 @@ pub(super) struct Watch {
 
 impl Watch {
     /// Opens the watch over the pages of `memory`: a userfaultfd with the
-    /// asynchronous write protection, the pages of `memory` registered for
-    /// it, and the page map node of the process.
+    /// asynchronous write protection, the pages of `memory` gathered into
+    /// transparent huge pages and registered for it, and the page map node of
+    /// the process.
     pub(super) fn open(memory: &[u8]) -> Result<Self> {
         // SAFETY: the call takes a name and answers a value.
         let page = unsafe { ::libc::sysconf(SC_PAGESIZE) };
@@ -54,6 +55,20 @@ impl Watch {
         let at = memory.as_ptr() as u64;
         let (start, end) = (at / page * page, at + memory.len() as u64);
         let span = end.next_multiple_of(page) - start;
+        // the pages of linear memory gather into transparent huge pages ahead
+        // of the registration, so a scan walks one entry a huge page the node
+        // leaves unwritten, the rows of the weights among them
+        let pages =
+            ::core::ptr::with_exposed_provenance_mut::<c_void>(start as usize);
+        // SAFETY: the span lies inside the mapping of `memory`, and the
+        // collapse keeps every byte of it in place.
+        if unsafe { ::libc::madvise(pages, span as usize, MADV_COLLAPSE) } != 0
+        {
+            ::wasm_direct_core::tracing::warn!(
+                error = %Error::last_os_error(),
+                "the pages of linear memory keep the base page size",
+            );
+        }
         let mut register = [start, span, UFFDIO_REGISTER_MODE_WP, 0];
         self::control(&faults, UFFDIO_REGISTER, register.as_mut_ptr().cast())?;
         // SAFETY: the path ends in a zero byte and lives across the call.

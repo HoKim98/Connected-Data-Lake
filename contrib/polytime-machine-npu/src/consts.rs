@@ -314,6 +314,12 @@ pub(crate) const COMPACT_LEAST: u64 = 4096;
 #[cfg(feature = "linux")]
 pub(crate) const COMPOSED_LEAST: u64 = 1 << 16;
 
+/// The fewest channels of each head of a dense cache write on the card: a
+/// narrower head (64 channels) runs its portable body: its two copies on the
+/// card cost more than the body at 128 positions and hold the card at 1024.
+#[cfg(feature = "linux")]
+pub(crate) const DENSE_CACHE_CHANNELS: u64 = 128;
+
 /// The fewest output elements of a dense map, fill or take and the fewest
 /// source elements of a dense put on the card:
 /// a smaller one (a decode step of one position) runs its portable body.
@@ -577,9 +583,10 @@ pub(crate) const FRAME_LIMIT: usize = 1000;
 #[cfg(feature = "linux")]
 pub(crate) const FRAME_WORDS: usize = 122;
 
-/// The most elements a slice of the Gated row takes in one run of its text,
-/// the segment the card answers for a part of a prefill of 1024 positions
-/// over 14336 channels; a call past it takes the row in parts of whole rows.
+/// The most elements a slice of the Gated row takes in one run of its text
+/// that deals its slices past the lead PE, the segment the card answers for a
+/// part of a prefill of 1024 positions over 14336 channels; a call past it
+/// takes the row in parts of whole rows.
 #[cfg(feature = "linux")]
 pub(crate) const GATED_SEGMENT: u64 = 14_336;
 
@@ -687,6 +694,11 @@ pub(crate) const LINEAR_ROOM: u64 = 1 << 30;
 
 /// The bits of the Local Memory Address field of a Register Block operand.
 pub(crate) const LOCAL_ADDRESS: u64 = (1 << 24) - 1;
+
+/// The advice that gathers the pages of a span into transparent huge pages
+/// of the host in place.
+#[cfg(feature = "linux")]
+pub(crate) const MADV_COLLAPSE: c_int = 25;
 
 /// The kind of the shared region of the control words of the mailbox.
 #[cfg(feature = "linux")]
@@ -1804,6 +1816,7 @@ const _: () = const {
     assert!(EBUSY == ::libc::EBUSY);
     assert!(EINVAL == ::libc::EINVAL);
     assert!(EIO == ::libc::EIO);
+    assert!(MADV_COLLAPSE == ::libc::MADV_COLLAPSE);
     assert!(MAP_SHARED == ::libc::MAP_SHARED);
     assert!(O_CLOEXEC == ::libc::O_CLOEXEC);
     assert!(O_RDONLY == ::libc::O_RDONLY);

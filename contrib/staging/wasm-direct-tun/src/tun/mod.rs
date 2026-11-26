@@ -21,8 +21,9 @@ use wasm_direct_core::{
 use crate::os::linux::{Request, ioctl};
 
 use self::consts::{
-    ADDRESS_AT, BITS, DEVICE, FLAGS_AT, GET_FLAGS, INET, IP_AT, MODE, NAME,
-    PACKET, REQUEST, SET_ADDRESS, SET_FLAGS, SET_INTERFACE, SET_NETMASK, UP,
+    ADDRESS_AT, BITS, DEVICE, FLAGS_AT, GET_FLAGS, INET, IP_AT, MODE, MTU_AT,
+    NAME, PACKET, REQUEST, SET_ADDRESS, SET_FLAGS, SET_INTERFACE, SET_MTU,
+    SET_NETMASK, UP,
 };
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
@@ -94,6 +95,20 @@ impl Tun {
                     .copy_from_slice(&flags.to_ne_bytes());
                 Self::control(fd, SET_FLAGS, &mut request)
             });
+        socket.close().await.and(set)
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Gives the interface the MTU of `mtu` bytes, the largest packet the
+    /// kernel routes through it whole.
+    pub async fn mtu(&self, mtu: u32) -> Result<()> {
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let socket = builtins::socket::bind_udp(any).await?;
+        let fd = socket.as_raw_fd();
+        let set = Self::request(&self.name).and_then(|mut request| {
+            request[MTU_AT..MTU_AT + 4].copy_from_slice(&mtu.to_ne_bytes());
+            Self::control(fd, SET_MTU, &mut request)
+        });
         socket.close().await.and(set)
     }
 

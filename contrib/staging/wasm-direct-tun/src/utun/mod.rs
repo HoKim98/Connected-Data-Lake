@@ -25,10 +25,10 @@ use self::consts::{
     DATAGRAM, DESTINATION_AT, FLAGS_AT, GET_FLAGS, GET_INFO, HEAD, ID_AT,
     INDEX_AT, INET, INET_FAMILY, INET_HEAD, INET_LENGTH, INET6_HEAD, INFO,
     INFO_NAME_AT, INTERFACE_NAME, IP_AT, LINK, LINK_FAMILY, LINK_LENGTH,
-    MASK_AT, MESSAGE, MESSAGE_HEAD, MESSAGE_LENGTH, NAME, NAME_LENGTH,
+    MASK_AT, MESSAGE, MESSAGE_HEAD, MESSAGE_LENGTH, MTU_AT, NAME, NAME_LENGTH,
     NONBLOCK, NONBLOCKING, PACKET, PREFIX, RAW, REQUEST, ROUTE, ROUTE_ADD,
     ROUTE_CHANGE, ROUTE_FLAGS, ROUTE_FLAGS_AT, ROUTE_PROTOCOL, SET_FLAGS,
-    SYSTEM, SYSTEM_CONTROL, SYSTEM_FAMILY, UNIT_AT, UP, VERSION_SHIFT,
+    SET_MTU, SYSTEM, SYSTEM_CONTROL, SYSTEM_FAMILY, UNIT_AT, UP, VERSION_SHIFT,
     VERSION6,
 };
 
@@ -124,6 +124,20 @@ impl Tun {
             Ok(index) => Self::route(network, index, mask).await,
             Err(_) => bail!(InvalidData, "an interface index of {index}"),
         }
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Gives the interface the MTU of `mtu` bytes, the largest packet the
+    /// kernel routes through it whole.
+    pub async fn mtu(&self, mtu: u32) -> Result<()> {
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let socket = builtins::socket::bind_udp(any).await?;
+        let fd = socket.as_raw_fd();
+        let mut request = [0; REQUEST];
+        request[..self.name.len()].copy_from_slice(self.name.as_bytes());
+        request[MTU_AT..MTU_AT + 4].copy_from_slice(&mtu.to_ne_bytes());
+        let set = Self::control(fd, SET_MTU, &mut request);
+        socket.close().await.and(set)
     }
 
     /// Reads the next packet the kernel routes through the interface into

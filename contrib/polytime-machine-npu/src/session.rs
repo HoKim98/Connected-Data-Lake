@@ -996,7 +996,14 @@ impl Card {
         let channels = (0..CHANNELS)
             .map(|channel| Node::Channel(channel).open(chip))
             .collect::<Result<Vec<_>>>()?;
-        let ring = IoUring::new(RING_ENTRIES).map_err(self::os)?;
+        // the ring takes the completion work of the PE queue and the
+        // channels at the next entry of its thread, flagged in the ring,
+        // where a wake of that thread would interrupt it
+        let ring = IoUring::builder()
+            .setup_coop_taskrun()
+            .setup_taskrun_flag()
+            .build(RING_ENTRIES)
+            .map_err(self::os)?;
         Ok(Self {
             chip,
             management,
@@ -1112,7 +1119,7 @@ impl Card {
             unsafe { self.ring.submission().push(&entry) }
                 .map_err(|_| Error::from_raw_os_error(EBUSY))?;
         }
-        self.ring.submit_and_wait(posts.len()).map_err(self::os)?;
+        self.reap(posts.len())?;
         for _ in 0..posts.len() {
             let Some(completion) = self.ring.completion().next() else {
                 bail!(
@@ -1198,7 +1205,7 @@ impl Card {
             unsafe { self.ring.submission().push(&entry) }
                 .map_err(|_| Error::from_raw_os_error(EBUSY))?;
         }
-        self.ring.submit_and_wait(count).map_err(self::os)?;
+        self.reap(count)?;
         // the first entry that fails cancels the entries linked past it
         let mut failed: Option<(u64, i32)> = None;
         for _ in 0..count {
@@ -1256,6 +1263,23 @@ impl Card {
         self.complete(&entry)
     }
 
+    /// Submits the entries the ring holds and polls its completion queue
+    /// until `want` completion entries stand, entering the ring again each
+    /// time it flags completion work for this thread, as the PE queue and
+    /// the channels post their completions through the work of the
+    /// submitting thread; the thread keeps its processor for the few
+    /// microseconds a command takes, where a sleep and its wake take more.
+    fn reap(&mut self, want: usize) -> Result<()> {
+        self.ring.submit().map_err(self::os)?;
+        while self.ring.completion().len() < want {
+            if self.ring.submission().taskrun() {
+                self.ring.submit().map_err(self::os)?;
+            }
+            ::core::hint::spin_loop();
+        }
+        Ok(())
+    }
+
     /// Submits `entry` and waits for its completion entry, whose negative
     /// result answers its error.
     fn complete(&mut self, entry: &::io_uring::squeue::Entry) -> Result<()> {
@@ -1263,7 +1287,7 @@ impl Card {
         // to its completion entry.
         unsafe { self.ring.submission().push(entry) }
             .map_err(|_| Error::from_raw_os_error(EBUSY))?;
-        self.ring.submit_and_wait(1).map_err(self::os)?;
+        self.reap(1)?;
         let Some(completion) = self.ring.completion().next() else {
             bail!(Interrupted, "a command of npu{} completes empty", self.chip)
         };

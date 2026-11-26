@@ -47,6 +47,11 @@ pub(crate) mod drag {
     pub const URI_LIST: &str = "text/uri-list";
     pub const VERSION: u32 = 5;
     pub const WINDOW_DEPTH: usize = 64;
+    /// The positions a drop sends at most while its target refuses it.
+    pub const POSITIONS: usize = 8;
+    /// The time a drop waits at most for its target to finish.
+    pub const TRANSFER: core::time::Duration =
+        core::time::Duration::from_secs(30);
 }
 
 pub(crate) mod input {

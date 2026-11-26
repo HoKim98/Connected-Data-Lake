@@ -21,7 +21,6 @@ start_stop_daemon_args="--env PIDFILE=$pidfile
     --env PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     --env GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
     --env LD_LIBRARY_PATH=/opt/wasm-direct/lib
-    --env GST_REGISTRY_DISABLE=yes
     --env GST_REGISTRY_UPDATE=no
     --env GST_REGISTRY_FORK=no
     --env GST_DEBUG_NO_COLOR=1

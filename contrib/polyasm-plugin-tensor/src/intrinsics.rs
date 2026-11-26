@@ -1561,7 +1561,8 @@ fn line<T: Copy + Default, const L: usize, const FETCH: bool>(
             let mut sum = if k == 0 { [T::default(); L] } else { *acc };
             for (&x, &row) in xs.iter().zip(&rows) {
                 // SAFETY: the vector `v` lies inside the columns of each row.
-                let y = unsafe { row.add(v * L).cast::<[T; L]>().read() };
+                let y =
+                    part(unsafe { slice::from_raw_parts(row.add(v * L), L) });
                 sum = step(sum, [x; L], y);
             }
             *acc = sum;
@@ -1712,12 +1713,15 @@ fn block<
     for k in 0..depth {
         let line = k * down + column;
         // SAFETY: the run lies inside the columns of `b` and `k` inside its
-        // rows, the extents [`self::product_wide`] cuts `b` to.
+        // rows, the extents [`self::product_wide`] cuts `b` to. Each run one
+        // partial load of the vector set, the whole runs too: a copy of `L`
+        // lanes out of linear memory reads them apart, one or a few at a
+        // time.
         let ys: [[T; L]; N] = array::from_fn(|v| unsafe {
             let start = line + v * L;
             match PART && v + 1 == N {
                 true => part(b.get_unchecked(start..start + lanes)),
-                false => b.as_ptr().add(start).cast::<[T; L]>().read(),
+                false => part(b.get_unchecked(start..start + L)),
             }
         });
         let (top, bottom) = sums.split_at_mut(G / 2);
@@ -1756,7 +1760,7 @@ fn block<
                 let cell = place + v * L;
                 match PART && v + 1 == N {
                     true => put(c.get_unchecked_mut(cell..cell + lanes), s),
-                    false => c.as_mut_ptr().add(cell).cast::<[T; L]>().write(s),
+                    false => put(c.get_unchecked_mut(cell..cell + L), s),
                 }
             }
         }
@@ -1851,7 +1855,7 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
         // SAFETY: the pair lies inside the depth, the extents
         // [`self::product_wide`] cuts `a` and `b` to.
         let ys: [[T; L]; 2] = array::from_fn(|v| unsafe {
-            b.as_ptr().add(k + v * L).cast::<[T; L]>().read()
+            part(b.get_unchecked(k + v * L..k + v * L + L))
         });
         let (top, bottom) = sums.split_at_mut(2);
         if FETCH {
@@ -1869,8 +1873,8 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
                 // SAFETY: the pair lies inside the row `row + g` of `a`, the
                 // extents [`self::product_wide`] cuts `a` to.
                 let x = unsafe {
-                    let at = a.as_ptr().add((row + g) * at + k + v * L);
-                    at.cast::<[T; L]>().read()
+                    let at = (row + g) * at + k + v * L;
+                    part(a.get_unchecked(at..at + L))
                 };
                 *acc = step(*acc, x, ys[v]);
             }
@@ -1879,8 +1883,8 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
             for (v, acc) in sum.iter_mut().enumerate() {
                 // SAFETY: as for the rows above.
                 let x = unsafe {
-                    let at = a.as_ptr().add((row + g) * at + k + v * L);
-                    at.cast::<[T; L]>().read()
+                    let at = (row + g) * at + k + v * L;
+                    part(a.get_unchecked(at..at + L))
                 };
                 *acc = step(*acc, x, ys[v]);
             }
@@ -2014,9 +2018,8 @@ fn narrow<
     // SAFETY: each caller below passes a `k` whose `high` rows of `b` from
     // `k` on lie inside the depth, and the rows `row + g` lie inside the
     // rows of `a`, the extents [`self::product_wide`] cuts `a` and `b` to.
-    let y = |k: usize| unsafe {
-        moved(b.as_ptr().add(k * C).cast::<[T; L]>().read())
-    };
+    let y =
+        |k: usize| unsafe { moved(part(b.get_unchecked(k * C..k * C + L))) };
     let x = |g: usize, k: usize| -> [T; L] {
         // SAFETY: as for `y`, the `high` elements from `k` on lying inside
         // the depth.
@@ -2355,7 +2358,7 @@ fn chained<
         unsafe {
             match PART && v + 1 == N {
                 true => part(b.get_unchecked(line..line + lanes)),
-                false => b.as_ptr().add(line).cast::<[T; L]>().read(),
+                false => part(b.get_unchecked(line..line + L)),
             }
         }
     };
@@ -2401,7 +2404,7 @@ fn chained<
             let at = column + v * L;
             match PART && v + 1 == N {
                 true => put(c.get_unchecked_mut(at..at + lanes), s),
-                false => c.as_mut_ptr().add(at).cast::<[T; L]>().write(s),
+                false => put(c.get_unchecked_mut(at..at + L), s),
             }
         }
     }
@@ -2471,7 +2474,7 @@ fn shorts<T: Copy + Default, const L: usize, const D: usize>(
     for row in (0..whole).step_by(high) {
         // SAFETY: the `high` rows from `row` lie inside the rows of `a`, the
         // extents [`self::product_wide`] cuts `a` to.
-        let xs = unsafe { a.as_ptr().add(row * D).cast::<[T; L]>().read() };
+        let xs = part(unsafe { a.get_unchecked(row * D..row * D + L) });
         put(row, step(zero, xs, ys), high);
     }
     if whole < rows {

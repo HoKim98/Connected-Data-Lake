@@ -24,6 +24,9 @@ macro_rules! impl_zip {
             }
         }
     };
+    (@deinterleave ($v:ty) $variant:ident $name:ident) => {
+        impl_zip!(@zip ($v) $variant $name);
+    };
     (@$other:ident $types:tt $variant:ident $name:ident) => {};
 }
 

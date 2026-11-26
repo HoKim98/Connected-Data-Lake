@@ -36,6 +36,56 @@ unsafe extern "system" {
     pub(crate) unsafe fn GlobalMemoryStatusEx(status: *mut [u64; 8]) -> i32;
 }
 
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the idle, kernel and user time of every core stands in the kernel
+// alone, like the capacity above; no file and no registry value holds it, and
+// wasm-direct-core offers no time work of the cores (its builtins listed
+// above; `clock` answers wall and monotonic clocks alone). The process
+// builtins reach it through a start of `typeperf` or `wmic` alone, a start of
+// seconds for each sample (the 3,552 ms of `systeminfo` above), while the
+// percent the console reads needs two samples of one short interval.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Fills `idle`, `kernel` and `user`, each a `FILETIME` in 100 ns units,
+    /// with the idle, kernel and user time of every core since the start, the
+    /// kernel time holding the idle time, or answers zero on a failure
+    /// (GetSystemTimes of processthreadsapi.h).
+    pub(crate) unsafe fn GetSystemTimes(
+        idle: *mut u64,
+        kernel: *mut u64,
+        user: *mut u64,
+    ) -> i32;
+}
+
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the octets each network interface received and transmitted stand
+// in the kernel alone; no file and no registry value holds them, and
+// wasm-direct-core offers no network interface work (its builtins listed
+// above; `socket` opens sockets alone). The process builtins reach them
+// through a start of `netstat -e` or `typeperf` alone, a start of seconds
+// for each sample (the 3,552 ms of `systeminfo` above), while the rate the
+// console reads needs two samples of one short interval.
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    /// Answers in `*table` a `MIB_IF_TABLE2` the call allocates, its count
+    /// in its first `u32` and its rows of 1,352 bytes from byte 8, and
+    /// answers zero, else a fault (GetIfTable2 of netioapi.h).
+    pub(crate) unsafe fn GetIfTable2(table: *mut *mut u8) -> u32;
+
+    /// Frees a table GetIfTable2 allocated (FreeMibTable of netioapi.h).
+    pub(crate) unsafe fn FreeMibTable(table: *mut u8);
+}
+
 // 교시: "내 Windows PC 에서 브라우저로 console 에 접속하면 로컬/원격의 모든
 // 등록된 디스크를 드라이브 문자 형태로 마운트할 수 있어야 한다." and "반드시
 // 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"

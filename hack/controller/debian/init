@@ -28,13 +28,12 @@ PIDFILE=/run/wasm-direct-controller/controller.pid
 PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
 LD_LIBRARY_PATH=/opt/wasm-direct/lib
-GST_REGISTRY_DISABLE=yes
 GST_REGISTRY_UPDATE=no
 GST_REGISTRY_FORK=no
 GST_DEBUG_NO_COLOR=1
 ORC_CODE=backup
 export PATH GST_PLUGIN_PATH LD_LIBRARY_PATH
-export GST_REGISTRY_DISABLE GST_REGISTRY_UPDATE GST_REGISTRY_FORK
+export GST_REGISTRY_UPDATE GST_REGISTRY_FORK
 export GST_DEBUG_NO_COLOR ORC_CODE PIDFILE
 
 cdl_running() {

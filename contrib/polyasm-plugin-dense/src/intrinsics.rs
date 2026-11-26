@@ -2,6 +2,8 @@
 //! namespace [`NAMESPACE`](crate::consts::NAMESPACE) and the bodies it
 //! runs.
 
+#[cfg(feature = "alloc")]
+use ::core::mem;
 use ::core::{array, cell::Cell, mem::transmute, ptr, slice, str::FromStr};
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
@@ -19,9 +21,9 @@ use crate::{
     consts::{
         ABSORBED, AHEAD, BAND, BANDED, BIASED, BLOCK, Binary, CHUNK, CROSS,
         Code, DEEP, E2M1, FETCH, Fold, GATHERED, GROUP, GROUPED, HELD, HUGE,
-        Layer, MAGNITUDE, Pairing, Pooling, RANK, ROW, Rounding, SPAN, STEP,
-        Softmax, Status, TILE, TINY, UNDER, UNSIGNED, Unary, VECTOR, VECTORS,
-        WIDE, Width,
+        Layer, MAGNITUDE, Pairing, Pooling, RANK, ROW, Rounding, SOFT, SPAN,
+        STEP, Softmax, Status, TILE, TINY, UNDER, UNSIGNED, Unary, VECTOR,
+        VECTORS, WIDE, Width,
     },
 };
 #[cfg(feature = "alloc")]
@@ -287,7 +289,7 @@ macro_rules! dense {
         /// The write of one step into the static key and value cache of a
         /// decoder layer: `keys.index_copy_(axis, positions, key)`, then
         /// `values.index_copy_(axis, positions, value)`, each through
-        /// [`__put`].
+        /// [`cache_rows`].
         #[cfg(not(bootstrap))]
         #[cfg(feature = "alloc")]
         // RNGD: the transfer engines: the DMA_W descriptors (opcode 22) of the
@@ -305,8 +307,12 @@ macro_rules! dense {
             key: Operand,
             value: Operand,
         ) -> Status {
-            match __put(keys, axis, positions, key) {
-                Status::Done => __put(values, axis, positions, value),
+            let pair = [(&keys, &key), (&values, &value)];
+            if let Some(status) = cache_pair(pair, axis, &positions) {
+                return status;
+            }
+            match cache_rows(keys, axis, positions, key) {
+                Status::Done => cache_rows(values, axis, positions, value),
                 status => status,
             }
         }
@@ -1555,6 +1561,7 @@ pub struct Operand {
 
 impl Operand {
     /// A new axis of extent one before axis `axis`.
+    #[cfg(feature = "alloc")]
     #[must_use]
     fn unsqueeze(self, axis: usize) -> Self {
         let mut view = self;
@@ -1605,13 +1612,22 @@ impl Operand {
         self.permute(&order[..self.rank])
     }
 
-    /// The view with outer axes of extent one up to `rank` axes.
+    /// The view with outer axes of extent one up to `rank` axes: the axes of
+    /// the view moved out once, the axes before them of extent one, as a new
+    /// first axis one axis at a time answers.
     #[must_use]
+    #[inline(always)]
     fn lifted(self, rank: usize) -> Self {
         let mut view = self;
-        while view.rank < rank {
-            view = view.unsqueeze(0);
+        let by = rank.saturating_sub(self.rank);
+        if by == 0 {
+            return view;
         }
+        view.extents[by..rank].copy_from_slice(&self.extents[..self.rank]);
+        view.strides[by..rank].copy_from_slice(&self.strides[..self.rank]);
+        view.extents[..by].fill(1);
+        view.strides[..by].fill(0);
+        view.rank = rank;
         view
     }
 
@@ -1693,7 +1709,7 @@ fn softmax_entry<const KIND: Softmax, const WIDTH: Width>(
         (_, Code::Bf16, Code::Bf16) => Some(softened::<Brain, Brain> as Soft),
         _ => None,
     };
-    if y.rank != x.rank || y.extents != x.extents {
+    if y.rank != x.rank || !self::same(&y.extents, &x.extents) {
         return Status::Shape;
     }
     // SAFETY: every operand names memory its caller holds for its role.
@@ -1723,9 +1739,23 @@ fn exp32(value: f32) -> f32 {
 /// the exponential of the math set) and held for the quotients, every
 /// answer narrowed once into the encoding of `y`.
 unsafe fn softened<X: Element, Y: Element>(x: &Operand, y: &Operand) -> Status {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        match x.extents[x.rank - 1] <= SOFT {
+            true => softened_in::<X, Y, SOFT>(x, y),
+            false => softened_in::<X, Y, HELD>(x, y),
+        }
+    }
+}
+
+/// [`softened`] over a buffer of `N` exponentials.
+#[inline(always)]
+unsafe fn softened_in<X: Element, Y: Element, const N: usize>(
+    x: &Operand,
+    y: &Operand,
+) -> Status {
     let width = x.extents[x.rank - 1] as isize;
-    let kept = x.extents[x.rank - 1] <= HELD;
-    let mut held = [0.0_f32; HELD];
+    let mut held = [0.0_f32; N];
     rows(x, |index| {
         let (from, to) =
             (x.offset(&index[..x.rank]), y.offset(&index[..y.rank]));
@@ -1733,76 +1763,94 @@ unsafe fn softened<X: Element, Y: Element>(x: &Operand, y: &Operand) -> Status {
         let value = |i: isize| unsafe { X::read(x.base(), from + i) };
         // SAFETY: the caller holds the rows of X.
         let whole = |i: isize| unsafe { X::lanes(x.base(), from + i) };
-        let maximum = self::peak(value, whole, width);
-        let mut chains = [0.0_f32; VECTOR];
-        if kept {
-            let row = &mut held[..width as usize];
-            for (start, run) in row.chunks_mut(VECTOR).enumerate() {
-                let start = (start * VECTOR) as isize;
-                let lanes: F32x16 = match run.len() {
-                    VECTOR => vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
-                        whole(start),
-                        [maximum; VECTOR],
-                    ),
-                    count => {
-                        let mut lanes = [0.0_f32; VECTOR];
-                        for (i, lane) in (start..).zip(&mut lanes[..count]) {
-                            *lane = value(i) - maximum;
-                        }
-                        lanes
+        // SAFETY: the caller holds the row of Y for writing.
+        let put = |start: isize, answers: F32x16, count, lone: bool| unsafe {
+            match lone {
+                true => Y::write(y.base(), to + start, answers[0]),
+                false => Y::store(y.base(), to + start, answers, count),
+            }
+        };
+        soften(value, whole, width, &mut held, put);
+        Status::Done
+    })
+}
+
+/// One row of [`softened`]: the softmax of the `width` elements `value` and
+/// `whole` read, its exponentials held in `held`, its answers into `put` a
+/// run at a time from the place of the first (one element alone, marked, in
+/// a row past [`HELD`] or past `held`), the bits [`softened`] writes.
+#[inline(always)]
+fn soften(
+    value: impl Fn(isize) -> f32,
+    whole: impl Fn(isize) -> F32x16,
+    width: isize,
+    held: &mut [f32],
+    mut put: impl FnMut(isize, F32x16, usize, bool),
+) {
+    let kept = width as usize <= HELD.min(held.len());
+    let maximum = self::peak(&value, &whole, width);
+    let mut chains = [0.0_f32; VECTOR];
+    if kept {
+        let row = &mut held[..width as usize];
+        for (start, run) in row.chunks_mut(VECTOR).enumerate() {
+            let start = (start * VECTOR) as isize;
+            let lanes: F32x16 = match run.len() {
+                VECTOR => vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
+                    whole(start),
+                    [maximum; VECTOR],
+                ),
+                count => {
+                    let mut lanes = [0.0_f32; VECTOR];
+                    for (i, lane) in (start..).zip(&mut lanes[..count]) {
+                        *lane = value(i) - maximum;
                     }
-                };
-                // Every lane below the floor of the exponential raises zero.
-                let raised = match lanes.iter().all(|&lane| lane < UNDER) {
-                    true => [0.0; VECTOR],
-                    false => {
-                        vector::Map::<{ vector::Name::F32x16Exp }>::map(lanes)
-                    }
-                };
-                // Each run held and added into the chains as it rises.
-                match <&mut F32x16>::try_from(&mut *run) {
-                    Ok(to) => {
-                        *to = raised;
-                        chains =
-                            vector::Zip::<{ vector::Name::F32x16Add }>::zip(
-                                chains, raised,
-                            );
-                    }
-                    Err(_) => {
-                        let raised = &raised[..run.len()];
-                        run.copy_from_slice(raised);
-                        for (chain, &raised) in chains.iter_mut().zip(raised) {
-                            *chain += raised;
-                        }
+                    lanes
+                }
+            };
+            // Every lane below the floor of the exponential raises zero.
+            let raised = match lanes.iter().all(|&lane| lane < UNDER) {
+                true => [0.0; VECTOR],
+                false => vector::Map::<{ vector::Name::F32x16Exp }>::map(lanes),
+            };
+            // Each run held in one store and added into the chains as it
+            // rises.
+            vector::Store::<{ vector::Name::F32x16StorePartial }>::store(
+                run, raised,
+            );
+            match run.len() {
+                VECTOR => {
+                    chains = vector::Zip::<{ vector::Name::F32x16Add }>::zip(
+                        chains, raised,
+                    );
+                }
+                count => {
+                    for (chain, &raised) in
+                        chains.iter_mut().zip(&raised[..count])
+                    {
+                        *chain += raised;
                     }
                 }
             }
-        } else {
-            for i in 0..width {
-                chains[i as usize % VECTOR] += exp32(value(i) - maximum);
-            }
         }
-        let total = self::total(chains);
-        // SAFETY: the caller holds the row of Y for writing.
-        let put =
-            |i: isize, answer| unsafe { Y::write(y.base(), to + i, answer) };
-        if !kept {
-            for i in 0..width {
-                put(i, exp32(value(i) - maximum) / total);
-            }
-            return Status::Done;
+    } else {
+        for i in 0..width {
+            chains[i as usize % VECTOR] += exp32(value(i) - maximum);
         }
-        for (start, run) in held[..width as usize].chunks(VECTOR).enumerate() {
-            let answers = vector::Zip::<{ vector::Name::F32x16Div }>::zip(
-                padded(run),
-                [total; VECTOR],
-            );
-            let start = (start * VECTOR) as isize;
-            // SAFETY: the caller holds the row of Y for writing.
-            unsafe { Y::run(y.base(), to + start, &answers[..run.len()]) };
+    }
+    let total = self::total(chains);
+    if !kept {
+        for i in 0..width {
+            put(i, [exp32(value(i) - maximum) / total; VECTOR], 1, true);
         }
-        Status::Done
-    })
+        return;
+    }
+    for (start, run) in held[..width as usize].chunks(VECTOR).enumerate() {
+        let answers = vector::Zip::<{ vector::Name::F32x16Div }>::zip(
+            padded(run),
+            [total; VECTOR],
+        );
+        put((start * VECTOR) as isize, answers, run.len(), false);
+    }
 }
 
 /// Answers the largest of the `width` elements `value` reads, the first of
@@ -1986,7 +2034,7 @@ fn lined<const OP: Binary>(
 ) -> Option<Lined> {
     let last = y.rank.checked_sub(1)?;
     let along = |view: &Operand| {
-        __fits(*view, *y)
+        self::fits(view, y)
             && (view.strides[last] == 1 || view.extents[last] == 1)
     };
     let served =
@@ -2041,25 +2089,35 @@ unsafe fn zipped<const OP: Binary, A: Element, B: Element, Y: Element>(
 ) -> Status {
     let alpha = rounded::<{ Width::Single }>(alpha) as f32;
     let operands = ([a, y], b, rounded::<{ Width::Single }>(constant) as f32);
+    let add = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Add }>::zip(a, b)
+    };
+    let sub = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Sub }>::zip(a, b)
+    };
+    let mul = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Mul }>::zip(a, b)
+    };
+    let div = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Div }>::zip(a, b)
+    };
     // SAFETY: forwarded from the caller.
     unsafe {
         match (OP, alpha == 1.0) {
-            (Binary::Add, true) => {
-                paired::<A, B, Y>(operands, |left, right| left + right)
-            }
+            (Binary::Add, true) => paired::<A, B, Y>(operands, add),
             (Binary::Add, false) => {
-                paired::<A, B, Y>(operands, |left, right| left + alpha * right)
+                paired::<A, B, Y>(operands, |left, right| {
+                    add(left, mul([alpha; VECTOR], right))
+                })
             }
-            (Binary::Sub, true) => {
-                paired::<A, B, Y>(operands, |left, right| left - right)
-            }
+            (Binary::Sub, true) => paired::<A, B, Y>(operands, sub),
             (Binary::Sub, false) => {
-                paired::<A, B, Y>(operands, |left, right| left - alpha * right)
+                paired::<A, B, Y>(operands, |left, right| {
+                    sub(left, mul([alpha; VECTOR], right))
+                })
             }
-            (Binary::Mul, _) => {
-                paired::<A, B, Y>(operands, |left, right| left * right)
-            }
-            _ => paired::<A, B, Y>(operands, |left, right| left / right),
+            (Binary::Mul, _) => paired::<A, B, Y>(operands, mul),
+            _ => paired::<A, B, Y>(operands, div),
         }
     }
 }
@@ -2070,11 +2128,15 @@ unsafe fn zipped<const OP: Binary, A: Element, B: Element, Y: Element>(
 #[inline(always)]
 unsafe fn paired<A: Element, B: Element, Y: Element>(
     ([a, y], b, constant): ([&Operand; 2], Option<&Operand>, f32),
-    op: impl Fn(f32, f32) -> f32,
+    op: impl Fn(F32x16, F32x16) -> F32x16,
 ) -> Status {
     let last = y.rank - 1;
     let width = y.extents[last] as isize;
     let step = |view: &Operand| isize::from(view.extents[last] != 1);
+    // The bases as values of the loop, so no store of a run reads them
+    // again from the operands.
+    let [a_base, y_base] = [a, y].map(|view| view.base());
+    let b_base = b.map(|b| b.base());
     let mut index = [0_usize; RANK];
     let mut at = [0_usize; RANK];
     loop {
@@ -2093,19 +2155,19 @@ unsafe fn paired<A: Element, B: Element, Y: Element>(
             // SAFETY: the caller holds every element of A and B.
             let (left, right) = unsafe {
                 let left = a_first + start * a_step;
-                let left = taken::<A>(a.base(), left, a_step, count);
-                let right = match b {
-                    Some(b) => {
+                let left = taken::<A>(a_base, left, a_step, count);
+                let right = match b_base {
+                    Some(b_base) => {
                         let right = b_first + start * b_step;
-                        taken::<B>(b.base(), right, b_step, count)
+                        taken::<B>(b_base, right, b_step, count)
                     }
                     None => [constant; VECTOR],
                 };
                 (left, right)
             };
-            let lanes: F32x16 = array::from_fn(|j| op(left[j], right[j]));
+            let lanes = op(left, right);
             // SAFETY: the caller holds every element of Y for writing.
-            unsafe { Y::run(y.base(), y_first + start, &lanes[..count]) };
+            unsafe { Y::store(y_base, y_first + start, lanes, count) };
         }
         if !advance(&mut index[..last], &y.extents[..last]) {
             return Status::Done;
@@ -2135,7 +2197,7 @@ unsafe fn copy_body<const ROUNDING: Rounding>(
     x: &Operand,
     y: &Operand,
 ) -> Status {
-    if !__fits(*x, *y) {
+    if !self::fits(x, y) {
         return Status::Shape;
     }
     let integral = x.integral() && y.integral();
@@ -2149,19 +2211,19 @@ unsafe fn copy_body<const ROUNDING: Rounding>(
     if plain && along && y.count() > 0 {
         let (size, _) = element(x.encoding);
         // The axes from `outer` on, held one after the other in X and in Y
-        // alike, make one run.
-        let joined = |axis: usize| {
-            let next = axis + 1;
+        // alike, make one run: an axis joins where its stride in both is
+        // the run so far (the last axis at stride one), an axis of one
+        // element always.
+        let joined = |axis: usize, width: usize| {
             y.extents[axis] == 1
                 || x.extents[axis] == y.extents[axis]
-                    && [x, y].iter().all(|view| {
-                        view.strides[axis]
-                            == view.extents[next] as isize * view.strides[next]
-                    })
+                    && [x, y]
+                        .iter()
+                        .all(|view| view.strides[axis] == width as isize)
         };
         let mut outer = last;
         let mut width = y.extents[last];
-        while outer > 0 && joined(outer - 1) {
+        while outer > 0 && joined(outer - 1, width) {
             outer -= 1;
             width *= y.extents[outer];
         }
@@ -2251,6 +2313,9 @@ unsafe fn moved<X: Element, Y: Element>(x: &Operand, y: &Operand) -> Status {
     let last = y.rank - 1;
     let width = y.extents[last];
     let step = isize::from(x.extents[last] != 1);
+    // The bases as values of the loop, so no store of a run reads them
+    // again from the operands.
+    let [x_base, y_base] = [x, y].map(|view| view.base());
     let mut index = [0_usize; RANK];
     let mut at = [0_usize; RANK];
     loop {
@@ -2261,9 +2326,9 @@ unsafe fn moved<X: Element, Y: Element>(x: &Operand, y: &Operand) -> Status {
             let count = VECTOR.min(width - start as usize);
             let first = x_first + start * step;
             // SAFETY: the caller holds every element of X.
-            let lanes = unsafe { taken::<X>(x.base(), first, step, count) };
+            let lanes = unsafe { taken::<X>(x_base, first, step, count) };
             // SAFETY: the caller holds every element of Y for writing.
-            unsafe { Y::run(y.base(), y_first + start, &lanes[..count]) };
+            unsafe { Y::run(y_base, y_first + start, &lanes[..count]) };
         }
         if !advance(&mut index[..last], &y.extents[..last]) {
             return Status::Done;
@@ -2319,11 +2384,70 @@ fn pinned(view: &Operand, axes: usize) -> [isize; RANK] {
 // Expected: equal to this body.
 #[::core::polyasm::extension(dense, fits)]
 pub extern "polyasm" fn __fits(view: Operand, y: Operand) -> bool {
+    self::fits(&view, &y)
+}
+
+/// The body of [`__fits`], which the roads of this set read inside their own
+/// checks, no operand passed by value.
+#[inline(always)]
+fn fits(view: &Operand, y: &Operand) -> bool {
     view.rank <= y.rank
         && (0..view.rank).all(|axis| {
             let extent = view.extents[axis];
             extent == 1 || extent == y.extents[axis + y.rank - view.rank]
         })
+}
+
+/// Whether `a` and `b` hold the same elements, compared one at a time: the
+/// equality of extents and strides with no call of `memcmp`, which a guest
+/// runs one byte at a time.
+#[inline(always)]
+fn same<T: Copy + PartialEq>(a: &[T], b: &[T]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    // A loop of the caller, no iterator call out of line.
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// Whether `a` and `b` hold the same elements but at `axis`, compared one
+/// at a time in a loop of the caller (no iterator call out of line).
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn same_but(a: &[usize], b: &[usize], axis: usize) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < a.len() {
+        if at != axis && a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// Whether every extent of `extents` holds an element, tested in a loop of
+/// the caller.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn filled(extents: &[usize]) -> bool {
+    let mut at = 0;
+    while at < extents.len() {
+        if extents[at] == 0 {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 /// The bytes one element of an encoding spans, as a fraction
@@ -3283,15 +3407,18 @@ fn chains<const R: usize, const C: usize>(
 }
 
 /// The run `values`, at most [`VECTOR`] of them, as the first lanes of a
-/// vector of the vector set, every lane past it zero.
+/// vector of the vector set, every lane past it zero: one
+/// [`vector::Name::F32x16LoadPartial`] of the run, no copy of its lanes one
+/// at a time.
 #[inline(always)]
 fn padded(values: &[f32]) -> F32x16 {
+    // A whole run of a count known to the load, so it reads with no mask.
     match <&F32x16>::try_from(values) {
-        Ok(&whole) => whole,
+        Ok(whole) => vector::Load::<{ vector::Name::F32x16LoadPartial }>::load(
+            whole.as_slice(),
+        ),
         Err(_) => {
-            let mut lanes = [0.0_f32; VECTOR];
-            lanes[..values.len()].copy_from_slice(values);
-            lanes
+            vector::Load::<{ vector::Name::F32x16LoadPartial }>::load(values)
         }
     }
 }
@@ -3299,8 +3426,9 @@ fn padded(values: &[f32]) -> F32x16 {
 /// Reads the run of `count` elements from the element `first` on, `step`
 /// elements apart (zero or one), as the first lanes of a vector of the vector
 /// set, every lane past the run zero, each as [`Element::read`] reads it: a
-/// whole run one after the other in one [`Element::lanes`], a whole run of
-/// one element in one read.
+/// run one after the other in one [`Element::lanes`] or [`Element::part`], a
+/// run of one element in one read, both with no call inside the loops of
+/// the callers; a run of another step through [`taken_apart`].
 #[inline(always)]
 unsafe fn taken<X: Element>(
     base: *const u8,
@@ -3313,15 +3441,58 @@ unsafe fn taken<X: Element>(
         match (step, count) {
             (1, VECTOR) => X::lanes(base, first),
             (0, VECTOR) => [X::read(base, first); VECTOR],
-            _ => {
-                let mut lanes = [0.0_f32; VECTOR];
-                for (i, lane) in (0..).zip(&mut lanes[..count]) {
-                    *lane = X::read(base, first + i * step);
-                }
-                lanes
+            (_, 0) => [0.0; VECTOR],
+            (1, _) => X::part(base, first, count),
+            (0, _) => {
+                let value = X::read(base, first);
+                array::from_fn(|k| if k < count { value } else { 0.0 })
             }
+            _ => taken_apart::<X>(base, first, step, count),
         }
     }
+}
+
+/// The `count` pairs of elements from the element `first` on, one after the
+/// other, the first of each pair into the first vector and the second into
+/// the second: two runs of [`taken`], their lanes apart through
+/// [`vector::Name::I32x16Evens`] and [`vector::Name::I32x16Odds`].
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn taken_pairs<X: Element>(
+    base: *const u8,
+    first: isize,
+    count: usize,
+) -> [F32x16; 2] {
+    let elements = 2 * count;
+    // SAFETY: the caller holds the `2 · count` elements; both are sixteen
+    // lanes of four bytes.
+    let [low, high] = [0, 1].map(|half| unsafe {
+        let start = VECTOR * half;
+        let run = elements.saturating_sub(start).min(VECTOR);
+        let lanes = taken::<X>(base, first + start as isize, 1, run);
+        transmute::<F32x16, I32x16>(lanes)
+    });
+    let evens = vector::Zip::<{ vector::Name::I32x16Evens }>::zip(low, high);
+    let odds = vector::Zip::<{ vector::Name::I32x16Odds }>::zip(low, high);
+    // SAFETY: both are sixteen lanes of four bytes.
+    [evens, odds].map(|it| unsafe { transmute::<I32x16, F32x16>(it) })
+}
+
+/// [`taken`] of a run of another step, one element a read, kept out of the
+/// loops of its callers.
+#[inline(never)]
+unsafe fn taken_apart<X: Element>(
+    base: *const u8,
+    first: isize,
+    step: isize,
+    count: usize,
+) -> F32x16 {
+    let mut lanes = [0.0_f32; VECTOR];
+    for (i, lane) in (0..).zip(&mut lanes[..count]) {
+        // SAFETY: the caller holds the elements of the run.
+        *lane = unsafe { X::read(base, first + i * step) };
+    }
+    lanes
 }
 
 /// One writer of a run of sums into a row of `y`.
@@ -3840,10 +4011,34 @@ fn banded<'a>(
     [m, n, k]: [usize; 3],
     line: &impl Fn(usize, usize, &[f32]) -> bool,
 ) -> bool {
-    let mut panel = [[0.0_f32; WIDE]; STEP];
-    let mut block = [[0.0_f32; STEP]; BLOCK];
-    let mut cells = [[0.0_f32; WIDE]; BLOCK];
-    let mut sums = [[0.0_f32; WIDE]; BAND];
+    // The buffers of the road in the kept scratch of the set, so a call
+    // touches no fresh pages of the stack and clears none of them: each
+    // lane read past its writes is a lane of no cell.
+    #[cfg(feature = "alloc")]
+    let mut kept = crate::layout::Scratch::new(size_of::<Bands>() / 8);
+    #[cfg(feature = "alloc")]
+    // SAFETY: the scratch spans the buffers on eight-byte bounds, apart
+    // from every other memory while `kept` lives.
+    let Bands {
+        panel,
+        block,
+        cells,
+        sums,
+    } = unsafe { &mut *kept.as_mut_ptr().cast::<Bands>() };
+    #[cfg(not(feature = "alloc"))]
+    let mut held = Bands {
+        panel: [[0.0_f32; WIDE]; STEP],
+        block: [[0.0_f32; STEP]; BLOCK],
+        cells: [[0.0_f32; WIDE]; BLOCK],
+        sums: [[0.0_f32; WIDE]; BAND],
+    };
+    #[cfg(not(feature = "alloc"))]
+    let Bands {
+        panel,
+        block,
+        cells,
+        sums,
+    } = &mut held;
     // The rows of a block of the chunk from `row` whose depths of the step
     // from `deep` hold only zeros.
     let zero = |row: usize, count: usize, [deep, depth]: [usize; 2]| {
@@ -3892,7 +4087,7 @@ fn banded<'a>(
                 if passed[..blocks].iter().all(|&p| p) {
                     continue;
                 }
-                pack([deep, depth, lanes], left, &mut panel);
+                pack([deep, depth, lanes], left, panel);
                 for (place, row) in (0..chunk).step_by(BLOCK).enumerate() {
                     if let Some((extents, at)) = next {
                         let parts = BAND / BLOCK;
@@ -3973,11 +4168,37 @@ fn streamed<'a, const L: usize, const C: usize, const G: usize>(
     [m, n, k]: [usize; 3],
     line: &impl Fn(usize, usize, &[f32]) -> bool,
 ) -> bool {
-    let mut panel = [[0.0_f32; L]; STEP];
-    let mut block = [[0.0_f32; STEP]; C];
-    let mut cells = [[0.0_f32; L]; C];
-    let mut sums = [[[0.0_f32; L]; C]; G];
-    let mut staged = [[0.0_f32; C]; VECTOR];
+    // The buffers of the road in the kept scratch of the set, as the band
+    // road keeps them ([`Bands`]).
+    #[cfg(feature = "alloc")]
+    let mut kept =
+        crate::layout::Scratch::new(size_of::<Streams<L, C, G>>() / 8);
+    #[cfg(feature = "alloc")]
+    // SAFETY: the scratch spans the buffers on eight-byte bounds, apart
+    // from every other memory while `kept` lives.
+    let Streams {
+        panel,
+        block,
+        cells,
+        sums,
+        staged,
+    } = unsafe { &mut *kept.as_mut_ptr().cast::<Streams<L, C, G>>() };
+    #[cfg(not(feature = "alloc"))]
+    let mut held = Streams {
+        panel: [[0.0_f32; L]; STEP],
+        block: [[0.0_f32; STEP]; C],
+        cells: [[0.0_f32; L]; C],
+        sums: [[[0.0_f32; L]; C]; G],
+        staged: [[0.0_f32; C]; VECTOR],
+    };
+    #[cfg(not(feature = "alloc"))]
+    let Streams {
+        panel,
+        block,
+        cells,
+        sums,
+        staged,
+    } = &mut held;
     // Fetches the words of one step of a column from `first` on, a line of
     // the cache each [`VECTOR`] words.
     let fetch = |first: *const i32| {
@@ -3994,8 +4215,8 @@ fn streamed<'a, const L: usize, const C: usize, const G: usize>(
             let depth = STEP.min(k - deep);
             // SAFETY: the caller holds the `k` elements of each row of A,
             // its words on four-byte bounds and `rows` words apart.
-            unsafe { spread(first, rows, [deep, depth, chunk], &mut panel) };
-            for (left, sums) in (group..end).step_by(C).zip(&mut sums) {
+            unsafe { spread(first, rows, [deep, depth, chunk], panel) };
+            for (left, sums) in (group..end).step_by(C).zip(&mut *sums) {
                 let count = C.min(end - left);
                 for (c, to) in block[..count].iter_mut().enumerate() {
                     let words = w(left + c);
@@ -4043,7 +4264,7 @@ fn streamed<'a, const L: usize, const C: usize, const G: usize>(
         }
         // The sums of sixteen rows read whole from each column of each block
         // of the group, then written across the block row by row.
-        for (left, sums) in (group..end).step_by(C).zip(&sums) {
+        for (left, sums) in (group..end).step_by(C).zip(&*sums) {
             let count = C.min(end - left);
             for first in (0..chunk).step_by(VECTOR) {
                 for (c, sum) in sums[..count].iter().enumerate() {
@@ -4238,6 +4459,28 @@ unsafe fn spread<const L: usize>(
 
 /// The panel of the band road: [`STEP`] depths of [`WIDE`] columns.
 type Panel = [[f32; WIDE]; STEP];
+
+/// The buffers of the streamed road one after the other: the panel of `L`
+/// lanes, the block of `C` columns of one step, the cells of a later step,
+/// the sums of the `G` blocks of a group and the staged rows of sixteen.
+#[repr(C)]
+struct Streams<const L: usize, const C: usize, const G: usize> {
+    panel: [[f32; L]; STEP],
+    block: [[f32; STEP]; C],
+    cells: [[f32; L]; C],
+    sums: [[[f32; L]; C]; G],
+    staged: [[f32; C]; VECTOR],
+}
+
+/// The buffers of the band road one after the other: the panel, the block
+/// of rows of one step, the cells of a later step and the sums of a chunk.
+#[repr(C)]
+struct Bands {
+    panel: Panel,
+    block: [[f32; STEP]; BLOCK],
+    cells: [[f32; WIDE]; BLOCK],
+    sums: [[f32; WIDE]; BAND],
+}
 
 /// Widens the depths `deep..deep + depth` of `lanes` columns from `left` of
 /// BF16 rows of `b` held along its columns into the panel, the row of the
@@ -4614,6 +4857,11 @@ unsafe fn pairs(
 
 /// One byte-aligned float encoding the panel road reads.
 trait Element: Sized {
+    /// Whether the elements are BFloat16, which the roads narrow into:
+    /// known to the loops, so they test no encoding a run.
+    #[cfg(feature = "alloc")]
+    const BRAIN: bool = false;
+
     /// Reads the element at `offset` as binary32.
     unsafe fn read(base: *const u8, offset: isize) -> f32;
 
@@ -4629,6 +4877,15 @@ trait Element: Sized {
         array::from_fn(|j| unsafe { Self::read(base, offset + j as isize) })
     }
 
+    /// Reads the `count` elements from `offset` on, at most [`VECTOR`], one
+    /// after the other into the first lanes, each as [`Element::read`] reads
+    /// it, every lane past them zero.
+    #[inline(always)]
+    unsafe fn part(base: *const u8, offset: isize, count: usize) -> F32x16 {
+        // SAFETY: forwarded from the caller.
+        unsafe { taken_apart::<Self>(base, offset, 1, count) }
+    }
+
     /// Writes the `values`, at most [`VECTOR`] of them, into the elements
     /// from `offset` on, one after the other, each as [`Element::write`]
     /// writes it.
@@ -4638,6 +4895,14 @@ trait Element: Sized {
             // SAFETY: the caller holds the elements for writing.
             unsafe { Self::write(base, at, value) };
         }
+    }
+
+    /// Writes the first `count` lanes of `lanes`, at most [`VECTOR`], as
+    /// [`Element::run`] writes them, the lanes passed as one vector.
+    #[inline(always)]
+    unsafe fn store(base: *mut u8, offset: isize, lanes: F32x16, count: usize) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::run(base, offset, &lanes[..count]) }
     }
 
     /// Copies the rows `deep..deep + depth` of the first `width` columns of
@@ -4674,9 +4939,51 @@ impl Element for Single {
         // SAFETY: the caller holds the element for writing.
         unsafe { put(base, offset * 4, value.to_le_bytes()) }
     }
+
+    /// Reads the run in one [`vector::Name::F32x16LoadPartial`] of its slice.
+    #[inline(always)]
+    unsafe fn lanes(base: *const u8, offset: isize) -> F32x16 {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::part(base, offset, VECTOR) }
+    }
+
+    /// Reads the run in one [`vector::Name::F32x16LoadPartial`] of its slice.
+    #[inline(always)]
+    unsafe fn part(base: *const u8, offset: isize, count: usize) -> F32x16 {
+        // SAFETY: the caller holds the `count` elements, four bytes each.
+        let from = unsafe {
+            slice::from_raw_parts(base.offset(offset * 4).cast::<f32>(), count)
+        };
+        vector::Load::<{ vector::Name::F32x16LoadPartial }>::load(from)
+    }
+
+    /// Writes the run in one [`vector::Name::F32x16StorePartial`] into its
+    /// slice.
+    #[inline(always)]
+    unsafe fn run(base: *mut u8, offset: isize, values: &[f32]) {
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::store(base, offset, padded(values), values.len()) }
+    }
+
+    /// Writes the run in one [`vector::Name::F32x16StorePartial`] into its
+    /// slice.
+    #[inline(always)]
+    unsafe fn store(base: *mut u8, offset: isize, lanes: F32x16, count: usize) {
+        // SAFETY: the caller holds the elements for writing, four bytes each.
+        let to = unsafe {
+            slice::from_raw_parts_mut(
+                base.offset(offset * 4).cast::<f32>(),
+                count,
+            )
+        };
+        vector::Store::<{ vector::Name::F32x16StorePartial }>::store(to, lanes);
+    }
 }
 
 impl Element for Brain {
+    #[cfg(feature = "alloc")]
+    const BRAIN: bool = true;
+
     #[inline(always)]
     unsafe fn read(base: *const u8, offset: isize) -> f32 {
         // SAFETY: the caller holds the element.
@@ -4694,36 +5001,43 @@ impl Element for Brain {
         unsafe { put(base, offset * 2, bits) }
     }
 
-    /// Reads the run in one read of its bytes, each pair of them widened.
+    /// Reads the run in one [`vector::Name::F32x16LoadBf16`] of its slice.
     #[inline(always)]
     unsafe fn lanes(base: *const u8, offset: isize) -> F32x16 {
-        // SAFETY: the caller holds the elements.
-        let held = unsafe { bytes::<{ 2 * VECTOR }>(base, offset * 2) };
-        let pairs = held.as_chunks::<2>().0;
-        array::from_fn(|j| {
-            f32::from_bits(u32::from(u16::from_le_bytes(pairs[j])) << 16)
-        })
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::part(base, offset, VECTOR) }
     }
 
-    /// Narrows the run in one [`__narrow`] of its lanes.
+    /// Reads the run in one [`vector::Name::F32x16LoadBf16`] of its slice.
+    #[inline(always)]
+    unsafe fn part(base: *const u8, offset: isize, count: usize) -> F32x16 {
+        // SAFETY: the caller holds the `count` elements, two bytes each.
+        let from = unsafe {
+            slice::from_raw_parts(base.offset(offset * 2).cast::<u16>(), count)
+        };
+        vector::Load::<{ vector::Name::F32x16LoadBf16 }>::load(from)
+    }
+
+    /// Narrows the run in one [`vector::Name::F32x16StoreBf16`] into its
+    /// slice.
     #[inline(always)]
     unsafe fn run(base: *mut u8, offset: isize, values: &[f32]) {
-        let bits = vector::Map::<{ vector::Name::F32x16NarrowBf16 }>::map(
-            padded(values),
-        );
-        // SAFETY: the caller holds the elements for writing.
-        unsafe {
-            let to = base.offset(offset * 2);
-            if values.len() == VECTOR {
-                to.cast::<[u16; VECTOR]>().write_unaligned(bits);
-                return;
-            }
-            ptr::copy_nonoverlapping(
-                bits.as_ptr().cast(),
-                to,
-                values.len() * 2,
-            );
-        }
+        // SAFETY: forwarded from the caller.
+        unsafe { Self::store(base, offset, padded(values), values.len()) }
+    }
+
+    /// Narrows the run in one [`vector::Name::F32x16StoreBf16`] into its
+    /// slice.
+    #[inline(always)]
+    unsafe fn store(base: *mut u8, offset: isize, lanes: F32x16, count: usize) {
+        // SAFETY: the caller holds the elements for writing, two bytes each.
+        let to = unsafe {
+            slice::from_raw_parts_mut(
+                base.offset(offset * 2).cast::<u16>(),
+                count,
+            )
+        };
+        vector::Store::<{ vector::Name::F32x16StoreBf16 }>::store(to, lanes);
     }
 
     /// Copies through [`pairs`] where the columns run along the depth on
@@ -5231,6 +5545,9 @@ unsafe fn reach(
 /// slice of `y` through [`Copies`].
 #[cfg(not(bootstrap))]
 fn cat_entry(y: Operand, parts: &[Operand], axis: usize) -> Status {
+    if let Some(status) = cat_rows(&y, parts, axis) {
+        return status;
+    }
     let mut start = 0;
     for part in parts {
         let extent = part.extents[axis];
@@ -5244,6 +5561,136 @@ fn cat_entry(y: Operand, parts: &[Operand], axis: usize) -> Status {
         }
     }
     Status::Done
+}
+
+/// The rows of one part of a join and of its slice of `y`: the bytes of a
+/// row, the count of rows and the byte stride of a row in each.
+#[cfg(not(bootstrap))]
+type Rows = (usize, usize, [isize; 2]);
+
+/// The row road of [`__cat`] where `y` and every part hold one encoding of
+/// whole bytes, the extents of `y` off `axis`, a last axis of stride one,
+/// and every other axis of each part and of its slice of `y` one regular
+/// run of rows ([`regular_rows`]), else through [`Copies`]: each row of each
+/// part one move of its bytes into its slice of `y` ([`run_moved`]), the bytes
+/// [`Copies`] moves; `None` for every other form.
+#[cfg(not(bootstrap))]
+fn cat_rows(y: &Operand, parts: &[Operand], axis: usize) -> Option<Status> {
+    let plain = !matches!(
+        y.encoding,
+        Code::E2m1 | Code::I4 | Code::U4 | Code::Q4_0 | Code::Q8_0
+    );
+    if !plain || axis >= y.rank {
+        return None;
+    }
+    let (size, _) = element(y.encoding);
+    let mut start = 0;
+    for part in parts {
+        let extent = part.extents[axis];
+        let fits = part.encoding == y.encoding
+            && part.rank == y.rank
+            && (0..y.rank)
+                .all(|at| at == axis || part.extents[at] == y.extents[at]);
+        if !fits || start + extent > y.extents[axis] {
+            return None;
+        }
+        start += extent;
+    }
+    let mut start = 0;
+    for part in parts {
+        let extent = part.extents[axis];
+        if extent > 0 && part.count() > 0 {
+            let slice = y.slice(axis, start, start + extent, 1);
+            let Some((bytes, rows, [into, from])) =
+                regular_rows(&slice, part, size)
+            else {
+                match Copies::<{ Rounding::Kept }>::copy(slice, *part) {
+                    Status::Done => {
+                        start += extent;
+                        continue;
+                    }
+                    status => return Some(status),
+                }
+            };
+            for row in 0..rows as isize {
+                // SAFETY: the caller holds every row of the part and of its
+                // slice of Y, apart from each other.
+                unsafe {
+                    run_moved(
+                        part.base().offset(row * from),
+                        slice.base().offset(row * into),
+                        bytes,
+                    );
+                }
+            }
+        }
+        start += extent;
+    }
+    Some(Status::Done)
+}
+
+/// The rows of `x` and of the slice `y` of its extents where the last axis
+/// of both runs at stride one and every axis before it holds its rows one
+/// regular step apart in both: the axes from the last back that run on in
+/// both make the bytes of a row, the axes before them one run of rows.
+#[cfg(not(bootstrap))]
+fn regular_rows(y: &Operand, x: &Operand, size: usize) -> Option<Rows> {
+    let rank = y.rank;
+    let last = rank.checked_sub(1)?;
+    if y.strides[last] != 1 || x.strides[last] != 1 {
+        return None;
+    }
+    let follows = |view: &Operand, at: usize| {
+        view.strides[at] == view.extents[at + 1] as isize * view.strides[at + 1]
+    };
+    let mut inner = last;
+    while inner > 0 && follows(y, inner - 1) && follows(x, inner - 1) {
+        inner -= 1;
+    }
+    let width: usize = x.extents[inner..rank].iter().product();
+    let mut rows = 1;
+    let mut steps = [0_isize; 2];
+    for at in (0..inner).rev() {
+        let extent = x.extents[at];
+        if extent == 1 {
+            continue;
+        }
+        let stride = [y.strides[at], x.strides[at]];
+        if rows > 1 && stride != steps.map(|step| step * rows as isize) {
+            return None;
+        }
+        if rows == 1 {
+            steps = stride;
+        }
+        rows *= extent;
+    }
+    let size = size as isize;
+    Some((width * size as usize, rows, steps.map(|step| step * size)))
+}
+
+/// Moves `bytes` bytes from `from` to `to` in runs of 64 bytes, then of 8,
+/// then one by one.
+#[cfg(not(bootstrap))]
+#[inline(always)]
+unsafe fn run_moved(from: *const u8, to: *mut u8, bytes: usize) {
+    let mut done = 0;
+    // SAFETY: the caller holds both runs, apart from each other.
+    unsafe {
+        while done + 64 <= bytes {
+            let run = from.add(done).cast::<[u8; 64]>().read_unaligned();
+            to.add(done).cast::<[u8; 64]>().write_unaligned(run);
+            done += 64;
+        }
+        while done + 8 <= bytes {
+            let run = from.add(done).cast::<[u8; 8]>().read_unaligned();
+            to.add(done).cast::<[u8; 8]>().write_unaligned(run);
+            done += 8;
+        }
+        while done < bytes {
+            to.add(done).write(from.add(done).read());
+            done += 1;
+        }
+    }
 }
 
 /// The body of [`__take`]: each element of `y` the element of `table` its
@@ -5325,6 +5772,9 @@ fn attention_mask_entry(
     positions: Operand,
     window: Option<usize>,
 ) -> Status {
+    if let Some(status) = mask_rows(&mask, &positions, window) {
+        return status;
+    }
     let (rows, end) = (positions.extents[0], mask.extents[3]);
     let mut places = Tensor::empty(Code::I64, &[end]);
     step!(Fills::fill(places.out(), 0.0, 1.0));
@@ -5378,12 +5828,88 @@ fn attention_mask_entry(
     )
 }
 
+/// The row road of [`__attention_mask`] where `mask` holds BF16 or binary32
+/// rows `[1, 1, queries, keys]` of stride one along the keys and
+/// `positions` one integer a query: each row the run of the keys its query
+/// reaches (past its window floor where a window stands, up to the query)
+/// zero and every other key [`MASKED`], each element the bits the
+/// composition selects, written run by run; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn mask_rows(
+    mask: &Operand,
+    positions: &Operand,
+    window: Option<usize>,
+) -> Option<Status> {
+    let served = mask.rank == 4
+        && mask.extents[0] == 1
+        && mask.extents[1] == 1
+        && mask.strides[3] == 1
+        && positions.rank == 1
+        && positions.extents[0] == mask.extents[2]
+        && positions.integral();
+    let floor = match window {
+        Some(window) => Some(i64::from(u32::try_from(window).ok()?)),
+        None => None,
+    };
+    let (masked, kept): ([u8; 4], [u8; 4]) = match (served, mask.encoding) {
+        (true, Code::Bf16) => {
+            let bits = <lane::Bf16 as lane::Encoding>::narrow(MASKED as f32);
+            let [low, high] = bits.to_le_bytes();
+            ([low, high, 0, 0], [0; 4])
+        }
+        (true, Code::F32) => ((MASKED as f32).to_le_bytes(), [0; 4]),
+        _ => return None,
+    };
+    let (size, _) = element(mask.encoding);
+    let keys = mask.extents[3];
+    let end = i64::try_from(keys).ok()?;
+    for row in 0..mask.extents[2] {
+        // SAFETY: the caller holds every element of the positions.
+        let query = unsafe {
+            decode_integer(
+                positions.encoding,
+                positions.base(),
+                positions.offset(&[row]),
+            )
+        };
+        let high = query.saturating_add(1).clamp(0, end);
+        let low = floor
+            .map_or(0, |floor| query.saturating_sub(floor) + 1)
+            .clamp(0, high);
+        let at = mask.offset(&[0, 0, row, 0]) * size as isize;
+        let runs = [(0, low, masked), (low, high, kept), (high, end, masked)];
+        for (start, stop, pattern) in runs {
+            let to = |key: i64| {
+                mask.base()
+                    .wrapping_offset(at + key as isize * size as isize)
+            };
+            for key in start..stop {
+                // SAFETY: the caller holds the row of the mask for writing.
+                unsafe {
+                    match size {
+                        2 => to(key)
+                            .cast::<[u8; 2]>()
+                            .write_unaligned([pattern[0], pattern[1]]),
+                        _ => to(key).cast::<[u8; 4]>().write_unaligned(pattern),
+                    }
+                }
+            }
+        }
+    }
+    Some(Status::Done)
+}
+
 /// The body of [`__rms_normalized`], `transformers`' RMS norm before its
 /// gain composed of the functions of this set: `x.to(float32)`, its
 /// `pow(2)`, the `mean` of the last axis, `+ ε`, `rsqrt`, the product.
 #[cfg(not(bootstrap))]
 #[cfg(feature = "alloc")]
 fn rms_normalized_entry(y: Operand, x: Operand, epsilon: f64) -> Status {
+    if let Some(road) = rms_road::<{ Gain::Bare }>(&y, &x, None) {
+        // SAFETY: every operand names memory its caller holds for its role.
+        return unsafe { road(&y, &x, None, epsilon) };
+    }
     let shape = x.sizes();
     let last = shape.len() - 1;
     let mut held = [1_usize; RANK];
@@ -5440,6 +5966,10 @@ fn rms_norm_entry(
     weight: Operand,
     epsilon: f64,
 ) -> Status {
+    if let Some(road) = rms_road::<{ Gain::Narrowed }>(&y, &x, Some(&weight)) {
+        // SAFETY: every operand names memory its caller holds for its role.
+        return unsafe { road(&y, &x, Some(&weight), epsilon) };
+    }
     let mut scaled = Tensor::empty(Code::F32, x.sizes());
     step!(__rms_normalized(scaled.out(), x, epsilon));
     let mut narrowed = Tensor::empty(y.encoding, x.sizes());
@@ -5466,6 +5996,10 @@ fn rms_norm_wide_entry(
     weight: Operand,
     epsilon: f64,
 ) -> Status {
+    if let Some(road) = rms_road::<{ Gain::Wide }>(&y, &x, Some(&weight)) {
+        // SAFETY: every operand names memory its caller holds for its role.
+        return unsafe { road(&y, &x, Some(&weight), epsilon) };
+    }
     let mut scaled = Tensor::empty(Code::F32, x.sizes());
     step!(__rms_normalized(scaled.out(), x, epsilon));
     let mut weighted = Tensor::empty(Code::F32, x.sizes());
@@ -5479,12 +6013,226 @@ fn rms_norm_wide_entry(
     Copies::<{ Rounding::Kept }>::copy(y, weighted.view())
 }
 
+/// Where the gain of a root-mean-square road joins its row.
+#[cfg(feature = "alloc")]
+#[derive(Copy, Debug, ::core::marker::ConstParamTy)]
+#[derive_const(Clone, PartialEq, Eq)]
+enum Gain {
+    /// No gain: [`__rms_normalized`].
+    Bare,
+    /// The gain times the row narrowed into the encoding of `y`:
+    /// [`__rms_norm`].
+    Narrowed,
+    /// The gain times the binary32 row, then narrowed: [`__rms_norm_wide`].
+    Wide,
+    /// No gain, the row less its mean first: [`__layer_normalized`].
+    Centered,
+}
+
+/// One road of the rows of a root-mean-square layer.
+#[cfg(feature = "alloc")]
+type Rms = unsafe fn(&Operand, &Operand, Option<&Operand>, f64) -> Status;
+
+/// The row road of the root-mean-square layers of `GAIN` where `x` and `y`
+/// hold rows of one extent along a last axis of stride one, a gain of one
+/// row of stride one beside them, in binary32 or BF16, else none.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn rms_road<const GAIN: Gain>(
+    y: &Operand,
+    x: &Operand,
+    weight: Option<&Operand>,
+) -> Option<Rms> {
+    let last = x.rank.max(1) - 1;
+    let width = x.extents[last];
+    let gained = match weight {
+        None => matches!(GAIN, Gain::Bare | Gain::Centered),
+        Some(weight) => {
+            matches!(GAIN, Gain::Narrowed | Gain::Wide)
+                && weight.rank == 1
+                && weight.strides[0] == 1
+                && weight.extents[0] == width
+        }
+    };
+    let served = gained
+        && x.rank > 0
+        && x.rank == y.rank
+        && x.strides[last] == 1
+        && y.strides[last] == 1
+        && width > 0
+        && (0..x.rank).all(|axis| y.extents[axis] == x.extents[axis]);
+    if !served {
+        return None;
+    }
+    match (x.encoding, weight.map(|weight| weight.encoding), y.encoding) {
+        (Code::Bf16, None, Code::F32) => {
+            Some(rms_rows::<GAIN, Brain, Single, Single>)
+        }
+        (Code::F32, None, Code::F32) => {
+            Some(rms_rows::<GAIN, Single, Single, Single>)
+        }
+        (Code::Bf16, Some(Code::Bf16), Code::Bf16) => {
+            Some(rms_rows::<GAIN, Brain, Brain, Brain>)
+        }
+        (Code::F32, Some(Code::F32), Code::F32) => {
+            Some(rms_rows::<GAIN, Single, Single, Single>)
+        }
+        _ => None,
+    }
+}
+
+/// The row road of [`__rms_normalized`], [`__rms_norm`] and
+/// [`__rms_norm_wide`]: each row of `x` its squares summed in sixteen lanes
+/// of binary32 ([`vector::Fused`] of [`vector::Name::F32x16Fma`]) and their
+/// [`total`], the inverse `1 / sqrt(mean + ε)` in binary32, then each run of
+/// sixteen elements times it ([`vector::Name::F32x16Mul`]), with the gain
+/// of `GAIN`, written into `y`; every step rounds as the functions of the
+/// composition round it, the order of the sum apart.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn rms_rows<const GAIN: Gain, X: Element, W: Element, Y: Element>(
+    y: &Operand,
+    x: &Operand,
+    weight: Option<&Operand>,
+    epsilon: f64,
+) -> Status {
+    let last = x.rank - 1;
+    let width = x.extents[last];
+    let whole = width / VECTOR * VECTOR;
+    let epsilon = rounded::<{ Width::Single }>(epsilon) as f32;
+    let narrow = Y::BRAIN;
+    let mut index = [0_usize; RANK];
+    loop {
+        let from = x.offset(&index[..x.rank]);
+        let to = y.offset(&index[..y.rank]);
+        // SAFETY: the caller holds every element of the row of X.
+        let read = |i: usize| unsafe { X::read(x.base(), from + i as isize) };
+        let mean = match GAIN {
+            Gain::Centered => {
+                let mut sums = [0.0_f32; VECTOR];
+                for start in (0..whole).step_by(VECTOR) {
+                    // SAFETY: the caller holds every element of the row of X.
+                    let lanes =
+                        unsafe { X::lanes(x.base(), from + start as isize) };
+                    sums = vector::Zip::<{ vector::Name::F32x16Add }>::zip(
+                        sums, lanes,
+                    );
+                }
+                for (lane, i) in (whole..width).enumerate() {
+                    sums[lane] += read(i);
+                }
+                total(sums) / width as f32
+            }
+            _ => 0.0,
+        };
+        let centered = |lanes: F32x16| match GAIN {
+            Gain::Centered => vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
+                lanes,
+                [mean; VECTOR],
+            ),
+            _ => lanes,
+        };
+        let mut sums = [0.0_f32; VECTOR];
+        for start in (0..whole).step_by(VECTOR) {
+            // SAFETY: the caller holds every element of the row of X.
+            let lanes =
+                centered(unsafe { X::lanes(x.base(), from + start as isize) });
+            sums = vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+                lanes, lanes, sums,
+            );
+        }
+        for (lane, i) in (whole..width).enumerate() {
+            let held = match GAIN {
+                Gain::Centered => read(i) - mean,
+                _ => read(i),
+            };
+            sums[lane] += held * held;
+        }
+        let shifted = total(sums) / width as f32 + epsilon;
+        let inverse = 1.0 / ::core::f32::math::sqrt(shifted);
+        for start in (0..width).step_by(VECTOR) {
+            let count = (width - start).min(VECTOR);
+            let lanes = match count == VECTOR {
+                // SAFETY: the caller holds every element of the row of X.
+                true => unsafe { X::lanes(x.base(), from + start as isize) },
+                false => array::from_fn(|j| match j < count {
+                    true => read(start + j),
+                    false => 0.0,
+                }),
+            };
+            let scaled = vector::Zip::<{ vector::Name::F32x16Mul }>::zip(
+                centered(lanes),
+                [inverse; VECTOR],
+            );
+            let gain = |weight: &Operand| match count == VECTOR {
+                // SAFETY: the caller holds the gain.
+                true => unsafe { W::lanes(weight.base(), start as isize) },
+                false => array::from_fn(|j| match j < count {
+                    // SAFETY: the caller holds the gain.
+                    true => unsafe {
+                        W::read(weight.base(), (start + j) as isize)
+                    },
+                    false => 0.0,
+                }),
+            };
+            let out = match (GAIN, weight) {
+                (Gain::Narrowed, Some(weight)) => {
+                    let held =
+                        match narrow {
+                            true => vector::Map::<
+                                { vector::Name::F32x16RoundBf16 },
+                            >::map(scaled),
+                            false => scaled,
+                        };
+                    vector::Zip::<{ vector::Name::F32x16Mul }>::zip(
+                        gain(weight),
+                        held,
+                    )
+                }
+                (Gain::Wide, Some(weight)) => vector::Zip::<
+                    { vector::Name::F32x16Mul },
+                >::zip(
+                    gain(weight), scaled
+                ),
+                _ => scaled,
+            };
+            // SAFETY: the caller holds the row of Y for writing.
+            unsafe { Y::run(y.base(), to + start as isize, &out[..count]) };
+        }
+        if !advance(&mut index[..last], &x.extents[..last]) {
+            return Status::Done;
+        }
+    }
+}
+
 /// The body of [`__elementwise_affine`]: `x · weight` in binary32, then
 /// `+ bias` narrowed once into the encoding of `y`, an absent operand
 /// passed.
 #[cfg(not(bootstrap))]
 #[cfg(feature = "alloc")]
 fn elementwise_affine_entry(
+    y: Operand,
+    x: Operand,
+    weight: Option<Operand>,
+    bias: Option<Operand>,
+) -> Status {
+    if let (Some(weight), Some(bias)) = (weight, bias)
+        && let Some(status) = affine_rows(&y, [&x, &weight, &bias])
+    {
+        return status;
+    }
+    affine_composed(y, x, weight, bias)
+}
+
+/// The composition of [`elementwise_affine_entry`] for every form its row
+/// road leaves, in a function of its own, so the frame of the road holds
+/// none of its tensors.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn affine_composed(
     y: Operand,
     x: Operand,
     weight: Option<Operand>,
@@ -5528,6 +6276,267 @@ fn elementwise_affine_entry(
     }
 }
 
+/// The run of sixteen binary32 lanes of `view` from its element `first` on,
+/// `step` elements apart (zero or one), `count` of them, a lane past them
+/// zero, read in the encoding of `view` (binary32 or BF16).
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn runs_of(
+    view: &Operand,
+    first: isize,
+    step: isize,
+    count: usize,
+) -> F32x16 {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        match view.encoding {
+            Code::Bf16 => taken::<Brain>(view.base(), first, step, count),
+            _ => taken::<Single>(view.base(), first, step, count),
+        }
+    }
+}
+
+/// The row road of [`__elementwise_affine`] where `y` and the input, the
+/// gain and the shift broadcast to it hold binary32 or BF16 elements, the
+/// last axis of `y` at stride one and that of each operand at stride one or
+/// one element over the row: each run of sixteen elements `x · weight` in
+/// binary32, then `+ bias` narrowed once, the bits the composition writes,
+/// in one pass; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn affine_rows(y: &Operand, operands: [&Operand; 3]) -> Option<Status> {
+    let rank = y.rank;
+    let last = rank.checked_sub(1)?;
+    let floats =
+        |view: &Operand| matches!(view.encoding, Code::Bf16 | Code::F32);
+    // Each operand's last axis at the rank of `y` read where it stands (one
+    // element where the operand holds no axis), no lifted copy of it.
+    let steps = operands.map(|view| {
+        let (extent, stride) = match view.rank.checked_sub(1) {
+            Some(at) => (view.extents[at], view.strides[at]),
+            None => (1, 0),
+        };
+        let along = extent == 1 || stride == 1;
+        (along && floats(view) && self::fits(view, y))
+            .then(|| isize::from(extent != 1))
+    });
+    let served = floats(y) && y.strides[last] == 1 && y.count() > 0;
+    let [Some(sx), Some(sw), Some(sb)] = steps else {
+        return None;
+    };
+    if !served {
+        return None;
+    }
+    let [x, w, b] = operands;
+    let codes = [x, w, b, y].map(|view| view.encoding);
+    let typed: Option<Affine> = match codes {
+        [Code::Bf16, Code::Bf16, Code::Bf16, Code::Bf16] => {
+            Some(affine_one::<Brain, Brain, Brain, Brain>)
+        }
+        [Code::F32, Code::F32, Code::F32, Code::F32] => {
+            Some(affine_one::<Single, Single, Single, Single>)
+        }
+        // The binary32 rows of a normalization under its BF16 gain and
+        // shift.
+        [Code::F32, Code::Bf16, Code::Bf16, Code::Bf16] => {
+            Some(affine_one::<Single, Brain, Brain, Brain>)
+        }
+        [Code::F32, Code::F32, Code::F32, Code::Bf16] => {
+            Some(affine_one::<Single, Single, Single, Brain>)
+        }
+        _ => None,
+    };
+    if let Some(typed) = typed {
+        // SAFETY: forwarded from the caller.
+        return Some(unsafe { typed(y, [x, w, b], [sx, sw, sb]) });
+    }
+    let [x, w, b] = [x, w, b].map(|view| view.lifted(rank));
+    let width = y.extents[last];
+    let mut index = [0_usize; RANK];
+    let mut at = [0_usize; RANK];
+    loop {
+        let to = y.offset(&index[..rank]);
+        let firsts = [&x, &w, &b].map(|view| {
+            broadcast(&index[..rank], view, &mut at);
+            view.offset(&at[..view.rank])
+        });
+        for start in (0..width).step_by(VECTOR) {
+            let count = VECTOR.min(width - start);
+            let offset = start as isize;
+            // SAFETY: the caller holds every operand for its role.
+            let [xs, ws, bs] = unsafe {
+                [
+                    runs_of(&x, firsts[0] + offset * sx, sx, count),
+                    runs_of(&w, firsts[1] + offset * sw, sw, count),
+                    runs_of(&b, firsts[2] + offset * sb, sb, count),
+                ]
+            };
+            let scaled =
+                vector::Zip::<{ vector::Name::F32x16Mul }>::zip(xs, ws);
+            let out =
+                vector::Zip::<{ vector::Name::F32x16Add }>::zip(scaled, bs);
+            // SAFETY: the caller holds the row of Y for writing.
+            unsafe {
+                match y.encoding {
+                    Code::Bf16 => {
+                        Brain::store(y.base(), to + offset, out, count)
+                    }
+                    _ => Single::store(y.base(), to + offset, out, count),
+                }
+            }
+        }
+        if !advance(&mut index[..last], &y.extents[..last]) {
+            return Some(Status::Done);
+        }
+    }
+}
+
+/// One typed road of [`affine_rows`].
+#[cfg(feature = "alloc")]
+type Affine = unsafe fn(&Operand, [&Operand; 3], [isize; 3]) -> Status;
+
+/// [`affine_rows`] where the input, the gain, the shift and `y` hold the
+/// encodings of `X`, `W`, `B` and `Y`: each row through its four first
+/// elements and the steps of its operands (one, or zero along a broadcast
+/// row), the steps chosen once.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn affine_one<X: Element, W: Element, B: Element, Y: Element>(
+    y: &Operand,
+    operands: [&Operand; 3],
+    steps: [isize; 3],
+) -> Status {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        match steps {
+            [1, 1, 1] => affine_steps::<X, W, B, Y, 1, 1, 1>(y, operands),
+            [1, 0, 0] => affine_steps::<X, W, B, Y, 1, 0, 0>(y, operands),
+            [1, 1, 0] => affine_steps::<X, W, B, Y, 1, 1, 0>(y, operands),
+            [1, 0, 1] => affine_steps::<X, W, B, Y, 1, 0, 1>(y, operands),
+            [sx, sw, sb] => affine_any::<X, W, B, Y>(y, operands, [sx, sw, sb]),
+        }
+    }
+}
+
+/// [`affine_one`] of the steps `SX`, `SW` and `SB`.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn affine_steps<
+    X: Element,
+    W: Element,
+    B: Element,
+    Y: Element,
+    const SX: isize,
+    const SW: isize,
+    const SB: isize,
+>(
+    y: &Operand,
+    operands: [&Operand; 3],
+) -> Status {
+    // SAFETY: forwarded from the caller.
+    unsafe { affine_any::<X, W, B, Y>(y, operands, [SX, SW, SB]) }
+}
+
+/// [`affine_one`] of the steps of `steps`.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn affine_any<X: Element, W: Element, B: Element, Y: Element>(
+    y: &Operand,
+    [x, w, b]: [&Operand; 3],
+    [sx, sw, sb]: [isize; 3],
+) -> Status {
+    let rank = y.rank;
+    let last = rank - 1;
+    let width = y.extents[last];
+    // The strides of each operand at the rank of `y`, its axes the last ones,
+    // none along an axis of one element or an axis it lacks: the offsets
+    // `broadcast` reaches, with no call a row.
+    let strides = [x, w, b].map(|view| -> [isize; RANK] {
+        let by = rank - view.rank;
+        array::from_fn(|axis| match axis.checked_sub(by) {
+            Some(at) if at < view.rank && view.extents[at] != 1 => {
+                view.strides[at]
+            }
+            _ => 0,
+        })
+    });
+    // The bases read once, so no store of a run reads them again from the
+    // operands.
+    let bases = [x, w, b, y].map(|view| view.base());
+    let mut index = [0_usize; RANK];
+    loop {
+        let to = y.offset(&index[..rank]);
+        let [fx, fw, fb] = strides.map(|strides| {
+            (0..rank)
+                .map(|axis| index[axis] as isize * strides[axis])
+                .sum::<isize>()
+        });
+        let (mut px, mut pw, mut pb, mut py) = (fx, fw, fb, to);
+        // The whole runs of sixteen with the count a constant, so each read
+        // and store spans its run with no mask, then the part run.
+        let whole = width / VECTOR;
+        let run = VECTOR as isize;
+        for _ in 0..whole {
+            // SAFETY: the caller holds every operand for its role.
+            unsafe {
+                affine_run::<X, W, B, Y>(
+                    bases,
+                    [px, pw, pb, py],
+                    [sx, sw, sb],
+                    VECTOR,
+                );
+            }
+            (px, pw, pb, py) =
+                (px + run * sx, pw + run * sw, pb + run * sb, py + run);
+        }
+        if whole * VECTOR < width {
+            // SAFETY: the caller holds every operand for its role.
+            unsafe {
+                affine_run::<X, W, B, Y>(
+                    bases,
+                    [px, pw, pb, py],
+                    [sx, sw, sb],
+                    width - whole * VECTOR,
+                );
+            }
+        }
+        if !advance(&mut index[..last], &y.extents[..last]) {
+            return Status::Done;
+        }
+    }
+}
+
+/// One run of `count` elements of [`affine_any`] from the elements `at` of
+/// the input, the gain, the shift and `y`, the operands `steps` elements
+/// apart: `x · weight` in binary32, then `+ bias`, stored into `y`.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn affine_run<X: Element, W: Element, B: Element, Y: Element>(
+    [x, w, b, y]: [*mut u8; 4],
+    [px, pw, pb, py]: [isize; 4],
+    [sx, sw, sb]: [isize; 3],
+    count: usize,
+) {
+    // SAFETY: the caller holds every operand for its role.
+    let [xs, ws, bs] = unsafe {
+        [
+            taken::<X>(x, px, sx, count),
+            taken::<W>(w, pw, sw, count),
+            taken::<B>(b, pb, sb, count),
+        ]
+    };
+    let scaled = vector::Zip::<{ vector::Name::F32x16Mul }>::zip(xs, ws);
+    let out = vector::Zip::<{ vector::Name::F32x16Add }>::zip(scaled, bs);
+    // SAFETY: the caller holds the row of Y for writing.
+    unsafe { Y::store(y, py, out, count) };
+}
+
 /// The body of [`__layer_normalized`], `torch.nn.functional.layer_norm`
 /// before its gain composed of the functions of this set: `x.float()` less
 /// its mean over the last `axes` axes, then [`__rms_normalized`] of the
@@ -5546,6 +6555,17 @@ fn layer_normalized_entry(
         return Status::Shape;
     }
     let outer = rank - axes;
+    let rows: usize = shape[..outer].iter().product();
+    let merged = [rows, shape[outer..].iter().product()];
+    let lined =
+        x.is_contiguous() && y.is_contiguous() && y.count() == x.count();
+    if lined {
+        let [x, y] = [x, y].map(|view| view.shape(&merged));
+        if let Some(road) = rms_road::<{ Gain::Centered }>(&y, &x, None) {
+            // SAFETY: every operand names memory its caller holds for its role.
+            return unsafe { road(&y, &x, None, epsilon) };
+        }
+    }
     let mut held = [1_usize; RANK];
     held[..outer].copy_from_slice(&shape[..outer]);
     let kept = &held[..rank];
@@ -5764,6 +6784,9 @@ fn pad_entry(
     {
         return Status::Shape;
     }
+    if let Some(status) = pad_rows(&y, &x, [top, left], value) {
+        return status;
+    }
     step!(__fill(y, value, 0.0));
     __copy_kept(
         y.slice(rank - 2, top, top + height, 1).slice(
@@ -5774,6 +6797,99 @@ fn pad_entry(
         ),
         x,
     )
+}
+
+/// The row road of [`__pad`] where `x` and `y` hold one encoding of 2 or 4
+/// bytes an element, the extents of `y` off the last two axes, and rows of
+/// stride one along the last axis: `value` encoded once as [`__fill`]
+/// encodes it, then each row of `y` that many copies of it before and after
+/// the row of `x` it holds ([`run_moved`]), or a row of copies alone above
+/// and below `x`: the bytes of the fill and the copy; `None` for every other
+/// form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn pad_rows(
+    y: &Operand,
+    x: &Operand,
+    [top, left]: [usize; 2],
+    value: f64,
+) -> Option<Status> {
+    let rank = y.rank;
+    let last = rank - 1;
+    let (size, _) = element(y.encoding);
+    let served = x.encoding == y.encoding
+        && matches!(size, 2 | 4)
+        && y.encoding.elements() == 1
+        && y.strides[last] == 1
+        && x.strides[last] == 1
+        && (0..rank - 2).all(|axis| x.extents[axis] == y.extents[axis]);
+    if !served {
+        return None;
+    }
+    let mut pattern = [0_u8; 4];
+    let one = Operand::of_mut(&mut pattern[..size], y.encoding);
+    let filled = __fill(one, value, 0.0);
+    if filled != Status::Done {
+        return Some(filled);
+    }
+    let [height, width] = [x.extents[rank - 2], x.extents[last]];
+    let [rows, columns] = [y.extents[rank - 2], y.extents[last]];
+    let block: [u8; 64] = array::from_fn(|k| pattern[k % size]);
+    let fill = |to: *mut u8, count: usize| {
+        let bytes = count * size;
+        let mut done = 0;
+        // SAFETY: the caller holds the row of Y for writing; 64 is a
+        // multiple of the size of an element, two bytes of the pattern.
+        unsafe {
+            while done + 64 <= bytes {
+                to.add(done).cast::<[u8; 64]>().write_unaligned(block);
+                done += 64;
+            }
+            // The tail two bytes of the pattern at a time, no call.
+            while done < bytes {
+                let at = done % 64;
+                to.add(done)
+                    .cast::<[u8; 2]>()
+                    .write_unaligned([block[at], block[at + 1]]);
+                done += 2;
+            }
+        }
+    };
+    let [down, across] =
+        [y, x].map(|view| view.strides[rank - 2] * size as isize);
+    let mut outer = [0_usize; RANK];
+    loop {
+        let first = y
+            .base()
+            .wrapping_offset(y.offset(&outer[..rank]) * size as isize);
+        let source = x
+            .base()
+            .wrapping_offset(x.offset(&outer[..rank]) * size as isize);
+        for row in 0..rows {
+            let to = first.wrapping_offset(row as isize * down);
+            match row.checked_sub(top).filter(|&inner| inner < height) {
+                Some(inner) => {
+                    let from = source.wrapping_offset(inner as isize * across);
+                    fill(to, left);
+                    // SAFETY: the caller holds the row of X and the row of Y
+                    // for writing, apart from each other.
+                    unsafe {
+                        run_moved(
+                            from,
+                            to.wrapping_add(left * size),
+                            width * size,
+                        );
+                    }
+                    let right = columns - left - width;
+                    fill(to.wrapping_add((left + width) * size), right);
+                }
+                None => fill(to, columns),
+            }
+        }
+        if !advance(&mut outer[..rank - 2], &y.extents[..rank - 2]) {
+            return Some(Status::Done);
+        }
+    }
 }
 
 /// `x` `[batch, channels, width]` as `[batch, channels, 1, width]`, a planar
@@ -5834,6 +6950,11 @@ fn pool_entry<const POOLING: Pooling>(
     if x.rank != 4 || y.rank != 4 {
         return Status::Shape;
     }
+    if let Some(status) =
+        pool_rows::<POOLING>(&y, &x, [kernel, stride, padding, dilation])
+    {
+        return status;
+    }
     let mut held = None;
     let source = if padding == [0, 0] {
         x
@@ -5872,6 +6993,203 @@ fn pool_entry<const POOLING: Pooling>(
             mask,
         ),
     }
+}
+
+/// The row road of [`__pool_average`] and [`__pool_max`] where the planes
+/// of `x` and `y` hold binary32 or BF16 elements, each row of `y` at stride
+/// one: sixteen places of a row of `y` at a time, each element of their
+/// windows in row-major order of the kernel read into one vector of the
+/// vector set (a place past the padded plane the padding value of
+/// `POOLING`), the largest kept where a later lane passes it
+/// ([`vector::Name::F32x16Lt`], [`vector::Name::F32x16Bitselect`]) or the
+/// sum in that order from zero over the count of the window, narrowed once:
+/// the fold of the composition over the padded windows; `None` for every
+/// other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn pool_rows<const POOLING: Pooling>(
+    y: &Operand,
+    x: &Operand,
+    [kernel, stride, padding, dilation]: [[usize; 2]; 4],
+) -> Option<Status> {
+    let floats =
+        |view: &Operand| matches!(view.encoding, Code::Bf16 | Code::F32);
+    let served = floats(x)
+        && floats(y)
+        && y.strides[3] == 1
+        && x.extents[0] == y.extents[0]
+        && x.extents[1] == y.extents[1]
+        && kernel[0] * kernel[1] > 0;
+    if !served {
+        return None;
+    }
+    let [height, width] = [x.extents[2], x.extents[3]];
+    let [rows, columns] = [y.extents[2], y.extents[3]];
+    let pad = match POOLING {
+        Pooling::Average => 0.0,
+        Pooling::Max => f32::NEG_INFINITY,
+    };
+    let count = (kernel[0] * kernel[1]) as f32;
+    let read = |at: isize| {
+        // SAFETY: the caller holds every element of X.
+        unsafe {
+            match x.encoding {
+                Code::Bf16 => Brain::read(x.base(), at),
+                _ => Single::read(x.base(), at),
+            }
+        }
+    };
+    for n in 0..y.extents[0] {
+        for c in 0..y.extents[1] {
+            let plane = x.offset(&[n, c, 0, 0]);
+            for row in 0..rows {
+                let to = y.offset(&[n, c, row, 0]);
+                for start in (0..columns).step_by(VECTOR) {
+                    let lanes = VECTOR.min(columns - start);
+                    let mut held = [match POOLING {
+                        Pooling::Average => 0.0,
+                        Pooling::Max => f32::NEG_INFINITY,
+                    }; VECTOR];
+                    let mut first = true;
+                    for a in 0..kernel[0] {
+                        let place = (row * stride[0] + a * dilation[0])
+                            as isize
+                            - padding[0] as isize;
+                        for b in 0..kernel[1] {
+                            let left = (start * stride[1] + b * dilation[1])
+                                as isize
+                                - padding[1] as isize;
+                            // A stride of two reads the run from the even
+                            // place below and keeps its lanes of the parity
+                            // of the column.
+                            let odd = stride[1] == 2 && left % 2 != 0;
+                            let left = left - isize::from(odd);
+                            let reach = left + (lanes * stride[1]) as isize;
+                            let along = x.strides[3] == 1
+                                && stride[1] <= 2
+                                && dilation[1] == 1
+                                && (0..height as isize).contains(&place)
+                                && left >= 0
+                                && reach <= width as isize;
+                            if along {
+                                let row = plane + place * x.strides[2] + left;
+                                // SAFETY: the caller holds the row of X, the
+                                // runs inside it.
+                                let [low, high] = [0, 1].map(|half| unsafe {
+                                    let first = VECTOR * half;
+                                    let count = (lanes * stride[1])
+                                        .saturating_sub(first)
+                                        .min(VECTOR);
+                                    runs_of(x, row + first as isize, 1, count)
+                                });
+                                // SAFETY: both are sixteen lanes of four bytes.
+                                let [low, high] =
+                                    [low, high].map(|it| unsafe {
+                                        transmute::<F32x16, I32x16>(it)
+                                    });
+                                let kept = match (stride[1], odd) {
+                                    (1, _) => low,
+                                    (_, false) => vector::Zip::<
+                                        { vector::Name::I32x16Evens },
+                                    >::zip(
+                                        low, high
+                                    ),
+                                    (_, true) => vector::Zip::<
+                                        { vector::Name::I32x16Odds },
+                                    >::zip(
+                                        low, high
+                                    ),
+                                };
+                                // SAFETY: both are sixteen lanes of four bytes.
+                                let elements = unsafe {
+                                    transmute::<I32x16, F32x16>(kept)
+                                };
+                                held = match POOLING {
+                                    Pooling::Average => vector::Zip::<
+                                        { vector::Name::F32x16Add },
+                                    >::zip(
+                                        held, elements
+                                    ),
+                                    Pooling::Max if first => elements,
+                                    Pooling::Max => {
+                                        let passes = vector::Compare::<
+                                            { vector::Name::F32x16Lt },
+                                        >::compare(
+                                            held, elements
+                                        );
+                                        vector::Bitselect::<
+                                            { vector::Name::F32x16Bitselect },
+                                        >::bitselect(
+                                            elements, held, passes
+                                        )
+                                    }
+                                };
+                                first = false;
+                                continue;
+                            }
+                            let elements: F32x16 = array::from_fn(|j| {
+                                let across = ((start + j) * stride[1]
+                                    + b * dilation[1])
+                                    as isize
+                                    - padding[1] as isize;
+                                let inside = j < lanes
+                                    && (0..height as isize).contains(&place)
+                                    && (0..width as isize).contains(&across);
+                                match inside {
+                                    true => read(
+                                        plane
+                                            + place * x.strides[2]
+                                            + across * x.strides[3],
+                                    ),
+                                    false => pad,
+                                }
+                            });
+                            held = match POOLING {
+                                Pooling::Average => vector::Zip::<
+                                    { vector::Name::F32x16Add },
+                                >::zip(
+                                    held, elements
+                                ),
+                                Pooling::Max if first => elements,
+                                Pooling::Max => {
+                                    let passes = vector::Compare::<
+                                        { vector::Name::F32x16Lt },
+                                    >::compare(
+                                        held, elements
+                                    );
+                                    vector::Bitselect::<
+                                        { vector::Name::F32x16Bitselect },
+                                    >::bitselect(
+                                        elements, held, passes
+                                    )
+                                }
+                            };
+                            first = false;
+                        }
+                    }
+                    let out = match POOLING {
+                        Pooling::Average => vector::Zip::<
+                            { vector::Name::F32x16Div },
+                        >::zip(
+                            held, [count; VECTOR]
+                        ),
+                        Pooling::Max => held,
+                    };
+                    let at = to + start as isize;
+                    // SAFETY: the caller holds the row of Y for writing.
+                    unsafe {
+                        match y.encoding {
+                            Code::Bf16 => {
+                                Brain::run(y.base(), at, &out[..lanes])
+                            }
+                            _ => Single::run(y.base(), at, &out[..lanes]),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(Status::Done)
 }
 
 /// The body of [`__conv`], `conv2d` composed of the functions of this set:
@@ -5925,6 +7243,46 @@ fn conv_entry(
         step!(Copies::<{ Rounding::Kept }>::copy(tensor.out(), weight));
         packed.insert(tensor).view()
     };
+    // The planes of `y` one after the other: each group of outputs one
+    // product `kernels · columns` straight into its planes, the columns each
+    // depth one row of places, copied a run of places at a time.
+    let planes = y.strides[3] == 1 && y.strides[2] == places[1] as isize;
+    if planes {
+        let mut columns = Tensor::empty(
+            x.encoding,
+            &[batch, part, kernel[0], kernel[1], places[0], places[1]],
+        );
+        for group in 0..groups {
+            let window = windows(
+                source.slice(1, group * part, (group + 1) * part, 1),
+                places,
+                [kernel, stride, dilation],
+            )
+            .permute(&[0, 1, 4, 5, 2, 3]);
+            step!(Copies::<{ Rounding::Kept }>::copy(columns.out(), window));
+            let outputs = y.slice(1, group * share, (group + 1) * share, 1);
+            let outputs = outputs.strided(
+                0,
+                &[batch, share, count],
+                &[outputs.strides[0], outputs.strides[1], 1],
+            );
+            let shift = bias.map(|bias| {
+                bias.slice(0, group * share, (group + 1) * share, 1)
+                    .view(&[1, share, 1])
+                    .expand(&[batch, share, count])
+            });
+            step!(Products::<{ Summation::Single }>::gemm(
+                outputs,
+                kernels
+                    .slice(0, group * share, (group + 1) * share, 1)
+                    .shape(&[1, share, depth]),
+                columns.view().shape(&[batch, depth, count]),
+                shift,
+                1.0,
+            ));
+        }
+        return Status::Done;
+    }
     let mut columns = Tensor::empty(
         x.encoding,
         &[batch, places[0], places[1], part, kernel[0], kernel[1]],
@@ -5966,6 +7324,10 @@ fn conv_entry(
 #[cfg(not(bootstrap))]
 #[cfg(feature = "alloc")]
 fn gated_silu_entry(y: Operand, gate: Operand, up: Operand) -> Status {
+    if let Some(road) = gated_road::<{ Activation::Silu }>(&y, &gate, &up) {
+        // SAFETY: every operand names memory its caller holds for its role.
+        return unsafe { road(&y, &gate, &up, [0.0; 2]) };
+    }
     let mut act = Tensor::empty(y.encoding, gate.sizes());
     step!(Maps::<{ Unary::Silu }, { Width::Single }>::map(
         act.out(),
@@ -5982,6 +7344,352 @@ fn gated_silu_entry(y: Operand, gate: Operand, up: Operand) -> Status {
     )
 }
 
+/// The activation of a gated row road.
+#[cfg(feature = "alloc")]
+#[derive(Copy, Debug, ::core::marker::ConstParamTy)]
+#[derive_const(Clone, PartialEq, Eq)]
+enum Activation {
+    /// `silu(gate) · up`: [`__gated_silu`].
+    Silu,
+    /// The clamped SwiGLU of a GPT-OSS expert: [`__gated_clamped`].
+    Clamped,
+}
+
+/// One road of the rows of a gated activation, with the `alpha` and the
+/// `limit` of a clamped one.
+#[cfg(feature = "alloc")]
+type Gated = unsafe fn(&Operand, &Operand, &Operand, [f32; 2]) -> Status;
+
+/// The row road of the gated activation `ACT` where `gate`, `up` and `y`
+/// hold rows of one extent along a last axis of stride one in binary32 or
+/// BF16, else none.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn gated_road<const ACT: Activation>(
+    y: &Operand,
+    gate: &Operand,
+    up: &Operand,
+) -> Option<Gated> {
+    let last = y.rank.max(1) - 1;
+    let shaped = y.rank > 0
+        && gate.rank == y.rank
+        && up.rank == y.rank
+        && y.strides[last] == 1
+        && (0..y.rank).all(|axis| {
+            gate.extents[axis] == y.extents[axis]
+                && up.extents[axis] == y.extents[axis]
+        })
+        && y.extents[last] > 0;
+    let lined = [gate, up].iter().all(|view| view.strides[last] == 1);
+    // The gate and the up projection of one tensor in turn along the last
+    // axis, the up projection one element past the gate.
+    let (size, _) = element(gate.encoding);
+    let paired = gate.encoding == up.encoding
+        && [gate, up].iter().all(|view| view.strides[last] == 2)
+        && self::same(&gate.strides[..last], &up.strides[..last])
+        && up.address == gate.address + size as u64;
+    if !shaped || !(lined || paired) {
+        return None;
+    }
+    match (gate.encoding, up.encoding, y.encoding, paired) {
+        (Code::Bf16, Code::Bf16, Code::Bf16, false)
+            if matches!(ACT, Activation::Silu)
+                && self::apart(y, [gate, up]) =>
+        {
+            Some(gated_lines)
+        }
+        (Code::Bf16, Code::Bf16, Code::Bf16, false) => {
+            Some(gated_rows::<ACT, Brain, Brain, Brain, false>)
+        }
+        (Code::Bf16, Code::Bf16, Code::Bf16, true) => {
+            Some(gated_rows::<ACT, Brain, Brain, Brain, true>)
+        }
+        (Code::F32, Code::Bf16, Code::Bf16, false) => {
+            Some(gated_rows::<ACT, Single, Brain, Brain, false>)
+        }
+        (Code::F32, Code::F32, Code::F32, false) => {
+            Some(gated_rows::<ACT, Single, Single, Single, false>)
+        }
+        (Code::F32, Code::F32, Code::F32, true) => {
+            Some(gated_rows::<ACT, Single, Single, Single, true>)
+        }
+        _ => None,
+    }
+}
+
+/// The row road of [`__gated_silu`] and [`__gated_clamped`], one pass over
+/// runs of sixteen elements of the gate and of `up`, each step narrowed
+/// into the encoding of `y` where the composition narrows it: the SiLU in
+/// binary32 operations as the row road of [`__map`] takes it, times `up`,
+/// the bits [`gated_silu_entry`] writes; the clamps through
+/// [`vector::Name::F32x16Lt`] and
+/// [`vector::Name::F32x16Bitselect`], the product by `alpha`, the sigmoid
+/// `1 / (1 + exp(-s))` of the exponential of sixteen lanes, the products and
+/// the shift of `up` as [`gated_clamped_entry`] takes them.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn gated_rows<
+    const ACT: Activation,
+    G: Element,
+    U: Element,
+    Y: Element,
+    const PAIRED: bool,
+>(
+    y: &Operand,
+    gate: &Operand,
+    up: &Operand,
+    [alpha, limit]: [f32; 2],
+) -> Status {
+    let last = y.rank - 1;
+    let width = y.extents[last];
+    let narrow = Y::BRAIN;
+    let narrowed = |lanes: F32x16| match narrow {
+        true => vector::Map::<{ vector::Name::F32x16RoundBf16 }>::map(lanes),
+        false => lanes,
+    };
+    let below = |bound: F32x16, lanes: F32x16| {
+        let under = vector::Compare::<{ vector::Name::F32x16Lt }>::compare(
+            lanes, bound,
+        );
+        vector::Bitselect::<{ vector::Name::F32x16Bitselect }>::bitselect(
+            lanes, bound, under,
+        )
+    };
+    let above = |bound: F32x16, lanes: F32x16| {
+        let over = vector::Compare::<{ vector::Name::F32x16Lt }>::compare(
+            bound, lanes,
+        );
+        vector::Bitselect::<{ vector::Name::F32x16Bitselect }>::bitselect(
+            lanes, bound, over,
+        )
+    };
+    let mul = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Mul }>::zip(a, b)
+    };
+    let raise = |lanes: F32x16| {
+        let negated = vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
+            [-0.0; VECTOR],
+            lanes,
+        );
+        vector::Map::<{ vector::Name::F32x16Exp }>::map(negated)
+    };
+    let denominator = |lanes: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Add }>::zip(
+            [1.0; VECTOR],
+            raise(lanes),
+        )
+    };
+    let quotient = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Div }>::zip(a, b)
+    };
+    // The bases as values of the loops, so no store of a run reads them
+    // again from the operands.
+    let [gate_base, up_base, y_base] = [gate, up, y].map(|view| view.base());
+    let mut index = [0_usize; RANK];
+    loop {
+        let at = &index[..y.rank];
+        let (from, by, to) = (gate.offset(at), up.offset(at), y.offset(at));
+        let read = |start: usize, count: usize| {
+            let offset = start as isize;
+            // SAFETY: the caller holds every element of the gate and of the
+            // up projection, in turn along the row where PAIRED holds.
+            unsafe {
+                match PAIRED {
+                    true => {
+                        taken_pairs::<G>(gate_base, from + 2 * offset, count)
+                    }
+                    // Each run one read of its slice, as `taken` reads a run
+                    // one after the other, with no test of its count.
+                    false => [
+                        G::part(gate_base, from + offset, count),
+                        U::part(up_base, by + offset, count),
+                    ],
+                }
+            }
+        };
+        // The exponentials of the SiLU of a block of runs raised first, the
+        // quotients and the products after them: each chain shorter, the
+        // same operations in the same order. One body for the blocks of
+        // whole runs, the count a constant so each read and store spans its
+        // run with no mask, and one for the last block.
+        macro_rules! blocks {
+            ($blocks:expr, $span:expr, $first:expr, $count:expr) => {
+                for block in $blocks {
+                    let end = width.min(block + $span);
+                    let mut raised = [[0.0_f32; VECTOR]; RAISED];
+                    if matches!(ACT, Activation::Silu) {
+                        // One counter over the runs of the block, so the
+                        // loop tests one bound.
+                        let runs = (end - block).div_ceil(VECTOR).min(RAISED);
+                        for run in 0..runs {
+                            let start = block + run * VECTOR;
+                            let [value, _] = read(start, $first(start));
+                            raised[run] = raise(value);
+                        }
+                    }
+                    for (run, start) in (block..end).step_by(VECTOR).enumerate()
+                    {
+                        let count = $count(start);
+                        let offset = start as isize;
+                        let [value, ups] = read(start, count);
+                        let out = match ACT {
+                            Activation::Silu => {
+                                let below = vector::Zip::<
+                                    { vector::Name::F32x16Add },
+                                >::zip(
+                                    [1.0; VECTOR], raised[run]
+                                );
+                                let act = narrowed(quotient(value, below));
+                                mul(act, ups)
+                            }
+                            Activation::Clamped => {
+                                let gated =
+                                    narrowed(below([limit; VECTOR], value));
+                                let upper = narrowed(below(
+                                    [limit; VECTOR],
+                                    above([-limit; VECTOR], ups),
+                                ));
+                                let scaled =
+                                    narrowed(mul(gated, [alpha; VECTOR]));
+                                let sigmoid = narrowed(quotient(
+                                    [1.0; VECTOR],
+                                    denominator(scaled),
+                                ));
+                                let glu = narrowed(mul(gated, sigmoid));
+                                let shifted = narrowed(vector::Zip::<
+                                    { vector::Name::F32x16Add },
+                                >::zip(
+                                    upper, [1.0; VECTOR]
+                                ));
+                                mul(shifted, glu)
+                            }
+                        };
+                        // SAFETY: the caller holds the row of Y for writing.
+                        unsafe { Y::store(y_base, to + offset, out, count) };
+                    }
+                }
+            };
+        }
+        let part = |start: usize| VECTOR.min(width - start);
+        let span = RAISED * VECTOR;
+        let whole = width / span * span;
+        match ACT {
+            // The SiLU keeps the count of each run in both passes: its whole
+            // blocks of a constant count in both passes, of sixteen runs or
+            // of eight, ran 1.2-1.3 x slower (fewer instructions, IPC 5.1 ->
+            // 3.6), and in the second pass alone 1.4 x slower.
+            Activation::Silu => {
+                blocks!((0..width).step_by(span), span, part, part);
+            }
+            Activation::Clamped => {
+                blocks!((0..whole).step_by(span), span, part, |_| VECTOR);
+                blocks!((whole..width).step_by(span), span, part, part);
+            }
+        }
+        if !advance(&mut index[..last], &y.extents[..last]) {
+            return Status::Done;
+        }
+    }
+}
+
+/// The SiLU row road of [`__gated_silu`] over BFloat16 rows of the gate and
+/// the up projection one element after the other into BFloat16 rows of `y`
+/// apart from them: each block of [`PASSED`] elements of a row through
+/// [`vector::Name::Bf16x64SiluRaise`] first, then through
+/// [`vector::Name::Bf16x64SiluGated`], the bits [`gated_rows`] writes.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+unsafe fn gated_lines(
+    y: &Operand,
+    gate: &Operand,
+    up: &Operand,
+    _: [f32; 2],
+) -> Status {
+    let last = y.rank - 1;
+    let width = y.extents[last];
+    let [y_base, gate_base, up_base] = [y, gate, up].map(|view| view.base());
+    let mut raised = [0.0_f32; PASSED];
+    let mut index = [0_usize; RANK];
+    loop {
+        let at = &index[..y.rank];
+        let (to, from, by) = (y.offset(at), gate.offset(at), up.offset(at));
+        // SAFETY: the caller holds the rows of the gate and of the up
+        // projection, one element after the other, and the row of `y` for
+        // writing, apart from both.
+        let (row, gates, ups) = unsafe {
+            (
+                slice::from_raw_parts_mut(
+                    y_base.offset(2 * to).cast::<u16>(),
+                    width,
+                ),
+                slice::from_raw_parts(
+                    gate_base.offset(2 * from).cast::<u16>(),
+                    width,
+                ),
+                slice::from_raw_parts(
+                    up_base.offset(2 * by).cast::<u16>(),
+                    width,
+                ),
+            )
+        };
+        // A block in two passes, the exponentials of every element of the
+        // block first, then the quotients and the products: each chain
+        // shorter, the same operations in the same order.
+        for block in (0..width).step_by(PASSED) {
+            let end = width.min(block + PASSED);
+            let raised = &mut raised[..end - block];
+            vector::Raised::<{ vector::Name::Bf16x64SiluRaise }>::raised(
+                raised,
+                &gates[block..end],
+            );
+            vector::GatedRaised::<{ vector::Name::Bf16x64SiluGated }>::gated_raised(
+                &mut row[block..end],
+                &gates[block..end],
+                raised,
+                &ups[block..end],
+            );
+        }
+        if !advance(&mut index[..last], &y.extents[..last]) {
+            return Status::Done;
+        }
+    }
+}
+
+/// The elements of a block of [`gated_lines`] whose exponentials it raises
+/// before their quotients.
+#[cfg(feature = "alloc")]
+const PASSED: usize = 256;
+
+/// Whether the bytes `y` spans lie apart from those of each of `views`,
+/// every stride of the three not negative.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn apart(y: &Operand, views: [&Operand; 2]) -> bool {
+    let span = |view: &Operand| {
+        let (size, _) = element(view.encoding);
+        let reach = (0..view.rank)
+            .map(|axis| (view.extents[axis] as isize - 1) * view.strides[axis])
+            .sum::<isize>();
+        let first = view.address as usize;
+        (first, first + (reach as usize + 1) * size)
+    };
+    let forward =
+        |view: &Operand| view.strides[..view.rank].iter().all(|&s| s >= 0);
+    let (begin, end) = span(y);
+    forward(y)
+        && views.iter().all(|view| {
+            let (first, past) = span(view);
+            forward(view) && (end <= first || past <= begin)
+        })
+}
+
+/// The runs of sixteen elements of a block of [`gated_rows`] whose SiLU
+/// exponentials it raises before their quotients.
+#[cfg(feature = "alloc")]
+const RAISED: usize = 16;
+
 /// The body of [`__gated_clamped`], `GptOssExperts._apply_gate` composed of
 /// the functions of this set: `gate.clamp(max=limit)`,
 /// `up.clamp(-limit, limit)`, `glu = gate · sigmoid(gate · α)`, then
@@ -5995,6 +7703,12 @@ fn gated_clamped_entry(
     alpha: f64,
     limit: f64,
 ) -> Status {
+    if let Some(road) = gated_road::<{ Activation::Clamped }>(&y, &gate, &up) {
+        let [alpha, limit] = [alpha, limit]
+            .map(|value| rounded::<{ Width::Single }>(value) as f32);
+        // SAFETY: every operand names memory its caller holds for its role.
+        return unsafe { road(&y, &gate, &up, [alpha, limit]) };
+    }
     let tensor = || Tensor::empty(y.encoding, y.sizes());
     let mut clamped_gate = tensor();
     step!(Maps::<{ Unary::Clamp }, { Width::Single }>::map(
@@ -6064,6 +7778,9 @@ fn rotary_entry<const PAIRING: Pairing>(
     z: Operand,
     matrices: Operand,
 ) -> Status {
+    if let Some(status) = turn_rows::<PAIRING>(&y, &z, &matrices) {
+        return status;
+    }
     let rank = z.rank;
     let width = z.extents[rank - 1];
     let pair_dim = width / 2;
@@ -6126,6 +7843,264 @@ fn rotary_entry<const PAIRING: Pairing>(
     }
 }
 
+/// The row road of [`__rotary_halves`] and [`__rotary_interleaved`] where
+/// `z` holds BF16 heads of `rotary_dim` channels at stride one, `y` the
+/// contiguous BF16 answer of the extents of `z`, and `matrices` the 2×2
+/// matrices of every place and pair one after the other in BF16 or
+/// binary32: each pair of each head turned by the matrix of its place and
+/// pair as the batched product of the composition sums it, `(0 + m[r][0] ·
+/// x₀) + m[r][1] · x₁` rounded to binary32 at each step over the matrix
+/// narrowed into BF16 as the composition copies it, then narrowed once;
+/// `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn turn_rows<const PAIRING: Pairing>(
+    y: &Operand,
+    z: &Operand,
+    matrices: &Operand,
+) -> Option<Status> {
+    let rank = z.rank;
+    let lead = rank.checked_sub(2)?;
+    let (heads, width) = (z.extents[lead], z.extents[rank - 1]);
+    let pair_dim = width / 2;
+    let places: usize = z.extents[..lead].iter().product();
+    let served = width > 0
+        && width.is_multiple_of(2)
+        && z.encoding == Code::Bf16
+        && y.encoding == Code::Bf16
+        && z.strides[rank - 1] == 1
+        && y.is_contiguous()
+        && y.count() == z.count()
+        && matrices.is_contiguous()
+        && matrices.count() == places * pair_dim * 4
+        && matches!(matrices.encoding, Code::Bf16 | Code::F32);
+    if !served {
+        return None;
+    }
+    let brain = matrices.encoding == Code::Bf16;
+    let matrix = |at: isize| match brain {
+        // SAFETY: the caller holds every matrix.
+        true => unsafe { Brain::read(matrices.base(), at) },
+        false => {
+            // SAFETY: the caller holds every matrix.
+            let value = unsafe { Single::read(matrices.base(), at) };
+            let bits = <lane::Bf16 as lane::Encoding>::narrow(value);
+            f32::from_bits(u32::from(bits) << 16)
+        }
+    };
+    let mut index = [0_usize; RANK];
+    for place in 0..places {
+        let from = z.offset(&index[..rank]);
+        let first = (place * pair_dim * 4) as isize;
+        for run in 0..pair_dim.div_ceil(VECTOR) {
+            let lanes = match brain {
+                // SAFETY: the caller holds every matrix.
+                true => unsafe {
+                    pair_brains(matrices.base(), first, pair_dim, run)
+                },
+                false => pair_lanes(matrix, first, pair_dim, run),
+            };
+            for head in 0..heads {
+                let row = from + head as isize * z.strides[lead];
+                let to = ((place * heads + head) * width) as isize;
+                // SAFETY: the caller holds the head of Z and Y for writing.
+                unsafe {
+                    turn_run::<PAIRING>(
+                        [z.base(), y.base()],
+                        [row, to],
+                        lanes,
+                        run,
+                        pair_dim,
+                    );
+                }
+            }
+        }
+        advance(&mut index[..lead], &z.extents[..lead]);
+    }
+    Some(Status::Done)
+}
+
+/// The four elements of the 2×2 matrices of the run `run` of sixteen pairs
+/// of one place, the matrices one after the other from `first` on as `read`
+/// reads them, each element one vector of the vector set, a pair past
+/// `pairs` zero.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn pair_lanes(
+    read: impl Fn(isize) -> f32,
+    first: isize,
+    pairs: usize,
+    run: usize,
+) -> [F32x16; 4] {
+    array::from_fn(|element| {
+        array::from_fn(|lane| {
+            let pair = run * VECTOR + lane;
+            match pair < pairs {
+                true => read(first + (4 * pair + element) as isize),
+                false => 0.0,
+            }
+        })
+    })
+}
+
+/// The sixteen words of 32 bits from the byte `offset` of `base` on: one
+/// [`Element::lanes`] of [`Single`] where they lie on four-byte bounds,
+/// else one read of their bytes.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn words(base: *const u8, offset: isize) -> I32x16 {
+    // SAFETY: the caller holds the 64 bytes; both are sixteen lanes of four
+    // bytes.
+    unsafe {
+        let at = base.offset(offset);
+        match (at as usize).is_multiple_of(4) {
+            true => transmute::<F32x16, I32x16>(Single::lanes(at, 0)),
+            false => transmute::<[u8; 4 * VECTOR], I32x16>(bytes::<
+                { 4 * VECTOR },
+            >(at, 0)),
+        }
+    }
+}
+
+/// The BF16 element in the low half and the one in the high half of each
+/// word of `words` as binary32: the word times 2^16 and its high half.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn word_halves(words: I32x16) -> [F32x16; 2] {
+    let low = vector::Zip::<{ vector::Name::I32x16Mul }>::zip(
+        words,
+        [1 << 16; VECTOR],
+    );
+    // SAFETY: both are sixteen lanes of four bytes.
+    let [low, words] =
+        [low, words].map(|it| unsafe { transmute::<I32x16, F32x16>(it) });
+    let high =
+        vector::Bitselect::<{ vector::Name::F32x16Bitselect }>::bitselect(
+            words,
+            [0.0; VECTOR],
+            [-1 << 16; VECTOR],
+        );
+    [low, high]
+}
+
+/// [`pair_lanes`] of the BF16 matrices from the element `first` of `base`
+/// on: a whole run of sixteen pairs in two reads of its 128 bytes, the
+/// words of the first rows and of the second rows of its matrices apart
+/// ([`vector::Name::I32x16Evens`], [`vector::Name::I32x16Odds`]) and each
+/// word in its [`word_halves`]; a run past `pairs` as [`pair_lanes`] reads it.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn pair_brains(
+    base: *const u8,
+    first: isize,
+    pairs: usize,
+    run: usize,
+) -> [F32x16; 4] {
+    let start = run * VECTOR;
+    if start + VECTOR > pairs {
+        // SAFETY: the caller holds every matrix.
+        let read = |at: isize| unsafe { Brain::read(base, at) };
+        return pair_lanes(read, first, pairs, run);
+    }
+    let at = (first + 4 * start as isize) * 2;
+    // SAFETY: the caller holds the 64 elements of the run, 128 bytes.
+    let [low, high] = [0, 1].map(|half| unsafe { words(base, at + 64 * half) });
+    let [m00, m01] = word_halves(
+        vector::Zip::<{ vector::Name::I32x16Evens }>::zip(low, high),
+    );
+    let [m10, m11] = word_halves(
+        vector::Zip::<{ vector::Name::I32x16Odds }>::zip(low, high),
+    );
+    [m00, m01, m10, m11]
+}
+
+/// Turns the run `run` of sixteen pairs of one BF16 head of `pairs` pairs
+/// from the element `from` of `x` into the element `to` of `y` by its four
+/// lanes `m` ([`pair_lanes`]): `(0 + m[r][0] · x₀) + m[r][1] · x₁` in
+/// binary32 operations of the vector set, rounded at each step as the
+/// batched product of the composition sums it, then narrowed once; the
+/// pairs of `PAIRING`.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn turn_run<const PAIRING: Pairing>(
+    [x, y]: [*mut u8; 2],
+    [from, to]: [isize; 2],
+    m: [F32x16; 4],
+    run: usize,
+    pairs: usize,
+) {
+    let add = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Add }>::zip(a, b)
+    };
+    let mul = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Mul }>::zip(a, b)
+    };
+    let first = run * VECTOR;
+    let count = VECTOR.min(pairs - first);
+    let at = first as isize;
+    let whole = count == VECTOR;
+    // SAFETY: the caller holds the head of X.
+    let [x0, x1] = unsafe {
+        match PAIRING {
+            Pairing::Halves => [
+                taken::<Brain>(x, from + at, 1, count),
+                taken::<Brain>(x, from + at + pairs as isize, 1, count),
+            ],
+            Pairing::Interleaved if whole => {
+                word_halves(words(x, (from + 2 * at) * 2))
+            }
+            Pairing::Interleaved => [0, 1].map(|odd| {
+                array::from_fn(|lane| match lane < count {
+                    true => {
+                        Brain::read(x, from + 2 * (at + lane as isize) + odd)
+                    }
+                    false => 0.0,
+                })
+            }),
+        }
+    };
+    let low = add(add([0.0; VECTOR], mul(m[0], x0)), mul(m[1], x1));
+    let high = add(add([0.0; VECTOR], mul(m[2], x0)), mul(m[3], x1));
+    // SAFETY: the caller holds the head of Y for writing.
+    unsafe {
+        match PAIRING {
+            Pairing::Halves => {
+                Brain::store(y, to + at, low, count);
+                Brain::store(y, to + at + pairs as isize, high, count);
+            }
+            Pairing::Interleaved if whole => {
+                let bits = vector::Narrow::<
+                    { vector::Name::F32x16NarrowBf16Pairs },
+                >::narrow(low, high);
+                y.offset((to + 2 * at) * 2)
+                    .cast::<U16x32>()
+                    .write_unaligned(bits);
+            }
+            Pairing::Interleaved => {
+                let mixed: [f32; 2 * VECTOR] =
+                    array::from_fn(|k| match k % 2 {
+                        0 => low[k / 2],
+                        _ => high[k / 2],
+                    });
+                let written = 2 * count;
+                Brain::run(y, to + 2 * at, &mixed[..written.min(VECTOR)]);
+                if written > VECTOR {
+                    Brain::run(
+                        y,
+                        to + 2 * at + VECTOR as isize,
+                        &mixed[VECTOR..written],
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The body of [`__rotary_heads_halves`] and
 /// [`__rotary_heads_interleaved`], `RotaryEmbeddingOp` on one of the query
 /// and the key: `x.view(*x.shape[:-1], -1, head_size)`, its first
@@ -6147,6 +8122,11 @@ fn rotary_heads_entry<const PAIRING: Pairing>(
     let Some(x) = x.split_last(heads, head_size) else {
         return Status::Shape;
     };
+    // Every channel turned: the join of the turned heads alone is the turn
+    // into `y`.
+    if rotary_dim == head_size && y.encoding == x.encoding {
+        return Layers::rotary::<PAIRING>(y.view(x.sizes()), x, matrices);
+    }
     let x_rot = x.slice(last + 1, 0, rotary_dim, 1);
     let mut turned = Tensor::empty(x_rot.encoding, x_rot.sizes());
     step!(Layers::rotary::<PAIRING>(turned.out(), x_rot, matrices));
@@ -6175,6 +8155,16 @@ fn rotary_embedding_entry<const PAIRING: Pairing>(
     head_size: usize,
     rotary_dim: usize,
 ) -> Status {
+    // SAFETY: every operand names memory its caller holds for its role.
+    let rows = unsafe {
+        rotary_rows::<PAIRING>(
+            &query_y, &key_y, &positions, &query, &key, &table, head_size,
+            rotary_dim,
+        )
+    };
+    if let Some(status) = rows {
+        return status;
+    }
     let mut gathered = positions.sizes().to_vec();
     gathered.extend_from_slice(&table.sizes()[1..]);
     let mut matrices = Tensor::empty(table.encoding, &gathered);
@@ -6198,6 +8188,134 @@ fn rotary_embedding_entry<const PAIRING: Pairing>(
     )
 }
 
+/// The row road of [`__rotary_embedding_halves`] and
+/// [`__rotary_embedding_interleaved`] for BF16 rows of the query, the key and
+/// their answers along their last axis, each row the heads of `head_size`
+/// channels one after the other, one place of `positions` a row in its
+/// order, and a BF16 table of 2×2 matrices one after the other: each pair of
+/// `PAIRING` below `rotary_dim` of each head turned by the matrix of its
+/// place and pair as [`turn_rows`] turns it, `(0 + m[r][0] · x₀) + m[r][1] ·
+/// x₁` rounded to binary32 at each step and narrowed once, the channels past
+/// `rotary_dim` copied; a place past the table answers [`Status::Index`]
+/// before any write; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the operands and the shape of the layer, as the reference \
+              passes them"
+)]
+unsafe fn rotary_rows<const PAIRING: Pairing>(
+    query_y: &Operand,
+    key_y: &Operand,
+    positions: &Operand,
+    query: &Operand,
+    key: &Operand,
+    table: &Operand,
+    head_size: usize,
+    rotary_dim: usize,
+) -> Option<Status> {
+    let pair_dim = rotary_dim / 2;
+    let rows = positions.count();
+    let held = |y: &Operand, x: &Operand| {
+        let last = x.rank.max(1) - 1;
+        x.rank > 0
+            && y.rank == x.rank
+            && (0..x.rank).all(|axis| y.extents[axis] == x.extents[axis])
+            && matches!((x.encoding, y.encoding), (Code::Bf16, Code::Bf16))
+            && x.strides[last] == 1
+            && y.strides[last] == 1
+            && x.extents[last].is_multiple_of(head_size)
+            && x.count() == rows * x.extents[last]
+    };
+    let served = rows > 0
+        && head_size > 0
+        && rotary_dim > 0
+        && rotary_dim.is_multiple_of(2)
+        && rotary_dim <= head_size
+        && positions.integral()
+        && table.rank == 4
+        && matches!(table.encoding, Code::Bf16)
+        && self::same(&table.extents[1..4], &[pair_dim, 2, 2])
+        && self::same(&table.strides[1..4], &[4, 2, 1])
+        && table.strides[0] == 4 * pair_dim as isize
+        && held(query_y, query)
+        && held(key_y, key);
+    if !served {
+        return None;
+    }
+    let extent = table.extents[0] as i64;
+    let mut places = Vec::with_capacity(rows);
+    let mut at = [0_usize; RANK];
+    loop {
+        // SAFETY: the caller holds every element of the positions.
+        let place = unsafe {
+            decode_integer(
+                positions.encoding,
+                positions.base(),
+                positions.offset(&at[..positions.rank]),
+            )
+        };
+        let place = if place < 0 { place + extent } else { place };
+        if place < 0 || place >= extent {
+            return Some(Status::Index);
+        }
+        places.push(place as usize);
+        if !advance(
+            &mut at[..positions.rank],
+            &positions.extents[..positions.rank],
+        ) {
+            break;
+        }
+    }
+    let turn = |y: &Operand, x: &Operand| {
+        let last = x.rank - 1;
+        let width = x.extents[last];
+        let mut index = [0_usize; RANK];
+        for &place in &places {
+            let from = x.offset(&index[..x.rank]);
+            let to = y.offset(&index[..y.rank]);
+            let matrix = (place * pair_dim * 4) as isize;
+            for run in 0..pair_dim.div_ceil(VECTOR) {
+                // SAFETY: the caller holds the table.
+                let lanes =
+                    unsafe { pair_brains(table.base(), matrix, pair_dim, run) };
+                for head in (0..width).step_by(head_size) {
+                    let (from, to) = (from + head as isize, to + head as isize);
+                    // SAFETY: the caller holds the rows of X and of Y.
+                    unsafe {
+                        turn_run::<PAIRING>(
+                            [x.base(), y.base()],
+                            [from, to],
+                            lanes,
+                            run,
+                            pair_dim,
+                        );
+                    }
+                }
+            }
+            for head in (0..width).step_by(head_size) {
+                let (from, to) = (from + head as isize, to + head as isize);
+                let passed = (head_size - rotary_dim) * 2;
+                let rotary = rotary_dim as isize;
+                // SAFETY: the caller holds both rows, the channels past
+                // `rotary_dim` of each head inside them.
+                unsafe {
+                    ptr::copy(
+                        x.base().offset((from + rotary) * 2),
+                        y.base().offset((to + rotary) * 2),
+                        passed,
+                    );
+                }
+            }
+            advance(&mut index[..last], &x.extents[..last]);
+        }
+    };
+    turn(query_y, query);
+    turn(key_y, key);
+    Some(Status::Done)
+}
+
 /// The body of [`__rotary_cos_sin`], `apply_rotary_pos_emb` of the
 /// `transformers` decoders: the 2×2 matrices `[[cos, −sin], [sin, cos]]`
 /// of `cos` and `sin` `[batch, positions, rotary_dim / 2]`, then
@@ -6211,6 +8329,9 @@ fn rotary_cos_sin_entry(
     cos: Operand,
     sin: Operand,
 ) -> Status {
+    if let Some(status) = cos_sin_rows(&y, &x, &cos, &sin) {
+        return status;
+    }
     let [batch, positions, pairs] =
         [cos.extents[0], cos.extents[1], cos.extents[2]];
     let mut negative = Tensor::empty(Code::Bf16, sin.sizes());
@@ -6246,6 +8367,88 @@ fn rotary_cos_sin_entry(
     Copies::<{ Rounding::Kept }>::copy(y, rotated.view().transpose(1, 2))
 }
 
+/// The row road of [`__rotary_cos_sin`] where `x` and `y` hold BF16 heads
+/// `[batch, heads, positions, rotary_dim]` of stride one along the
+/// channels and `cos` and `sin` BF16 rows `[batch, positions, rotary_dim /
+/// 2]` of stride one: each run of sixteen pairs of each head turned by the
+/// matrices `[[cos, −sin], [sin, cos]]` of its place as the batched product
+/// of the composition sums them, `(0 + cos · x₀) + (−sin) · x₁` and `(0 +
+/// sin · x₀) + cos · x₁` rounded to binary32 at each step and narrowed once;
+/// `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn cos_sin_rows(
+    y: &Operand,
+    x: &Operand,
+    cos: &Operand,
+    sin: &Operand,
+) -> Option<Status> {
+    let pairs = cos.extents[2];
+    let served = x.rank == 4
+        && y.rank == 4
+        && cos.rank == 3
+        && sin.rank == 3
+        && [x, y, cos, sin]
+            .iter()
+            .all(|view| view.encoding == Code::Bf16)
+        && (0..4).all(|axis| y.extents[axis] == x.extents[axis])
+        && (0..3).all(|axis| sin.extents[axis] == cos.extents[axis])
+        && x.extents[0] == cos.extents[0]
+        && x.extents[2] == cos.extents[1]
+        && x.extents[3] == 2 * pairs
+        && pairs > 0
+        && x.strides[3] == 1
+        && y.strides[3] == 1
+        && cos.strides[2] == 1
+        && sin.strides[2] == 1;
+    if !served {
+        return None;
+    }
+    let add = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Add }>::zip(a, b)
+    };
+    let mul = |a: F32x16, b: F32x16| {
+        vector::Zip::<{ vector::Name::F32x16Mul }>::zip(a, b)
+    };
+    let mut index = [0_usize; RANK];
+    loop {
+        let [batch, _, place] = [index[0], index[1], index[2]];
+        let (from, to) = (x.offset(&index[..4]), y.offset(&index[..4]));
+        let table = [cos, sin].map(|view| view.offset(&[batch, place, 0]));
+        for start in (0..pairs).step_by(VECTOR) {
+            let count = VECTOR.min(pairs - start);
+            let at = start as isize;
+            let half = pairs as isize;
+            // SAFETY: the caller holds the tables and the head of X.
+            let [c, s, x0, x1] = unsafe {
+                [
+                    (cos, table[0] + at),
+                    (sin, table[1] + at),
+                    (x, from + at),
+                    (x, from + at + half),
+                ]
+                .map(|(view, first)| {
+                    taken::<Brain>(view.base(), first, 1, count)
+                })
+            };
+            let negative = vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
+                [-0.0; VECTOR],
+                s,
+            );
+            let low = add(add([0.0; VECTOR], mul(c, x0)), mul(negative, x1));
+            let high = add(add([0.0; VECTOR], mul(s, x0)), mul(c, x1));
+            // SAFETY: the caller holds the head of Y for writing.
+            unsafe {
+                Brain::run(y.base(), to + at, &low[..count]);
+                Brain::run(y.base(), to + at + half, &high[..count]);
+            }
+        }
+        if !advance(&mut index[..3], &x.extents[..3]) {
+            return Some(Status::Done);
+        }
+    }
+}
+
 /// The body of [`__attention_scores`]: `matmul(query, key.transpose(-2,
 /// -1))`, `* scale`, `+ mask`, each a function of this set.
 #[cfg(not(bootstrap))]
@@ -6259,6 +8462,39 @@ fn attention_scores_entry(
 ) -> Status {
     let rank = key.rank;
     let product = product_shape(query, key);
+    // A mask of more axes than the scores (the grouped mask of a grouped
+    // query over scores of its flat heads) broadcasts past its leading axes
+    // of one element.
+    let mut mask = mask;
+    while mask.rank > scores.rank && mask.extents[0] == 1 {
+        mask = Layout::select(mask, 0, 0);
+    }
+    // Scores of the elements of the product one after the other hold the
+    // product, its scale and its mask in place, each element read before
+    // its next value lands in it.
+    if scores.is_contiguous() && scores.count() == product.iter().product() {
+        let products = scores.view(&product);
+        step!(Products::<{ Summation::Single }>::gemm(
+            products,
+            query,
+            key.transpose(rank - 2, rank - 1),
+            None,
+            1.0,
+        ));
+        if let Some(status) = scaled_masked(&scores, scale, &mask) {
+            return status;
+        }
+        step!(Zips::<{ Binary::Mul }, { Width::Single }>::zip(
+            products, products, None, scale, 1.0,
+        ));
+        return Zips::<{ Binary::Add }, { Width::Single }>::zip(
+            scores,
+            scores,
+            Some(mask),
+            0.0,
+            1.0,
+        );
+    }
     let mut products = Tensor::empty(scores.encoding, &product);
     step!(Products::<{ Summation::Single }>::gemm(
         products.out(),
@@ -6282,6 +8518,65 @@ fn attention_scores_entry(
         0.0,
         1.0,
     )
+}
+
+/// The scale and the mask of the BF16 scores of [`__attention_scores`] in
+/// place in one pass, where the scores lie along their last axis at stride
+/// one and the BF16 mask broadcasts to them along its last axis at stride
+/// one or over it: each run of sixteen scores times the scale narrowed into
+/// BF16 ([`vector::Name::F32x16RoundBf16`]), plus the mask, narrowed once,
+/// the bits of the product zip and the sum zip of the composition; `None`
+/// for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn scaled_masked(
+    scores: &Operand,
+    scale: f64,
+    mask: &Operand,
+) -> Option<Status> {
+    let last = scores.rank.checked_sub(1)?;
+    let mask = mask.lifted(scores.rank);
+    let served = scores.encoding == Code::Bf16
+        && mask.encoding == Code::Bf16
+        && scores.strides[last] == 1
+        && (mask.strides[last] == 1 || mask.extents[last] == 1)
+        && self::fits(&mask, scores);
+    if !served {
+        return None;
+    }
+    let scale = [rounded::<{ Width::Single }>(scale) as f32; VECTOR];
+    let width = scores.extents[last];
+    let step = isize::from(mask.extents[last] != 1);
+    let mut at = [0_usize; RANK];
+    Some(rows(scores, |index| {
+        let to = scores.offset(&index[..scores.rank]);
+        broadcast(&index[..scores.rank], &mask, &mut at);
+        let from = mask.offset(&at[..mask.rank]);
+        for start in (0..width).step_by(VECTOR) {
+            let count = VECTOR.min(width - start);
+            let offset = start as isize;
+            // SAFETY: the caller holds the scores and the mask.
+            let [x, bias] = unsafe {
+                [
+                    taken::<Brain>(scores.base(), to + offset, 1, count),
+                    taken::<Brain>(
+                        mask.base(),
+                        from + offset * step,
+                        step,
+                        count,
+                    ),
+                ]
+            };
+            let scaled = vector::Map::<{ vector::Name::F32x16RoundBf16 }>::map(
+                vector::Zip::<{ vector::Name::F32x16Mul }>::zip(x, scale),
+            );
+            let out =
+                vector::Zip::<{ vector::Name::F32x16Add }>::zip(scaled, bias);
+            // SAFETY: the caller holds the scores for writing.
+            unsafe { Brain::store(scores.base(), to + offset, out, count) };
+        }
+        Status::Done
+    }))
 }
 
 /// The extents of `query @ key.T`: the extents of `query` with the key
@@ -6314,9 +8609,34 @@ fn scores_shape(y: Operand, keys: usize) -> Vec<usize> {
 #[cfg(not(bootstrap))]
 #[cfg(feature = "alloc")]
 fn attend_values_entry(y: Operand, weights: Operand, value: Operand) -> Status {
+    if let Some(status) = attend_rows(&y, &weights, &value) {
+        return status;
+    }
     let rank = y.rank;
     let mut product = weights.sizes().to_vec();
     product[weights.rank - 1] = value.extents[value.rank - 1];
+    // A `y` of rows one after the other holds the product in its head-major
+    // view, each cell written once where the copy would move it.
+    let heads = &product[1..product.len() - 2];
+    if y.is_contiguous()
+        && rank == 4
+        && product[0] == 1
+        && y.extents[0] == 1
+        && y.extents[2] == heads.iter().product::<usize>()
+        && y.extents[1] == product[product.len() - 2]
+        && y.extents[3] == product[product.len() - 1]
+    {
+        let mut split = vec![1, y.extents[1]];
+        split.extend_from_slice(heads);
+        split.push(y.extents[3]);
+        let mut order = vec![0];
+        order.extend(2..split.len() - 1);
+        order.extend([1, split.len() - 1]);
+        let major = y.view(&split).permute(&order);
+        return Products::<{ Summation::Single }>::gemm(
+            major, weights, value, None, 1.0,
+        );
+    }
     let mut attended = Tensor::empty(y.encoding, &product);
     step!(Products::<{ Summation::Single }>::gemm(
         attended.out(),
@@ -6335,6 +8655,435 @@ fn attend_values_entry(y: Operand, weights: Operand, value: Operand) -> Status {
     )
 }
 
+/// The most channels of a head the row road of [`__attend_values`] holds.
+#[cfg(feature = "alloc")]
+const ATTENDED: usize = 16 * VECTOR;
+
+/// The most positions of the weights the row road of [`__attend_values`]
+/// takes; past them the product of the composition runs faster.
+#[cfg(feature = "alloc")]
+const ATTEND_POSITIONS: usize = 512;
+
+/// The row road of [`__attend_values`] where `weights` `[1, heads..,
+/// positions, keys]` holds binary32 or BF16 rows of stride one of at most
+/// [`ATTEND_POSITIONS`] positions, `value`
+/// `[1, heads.., keys, width]` BF16 rows of stride one of at most
+/// [`ATTENDED`] channels, each head axis of the weights or one broadcast,
+/// and `y` `[1, positions, heads.., width]` BF16 rows of stride one: each
+/// row of weights over the keys in ascending order, every channel one lane
+/// of the vector set summing `weight · value` through
+/// [`vector::Name::F32x16Fma`], narrowed once into its place of `y`; the
+/// products of the composition, its order of the depths kept, its rounding
+/// of each product fused into its sum; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn attend_rows(
+    y: &Operand,
+    weights: &Operand,
+    value: &Operand,
+) -> Option<Status> {
+    let rank = weights.rank;
+    let last = rank.checked_sub(1)?;
+    let (keys, width) = (weights.extents[last], value.extents[last]);
+    let heads = 1..rank.checked_sub(2)?;
+    // A banded product the composition sums on its panel road keeps the
+    // ascending order of the keys.
+    let banded =
+        attend_banded(weights, value, keys) && !attend_panel(weights, value);
+    // The heads of a rank-4 `y` hold the head axes of the weights one after
+    // the other, as the composition views them.
+    let flat = y.rank == 4 && rank > 4;
+    let headed = match flat {
+        true => {
+            y.extents[2]
+                == heads.clone().map(|axis| weights.extents[axis]).product()
+        }
+        false => {
+            y.rank == rank
+                && heads
+                    .clone()
+                    .all(|axis| y.extents[axis + 1] == weights.extents[axis])
+        }
+    };
+    let served = rank >= 3
+        && headed
+        && value.rank == rank
+        && y.encoding == Code::Bf16
+        && value.encoding == Code::Bf16
+        && matches!(weights.encoding, Code::Bf16 | Code::F32)
+        && [weights, value].iter().all(|view| view.strides[last] == 1)
+        && y.strides[y.rank - 1] == 1
+        && value.extents[last - 1] == keys
+        && y.extents[y.rank - 1] == width
+        && y.extents[1] == weights.extents[last - 1]
+        && width > 0
+        && width <= ATTENDED
+        && weights.extents[last - 1] <= ATTEND_POSITIONS
+        && (!banded || attend_band(weights, value, keys))
+        && keys > 0
+        && heads.clone().all(|axis| {
+            value.extents[axis] == weights.extents[axis]
+                || value.extents[axis] == 1
+        });
+    if !served {
+        return None;
+    }
+    let runs = width.div_ceil(VECTOR);
+    let brain = weights.encoding == Code::Bf16;
+    let quad = width.is_multiple_of(4 * VECTOR);
+    let tile = match (quad, brain, runs) {
+        (true, true, _) => Some((attend_quad::<Brain> as Tile, 4)),
+        (true, false, _) => Some((attend_quad::<Single> as Tile, 4)),
+        (_, _, 1) => Some((attend_tile::<4, 1> as Tile, 4)),
+        (_, _, 2) => Some((attend_tile::<4, 2> as Tile, 4)),
+        (_, _, 3 | 4) => Some((attend_tile::<4, 4> as Tile, 4)),
+        (_, _, 5..=8) => Some((attend_tile::<2, 8> as Tile, 2)),
+        _ => None,
+    };
+    let attending = Attending {
+        bases: [weights.base(), value.base(), y.base()],
+        brain,
+        banded,
+        keys,
+        width,
+        step: value.strides[last - 1],
+    };
+    let mut held = (0_isize, [0_isize; 4], [0_isize; 4], 0_usize);
+    let mut index = [0_usize; RANK];
+    let mut sums = [[0.0_f32; VECTOR]; ATTENDED / VECTOR];
+    loop {
+        let row = weights.offset(&index[..rank]);
+        let mut place = [0_usize; RANK];
+        let mut out = [0_usize; RANK];
+        out[0] = index[0];
+        place[0] = index[0].min(value.extents[0] - 1);
+        out[1] = index[last - 1];
+        for axis in heads.clone() {
+            place[axis] = match value.extents[axis] {
+                1 => 0,
+                _ => index[axis],
+            };
+            match flat {
+                true => out[2] = out[2] * weights.extents[axis] + index[axis],
+                false => out[axis + 1] = index[axis],
+            }
+        }
+        let first = value.offset(&place[..rank]);
+        let to = y.offset(&out[..y.rank]);
+        if let Some((tile, most)) = tile {
+            let (shared, rows, outs, count) = &mut held;
+            if *count > 0 && (*shared != first || *count == most) {
+                // SAFETY: the caller holds the rows of the weights, of the
+                // value and of Y.
+                unsafe {
+                    tile(&attending, *shared, &rows[..*count], &outs[..*count])
+                };
+                *count = 0;
+            }
+            (*shared, rows[*count], outs[*count]) = (first, row, to);
+            *count += 1;
+            if !advance(&mut index[..last], &weights.extents[..last]) {
+                // SAFETY: as above.
+                unsafe {
+                    tile(&attending, *shared, &rows[..*count], &outs[..*count])
+                };
+                return Some(Status::Done);
+            }
+            continue;
+        }
+        sums[..runs].fill([0.0; VECTOR]);
+        let step = value.strides[last - 1];
+        for key in 0..keys {
+            let key = attending.key(key);
+            let at = row + key as isize;
+            // SAFETY: the caller holds the row of the weights.
+            let weight = unsafe {
+                match brain {
+                    true => Brain::read(weights.base(), at),
+                    false => Single::read(weights.base(), at),
+                }
+            };
+            let from = first + key as isize * step;
+            for (run, sum) in sums[..runs].iter_mut().enumerate() {
+                let start = run * VECTOR;
+                let count = VECTOR.min(width - start);
+                // SAFETY: the caller holds the row of the value.
+                let lanes = unsafe {
+                    taken::<Brain>(
+                        value.base(),
+                        from + start as isize,
+                        1,
+                        count,
+                    )
+                };
+                *sum = vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+                    lanes,
+                    [weight; VECTOR],
+                    *sum,
+                );
+            }
+        }
+        for (run, sum) in sums[..runs].iter().enumerate() {
+            let start = run * VECTOR;
+            let count = VECTOR.min(width - start);
+            // SAFETY: the caller holds the row of Y for writing.
+            unsafe { Brain::run(y.base(), to + start as isize, &sum[..count]) };
+        }
+        if !advance(&mut index[..last], &weights.extents[..last]) {
+            return Some(Status::Done);
+        }
+    }
+}
+
+/// Whether the product of the composition of [`__attend_values`] over
+/// `weights` and `value` sums its cells on a road of whole blocks of pairs
+/// of depths, whose order of rounding the chains of [`attend_rows`] miss:
+/// [`BANDED`] rows or more over a depth of whole blocks of [`VECTOR`]
+/// pairs, the rows the positions, or for one position the innermost head
+/// axis the value broadcasts, as the product folds it.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn attend_banded(weights: &Operand, value: &Operand, keys: usize) -> bool {
+    let rank = weights.rank;
+    let positions = weights.extents[rank - 2];
+    let rows = match positions {
+        1 => (0..rank - 2)
+            .rev()
+            .find(|&axis| value.extents[axis] == 1 && weights.extents[axis] > 1)
+            .map_or(1, |axis| weights.extents[axis]),
+        _ => positions,
+    };
+    rows >= BANDED && keys.is_multiple_of(2 * VECTOR)
+}
+
+/// Whether the product of the composition of [`__attend_values`] over the
+/// banded `weights` and `value` ([`attend_banded`]) takes the band road of
+/// [`dot`] over one step of depths: BF16 weights and value whose rows lie
+/// along the keys and the channels on four-byte bounds, every element of
+/// each at an even place, over at most [`STEP`] keys. Each cell then sums
+/// its products in the order of [`widened`] ([`Attending::key`]), from zero,
+/// each product of two BF16 elements exact in binary32 and added once.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn attend_band(weights: &Operand, value: &Operand, keys: usize) -> bool {
+    let last = weights.rank - 1;
+    let even = |view: &Operand| {
+        (view.base() as usize).is_multiple_of(4)
+            && (0..view.rank).all(|axis| {
+                view.extents[axis] == 1
+                    || view.strides[axis] >= 0
+                        && view.strides[axis].rem_euclid(2) == 0
+                    || axis == last
+            })
+    };
+    keys <= STEP
+        && [weights, value].iter().all(|view| {
+            view.encoding == Code::Bf16 && view.strides[last] == 1 && even(view)
+        })
+}
+
+/// Whether the product of the composition of [`__attend_values`] over BF16
+/// `weights` and `value` takes the panel road of [`dot`] for every matrix:
+/// an odd step of the rows of the weights, an odd step of the keys of the
+/// value past one, or a base of either off four-byte bounds. Each cell then
+/// sums its products in ascending depth from zero, each product of two
+/// BF16 elements exact in binary32 and added once.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn attend_panel(weights: &Operand, value: &Operand) -> bool {
+    let last = weights.rank - 1;
+    let [down, lower] = [weights, value].map(|view| view.strides[last - 1]);
+    let bound = [weights, value]
+        .iter()
+        .all(|view| (view.base() as usize).is_multiple_of(4));
+    [weights, value]
+        .iter()
+        .all(|view| view.encoding == Code::Bf16)
+        && (down.rem_euclid(2) == 1
+            || lower.rem_euclid(2) == 1 && lower != 1
+            || !bound)
+}
+
+/// The operands of a tile of [`attend_rows`]: the bases of the weights, of
+/// the value and of `y`, whether the weights hold BF16, whether the sums take
+/// the band order ([`attend_band`]), the keys, the channels and the element
+/// step of a key of the value.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+struct Attending {
+    bases: [*mut u8; 3],
+    brain: bool,
+    banded: bool,
+    keys: usize,
+    width: usize,
+    step: isize,
+}
+
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+impl Attending {
+    /// The key the product `step` of each sum reads: the keys in ascending
+    /// order, or in the band order, each block of [`VECTOR`] pairs of keys
+    /// its even keys first and then its odd keys, as [`widened`] lays them.
+    #[inline(always)]
+    fn key(&self, step: usize) -> usize {
+        match self.banded {
+            true => {
+                (step & !(2 * VECTOR - 1))
+                    | ((step % VECTOR) * 2)
+                    | ((step / VECTOR) % 2)
+            }
+            false => step,
+        }
+    }
+}
+
+/// One tile of [`attend_rows`]: the element of the value its rows share,
+/// the rows of the weights and their places in `y`.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+type Tile = unsafe fn(&Attending, isize, &[isize], &[isize]);
+
+/// Writes the rows of `y` of the `rows` of weights in the encoding of `W`, at
+/// most four of them, that share the rows of the value from the element
+/// `first` on, the channels in whole runs of 64, as [`attend_tile`] writes
+/// them: the sums of 64 channels a pass over the keys, the sixteen sums of
+/// four rows held as sixteen values apart from any array, so they stay out
+/// of memory; a row past `rows` repeats the first, unwritten.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn attend_quad<W: Element>(
+    at: &Attending,
+    first: isize,
+    rows: &[isize],
+    outs: &[isize],
+) {
+    let [weights, value, y] = at.bases;
+    let fma = |lanes: F32x16, weight: f32, sum: F32x16| {
+        vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+            lanes,
+            [weight; VECTOR],
+            sum,
+        )
+    };
+    let [r0, r1, r2, r3] = [0, 1, 2, 3].map(|t| rows[t.min(rows.len() - 1)]);
+    let zero = [0.0_f32; VECTOR];
+    for block in (0..at.width).step_by(4 * VECTOR) {
+        let (mut s00, mut s01, mut s02, mut s03) = (zero, zero, zero, zero);
+        let (mut s10, mut s11, mut s12, mut s13) = (zero, zero, zero, zero);
+        let (mut s20, mut s21, mut s22, mut s23) = (zero, zero, zero, zero);
+        let (mut s30, mut s31, mut s32, mut s33) = (zero, zero, zero, zero);
+        for key in 0..at.keys {
+            let key = at.key(key);
+            let from = first + key as isize * at.step + block as isize;
+            let [v0, v1, v2, v3] = [0, 1, 2, 3].map(|run| {
+                // SAFETY: the caller holds the rows of the value.
+                unsafe { Brain::lanes(value, from + (run * VECTOR) as isize) }
+            });
+            let place = key as isize;
+            let [w0, w1, w2, w3] = [r0, r1, r2, r3].map(|row| {
+                // SAFETY: the caller holds the rows of the weights.
+                unsafe { W::read(weights, row + place) }
+            });
+            (s00, s01, s02, s03) = (
+                fma(v0, w0, s00),
+                fma(v1, w0, s01),
+                fma(v2, w0, s02),
+                fma(v3, w0, s03),
+            );
+            (s10, s11, s12, s13) = (
+                fma(v0, w1, s10),
+                fma(v1, w1, s11),
+                fma(v2, w1, s12),
+                fma(v3, w1, s13),
+            );
+            (s20, s21, s22, s23) = (
+                fma(v0, w2, s20),
+                fma(v1, w2, s21),
+                fma(v2, w2, s22),
+                fma(v3, w2, s23),
+            );
+            (s30, s31, s32, s33) = (
+                fma(v0, w3, s30),
+                fma(v1, w3, s31),
+                fma(v2, w3, s32),
+                fma(v3, w3, s33),
+            );
+        }
+        let sums = [
+            [s00, s01, s02, s03],
+            [s10, s11, s12, s13],
+            [s20, s21, s22, s23],
+            [s30, s31, s32, s33],
+        ];
+        for (sums, &to) in sums.iter().zip(outs) {
+            for (run, sum) in sums.iter().enumerate() {
+                let start = to + (block + run * VECTOR) as isize;
+                // SAFETY: the caller holds the rows of Y for writing.
+                unsafe { Brain::store(y, start, *sum, VECTOR) };
+            }
+        }
+    }
+}
+
+/// Writes the rows of `y` of the `rows` of weights, at most `T` of them, that
+/// share the rows of the value from the element `first` on, `R` runs of
+/// sixteen channels: each key read once from the value for every row, each
+/// channel of each row one lane summing `weight · value` through
+/// [`vector::Name::F32x16Fma`] over the keys in ascending order, the sums
+/// [`attend_rows`] writes; a row past `rows` repeats the first, unwritten.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn attend_tile<const T: usize, const R: usize>(
+    at: &Attending,
+    first: isize,
+    rows: &[isize],
+    outs: &[isize],
+) {
+    let [weights, value, y] = at.bases;
+    let row: [isize; T] = array::from_fn(|t| rows[t.min(rows.len() - 1)]);
+    let count = |run: usize| at.width.saturating_sub(run * VECTOR).min(VECTOR);
+    let mut sums = [[[0.0_f32; VECTOR]; R]; T];
+    for key in 0..at.keys {
+        let key = at.key(key);
+        let from = first + key as isize * at.step;
+        let lanes: [F32x16; R] = array::from_fn(|run| {
+            let start = from + (run * VECTOR) as isize;
+            // SAFETY: the caller holds the rows of the value.
+            unsafe { taken::<Brain>(value, start, 1, count(run)) }
+        });
+        for (sums, &row) in sums.iter_mut().zip(&row) {
+            let place = row + key as isize;
+            // SAFETY: the caller holds the rows of the weights.
+            let weight = unsafe {
+                match at.brain {
+                    true => Brain::read(weights, place),
+                    false => Single::read(weights, place),
+                }
+            };
+            for (sum, &lanes) in sums.iter_mut().zip(&lanes) {
+                *sum = vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+                    lanes,
+                    [weight; VECTOR],
+                    *sum,
+                );
+            }
+        }
+    }
+    for (sums, &to) in sums.iter().zip(outs) {
+        for (run, sum) in sums.iter().enumerate() {
+            let count = count(run);
+            if count > 0 {
+                let start = to + (run * VECTOR) as isize;
+                // SAFETY: the caller holds the rows of Y for writing.
+                unsafe { Brain::store(y, start, *sum, count) };
+            }
+        }
+    }
+}
+
 /// The body of [`__attention`], `scaled_dot_product_attention` of the
 /// `transformers` decoders: [`__attention_scores`], `softmax(-1)` and
 /// [`__attend_values`].
@@ -6348,19 +9097,21 @@ fn attention_entry(
     mask: Operand,
     scale: f64,
 ) -> Status {
-    let shape = scores_shape(y, key.extents[key.rank - 2]);
+    // The scores in the extents of the product, the grouped query heads of
+    // a grouped query apart, so the mask broadcasts to them as it stands.
+    let shape = product_shape(query, key);
     let mut masked = Tensor::empty(y.encoding, &shape);
     step!(__attention_scores(masked.out(), query, key, mask, scale));
-    let mut weights = Tensor::empty(y.encoding, &shape);
+    // The weights over the scores in place: each row read before its
+    // weights land in it.
     step!(
         Normalizes::<{ Softmax::Plain }, { Width::Single }>::softmax(
-            weights.out(),
+            masked.out(),
             masked.view(),
             shape.len() - 1,
         )
     );
-    let product = product_shape(query, key);
-    __attend_values(y, weights.view().view(&product), value)
+    __attend_values(y, masked.view(), value)
 }
 
 /// The body of [`__attention_biased`]: `baddbmm(mask, query, key.T,
@@ -6387,15 +9138,16 @@ fn attention_biased_entry(
         Some(mask),
         scale,
     ));
-    let mut weights = Tensor::empty(y.encoding, &shape);
+    // The weights over the scores in place: each row read before its
+    // weights land in it.
     step!(
         Normalizes::<{ Softmax::Plain }, { Width::Single }>::softmax(
-            weights.out(),
+            masked.out(),
             masked.view(),
             shape.len() - 1,
         )
     );
-    __attend_values(y, weights.view().view(&grouped), value)
+    __attend_values(y, masked.view().view(&grouped), value)
 }
 
 /// The body of [`__attention_sinks`], the GPT-OSS attention:
@@ -6419,10 +9171,30 @@ fn attention_sinks_entry(
     let sinks = sinks
         .view(&[1, heads, 1, 1])
         .expand(&[1, heads, positions, 1]);
+    // The weights of the scores in place over them: each row read before
+    // its weights land in it, the place of the sink never written.
+    let weights = masked.out();
+    // SAFETY: the scores are a tensor of this body, the sinks the operand
+    // of the caller.
+    let sunk = unsafe {
+        match (y.encoding, sinks.encoding == y.encoding) {
+            (Code::Bf16, true) => {
+                Some(sunk::<Brain>(&weights, &masked.view(), &sinks, end))
+            }
+            (Code::F32, true) => {
+                Some(sunk::<Single>(&weights, &masked.view(), &sinks, end))
+            }
+            _ => None,
+        }
+    };
+    if let Some(status) = sunk {
+        step!(status);
+        return __attend_values(y, masked.view(), value);
+    }
+    let mut probs = Tensor::empty(y.encoding, &[1, heads, positions, end + 1]);
     let mut combined =
         Tensor::empty(y.encoding, &[1, heads, positions, end + 1]);
     step!(__cat(combined.out(), &[masked.view(), sinks], 3));
-    let mut probs = Tensor::empty(y.encoding, &[1, heads, positions, end + 1]);
     step!(
         Normalizes::<{ Softmax::Plain }, { Width::Single }>::softmax(
             probs.out(),
@@ -6431,6 +9203,82 @@ fn attention_sinks_entry(
         )
     );
     __attend_values(y, probs.view().slice(3, 0, end, 1), value)
+}
+
+/// The softmax of [`__attention_sinks`] over each row of the `end` scores
+/// of `masked` and its sink of `sinks` after them, as [`softened`] answers
+/// it over their join: each row read through [`soften`] as one row of
+/// `end + 1` elements, the answers of the scores into the first `end`
+/// places of the row of `probs`, the place of the sink left.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+unsafe fn sunk<E: Element>(
+    probs: &Operand,
+    masked: &Operand,
+    sinks: &Operand,
+    end: usize,
+) -> Status {
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        match end < SOFT {
+            true => sunk_in::<E, SOFT>(probs, masked, sinks, end),
+            false => sunk_in::<E, HELD>(probs, masked, sinks, end),
+        }
+    }
+}
+
+/// [`sunk`] over a buffer of `N` exponentials.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+unsafe fn sunk_in<E: Element, const N: usize>(
+    probs: &Operand,
+    masked: &Operand,
+    sinks: &Operand,
+    end: usize,
+) -> Status {
+    let width = end as isize + 1;
+    let last = end as isize;
+    let mut held = [0.0_f32; N];
+    rows(masked, |index| {
+        let from = masked.offset(&index[..masked.rank]);
+        let to = probs.offset(&index[..probs.rank]);
+        // SAFETY: the caller holds the sinks.
+        let sink = unsafe {
+            E::read(sinks.base(), sinks.offset(&index[..sinks.rank]))
+        };
+        let value = |i: isize| match i < last {
+            // SAFETY: the caller holds the rows of the scores.
+            true => unsafe { E::read(masked.base(), from + i) },
+            false => sink,
+        };
+        // A whole run of the joined row: the scores of the run in one read
+        // of their slice, the sink in the lane past them where it falls
+        // inside the run (the soften reads a whole run only inside the row).
+        let whole = |start: isize| {
+            let count = (last - start).clamp(0, VECTOR as isize) as usize;
+            // SAFETY: the caller holds the rows of the scores.
+            let mut lanes =
+                unsafe { E::part(masked.base(), from + start, count) };
+            if count < VECTOR {
+                lanes[count] = sink;
+            }
+            lanes
+        };
+        // SAFETY: the caller holds the rows of the weights for writing.
+        let put = |start: isize, answers: F32x16, count: usize, lone: bool| unsafe {
+            let count = count.min((last - start).max(0) as usize);
+            match (lone, count) {
+                (_, 0) => {}
+                (true, _) => E::write(probs.base(), to + start, answers[0]),
+                (false, _) => {
+                    E::store(probs.base(), to + start, answers, count)
+                }
+            }
+        };
+        soften(value, whole, width, &mut held, put);
+        Status::Done
+    })
 }
 
 /// The body of [`__embedding`], `nn.Embedding`: a table of whole-byte rows
@@ -6504,6 +9352,11 @@ fn rotary_tables_entry(
     inv_freq: Operand,
     scaling: f64,
 ) -> Status {
+    if let Some(status) =
+        tables_rows([&cos_y, &sin_y], &positions, &inv_freq, scaling)
+    {
+        return status;
+    }
     let half = inv_freq.extents[0];
     let count = positions.extents[1];
     let mut expanded = Tensor::empty(Code::F32, &[1, 1, count]);
@@ -6526,6 +9379,77 @@ fn rotary_tables_entry(
     step!(scaled_wave::<{ Unary::Sin }>(sin.out(), emb, scaling));
     step!(Copies::<{ Rounding::Kept }>::copy(cos_y, cos.view()));
     Copies::<{ Rounding::Kept }>::copy(sin_y, sin.view())
+}
+
+/// The row road of [`__rotary_tables`] where `inv_freq` holds binary32
+/// frequencies of one axis, `positions` the integers `[1, positions]` and
+/// both tables `[1, positions, rotary_dim / 2]` BF16 or binary32 elements of
+/// stride one: each angle `0 + inv_freq · position` in binary32, its cosine
+/// and its sine as [`__map`] answers them at binary32 precision, each times
+/// the scaling and narrowed once, the bits [`rotary_tables_entry`] writes,
+/// with zero allocation; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn tables_rows(
+    tables: [&Operand; 2],
+    positions: &Operand,
+    inv_freq: &Operand,
+    scaling: f64,
+) -> Option<Status> {
+    let half = inv_freq.extents[0];
+    let count = positions.extents[1];
+    let served = inv_freq.rank == 1
+        && inv_freq.encoding == Code::F32
+        && positions.rank == 2
+        && positions.extents[0] == 1
+        && positions.integral()
+        && tables.iter().all(|table| {
+            table.rank == 3
+                && self::same(&table.extents[..3], &[1, count, half])
+                && table.strides[2] == 1
+                && matches!(table.encoding, Code::Bf16 | Code::F32)
+        });
+    if !served {
+        return None;
+    }
+    let scale = rounded::<{ Width::Single }>(scaling) as f32;
+    for place in 0..count {
+        // SAFETY: the caller holds every element of the positions.
+        let position = unsafe {
+            decode_integer(
+                positions.encoding,
+                positions.base(),
+                positions.offset(&[0, place]),
+            )
+        } as f64 as f32;
+        for pair in 0..half {
+            // SAFETY: the caller holds the frequencies.
+            let inverse = unsafe {
+                Single::read(inv_freq.base(), inv_freq.offset(&[pair]))
+            };
+            let angle = f64::from(0.0 + inverse * position);
+            let waves = [
+                unary_value::<{ Unary::Cos }, { Width::Single }>(
+                    angle, 0.0, 0.0,
+                ),
+                unary_value::<{ Unary::Sin }, { Width::Single }>(
+                    angle, 0.0, 0.0,
+                ),
+            ];
+            for (table, wave) in tables.into_iter().zip(waves) {
+                let value = wave? as f32 * scale;
+                let at = table.offset(&[0, place, pair]);
+                // SAFETY: the caller holds both tables for writing.
+                unsafe {
+                    match table.encoding {
+                        Code::Bf16 => Brain::write(table.base(), at, value),
+                        _ => Single::write(table.base(), at, value),
+                    }
+                }
+            }
+        }
+    }
+    Some(Status::Done)
 }
 
 /// `WAVE(emb) * scaling` in binary32 into `y`, one of the two tables of
@@ -6968,6 +9892,11 @@ fn linear_fp8_entry(
         q_act.out(),
         quantized.view()
     ));
+    if let Some(status) =
+        fp8_rows(&y, [&weight, &scale], [&q_act, &act_scale], [b_out, b_in])
+    {
+        return status;
+    }
     let mut q_weight = Tensor::empty(Code::F32, weight.sizes());
     step!(Copies::<{ Rounding::Kept }>::copy(q_weight.out(), weight));
     let mut product = Tensor::empty(Code::F32, &[n_in, tokens, d_out]);
@@ -7020,6 +9949,102 @@ fn linear_fp8_entry(
     Copies::<{ Rounding::Kept }>::copy(y, summed.view().view(y.sizes()))
 }
 
+/// The small-row road of [`__linear_fp8`] where at most [`FEW`] tokens
+/// stand, the E4M3 `weight` `[d_out, d_in]` runs row-major and `y` holds the
+/// row-major `[tokens, d_out]` in BF16 or binary32: over the quantized
+/// activation `act` `[tokens, n_in, b_in]` and its scale `act_scale` of the
+/// composition, each input block of each weight row widened sixteen codes at
+/// a time ([`vector::Name::F32x16WidenE4m3`], the values [`Copies`] widens
+/// them to), its product with the activation block in sixteen
+/// chains ([`vector::Name::F32x16Fma`]) and their [`total`], times both
+/// scales and summed over the blocks in ascending order from zero as the
+/// composition sums them, narrowed once; the weights never widened as a
+/// whole, the order of the block products apart; `None` for every other
+/// form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn fp8_rows(
+    y: &Operand,
+    [weight, scale]: [&Operand; 2],
+    [act, act_scale]: [&Tensor; 2],
+    [b_out, b_in]: [usize; 2],
+) -> Option<Status> {
+    let [tokens, n_in] = [act.sizes()[0], act.sizes()[1]];
+    let (d_out, d_in) = (weight.extents[0], weight.extents[1]);
+    let served = tokens <= FEW
+        && weight.rank == 2
+        && weight.encoding == Code::F8e4m3
+        && weight.is_contiguous()
+        && y.is_contiguous()
+        && y.count() == tokens * d_out
+        && matches!(y.encoding, Code::Bf16 | Code::F32)
+        && b_in > 0
+        && b_in.is_multiple_of(VECTOR)
+        && b_out > 0
+        && n_in * b_in == d_in;
+    if !served {
+        return None;
+    }
+    let mut scales = Tensor::empty(Code::F32, scale.sizes());
+    let copied = Copies::<{ Rounding::Kept }>::copy(scales.out(), *scale);
+    if copied != Status::Done {
+        return Some(copied);
+    }
+    let n_out = scale.extents[0];
+    let [values, steps, gains] =
+        [act.view(), act_scale.view(), scales.view()].map(|view| view.base());
+    let rows = weight.address as usize as *const u8;
+    for column in 0..d_out {
+        let row = column * d_in;
+        for token in 0..tokens {
+            let mut summed = 0.0_f32;
+            for block in 0..n_in {
+                let mut sums = [0.0_f32; VECTOR];
+                let first = (token * n_in + block) * b_in;
+                for start in (0..b_in).step_by(VECTOR) {
+                    // SAFETY: the caller holds every code of the weight.
+                    let bytes = unsafe {
+                        rows.add(row + block * b_in + start)
+                            .cast::<[u8; VECTOR]>()
+                            .read_unaligned()
+                    };
+                    let weights = vector::Map::<
+                        { vector::Name::F32x16WidenE4m3 },
+                    >::map(bytes);
+                    // SAFETY: the activation holds every block of the token.
+                    let lanes = unsafe {
+                        Single::lanes(values, (first + start) as isize)
+                    };
+                    sums = vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+                        lanes, weights, sums,
+                    );
+                }
+                // SAFETY: both scales hold every block.
+                let [step, gain] = unsafe {
+                    [
+                        Single::read(steps, (token * n_in + block) as isize),
+                        Single::read(
+                            gains,
+                            ((column / b_out).min(n_out - 1) * n_in + block)
+                                as isize,
+                        ),
+                    ]
+                };
+                summed += total(sums) * step * gain;
+            }
+            let at = (token * d_out + column) as isize;
+            // SAFETY: the caller holds `y` for writing.
+            unsafe {
+                match y.encoding {
+                    Code::Bf16 => Brain::write(y.base(), at, summed),
+                    _ => Single::write(y.base(), at, summed),
+                }
+            }
+        }
+    }
+    Some(Status::Done)
+}
+
 /// `topk(x, k, largest=True)` over the last axis of `x`: the values into
 /// `values` and their places into `indices`, ranked in binary32 by the lane
 /// set's [`Top`](lane::Top).
@@ -7057,6 +10082,147 @@ fn top_largest(
     )
 }
 
+/// The most rows of `a` the small-row road of [`scaled_product`] takes.
+#[cfg(feature = "alloc")]
+const FEW: usize = 32;
+
+/// The rows of `a` whose chains the small-row road of [`scaled_product`]
+/// sums together over each column.
+#[cfg(feature = "alloc")]
+const TOKENS: usize = 8;
+
+/// The small-row road of [`scaled_product`] where `a` holds at most [`FEW`]
+/// BF16 rows of stride one along the depth, `rows` the row-major E2M1 codes
+/// `[columns, depth]` of the weights, two a byte, `exponents` the row-major
+/// E8M0 exponents `[columns, depth / 32]` and `out` `[rows of a, columns]`:
+/// the pair dot of each row of `a` over each block of 32 codes of a weight
+/// row read as the BF16 E2M1 values, both runs read from their slices
+/// ([`vector::Name::F32x16DotBf16E2m1Add`], the bits of
+/// [`vector::Name::F32x16DotBf16x32Add`] over
+/// [`vector::Name::U16x32WidenE2m1`]), times two to the block exponent
+/// added into sixteen chains ([`vector::Name::F32x16Fma`]), their [`total`]
+/// narrowed once into `out`; the weights the lane set's
+/// [`Dequantize`](lane::Dequantize) answers, the order of the sums apart;
+/// `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn mxfp4_rows(
+    out: &Operand,
+    a: &Operand,
+    rows: &Operand,
+    exponents: &Operand,
+) -> Option<Status> {
+    let block = lane::consts::MXFP4_BLOCK;
+    let [columns, depth] = [rows.extents[0], rows.extents[1]];
+    let tokens = a.extents[0];
+    let blocks = depth / block;
+    let served = rows.rank == 2
+        && rows.is_contiguous()
+        && exponents.rank == 2
+        && exponents.is_contiguous()
+        && self::same(&exponents.extents[..2], &[columns, blocks])
+        && depth.is_multiple_of(block)
+        && a.rank == 2
+        && a.extents[1] == depth
+        && a.encoding == Code::Bf16
+        && a.strides[1] == 1
+        && tokens > 0
+        && tokens <= FEW
+        && out.rank == 2
+        && self::same(&out.extents[..2], &[tokens, columns])
+        && matches!(out.encoding, Code::Bf16 | Code::F32);
+    if !served {
+        return None;
+    }
+    let codes = rows.address as usize as *const u8;
+    let scales = exponents.address as usize as *const u8;
+    let starts: [isize; FEW] = array::from_fn(|token| match token < tokens {
+        true => a.offset(&[token, 0]),
+        false => 0,
+    });
+    let mut sums = [[0.0_f32; VECTOR]; FEW];
+    let fma = |dot: F32x16, power: f32, sum: F32x16| {
+        vector::Fused::<{ vector::Name::F32x16Fma }>::fused(
+            dot,
+            [power; VECTOR],
+            sum,
+        )
+    };
+    // The power of two of the block `at` of the weights of `column` and the
+    // place of the block.
+    let scale = |column: usize, at: usize| {
+        let place = column * blocks + at;
+        // SAFETY: the caller holds every exponent of the weights.
+        let exponent = unsafe { scales.add(place).read() };
+        let power = match exponent {
+            0 => f32::from_bits(0x0040_0000),
+            255 => f32::NAN,
+            _ => f32::from_bits(u32::from(exponent) << 23),
+        };
+        (power, place)
+    };
+    // The pair dot of the run of A from `start` over the block `at` and the
+    // codes of the block at `place` of the weights, both read from their
+    // slices ([`vector::Name::F32x16DotBf16E2m1Add`]).
+    let coded = |start: isize, at: usize, place: usize| {
+        let first = start + (at * block) as isize;
+        // SAFETY: the caller holds the row of A, 32 BF16 elements a block,
+        // and every code of the weights, 16 bytes a block.
+        let (run, bytes) = unsafe {
+            (
+                slice::from_raw_parts(
+                    a.base().offset(first * 2).cast::<u16>(),
+                    block,
+                ),
+                slice::from_raw_parts(codes.add(place * block / 2), block / 2),
+            )
+        };
+        vector::Coded::<{ vector::Name::F32x16DotBf16E2m1Add }>::coded(
+            [0.0; VECTOR],
+            run,
+            bytes,
+        )
+    };
+    for column in 0..columns {
+        if tokens == 1 {
+            // The chain of a lone row of A, held apart from `sums`.
+            let mut lone = [0.0_f32; VECTOR];
+            for at in 0..blocks {
+                let (power, place) = scale(column, at);
+                lone = fma(coded(starts[0], at, place), power, lone);
+            }
+            sums[0] = lone;
+        }
+        // The rows of A in groups of [`TOKENS`], the chains of a group
+        // values of the machine (a row past the rows repeats the first of
+        // its group, unwritten).
+        for first in (0..tokens).step_by(TOKENS).filter(|_| tokens > 1) {
+            let count = TOKENS.min(tokens - first);
+            let rows: [isize; TOKENS] =
+                array::from_fn(|t| starts[first + t.min(count - 1)]);
+            let mut held = [[0.0_f32; VECTOR]; TOKENS];
+            for at in 0..blocks {
+                let (power, place) = scale(column, at);
+                for (sum, &row) in held.iter_mut().zip(&rows) {
+                    *sum = fma(coded(row, at, place), power, *sum);
+                }
+            }
+            sums[first..first + count].copy_from_slice(&held[..count]);
+        }
+        for (token, &sum) in sums[..tokens].iter().enumerate() {
+            let at = out.offset(&[token, column]);
+            // SAFETY: the caller holds `out` for writing.
+            unsafe {
+                match out.encoding {
+                    Code::Bf16 => Brain::write(out.base(), at, total(sum)),
+                    _ => Single::write(out.base(), at, total(sum)),
+                }
+            }
+        }
+    }
+    Some(Status::Done)
+}
+
 /// `a @ b` of the MXFP4 matrix `b` (its E2M1 codes) by the E8M0 block
 /// exponents `scale`: the weights widened to BFloat16 by the lane set's
 /// [`Dequantize`](lane::Dequantize), then the product.
@@ -7070,6 +10236,9 @@ fn scaled_product(
 ) -> Status {
     let rows = b.transpose(0, 1);
     let exponents = scale.transpose(0, 1);
+    if let Some(status) = mxfp4_rows(&out, &a, &rows, &exponents) {
+        return status;
+    }
     let count = rows.count();
     // SAFETY: `rows` and `exponents` are row-major views over the packed
     // codes and the block exponents of one expert, `count` codes two to a
@@ -7164,6 +10333,9 @@ fn route_experts_entry(
     indices: Operand,
     logits: Operand,
 ) -> Status {
+    if let Some(status) = route_rows(&weights, &indices, &logits) {
+        return status;
+    }
     let [tokens, top_k] = [weights.extents[0], weights.extents[1]];
     let mut top_value = Tensor::empty(Code::Bf16, &[tokens, top_k]);
     step!(top_largest(top_value.out(), indices, logits, top_k));
@@ -7197,6 +10369,232 @@ fn route_experts_entry(
     ));
     Copies::<{ Rounding::Kept }>::copy(weights, normalized.view())
 }
+
+/// The largest count of experts the row road of [`__route_experts`] ranks.
+#[cfg(feature = "alloc")]
+const ROUTED: usize = 256;
+
+/// The row road of [`__route_experts`] where `logits` holds BF16 rows
+/// `[tokens, experts]` of stride one, at most [`ROUTED`] experts, and
+/// `weights` and `indices` `[tokens, top_k]` of at most [`VECTOR`] slots:
+/// every row ranked in one call of the lane set's [`Top`](lane::Top) as
+/// [`top_largest`] ranks it, the binary32 softmax of every row of values in
+/// one call of [`Normalizes`], each sum in ascending order from zero, each
+/// score over its sum narrowed into `weights` and each place into
+/// `indices`, the bits the composition writes, past none of its BF16
+/// copies; `None` for every other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn route_rows(
+    weights: &Operand,
+    indices: &Operand,
+    logits: &Operand,
+) -> Option<Status> {
+    let [tokens, top_k] = [weights.extents[0], weights.extents[1]];
+    let columns = logits.extents[1];
+    let served = logits.rank == 2
+        && weights.rank == 2
+        && indices.rank == 2
+        && logits.extents[0] == tokens
+        && self::same(&indices.extents[..2], &weights.extents[..2])
+        && logits.encoding == Code::Bf16
+        && logits.strides[1] == 1
+        && indices.integral()
+        && matches!(weights.encoding, Code::Bf16 | Code::F32)
+        && top_k > 0
+        && top_k <= VECTOR
+        && top_k <= columns
+        && columns <= ROUTED;
+    if !served {
+        return None;
+    }
+    // BF16 weights and I32 indices, each row one element after the other,
+    // the indices on four-byte bounds, written a row at a time.
+    let lined = weights.encoding == Code::Bf16
+        && indices.encoding == Code::I32
+        && weights.strides[1] == 1
+        && indices.strides[1] == 1
+        && (indices.base() as usize).is_multiple_of(4);
+    // Each row of logits read into one row of binary32 on the stack, ranked,
+    // its values softened and written before the next row, no buffer of
+    // every row.
+    let mut held = [0.0_f32; ROUTED];
+    let (mut ranked, mut placed) = ([0.0_f32; VECTOR], [0_u32; VECTOR]);
+    let (mut softened, mut soft) = ([0.0_f32; VECTOR], [0.0_f32; VECTOR]);
+    for row in 0..tokens {
+        let first = logits.offset(&[row, 0]);
+        // The row read sixteen logits at a time, each widened as one read
+        // of it widens it.
+        let runs = (0..)
+            .step_by(VECTOR)
+            .zip(held[..columns].chunks_mut(VECTOR));
+        for (start, run) in runs {
+            // SAFETY: the caller holds the row of the logits.
+            let lanes = unsafe {
+                Brain::part(logits.base(), first + start as isize, run.len())
+            };
+            vector::Store::<{ vector::Name::F32x16StorePartial }>::store(
+                run, lanes,
+            );
+        }
+        let (values, places) = (&mut ranked[..top_k], &mut placed[..top_k]);
+        largest(&held[..columns], values, places);
+        // The binary32 softmax of the row of values, the row of `softened`
+        // that `Normalizes` answers over them.
+        let scores = &mut softened[..top_k];
+        let value = |i: isize| ranked[i as usize];
+        let whole =
+            |start: isize| array::from_fn(|j| ranked[start as usize + j]);
+        let put = |start: isize, answers: F32x16, count: usize, _: bool| {
+            scores[start as usize..][..count]
+                .copy_from_slice(&answers[..count]);
+        };
+        soften(value, whole, top_k as isize, &mut soft, put);
+        let (scores, places) = (&softened[..top_k], &placed[..top_k]);
+        let total = scores.iter().fold(0.0_f32, |sum, &score| sum + score);
+        if lined {
+            // The quotients of the row in one division and one narrowing
+            // store, its places in one store.
+            let quotients = vector::Zip::<{ vector::Name::F32x16Div }>::zip(
+                padded(scores),
+                [total; VECTOR],
+            );
+            // SAFETY: the places fit in 31 bits (fewer than ROUTED columns),
+            // so each is its own I32 bits; the caller holds the weights and
+            // the indices for writing, each row one element after the other,
+            // the indices on four-byte bounds.
+            unsafe {
+                let ids = transmute::<[u32; VECTOR], I32x16>(placed);
+                let to = weights.offset(&[row, 0]);
+                Brain::store(weights.base(), to, quotients, top_k);
+                let at = indices.base().offset(4 * indices.offset(&[row, 0]));
+                let to = slice::from_raw_parts_mut(at.cast::<i32>(), top_k);
+                vector::Store::<{ vector::Name::I32x16StorePartial }>::store(
+                    to, ids,
+                );
+            }
+            continue;
+        }
+        for slot in 0..top_k {
+            let at = [row, slot];
+            // SAFETY: the caller holds the weights and the indices for
+            // writing.
+            unsafe {
+                let written = encode(
+                    weights,
+                    weights.offset(&at),
+                    f64::from(scores[slot] / total),
+                );
+                if !written {
+                    return Some(Status::Unanswered);
+                }
+                encode_integer(
+                    indices,
+                    indices.offset(&at),
+                    i64::from(places[slot]),
+                );
+            }
+        }
+    }
+    Some(Status::Done)
+}
+
+/// The first `count` elements of `few` where they fit, else `many` grown to
+/// `count` elements: the buffers of one call kept off the heap where small.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn held_run<'a, T: Copy + Default, const N: usize>(
+    few: &'a mut [T; N],
+    many: &'a mut Vec<T>,
+    count: usize,
+) -> &'a mut [T] {
+    match count <= N {
+        true => &mut few[..count],
+        false => {
+            many.resize(count, T::default());
+            many
+        }
+    }
+}
+
+/// The `values.len()` largest elements of `row`, NaN apart, into `values` in
+/// rank order and their columns into `places`, the first column first among
+/// equal elements, a rank past the elements apart from NaN NaN at column 0:
+/// the ranks of the lane set's [`Top`](lane::Top), in one pass over the row
+/// that sets each element after the equal ones it meets.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn largest(row: &[f32], values: &mut [f32], places: &mut [u32]) {
+    let k = values.len();
+    if k == RANKED {
+        return self::largest_four(row, values, places);
+    }
+    let mut held = 0;
+    for (column, &value) in (0_u32..).zip(row) {
+        if value.is_nan() {
+            continue;
+        }
+        let mut at = held;
+        while at > 0 && value > values[at - 1] {
+            at -= 1;
+        }
+        if at < k {
+            // The element into its rank, each held rank after it one down
+            // and the last off the end where every rank is held: one swap a
+            // rank, no move of a run.
+            let (mut carried, mut carried_place) = (value, column);
+            for rank in at..=held.min(k - 1) {
+                mem::swap(&mut values[rank], &mut carried);
+                mem::swap(&mut places[rank], &mut carried_place);
+            }
+            held = (held + 1).min(k);
+        }
+    }
+    values[held..].fill(f32::NAN);
+    places[held..].fill(0);
+}
+
+/// The ranks [`largest`] answers for four of them, held in four values and
+/// four columns of the loop, not in the slices: an element at or under the
+/// last of four held ranks stays out in one compare, every other one finds
+/// its rank from the first down (the first rank it passes, as the walk up
+/// from the last finds it over ranks that never rise) and pushes the ranks
+/// after it one down.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn largest_four(row: &[f32], values: &mut [f32], places: &mut [u32]) {
+    let ([mut v0, mut v1, mut v2, mut v3], [mut p0, mut p1, mut p2, mut p3]) =
+        ([f32::NAN; RANKED], [0_u32; RANKED]);
+    let mut held = 0;
+    for (column, &value) in (0_u32..).zip(row) {
+        if value.is_nan() || (held == RANKED && value <= v3) {
+            continue;
+        }
+        if held == 0 || value > v0 {
+            (v3, p3, v2, p2, v1, p1) = (v2, p2, v1, p1, v0, p0);
+            (v0, p0) = (value, column);
+        } else if held == 1 || value > v1 {
+            (v3, p3, v2, p2) = (v2, p2, v1, p1);
+            (v1, p1) = (value, column);
+        } else if held == 2 || value > v2 {
+            (v3, p3) = (v2, p2);
+            (v2, p2) = (value, column);
+        } else {
+            (v3, p3) = (value, column);
+        }
+        held = (held + 1).min(RANKED);
+    }
+    values[..held].copy_from_slice(&[v0, v1, v2, v3][..held]);
+    places[..held].copy_from_slice(&[p0, p1, p2, p3][..held]);
+    values[held..].fill(f32::NAN);
+    places[held..].fill(0);
+}
+
+/// The ranks of a router [`largest_four`] holds in values of its loop: the
+/// experts a token of GPT-OSS takes.
+#[cfg(feature = "alloc")]
+const RANKED: usize = 4;
 
 /// The body of [`__expert_linear`], `GptOssExperts`' projection of one
 /// expert: [`scaled_product`] of `x` and the expert's MXFP4 weights, then
@@ -7431,6 +10829,225 @@ fn experts_activation_stationary_entry(
         ));
     }
     Status::Done
+}
+
+/// [`cache_rows`] of the keys and of the values of one step at once, where
+/// both tables share their extents and strides, both sources theirs, and
+/// the rows of one place of the last two axes take the place road of
+/// [`cache_rows`]: each index decoded once for both, each run of rows one
+/// offset for both, each row of the key before the row of the value of its
+/// place, the bytes both calls of [`cache_rows`] write; `None` for every
+/// other form.
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn cache_pair(
+    [(keys, key), (values, value)]: [(&Operand, &Operand); 2],
+    axis: usize,
+    index: &Operand,
+) -> Option<Status> {
+    let rank = keys.rank;
+    let alike = |a: &Operand, b: &Operand| {
+        a.rank == b.rank
+            && a.encoding == b.encoding
+            && self::same(&a.extents[..a.rank], &b.extents[..a.rank])
+            && self::same(&a.strides[..a.rank], &b.strides[..a.rank])
+    };
+    let served = rank >= 2
+        && axis + 2 == rank
+        && index.rank == 1
+        && alike(keys, values)
+        && alike(key, value)
+        && key.rank == rank
+        && keys.encoding == key.encoding
+        && keys.strides[rank - 1] == 1
+        && key.strides[rank - 1] == 1
+        && self::same_but(&key.extents[..rank], &keys.extents[..rank], axis)
+        && key.extents[axis] == index.extents[0]
+        && self::filled(&key.extents[..rank])
+        && !matches!(
+            keys.encoding,
+            Code::E2m1 | Code::I4 | Code::U4 | Code::Q4_0 | Code::Q8_0
+        );
+    if !served {
+        return None;
+    }
+    let (size, _) = element(keys.encoding);
+    let bytes = size * key.extents[rank - 1];
+    let extent = keys.extents[axis] as i64;
+    let count = index.extents[0];
+    let wrapped = |held: i64| if held < 0 { held + extent } else { held };
+    // `I64` positions one after the other read as a slice where they stand,
+    // checked once and read again a row; other positions decoded once into
+    // places held on the stack, more in a vector.
+    let lined = (index.encoding == Code::I64
+        && index.strides[0] == 1
+        && (index.base() as usize).is_multiple_of(8))
+    // SAFETY: the caller holds the positions, one after the other, on
+    // eight-byte bounds.
+    .then(|| unsafe {
+        slice::from_raw_parts(index.base().cast::<i64>(), count)
+    });
+    let (mut few, mut many) = ([0_isize; 8], Vec::new());
+    let places = match lined {
+        Some(_) => &mut few[..0],
+        None => held_run(&mut few, &mut many, count),
+    };
+    for at in 0..count {
+        let held = wrapped(match lined {
+            Some(positions) => positions[at],
+            // SAFETY: the caller holds the index operand.
+            None => unsafe {
+                decode_integer(
+                    index.encoding,
+                    index.base(),
+                    index.offset(&[at]),
+                )
+            },
+        });
+        if held < 0 || held >= extent {
+            return Some(Status::Index);
+        }
+        if let Some(place) = places.get_mut(at) {
+            *place = held as isize;
+        }
+    }
+    let place = |row: usize| match lined {
+        Some(positions) => wrapped(positions[row]) as isize,
+        None => places[row],
+    };
+    let step = size as isize;
+    let [into, from] =
+        [keys.strides[axis], key.strides[axis]].map(|stride| stride * step);
+    let mut outer = [0_usize; RANK];
+    loop {
+        let [to, at] =
+            [keys, key].map(|view| view.offset(&outer[..rank]) * step);
+        for row in 0..count {
+            let place = place(row);
+            let [from, to] = [at + row as isize * from, to + place * into];
+            // SAFETY: the caller holds the tables and the sources, each row
+            // of `bytes` bytes one after the other, apart from each other.
+            unsafe {
+                run_moved(
+                    key.base().offset(from),
+                    keys.base().offset(to),
+                    bytes,
+                );
+                run_moved(
+                    value.base().offset(from),
+                    values.base().offset(to),
+                    bytes,
+                );
+            }
+        }
+        if !advance(&mut outer[..axis], &key.extents[..axis]) {
+            return Some(Status::Done);
+        }
+    }
+}
+
+/// [`__put`] of `source` into `table` along `axis` for rows along a last axis
+/// past `axis`, one element after the other in both of one whole-byte
+/// encoding and of the extents of `table` off `axis`, through one index of
+/// one axis: each row of `source` one copy of its bytes into the row its
+/// index reaches, the rows in the order [`put_entry`] writes their elements;
+/// every other form through [`__put`].
+#[cfg(not(bootstrap))]
+#[cfg(feature = "alloc")]
+fn cache_rows(
+    table: Operand,
+    axis: usize,
+    index: Operand,
+    source: Operand,
+) -> Status {
+    let rank = table.rank;
+    let served = rank >= 2
+        && axis + 1 < rank
+        && index.rank == 1
+        && source.rank == rank
+        && table.encoding == source.encoding
+        && table.strides[rank - 1] == 1
+        && source.strides[rank - 1] == 1
+        && (0..rank)
+            .all(|d| d == axis || source.extents[d] == table.extents[d])
+        && source.count() > 0
+        && !matches!(
+            table.encoding,
+            Code::E2m1 | Code::I4 | Code::U4 | Code::Q4_0 | Code::Q8_0
+        );
+    if !served {
+        return __put(table, axis, index, source);
+    }
+    let (size, _) = element(table.encoding);
+    let bytes = size * source.extents[rank - 1];
+    if axis + 2 == rank && source.extents[axis] == index.extents[0] {
+        // The rows of one place of the last two axes: each index decoded
+        // once, every run of rows before them one regular step apart.
+        let extent = table.extents[axis] as i64;
+        // The places of a step of a decoder held on the stack, more in a
+        // vector.
+        let (mut few, mut many) = ([0_isize; 8], Vec::new());
+        let places = held_run(&mut few, &mut many, index.extents[0]);
+        for (at, place) in places.iter_mut().enumerate() {
+            // SAFETY: the caller holds the index operand.
+            let held = unsafe {
+                decode_integer(
+                    index.encoding,
+                    index.base(),
+                    index.offset(&[at]),
+                )
+            };
+            let held = if held < 0 { held + extent } else { held };
+            if held < 0 || held >= extent {
+                return Status::Index;
+            }
+            *place = held as isize;
+        }
+        let step = size as isize;
+        let [into, from] = [table.strides[axis], source.strides[axis]]
+            .map(|stride| stride * step);
+        let mut outer = [0_usize; RANK];
+        loop {
+            let [to, at] =
+                [table, source].map(|view| view.offset(&outer[..rank]) * step);
+            for (row, &place) in places.iter().enumerate() {
+                // SAFETY: the caller holds the table and the source, each
+                // row of `bytes` bytes one after the other, apart from each
+                // other.
+                unsafe {
+                    run_moved(
+                        source.base().offset(at + row as isize * from),
+                        table.base().offset(to + place * into),
+                        bytes,
+                    );
+                }
+            }
+            if !advance(&mut outer[..axis], &source.extents[..axis]) {
+                return Status::Done;
+            }
+        }
+    }
+    let mut position = [0_usize; RANK];
+    loop {
+        let at = &position[..rank];
+        // SAFETY: the caller holds the index operand.
+        let Some(target) = (unsafe { reach(&table, &index, at, axis) }) else {
+            return Status::Index;
+        };
+        let into = table.offset(&target[..rank]);
+        // SAFETY: the caller holds the table and the source, each row of
+        // `bytes` bytes one after the other, apart from each other.
+        unsafe {
+            run_moved(
+                source.base().offset(source.offset(at) * size as isize),
+                table.base().offset(into * size as isize),
+                bytes,
+            );
+        }
+        if !advance(&mut position[..rank - 1], &source.extents[..rank - 1]) {
+            return Status::Done;
+        }
+    }
 }
 
 /// The body of [`__put`]: each element of `source` into the element of
@@ -7766,7 +11383,7 @@ fn unary_lined<const OP: Unary>(x: &Operand, y: &Operand) -> Option<Mapped> {
     let last = y.rank.checked_sub(1)?;
     let served = y.strides[last] == 1
         && y.count() > 0
-        && __fits(*x, *y)
+        && self::fits(x, y)
         && (x.strides[last] == 1 || x.extents[last] == 1);
     Some(match (served, x.encoding, y.encoding) {
         (false, ..) => return None,
@@ -7847,6 +11464,9 @@ unsafe fn lanes<X: Element, Y: Element>(
     let last = y.rank - 1;
     let width = y.extents[last];
     let step = isize::from(x.extents[last] != 1);
+    // The bases as values of the loop, so no store of a run reads them
+    // again from the operands.
+    let [x_base, y_base] = [x, y].map(|view| view.base());
     let mut index = [0_usize; RANK];
     let mut at = [0_usize; RANK];
     loop {
@@ -7857,11 +11477,11 @@ unsafe fn lanes<X: Element, Y: Element>(
             let count = VECTOR.min(width - start);
             let first = x_first + start as isize * step;
             // SAFETY: the caller holds every element of X.
-            let held = unsafe { taken::<X>(x.base(), first, step, count) };
+            let held = unsafe { taken::<X>(x_base, first, step, count) };
             let answers = function(held);
             let to = y_first + start as isize;
             // SAFETY: the caller holds every element of Y for writing.
-            unsafe { Y::run(y.base(), to, &answers[..count]) };
+            unsafe { Y::store(y_base, to, answers, count) };
         }
         if !advance(&mut index[..last], &y.extents[..last]) {
             return Status::Done;

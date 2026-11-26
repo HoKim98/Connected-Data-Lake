@@ -133,6 +133,9 @@ pub(super) const MESSAGE_LENGTH: u16 = 144;
 /// begin.
 pub(super) const MESSAGE_HEAD: usize = 92;
 
+/// The offset of the MTU of a `struct ifreq` (`ifr_mtu`), an `int`.
+pub(super) const MTU_AT: usize = 16;
+
 /// The bytes of the name of an interface with its closing NUL (`IFNAMSIZ`).
 pub(super) const NAME: usize = 16;
 
@@ -187,6 +190,10 @@ pub(super) const ROUTE_PROTOCOL: c_int = 0;
 /// The request that sets the flags of an interface (`SIOCSIFFLAGS`,
 /// `_IOW('i', 16, struct ifreq)`).
 pub(super) const SET_FLAGS: c_ulong = 0x8020_6910;
+
+/// The request that sets the MTU of an interface (`SIOCSIFMTU`,
+/// `_IOW('i', 52, struct ifreq)`).
+pub(super) const SET_MTU: c_ulong = 0x8020_6934;
 
 /// The family of a kernel control socket (`PF_SYSTEM`).
 pub(super) const SYSTEM: c_int = 32;

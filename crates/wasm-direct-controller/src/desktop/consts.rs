@@ -22,6 +22,15 @@ pub(super) const BINARY: u8 = 0x2;
 /// The bytes one eDMA read of a capture pipeline takes at most.
 pub(super) const CHUNK: u64 = 1 << 16;
 
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+/// The kind of the message of a viewer that asks for the text of the
+/// clipboard of this machine, after the kinds of its input.
+pub(super) const CLIPBOARD_GET: u8 = 3;
+
+/// The kind of the message of a viewer that sets the clipboard of this
+/// machine to the UTF-8 text after it.
+pub(super) const CLIPBOARD_SET: u8 = 4;
+
 /// The standard output and the standard error of a capture pipeline,
 /// closed.
 pub(super) const CLOSED: &str = "";
@@ -30,11 +39,25 @@ pub(super) const CLOSED: &str = "";
 /// close frame with zero payload (RFC 6455 clause 5.5.1).
 pub(super) const CLOSING: [u8; 2] = [0x88, 0x00];
 
+/// The header that names the media type of an answer (RFC 9110 clause
+/// 8.3).
+pub(super) const CONTENT_TYPE: &str = "content-type";
+
+// 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
+/// The folder of the desktop in the home of its user, where a viewer drops
+/// its files.
+pub(super) const DESKTOP: &str = "Desktop";
+
 /// The environment value of the X display of the input of the viewers.
 pub(super) const DISPLAY_ENV: &str = "DISPLAY";
 
 /// The identifier of the X display of the input of the viewers.
 pub(super) const DISPLAY_ID: &str = "desktop-display";
+
+// 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+/// The route of the files a viewer drags out of the page onto the screen
+/// on the local HTTP owner.
+pub(super) const DROP: &str = "^/v1/desktop/drop$";
 
 /// The elements of a capture pipeline after its source: the frame rate of
 /// the capture, one JPEG picture per frame, and one part of a multipart
@@ -72,8 +95,17 @@ pub(super) const HEAD: &[u8] = b"\r\n\r\n";
 /// The bytes the head of one part of a multipart stream takes at most.
 pub(super) const HEAD_LIMIT: usize = 1 << 12;
 
+// 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
+// 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+/// The kind of the message of a viewer that turns the sound of the screen on
+/// for it, its next byte one, or off, zero.
+pub(super) const HEAR: u8 = 5;
+
 /// The identifier of the switch of the remote desktop.
 pub(super) const ID: &str = "desktop";
+
+/// The media type of an answer of a drop (RFC 8259 clause 11).
+pub(super) const JSON: &str = "application/json";
 
 /// The field of the head of one part that names the length of its body.
 pub(super) const LENGTH: &str = "Content-Length:";
@@ -98,6 +130,12 @@ pub(super) const QUIET: &str = "-q";
 /// The path of the remote desktop on the local HTTP owner.
 pub(super) const ROUTE: &str = "^/v1/desktop$";
 
+/// The milliseconds a capture pipeline that connected nothing within `START`
+/// takes at most to end by itself: the first plugin scan of GStreamer on a
+/// machine writes its registry at its end, two scans and their ssh within
+/// 65 s under TCG (DataPond-ARM, ground arm 720).
+pub(super) const SCAN: u32 = 90_000;
+
 /// The sink of a capture pipeline: the loopback listener of the owner, its
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
@@ -113,6 +151,39 @@ pub(super) const START: Duration = Duration::from_secs(30);
 /// The bytes of the status line that tell the upgrade of wasm-direct-http
 /// from any other answer, `HTTP/1.1 101`.
 pub(super) const STATUS: usize = 12;
+
+/// The first byte of a message of sound to a viewer, one Opus packet of 10 ms
+/// after it (RFC 6716), where each picture opens with the 0xFF of JPEG.
+pub(super) const SOUND: u8 = 2;
+
+/// The elements of a sound pipeline after its source: stereo samples of
+/// 48 kHz, one Opus packet of 10 ms each, and one part of a multipart stream
+/// per packet.
+pub(super) const SOUND_ENCODE: [&str; 15] = [
+    "!",
+    "audioconvert",
+    "!",
+    "audioresample",
+    "!",
+    "audio/x-raw,rate=48000,channels=2",
+    "!",
+    "opusenc",
+    "frame-size=10",
+    "bitrate=128000",
+    "audio-type=restricted-lowdelay",
+    "!",
+    "multipartmux",
+    "boundary=sound",
+    "!",
+];
+
+/// The packets of sound one viewer holds unsent at most; an older one leaves
+/// for each newer one past them, so a slow viewer hears the newest sound.
+pub(super) const SOUNDS: usize = 64;
+
+/// The opcode of a text frame of a WebSocket (RFC 6455, section 5.2), each
+/// answer of the clipboard to a viewer.
+pub(super) const TEXT: u8 = 0x1;
 
 /// The answer of the handshake by wasm-direct-http: 101 with the accept value
 /// RFC 6455 clause 1.3 gives for its key.
@@ -169,11 +240,126 @@ cfg_select! {
         /// The source of a capture pipeline: the screen of the X display
         /// of the environment, every frame read whole.
         pub(super) const SOURCE: [&str; 2] = ["ximagesrc", "use-damage=false"];
+
+        // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+        /// The targets of the text of the clipboard of the X display a set
+        /// of a viewer offers (ICCCM section 2.6.2, freedesktop.org text
+        /// types), both in UTF-8.
+        pub(super) const TARGETS: [&str; 2] =
+            ["UTF8_STRING", "text/plain;charset=utf-8"];
+
+        /// The targets a read of a viewer asks for in turn: those of
+        /// `TARGETS`, then the Latin-1 text of the X protocol.
+        pub(super) const TEXTS: [&str; 3] =
+            ["UTF8_STRING", "text/plain;charset=utf-8", "STRING"];
+
+        // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
+        /// The line of an active session in its file of systemd-logind.
+        pub(super) const ACTIVE: &str = "ACTIVE=1";
+
+        /// The head of the folder of the desktop in the file of the folders
+        /// of a user (xdg-user-dirs), its home written as `HOME_MARK`.
+        pub(super) const DESKTOP_DIR: &str = "XDG_DESKTOP_DIR=\"";
+
+        /// The file of the folders of a user under its home (xdg-user-dirs).
+        pub(super) const DIRS: &str = ".config/user-dirs.dirs";
+
+        /// The mark of the home in the file of the folders of a user.
+        pub(super) const HOME_MARK: &str = "$HOME";
+
+        /// The accounts of the machine (passwd(5)): name, password, user,
+        /// group, comment, home and shell, each line split by `:`.
+        pub(super) const PASSWD: &str = "/etc/passwd";
+
+        /// The separator of the fields of a line of `PASSWD`.
+        pub(super) const PASSWD_FIELD: char = ':';
+
+        /// The field of the home in a line of `PASSWD`.
+        pub(super) const PASSWD_HOME: usize = 5;
+
+        /// The separator of the segments of a path.
+        pub(super) const SEPARATOR: char = '/';
+
+        /// The sessions of systemd-logind, one file each, whose lines name
+        /// its user (`USER=`, `UID=`), its state (`ACTIVE=1`) and its X
+        /// display.
+        pub(super) const SESSIONS: &str = "/run/systemd/sessions";
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The sound server of the user of a session in the environment of
+        /// a sound pipeline: the native socket of PulseAudio, which
+        /// PipeWire serves alike, in the runtime folder of that user, its
+        /// number of `UID_SET` between this head and `PULSE_TAIL`.
+        pub(super) const PULSE_SET: &str = "PULSE_SERVER=unix:/run/user/";
+
+        /// The tail of the native socket of the sound server of a user.
+        pub(super) const PULSE_TAIL: &str = "/pulse/native";
+
+        /// The source of a sound pipeline: the monitor of the default sink
+        /// of the sound server, the sound the session plays.
+        pub(super) const SOUND_SOURCE: &[&str] =
+            &["pulsesrc", "device=@DEFAULT_MONITOR@"];
+
+        /// The head of the line of the number of the user of a session.
+        pub(super) const UID_SET: &str = "UID=";
+
+        /// The end of one URI of a `text/uri-list` (RFC 2483 clause 5).
+        pub(super) const URI_END: &str = "\r\n";
+
+        /// The head of the URI of a local file (RFC 8089 clause 2).
+        pub(super) const URI_FILE: &str = "file://";
+
+        /// The bytes of a path a URI keeps besides letters and digits: the
+        /// unreserved marks and the separator (RFC 3986 clauses 2.3, 3.3).
+        pub(super) const URI_KEEP: &[u8] = b"-._~/";
+
+        /// The head of the line of the user of a session.
+        pub(super) const USER_SET: &str = "USER=";
     }
     target_os = "macos" => {
+        /// The environment value of the home of the user of the controller.
+        pub(super) const HOME_ENV: &str = "HOME";
+
+        /// The identifier of the home of the user of the desktop, where the
+        /// controller runs as that user.
+        pub(super) const HOME_ID: &str = "desktop-home";
+
         /// The program of a capture pipeline, of the official GStreamer
         /// runtime.
         pub(super) const LAUNCH: &str = "/Library/Frameworks/GStreamer.framework/Versions/1.0/bin/gst-launch-1.0";
+
+        /// The separator of the segments of a path.
+        pub(super) const SEPARATOR: char = '/';
+
+        /// The source of a sound pipeline in its line: none, as the official
+        /// GStreamer runtime of macOS holds no source of the sound a session
+        /// plays (osxaudiosrc takes the input devices alone), and the head
+        /// of the line carries the source of the PCM of the tap.
+        pub(super) const SOUND_SOURCE: &[&str] = &[];
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The parse of the PCM of the tap in a sound pipeline ahead of its
+        /// rate: stereo 32-bit floats of the bytes of its loopback
+        /// connection.
+        pub(super) const TAP_PARSE: [&str; 6] = [
+            "!",
+            "rawaudioparse",
+            "use-sink-caps=false",
+            "format=pcm",
+            "pcm-format=f32le",
+            "num-channels=2",
+        ];
+
+        /// The prefix of the rate argument of the parse of the PCM of the
+        /// tap.
+        pub(super) const TAP_RATE: &str = "sample-rate=";
+
+        /// The source of the PCM of the tap in a sound pipeline ahead of its
+        /// port: the loopback connection the controller feeds.
+        pub(super) const TAP_SOURCE: [&str; 2] =
+            ["tcpclientsrc", "host=127.0.0.1"];
 
         /// The source of a capture pipeline: the main screen.
         pub(super) const SOURCE: [&str; 2] =
@@ -196,6 +382,24 @@ cfg_select! {
                 pub(super) const LAUNCH: &str = "C:\\Program Files\\gstreamer\\1.0\\msvc_x86_64\\bin\\gst-launch-1.0.exe";
             }
         }
+
+        /// The environment value of the profile of the user of the
+        /// controller.
+        pub(super) const HOME_ENV: &str = "USERPROFILE";
+
+        /// The identifier of the home of the user of the desktop, where the
+        /// controller runs as that user.
+        pub(super) const HOME_ID: &str = "desktop-home";
+
+        /// The separator of the segments of a path.
+        pub(super) const SEPARATOR: char = '\\';
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The source of a sound pipeline: the loopback of the default
+        /// render endpoint through WASAPI, the sound the session plays.
+        pub(super) const SOUND_SOURCE: &[&str] =
+            &["wasapi2src", "loopback=true", "low-latency=true"];
 
         /// The source of a capture pipeline: the main screen through
         /// Direct3D 11.

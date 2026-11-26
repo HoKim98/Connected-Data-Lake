@@ -94,7 +94,7 @@ pub use self::extend::Extend;
 pub use self::extmul::Extmul;
 pub use self::extract::Extract;
 pub use self::fold::Fold;
-pub use self::fused::Fused;
+pub use self::fused::{Coded, Fused, GatedRaised, Raised};
 pub use self::gather::Gather;
 pub use self::intrinsics::{
     Binary, F32x4, F32x16, F64x2, F64x8, I8x16, I16x8, I32x4, I32x16, I64x2,

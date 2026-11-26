@@ -32,6 +32,66 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the ticks of the cores in each state stand in the kernel alone;
+// sysctlbyname reaches no counter of them on macOS (`sysctl kern.cp_time`
+// answers unknown oid in Datas-iMac.local), no file holds them (`/proc`
+// stands absent), and wasm-direct-core offers no time work of the cores (its
+// builtins listed above). The process builtins reach them through a start of
+// `top -l 1` alone, 1.36 s for one sample in Datas-iMac.local, while the
+// percent the console reads needs two samples of one short interval.
+unsafe extern "C" {
+    /// The task port of this task, which mach_task_self of mach/mach_init.h
+    /// names.
+    pub(crate) static mach_task_self_: u32;
+
+    /// Answers a send right of the host port of this task (mach_host_self of
+    /// mach/mach_init.h).
+    pub(crate) unsafe fn mach_host_self() -> u32;
+
+    /// Fills `info` of `*count` integers with the statistics `flavor` of the
+    /// host `host` and answers zero, else a fault (host_statistics of
+    /// mach/host_info.h).
+    pub(crate) unsafe fn host_statistics(
+        host: u32,
+        flavor: c_int,
+        info: *mut u32,
+        count: *mut u32,
+    ) -> c_int;
+
+    /// Releases one user reference of the right `name` of the task `task`
+    /// (mach_port_deallocate of mach/mach_port.h).
+    pub(crate) unsafe fn mach_port_deallocate(task: u32, name: u32) -> c_int;
+}
+
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the bytes each network interface received and transmitted stand
+// in the kernel alone; no file holds them (`/proc` stands absent), and
+// wasm-direct-core offers no network interface work (its builtins listed
+// above; `socket` opens sockets alone). The process builtins reach them
+// through a start of `netstat -ib` alone, a start for each of the two samples
+// of one short interval the rate the console reads needs.
+unsafe extern "C" {
+    /// Answers in `*list` the list of the addresses of the interfaces the
+    /// call allocates, each `ifaddrs` with the `if_data` of the link of its
+    /// interface at `ifa_data` for an `AF_LINK` address, and answers zero,
+    /// else -1 (getifaddrs(3)).
+    pub(crate) unsafe fn getifaddrs(list: *mut *mut c_void) -> c_int;
+
+    /// Frees a list getifaddrs allocated (getifaddrs(3)).
+    pub(crate) unsafe fn freeifaddrs(list: *mut c_void);
+}
+
 // 교시: "내 Windows PC 에서 브라우저로 console 에 접속하면 로컬/원격의 모든
 // 등록된 디스크를 드라이브 문자 형태로 마운트할 수 있어야 한다." and "반드시
 // 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"

@@ -26,4 +26,5 @@ cfg_select! {
 mod os;
 // 교시: "내 Windows PC 에서 브라우저로 console 에 접속하면 로컬/원격의 모든
 // 등록된 디스크를 드라이브 문자 형태로 마운트할 수 있어야 한다."
+pub mod usage;
 pub mod volume;

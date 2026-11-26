@@ -26,6 +26,9 @@ macro_rules! impl_load {
             }
         }
     };
+    (@loadwide ($v:ty: $t:ty) $variant:ident $name:ident) => {
+        impl_load!(@load ($v: $t) $variant $name);
+    };
     (@$other:ident $types:tt $variant:ident $name:ident) => {};
 }
 

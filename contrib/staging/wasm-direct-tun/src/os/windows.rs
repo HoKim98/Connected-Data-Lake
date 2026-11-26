@@ -42,6 +42,51 @@ unsafe extern "system" {
     /// `ERROR_NOT_FOUND` while the interface holds no such address
     /// (GetUnicastIpAddressEntry).
     pub(crate) unsafe fn GetUnicastIpAddressEntry(row: *mut AddressRow) -> u32;
+
+    /// Fills `row` with the state of the IP interface of its `family` on the
+    /// interface of its `luid`, or answers a nonzero status on a failure
+    /// (GetIpInterfaceEntry).
+    pub(crate) unsafe fn GetIpInterfaceEntry(row: *mut InterfaceRow) -> u32;
+
+    /// Writes the settable values of `row`, its MTU among them, to the IP
+    /// interface of its `family` on the interface of its `luid`, or answers
+    /// a nonzero status on a failure (SetIpInterfaceEntry).
+    pub(crate) unsafe fn SetIpInterfaceEntry(row: *mut InterfaceRow) -> u32;
+}
+
+// Ground: the MTU of an interface of the TAP-Windows6 driver that Windows
+// routes by stands in its IP interface row (`NlMtu`), which only the IP
+// helper reads and writes; the driver answers the MTU it frames with
+// (`TAP_WIN_IOCTL_GET_MTU`) and takes none, and wasm-direct-core offers no
+// work that names an interface (the builtins named above).
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The row of the IP interface of one address family of an interface, laid
+/// out as `MIB_IPINTERFACE_ROW` of `netioapi.h`: 168 bytes.
+#[derive(Default)]
+#[repr(C)]
+pub(crate) struct InterfaceRow {
+    pub(crate) family: u16,
+    pub(crate) luid: u64,
+    pub(crate) index: u32,
+    pub(crate) reassembly: u32,
+    pub(crate) identifier: u64,
+    pub(crate) advertisement: [u32; 2],
+    pub(crate) switches: [u8; 9],
+    pub(crate) discovery: i32,
+    pub(crate) transmits: u32,
+    pub(crate) base_reachable: u32,
+    pub(crate) retransmit: u32,
+    pub(crate) path_timeout: u32,
+    pub(crate) link_local: i32,
+    pub(crate) link_local_timeout: u32,
+    pub(crate) zones: [u32; 16],
+    pub(crate) site_prefix: u32,
+    pub(crate) metric: u32,
+    pub(crate) mtu: u32,
+    pub(crate) supports: [u8; 4],
+    pub(crate) reachable: u32,
+    pub(crate) offload: [u8; 2],
+    pub(crate) default_routes: u8,
 }
 
 // Ground: the address the DHCP answers of the driver hand stands usable

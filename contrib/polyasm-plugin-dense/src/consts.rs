@@ -119,6 +119,19 @@ pub(crate) const FETCH: usize = 2 << 10;
 /// The elements of one row whose exponentials the row road of softmax holds
 /// between its sum and its quotients, past which it raises each twice.
 pub(crate) const HELD: usize = 4096;
+/// The elements of one row whose exponentials the row road of softmax holds
+/// in a buffer of their own, so a short row clears no buffer of [`HELD`].
+pub(crate) const SOFT: usize = 256;
+/// The fewest words of a tensor whose storage a dropped tensor keeps for the
+/// next tensor of the set, so a call reuses the pages of the last one.
+#[cfg(feature = "alloc")]
+pub(crate) const SPARED: usize = 4 << 10;
+/// The most words of a kept storage.
+#[cfg(feature = "alloc")]
+pub(crate) const SPARED_MOST: usize = 2 << 20;
+/// The storages kept at once.
+#[cfg(feature = "alloc")]
+pub(crate) const SPARES: usize = 4;
 /// A binary32 power below which the exponential of the math set answers
 /// zero (its floor lies near -103.97).
 pub(crate) const UNDER: f32 = -128.0;

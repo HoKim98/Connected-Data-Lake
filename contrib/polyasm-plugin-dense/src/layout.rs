@@ -10,11 +10,118 @@
 
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
+#[cfg(feature = "alloc")]
+use core::{
+    mem::{self, ManuallyDrop},
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
+#[cfg(feature = "alloc")]
+use crate::consts::{SPARED, SPARED_MOST, SPARES};
 use crate::{
     Operand,
     consts::{Code, RANK},
 };
+
+/// The storages dropped tensors keep for the next tensors of the set: each
+/// slot null or one storage whose first word holds its capacity.
+#[cfg(feature = "alloc")]
+static SPARE: [AtomicPtr<u64>; SPARES] =
+    [const { AtomicPtr::new(ptr::null_mut()) }; SPARES];
+
+/// Words of a road of the set kept for its next call when dropped, as the
+/// storage of a [`Tensor`] is kept: the pages of one call serve the next.
+#[cfg(feature = "alloc")]
+pub(crate) struct Scratch {
+    words: Vec<u64>,
+}
+
+#[cfg(feature = "alloc")]
+impl Scratch {
+    /// A scratch of `length` words, a kept storage where one stands, its
+    /// words written by its road before any read.
+    #[expect(
+        clippy::uninit_vec,
+        reason = "every road writes each word of its scratch it reads, as \
+                  the operators write their freshly allocated outputs"
+    )]
+    pub(crate) fn new(length: usize) -> Self {
+        let words = self::spare(length).unwrap_or_else(|| {
+            let mut words = Vec::with_capacity(length);
+            // SAFETY: the capacity holds `length` words of a plain `Copy`
+            // type; the road writes each word it reads first.
+            unsafe { words.set_len(length) };
+            words
+        });
+        Self { words }
+    }
+
+    /// The first word of the scratch.
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut u64 {
+        self.words.as_mut_ptr()
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self::keep(mem::take(&mut self.words));
+    }
+}
+
+/// A kept storage of at least `length` words as `length` words, taken out
+/// of its slot, if one stands.
+#[cfg(feature = "alloc")]
+fn spare(length: usize) -> Option<Vec<u64>> {
+    for slot in &SPARE {
+        let at = slot.swap(ptr::null_mut(), Ordering::Acquire);
+        if at.is_null() {
+            continue;
+        }
+        // SAFETY: a kept storage holds its capacity in its first word.
+        let capacity = unsafe { at.read() } as usize;
+        // SAFETY: the storage is a vector of `capacity` words this slot
+        // alone held.
+        let mut words = unsafe { Vec::from_raw_parts(at, 0, capacity) };
+        if capacity < length {
+            self::keep(words);
+            continue;
+        }
+        // SAFETY: the capacity holds `length` words of a plain `Copy` type;
+        // the operator writes each element before any read of it.
+        unsafe { words.set_len(length) };
+        return Some(words);
+    }
+    None
+}
+
+/// Keeps the storage `words` of a dropped tensor in a free slot where its
+/// capacity lies within [`SPARED`] and [`SPARED_MOST`] words, else frees it.
+#[cfg(feature = "alloc")]
+fn keep(words: Vec<u64>) {
+    let capacity = words.capacity();
+    if !(SPARED..=SPARED_MOST).contains(&capacity) {
+        return;
+    }
+    let mut words = ManuallyDrop::new(words);
+    let at = words.as_mut_ptr();
+    // SAFETY: the capacity holds its first word.
+    unsafe { at.write(capacity as u64) };
+    for slot in &SPARE {
+        let kept = slot.compare_exchange(
+            ptr::null_mut(),
+            at,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+        if kept.is_ok() {
+            return;
+        }
+    }
+    // SAFETY: no slot took the storage, which this call alone holds.
+    drop(unsafe { Vec::from_raw_parts(at, 0, capacity) });
+}
 
 impl Code {
     /// The bytes one block of this encoding spans.
@@ -426,6 +533,14 @@ pub struct Tensor {
     extents: [usize; RANK],
 }
 
+/// The storage of a dropped tensor kept for the next tensor ([`keep`]).
+#[cfg(feature = "alloc")]
+impl Drop for Tensor {
+    fn drop(&mut self) {
+        self::keep(mem::take(&mut self.words));
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl Tensor {
     /// The words a tensor of `count` elements in `encoding` spans.
@@ -470,11 +585,18 @@ impl Tensor {
         let rank = extents.len().min(RANK);
         let count: usize = held[..rank].iter().product();
         let length = Self::words(encoding, count);
-        let mut words = Vec::with_capacity(length);
-        // SAFETY: the capacity holds `length` words of a plain `Copy` type;
-        // the operator writes each element before any read of it, as the
-        // reference's freshly allocated output.
-        unsafe { words.set_len(length) };
+        let kept = (SPARED..=SPARED_MOST)
+            .contains(&length)
+            .then(|| self::spare(length))
+            .flatten();
+        let words = kept.unwrap_or_else(|| {
+            let mut words = Vec::with_capacity(length);
+            // SAFETY: the capacity holds `length` words of a plain `Copy`
+            // type; the operator writes each element before any read of it,
+            // as the reference's freshly allocated output.
+            unsafe { words.set_len(length) };
+            words
+        });
         Self {
             words,
             encoding,

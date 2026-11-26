@@ -1,6 +1,6 @@
 //! The external items of Windows that the controller must use.
 
-#[cfg(any(feature = "tray", feature = "update"))]
+#[cfg(any(feature = "desktop", feature = "tray", feature = "update"))]
 use core::ffi::c_void;
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -416,6 +416,39 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the IPv4 routes of the machine and the alias of each interface
+// stand in the kernel alone; no file and no registry value holds the live
+// table, and wasm-direct-core offers no routing work (its builtins listed
+// above; `socket` opens sockets alone). The process builtins reach the table
+// through a start of `route print` alone, a start for each read of the
+// Routing view, which answers text of the console language of the machine.
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    /// Writes the table of the IPv4 routes, its count in its first `u32`
+    /// and rows of 56 bytes after it, into the `size` bytes at `table`, or
+    /// answers `ERROR_INSUFFICIENT_BUFFER` with the bytes it needs in `size`
+    /// (GetIpForwardTable of iphlpapi.h).
+    pub(crate) unsafe fn GetIpForwardTable(
+        table: *mut u8,
+        size: *mut u32,
+        order: i32,
+    ) -> u32;
+
+    /// Answers in `*table` a `MIB_IF_TABLE2` the call allocates, its count
+    /// in its first `u32` and its rows of 1,352 bytes from byte 8, and
+    /// answers zero, else a fault (GetIfTable2 of netioapi.h).
+    pub(crate) unsafe fn GetIfTable2(table: *mut *mut u8) -> u32;
+
+    /// Frees a table GetIfTable2 allocated (FreeMibTable of netioapi.h).
+    pub(crate) unsafe fn FreeMibTable(table: *mut u8);
+}
+
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각
 // 가능하게 한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern
 // import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core
@@ -527,6 +560,149 @@ cfg_select! {
             /// Moves the cursor to the point `x`, `y` of the screen, or
             /// answers zero (SetCursorPos).
             pub(crate) unsafe fn SetCursorPos(x: i32, y: i32) -> i32;
+        }
+    }
+    _ => {}
+}
+
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로" and "반드시
+// 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"
+// 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이
+// 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서
+// 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the clipboard of the desktop of the signed-in user is an object of
+// its window station, which takes and gives its text only through
+// OpenClipboard, GetClipboardData, EmptyClipboard, SetClipboardData and
+// CloseClipboard over a global memory block (GlobalAlloc, GlobalLock,
+// GlobalUnlock, GlobalSize, GlobalFree); no file, socket or pipe holds it.
+// wasm-direct-core offers no work that reaches a window station: its builtins
+// are clock, epipe, fs, fs_stream, pipe, process, process_pipe, socket,
+// socket_stream, stdio, tests and time, and the names OpenClipboard,
+// GetClipboardData and SetClipboardData answer zero lines in its sources; a
+// start of PowerShell Get-Clipboard through its process work at each read of
+// a viewer, every 650 ms, would cost a process of hundreds of milliseconds
+// each time. Each call returns once the window station answers, so it holds
+// the runtime thread for no wait.
+cfg_select! {
+    feature = "desktop" => {
+        /// The format of the text of the clipboard in UTF-16 with its NUL
+        /// (CF_UNICODETEXT).
+        pub(crate) const CF_UNICODETEXT: u32 = 13;
+
+        /// A global memory block the clipboard can own (GMEM_MOVEABLE).
+        pub(crate) const GMEM_MOVEABLE: u32 = 0x0002;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            /// Allocates a global memory block of `bytes` bytes with the
+            /// flags `flags`, or answers null (GlobalAlloc).
+            pub(crate) unsafe fn GlobalAlloc(
+                flags: u32,
+                bytes: usize,
+            ) -> *mut c_void;
+
+            /// Frees the global memory block `memory` and answers null
+            /// (GlobalFree).
+            pub(crate) unsafe fn GlobalFree(memory: *mut c_void)
+            -> *mut c_void;
+
+            /// Locks the global memory block `memory` and answers its first
+            /// byte, or null (GlobalLock).
+            pub(crate) unsafe fn GlobalLock(memory: *mut c_void)
+            -> *mut c_void;
+
+            /// Answers the bytes of the global memory block `memory`, or zero
+            /// (GlobalSize).
+            pub(crate) unsafe fn GlobalSize(memory: *mut c_void) -> usize;
+
+            /// Unlocks the global memory block `memory` (GlobalUnlock).
+            pub(crate) unsafe fn GlobalUnlock(memory: *mut c_void) -> i32;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            /// Closes the clipboard (CloseClipboard).
+            pub(crate) unsafe fn CloseClipboard() -> i32;
+
+            /// Empties the clipboard the calling thread opened
+            /// (EmptyClipboard).
+            pub(crate) unsafe fn EmptyClipboard() -> i32;
+
+            /// Answers the global memory block of the format `format` of the
+            /// clipboard, or null (GetClipboardData).
+            pub(crate) unsafe fn GetClipboardData(format: u32) -> *mut c_void;
+
+            /// Opens the clipboard for the window `owner`, the calling task
+            /// for null, or answers zero while another task holds it
+            /// (OpenClipboard).
+            pub(crate) unsafe fn OpenClipboard(owner: *mut c_void) -> i32;
+
+            /// Hands the global memory block `memory` to the clipboard as its
+            /// format `format`, or answers null (SetClipboardData).
+            pub(crate) unsafe fn SetClipboardData(
+                format: u32,
+                memory: *mut c_void,
+            ) -> *mut c_void;
+        }
+    }
+    _ => {}
+}
+
+// 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며" and "반드시
+// 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"
+// 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이
+// 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서
+// 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the folder of the desktop of the signed-in user is a known folder
+// of the shell, which the user or OneDrive moves out of the profile (such as
+// %USERPROFILE%\OneDrive\Desktop) through the shell folders of the registry;
+// only SHGetKnownFolderPath answers where it stands, in a string the task
+// allocator owns (CoTaskMemFree). wasm-direct-core offers no work that reads
+// the registry or the shell: its builtins are clock, epipe, fs, fs_stream,
+// pipe, process, process_pipe, socket, socket_stream, stdio, tests and time,
+// and the names SHGetKnownFolderPath, RegQueryValueEx and FOLDERID answer
+// zero lines in its sources. The call reads the shell folders of the user
+// once for each viewer that joins.
+cfg_select! {
+    feature = "desktop" => {
+        /// An identifier of the shell (GUID).
+        #[repr(C)]
+        pub(crate) struct Guid {
+            pub(crate) data1: u32,
+            pub(crate) data2: u16,
+            pub(crate) data3: u16,
+            pub(crate) data4: [u8; 8],
+        }
+
+        /// The known folder of the desktop of the user (FOLDERID_Desktop,
+        /// B4BFCC3A-DB2C-424C-B029-7FE99A87C641).
+        pub(crate) const FOLDERID_DESKTOP: Guid = Guid {
+            data1: 0xB4BF_CC3A,
+            data2: 0xDB2C,
+            data3: 0x424C,
+            data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
+        };
+
+        #[link(name = "ole32")]
+        unsafe extern "system" {
+            /// Frees the memory `memory` of the task allocator
+            /// (CoTaskMemFree).
+            pub(crate) unsafe fn CoTaskMemFree(memory: *mut c_void);
+        }
+
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            /// Writes the path of the known folder `id` of the calling user
+            /// into `path`, a string of the task allocator in UTF-16 with its
+            /// NUL, and answers zero (SHGetKnownFolderPath).
+            pub(crate) unsafe fn SHGetKnownFolderPath(
+                id: *const Guid,
+                flags: u32,
+                token: *mut c_void,
+                path: *mut *mut u16,
+            ) -> i32;
         }
     }
     _ => {}

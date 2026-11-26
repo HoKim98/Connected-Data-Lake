@@ -2472,6 +2472,379 @@ fn test_machine_native_vector_pointed() {
     assert_eq!(machine.memory()[3072..3088], truths);
 }
 
+#[test]
+fn test_machine_native_vector_writers() {
+    // The native code of the LLVM frontend spells the exponential, the BF16
+    // widening and narrowings and the E2M1 and E4M3 widenings of the vector
+    // set over the addresses the Rust ABI of PolyASM passes, the bits their
+    // bodies answer: the exponential below 87 and past it, NaN and the
+    // infinities, and the bodies, which trap, never run.
+    use ::polyasm_plugin_vector::{
+        Coded, GatedRaised, Load, Map, Name, Narrow, Raised, Zip,
+    };
+    let [to, a, b] = [0, 1, 2].map(|k| self::at(k, Type::I32));
+    let names = [
+        "f32x16_exp",
+        "f32x16_widen_bf16",
+        "f32x16_narrow_bf16",
+        "u16x32_widen_e2m1",
+        "f32x16_widen_e4m3",
+        "f32x16_narrow_bf16_pairs",
+        "i32x16_evens",
+        "i32x16_odds",
+        "f32x16_round_bf16",
+    ];
+    let records = names.map(|name| {
+        let parameters = match name {
+            "f32x16_narrow_bf16_pairs" | "i32x16_evens" | "i32x16_odds" => {
+                vec![to, a, b]
+            }
+            _ => vec![to, a],
+        };
+        let mut record =
+            self::record(parameters, Vec::new(), vec![Instruction::Trap]);
+        record.extension = Some(self::identity("vector", name));
+        record
+    });
+    let near: [f32; 16] = ::core::array::from_fn(|k| {
+        (f32::from(u8::try_from(k).unwrap_or(0)) - 8.0) * 5.3
+    });
+    let far = [
+        100.0,
+        -100.0,
+        88.0,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        -0.0,
+        1e-30,
+        86.9,
+        -86.9,
+        87.0,
+        -103.0,
+        104.5,
+        3.0,
+        -7.0,
+    ];
+    let halves: [u16; 16] = ::core::array::from_fn(|k| {
+        u16::try_from(k).unwrap_or(0).wrapping_mul(0x1357)
+    });
+    let codes: [u8; 16] = ::core::array::from_fn(|k| {
+        u8::try_from(k).unwrap_or(0).wrapping_mul(17)
+    });
+    let floats = |v: [f32; 16]| v.into_iter().flat_map(f32::to_le_bytes);
+    let words = |v: &[u16]| v.iter().flat_map(|it| it.to_le_bytes()).collect();
+    let run: [u16; 32] = ::core::array::from_fn(|k| {
+        0x3c00 + u16::try_from(k * 0x123 % 0x800).unwrap_or(0)
+    });
+    let mut bytes: Vec<u8> = floats(near).chain(floats(far)).collect();
+    bytes.extend(halves.iter().flat_map(|it| it.to_le_bytes()));
+    bytes.extend(codes);
+    bytes.extend(run.iter().flat_map(|it| it.to_le_bytes()));
+    // A zero and subnormal values of both signs, no NaN.
+    let tiny: [f32; 16] = ::core::array::from_fn(|k| {
+        let bits = u32::try_from(k).unwrap_or(0).wrapping_mul(0x0007_9b35);
+        f32::from_bits((bits % 0x0080_0000) | (u32::from(k % 2 == 1) << 31))
+    });
+    bytes.extend(floats(tiny));
+    // BF16 gates and up projections of bits across their whole range, then
+    // NaN, the infinities, subnormal and large values among them.
+    let mut gate: [u16; 64] = ::core::array::from_fn(|k| {
+        let bits = u32::try_from(k).unwrap_or(0).wrapping_mul(0x9e37_79b9);
+        u16::try_from(bits >> 16).unwrap_or(0)
+    });
+    gate[3..9]
+        .copy_from_slice(&[0x7fc1, 0x7f80, 0xff80, 0x0001, 0x42c0, 0xc2c0]);
+    let up: [u16; 64] = ::core::array::from_fn(|k| {
+        let bits = u32::try_from(k).unwrap_or(0).wrapping_mul(0x85eb_ca6b);
+        u16::try_from(bits >> 16).unwrap_or(0)
+    });
+    bytes.extend(gate.iter().chain(&up).flat_map(|it| it.to_le_bytes()));
+    let mut records = records.to_vec();
+    let mut load =
+        self::record(vec![to, a], vec![Type::F32; 16], vec![Instruction::Trap]);
+    load.extension = Some(self::identity("vector", "f32x16_load_bf16"));
+    let lanes = (2..18).map(|k| self::at(k, Type::F32));
+    let parameters = [to, a].into_iter().chain(lanes).collect();
+    let mut store =
+        self::record(parameters, Vec::new(), vec![Instruction::Trap]);
+    store.extension = Some(self::identity("vector", "f32x16_store_bf16"));
+    let sums = (0..16).map(|k| self::at(k, Type::F32));
+    let slices = (16..20).map(|k| self::at(k, Type::I32));
+    let mut dot = self::record(
+        sums.chain(slices).collect(),
+        vec![Type::F32; 16],
+        vec![Instruction::Trap],
+    );
+    dot.extension = Some(self::identity("vector", "f32x16_dot_bf16_e2m1_add"));
+    let slices = (0..4).map(|k| self::at(k, Type::I32));
+    let mut raise =
+        self::record(slices.collect(), Vec::new(), vec![Instruction::Trap]);
+    raise.extension = Some(self::identity("vector", "bf16x64_silu_raise"));
+    let slices = (0..8).map(|k| self::at(k, Type::I32));
+    let mut passed =
+        self::record(slices.collect(), Vec::new(), vec![Instruction::Trap]);
+    passed.extension = Some(self::identity("vector", "bf16x64_silu_gated"));
+    records.extend([load, store, dot, raise, passed]);
+    let mut program = self::program(records);
+    program.data = vec![Data { at: 1024, bytes }];
+    let mut machine = HostMachine::try_from(&program).unwrap();
+    let mut machines: [&mut dyn Machine; 1] = [&mut machine];
+    let compile = Compile {
+        program: &program,
+        guard: &(),
+        placement: &(),
+        machines: &mut machines,
+    };
+    LlvmFrontend.target(&(), compile).unwrap();
+    let exp = |x| Map::<{ Name::F32x16Exp }>::map(x);
+    let narrow = |x| Map::<{ Name::F32x16NarrowBf16 }>::map(x);
+    let parts = |deinterleave: fn([i32; 16], [i32; 16]) -> [i32; 16]| {
+        let [a, b] =
+            [near, far].map(|v| v.map(|it| it.to_bits().cast_signed()));
+        deinterleave(a, b)
+            .into_iter()
+            .flat_map(i32::to_le_bytes)
+            .collect()
+    };
+    let round = |x| Map::<{ Name::F32x16RoundBf16 }>::map(x);
+    let cases: [(u32, Vec<u32>, Vec<u8>); 15] = [
+        (0, vec![1024], floats(exp(near)).collect()),
+        (0, vec![1088], floats(exp(far)).collect()),
+        (
+            1,
+            vec![1152],
+            floats(Map::<{ Name::F32x16WidenBf16 }>::map(halves)).collect(),
+        ),
+        (2, vec![1088], words(&narrow(far))),
+        (2, vec![1024], words(&narrow(near))),
+        (2, vec![1264], words(&narrow(tiny))),
+        (8, vec![1024], floats(round(near)).collect()),
+        (8, vec![1264], floats(round(tiny)).collect()),
+        (
+            5,
+            vec![1264, 1024],
+            words(&Narrow::<{ Name::F32x16NarrowBf16Pairs }>::narrow(
+                tiny, near,
+            )),
+        ),
+        (
+            3,
+            vec![1184],
+            words(&Map::<{ Name::U16x32WidenE2m1 }>::map(codes)),
+        ),
+        (
+            4,
+            vec![1184],
+            floats(Map::<{ Name::F32x16WidenE4m3 }>::map(codes)).collect(),
+        ),
+        (
+            5,
+            vec![1024, 1088],
+            words(&Narrow::<{ Name::F32x16NarrowBf16Pairs }>::narrow(
+                near, far,
+            )),
+        ),
+        (
+            6,
+            vec![1024, 1088],
+            parts(Zip::<{ Name::I32x16Evens }>::zip),
+        ),
+        (7, vec![1024, 1088], parts(Zip::<{ Name::I32x16Odds }>::zip)),
+        (
+            8,
+            vec![1088],
+            floats(Map::<{ Name::F32x16RoundBf16 }>::map(far)).collect(),
+        ),
+    ];
+    for (record, from, expected) in cases {
+        let arguments: Vec<_> =
+            once(3072).chain(from).map(Value::I32).collect();
+        machine.enter(record, &arguments, &mut []).unwrap();
+        let end = 3072 + expected.len();
+        let name = names[usize::try_from(record).unwrap_or(0)];
+        assert_eq!(machine.memory()[3072..end], expected, "{name}");
+    }
+    // The BF16 load and store of a slice reach its first elements alone.
+    for n in [0_usize, 5, 16] {
+        let count = Value::I32(u32::try_from(n).unwrap_or(0));
+        let mut lanes = [self::f32(0.0); 16];
+        machine
+            .enter(9, &[Value::I32(1152), count], &mut lanes)
+            .unwrap();
+        let wide = Load::<{ Name::F32x16LoadBf16 }>::load(&halves[..n]);
+        assert_eq!(lanes, wide.map(self::f32), "load {n}");
+        let arguments: Vec<_> = [Value::I32(3104), count]
+            .into_iter()
+            .chain(far.map(self::f32))
+            .collect();
+        machine.memory()[3104..3136].fill(0xa5);
+        machine.enter(10, &arguments, &mut []).unwrap();
+        let mut expected = vec![0xa5_u8; 32];
+        expected[..2 * n].copy_from_slice(&words(&narrow(far))[..2 * n]);
+        assert_eq!(machine.memory()[3104..3136], expected, "store {n}");
+    }
+    // The pair dot of a BF16 run and E2M1 codes reads the first elements of
+    // each slice alone, on a processor of the BF16 pair dot.
+    let dots = ::std::arch::is_x86_feature_detected!("avx512bf16");
+    let cases = [(32_usize, 16_usize), (7, 5), (0, 16)];
+    for (n, m) in cases.into_iter().filter(|_| dots) {
+        let [n32, m32] =
+            [n, m].map(|it| Value::I32(u32::try_from(it).unwrap_or(0)));
+        let arguments: Vec<_> = near
+            .map(self::f32)
+            .into_iter()
+            .chain([Value::I32(1200), n32, Value::I32(1184), m32])
+            .collect();
+        let mut lanes = [self::f32(0.0); 16];
+        machine.enter(11, &arguments, &mut lanes).unwrap();
+        let expected = Coded::<{ Name::F32x16DotBf16E2m1Add }>::coded(
+            near,
+            &run[..n],
+            &codes[..m],
+        );
+        assert_eq!(lanes, expected.map(self::f32), "dot {n} {m}");
+    }
+    // The two passes of the gated SiLU of up to 64 BF16 elements, the
+    // exponentials into 3200 first, write the first elements alone, the bits
+    // of their bodies.
+    for n in [0_usize, 5, 16, 37, 64] {
+        let count = Value::I32(u32::try_from(n).unwrap_or(0));
+        let raise = [Value::I32(3200), count, Value::I32(1328), count];
+        machine.memory()[3200..3456].fill(0xa5);
+        machine.enter(12, &raise, &mut []).unwrap();
+        let mut raised = [f32::from_bits(0xa5a5_a5a5); 64];
+        Raised::<{ Name::Bf16x64SiluRaise }>::raised(
+            &mut raised[..n],
+            &gate[..n],
+        );
+        let bytes: Vec<u8> =
+            raised.iter().flat_map(|it| it.to_le_bytes()).collect();
+        assert_eq!(machine.memory()[3200..3456], bytes, "raise {n}");
+        let passes = [
+            Value::I32(3072),
+            count,
+            Value::I32(1328),
+            count,
+            Value::I32(3200),
+            count,
+            Value::I32(1456),
+            count,
+        ];
+        machine.memory()[3072..3200].fill(0xa5);
+        machine.enter(13, &passes, &mut []).unwrap();
+        let mut expected = [0xa5a5_u16; 64];
+        GatedRaised::<{ Name::Bf16x64SiluGated }>::gated_raised(
+            &mut expected[..n],
+            &gate[..n],
+            &raised[..n],
+            &up[..n],
+        );
+        assert_eq!(machine.memory()[3072..3200], words(&expected), "gated {n}");
+    }
+    // The same passes over more elements than one step of 64 lanes, the
+    // gates at 4096 (NaN, the infinities, a subnormal value and 96 in both
+    // signs in the first step and the last), the up projections at 4608, the
+    // exponentials into 5632 and `y` at 5120: the whole steps and the last
+    // one masked, the bits of their bodies.
+    let spread =
+        |k: u32, by: u32| u16::try_from(k.wrapping_mul(by) >> 16).unwrap_or(0);
+    let mut gates: Vec<u16> =
+        (0..256).map(|k| spread(k, 0x9e37_79b9)).collect();
+    let ups: Vec<u16> = (0..256).map(|k| spread(k, 0x85eb_ca6b)).collect();
+    let odd = [0x7fc1, 0x7f80, 0xff80, 0x0001, 0x42c0, 0xc2c0];
+    gates[3..9].copy_from_slice(&odd);
+    gates[195..201].copy_from_slice(&odd);
+    let data: Vec<u8> = gates
+        .iter()
+        .chain(&ups)
+        .flat_map(|it| it.to_le_bytes())
+        .collect();
+    machine.memory()[4096..5120].copy_from_slice(&data);
+    for n in [65_usize, 100, 128, 200, 256] {
+        let count = Value::I32(u32::try_from(n).unwrap_or(0));
+        let raise = [Value::I32(5632), count, Value::I32(4096), count];
+        machine.memory()[5632..6656].fill(0xa5);
+        machine.enter(12, &raise, &mut []).unwrap();
+        let mut raised = [f32::from_bits(0xa5a5_a5a5); 256];
+        Raised::<{ Name::Bf16x64SiluRaise }>::raised(
+            &mut raised[..n],
+            &gates[..n],
+        );
+        let bytes: Vec<u8> =
+            raised.iter().flat_map(|it| it.to_le_bytes()).collect();
+        assert_eq!(machine.memory()[5632..6656], bytes, "raise {n}");
+        let passes = [
+            Value::I32(5120),
+            count,
+            Value::I32(4096),
+            count,
+            Value::I32(5632),
+            count,
+            Value::I32(4608),
+            count,
+        ];
+        machine.memory()[5120..5632].fill(0xa5);
+        machine.enter(13, &passes, &mut []).unwrap();
+        let mut expected = [0xa5a5_u16; 256];
+        GatedRaised::<{ Name::Bf16x64SiluGated }>::gated_raised(
+            &mut expected[..n],
+            &gates[..n],
+            &raised[..n],
+            &ups[..n],
+        );
+        assert_eq!(machine.memory()[5120..5632], words(&expected), "gated {n}");
+    }
+    // Every BF16 gate value, 256 at a time, under up projections of bits
+    // across their whole range: the bits of the bodies of both passes.
+    for first in (0..=u16::MAX).step_by(256) {
+        let gates: [u16; 256] = ::core::array::from_fn(|k| {
+            first.wrapping_add(u16::try_from(k).unwrap_or(0))
+        });
+        let ups: [u16; 256] =
+            ::core::array::from_fn(|k| gates[k].wrapping_mul(0x9e37) ^ 0x3c00);
+        let data: Vec<u8> = gates
+            .iter()
+            .chain(&ups)
+            .flat_map(|it| it.to_le_bytes())
+            .collect();
+        machine.memory()[4096..5120].copy_from_slice(&data);
+        let count = Value::I32(256);
+        let raise = [Value::I32(5632), count, Value::I32(4096), count];
+        machine.enter(12, &raise, &mut []).unwrap();
+        let mut raised = [0.0_f32; 256];
+        Raised::<{ Name::Bf16x64SiluRaise }>::raised(&mut raised[..], &gates);
+        let bytes: Vec<u8> =
+            raised.iter().flat_map(|it| it.to_le_bytes()).collect();
+        assert_eq!(machine.memory()[5632..6656], bytes, "raise {first:#06x}");
+        let passes = [
+            Value::I32(5120),
+            count,
+            Value::I32(4096),
+            count,
+            Value::I32(5632),
+            count,
+            Value::I32(4608),
+            count,
+        ];
+        machine.memory()[5120..5632].fill(0xa5);
+        machine.enter(13, &passes, &mut []).unwrap();
+        let mut expected = [0_u16; 256];
+        GatedRaised::<{ Name::Bf16x64SiluGated }>::gated_raised(
+            &mut expected[..],
+            &gates,
+            &raised,
+            &ups,
+        );
+        assert_eq!(
+            machine.memory()[5120..5632],
+            words(&expected),
+            "gates from {first:#06x}"
+        );
+    }
+}
+
 /// Answers the values each operation of `ops` writes over the two
 /// parameters `arguments`, in order.
 fn binaries(

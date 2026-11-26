@@ -22,7 +22,17 @@ use wasm_direct_core::{fs::File, path::PathBuf};
 #[cfg(windows)]
 use wasm_direct_installer::deployment::Deployment;
 
-use self::consts::{LOG, NAME, REMOVED, SILENT, UPDATE, USER, USER_ENV};
+#[cfg(windows)]
+use wasm_direct_core::{
+    builtins, fs::FileType, futures::TryStreamExt, tracing::warn,
+};
+
+#[cfg(windows)]
+use self::consts::{DIGITS, RELEASE};
+use self::consts::{
+    LOG, NAME, REMOVED, SILENT, TEMPORARY, TEMPORARY_ENV, UPDATE, USER,
+    USER_ENV,
+};
 
 // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
 // 한다." and "GUI 도 없다." and "모든 환경변수와 CLI 인자는 Clap 을 통해서
@@ -34,8 +44,9 @@ async fn main() -> Result<()> {
     let update = Arg::new(UPDATE).long(UPDATE).action(ArgAction::SetTrue);
     let removed = Arg::new(REMOVED).long(REMOVED).action(ArgAction::SetTrue);
     let user = Arg::new(USER).long(USER).env(USER_ENV).required(true);
+    let temporary = Arg::new(TEMPORARY).long(TEMPORARY).env(TEMPORARY_ENV);
     let command = Command::new(NAME).arg(silent).arg(log).arg(update);
-    let command = command.arg(removed).arg(user);
+    let command = command.arg(removed).arg(user).arg(temporary);
     let matches = command.get_matches();
     cfg_select! {
         windows => {
@@ -51,6 +62,17 @@ async fn main() -> Result<()> {
                 Ok(deployment) => deployment.install(user).await,
                 Err(error) => Err(error),
             };
+            // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
+            // 로그 파일밖에 없어야 한다." The releases a controller outside
+            // its package left in the temporary directory of the account
+            // leave once the package stands.
+            if let (Ok(()), Some(directory)) =
+                (&installed, matches.get_one::<String>(TEMPORARY))
+            {
+                if let Err(error) = clear(directory).await {
+                    warn!("failed to clear the earlier releases: {error}");
+                }
+            }
             if let (Err(error), Some(log)) =
                 (&installed, matches.get_one::<String>(LOG))
             {
@@ -67,4 +89,30 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+// 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그 파일밖에
+// 없어야 한다."
+/// Removes from the temporary directory `directory` of the account each
+/// release a controller outside its package started there, the files named
+/// after the SHA-256 of their executable behind `RELEASE`; a removal that
+/// fails writes one warning line and the next install removes it again.
+#[cfg(windows)]
+async fn clear(directory: &str) -> Result<()> {
+    let directory = PathBuf::try_new(directory)?;
+    let entries = builtins::fs_stream::listdir(&directory).await?;
+    let entries: alloc::vec::Vec<_> = entries.try_collect().await?;
+    let releases = entries
+        .iter()
+        .filter(|entry| matches!(entry.ty(), FileType::File))
+        .filter_map(|entry| entry.name().ok()?.to_str().ok())
+        .filter(|name| name.len() == RELEASE.len() + DIGITS)
+        .filter(|name| name.starts_with(RELEASE));
+    for name in releases {
+        let path = directory.join(name);
+        if let Err(error) = builtins::fs::unlink(&path).await {
+            warn!("failed to remove the release {name}: {error}");
+        }
+    }
+    Ok(())
 }

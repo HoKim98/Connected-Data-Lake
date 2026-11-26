@@ -56,6 +56,14 @@ pub(crate) const BULK: u64 = 2048;
 /// second.
 pub(crate) const HELD: [u64; 2] = [32_768, 1_048_576];
 
+/// The BFloat16 elements of a step of 64 lanes of the native spelling, as
+/// the element of LLVM and the suffix of its masked loads and stores.
+pub(crate) const HALVES: (&str, &str) = ("i16", "v64i16");
+
+/// The binary32 elements of a step of 64 lanes of the native spelling, as
+/// the element of LLVM and the suffix of its masked loads and stores.
+pub(crate) const SINGLES: (&str, &str) = ("float", "v64f32");
+
 /// The name of the function a run enters.
 pub(crate) const ENTRY: &str = "main";
 

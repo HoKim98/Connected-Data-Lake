@@ -27,6 +27,9 @@ pub(super) const INET: u16 = 2;
 /// (`sin_addr` of its `struct sockaddr_in`).
 pub(super) const IP_AT: usize = 20;
 
+/// The offset of the MTU of a `struct ifreq` (`ifr_mtu`), an `int`.
+pub(super) const MTU_AT: usize = 16;
+
 /// The flags of the interface a tunnel attaches to: a layer 3 interface
 /// whose every packet stands alone, with zero bytes of packet information
 /// ahead of it (`IFF_TUN | IFF_NO_PI`).
@@ -52,6 +55,9 @@ pub(super) const SET_FLAGS: Request = 0x8914;
 /// The request that attaches a descriptor of the device to an interface
 /// (`TUNSETIFF`, `_IOW('T', 202, int)`).
 pub(super) const SET_INTERFACE: Request = 0x4004_54CA;
+
+/// The request that sets the MTU of an interface (`SIOCSIFMTU`).
+pub(super) const SET_MTU: Request = 0x8922;
 
 /// The request that sets the IPv4 netmask of an interface
 /// (`SIOCSIFNETMASK`).

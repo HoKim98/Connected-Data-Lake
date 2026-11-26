@@ -28,7 +28,6 @@
         <key>PATH</key><string>/Library/Frameworks/GStreamer.framework/Versions/1.0/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>DYLD_FALLBACK_LIBRARY_PATH</key><string>/Library/Application Support/Data Pond/lib:/Library/Frameworks/GStreamer.framework/Versions/1.0/lib:/usr/lib</string>
         <key>GST_PLUGIN_SYSTEM_PATH_1_0</key><string>/Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0</string>
-        <key>GST_REGISTRY_DISABLE</key><string>yes</string>
         <key>GST_REGISTRY_UPDATE</key><string>no</string>
         <key>GST_REGISTRY_FORK</key><string>no</string>
         <key>GST_DEBUG_NO_COLOR</key><string>1</string>

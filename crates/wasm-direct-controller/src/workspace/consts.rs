@@ -9,6 +9,14 @@ pub(super) const ANSWER: i32 = 1;
 /// account (RFC 9110 clause 11.6.2).
 pub(super) const AUTHORIZATION: &str = "authorization";
 
+/// The route of the dashboards of the console on the local HTTP owner.
+pub(super) const BOARDS: &str = "^/v1/dashboards$";
+
+/// The answer of the dashboards before their first state: JSON `null`, so a
+/// controller of a fresh install answers 200 and the console starts from its
+/// first template.
+pub(super) const NO_BOARDS: &[u8] = b"null";
+
 /// The header that names the media type of an answer (RFC 9110 clause
 /// 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";
@@ -43,12 +51,29 @@ pub(super) const OK: u16 = 200;
 /// The port of HTTPS (RFC 9110 clause 4.2.2).
 pub(super) const PORT: u16 = 443;
 
+/// The notices of the console the owner keeps at most, the newest of them.
+pub(super) const NOTICE_LIMIT: usize = 256;
+
+/// The route of the notices of the console on the local HTTP owner: the
+/// list and the new notice, and the read mark at `/read`.
+pub(super) const NOTICES: &str = "^/v1/notifications(/read)?$";
+
 /// The method of the notice of a change to another controller.
 pub(super) const POST: &str = "POST";
 
 /// The requests the pipe of the workspace owner holds at once (the worker
 /// pipe of wasm-direct-core `thread::pool` holds 64 signals).
 pub(super) const QUEUE: i32 = 64;
+
+/// The bytes of one record of the console the owner keeps at most.
+pub(super) const RECORD_BYTES: usize = 16_384;
+
+/// The records of the console the owner keeps at most.
+pub(super) const RECORD_LIMIT: usize = 4_096;
+
+/// The route of the records of the console on the local HTTP owner, each at
+/// the key of its query.
+pub(super) const RECORDS: &str = "^/v1/records$";
 
 /// The host of the relay of the console.
 pub(super) const RELAY: &str = "relay.mobilex.kr";

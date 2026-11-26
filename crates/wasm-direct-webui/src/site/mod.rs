@@ -12,8 +12,8 @@ use wasm_direct_http::{
 use wasm_direct_static::directory::Directory;
 
 use crate::consts::{
-    AGENT, BROWSER, CONTENT_TYPE, INDEX, JOIN, MARKS, MOZILLA, SCRIPT, SHELL,
-    TEXT, TOKEN,
+    AGENT, BROWSER, CONTENT_TYPE, INDEX, JOIN, MARKS, MOZILLA, SCRIPT,
+    SEPARATOR, SHELL, TEXT, TOKEN, VIEWS,
 };
 
 // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
@@ -33,17 +33,20 @@ struct Invitation {
 // 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH
 // 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로
 // 마운트해 서빙해야 한다. 코드에선 이들 파일에 대한 하드코딩을 금지한다."
-/// The site of a deployment: `/` answers the page of the console, or the
-/// installation script of the releases where the deployment names zero page,
-/// and every other path answers the file it names in the asset volume.
+/// The site of a deployment: `/` and each path of a view of the page answer
+/// the page of the console, or `/` alone answers the installation script of
+/// the releases where the deployment names zero page, and every other path
+/// answers the file it names in the asset volume.
 pub struct Site {
     directory: Directory,
     index: String,
+    views: &'static [&'static str],
 }
 
 impl Site {
-    /// Serves the asset volume `assets.root` with `assets.document` at `/`,
-    /// or `assets.installation` where `assets.document` stands empty.
+    /// Serves the asset volume `assets.root` with `assets.document` at `/`
+    /// and at each path of `VIEWS`, or `assets.installation` at `/` where
+    /// `assets.document` stands empty.
     pub fn new(assets: Assets) -> Result<Self> {
         let Assets {
             document,
@@ -51,22 +54,31 @@ impl Site {
             root,
             ..
         } = assets;
-        let index = if document.is_empty() {
-            installation
+        let (index, views) = if document.is_empty() {
+            (installation, [].as_slice())
         } else {
-            document
+            (document, VIEWS.as_slice())
         };
         let directory = Directory::new(PathBuf::try_new(root)?);
-        Ok(Self { directory, index })
+        Ok(Self {
+            directory,
+            index,
+            views,
+        })
     }
 
     // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은
     // 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
     /// Answers `handle` through `Directory::send` of wasm-direct-static with
-    /// the page or the installation script at `/` and with the file of the
-    /// request path everywhere else.
+    /// the page or the installation script at `/`, with the page at each path
+    /// whose first segment names a view, and with the file of the request
+    /// path everywhere else.
     pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
+        let view = handle.path().split(SEPARATOR).nth(1);
         let path = match handle.path() {
+            _ if view.is_some_and(|view| self.views.contains(&view)) => {
+                self.index.clone()
+            }
             INDEX => match Self::join(&handle) {
                 Some(script) => {
                     let mut response = handle.ok().await?;

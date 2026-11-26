@@ -3,6 +3,7 @@
 mod consts;
 
 use alloc::{string::String, vec::Vec};
+use core::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::{provider::Provider, user::User};
@@ -34,6 +35,12 @@ pub struct Settings {
     /// sign-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<User>,
+    // 교시: "대시보드어디갔냐고" and "여기서 대시보드는 콘솔의 것과 그대로
+    // 연동"
+    /// The dashboards of the console, the state its last edit left; the file
+    /// leaves them out until the first edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dashboards: Option<Dashboards>,
     // 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선
     // 레이아웃으로, CLI 에선 status code 와 메세지로."
     /// The go.mobilex.kr link of the direct invitation link of the mint, made
@@ -58,6 +65,63 @@ pub struct Settings {
     /// leaves them out until the first registration.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// The options of the network of the account the operator chose on the
+    /// console; the file leaves them out until the first choice, and the
+    /// VPN owner takes its defaults until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vpn: Option<VpnOptions>,
+}
+
+// 교시: "대시보드어디갔냐고"
+/// The dashboards of the console: the revision of its last edit, the default
+/// page, the pages of the left menu in order and every page.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboards {
+    revision: u64,
+    default: String,
+    menu: Vec<String>,
+    pages: Vec<Page>,
+}
+
+/// A page of the dashboards: its address, its name and its widgets.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    id: String,
+    name: String,
+    widgets: Vec<Widget>,
+}
+
+/// A widget of a page of the dashboards: its address, its kind, its title
+/// and its place on the grid.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Widget {
+    id: String,
+    kind: String,
+    title: String,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
+
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The options of the network of the account: the seconds between the
+/// keepalives of each pair, zero for none, the MTU of its interface in bytes
+/// and the addresses of the peers whose pairs take an extra preshared key.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnOptions {
+    /// The seconds between the keepalives of each pair, zero for none.
+    pub keepalive: u16,
+    /// The MTU of the interface in bytes.
+    pub mtu: u32,
+    /// The addresses of the peers whose pairs take an extra preshared key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preshared: Vec<Ipv4Addr>,
 }
 
 impl Default for Settings {
@@ -65,10 +129,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             account: None,
+            dashboards: None,
             go: None,
             log_files: LOG_FILES,
             mint: None,
             providers: Vec::new(),
+            vpn: None,
         }
     }
 }

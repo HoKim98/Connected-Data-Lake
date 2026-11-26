@@ -1,5 +1,13 @@
 //! The names of the answers of the release downloads.
 
+/// The header that opens an answer to the pages of every origin (Fetch
+/// Standard clause 3.2.3).
+pub(super) const ACCESS_CONTROL_ALLOW_ORIGIN: &str =
+    "access-control-allow-origin";
+
+/// The value of `ACCESS_CONTROL_ALLOW_ORIGIN` that names every origin.
+pub(super) const ANY: &str = "*";
+
 /// The suffix of the name of a blob of the release store.
 pub(super) const BLOB: &str = ".blob";
 

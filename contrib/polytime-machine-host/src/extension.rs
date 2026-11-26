@@ -43,10 +43,12 @@ impl Function {
     /// Answers the function `extension` names, where the host machine
     /// accelerates its set and the function: the math set past its fused
     /// product and sum and its scale, the ChaCha rounds and the CRC-32 of the
-    /// cipher set, the matrix set, the slice functions, the exponential and
-    /// the BF16 narrowing of sixteen binary32 lanes of the vector set and the
-    /// copies, the fill, the comparison and the searches of the memory set
-    /// run their fallbacks, joining every caller.
+    /// cipher set, the matrix set, the slice functions of the vector set and
+    /// the copies, the fill, the comparison and the searches of the memory
+    /// set run their fallbacks, joining every caller; the BF16 narrowing of
+    /// one and of two vectors in turn, the exponential of sixteen lanes, the
+    /// BF16 of 32 E2M1 codes and the binary32 of sixteen E4M3 codes the
+    /// frontend writes as vectors of LLVM.
     pub(crate) fn of(extension: &Extension) -> Option<Self> {
         use cipher::Name::{
             ChachaDoubleRound as ChachaDouble, ChachaQuarterRound as Chacha,
@@ -54,17 +56,16 @@ impl Function {
         };
         use math::Name::{FmaF32, FmaF64, LdexpF32, LdexpF64};
         use vector::Name::{
-            F32x16Exp, F32x16NarrowBf16, GatherSumU32, GatherU32, MapF32Abs,
-            MapF32Ceil, MapF32Floor, MapF32Nearest, MapF32Neg, MapF32Sqrt,
-            MapF32Trunc, MapF64Abs, MapF64Ceil, MapF64Floor, MapF64Nearest,
-            MapF64Neg, MapF64Sqrt, MapF64Trunc, ReduceF32AddExact,
-            ReduceF32Copysign, ReduceF32DivExact, ReduceF32Max, ReduceF32Min,
-            ReduceF32MulExact, ReduceF32SubExact, ReduceF64AddExact,
-            ReduceF64Copysign, ReduceF64DivExact, ReduceF64Max, ReduceF64Min,
-            ReduceF64MulExact, ReduceF64SubExact, ZipF32Add, ZipF32Copysign,
-            ZipF32Div, ZipF32Max, ZipF32Min, ZipF32Mul, ZipF32Sub, ZipF64Add,
-            ZipF64Copysign, ZipF64Div, ZipF64Max, ZipF64Min, ZipF64Mul,
-            ZipF64Sub,
+            GatherSumU32, GatherU32, MapF32Abs, MapF32Ceil, MapF32Floor,
+            MapF32Nearest, MapF32Neg, MapF32Sqrt, MapF32Trunc, MapF64Abs,
+            MapF64Ceil, MapF64Floor, MapF64Nearest, MapF64Neg, MapF64Sqrt,
+            MapF64Trunc, ReduceF32AddExact, ReduceF32Copysign,
+            ReduceF32DivExact, ReduceF32Max, ReduceF32Min, ReduceF32MulExact,
+            ReduceF32SubExact, ReduceF64AddExact, ReduceF64Copysign,
+            ReduceF64DivExact, ReduceF64Max, ReduceF64Min, ReduceF64MulExact,
+            ReduceF64SubExact, ZipF32Add, ZipF32Copysign, ZipF32Div, ZipF32Max,
+            ZipF32Min, ZipF32Mul, ZipF32Sub, ZipF64Add, ZipF64Copysign,
+            ZipF64Div, ZipF64Max, ZipF64Min, ZipF64Mul, ZipF64Sub,
         };
         let Extension { namespace, name } = extension;
         match namespace.as_str() {
@@ -133,8 +134,7 @@ impl Function {
                             | ReduceF64Copysign
                     );
                     let gathers = matches!(it, GatherU32 | GatherSumU32);
-                    let lanes = matches!(it, F32x16Exp | F32x16NarrowBf16);
-                    !maps && !folds && !gathers && !lanes
+                    !maps && !folds && !gathers
                 })
                 .map(Self::Vector),
             memory::consts::NAMESPACE => {
@@ -471,11 +471,22 @@ vector! {
     F32x16Sub = f32x16_sub: run2 as (vector::F32x16) Zip::zip;
     F32x16Div = f32x16_div: run2 as (vector::F32x16) Zip::zip;
     F32x16Abs = f32x16_abs: run1 as (vector::F32x16) Map::map;
+    F32x16NarrowBf16 = f32x16_narrow_bf16: run1 as (vector::F32x16) Map::map;
+    F32x16WidenBf16 = f32x16_widen_bf16: run1 as (vector::U16x16) Map::map;
+    F32x16Exp = f32x16_exp: run1 as (vector::F32x16) Map::map;
+    U16x32WidenE2m1 = u16x32_widen_e2m1: run1 as (vector::U8x16) Map::map;
+    F32x16NarrowBf16Pairs = f32x16_narrow_bf16_pairs: run2 as (vector::F32x16) Narrow::narrow;
+    F32x16WidenE4m3 = f32x16_widen_e4m3: run1 as (vector::U8x16) Map::map;
+    F32x16RoundBf16 = f32x16_round_bf16: run1 as (vector::F32x16) Map::map;
+    I32x16Evens = i32x16_evens: run2 as (vector::I32x16) Zip::zip;
+    I32x16Odds = i32x16_odds: run2 as (vector::I32x16) Zip::zip;
     F32x16Lt = f32x16_lt: run2 as (vector::F32x16) Compare::compare;
     F32x16Ne = f32x16_ne: run2 as (vector::F32x16) Compare::compare;
     F32x16Bitselect = f32x16_bitselect: run3 as (vector::F32x16) Bitselect::bitselect;
     F32x16LoadPartial = f32x16_load_partial: loaded as ([f32]) Load::load;
     F32x16StorePartial = f32x16_store_partial: stored as ([f32]) Store::store;
+    F32x16LoadBf16 = f32x16_load_bf16: loaded as ([u16]) Load::load;
+    F32x16StoreBf16 = f32x16_store_bf16: stored as ([u16]) Store::store;
     F64x8LoadPartial = f64x8_load_partial: loaded as ([f64]) Load::load;
     F64x8StorePartial = f64x8_store_partial: stored as ([f64]) Store::store;
     I32x16LoadPartial = i32x16_load_partial: loaded as ([i32]) Load::load;

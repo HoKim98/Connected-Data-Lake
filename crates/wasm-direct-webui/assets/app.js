@@ -781,40 +781,226 @@ async function bridgeRead(path,method="GET",body) {
   return value;
 }
 let bridgeBoards;
+// The account of the sign-in of this page in the form of the controller
+// (`User`): the user and the provider of an account session, else the
+// claims of the identity token; none without a sign-in.
+function bridgeSignedIn() {
+  const signed=tokens?.user ?? (tokens?.id_token?claims(tokens.id_token):undefined);
+  const issuer=signed?.issuer ?? signed?.iss ?? tokens?.provider?.issuer;
+  if(!signed?.sub || !issuer)return undefined;
+  return {sub:signed.sub,issuer,email:signed.email ?? null,name:signed.name ?? null,username:signed.username ?? signed.preferred_username ?? null};
+}
+// 교시: "대시보드어디갔냐고" An edit of the dashboards applies the fields the
+// action names alone, the way the original controller applies it
+// (contrib-trash/wasm-direct-controller/src/workspace/dashboards.rs), on a
+// copy of the state with the next revision.
+function bridgeBoardsEdit(state,edit) {
+  const next=structuredClone(state),page=next.pages.find(row=>row.id===edit.id);
+  if(edit.operation==="create") {
+    const previous=next.pages.find(row=>row.id===edit.page?.id);
+    if(previous && JSON.stringify(previous)!==JSON.stringify(edit.page))throw new Error("The dashboard address is already in use.");
+    if(!previous)next.pages.push(edit.page);
+    if(edit.pin && !next.menu.includes(edit.page.id))next.menu.push(edit.page.id);
+    if(!next.default)next.default=edit.page.id;
+  } else if(edit.operation==="remove") {
+    next.pages=next.pages.filter(row=>row.id!==edit.id);
+    next.menu=next.menu.filter(id=>id!==edit.id);
+    if(next.default===edit.id)next.default=next.pages[0]?.id || "";
+  } else {
+    if(!page)throw new Error("The dashboard is missing.");
+    if(edit.operation==="layout")page.widgets=edit.widgets;
+    else if(edit.operation==="rename")page.name=edit.name;
+    else if(edit.operation==="pin"){if(!edit.pinned)next.menu=next.menu.filter(id=>id!==edit.id);else if(!next.menu.includes(edit.id))next.menu.push(edit.id);}
+    else if(edit.operation==="default")next.default=edit.id;
+    else if(edit.operation==="position") {
+      if(edit.before===edit.id)throw new Error("Check where the menu entry moves.");
+      next.menu=next.menu.filter(id=>id!==edit.id);
+      const at=edit.before==null?next.menu.length:next.menu.indexOf(edit.before);
+      if(at<0)throw new Error("The dashboard is missing.");
+      next.menu.splice(at,0,edit.id);
+    }
+    else throw new Error("The dashboard edit is unknown.");
+  }
+  next.revision=state.revision+1;
+  return next;
+}
+// The folder of this machine a file of another machine lands in before its drop.
+const bridgeDragFolder="/tmp/data-pond-drag";
+// 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
+// The state of the network of each controller (GET /v1/vpn/state, release
+// 496 on), read beside the workspace at most every 30 s; an earlier
+// controller answers 404 and shows no network.
+const bridgeVpn={states:new Map(),read:0,pending:new Set()};
+// The address of a controller in the network of the account, as its
+// controller makes it of its identity (vpn/mod.rs address).
+function vpnAddress(id) {
+  const low=Number(BigInt(`0x${id.replace(/-/g,"")}`)&0xffffffffn),bits=(0x64400000|low%4194302+1)>>>0;
+  return [bits>>>24,bits>>>16&255,bits>>>8&255,bits&255].join(".");
+}
+function vpnDetails(state,ids) {
+  const byAddress=new Map(ids.map(id=>[vpnAddress(id),id]));
+  return {protocol:state.protocol,address:state.address,port:state.port,mtu:state.mtu,keepalive:state.keepalive,
+    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,presharedKey:peer.presharedKey}))};
+}
+function vpnRoute(id) {
+  return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
+}
+function bridgeVpnRead(document) {
+  if(Date.now()-bridgeVpn.read<30000)return;
+  bridgeVpn.read=Date.now();
+  // One read stands for each controller at once, so a controller that answers late gathers no reads.
+  for(const id of Object.keys(document.controllers || {})) {
+    if(bridgeVpn.pending.has(id))continue;
+    bridgeVpn.pending.add(id);
+    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,state),()=>bridgeVpn.states.delete(id)).finally(()=>bridgeVpn.pending.delete(id));
+  }
+}
 function bridgeDisks(id,document) {
-  return (document?.controllers?.[id]?.telemetry?.disks || []).filter(disk=>disk.mountPoint).map(disk=>({...disk}));
+  // The operations the original controller names on each root (copy,
+  // compress and extract), carried by the bridge of the files.
+  return (document?.controllers?.[id]?.telemetry?.disks || []).filter(disk=>disk.mountPoint).map(disk=>({...disk,operations:["copy","compress","extract"]}));
 }
 async function bridge(url,method,body) {
   if(!backendBase || !url.startsWith(backendBase+"/"))return;
   const path=url.slice(backendBase.length).split("?")[0];
-  if(path==="/v1/status")return {...await bridgeRead("/v1/info"),capabilities:[],subsystems:["desktop","filesystem","inventory"]};
+  if(path==="/v1/status") {
+    const info=await bridgeRead("/v1/info");
+    // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A Linux
+    // controller drops the files a viewer drags out of the page on its screen
+    // (POST /v1/desktop/drop, release 500 on); elsewhere they leave as
+    // downloads of the export.
+    return {...info,capabilities:[],subsystems:["desktop","filesystem","inventory","routing","vpn"],nativeFileDrag:info.platform==="linux"};
+  }
+  // The files dragged out of the page land on the screen of this machine
+  // (POST /v1/desktop/drop), those of another machine first copied into its
+  // temporary folder through the peers.
+  if(path==="/v1/files/drag" && method==="POST") {
+    const location=catalogLocations(body.controller).find(value=>value.id===body.location);
+    const root=location?.mountPoint || "",separator=root.includes("\\")?"\\":"/";
+    let paths=body.paths.map(name=>!name?root:root.endsWith(separator)?root+name:root+separator+name);
+    if(body.controller!==localId) {
+      const prefix=`/v1/peers/${encodeURIComponent(body.controller)}`,copied=[];
+      await fetch(`${backendBase}/v1/files/change?op=mkdir&path=${encodeURIComponent(bridgeDragFolder)}`,{method:"POST"});
+      for(const source of paths) {
+        const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(source)}`);
+        if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+        const target=`${bridgeDragFolder}/${source.split(/[\\/]/).filter(Boolean).at(-1)}`;
+        const written=await fetch(`${backendBase}/v1/files/change?op=write&path=${encodeURIComponent(target)}`,{method:"POST",body:await response.arrayBuffer()});
+        if(!written.ok)throw new Error(`The request failed (${written.status}).`);
+        copied.push(target);
+      }
+      paths=copied;
+    }
+    return bridgeRead("/v1/desktop/drop","POST",{paths,x:body.x,y:body.y});
+  }
   // Today's screen arrives as JPEG frames of the whole workspace.
   if(path==="/v1/desktop" && method==="GET" || path==="/v1/remote" && body?.operation==="desktop")
     return {enabled:true,encoders:[{codec:"jpeg",encoder:"auto"}],monitors:[{id:"all",name:"Screen",x:0,y:0,width:1920,height:1080,primary:true}]};
   if(path==="/v1/workspace") {
     const [document,user]=await Promise.all([bridgeRead("/v1/workspace"),bridgeRead("/v1/account").catch(()=>undefined)]);
+    // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
+    // without an account, a fresh install among them, stands outside the
+    // workspace of the relay, so the page takes it from its own identity and
+    // telemetry.
+    if(localId && !document.controllers?.[localId]) {
+      const [info,telemetry]=await Promise.all([bridgeRead("/v1/info"),bridgeRead("/v1/telemetry").catch(()=>undefined)]);
+      document.controllers={...document.controllers,[localId]:{info,lastSeen:Date.now(),stopped:false,telemetry,snapshot:null}};
+    }
     // The original reads lastSeen and sampledAt in seconds; today's API writes milliseconds.
     for(const row of Object.values(document.controllers || {})) {
       if(row.lastSeen)row.lastSeen=Math.floor(row.lastSeen/1000);
       if(row.telemetry?.sampledAt)row.telemetry.sampledAt=Math.floor(row.telemetry.sampledAt/1000);
       // Each disk of today's telemetry is one resource of the original.
       row.snapshot ??= {revision:0,capturedAt:0};
+      if(row.snapshot.capturedAt)row.snapshot.capturedAt=Math.floor(row.snapshot.capturedAt/1000);
       row.snapshot.resources=Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
-        name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes}}]));
+        name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}]));
+      // The network of the account of each controller is one network resource of the original.
+      const state=bridgeVpn.states.get(row.info.id);
+      if(state?.address) {
+        const id=`${row.info.id}-vpn`;
+        row.snapshot.resources[id]={id,uuid:id,kind:"network",name:"VPN",group:"Local network",machine:row.info.machine,
+          details:{linkUp:true,addresses:[`${state.address}/10`],vpn:vpnDetails(state,Object.keys(document.controllers))}};
+      }
     }
-    return {document,user,profile:{}};
+    bridgeVpnRead(document);
+    // A controller without an account answers the user of the sign-in of
+    // this page, so the page goes on to register that account with it
+    // (POST /v1/login).
+    // A page without a sign-in beside a controller without an account (a
+    // fresh install) takes this machine itself as its user, so the
+    // dashboard of this machine shows in place of the installation.
+    const info=document.controllers?.[localId]?.info;
+    const local=info?{sub:localId,issuer:"local",email:null,name:info.name,username:info.name}:undefined;
+    return {document,user:user ?? bridgeSignedIn() ?? local,profile:{}};
   }
-  if(path==="/v1/notifications")return method==="GET"?{entries:[],total:0,readThrough:0,unread:0,previousPage:null}:body;
-  if(path==="/v1/notifications/read")return {readThrough:0};
+  // The controller keeps the notices from release 484 on; an earlier one
+  // answers 404, and the page keeps its notices for itself.
+  if(path==="/v1/notifications" || path==="/v1/notifications/read") {
+    const response=await fetch(url,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+    if(response.ok)return response.json();
+    if(path.endsWith("/read"))return {readThrough:0};
+    return method==="GET"?{entries:[],total:0,readThrough:0,unread:0,previousPage:null}:body;
+  }
   if(path==="/v1/dashboards") {
+    // The controller keeps the state of the dashboards from release 485 on;
+    // before its first state, or on an earlier release, the first template
+    // stands as the original initial() makes it.
     bridgeBoards ??= fetch("/assets/dashboard-templates.json").then(response=>response.json())
       .then(templates=>({state:{revision:0,default:"overview",menu:[],pages:[{...templates[0],id:"overview"}]},templates}));
     const boards=await bridgeBoards;
-    if(method==="PUT")boards.state=body;
+    const kept=await fetch(url).then(response=>response.ok?response.json():undefined,()=>undefined);
+    if(Array.isArray(kept?.pages) && Array.isArray(kept?.menu) && kept.revision>=boards.state.revision)boards.state=kept;
+    // An edit (PATCH) or a whole state (PUT) goes to the controller as the
+    // state it keeps; a controller that holds none, a fresh install among
+    // them, takes the one this page holds, so its next read answers it.
+    const state=method==="PATCH"?bridgeBoardsEdit(boards.state,body):method==="PUT"?body:!Array.isArray(kept?.pages)?boards.state:undefined;
+    if(state) {
+      const response=await fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(state)});
+      if(!response.ok && method!=="GET")throw new Error(`Saving the dashboards failed (${response.status}).`);
+      boards.state=state;
+    }
     return boards;
   }
   if(path==="/v1/profile")return body;
-  if(path==="/v1/login")return {};
+  // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다." A
+  // local controller without the account of this sign-in, a fresh install
+  // among them, takes it at POST /v1/account: the claims of the sign-in
+  // beside its access token.
+  if(path==="/v1/login") {
+    const identity=bridgeSignedIn();
+    if(method==="POST" && identity && tokens?.access_token) {
+      const kept=await bridgeRead("/v1/account").catch(()=>null);
+      if(kept?.sub!==identity.sub || kept?.issuer!==identity.issuer)await bridgeRead("/v1/account","POST",{...identity,access_token:tokens.access_token}).catch(error=>console.warn("Account registration",error));
+    }
+    return {};
+  }
+  // The status of one controller of the account, from today's workspace.
+  const status=path.match(/^\/v1\/catalog\/controllers\/([^/]+)\/status$/);
+  if(status) {
+    const row=(await bridgeRead("/v1/workspace")).controllers?.[decodeURIComponent(status[1])];
+    return {lastSeen:Math.floor((row?.lastSeen || 0)/1000),stopped:!!row?.stopped,revoked:false};
+  }
+  // 교시: "제거 과정엔 종료 과정이 당연히 포함된다." Disconnect stops the controller.
+  if(path==="/v1/shutdown" && method==="POST")return bridgeRead("/v1/stop","POST").catch(()=>({}));
+  if(path==="/v1/remote" && body?.operation==="shutdown")return bridgeRead(`/v1/peers/${encodeURIComponent(body.controller)}/v1/stop`,"POST").catch(()=>({}));
+  // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고" The options
+  // of the network of a controller (release 496 on): the peers with an extra
+  // preshared key by their addresses.
+  const vpn=path==="/v1/vpn" && body?.operation==="configure"?{id:localId,options:body.options}:path==="/v1/remote" && body?.operation==="vpn"?{id:body.controller,options:body.body?.options}:undefined;
+  if(vpn) {
+    const {mtu,keepalive,peers=[]}=vpn.options || {};
+    const preshared=peers.filter(peer=>peer.controller && peer.presharedKey).map(peer=>vpnAddress(peer.controller));
+    const state=await bridgeRead(vpnRoute(vpn.id),"POST",{mtu,keepalive,preshared});
+    bridgeVpn.states.set(vpn.id,state);
+    return vpnDetails(state,Object.keys((await bridgeRead("/v1/workspace")).controllers || {}));
+  }
+  // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
+  if(path==="/v1/umount" && method==="POST") {
+    const response=await fetch(`${backendBase}/v1/mounts?resource=${encodeURIComponent(body.id)}`,{method:"DELETE"});
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return {id:body.id,resource:body.id,state:"unmounted",target:"",path:""};
+  }
   // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
   if(path==="/v1/mount" && method==="POST") {
     const peer=body.source?.details?.sourceController,root=body.source?.details?.mountPoint ?? "";
@@ -831,29 +1017,268 @@ async function bridge(url,method,body) {
 // A download holds the bytes of GET /v1/files/content until its cancel; each
 // read answers one part of them, the way the original queue answers it.
 const bridgeTransfers=new Map();
-async function bridgeFile(operation,location,{path="",offset=0,transfer}) {
+async function bridgeFile(operation,location,{path="",offset=0,transfer,destination,size},data) {
   const root=fileRoot(location.controller,location).mountPoint || "";
   const separator=root.includes("\\")?"\\":"/";
-  const full=!path?root:root.endsWith(separator)?root+path:root+separator+path;
+  const at=path=>!path?root:root.endsWith(separator)?root+path:root+separator+path;
+  const full=at(path);
   const prefix=location.controller===localId?"":`/v1/peers/${encodeURIComponent(location.controller)}`;
+  // Today's files API: each change is one POST of /v1/files/change, which
+  // the peers of the local controller carry to another machine.
+  const change=async(op,target,body,to)=>{
+    const query=`?op=${op}&path=${encodeURIComponent(target)}${to===undefined?"":`&to=${encodeURIComponent(to)}`}`;
+    let response=await fetch(`${backendBase}${prefix}/v1/files/change${query}`,{method:"POST",...(body===undefined?{}:{body})});
+    // A local controller of release 483 or 484 takes each change by its own
+    // method on the routes of the files.
+    if(response.status===404 && !prefix) {
+      const path=`?path=${encodeURIComponent(target)}`;
+      const form={mkdir:["POST","/v1/files"+path],move:["PATCH",`/v1/files${path}&to=${encodeURIComponent(to ?? "")}`],
+        delete:["DELETE","/v1/files"+path],write:["PUT","/v1/files/content"+path]}[op];
+      response=await fetch(`${backendBase}${form[1]}`,{method:form[0],...(body===undefined?{}:{body})});
+    }
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return {};
+  };
+  if(operation==="mkdir")return change("mkdir",full);
+  if(operation==="rename")return change("move",full,undefined,at(destination));
+  if(operation==="delete")return change("delete",full);
+  // The original answers a save with the metadata and the bytes it wrote.
+  if(operation==="save") {
+    await change("write",full,data);
+    return {metadata:{size:data.byteLength,modifiedMs:Date.now()},blob:new Blob([data])};
+  }
+  // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야 하며"
+  // The browser reads each file through the files API: a copy writes its
+  // bytes again, an archive packs them as ustar (IEEE Std 1003.1) under gzip
+  // (CompressionStream), and an extract inflates a gzip stream or the members
+  // of a ZIP archive (APPNOTE 6.3.10) through DecompressionStream, while the
+  // controller unpacks each TAR archive; bzip2, xz and 7z stay unavailable.
+  const content=async target=>{
+    const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(target)}`);
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return new Uint8Array(await response.arrayBuffer());
+  };
+  const listing=target=>bridgeRead(`${prefix}/v1/files?path=${encodeURIComponent(target)}`);
+  const flow=(parts,stream)=>new Response(new Blob(parts).stream().pipeThrough(stream)).arrayBuffer().then(buffer=>new Uint8Array(buffer));
+  const below=(base,name)=>base.endsWith(separator)?base+name:base+separator+name;
+  // Each entry of a listing names its kind; the selected entry names its own.
+  const kind=async()=>fileEntry(path)?.directory ?? await listing(full).then(()=>true,()=>false);
+  if(operation==="copy") {
+    const copy=async(source,target,directory)=>{
+      if(!directory)return change("write",target,await content(source));
+      await change("mkdir",target);
+      for(const entry of await listing(source))await copy(below(source,entry.name),below(target,entry.name),entry.directory);
+    };
+    await copy(full,at(destination),await kind());
+    return {};
+  }
+  if(operation==="compress") {
+    const text=new TextEncoder(),blocks=[];
+    const header=(name,size,kind)=>{
+      const block=new Uint8Array(512),put=(offset,value)=>block.set(typeof value==="string"?text.encode(value):value,offset);
+      const bytes=text.encode(name);
+      if(bytes.length>100) {
+        let cut=bytes.lastIndexOf(47,155);
+        while(cut>0 && bytes.length-cut-1>100)cut=bytes.lastIndexOf(47,cut-1);
+        if(cut<=0)throw new Error("A name of the folder stands too long for the archive.");
+        put(345,bytes.subarray(0,cut));put(0,bytes.subarray(cut+1));
+      } else put(0,bytes);
+      if(size>=8**11)throw new Error("A file of the folder stands too large for the archive.");
+      put(100,kind==="5"?"0000755\0":"0000644\0");put(108,"0000000\0");put(116,"0000000\0");
+      put(124,size.toString(8).padStart(11,"0")+"\0");put(136,Math.floor(Date.now()/1000).toString(8).padStart(11,"0")+"\0");
+      put(148,"        ");put(156,kind);put(257,"ustar\0");put(263,"00");
+      put(148,block.reduce((sum,byte)=>sum+byte,0).toString(8).padStart(6,"0")+"\0 ");
+      return block;
+    };
+    const pack=async(source,name,directory)=>{
+      if(!directory) {
+        const data=await content(source);
+        blocks.push(header(name,data.length,"0"),data,new Uint8Array((512-data.length%512)%512));
+        return;
+      }
+      blocks.push(header(`${name}/`,0,"5"));
+      for(const entry of await listing(source))await pack(below(source,entry.name),`${name}/${entry.name}`,entry.directory);
+    };
+    const base=path.split("/").filter(Boolean).at(-1) || "archive";
+    await pack(full,base,await kind());
+    blocks.push(new Uint8Array(1024));
+    const bytes=await flow(blocks,new CompressionStream("gzip")),id=crypto.randomUUID();
+    bridgeTransfers.set(id,bytes);
+    return {transfer:id,name:`${base}.tar.gz`,size:bytes.length};
+  }
+  if(operation==="extract") {
+    const name=path.split("/").at(-1),to=at(destination);
+    if(/\.tar$/i.test(name))return change("extract",full,undefined,to);
+    if(!/\.(zip|gz|tgz|bz2|tbz2?|xz|txz|zst|tzst|7z|rar)$/i.test(name))throw new Error("This archive format is unavailable.");
+    // The archiver of the controller (release 491 on) unpacks the archive
+    // where it stands; the folder stands new, so a failed unpack leaves none.
+    const parts=to.split(separator),leaf=parts.pop();
+    let parent=parts.join(separator) || separator;
+    if(parent.endsWith(":"))parent+=separator;
+    if((await listing(parent).catch(()=>[])).some(entry=>entry.name===leaf))throw new Error("An item of that name stands in this location.");
+    if(await change("extract",full,undefined,to).then(()=>true,()=>false))return {};
+    await change("delete",to).catch(()=>{});
+    if(!/\.(zip|gz|tgz)$/i.test(name))throw new Error("Update the controller on the device to extract this archive.");
+    const archive=await content(full);
+    if(!/\.zip$/i.test(name)) {
+      const bytes=await flow([archive],new DecompressionStream("gzip"));
+      if(new TextDecoder().decode(bytes.subarray(257,262))==="ustar") {
+        const staged=`${to}.data-pond-extract.tar`;
+        await change("write",staged,bytes);
+        try {return await change("extract",staged,undefined,to);} finally {await change("delete",staged).catch(()=>{});}
+      }
+      await change("mkdir",to);
+      return change("write",below(to,name.replace(/\.gz$/i,"")),bytes);
+    }
+    const view=new DataView(archive.buffer,archive.byteOffset,archive.byteLength);
+    let end=archive.length-22;
+    while(end>=0 && view.getUint32(end,true)!==0x06054b50)end--;
+    if(end<0)throw new Error("The archive is invalid.");
+    const count=view.getUint16(end+10,true),made=new Set();
+    let entry=view.getUint32(end+16,true);
+    if(count===0xffff || entry===0xffffffff)throw new Error("This archive format is unavailable.");
+    await change("mkdir",to);
+    const folder=async parts=>{
+      for(let index=1;index<=parts.length;index++) {
+        const key=parts.slice(0,index).join("/");
+        if(!made.has(key)){made.add(key);await change("mkdir",below(to,parts.slice(0,index).join(separator)));}
+      }
+    };
+    for(let index=0;index<count;index++) {
+      if(view.getUint32(entry,true)!==0x02014b50)throw new Error("The archive is invalid.");
+      const flags=view.getUint16(entry+8,true),method=view.getUint16(entry+10,true),size=view.getUint32(entry+20,true);
+      const length=view.getUint16(entry+28,true),local=view.getUint32(entry+42,true);
+      const parts=new TextDecoder().decode(archive.subarray(entry+46,entry+46+length)).split("/");
+      entry+=46+length+view.getUint16(entry+30,true)+view.getUint16(entry+32,true);
+      if(parts[0]==="" || parts.some(part=>part===".." || /[\\:]/.test(part)))throw new Error("The archive names a path outside its folder.");
+      const names=parts.filter(part=>part && part!==".");
+      if(!names.length)continue;
+      if(parts.at(-1)===""){await folder(names);continue;}
+      if(flags&1 || size===0xffffffff || ![0,8].includes(method))throw new Error("This archive format is unavailable.");
+      const start=local+30+view.getUint16(local+26,true)+view.getUint16(local+28,true),data=archive.subarray(start,start+size);
+      await folder(names.slice(0,-1));
+      await change("write",below(to,names.join(separator)),method===8?await flow([data],new DecompressionStream("deflate-raw")):data);
+    }
+    return {};
+  }
+  // 교시: "쓰레드의 수를 조정해 100GbE 이상의 고성능 환경에서의 벤치마킹과 대역폭 천장 도달이 가능해야 한다."
+  // Each thread writes its bytes through the files API in blocks of `chunk`
+  // to a file of its own and reads them back; the files leave afterwards.
+  if(operation==="benchmark") {
+    const {threads=1,bytes:count=1048576,chunk=1048576}=arguments[2];
+    const block=new Uint8Array(Math.max(1,Math.min(chunk,count)));
+    crypto.getRandomValues(block.subarray(0,Math.min(block.length,65536)));
+    const files=Array.from({length:threads},(_,index)=>at([path,`.data-pond-benchmark-${index}`].filter(Boolean).join("/")));
+    const measure=async kind=>{
+      const latencies=[],started=performance.now();
+      await Promise.all(files.map(async file=>{
+        for(let offset=0;offset<count;offset+=block.length) {
+          const t0=performance.now();
+          if(kind==="write") {
+            const response=await fetch(`${backendBase}${prefix}/v1/files/change?op=write&path=${encodeURIComponent(`${file}.${offset}`)}`,{method:"POST",body:block});
+            if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+          } else {
+            const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(`${file}.${offset}`)}`);
+            if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+            await response.arrayBuffer();
+          }
+          latencies.push((performance.now()-t0)*1e6);
+        }
+      }));
+      const finished=performance.now();
+      return {bytes:threads*count,startedNs:started*1e6,finishedNs:finished*1e6,operations:latencies.length,
+        latencyNs:latencies.reduce((sum,value)=>sum+value,0)/Math.max(1,latencies.length),maximumNs:Math.max(0,...latencies)};
+    };
+    try {
+      const write=await measure("write"),read=await measure("read");
+      return {measured:{read,write},threads,bytesPerThread:count,chunk:block.length,mounted:false};
+    } finally {
+      for(const file of files)for(let offset=0;offset<count;offset+=block.length)await change("delete",`${file}.${offset}`).catch(()=>{});
+    }
+  }
+  // The entry of the listing of its folder, with its size and the time of its
+  // last change from release 488 on.
+  const entryOf=async target=>{
+    const parts=target.split(separator),name=parts.pop();
+    let parent=parts.join(separator) || separator;
+    if(parent.endsWith(":"))parent+=separator;
+    return (await listing(parent).catch(()=>[])).find(entry=>entry.name===name);
+  };
+  if(operation==="stat") {
+    const entry=await entryOf(full);
+    return {directory:!!entry?.directory,size:entry?.directory?undefined:entry?.size,modifiedMs:entry?.modified};
+  }
+  // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+  // A transfer moves in parts of 1 MiB, as the queue of the original moved
+  // it: an upload writes each part at its offset (put, release 492 on) after
+  // an empty write makes the file, a download reads each part (the route
+  // part); an earlier controller takes the whole file held in the page.
+  const parted=`${backendBase}${prefix}/v1/files`;
+  if(operation==="upload") {
+    const id=crypto.randomUUID();
+    await change("write",full,new Uint8Array(0));
+    const probe=await fetch(`${parted}/change?op=put&path=${encodeURIComponent(full)}&offset=0`,{method:"POST",body:new Uint8Array(0)});
+    bridgeTransfers.set(id,probe.ok?{path:full}:{path:full,bytes:new Uint8Array(size || 0)});
+    return {transfer:id,partSize:1048576};
+  }
+  if(operation==="write") {
+    const upload=bridgeTransfers.get(transfer);
+    if(!upload)throw new Error("The transfer ended.");
+    if(upload.bytes){upload.bytes.set(new Uint8Array(data),offset);return {};}
+    const response=await fetch(`${parted}/change?op=put&path=${encodeURIComponent(upload.path)}&offset=${offset}`,{method:"POST",body:data});
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return {};
+  }
+  if(operation==="finish") {
+    const upload=bridgeTransfers.get(transfer);
+    bridgeTransfers.delete(transfer);
+    if(upload?.bytes)return change("write",upload.path,upload.bytes);
+    return {};
+  }
   if(operation==="list") {
     const entries=await bridgeRead(`${prefix}/v1/files?path=${encodeURIComponent(full)}`);
     entries.sort((a,b)=>(b.directory-a.directory) || a.name.localeCompare(b.name));
-    return {location:location.id,path,entries:entries.slice(offset),order:"name",total:entries.length,next:null};
+    // The address of each file of the folder a viewer drags out of the page
+    // as a download (GET /v1/files/export/<name>), which every controller
+    // the update owner keeps on the live release answers.
+    const exported={url:`${backendBase}${prefix}/v1/files/export?path=${encodeURIComponent(full)}`,expires:Date.now()/1000+3600};
+    return {location:location.id,path,entries:entries.slice(offset),order:"name",total:entries.length,next:null,export:exported};
   }
   if(operation==="download") {
+    const id=crypto.randomUUID(),name=path.split("/").at(-1),entry=await entryOf(full);
+    const probe=typeof entry?.size==="number"?await fetch(`${parted}/part?path=${encodeURIComponent(full)}&offset=0&length=0`):undefined;
+    if(probe?.ok){bridgeTransfers.set(id,{path:full});return {transfer:id,name,size:entry.size};}
     const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(full)}`);
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
-    const bytes=new Uint8Array(await response.arrayBuffer()),id=crypto.randomUUID();
+    const bytes=new Uint8Array(await response.arrayBuffer());
     bridgeTransfers.set(id,bytes);
-    return {transfer:id,name:path.split("/").at(-1),size:bytes.length};
+    return {transfer:id,name,size:bytes.length};
   }
   if(operation==="read") {
-    const bytes=bridgeTransfers.get(transfer);
-    if(!bytes)throw new Error("The transfer ended.");
-    return {offset,data:bytes.subarray(offset,offset+1048576)};
+    const held=bridgeTransfers.get(transfer);
+    if(!held)throw new Error("The transfer ended.");
+    if(held instanceof Uint8Array)return {offset,data:held.subarray(offset,offset+1048576)};
+    const response=await fetch(`${parted}/part?path=${encodeURIComponent(held.path)}&offset=${offset}&length=1048576`);
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return {offset,data:new Uint8Array(await response.arrayBuffer())};
   }
-  if(operation==="metadata")return {path,entries:[]};
+  // The fields of a file stand as one record of the local controller under
+  // the key of its machine, filesystem and path, numbered by revision as the
+  // original numbered them.
+  if(operation==="metadata" || operation==="metadata-update") {
+    const record=`${backendBase}/v1/records?key=${encodeURIComponent(`files:${location.controller}:${location.id}:${path}`)}`;
+    const kept=await fetch(record).then(response=>response.ok?response.json():undefined,()=>undefined);
+    const current={attributes:kept?.attributes ?? {},revision:kept?.revision ?? null};
+    if(operation==="metadata")return current;
+    const {key,value,revision}=arguments[2];
+    if((revision ?? null)!==current.revision)throw new Error("file metadata changed; refresh before editing");
+    const attributes={...current.attributes};
+    if(value===null || value===undefined)delete attributes[key];else attributes[key]=String(value);
+    const next={attributes,revision:String(Number(current.revision ?? 0)+1)};
+    const response=await fetch(record,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});
+    if(!response.ok)throw new Error(`The request failed (${response.status}).`);
+    return next;
+  }
   bridgeTransfers.delete(transfer);
   return {};
 }
@@ -1796,7 +2221,7 @@ function catalogLocations(id) {
     const mount=mounts.find(mount=>mount.resource===resource.id&&!mount.path&&mount.state==="mounted"),data=resource.details || {};
     if(!mount && data.filesystemRoot===false)return [];
     if(!mount && !data.mountPoint && !(resource.kind==="wasm-direct-fs"&&data.root))return [];
-    return [fileRoot(id,{id:resource.id,name:presentation.resourceName(resource),mountPoint:data.mountPoint,filesystem:data.filesystem || (resource.kind==="wasm-direct-fs"?"wasm-direct-fs":""),totalBytes:data.totalBytes,availableBytes:data.availableBytes,readOnly:!!mount?.readOnly,extendedMetadata:resource.kind==="wasm-direct-fs"&&!mount})];
+    return [fileRoot(id,{id:resource.id,name:presentation.resourceName(resource),mountPoint:data.mountPoint,filesystem:data.filesystem || (resource.kind==="wasm-direct-fs"?"wasm-direct-fs":""),totalBytes:data.totalBytes,availableBytes:data.availableBytes,operations:data.operations,readOnly:!!mount?.readOnly,extendedMetadata:resource.kind==="wasm-direct-fs"&&!mount})];
   });
 }
 function fileRoot(id,location) {
@@ -1875,7 +2300,11 @@ async function releaseFileLocation(location) {
 }
 async function fileCommand(operation,values={},data,location=fileLocation) {
   if(!location)throw Error("Open a filesystem.");
-  if(["list","download","read","metadata","cancel"].includes(operation))return bridgeFile(operation,location,values);
+  if(["list","download","read","metadata","cancel","mkdir","rename","copy","compress","delete","stat","save","upload","write","finish","benchmark","extract","metadata-update"].includes(operation)) {
+    const result=await bridgeFile(operation,location,values,data);
+    if(["mkdir","rename","copy","delete","extract","finish","save","metadata-update"].includes(operation)){directoryCatalog.invalidate(location);previewCatalog.invalidate(location);}
+    return result;
+  }
   const key=`${location.controller}/${location.id}`,root=fileRoot(location.controller,location).mountPoint;
   let session=fileSessions.get(key);
   // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
@@ -2231,6 +2660,11 @@ async function startDesktop(id,options) {
     if(session!==desktopSession)return;
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
     if(state.state==="statistics")receivedNative(endpoint);
+    // The controller of today carries the clipboard of each machine inside
+    // its own desktop session and answers no file session of the original
+    // (POST /v1/files/sessions), so the clipboard of this machine stays with
+    // this machine instead of failing with 404.
+    if(state.state==="clipboard-local" || state.state==="clipboard-write")return null;
     if(state.state==="clipboard-local")return controller&&localId&&localId!==id?fileCommand("clipboard-poll",{version:state.version},undefined,{id:"clipboard",controller:localId}):null;
     if(state.state==="clipboard-send")return sendDesktopFiles(id,state.offer);
     if(state.state==="clipboard-write")return controller&&localId&&localId!==id?fileCommand("clipboard-text",{text:state.text,version:state.version},undefined,{id:"clipboard",controller:localId}):null;
@@ -2279,8 +2713,10 @@ async function uploadDesktop(files,folders=[],target=desktopTarget,clipboard=fal
     return;
   }
   // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
-  // The desktop queue resolves the native directory when it opens.
-  await uploadFiles(files,{id:"desktop",name:"Desktop",controller:target},"",folders);
+  // The controller names the folder of the desktop of the user of its screen
+  // in the text message folder of the screen connection.
+  if(!desktopSession.folder)throw Error("Update the controller on the device to drop files on its screen.");
+  await uploadFiles(files,{id:"desktop",name:"Desktop",controller:target,mountPoint:desktopSession.folder},"",folders);
 }
 
 // Clipboard contents use the same bounded filesystem queues as ordinary file
@@ -2738,6 +3174,14 @@ async function updateAfterOperation(id,value) {
   await loadWorkspace();render();
 }
 async function action(name,id) {
+  // 교시: "아예 계정에 직접 초대받는 구현도 추가하라." The local controller mints the
+  // direct invitation of its account; its go link leaves on the clipboard.
+  if(name==="account-invite") {
+    const link=await bridgeRead("/v1/account/invite");
+    const go=link?.go ?? link?.url ?? "";
+    await navigator.clipboard?.writeText(go).catch(()=>{});
+    return notice(`Invitation link copied: ${go}`);
+  }
   // 교시: "컨트롤러 없는 콘솔에 들어가봐라. 설치 명령어 복사하기 버튼이나 다른 운영체제 설치법 버튼 눌러봐라."
   if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}
   if(name==="installation-copy"){

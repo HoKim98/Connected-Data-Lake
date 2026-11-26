@@ -16,7 +16,8 @@ use wasm_direct_fs::{
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
 use self::consts::{
-    ATTACHMENT, BLOB, BLOBS, CONTENT_DISPOSITION, DOWNLOADS, QUOTE, SEPARATOR,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ANY, ATTACHMENT, BLOB, BLOBS,
+    CONTENT_DISPOSITION, DOWNLOADS, QUOTE, SEPARATOR,
 };
 
 // 교시: "HTTP 307 로 https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob
@@ -58,6 +59,10 @@ impl Blobs {
         let row = Row::decode(&row)?;
         let disposition = format!("{ATTACHMENT}{QUOTE}{name}{QUOTE}");
         let mut response = handle.ok().await?;
+        // 교시: "컨트롤러 없는 콘솔에 들어가봐라. 설치 명령어 복사하기 버튼이나
+        // 다른 운영체제 설치법 버튼 눌러봐라." The installation page of the
+        // console reads the installer list of a blob from its own origin.
+        response.append_header(ACCESS_CONTROL_ALLOW_ORIGIN, ANY);
         response.append_header(CONTENT_DISPOSITION, &disposition);
         if head {
             return response.send().await;

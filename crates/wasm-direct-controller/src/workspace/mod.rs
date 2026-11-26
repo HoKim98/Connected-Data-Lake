@@ -21,6 +21,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
     future::spawn_local,
+    path::PathBuf,
     futures::{
         StreamExt,
         future::{Either, join_all, select},
@@ -35,15 +36,56 @@ use wasm_direct_http::{
 };
 use wasm_direct_tls::{response::Response, trust::Trust};
 
-use crate::{http::Http, identity::Identity, relay::Relay};
+use crate::{
+    http::Http,
+    identity::Identity,
+    relay::Relay,
+    settings::{Dashboards, Settings},
+};
 
 use self::consts::{
-    ANSWER, AUTHORIZATION, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON, LIST,
-    OK, PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WAIT, WORKSPACE,
+    ANSWER, AUTHORIZATION, BOARDS, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON,
+    LIST, NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST, QUEUE,
+    RECORD_BYTES, RECORD_LIMIT, RECORDS, RELAY, REMOTE, ROUTE, TELEMETRY, WAIT,
+    WORKSPACE,
 };
+
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "컨트롤러가 생성하는 파일은
+// 단일 JSON 설정 파일과 작은 로그 파일밖에 없어야 한다."
+/// An order of the notices of the console, which the owner keeps in its
+/// memory alone.
+enum Notice {
+    /// A new notice, a JSON object, which the owner numbers.
+    Add(Vec<u8>),
+    /// The state of the dashboards of the console: a new one to keep, or
+    /// none to answer the one kept.
+    Boards(Option<Vec<u8>>),
+    /// The record of a key of the console, such as the fields of a file: a
+    /// new one to keep, or none to answer the one kept.
+    Record(String, Option<Vec<u8>>),
+    /// The list of the notices, the newest first.
+    List,
+    /// The mark that every notice up to the sequence stands read.
+    Read(u64),
+}
+
+/// The query of a record: its key.
+#[derive(Deserialize)]
+struct Key {
+    key: String,
+}
+
+/// The body of the read mark of the console.
+#[derive(Deserialize)]
+struct Sequence {
+    sequence: u64,
+}
 
 /// A message to the workspace owner.
 enum Message {
+    /// An order of the notices and the sending end of the pipe that takes
+    /// its answer in JSON.
+    Notice(Notice, TypedTx<Result<Vec<u8>>, RawFd>),
     /// The account of the first relay session of a sign-in or of the
     /// start, from the task that follows the pipe of the accounts.
     Account(User),
@@ -110,6 +152,7 @@ pub struct Workspace {
     follower: Option<TypedTx<User, RawFd>>,
     log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Message>,
+    settings: PathBuf,
 }
 
 impl Workspace {
@@ -130,6 +173,7 @@ impl Workspace {
         switches: &ArgMatches,
         follower: Option<TypedTx<User, RawFd>>,
         log: TypedTx<String, RawFd>,
+        settings: PathBuf,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
@@ -141,6 +185,7 @@ impl Workspace {
             follower,
             log,
             queue,
+            settings,
         }))
     }
 
@@ -157,7 +202,223 @@ impl Workspace {
         let requests = self.queue.tx.detach();
         http.register(ROUTE, move || {
             Some(move |handle| Self::send(handle, requests))
+        });
+        let orders = self.queue.tx.detach();
+        http.register(NOTICES, move || {
+            Some(move |handle| Self::notices(handle, orders))
+        });
+        let boards = self.queue.tx.detach();
+        http.register(BOARDS, move || {
+            Some(move |handle| Self::boards(handle, boards))
+        });
+        let records = self.queue.tx.detach();
+        http.register(RECORDS, move || {
+            Some(move |handle| Self::records(handle, records))
         })
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고"
+    /// Answers the record of the `key` of the query in JSON: `PUT` keeps the
+    /// JSON object of its body and answers it, and any other method answers
+    /// the record kept, `NotFound` before the first; a fault answers its
+    /// status.
+    async fn records(
+        mut handle: HttpHandle,
+        orders: TypedTx<Message, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let Key { key } = handle.query()?;
+            let record = match *handle.method() {
+                HttpMethod::PUT => Some(handle.body().await?),
+                _ => None,
+            };
+            Self::order(orders, Notice::Record(key, record)).await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고" and "여기서 대시보드는 콘솔의
+    // 것과 그대로 연동"
+    /// Answers the dashboards of the console in JSON: `PUT` keeps the state
+    /// of its body and answers it, and any other method answers the state
+    /// kept, JSON `null` before the first; a fault answers its status.
+    async fn boards(
+        mut handle: HttpHandle,
+        orders: TypedTx<Message, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let state = match *handle.method() {
+                HttpMethod::PUT => Some(handle.body().await?),
+                _ => None,
+            };
+            Self::order(orders, Notice::Boards(state)).await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고"
+    /// Answers the notices of the console in JSON: `POST` adds the notice
+    /// of its body and answers it numbered, `PUT` marks every notice up to
+    /// the `sequence` of its body read, and any other method answers the
+    /// list; a fault answers its status.
+    async fn notices(
+        mut handle: HttpHandle,
+        orders: TypedTx<Message, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let order = match *handle.method() {
+                HttpMethod::POST => Notice::Add(handle.body().await?),
+                HttpMethod::PUT => {
+                    let body = handle.body().await?;
+                    let Sequence { sequence } =
+                        body.as_slice().parse_json_bytes().await?;
+                    Notice::Read(sequence)
+                }
+                _ => Notice::List,
+            };
+            Self::order(orders, order).await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
+    /// Hands the workspace owner the order `order` of the notices through
+    /// `orders` and waits on the eDMA recv of a pipe of its own for its
+    /// answer.
+    async fn order(
+        orders: TypedTx<Message, RawFd>,
+        order: Notice,
+    ) -> Result<Vec<u8>> {
+        let pipe = pipe::pipe2(ANSWER).await?;
+        let answer = pipe.tx.detach();
+        let outcome = async {
+            orders.send(Message::Notice(order, answer)).await?;
+            pipe.rx.next().await?
+        };
+        let outcome = outcome.await;
+        pipe.rx.close().await?;
+        pipe.tx.close().await?;
+        outcome
+    }
+
+    // 교시: "대시보드어디갔냐고" and "컨트롤러가 생성하는 파일은 단일 JSON
+    // 설정 파일과 작은 로그 파일밖에 없어야 한다."
+    /// Writes the dashboards `state` into the settings file, so each later
+    /// start takes them too, then keeps them in `boards` and answers them; a
+    /// state other than the dashboards answers its parse fault and one past
+    /// the settings file answers `FileTooLarge`, `boards` standing as it was.
+    async fn keep(
+        &self,
+        state: Vec<u8>,
+        boards: &mut Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
+        let dashboards: Dashboards = state.as_slice().parse_json_bytes().await?;
+        let mut settings = Settings::load(&self.settings).await?;
+        settings.dashboards = Some(dashboards);
+        settings.save(&self.settings).await?;
+        *boards = Some(state.clone());
+        Ok(state)
+    }
+
+    /// Answers the order `order` on `notices`, the notices the owner keeps
+    /// with the count of every notice and the read mark: a new notice, a
+    /// JSON object, takes the next sequence as its first field and the
+    /// oldest leaves past `NOTICE_LIMIT`; the list answers the newest first
+    /// beside the count, the mark and the unread count, the form the
+    /// console reads.
+    fn noticed(
+        order: Notice,
+        (notices, total, read, boards, records): &mut (
+            Vec<Vec<u8>>,
+            u64,
+            u64,
+            Option<Vec<u8>>,
+            BTreeMap<String, Vec<u8>>,
+        ),
+    ) -> Result<Vec<u8>> {
+        match order {
+            Notice::Record(key, Some(record)) => {
+                let object = record.trim_ascii().starts_with(b"{");
+                let full = records.len() >= RECORD_LIMIT
+                    && !records.contains_key(&key);
+                if !object || record.len() > RECORD_BYTES || full {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                records.insert(key, record.clone());
+                Ok(record)
+            }
+            Notice::Record(key, None) => records
+                .get(&key)
+                .cloned()
+                .ok_or_else(|| ErrorKind::NotFound.into()),
+            Notice::Boards(Some(state)) => {
+                if !state.trim_ascii().starts_with(b"{") {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                *boards = Some(state.clone());
+                Ok(state)
+            }
+            Notice::Boards(None) => {
+                Ok(boards.clone().unwrap_or_else(|| NO_BOARDS.to_vec()))
+            }
+            Notice::Add(entry) => {
+                let inner = entry.trim_ascii().strip_prefix(b"{");
+                let Some(inner) =
+                    inner.and_then(|inner| inner.strip_suffix(b"}"))
+                else {
+                    return Err(ErrorKind::InvalidInput.into());
+                };
+                *total += 1;
+                let mut saved = format!("{{\"sequence\":{total}").into_bytes();
+                if !inner.trim_ascii().is_empty() {
+                    saved.push(b',');
+                    saved.extend_from_slice(inner);
+                }
+                saved.push(b'}');
+                notices.push(saved.clone());
+                if notices.len() > NOTICE_LIMIT {
+                    notices.remove(0);
+                }
+                Ok(saved)
+            }
+            Notice::Read(sequence) => {
+                *read = (*read).max(sequence.min(*total));
+                Ok(format!("{{\"readThrough\":{read}}}").into_bytes())
+            }
+            Notice::List => {
+                let mut page = b"{\"entries\":[".to_vec();
+                for (at, entry) in notices.iter().rev().enumerate() {
+                    if at > 0 {
+                        page.push(b',');
+                    }
+                    page.extend_from_slice(entry);
+                }
+                let unread = total.saturating_sub(*read);
+                let tail = format!(
+                    "],\"total\":{total},\"readThrough\":{read},\
+                     \"unread\":{unread},\"previousPage\":null}}"
+                );
+                page.extend_from_slice(tail.as_bytes());
+                Ok(page)
+            }
+        }
     }
 
     // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
@@ -212,6 +473,7 @@ impl Workspace {
                 | Message::Change
                 | Message::Drives
                 | Message::Leave(_)
+                | Message::Notice(..)
                 | Message::Request(..),
             ) = rx.next().await
             {}
@@ -244,6 +506,12 @@ impl Workspace {
         let trust = Trust::open().await?;
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
+        let mut notices = (Vec::new(), 0_u64, 0_u64, None, BTreeMap::new());
+        // 교시: "대시보드어디갔냐고" The dashboards the settings file keeps
+        // stand from the start on.
+        if let Some(boards) = Settings::load(&self.settings).await?.dashboards {
+            notices.3 = Some(boards.to_json_bytes().await?);
+        }
         // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
         // 한다."
         // A change of the volumes of this machine moves the generation and
@@ -276,6 +544,14 @@ impl Workspace {
                 }
                 Message::Change => (None, false),
                 Message::Drives => (None, true),
+                Message::Notice(Notice::Boards(Some(state)), answer) => {
+                    answer.send(self.keep(state, &mut notices.3).await).await?;
+                    continue;
+                }
+                Message::Notice(order, answer) => {
+                    answer.send(Self::noticed(order, &mut notices)).await?;
+                    continue;
+                }
                 Message::Leave(fd) => {
                     let at = held.iter().position(
                         |answer: &TypedTx<Result<View>, RawFd>| {
@@ -553,7 +829,7 @@ mod cases {
     use wasm_direct_core::{
         RuntimeBuilder, builtins, clap::Command, default::TryDefault,
         error::ErrorKind, fd::AsRawFd, future::spawn_local,
-        futures::future::join, serde::BytesSerialize,
+        futures::future::join, path::PathBuf, serde::BytesSerialize,
     };
     use wasm_direct_http::{
         HttpHandle, HttpMethod, HttpRoutePattern, HttpServer, StaticHttpRouter,
@@ -781,7 +1057,10 @@ mod cases {
             let command = Workspace::switch(Command::new(ID));
             let switches = command.get_matches_from([ID, "--workspace"]);
             let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
-            let workspace = Workspace::open(&switches, None, log.tx.detach());
+            let settings = PathBuf::try_from(String::from(".workspace-case.json"));
+            let settings = settings.unwrap();
+            let workspace =
+                Workspace::open(&switches, None, log.tx.detach(), settings);
             let workspace = workspace.await.unwrap();
             let workspace = workspace.unwrap();
             let requests = workspace.queue.tx.detach();

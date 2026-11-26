@@ -16,7 +16,8 @@ use wasm_direct_fs::{
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use self::consts::{
-    BLOB, BLOBS, DOCUMENT, LOCATION, SCHEME, SEPARATOR, TEMPORARY_REDIRECT,
+    ACCESS_CONTROL_ALLOW_ORIGIN, ANY, BLOB, BLOBS, DOCUMENT, LOCATION, SCHEME,
+    SEPARATOR, TEMPORARY_REDIRECT,
 };
 
 // 교시: "Windows winget 설치 패키지 링크는
@@ -81,6 +82,9 @@ impl Downloads {
                 let (host, key) = (handle.host(), stat.key());
                 let location = format!("{SCHEME}{host}{BLOBS}{key}{BLOB}");
                 let mut response = handle.response(TEMPORARY_REDIRECT).await?;
+                // A page of another origin follows the redirection only
+                // when the redirection itself opens to it.
+                response.append_header(ACCESS_CONTROL_ALLOW_ORIGIN, ANY);
                 response.append_header(LOCATION, &location);
                 response.send().await
             }

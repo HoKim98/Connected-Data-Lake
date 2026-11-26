@@ -1,6 +1,9 @@
 //! The virtual private network of the account.
 
-use core::{net::Ipv4Addr, ops::Range};
+use core::{
+    net::Ipv4Addr,
+    ops::{Range, RangeInclusive},
+};
 
 /// The bytes of a `sockaddr_in` of the platform (RFC 3493 clause 3.4).
 pub(super) const ADDRESS: usize = 16;
@@ -14,6 +17,9 @@ pub(super) const ANSWER: i32 = 1;
 /// The header that names the media type of a body (RFC 9110 clause 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";
 
+/// The checksum in a TCP header (RFC 9293 clause 3.1).
+pub(super) const CHECKSUM_AT: usize = 16;
+
 /// The bytes of a control packet of the network: its kind, whose first four
 /// bits name version 0 apart from an IPv4 packet, then the four bytes of the
 /// address and the two big-endian bytes of the port of the endpoint it
@@ -23,6 +29,17 @@ pub(super) const CONTROL: usize = 7;
 /// The separator of the groups of the UUID form of a key (RFC 9562 clause
 /// 4).
 pub(super) const DASH: char = '-';
+
+/// The kind of the option that ends the options of a TCP header (RFC 9293
+/// clause 3.1).
+pub(super) const END: u8 = 0;
+
+/// The flags in a TCP header (RFC 9293 clause 3.1).
+pub(super) const FLAGS_AT: usize = 13;
+
+/// The bytes of an IPv4 header and a TCP header without options, which a
+/// segment of an MTU leaves to its data (RFC 9293 clause 3.7.1).
+pub(super) const HEADS: u32 = 40;
 
 /// The destination address in an IPv4 header (RFC 791 clause 3.1).
 pub(super) const DESTINATION: Range<usize> = 16..20;
@@ -51,6 +68,12 @@ pub(super) const ID: &str = "vpn";
 /// The media type of a record and of its answer (RFC 8259 clause 11).
 pub(super) const JSON: &str = "application/json";
 
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The seconds between the keepalives of each pair until the operator
+/// chooses others, the persistent keepalive of WireGuard that holds the
+/// mapping of an address translation open.
+pub(super) const KEEPALIVE: u16 = 25;
+
 /// The bytes of an X25519 public key (RFC 7748 clause 6.1).
 pub(super) const KEY: usize = 32;
 
@@ -62,6 +85,24 @@ pub(super) const KEYS: &str = "/remote";
 /// The separator of the entries of a header list (RFC 9110 clause 5.6.1).
 pub(super) const LIST: char = ',';
 
+/// The bits of the length of an IPv4 header in its first byte, in words
+/// (RFC 791 clause 3.1).
+pub(super) const LOW: u8 = 0x0F;
+
+/// The kind of the option of the maximum segment size of a TCP header (RFC
+/// 9293 clause 3.1).
+pub(super) const MSS: u8 = 2;
+
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The MTU of the interface in bytes until the operator chooses another,
+/// the default of WireGuard, which leaves each sealed packet with its UDP
+/// and IPv4 heads inside a link of 1500 bytes.
+pub(super) const MTU: u32 = 1_420;
+
+/// The MTUs of the interface the operator chooses from: the least an IPv4
+/// host takes (RFC 791 clause 3.1) up to a jumbo frame.
+pub(super) const MTUS: RangeInclusive<u32> = 576..=9_000;
+
 /// The network of the account in the shared address space of RFC 6598
 /// clause 7, kept apart from every public route.
 pub(super) const NETWORK: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 0);
@@ -69,6 +110,14 @@ pub(super) const NETWORK: Ipv4Addr = Ipv4Addr::new(100, 64, 0, 0);
 /// The bytes of the nonce of ChaCha20-Poly1305 (RFC 8439 clause 2.8) at the
 /// head of each datagram: the address of its sender and its counter.
 pub(super) const NONCE: usize = 12;
+
+/// The kind of the option of a TCP header that pads the others (RFC 9293
+/// clause 3.1).
+pub(super) const NOOP: u8 = 1;
+
+/// The length of a TCP header in its upper four bits, in words (RFC 9293
+/// clause 3.1).
+pub(super) const OFFSET_AT: usize = 12;
 
 /// The bytes one eDMA recv of the endpoint takes at most: the largest IPv4
 /// packet (RFC 791 clause 3.1).
@@ -97,9 +146,17 @@ pub(super) const PREFIX: u8 = 10;
 /// extension.
 pub(super) const PAIRS: &str = "^/v1/vpn/pairs$";
 
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The cipher that seals each datagram of a pair, the protocol the console
+/// shows for the network.
+pub(super) const PROTOCOL: &str = "ChaCha20-Poly1305";
+
 /// The kind of the control packet each side of a pair sends to each
 /// endpoint of the other, naming the endpoint it goes to.
 pub(super) const PUNCH: u8 = 0;
+
+/// The protocol in an IPv4 header (RFC 791 clause 3.1).
+pub(super) const PROTOCOL_AT: usize = 9;
 
 /// The messages the pipe of the VPN owner holds at once (the worker pipe of
 /// wasm-direct-core `thread::pool` holds 64 signals).
@@ -123,13 +180,31 @@ pub(super) const SENDER: usize = 4;
 /// The source address in an IPv4 header (RFC 791 clause 3.1).
 pub(super) const SOURCE: Range<usize> = 12..16;
 
+/// The bytes of a TCP header without options (RFC 9293 clause 3.1).
+pub(super) const SEGMENT: usize = 20;
+
 /// The UDP port the endpoint of a machine stands at while the controller
 /// before it holds `PORT` through its handover.
 pub(super) const SPARE: u16 = 51_821;
 
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+/// The route of the options and the pairs of the network on the local HTTP
+/// owner: `GET` answers them and `POST` chooses the options.
+pub(super) const STATE: &str = "^/v1/vpn/state$";
+
+/// The flag of a TCP segment that opens a connection (RFC 9293 clause 3.1).
+pub(super) const SYN: u8 = 0x02;
+
+/// The protocol number of TCP in an IPv4 header (RFC 9293 clause 3.1).
+pub(super) const TCP: u8 = 6;
+
 /// The version of an IPv4 header in its first four bits (RFC 791 clause
 /// 3.1).
 pub(super) const VERSION: u8 = 4;
+
+/// The bytes of one word of the lengths of an IPv4 or TCP header (RFC 791
+/// clause 3.1).
+pub(super) const WORD: usize = 4;
 
 cfg_select! {
     target_os = "linux" => {

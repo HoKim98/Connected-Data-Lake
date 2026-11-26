@@ -400,7 +400,14 @@ async fn controller(
                                 target_os = "macos",
                                 target_os = "windows"
                             )
-                        ) => match Vpn::open(&switches, tx.detach()).await {
+                        ) => match Vpn::open(
+                            &switches,
+                            tx.detach(),
+                            args.settings.clone(),
+                            settings.vpn,
+                        )
+                        .await
+                        {
                             Ok(tunnel) => tunnel,
                             Err(error) => {
                                 let line = format!(
@@ -520,6 +527,7 @@ async fn controller(
                                     _ => None,
                                 },
                                 tx.detach(),
+                                args.settings.clone(),
                             )
                             .await?
                         }

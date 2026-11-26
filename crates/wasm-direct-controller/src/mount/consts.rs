@@ -191,6 +191,10 @@ cfg_select! {
         /// controller before it.
         pub(super) const HANDOVER: &str = "/v1/hand";
 
+        /// The radix of the digits of the UUID of an empty disk of another
+        /// machine, read as the identity of its namespace.
+        pub(super) const HEX: u32 = 16;
+
         /// The bytes of the smallest read the read owner of a mount answers,
         /// the readahead window the kernel opens on a FUSE mount, 128 KiB:
         /// the copy of such a read outweighs the hop of its ask between two

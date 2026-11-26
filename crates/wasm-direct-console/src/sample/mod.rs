@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
-use crate::disk::Disk;
+use crate::{disk::Disk, traffic::Traffic};
 
 // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트 수
 // 등 수량을 아주 간단히 보여주고"
@@ -14,12 +14,24 @@ use crate::disk::Disk;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sample {
+    /// The bytes of the memory the machine holds available, where its
+    /// platform reads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_memory_bytes: Option<u64>,
     /// The logical cores of the machine.
     pub cpu_count: u32,
+    /// The percent of the cores busy over the interval of the sample, where
+    /// its platform reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
     /// The remote desktop sessions the machine serves.
     pub desktop_sessions: u32,
     /// The disks of the machine.
     pub disks: Vec<Disk>,
+    /// The traffic of each network interface over the interval of the
+    /// sample, where its platform reads it.
+    #[serde(default)]
+    pub networks: Vec<Traffic>,
     /// The instant of the sample, in milliseconds since the Unix epoch.
     pub sampled_at: i64,
     /// The bytes of the memory of the machine.

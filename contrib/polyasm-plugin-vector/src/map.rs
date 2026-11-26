@@ -2,7 +2,7 @@
 
 use crate::{
     F32x4, F32x16, F64x2, I8x16, I16x8, I32x4, I64x2, Name, U8x16, U16x16,
-    U32x4, U64x2, intrinsics,
+    U16x32, U32x4, U64x2, intrinsics,
 };
 
 /// The unary lane function of one vector.
@@ -41,6 +41,9 @@ macro_rules! impl_map {
         }
     };
     (@apply ($v:ty => $r:ty) $variant:ident $name:ident) => {
+        impl_map!(@map ($v => $r) $variant $name);
+    };
+    (@unpack ($v:ty => $r:ty) $variant:ident $name:ident) => {
         impl_map!(@map ($v => $r) $variant $name);
     };
     (@$other:ident $types:tt $variant:ident $name:ident) => {};

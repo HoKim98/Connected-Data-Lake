@@ -2,14 +2,15 @@
 
 mod consts;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::{ops::Range, str, time};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
-    builtins,
+    builtins::{self, process},
     clap::{Arg, ArgAction, ArgMatches, Command},
-    error::bail,
-    fs::{File, FileOptions, FileType},
+    error::{ErrorKind, bail},
+    fs::{DIR_MODE, File, FileOptions, FileType},
     futures::TryStreamExt,
     path::PathBuf,
     result::Result,
@@ -19,7 +20,14 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::http::Http;
 
-use self::consts::{BUFFER, CONTENT_TYPE, DOTS, ENV, ID, JSON, OPEN, ROUTE};
+use self::consts::{
+    ARCHIVER, ARCHIVER_FOLDER, ARCHIVER_PROGRAM, ARCHIVER_ROUNDS,
+    ARCHIVER_WAIT, BLOCK, BUFFER, CHANGE, CLOSED, CONTENT_TYPE, DECOMPRESS,
+    DECOMPRESSORS, DIRECTORY, DOTS, ENV, EXPORT, EXPORT_ARCHIVE, FILE,
+    FILE_OLD, FOREIGN, HEX, ID, JSON, KIND, MAGIC, NAME, OCTAL, OPEN, PACK,
+    PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE, SIZE,
+    SLASH, TAR, TEMPORARY, USTAR, WORKING,
+};
 
 /// The query of a request: the directory it lists or the file it opens.
 #[derive(Deserialize)]
@@ -27,11 +35,46 @@ struct Query {
     path: PathBuf,
 }
 
-/// One entry of a directory: its name and whether it opens as a directory.
+/// The query of a part of a file: its path, the byte its part starts at and
+/// the bytes of the part.
+#[derive(Deserialize)]
+struct Part {
+    length: u64,
+    offset: u64,
+    path: PathBuf,
+}
+
+/// A change of `POST /v1/files/change`.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Op {
+    Delete,
+    Extract,
+    Mkdir,
+    Move,
+    Put,
+    Write,
+}
+
+/// The query of a change: its kind, the path it takes, for a move the path
+/// it gives, and for a put the byte its body starts at.
+#[derive(Deserialize)]
+struct Change {
+    offset: Option<u64>,
+    op: Op,
+    path: PathBuf,
+    to: Option<PathBuf>,
+}
+
+/// One entry of a directory: its name, whether it opens as a directory, and
+/// the milliseconds of its last change since the Unix epoch and its bytes
+/// where its `statx` answers.
 #[derive(Serialize)]
 struct Entry {
     directory: bool,
+    modified: Option<u64>,
     name: String,
+    size: Option<u64>,
 }
 
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
@@ -62,8 +105,9 @@ impl Filesystem {
 
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
     // 반응하고"
-    /// Registers the listing at `GET /v1/files` and the bytes of a file at
-    /// `GET /v1/files/content` of the local HTTP owner when the switch stands
+    /// Registers the listing at `GET /v1/files`, the bytes of a file at
+    /// `GET /v1/files/content` and at `GET /v1/files/export/<name>`, the
+    /// changes and the parts of the local HTTP owner when the switch stands
     /// in `switches`; each path of a request goes through `reach` first, the
     /// path that reaches it without crossing a drive of this controller.
     pub fn register<R>(http: &mut Http, switches: &ArgMatches, reach: R)
@@ -76,8 +120,91 @@ impl Filesystem {
             });
             http.register(OPEN, move || {
                 Some(move |handle| Self::open(handle, reach))
+            });
+            http.register(CHANGE, move || {
+                Some(move |handle| Self::changed(handle, reach))
+            });
+            http.register(PART, move || {
+                Some(move |handle| Self::part(handle, reach))
+            });
+            http.register(EXPORT, move || {
+                Some(move |handle| Self::export(handle, reach))
+            });
+            http.register(EXPORT_ARCHIVE, move || {
+                Some(move |handle| Self::archive(handle, reach))
             })
         }
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고" and "로컬이든 원격이든 리소스에
+    // 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+    /// Answers `POST /v1/files/change?op=<op>&path=<path>` in JSON, one route
+    /// for each change, so the reach of the peers carries it as the `POST`
+    /// the HTTP client of wasm-direct-http sends: `mkdir` makes the folder of
+    /// `path`, `move` moves `path` to `to`, `delete` removes `path`, `write`
+    /// writes the body as the whole file of `path` with its parents and `put`
+    /// writes the body into the file of `path` from the byte `offset`, so a
+    /// viewer moves a large file in parts, each path through `reach`; a fault
+    /// answers its status.
+    async fn changed<R>(
+        mut handle: HttpHandle,
+        reach: R,
+    ) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let body = async {
+            let Change {
+                offset,
+                op,
+                path,
+                to,
+            } = handle.query()?;
+            let path = reach(path).await?;
+            match op {
+                Op::Mkdir => {
+                    builtins::fs::mkdir(&path, DIR_MODE, false).await?;
+                    Self::own(&path).await;
+                }
+                Op::Move => {
+                    let to = to.ok_or(ErrorKind::InvalidInput)?;
+                    builtins::fs::rename(&path, &reach(to).await?).await?;
+                }
+                Op::Delete => Self::remove(path).await?,
+                Op::Extract => {
+                    let to = reach(to.ok_or(ErrorKind::InvalidInput)?).await?;
+                    Self::extract(path, to.clone()).await?;
+                    Self::own(&to).await;
+                }
+                Op::Put => {
+                    let offset = offset.ok_or(ErrorKind::InvalidInput)?;
+                    let offset = i64::try_from(offset)
+                        .map_err(|_| ErrorKind::InvalidInput)?;
+                    let body = handle.body().await?;
+                    let options = FileOptions::default().create().write_only();
+                    let file = File::open(&path, options).await?;
+                    let written = file.write_to(offset, body).await;
+                    file.close().await?;
+                    written?;
+                }
+                Op::Write => {
+                    let body = handle.body().await?;
+                    let file = File::create(&path, true).await?;
+                    let written = file.write_all(body).await;
+                    file.close().await?;
+                    written?;
+                    Self::own(&path).await;
+                }
+            }
+            ().to_json_bytes().await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
     }
 
     // 교시: "또한, 파일시스템에서 마운트가능한 디렉토리 및 장치는 우측 탭에
@@ -92,7 +219,131 @@ impl Filesystem {
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
-        let file = match Self::file(&handle, reach).await {
+        let file = Self::file(&handle, reach).await;
+        Self::answer(handle, file).await
+    }
+
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고"
+    /// Answers `GET /v1/files/export/<name>?path=<folder>` as `open` answers
+    /// the file `name` of the folder `folder`, the address of each file of a
+    /// listing that a viewer drags out of the page as a download, the
+    /// export of the original controller; a name with a separator or a drive,
+    /// or one of `DOTS`, answers `InvalidInput`.
+    async fn export<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let file = async {
+            let (folder, name) = Self::exported(&handle)?;
+            let path = PathBuf::try_from(alloc::format!("{folder}{name}"))?;
+            let path = reach(path).await?;
+            let file = File::open(&path, FileOptions::default().read_only());
+            let file = file.await?;
+            if matches!(file.metadata.ty(), FileType::File) {
+                return Ok(file);
+            }
+            file.close().await?;
+            bail!(InvalidInput, "file {path:?}")
+        };
+        let file = file.await;
+        Self::answer(handle, file).await
+    }
+
+    // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야
+    // 하며"
+    /// Answers `GET /v1/files/export/archive/<name>?path=<folder>` with the
+    /// folder `name` of `folder` as TAR under gzip, the archive of the export
+    /// of the original controller, which the archiver of the system packs
+    /// (`ARCHIVER_PROGRAM -c -z -f <file> -C <folder> <name>`) into a file of
+    /// `TEMPORARY` that leaves once the answer ends; an archiver that fails
+    /// answers `InvalidData`.
+    async fn archive<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let mut random = [u8::MIN; PACKED_RANDOM];
+        if let Err(error) = builtins::clock::fill_random(&mut random).await {
+            return Http::fault(handle, error).await;
+        }
+        let random = u64::from_ne_bytes(random);
+        let packed = alloc::format!("{TEMPORARY}{random:016x}{PACKED}");
+        let packed = match PathBuf::try_from(packed) {
+            Ok(packed) => packed,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let file = async {
+            let (folder, name) = Self::exported(&handle)?;
+            let folder = reach(PathBuf::try_from(folder)?).await?;
+            let [create, gzip, file] = PACK;
+            let (archive, folder): (&str, &str) = (&packed, &folder);
+            let arguments = [
+                create,
+                gzip,
+                file,
+                archive,
+                ARCHIVER_FOLDER,
+                folder,
+                name.as_str(),
+            ];
+            Self::run(ARCHIVER_PROGRAM, &arguments, CLOSED).await?;
+            File::open(&packed, FileOptions::default().read_only()).await
+        };
+        let file = file.await;
+        let answered = Self::answer(handle, file).await;
+        let _ = builtins::fs::unlink(&packed).await;
+        answered
+    }
+
+    /// The folder of the query of `handle` with its separator at its end and
+    /// the name of the last segment of its path, percent-decoded; a name
+    /// with a separator or a drive, or one of `DOTS`, answers
+    /// `InvalidInput`.
+    fn exported(handle: &HttpHandle) -> Result<(String, String)> {
+        let Query { path } = handle.query()?;
+        let name = handle.path().rsplit(SLASH).next().unwrap_or_default();
+        let name = Self::unescape(name)?;
+        let foreign = name.contains(SLASH) || name.contains(FOREIGN);
+        if foreign || name.is_empty() || DOTS.contains(&name.as_str()) {
+            bail!(InvalidInput, "an exported name of {name:?}");
+        }
+        let folder: &str = &path;
+        let separator = match folder.contains(FOREIGN[0]) {
+            true => FOREIGN[0],
+            false => SLASH,
+        };
+        let folder = folder.trim_end_matches(separator);
+        Ok((alloc::format!("{folder}{separator}"), name))
+    }
+
+    /// The text of the percent-encoded `text` (RFC 3986 clause 2.1), its
+    /// bytes UTF-8; a broken escape or bytes outside UTF-8 answer
+    /// `InvalidInput`.
+    fn unescape(text: &str) -> Result<String> {
+        let mut bytes = Vec::with_capacity(text.len());
+        let mut rest = text.as_bytes();
+        while let Some((&byte, tail)) = rest.split_first() {
+            if byte != PERCENT {
+                bytes.push(byte);
+                rest = tail;
+                continue;
+            }
+            let digits = tail.get(..2).and_then(|hex| str::from_utf8(hex).ok());
+            let digits =
+                digits.and_then(|hex| u8::from_str_radix(hex, HEX).ok());
+            bytes.push(digits.ok_or(ErrorKind::InvalidInput)?);
+            rest = tail.get(2..).unwrap_or_default();
+        }
+        String::from_utf8(bytes).map_err(|_| ErrorKind::InvalidInput.into())
+    }
+
+    /// Answers the request `handle` with the bytes of `file` and their
+    /// length, or with the status of the error of its open, as `open` tells.
+    async fn answer(
+        handle: HttpHandle,
+        file: Result<File>,
+    ) -> Result<HttpResponse> {
+        let file = match file {
             Ok(file) => file,
             Err(error) => return Http::fault(handle, error).await,
         };
@@ -104,6 +355,36 @@ impl Filesystem {
         let bytes = file.read().await;
         file.close().await?;
         match bytes {
+            Ok(bytes) => Http::ok(handle).await?.body(bytes).await,
+            Err(error) => Http::fault(handle, error).await,
+        }
+    }
+
+    // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
+    /// Answers `GET /v1/files/part?path=<file>&offset=<byte>&length=<bytes>`
+    /// with the bytes of the file of the query, through `reach`, from
+    /// `offset`, `length` of them and `PART` at most, fewer at its end, read
+    /// through the eDMA reads of `read_at`, so a viewer moves a large file in
+    /// parts; a fault answers its status.
+    async fn part<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        let bytes = async {
+            let Part {
+                length,
+                offset,
+                path,
+            } = handle.query()?;
+            let path = reach(path).await?;
+            let options = FileOptions::default().read_only();
+            let file = File::open(&path, options).await?;
+            let read = Self::read_at(&file, offset, length.min(PART_BYTES));
+            let read = read.await;
+            file.close().await?;
+            read
+        };
+        match bytes.await {
             Ok(bytes) => Http::ok(handle).await?.body(bytes).await,
             Err(error) => Http::fault(handle, error).await,
         }
@@ -142,11 +423,187 @@ impl Filesystem {
         response.body(body).await
     }
 
+    // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야
+    // 하며"
+    /// Extracts the archive `path` into the new directory `to`: a plain TAR
+    /// archive through `untar`, and every other one, such as TAR under bzip2
+    /// or xz and 7z, through the archiver of the system in the form the
+    /// original controller took for them (`ARCHIVER_PROGRAM -x -f <archive>
+    /// -C <folder>`), and a single compressed file, such as one under bzip2
+    /// or xz outside TAR, through the decompressor of its tail of
+    /// `DECOMPRESSORS` into the file of its name without that tail, each
+    /// started by the process work of wasm-direct-core; an archiver or a
+    /// decompressor that fails answers `InvalidData`.
+    async fn extract(path: PathBuf, to: PathBuf) -> Result<()> {
+        let (archive, folder): (&str, &str) = (&path, &to);
+        let lower = archive.to_ascii_lowercase();
+        if lower.ends_with(TAR) {
+            return Self::untar(path, to).await;
+        }
+        builtins::fs::mkdir(&to, DIR_MODE, false).await?;
+        let single = DECOMPRESSORS.iter().find_map(|(tail, program)| {
+            let stem = lower.strip_suffix(tail)?;
+            let name = path.file_name()?;
+            let name = name.get(..name.len().checked_sub(tail.len())?)?;
+            (!stem.ends_with(TAR)).then(|| (*program, to.join(name)))
+        });
+        let [extract, file] = ARCHIVER;
+        let arguments = [extract, file, archive, ARCHIVER_FOLDER, folder];
+        let [decompress, output] = DECOMPRESS;
+        let decompressing = [decompress, output, archive];
+        match &single {
+            Some((program, single)) => {
+                Self::run(program, &decompressing, single).await
+            }
+            None => Self::run(ARCHIVER_PROGRAM, &arguments, CLOSED).await,
+        }
+    }
+
+    /// Runs `program` with `arguments`, its standard output into the file
+    /// `output` (closed when empty), through the process work of
+    /// wasm-direct-core, and waits for it through `ARCHIVER_ROUNDS` waits of
+    /// `ARCHIVER_WAIT` at most; an exit other than zero answers
+    /// `InvalidData`.
+    async fn run(
+        program: &str,
+        arguments: &[&str],
+        output: &str,
+    ) -> Result<()> {
+        let started =
+            process::spawn(program, arguments, WORKING, output, CLOSED);
+        let id = started.await?;
+        let mut waited = process::wait(id, ARCHIVER_WAIT).await;
+        for _ in 1..ARCHIVER_ROUNDS {
+            match &waited {
+                Err(error) if *error.kind() == ErrorKind::TimedOut => {
+                    waited = process::wait(id, ARCHIVER_WAIT).await;
+                }
+                _ => break,
+            }
+        }
+        let _ = process::terminate(id).await;
+        process::release(id).await?;
+        match waited? {
+            0 => Ok(()),
+            _ => Err(ErrorKind::InvalidData.into()),
+        }
+    }
+
+    /// Extracts the TAR archive `path`, the ustar form of POSIX
+    /// (IEEE Std 1003.1, pax), into the new directory `to`: each regular file
+    /// and each directory of a header whose name stays inside `to`; a link,
+    /// a device or any other kind leaves, and a name that climbs out of `to`
+    /// or names a drive answers `InvalidData`.
+    async fn untar(path: PathBuf, to: PathBuf) -> Result<()> {
+        let options = FileOptions::default().read_only();
+        let archive = File::open(&path, options).await?;
+        let extracted = async {
+            builtins::fs::mkdir(&to, DIR_MODE, false).await?;
+            let size = archive.metadata.size;
+            let mut at = 0_u64;
+            while at.saturating_add(BLOCK) <= size {
+                let header = Self::read_at(&archive, at, BLOCK).await?;
+                if header.iter().all(|byte| *byte == 0) {
+                    break;
+                }
+                let text = |range: Range<usize>| {
+                    let field = header.get(range).unwrap_or_default();
+                    let field = field.split(|byte| *byte == 0).next();
+                    str::from_utf8(field.unwrap_or_default())
+                        .map_err(|_| ErrorKind::InvalidData)
+                };
+                let name = text(NAME)?;
+                let prefix = match header.get(MAGIC) == USTAR {
+                    true => text(PREFIX)?,
+                    false => "",
+                };
+                let digits = text(SIZE)?.trim_matches(|one| one == ' ');
+                let length = u64::from_str_radix(digits, OCTAL)
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                let mut target = to.clone();
+                for part in prefix.split(SLASH).chain(name.split(SLASH)) {
+                    match part {
+                        "" | "." => {}
+                        ".." => return Err(ErrorKind::InvalidData.into()),
+                        part if part.contains(FOREIGN) => {
+                            return Err(ErrorKind::InvalidData.into());
+                        }
+                        part => target = target.join(part),
+                    }
+                }
+                match header.get(KIND).copied().unwrap_or_default() {
+                    FILE | FILE_OLD => {
+                        let data =
+                            Self::read_at(&archive, at + BLOCK, length).await?;
+                        let file = File::create(&target, true).await?;
+                        let written = file.write_all(data).await;
+                        file.close().await?;
+                        written?;
+                    }
+                    DIRECTORY => {
+                        builtins::fs::mkdir(&target, DIR_MODE, true).await?
+                    }
+                    _ => {}
+                }
+                at += BLOCK + length.div_ceil(BLOCK) * BLOCK;
+            }
+            Ok(())
+        };
+        let extracted = extracted.await;
+        archive.close().await?;
+        extracted
+    }
+
+    /// Reads `count` bytes of `file` from `offset` into a buffer of its own
+    /// through eDMA reads, fewer at its end.
+    async fn read_at(file: &File, offset: u64, count: u64) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        while (bytes.len() as u64) < count {
+            let read = bytes.len() as u64;
+            let at = (offset + read) as i64;
+            if file.read_buf(&mut bytes, at, count - read).await? == 0 {
+                break;
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Removes `path` with zero link followed: an unlink first, which takes
+    /// a file or a link whole; then the removal of an empty directory, which
+    /// takes a junction whole; a directory that holds entries takes each of
+    /// them by the same steps, then itself.
+    async fn remove(path: PathBuf) -> Result<()> {
+        if builtins::fs::unlink(&path).await.is_ok() {
+            return Ok(());
+        }
+        let Err(error) = builtins::fs::rmdir(&path).await else {
+            return Ok(());
+        };
+        let entries = builtins::fs_stream::listdir(&path).await?;
+        let entries: Vec<_> = entries.try_collect().await?;
+        let mut removed = false;
+        for entry in &entries {
+            let name = entry.name().unwrap_or_default().to_string_lossy();
+            if DOTS.contains(&&*name) {
+                continue;
+            }
+            Box::pin(Self::remove(path.join(&name))).await?;
+            removed = true;
+        }
+        if !removed {
+            return Err(error);
+        }
+        builtins::fs::rmdir(&path).await
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고"
     /// Lists in JSON the entries of the directory of the query of `handle`,
-    /// through `reach`, without its own two dots; an entry of a kind other
-    /// than a directory or a file, such as a link, opens as a directory when
-    /// its target, through `reach`, reads as one by the kind of the whole
-    /// `S_IFMT` field, so a socket or a device lists as a file.
+    /// through `reach`, without its own two dots, each with the time of its
+    /// last change and its size from the `statx` work of wasm-direct-core,
+    /// which follows a final link; an entry of a kind other than a directory
+    /// or a file, such as a link, opens as a directory when its target,
+    /// through `reach`, reads as one by the kind of the whole `S_IFMT` field,
+    /// so a socket or a device lists as a file.
     async fn list<R>(handle: &HttpHandle, reach: R) -> Result<Vec<u8>>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
@@ -171,8 +628,19 @@ impl Filesystem {
                     Err(_) => false,
                 },
             };
+            let metadata = builtins::fs::statx(&path.join(&name)).await.ok();
+            let modified = metadata.and_then(|metadata| {
+                let mtime = time::Duration::from(metadata.mtime);
+                mtime.as_millis().try_into().ok()
+            });
+            let size = metadata.map(|metadata| metadata.size);
             let name = name.into_owned();
-            listing.push(Entry { directory, name });
+            listing.push(Entry {
+                directory,
+                modified,
+                name,
+                size,
+            });
         }
         listing.to_json_bytes().await
     }
@@ -206,6 +674,85 @@ cfg_select! {
             async fn kind(path: &PathBuf) -> Result<FileType> {
                 Ok(builtins::fs::statx(path).await?.ty())
             }
+        }
+    }
+}
+
+cfg_select! {
+    any(target_os = "linux", target_os = "macos") => {
+        cfg_select! {
+            target_os = "linux" => {
+                use self::consts::{
+                    OWNER_PROGRAM, OWNER_RECURSIVE, OWNER_REFERENCE,
+                };
+            }
+            _ => {
+                use self::consts::{
+                    OWNER_NAME, OWNER_PROGRAM, OWNER_SCRIPT, OWNER_SHELL,
+                };
+            }
+        }
+
+        impl Filesystem {
+            // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이
+            // 가능해야 하며"
+            /// Hands `path` and everything under it to the owner and the
+            /// group of its parent folder (`chown -R --reference=<parent>`
+            /// of coreutils on Linux, the shell with stat and chown -R of
+            /// BSD on macOS), started and waited through the process work of
+            /// wasm-direct-core, as the controller runs as root there and the
+            /// user of that folder reads and changes what the console makes
+            /// in it; wasm-direct-core offers no chown. A failure leaves one
+            /// warning and the change as it stands.
+            async fn own(path: &PathBuf) {
+                let Some(parent) = path.parent() else {
+                    return;
+                };
+                let target: &str = path;
+                let arguments = cfg_select! {
+                    target_os = "linux" => [
+                        String::from(OWNER_RECURSIVE),
+                        alloc::format!("{OWNER_REFERENCE}{parent}"),
+                        String::from(target),
+                    ],
+                    _ => {
+                        [OWNER_SHELL, OWNER_SCRIPT, OWNER_NAME, parent, target]
+                            .map(String::from)
+                    }
+                };
+                let arguments: Vec<_> =
+                    arguments.iter().map(String::as_str).collect();
+                let owned = async {
+                    let started = process::spawn(
+                        OWNER_PROGRAM,
+                        &arguments,
+                        WORKING,
+                        CLOSED,
+                        CLOSED,
+                    );
+                    let id = started.await?;
+                    let waited = process::wait(id, ARCHIVER_WAIT).await;
+                    let _ = process::terminate(id).await;
+                    process::release(id).await?;
+                    match waited? {
+                        0 => Ok(()),
+                        _ => Err(ErrorKind::PermissionDenied.into()),
+                    }
+                };
+                let owned: Result<()> = owned.await;
+                if let Err(error) = owned {
+                    ::wasm_direct_core::tracing::warn!(
+                        "failed to hand {target} to the owner of {parent}: {error}"
+                    );
+                }
+            }
+        }
+    }
+    _ => {
+        impl Filesystem {
+            /// Leaves `path` as it stands: the controller runs as the user of
+            /// the desktop, who owns what it makes.
+            async fn own(_: &PathBuf) {}
         }
     }
 }

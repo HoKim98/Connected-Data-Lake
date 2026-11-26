@@ -6,10 +6,10 @@ use ::core::{array, fmt::Debug};
 use ::std::simd::{MaskElement, SimdElement, StdFloat, prelude::*};
 
 use ::polyasm_plugin_vector::{
-    AllTrue, AnyTrue, Bitmask, Bitselect, Blend, Compare, Dot, Elements,
-    Extadd, Extend, Extmul, Extract, Fold, Fused, Gather, Load, Lookup, Map,
-    Narrow, PairMask, Pairs, Replace, Shift, Shuffle, Splat, Store, Summed,
-    Swizzle, ValueMask, Zero, Zip,
+    AllTrue, AnyTrue, Bitmask, Bitselect, Blend, Coded, Compare, Dot, Elements,
+    Extadd, Extend, Extmul, Extract, Fold, Fused, GatedRaised, Gather, Load,
+    Lookup, Map, Narrow, PairMask, Pairs, Raised, Replace, Shift, Shuffle,
+    Splat, Store, Summed, Swizzle, ValueMask, Zero, Zip,
 };
 use ::polyasm_plugin_vector::{Binary, I8x16, Name, Unary, consts::NAMESPACE};
 
@@ -284,14 +284,25 @@ check! {
         F32x16DotBf16x32Add,
         F32x16DotBf16x32WordsAdd,
         F32x16DotBf16x32WordsLowAdd,
+        F32x16DotBf16E2m1Add,
         F32x16Exp,
         F32x16NarrowBf16,
+        F32x16WidenBf16,
+        U16x32WidenE2m1,
+        F32x16NarrowBf16Pairs,
+        F32x16WidenE4m3,
+        I32x16Evens,
+        I32x16Odds,
+        F32x16LoadBf16,
+        F32x16StoreBf16,
+        F32x16RoundBf16,
         F32x16Bitselect, F32x16LoadPartial, F32x16StorePartial,
         F64x8LoadPartial, F64x8StorePartial, I32x16LoadPartial,
         I32x16StorePartial, I64x8LoadPartial, I64x8StorePartial,
         MapF32Abs, MapF32Neg, MapF32Sqrt, MapF32Ceil, MapF32Floor, MapF32Trunc, MapF32Nearest, MapF64Abs, MapF64Neg, MapF64Sqrt, MapF64Ceil, MapF64Floor, MapF64Trunc, MapF64Nearest, ZipF32Add, ZipF32Sub, ZipF32Mul, ZipF32Div, ZipF32Min, ZipF32Max, ZipF32Copysign, ZipF64Add, ZipF64Sub, ZipF64Mul, ZipF64Div, ZipF64Min, ZipF64Max, ZipF64Copysign, ReduceF32AddExact, ReduceF32SubExact, ReduceF32MulExact, ReduceF32DivExact, ReduceF32Min, ReduceF32Max, ReduceF32Copysign, ReduceF64AddExact, ReduceF64SubExact, ReduceF64MulExact, ReduceF64DivExact, ReduceF64Min, ReduceF64Max, ReduceF64Copysign, ReduceF32AddWithinMicro, ReduceF32AddWithinMilli, ReduceF32SubWithinMicro, ReduceF32SubWithinMilli, ReduceF32MulWithinMicro, ReduceF32MulWithinMilli, ReduceF32DivWithinMicro, ReduceF32DivWithinMilli, ReduceF64AddWithinMicro, ReduceF64AddWithinMilli, ReduceF64SubWithinMicro, ReduceF64SubWithinMilli, ReduceF64MulWithinMicro, ReduceF64MulWithinMilli, ReduceF64DivWithinMicro, ReduceF64DivWithinMilli,
         GatherU32, GatherSumU32, I8x64EqMask,
-        I8x64NeMask, U32x16Gather;
+        I8x64NeMask, U32x16Gather, Bf16x64SiluRaise,
+        Bf16x64SiluGated;
     splat I8x16Splat = i8x16_splat Splat splat Simd::<i8, 16>::splat;
     splat I16x8Splat = i16x8_splat Splat splat Simd::<i16, 8>::splat;
     splat I32x4Splat = i32x4_splat Splat splat Simd::<i32, 4>::splat;
@@ -1105,4 +1116,240 @@ fn test_vector_dot_words_low_add() {
         "f32x16_dot_bf16x32_words_low_add".parse(),
         Ok(Name::F32x16DotBf16x32WordsLowAdd)
     );
+}
+
+/// The BF16 widening of sixteen lanes over every BF16 pattern: each lane the
+/// binary32 of the bits in its high half, and the BF16 narrowing of the
+/// widened lanes answers the bits again where they hold no NaN.
+#[test]
+fn test_vector_widen_bf16() {
+    for first in (0..1_usize << 16).step_by(16) {
+        let bits: [u16; 16] =
+            array::from_fn(|k| u16::try_from(first + k).unwrap_or(0));
+        let wide = Map::<{ Name::F32x16WidenBf16 }>::map(bits);
+        for (k, lane) in wide.iter().enumerate() {
+            assert_eq!(lane.to_bits(), u32::from(bits[k]) << 16, "{first} {k}");
+        }
+        let back = Map::<{ Name::F32x16NarrowBf16 }>::map(wide);
+        for (k, lane) in wide.iter().enumerate() {
+            if !lane.is_nan() {
+                assert_eq!(back[k], bits[k], "{first} {k}");
+            }
+        }
+    }
+    assert_eq!("f32x16_widen_bf16".parse(), Ok(Name::F32x16WidenBf16));
+}
+
+#[test]
+fn test_vector_widen_e2m1() {
+    let values = [0.0_f32, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0];
+    for first in (0..256_usize).step_by(16) {
+        let codes: [u8; 16] =
+            array::from_fn(|k| u8::try_from(first + k).unwrap_or(0));
+        let bits = Map::<{ Name::U16x32WidenE2m1 }>::map(codes);
+        for (k, &lane) in bits.iter().enumerate() {
+            let code = (codes[k / 2] >> (4 * (k % 2))) & 15;
+            let size = values[usize::from(code & 7)];
+            let value = if code & 8 == 0 { size } else { -size };
+            let expected = u16::try_from(value.to_bits() >> 16).unwrap_or(0);
+            assert_eq!(lane, expected, "{first} {k}");
+        }
+    }
+    assert_eq!("u16x32_widen_e2m1".parse(), Ok(Name::U16x32WidenE2m1));
+}
+
+#[test]
+fn test_vector_gated_silu() {
+    // The two passes of the gated SiLU of up to 300 BFloat16 elements of bits
+    // across their whole range, the exponentials first, answer the
+    // composition of their functions a run of sixteen at a time, as many as
+    // the slices hold, and keep the elements past them.
+
+    let bits = |at: usize, by: u32| {
+        let at = u32::try_from(at).unwrap().wrapping_mul(by) >> 16;
+        u16::try_from(at).unwrap()
+    };
+    let gate: [u16; 300] = array::from_fn(|k| bits(k, 0x9e37_79b9));
+    let up: [u16; 300] = array::from_fn(|k| bits(k, 0x85eb_ca6b));
+    for count in [0, 1, 16, 37, 64, 70, 200, 300] {
+        let mut raised = [0.5_f32; 300];
+        Raised::<{ Name::Bf16x64SiluRaise }>::raised(
+            &mut raised[..count],
+            &gate[..count],
+        );
+        let mut answer = [0xa5a5_u16; 300];
+        GatedRaised::<{ Name::Bf16x64SiluGated }>::gated_raised(
+            &mut answer[..count],
+            &gate[..count],
+            &raised[..count],
+            &up[..count],
+        );
+        let mut expected = [0xa5a5_u16; 300];
+        for start in (0..count).step_by(16) {
+            let end = count.min(start + 16);
+            let value =
+                Load::<{ Name::F32x16LoadBf16 }>::load(&gate[start..end]);
+            let ups = Load::<{ Name::F32x16LoadBf16 }>::load(&up[start..end]);
+            let negated = Zip::<{ Name::F32x16Sub }>::zip([-0.0; 16], value);
+            let lanes = Map::<{ Name::F32x16Exp }>::map(negated);
+            let below = Zip::<{ Name::F32x16Add }>::zip([1.0; 16], lanes);
+            let quotient = Zip::<{ Name::F32x16Div }>::zip(value, below);
+            let act = Map::<{ Name::F32x16RoundBf16 }>::map(quotient);
+            let out = Zip::<{ Name::F32x16Mul }>::zip(act, ups);
+            Store::<{ Name::F32x16StoreBf16 }>::store(
+                &mut expected[start..end],
+                out,
+            );
+        }
+        assert_eq!(answer, expected, "{count}");
+        assert!(raised[count..].iter().all(|&it| it == 0.5));
+    }
+    assert_eq!("bf16x64_silu_raise".parse(), Ok(Name::Bf16x64SiluRaise));
+    assert_eq!("bf16x64_silu_gated".parse(), Ok(Name::Bf16x64SiluGated));
+}
+
+#[test]
+fn test_vector_dot_bf16_e2m1() {
+    for first in (0..1_usize << 12).step_by(37) {
+        let a: [u16; 32] = array::from_fn(|k| {
+            let bits = u32::try_from(first * 31 + k * 977).unwrap_or(0);
+            u16::try_from(bits.rotate_left(7) & 0xffff).unwrap_or(0)
+        });
+        let codes: [u8; 16] = array::from_fn(|k| {
+            u8::try_from((first + k * 29) % 256).unwrap_or(0)
+        });
+        let c: [f32; 16] = array::from_fn(|k| {
+            f32::from(u16::try_from(first + k).unwrap_or(0)) * 0.375 - 7.0
+        });
+        let weights = Map::<{ Name::U16x32WidenE2m1 }>::map(codes);
+        let expected =
+            Fused::<{ Name::F32x16DotBf16x32Add }>::fused(c, a, weights);
+        let answer =
+            Coded::<{ Name::F32x16DotBf16E2m1Add }>::coded(c, &a, &codes);
+        assert_eq!(answer.map(f32::to_bits), expected.map(f32::to_bits));
+        // Short runs: every element past either slice zero.
+        let (few, fewer) = (first % 33, first % 17);
+        let mut held = [0_u16; 32];
+        held[..few].copy_from_slice(&a[..few]);
+        let mut kept = [0_u8; 16];
+        kept[..fewer].copy_from_slice(&codes[..fewer]);
+        let weights = Map::<{ Name::U16x32WidenE2m1 }>::map(kept);
+        let expected =
+            Fused::<{ Name::F32x16DotBf16x32Add }>::fused(c, held, weights);
+        let answer = Coded::<{ Name::F32x16DotBf16E2m1Add }>::coded(
+            c,
+            &a[..few],
+            &codes[..fewer],
+        );
+        assert_eq!(answer.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+    assert_eq!(
+        "f32x16_dot_bf16_e2m1_add".parse(),
+        Ok(Name::F32x16DotBf16E2m1Add)
+    );
+}
+
+#[test]
+fn test_vector_narrow_bf16_pairs() {
+    for first in (0..1_usize << 16).step_by(32) {
+        let lanes: [[f32; 16]; 2] = [0, 16].map(|half| {
+            array::from_fn(|k| {
+                let bits = u32::try_from(first + half + k).unwrap_or(0);
+                f32::from_bits(bits.rotate_left(13) ^ 0x3f80_0000)
+            })
+        });
+        let pairs = Narrow::<{ Name::F32x16NarrowBf16Pairs }>::narrow(
+            lanes[0], lanes[1],
+        );
+        let each = lanes.map(Map::<{ Name::F32x16NarrowBf16 }>::map);
+        for (k, &bits) in pairs.iter().enumerate() {
+            assert_eq!(bits, each[k % 2][k / 2], "{first} {k}");
+        }
+    }
+    assert_eq!(
+        "f32x16_narrow_bf16_pairs".parse(),
+        Ok(Name::F32x16NarrowBf16Pairs)
+    );
+}
+
+#[test]
+fn test_vector_widen_e4m3() {
+    for first in (0..256_usize).step_by(16) {
+        let codes: [u8; 16] =
+            array::from_fn(|k| u8::try_from(first + k).unwrap_or(0));
+        let wide = Map::<{ Name::F32x16WidenE4m3 }>::map(codes);
+        for (k, &lane) in wide.iter().enumerate() {
+            let code = codes[k];
+            let size = match (code >> 3 & 15, code & 7) {
+                (15, 7) => f32::NAN,
+                (0, m) => f32::from(m) / 512.0,
+                (e, m) => {
+                    (1.0 + f32::from(m) / 8.0) * 2_f32.powi(i32::from(e) - 7)
+                }
+            };
+            match size.is_nan() {
+                true => {
+                    let sign = u32::from(code >> 7) << 31;
+                    assert_eq!(lane.to_bits(), sign | 0x7ff0_0000, "{code}");
+                }
+                false => {
+                    let value = if code >> 7 == 0 { size } else { -size };
+                    assert_eq!(lane.to_bits(), value.to_bits(), "{code}");
+                }
+            }
+        }
+    }
+    assert_eq!("f32x16_widen_e4m3".parse(), Ok(Name::F32x16WidenE4m3));
+}
+
+#[test]
+fn test_vector_deinterleave() {
+    let a: [i32; 16] = array::from_fn(|k| i32::try_from(k).unwrap_or(0));
+    let b: [i32; 16] = array::from_fn(|k| 100 + i32::try_from(k).unwrap_or(0));
+    let evens = Zip::<{ Name::I32x16Evens }>::zip(a, b);
+    let odds = Zip::<{ Name::I32x16Odds }>::zip(a, b);
+    for k in 0..16 {
+        let [even, odd] = [2 * k, 2 * k + 1].map(|at| match at < 16 {
+            true => a[at],
+            false => b[at - 16],
+        });
+        assert_eq!([evens[k], odds[k]], [even, odd], "{k}");
+    }
+    assert_eq!("i32x16_evens".parse(), Ok(Name::I32x16Evens));
+    assert_eq!("i32x16_odds".parse(), Ok(Name::I32x16Odds));
+}
+
+#[test]
+fn test_vector_bf16_slices() {
+    let bits: [u16; 16] =
+        array::from_fn(|k| u16::try_from(k).unwrap_or(0).wrapping_mul(0x1357));
+    for n in [0_usize, 5, 16] {
+        let wide = Load::<{ Name::F32x16LoadBf16 }>::load(&bits[..n]);
+        for (k, lane) in wide.iter().enumerate() {
+            let expected = if k < n { u32::from(bits[k]) << 16 } else { 0 };
+            assert_eq!(lane.to_bits(), expected, "{n} {k}");
+        }
+        let mut to = [0xa5a5_u16; 16];
+        Store::<{ Name::F32x16StoreBf16 }>::store(&mut to[..n], wide);
+        let narrowed = Map::<{ Name::F32x16NarrowBf16 }>::map(wide);
+        for (k, &half) in to.iter().enumerate() {
+            let expected = if k < n { narrowed[k] } else { 0xa5a5 };
+            assert_eq!(half, expected, "{n} {k}");
+        }
+    }
+    for first in (0..1_u32 << 16).step_by(16) {
+        let lanes: [f32; 16] = array::from_fn(|k| {
+            let bits = first + u32::try_from(k).unwrap_or(0);
+            f32::from_bits(bits.rotate_left(11) ^ 0x3f80_0000)
+        });
+        let round = Map::<{ Name::F32x16RoundBf16 }>::map(lanes);
+        let back = Map::<{ Name::F32x16WidenBf16 }>::map(Map::<
+            { Name::F32x16NarrowBf16 },
+        >::map(lanes));
+        let bits = |v: [f32; 16]| v.map(f32::to_bits);
+        assert_eq!(bits(round), bits(back), "{first}");
+    }
+    assert_eq!("f32x16_round_bf16".parse(), Ok(Name::F32x16RoundBf16));
+    assert_eq!("f32x16_load_bf16".parse(), Ok(Name::F32x16LoadBf16));
+    assert_eq!("f32x16_store_bf16".parse(), Ok(Name::F32x16StoreBf16));
 }

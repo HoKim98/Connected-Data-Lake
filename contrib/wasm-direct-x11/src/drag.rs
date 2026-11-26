@@ -1,5 +1,12 @@
 //! XDND file offers and selection data share the eDMA X11 connection.
-use wasm_direct_core::{error::ErrorKind, result::Result};
+use core::pin::pin;
+
+use wasm_direct_core::{
+    builtins::time,
+    error::ErrorKind,
+    futures::future::{Either, select},
+    result::Result,
+};
 
 use crate::{
     clipboard::Clipboard,
@@ -17,7 +24,17 @@ pub async fn files(
     y: i32,
 ) -> Result<()> {
     let mut selection = Clipboard::open_selection(display, SELECTION).await?;
-    let answer = transfer(&mut selection, uris, x, y).await;
+    // A target that never finishes, such as xfdesktop behind its own error
+    // dialog without a file manager service, answers `TimedOut` after
+    // `TRANSFER`, and the selection closes all the same.
+    let answer = {
+        let transfer = pin!(transfer(&mut selection, uris, x, y));
+        let slept = pin!(time::sleep(TRANSFER));
+        match select(transfer, slept).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right(_) => Err(ErrorKind::TimedOut.into()),
+        }
+    };
     selection.close().await;
     answer
 }
@@ -77,20 +94,33 @@ async fn transfer(
         enter,
         [source, version << 24, uri, 0, 0],
     );
-    message(
-        &mut selection.conn,
-        destination,
-        window,
-        position,
-        [
-            source,
-            0,
-            (u32::from(x as u16) << 16) | u32::from(y as u16),
-            0,
-            copy,
-        ],
-    );
-    wait(selection, status, window).await?;
+    // A target such as xfdesktop asks for the data first and answers the
+    // position it holds no data for yet with a refusal, then accepts once
+    // the data arrives, so the position goes again on each refusal
+    // (XDND: the source sends XdndPosition at each change).
+    let mut accepted = false;
+    for _ in 0..POSITIONS {
+        message(
+            &mut selection.conn,
+            destination,
+            window,
+            position,
+            [
+                source,
+                0,
+                (u32::from(x as u16) << 16) | u32::from(y as u16),
+                0,
+                copy,
+            ],
+        );
+        if wait(selection, status, window).await? {
+            accepted = true;
+            break;
+        }
+    }
+    if !accepted {
+        return Err(ErrorKind::InvalidData.into());
+    }
     message(
         &mut selection.conn,
         destination,
@@ -98,10 +128,17 @@ async fn transfer(
         drop,
         [source, 0, 0, 0, 0],
     );
-    wait(selection, finished, window).await
+    match wait(selection, finished, window).await? {
+        true => Ok(()),
+        false => Err(ErrorKind::InvalidData.into()),
+    }
 }
 
-async fn wait(selection: &mut Clipboard, kind: u32, target: u32) -> Result<()> {
+async fn wait(
+    selection: &mut Clipboard,
+    kind: u32,
+    target: u32,
+) -> Result<bool> {
     loop {
         let event = selection.next().await?;
         if event[0] & 0x7f == 33
@@ -109,11 +146,7 @@ async fn wait(selection: &mut Clipboard, kind: u32, target: u32) -> Result<()> {
             && u32_at(&event, 8) == kind
             && u32_at(&event, 12) == target
         {
-            return if u32_at(&event, 16) & 1 != 0 {
-                Ok(())
-            } else {
-                Err(ErrorKind::InvalidData.into())
-            };
+            return Ok(u32_at(&event, 16) & 1 != 0);
         }
         selection.event(&event)?;
     }

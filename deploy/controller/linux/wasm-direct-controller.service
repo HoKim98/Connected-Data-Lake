@@ -15,7 +15,6 @@ StateDirectory=wasm-direct-controller
 Environment=PATH=/opt/wasm-direct/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=GST_PLUGIN_PATH=/opt/wasm-direct/lib/gstreamer-1.0
 Environment=LD_LIBRARY_PATH=/opt/wasm-direct/lib
-Environment=GST_REGISTRY_DISABLE=yes
 Environment=GST_REGISTRY_UPDATE=no
 Environment=GST_REGISTRY_FORK=no
 Environment=GST_DEBUG_NO_COLOR=1

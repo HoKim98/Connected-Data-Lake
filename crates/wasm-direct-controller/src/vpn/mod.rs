@@ -9,6 +9,7 @@ use core::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     ops::Range,
     pin::pin,
+    time::Duration,
 };
 
 use ring::{
@@ -16,18 +17,19 @@ use ring::{
     agreement::{
         EphemeralPrivateKey, UnparsedPublicKey, X25519, agree_ephemeral,
     },
-    rand::SystemRandom,
+    rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::user::User;
 use wasm_direct_core::{
-    builtins::{pipe, socket},
+    builtins::{pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
     digest::{Context, SHA256},
-    error::{Error, ErrorKind},
+    error::{Error, ErrorKind, bail},
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
     futures::future::{Either, Fuse, FusedFuture, FutureExt, select},
+    path::PathBuf,
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
@@ -36,13 +38,19 @@ use wasm_direct_host::host::Host;
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use wasm_direct_tls::trust::Trust;
 
-use crate::{http::Http, relay::Relay};
+use crate::{
+    http::Http,
+    relay::Relay,
+    settings::{Settings, VpnOptions},
+};
 
 use self::consts::{
-    ADDRESS, ADDRESS_LENGTH, ANSWER, CONTENT_TYPE, CONTROL, DASH, DESTINATION,
-    DONTWAIT, ENV, FAMILY, FORWARDED, GET, HEX, HOSTS, ID, JSON, KEY, KEYS,
-    LIST, NAME, NETWORK, NONCE, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX,
-    PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SENDER, SOURCE, SPARE, VERSION,
+    ADDRESS, ADDRESS_LENGTH, ANSWER, CHECKSUM_AT, CONTENT_TYPE, CONTROL, DASH,
+    DESTINATION, DONTWAIT, END, ENV, FAMILY, FLAGS_AT, FORWARDED, GET, HEADS,
+    HEX, HOSTS, ID, JSON, KEEPALIVE, KEY, KEYS, LIST, LOW, MSS, MTU, MTUS,
+    NAME, NETWORK, NONCE, NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT,
+    POST, PREFIX, PROTOCOL, PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, ROUTE,
+    SEGMENT, SENDER, SOURCE, SPARE, STATE, SYN, TCP, VERSION, WORD,
 };
 
 cfg_select! {
@@ -69,12 +77,15 @@ cfg_select! {
 /// The rendezvous record of a machine in the network of the account: its
 /// address in the network, the UDP endpoints it can be reached at, at the
 /// port it sends its packets from, and the X25519 public key it made for the
-/// pair (RFC 7748 clause 6.1).
+/// pair (RFC 7748 clause 6.1), with the extra preshared key of the pair when
+/// either side chose one, the key of the asking side echoed in the answer.
 #[derive(Deserialize, Serialize)]
 struct Peer {
     address: Ipv4Addr,
     endpoints: Vec<SocketAddrV4>,
     key: [u8; KEY],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preshared: Option<[u8; KEY]>,
 }
 
 /// The pair of this machine and one peer: the endpoints of the peer and the
@@ -88,6 +99,7 @@ struct Pair {
     endpoints: Vec<SocketAddrV4>,
     highest: u64,
     key: LessSafeKey,
+    preshared: bool,
     sent: u64,
     window: u64,
 }
@@ -111,14 +123,16 @@ impl Pair {
     /// The pair of the key `private` of this machine, its public key `own`
     /// and the public key `theirs` of the peer at `endpoints`: the SHA-256
     /// digest of their X25519 shared secret and both public keys, the lower
-    /// first, keys ChaCha20-Poly1305 for both ways, as both sides compute
-    /// it alike. A public key of the peer that agrees on no shared secret
-    /// answers invalid data.
+    /// first, then the extra key `preshared` when given, keys
+    /// ChaCha20-Poly1305 for both ways, as both sides compute it alike. A
+    /// public key of the peer that agrees on no shared secret answers
+    /// invalid data.
     fn new(
         private: EphemeralPrivateKey,
         own: &[u8; KEY],
         theirs: &[u8; KEY],
         endpoints: Vec<SocketAddrV4>,
+        preshared: Option<&[u8; KEY]>,
     ) -> Result<Self> {
         let (low, high) = (own.min(theirs), own.max(theirs));
         let public = UnparsedPublicKey::new(&X25519, theirs);
@@ -126,6 +140,9 @@ impl Pair {
             let mut context = Context::new(&SHA256);
             for part in [shared, low, high] {
                 context.update(part);
+            }
+            if let Some(preshared) = preshared {
+                context.update(preshared);
             }
             context.finish()
         })
@@ -137,9 +154,21 @@ impl Pair {
             endpoints,
             highest: u64::MIN,
             key: LessSafeKey::new(key),
+            preshared: preshared.is_some(),
             sent: u64::MIN,
             window: u64::MIN,
         })
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// An extra preshared key for one pair: 32 bytes of the random source of
+    /// ring, as the preshared key of WireGuard.
+    fn preshared() -> Result<[u8; KEY]> {
+        let mut preshared = [u8::MIN; KEY];
+        SystemRandom::new()
+            .fill(&mut preshared)
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        Ok(preshared)
     }
 
     /// Seals `packet` from the address `from` into `sealed`: the nonce, the
@@ -216,8 +245,39 @@ enum Message {
     /// The record of a peer, beside the sending end of the pipe that takes
     /// the record of this machine in JSON.
     Request(Peer, TypedTx<Result<Vec<u8>>, RawFd>),
+    /// The options the operator chose, if any, beside the sending end of the
+    /// pipe that takes the state of the network in JSON.
+    State(Option<VpnOptions>, TypedTx<Result<Vec<u8>>, RawFd>),
     /// The stop of the root owner, which ends the owner.
     Stop,
+}
+
+// 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고" and "VPN
+// 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
+/// The state of the network of this machine in the JSON form of the details
+/// of the network of the original console: its address, the options of the
+/// operator, its pairs, its port and the cipher of its datagrams.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    address: Ipv4Addr,
+    keepalive: u16,
+    mtu: u32,
+    peers: Vec<Link>,
+    port: u16,
+    protocol: &'static str,
+}
+
+/// One pair of the state: the address of the peer, whether a datagram of
+/// the peer opened at an endpoint, that endpoint, and whether its key takes
+/// an extra preshared key.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    address: Ipv4Addr,
+    connected: bool,
+    endpoint: Option<SocketAddrV4>,
+    preshared_key: bool,
 }
 
 /// An event of the VPN owner: the completion of one of the reads it waits
@@ -229,10 +289,13 @@ enum Event {
     Datagram(Result<(Vec<u8>, SocketAddr)>),
     /// A message of its pipe.
     Message(Result<Message>),
-    /// The address the gateway in front of the relay saw this machine at.
-    Public(Result<Ipv4Addr>),
+    /// The address the gateway in front of the relay saw this machine at,
+    /// beside the addresses of the other machines of the account.
+    Public(Result<(Ipv4Addr, Vec<Ipv4Addr>)>),
     /// The pair agreed with the peer at an address through the relay.
     Pair(Result<(Ipv4Addr, Box<Pair>)>),
+    /// The end of the seconds between two keepalives of each pair.
+    Keepalive(Result<()>),
 }
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
@@ -278,8 +341,10 @@ pub struct Vpn {
     address: Ipv4Addr,
     endpoint: OwnedFd,
     log: TypedTx<String, RawFd>,
+    options: VpnOptions,
     port: u16,
     queue: TypedPipe2<Message>,
+    settings: PathBuf,
     tun: Tun,
 }
 
@@ -298,10 +363,14 @@ impl Vpn {
     /// controller before this one, holds `PORT`; a
     /// fault of the address, the endpoint or a pipe closes what stands and
     /// answers that fault; a fault of the serve hands one line to the log
-    /// owner through `log`.
+    /// owner through `log`. The options of the operator stand in `options`,
+    /// the defaults when absent, and each choice of the operator lands in
+    /// the settings file `settings`.
     pub async fn open(
         switches: &ArgMatches,
         log: TypedTx<String, RawFd>,
+        settings: PathBuf,
+        options: Option<VpnOptions>,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
@@ -354,8 +423,14 @@ impl Vpn {
                 address,
                 endpoint,
                 log,
+                options: options.unwrap_or(VpnOptions {
+                    keepalive: KEEPALIVE,
+                    mtu: MTU,
+                    preshared: Vec::new(),
+                }),
                 port,
                 queue,
+                settings,
                 tun,
             })),
             Err(error) => tun.close().await.and(Err(error)),
@@ -370,9 +445,10 @@ impl Vpn {
 
     // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트
     // 수 등 수량을 아주 간단히 보여주고"
-    /// Registers the rendezvous at `/v1/vpn` and the count of the pairs at
-    /// `/v1/vpn/pairs` of the local HTTP owner, each request handed to this
-    /// owner through a detached sending end of its pipe.
+    /// Registers the rendezvous at `/v1/vpn`, the count of the pairs at
+    /// `/v1/vpn/pairs` and the state of the network at `/v1/vpn/state` of the
+    /// local HTTP owner, each request handed to this owner through a
+    /// detached sending end of its pipe.
     pub fn register(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
         http.register(ROUTE, move || {
@@ -381,6 +457,10 @@ impl Vpn {
         let queue = self.queue.tx.detach();
         http.register(PAIRS, move || {
             Some(move |handle| Self::pairs(handle, queue))
+        });
+        let queue = self.queue.tx.detach();
+        http.register(STATE, move || {
+            Some(move |handle| Self::state(handle, queue))
         })
     }
 
@@ -437,7 +517,10 @@ impl Vpn {
             root.send(outcome).await?;
             let rx = &self.queue.rx;
             while let Ok(
-                Message::Account(_) | Message::Pairs(_) | Message::Request(..),
+                Message::Account(_)
+                | Message::Pairs(_)
+                | Message::Request(..)
+                | Message::State(..),
             ) = rx.next().await
             {}
         }
@@ -494,8 +577,20 @@ impl Vpn {
         changed: Option<&impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
         let trust = Trust::open().await?;
+        let mut options = self.options.clone();
+        if let Err(error) = self.tun.mtu(options.mtu).await {
+            let mtu = options.mtu;
+            let line =
+                format!("failed to give the network {mtu} bytes: {error}");
+            let _ = self.log.send(line).await;
+        }
+        let mut keepalive = pin!(Fuse::terminated());
+        if options.keepalive > u16::MIN {
+            keepalive.set(Self::keepalive(options.keepalive).fuse());
+        }
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let (mut asking, mut early) = (None, None);
+        let mut others = Vec::new();
         let mut sealed = Vec::new();
         let mut read = pin!(Self::read(&self.tun, Vec::new()));
         let mut received = pin!(Self::receive(&self.endpoint, Vec::new()));
@@ -509,7 +604,8 @@ impl Vpn {
         loop {
             let sources = select(read.as_mut(), received.as_mut());
             let asks = select(found.as_mut(), asked.as_mut());
-            let event = match select(select(sources, ordered.as_mut()), asks)
+            let timed = select(asks, keepalive.as_mut());
+            let event = match select(select(sources, ordered.as_mut()), timed)
                 .await
             {
                 Either::Left((Either::Left((Either::Left((at, _)), _)), _)) => {
@@ -520,13 +616,23 @@ impl Vpn {
                     _,
                 )) => Event::Datagram(at),
                 Either::Left((Either::Right((at, _)), _)) => Event::Message(at),
-                Either::Right((Either::Left((at, _)), _)) => Event::Public(at),
-                Either::Right((Either::Right((at, _)), _)) => Event::Pair(at),
+                Either::Right((
+                    Either::Left((Either::Left((at, _)), _)),
+                    _,
+                )) => Event::Public(at),
+                Either::Right((
+                    Either::Left((Either::Right((at, _)), _)),
+                    _,
+                )) => Event::Pair(at),
+                Either::Right((Either::Right((at, _)), _)) => {
+                    Event::Keepalive(at)
+                }
             };
             let before = peers.len();
             match event {
                 Event::Packet(packet) => {
-                    let packet = packet?;
+                    let mut packet = packet?;
+                    Self::clamp(&mut packet, options.mtu);
                     let wanted = self.leave(&mut peers, &packet, &mut sealed);
                     if let Some(destination) = wanted
                         && let Some(user) = &account
@@ -540,6 +646,7 @@ impl Vpn {
                             public,
                             self.port,
                             destination,
+                            options.preshared.contains(&destination),
                         );
                         asked.set(ask.fuse());
                     }
@@ -578,6 +685,8 @@ impl Vpn {
                         Message::Request(peer, answer) => {
                             let crossing = asking == Some(peer.address)
                                 && self.address < peer.address;
+                            let wanted =
+                                options.preshared.contains(&peer.address);
                             let own = if crossing {
                                 Err(Error::from(ErrorKind::ResourceBusy))
                             } else {
@@ -586,6 +695,7 @@ impl Vpn {
                                     peer,
                                     public,
                                     &mut sealed,
+                                    wanted,
                                 )
                                 .await
                             };
@@ -600,12 +710,58 @@ impl Vpn {
                                 .send(peers.len().to_json_bytes().await)
                                 .await?;
                         }
+                        // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수
+                        // 있어야 하고"
+                        Message::State(change, answer) => {
+                            let changed = change.is_some();
+                            let chosen = match change {
+                                // Each pair whose extra preshared key the
+                                // choice turns on or off leaves, so the next
+                                // packet agrees it anew.
+                                Some(chosen) => {
+                                    self.choose(&chosen).await.map(|()| {
+                                        let stood = &options.preshared;
+                                        let wanted = &chosen.preshared;
+                                        peers.retain(|address, _| {
+                                            stood.contains(address)
+                                                == wanted.contains(address)
+                                        });
+                                        let seconds = chosen.keepalive;
+                                        options = chosen;
+                                        seconds
+                                    })
+                                }
+                                None => Ok(u16::MIN),
+                            };
+                            match chosen {
+                                Ok(u16::MIN) => {
+                                    if changed {
+                                        keepalive.set(Fuse::terminated());
+                                    }
+                                }
+                                Ok(seconds) => keepalive
+                                    .set(Self::keepalive(seconds).fuse()),
+                                Err(_) => {}
+                            }
+                            let state = match chosen {
+                                Ok(_) => {
+                                    self.view(&peers, &options)
+                                        .to_json_bytes()
+                                        .await
+                                }
+                                Err(error) => Err(error),
+                            };
+                            answer.send(state).await?;
+                        }
                         Message::Stop => return Ok(()),
                     }
                     ordered.set(self.queue.rx.next());
                 }
-                Event::Public(address) => {
-                    public = address.ok().or(public);
+                Event::Public(found) => {
+                    if let Ok((address, machines)) = found {
+                        public = Some(address);
+                        others = machines;
+                    }
                 }
                 Event::Pair(agreed) => {
                     asking = None;
@@ -624,6 +780,40 @@ impl Vpn {
                         }
                     }
                 }
+                // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
+                // 연결되어있어야 한다."
+                // Each pair punches its peer again, which holds the mapping
+                // of each address translation between them open.
+                Event::Keepalive(at) => {
+                    at?;
+                    for pair in peers.values_mut() {
+                        self.signal(pair, PUNCH, None, &mut sealed);
+                    }
+                    let seconds = options.keepalive;
+                    keepalive.set(Self::keepalive(seconds).fuse());
+                }
+            }
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            // Each other machine of the account takes the pair of this
+            // controller in turn, in place of the pair of the controller
+            // before it, which the successor of a handover holds no key of.
+            others.retain(|other| !peers.contains_key(other));
+            if asked.is_terminated()
+                && let Some(user) = &account
+                && let Some(destination) = others.pop()
+            {
+                asking = Some(destination);
+                let ask = Self::rendezvous(
+                    &trust,
+                    user.clone(),
+                    self.address,
+                    public,
+                    self.port,
+                    destination,
+                    options.preshared.contains(&destination),
+                );
+                asked.set(ask.fuse());
             }
             if peers.len() != before
                 && let Some(changed) = changed
@@ -634,6 +824,112 @@ impl Vpn {
                 let _ = self.log.send(line).await;
             }
         }
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Gives the interface the MTU of `chosen` and writes `chosen` into the
+    /// settings file, so each later start takes it too; an MTU outside
+    /// `MTUS` answers `InvalidInput`.
+    async fn choose(&self, chosen: &VpnOptions) -> Result<()> {
+        if !MTUS.contains(&chosen.mtu) {
+            bail!(InvalidInput, "an MTU of {} bytes", chosen.mtu);
+        }
+        if let Err(error) = self.tun.mtu(chosen.mtu).await {
+            let mtu = chosen.mtu;
+            let line =
+                format!("failed to give the network {mtu} bytes: {error}");
+            let _ = self.log.send(line).await;
+        }
+        let mut settings = Settings::load(&self.settings).await?;
+        settings.vpn = Some(chosen.clone());
+        settings.save(&self.settings).await
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Lowers the maximum segment size the TCP SYN in the IPv4 packet
+    /// `packet` names (RFC 9293 clause 3.7.1) to the segment of an MTU of
+    /// `mtu` bytes less the IPv4 and TCP heads, the checksum of the segment
+    /// updated in place (RFC 1624 clause 3), so the peer sends segments that
+    /// fit the MTU of the network whatever MTU the interface stands at, as
+    /// on Windows, where the controller of the session of the user may not
+    /// set the MTU of the interface.
+    fn clamp(packet: &mut [u8], mtu: u32) {
+        let mss = u16::try_from(mtu.saturating_sub(HEADS)).unwrap_or(u16::MAX);
+        let Some(&first) = packet.first() else {
+            return;
+        };
+        if first >> 4 != VERSION || packet.get(PROTOCOL_AT) != Some(&TCP) {
+            return;
+        }
+        let head = usize::from(first & LOW) * WORD;
+        let Some(segment) = packet.get_mut(head..) else {
+            return;
+        };
+        let flags = segment.get(FLAGS_AT).copied().unwrap_or_default();
+        if segment.len() < SEGMENT || flags & SYN == 0 {
+            return;
+        }
+        let options = usize::from(segment[OFFSET_AT] >> 4) * WORD;
+        let mut at = SEGMENT;
+        while at + 4 <= options.min(segment.len()) {
+            match segment[at] {
+                END => return,
+                NOOP => at += 1,
+                MSS if at % 2 == 0 => {
+                    let value = [segment[at + 2], segment[at + 3]];
+                    let stood = u16::from_be_bytes(value);
+                    if stood > mss {
+                        segment[at + 2..at + 4]
+                            .copy_from_slice(&mss.to_be_bytes());
+                        let sum =
+                            [segment[CHECKSUM_AT], segment[CHECKSUM_AT + 1]];
+                        let sum = u16::from_be_bytes(sum);
+                        let mut total = u32::from(!sum)
+                            + u32::from(!stood)
+                            + u32::from(mss);
+                        total = (total & 0xFFFF) + (total >> 16);
+                        total = (total & 0xFFFF) + (total >> 16);
+                        let sum = !u16::try_from(total).unwrap_or_default();
+                        segment[CHECKSUM_AT..CHECKSUM_AT + 2]
+                            .copy_from_slice(&sum.to_be_bytes());
+                    }
+                    return;
+                }
+                _ => match segment.get(at + 1).copied().map(usize::from) {
+                    Some(length) if length >= 2 => at += length,
+                    _ => return,
+                },
+            }
+        }
+    }
+
+    /// The state of the network of this machine under `options` with the
+    /// pairs of `peers`.
+    fn view(
+        &self,
+        peers: &BTreeMap<Ipv4Addr, Pair>,
+        options: &VpnOptions,
+    ) -> State {
+        let links = peers.iter().map(|(address, pair)| Link {
+            address: *address,
+            connected: pair.endpoint.is_some(),
+            endpoint: pair.endpoint,
+            preshared_key: pair.preshared,
+        });
+        State {
+            address: self.address,
+            keepalive: options.keepalive,
+            mtu: options.mtu,
+            peers: links.collect(),
+            port: self.port,
+            protocol: PROTOCOL,
+        }
+    }
+
+    /// Waits through `seconds` with one eDMA sleep, the seconds between two
+    /// keepalives of each pair.
+    async fn keepalive(seconds: u16) -> Result<()> {
+        time::sleep(Duration::from_secs(u64::from(seconds))).await
     }
 
     /// Reads the next packet of the interface into `packet` through one
@@ -850,25 +1146,40 @@ impl Vpn {
     }
 
     /// Agrees the key of the pair of the record `peer` of a peer with a key
-    /// of this machine made for it, sends the peer the punches of the pair
-    /// through `sealed`, records the pair in `peers` and answers the record
-    /// of this machine at `public` with its public key.
+    /// of this machine made for it, under the extra preshared key the record
+    /// names, else under a new one when `wanted`, sends the peer the punches
+    /// of the pair through `sealed`, records the pair in `peers` and answers
+    /// the record of this machine at `public` with its public key and that
+    /// preshared key.
     async fn agree(
         &self,
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
         peer: Peer,
         public: Option<Ipv4Addr>,
         sealed: &mut Vec<u8>,
+        wanted: bool,
     ) -> Result<Peer> {
         let endpoints = Self::endpoints(public, self.port).await?;
         let (private, key) = Pair::generate()?;
-        let mut pair = Pair::new(private, &key, &peer.key, peer.endpoints)?;
+        let preshared = match peer.preshared {
+            None if wanted => Some(Pair::preshared()?),
+            preshared => preshared,
+        };
+        let theirs = &peer.key;
+        let mut pair = Pair::new(
+            private,
+            &key,
+            theirs,
+            peer.endpoints,
+            preshared.as_ref(),
+        )?;
         self.signal(&mut pair, PUNCH, None, sealed);
         peers.insert(peer.address, pair);
         Ok(Peer {
             address: self.address,
             endpoints,
             key,
+            preshared,
         })
     }
 
@@ -921,16 +1232,25 @@ impl Vpn {
 
     /// The address the gateway in front of the relay sees this machine at:
     /// the answer of `GET /v1/vpn` through the relay at the key of the
-    /// machine at `address` under `user`.
+    /// machine at `address` under `user`, beside the addresses of the other
+    /// machines among the keys the relay lists under that token.
     async fn public(
         trust: &Trust,
         user: User,
         address: Ipv4Addr,
-    ) -> Result<Ipv4Addr> {
-        let key = Self::key(trust, &user, address).await?;
+    ) -> Result<(Ipv4Addr, Vec<Ipv4Addr>)> {
+        let keys = Relay::fetch(trust, &user, GET, KEYS, &[]).await?;
+        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
+        let at = |key: &String| Self::id(key).map(Self::address);
+        let key = keys.iter().find(|key| at(key) == Some(address));
+        let key = key.ok_or(ErrorKind::NotFound)?;
+        let others =
+            keys.iter().filter_map(at).filter(|other| *other != address);
+        let others = others.collect();
         let path = format!("{REMOTE}{key}{PATH}");
         let answer = Relay::fetch(trust, &user, GET, &path, &[]);
-        answer.await?.body.as_slice().parse_json_bytes().await
+        let public = answer.await?.body.as_slice().parse_json_bytes().await?;
+        Ok((public, others))
     }
 
     /// The pair of this machine at `address` and the machine at
@@ -938,7 +1258,9 @@ impl Vpn {
     /// then the record of this machine at `public` and `port` with a key
     /// made for the pair posted to `/remote/<key>/v1/vpn`, whose answer names
     /// the record of the peer; a fault answer carries no record, so its parse
-    /// answers invalid data.
+    /// answers invalid data. A new extra preshared key rides in the record
+    /// when `wanted`, and the pair takes the one the answer names, which a
+    /// peer before such keys leaves out.
     async fn rendezvous(
         trust: &Trust,
         user: User,
@@ -946,6 +1268,7 @@ impl Vpn {
         public: Option<Ipv4Addr>,
         port: u16,
         destination: Ipv4Addr,
+        wanted: bool,
     ) -> Result<(Ipv4Addr, Box<Pair>)> {
         let key = Self::key(trust, &user, destination).await?;
         let (private, own) = Pair::generate()?;
@@ -953,13 +1276,16 @@ impl Vpn {
             address,
             endpoints: Self::endpoints(public, port).await?,
             key: own,
+            preshared: wanted.then(Pair::preshared).transpose()?,
         };
         let record = record.to_json_bytes().await?;
         let path = format!("{REMOTE}{key}{PATH}");
         let answer = Relay::fetch(trust, &user, POST, &path, &record);
         let answer = answer.await?;
         let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
-        let pair = Pair::new(private, &own, &peer.key, peer.endpoints)?;
+        let preshared = peer.preshared.as_ref();
+        let pair =
+            Pair::new(private, &own, &peer.key, peer.endpoints, preshared)?;
         Ok((peer.address, Box::new(pair)))
     }
 
@@ -1066,6 +1392,32 @@ impl Vpn {
         response.body(body).await
     }
 
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Answers the request `handle` with the state of the network in JSON,
+    /// which the VPN owner hands through `queue`: a `POST` first hands it
+    /// the options in its body; a fault answers its status.
+    async fn state(
+        mut handle: HttpHandle,
+        queue: TypedTx<Message, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let chosen = match *handle.method() {
+                HttpMethod::POST => {
+                    Some(handle.body().await?.parse_json_bytes().await?)
+                }
+                _ => None,
+            };
+            Self::ask(queue, |answer| Message::State(chosen, answer)).await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
     /// Hands the VPN owner the message `message` makes of the sending end
     /// of a pipe of its own through `queue`, and waits on the eDMA recv of
     /// that pipe for the answer in JSON.
@@ -1090,7 +1442,6 @@ cfg_select! {
     target_os = "linux" => {
         use wasm_direct_core::{
             fs::{File, FileOptions},
-            path::PathBuf,
             primitive::U64Primitive,
         };
 
@@ -1179,8 +1530,6 @@ cfg_select! {
         use alloc::vec;
         use core::ptr;
 
-        use wasm_direct_core::error::bail;
-
         use crate::os::windows::GetIpAddrTable;
 
         use self::consts::{MORE, ROW, ROWS_AT};
@@ -1235,6 +1584,7 @@ mod cases {
         fd::{AsRawFd, RawFd},
         future::spawn_local,
         futures::future::{Either, join, select},
+        path::PathBuf,
         pipe::TypedPipe2,
         result::Result,
         serde::{BytesDeserialize, BytesSerialize},
@@ -1472,7 +1822,11 @@ mod cases {
             let command = Vpn::switch(Command::new("controller"));
             let switches = command.clone().try_get_matches_from(["controller"]);
             let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
-            let absent = Vpn::open(&switches.unwrap(), log.tx.detach()).await;
+            let settings = PathBuf::try_from(String::from(".vpn-case.json"));
+            let settings = settings.unwrap();
+            let switches = switches.unwrap();
+            let tx = log.tx.detach();
+            let absent = Vpn::open(&switches, tx, settings.clone(), None).await;
             assert!(absent.unwrap().is_none());
             let given = ["controller", "--vpn"];
             let switches = command.try_get_matches_from(given).unwrap();
@@ -1483,7 +1837,8 @@ mod cases {
                 Ok(held) => held.close().await.map_err(|error| *error.kind()),
                 Err(error) => Err(*error.kind()),
             };
-            let vpn = Vpn::open(&switches, log.tx.detach()).await.unwrap();
+            let tx = log.tx.detach();
+            let vpn = Vpn::open(&switches, tx, settings, None).await.unwrap();
             let vpn = vpn.unwrap();
             let port = vpn.port;
             let fd = vpn.endpoint.as_raw_fd();
@@ -1524,6 +1879,7 @@ mod cases {
                 address,
                 endpoints: Vec::from([first, CANDIDATE]),
                 key,
+                preshared: None,
             };
             let record = record.to_json_bytes().await.unwrap();
             let served = async move {
@@ -1551,8 +1907,9 @@ mod cases {
                 assert_eq!(endpoint.port(), port);
                 assert!(!endpoint.ip().is_loopback());
             }
+            let theirs = &answered.key;
             let mut pair =
-                Pair::new(private, &key, &answered.key, Vec::new()).unwrap();
+                Pair::new(private, &key, theirs, Vec::new(), None).unwrap();
             let sent =
                 socket::send_exact(Vec::from(PAYLOAD), out.as_raw_fd()).await;
             out.close().await.unwrap();
@@ -1661,8 +2018,9 @@ mod cases {
                     let body = handle.body().await?;
                     let posted: Peer = body.parse_json_bytes().await?;
                     let (private, key) = Pair::generate()?;
+                    let theirs = &posted.key;
                     let mut pair =
-                        Pair::new(private, &key, &posted.key, Vec::new())?;
+                        Pair::new(private, &key, theirs, Vec::new(), None)?;
                     let address = *remote.ip();
                     signal(translated, &mut pair, address, PUNCH, loopback)
                         .await;
@@ -1671,6 +2029,7 @@ mod cases {
                         address,
                         endpoints,
                         key,
+                        preshared: None,
                     };
                     let record = record.to_json_bytes().await?;
                     tx.send((posted, forwarded, pair)).await?;

@@ -1,5 +1,13 @@
 //! The names of the answers of the release blobs.
 
+/// The header that opens an answer to the pages of every origin (Fetch
+/// Standard clause 3.2.3).
+pub(super) const ACCESS_CONTROL_ALLOW_ORIGIN: &str =
+    "access-control-allow-origin";
+
+/// The value of `ACCESS_CONTROL_ALLOW_ORIGIN` that names every origin.
+pub(super) const ANY: &str = "*";
+
 /// The disposition of a blob: a download under the name that follows it
 /// (RFC 6266 clause 4.2).
 pub(super) const ATTACHMENT: &str = "attachment; filename=";

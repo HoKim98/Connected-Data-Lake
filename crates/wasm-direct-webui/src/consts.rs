@@ -109,6 +109,22 @@ pub(crate) const TEXT: &str = "text/plain; charset=utf-8";
 /// The mark of the token of a direct invitation in `SCRIPT`.
 pub(crate) const TOKEN: &str = "{token}";
 
+// 교시: "남은일같은소리하네복구다끝냈냐고"
+/// The views of the console page, the first segment of each path the page
+/// writes in the address bar (`routes` of `assets/app.js`), each answered
+/// with the page as the original console answered them.
+pub(crate) const VIEWS: [&str; 9] = [
+    "channels",
+    "dashboards",
+    "desktop",
+    "devices",
+    "filesystems",
+    "resources",
+    "response-system",
+    "settings",
+    "topology",
+];
+
 /// The base of the WinGet REST source of the releases, as a path of the
 /// release deployment.
 pub(crate) const WINGET: &str = "/winget/";

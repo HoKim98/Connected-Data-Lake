@@ -26,6 +26,9 @@ macro_rules! impl_store {
             }
         }
     };
+    (@storenarrow ($v:ty: $t:ty) $variant:ident $name:ident) => {
+        impl_store!(@store ($v: $t) $variant $name);
+    };
     (@$other:ident $types:tt $variant:ident $name:ident) => {};
 }
 

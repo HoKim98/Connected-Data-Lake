@@ -20,4 +20,5 @@ pub mod sample;
 pub mod snapshot_ref;
 pub mod storage;
 pub mod tenant;
+pub mod traffic;
 pub mod user;

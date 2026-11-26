@@ -1,1 +1,1 @@
-ca-certificates gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libcap systemd
+ca-certificates gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libcap systemd bzip2 tar xz zstd

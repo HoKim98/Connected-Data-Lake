@@ -1,1 +1,1 @@
-ca-certificates gstreamer-tools gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libcap-setcap openrc
+ca-certificates gstreamer-tools gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly libcap-setcap openrc bzip2 tar xz zstd

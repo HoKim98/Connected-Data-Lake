@@ -1,6 +1,6 @@
 //! The lanes of two vectors narrowed into one.
 
-use crate::{I8x16, I16x8, I32x4, Name, U8x16, U16x8, intrinsics};
+use crate::{F32x16, I8x16, I16x8, I32x4, Name, U8x16, U16x8, U16x32, intrinsics};
 
 /// The lanes of two vectors narrowed into one.
 pub trait Narrow<const NAME: Name> {
@@ -25,6 +25,9 @@ macro_rules! impl_narrow {
                 intrinsics::${concat(__, $name)}(self, b)
             }
         }
+    };
+    (@interleave ($v:ty => $r:ty) $variant:ident $name:ident) => {
+        impl_narrow!(@narrow ($v => $r) $variant $name);
     };
     (@$other:ident $types:tt $variant:ident $name:ident) => {};
 }

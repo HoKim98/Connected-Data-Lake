@@ -10,7 +10,7 @@ use ::polyasm_plugin_dense::{
     },
 };
 #[cfg(feature = "alloc")]
-use ::polyasm_plugin_dense::{Layers, consts::Pooling};
+use ::polyasm_plugin_dense::{Cats, Layers, Layout, consts::Pooling};
 use ::polyasm_plugin_vector::{F32x16, Fused, Map, Name as VectorName};
 
 /// The operand at `address` over `extents` with `strides`.
@@ -987,6 +987,55 @@ fn test_layers_nn() {
         Status::Done
     );
     assert_eq!(convolved, expected);
+    // Windows of two by two two apart, the pooling of the networks: each
+    // window in turn, its rows first, the bits of a sum in that order.
+    let [qh, qw] = [height / 2, width / 2];
+    let quads = [batch, channels, qh, qw];
+    let mut answers = [0, 1].map(|_| vec![0.0_f32; batch * channels * qh * qw]);
+    let [most, average] = &mut answers;
+    assert_eq!(
+        Layers::pool::<{ Pooling::Max }>(
+            rows_mut(most, &quads),
+            rows(&x, &planes),
+            2,
+            2,
+            2,
+            2,
+            0,
+            0,
+            1,
+            1,
+        ),
+        Status::Done
+    );
+    assert_eq!(
+        Layers::pool::<{ Pooling::Average }>(
+            rows_mut(average, &quads),
+            rows(&x, &planes),
+            2,
+            2,
+            2,
+            2,
+            0,
+            0,
+            1,
+            1,
+        ),
+        Status::Done
+    );
+    for (at, (&most, &average)) in
+        answers[0].iter().zip(&answers[1]).enumerate()
+    {
+        let (plane, i, j) = (at / (qh * qw), at / qw % qh, at % qw);
+        let window = [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .map(|(a, b)| x[(plane * height + 2 * i + a) * width + 2 * j + b]);
+        let top = window[1..]
+            .iter()
+            .fold(window[0], |held, &w| if held < w { w } else { held });
+        let sum = window.iter().fold(0.0_f32, |sum, &w| sum + w);
+        assert_eq!(most.to_bits(), top.to_bits(), "max {at}");
+        assert_eq!(average.to_bits(), (sum / 4.0).to_bits(), "mean {at}");
+    }
     let mut largest = vec![0.0_f32; batch * channels * oh * ow];
     let mut mean = largest.clone();
     let pooled = [batch, channels, oh, ow];
@@ -1119,4 +1168,1143 @@ fn test_layers_nn() {
             + f64::from(shifts[at % place]);
         assert!((f64::from(layered[at]) - normal).abs() < 1.0e-4);
     }
+}
+
+/// The affine row road of BF16 rows of bits across their whole range under a
+/// BF16 gain and shift of one row, of rank one and of rank two, against its
+/// composition over the same input read two elements apart: the same bits,
+/// NaN for NaN.
+#[cfg(feature = "alloc")]
+#[test]
+fn test_layer_affine_road() {
+    let (rows, width) = (3_usize, 50_usize);
+    let bits = |at: usize, by: u32| {
+        let at = u32::try_from(at).unwrap_or(0).wrapping_mul(by) >> 16;
+        u16::try_from(at).unwrap_or(0)
+    };
+    let x: Vec<u16> =
+        (0..rows * width).map(|at| bits(at, 0x9e37_79b9)).collect();
+    let gain: Vec<u16> = (0..width).map(|at| bits(at, 0x85eb_ca6b)).collect();
+    let shift: Vec<u16> = (0..width).map(|at| bits(at, 0xc2b2_ae35)).collect();
+    let spread: Vec<u16> = x.iter().flat_map(|&v| [v, 0]).collect();
+    let at = |values: &[u16]| values.as_ptr().expose_provenance();
+    let shape = [rows, width];
+    let lined = operand(at(&x), Code::Bf16, &shape, &[50, 1]);
+    let apart = operand(at(&spread), Code::Bf16, &shape, &[100, 2]);
+    let out = |values: &mut [u16]| {
+        let to = values.as_mut_ptr().expose_provenance();
+        operand(to, Code::Bf16, &shape, &[50, 1])
+    };
+    let wide = |bits: u16| f32::from_bits(u32::from(bits) << 16);
+    for (extents, strides) in
+        [(&[width][..], &[1_isize][..]), (&[1, width], &[50, 1])]
+    {
+        let [g, s] = [&gain, &shift]
+            .map(|values| operand(at(values), Code::Bf16, extents, strides));
+        let mut road = vec![0_u16; rows * width];
+        let mut body = vec![0_u16; rows * width];
+        let affine = |y, x| Layers::elementwise_affine(y, x, Some(g), Some(s));
+        assert_eq!(affine(out(&mut road), lined), Status::Done);
+        assert_eq!(affine(out(&mut body), apart), Status::Done);
+        for (at, (&a, &b)) in road.iter().zip(&body).enumerate() {
+            let nan = wide(a).is_nan() && wide(b).is_nan();
+            assert!(a == b || nan, "{at}: {a:#06x} {b:#06x}");
+        }
+    }
+}
+
+/// The gated activation of every BF16 gate value, times up projections of
+/// bits across their whole range, on the row road answers the bits of its
+/// composition over the same values read two elements apart, NaN for NaN.
+#[cfg(feature = "alloc")]
+#[test]
+fn test_layer_gated_every_gate() {
+    let (rows, width) = (1024_usize, 64_usize);
+    let gate: Vec<u16> = (0..=u16::MAX).collect();
+    let up: Vec<u16> = gate
+        .iter()
+        .map(|&bits| bits.wrapping_mul(0x9e37).rotate_left(5))
+        .collect();
+    let spread = |values: &[u16]| -> Vec<u16> {
+        values.iter().flat_map(|&v| [v, 0]).collect()
+    };
+    let (gate_apart, up_apart) = (spread(&gate), spread(&up));
+    let shape = [rows, width];
+    let at = |values: &[u16]| values.as_ptr().expose_provenance();
+    let lined =
+        |values: &[u16]| operand(at(values), Code::Bf16, &shape, &[64, 1]);
+    let apart =
+        |values: &[u16]| operand(at(values), Code::Bf16, &shape, &[128, 2]);
+    let mut road = vec![0_u16; rows * width];
+    let mut body = vec![0_u16; rows * width];
+    let out = |values: &mut [u16]| {
+        let to = values.as_mut_ptr().expose_provenance();
+        operand(to, Code::Bf16, &shape, &[64, 1])
+    };
+    assert_eq!(
+        Layers::gated_silu(out(&mut road), lined(&gate), lined(&up)),
+        Status::Done
+    );
+    assert_eq!(
+        Layers::gated_silu(
+            out(&mut body),
+            apart(&gate_apart),
+            apart(&up_apart)
+        ),
+        Status::Done
+    );
+    let wide = |bits: u16| f32::from_bits(u32::from(bits) << 16);
+    for (at, (&a, &b)) in road.iter().zip(&body).enumerate() {
+        let nan = wide(a).is_nan() && wide(b).is_nan();
+        assert!(a == b || nan, "{at}: {a:#06x} {b:#06x}");
+    }
+}
+
+/// The row roads of the gated activation and the root-mean-square norms
+/// over BF16 rows of 50 elements (three runs of sixteen and a part run)
+/// against their compositions over the same values read two elements
+/// apart: the gated activation answers the same bits, the norms within one
+/// BF16 rounding of the order of their sums.
+#[cfg(feature = "alloc")]
+#[test]
+fn test_layer_roads() {
+    let (rows, width) = (3_usize, 50_usize);
+    let value = |at: usize, by: usize| {
+        brain(f32::from(u8::try_from(at % by).unwrap_or(0)) * 0.25 - 2.0)
+    };
+    let gate: Vec<u16> = (0..rows * width).map(|at| value(at, 23)).collect();
+    let up: Vec<u16> = (0..rows * width).map(|at| value(at, 17)).collect();
+    let gain: Vec<u16> = (0..width).map(|at| value(at, 11)).collect();
+    let spread = |values: &[u16]| -> Vec<u16> {
+        values.iter().flat_map(|&v| [v, 0]).collect()
+    };
+    let (gate_apart, up_apart) = (spread(&gate), spread(&up));
+    let shape = [rows, width];
+    let at = |values: &[u16]| values.as_ptr().expose_provenance();
+    let lined =
+        |values: &[u16]| operand(at(values), Code::Bf16, &shape, &[50, 1]);
+    let apart =
+        |values: &[u16]| operand(at(values), Code::Bf16, &shape, &[100, 2]);
+    let weight = operand(at(&gain), Code::Bf16, &[width], &[1]);
+    let mut road = vec![0_u16; rows * width];
+    let mut body = vec![0_u16; rows * width];
+    let out = |values: &mut [u16]| {
+        let to = values.as_mut_ptr().expose_provenance();
+        operand(to, Code::Bf16, &shape, &[50, 1])
+    };
+    assert_eq!(
+        Layers::gated_silu(out(&mut road), lined(&gate), lined(&up)),
+        Status::Done
+    );
+    assert_eq!(
+        Layers::gated_silu(
+            out(&mut body),
+            apart(&gate_apart),
+            apart(&up_apart)
+        ),
+        Status::Done
+    );
+    assert_eq!(road, body);
+    let wide = |bits: u16| f32::from_bits(u32::from(bits) << 16);
+    let clamped = |y, gate, up| Layers::gated_clamped(y, gate, up, 1.702, 1.5);
+    assert_eq!(
+        clamped(out(&mut road), lined(&gate), lined(&up)),
+        Status::Done
+    );
+    assert_eq!(
+        clamped(out(&mut body), apart(&gate_apart), apart(&up_apart)),
+        Status::Done
+    );
+    for (&a, &b) in road.iter().zip(&body) {
+        let (a, b) = (wide(a), wide(b));
+        assert!((a - b).abs() <= b.abs() / 64.0 + 1.0e-3, "{a} {b}");
+    }
+    // The gate and the up projection in turn along one row, as GPT-OSS
+    // splits its gate_up projection, answer the bits of the lined rows.
+    let both: Vec<u16> = gate
+        .chunks(50)
+        .zip(up.chunks(50))
+        .flat_map(|(g, u)| g.iter().zip(u).flat_map(|(&g, &u)| [g, u]))
+        .collect();
+    let pairs = [0, 2]
+        .map(|byte| operand(at(&both) + byte, Code::Bf16, &shape, &[100, 2]));
+    let mut paired = vec![0_u16; rows * width];
+    assert_eq!(clamped(out(&mut paired), pairs[0], pairs[1]), Status::Done);
+    assert_eq!(paired, road);
+    assert_eq!(
+        Layers::gated_silu(out(&mut paired), pairs[0], pairs[1]),
+        Status::Done
+    );
+    assert_eq!(
+        Layers::gated_silu(out(&mut road), lined(&gate), lined(&up)),
+        Status::Done
+    );
+    assert_eq!(paired, road);
+    for wide_gain in [false, true] {
+        let norm = |y, x| match wide_gain {
+            true => Layers::rms_norm_wide(y, x, weight, 1.0e-6),
+            false => Layers::rms_norm(y, x, weight, 1.0e-6),
+        };
+        assert_eq!(norm(out(&mut road), lined(&gate)), Status::Done);
+        assert_eq!(norm(out(&mut body), apart(&gate_apart)), Status::Done);
+        for (&a, &b) in road.iter().zip(&body) {
+            let (a, b) = (wide(a), wide(b));
+            assert!((a - b).abs() <= b.abs() / 64.0, "{a} {b}");
+        }
+    }
+    let positions = [3_i64, 4, 9];
+    let places = positions.as_ptr().expose_provenance();
+    let positions = operand(places, Code::I64, &[3], &[1]);
+    for window in [None, Some(2)] {
+        let mut mask = vec![1.0_f32; 3 * 8];
+        let to = mask.as_mut_ptr().expose_provenance();
+        let out = operand(to, Code::F32, &[1, 1, 3, 8], &[24, 24, 8, 1]);
+        assert_eq!(
+            Layers::attention_mask(out, positions, window),
+            Status::Done
+        );
+        for (at, &value) in mask.iter().enumerate() {
+            let (query, key) = ([3, 4, 9][at / 8], at % 8);
+            let reached =
+                key <= query && window.is_none_or(|w| key + w > query);
+            let expected = if reached {
+                0.0
+            } else {
+                f32::from_bits(0xff7f_0000)
+            };
+            assert_eq!(value, expected, "{at} {window:?}");
+        }
+    }
+    let turned: Vec<u16> = (0..3 * 2 * 8).map(|at| value(at, 13)).collect();
+    let matrices: Vec<u16> = (0..3 * 4 * 4).map(|at| value(at, 7)).collect();
+    let turned_apart = spread(&turned);
+    let pairs =
+        operand(at(&matrices), Code::Bf16, &[3, 4, 2, 2], &[16, 4, 2, 1]);
+    let heads = |values: &[u16], step: isize| {
+        operand(
+            at(values),
+            Code::Bf16,
+            &[3, 2, 8],
+            &[16 * step, 8 * step, step],
+        )
+    };
+    for interleaved in [false, true] {
+        let mut lined_out = vec![0_u16; 48];
+        let mut apart_out = vec![0_u16; 48];
+        let turn = |y: &mut [u16], z| {
+            let to = y.as_mut_ptr().expose_provenance();
+            let y = operand(to, Code::Bf16, &[3, 2, 8], &[16, 8, 1]);
+            match interleaved {
+                true => Layers::rotary::<{ Pairing::Interleaved }>(y, z, pairs),
+                false => Layers::rotary::<{ Pairing::Halves }>(y, z, pairs),
+            }
+        };
+        assert_eq!(turn(&mut lined_out, heads(&turned, 1)), Status::Done);
+        assert_eq!(turn(&mut apart_out, heads(&turned_apart, 2)), Status::Done);
+        assert_eq!(lined_out, apart_out);
+    }
+    let long: Vec<u16> = (0..3 * 2 * 64).map(|at| value(at, 13)).collect();
+    let long_apart = spread(&long);
+    let turns: Vec<u16> = (0..3 * 32 * 4).map(|at| value(at, 7)).collect();
+    let long_pairs =
+        operand(at(&turns), Code::Bf16, &[3, 32, 2, 2], &[128, 4, 2, 1]);
+    for interleaved in [false, true] {
+        let mut outs = [vec![0_u16; 384], vec![0_u16; 384]];
+        for (lane, out) in outs.iter_mut().enumerate() {
+            let step = 1 + isize::from(lane == 1);
+            let source = if lane == 0 { &long } else { &long_apart };
+            let z = operand(
+                at(source),
+                Code::Bf16,
+                &[3, 2, 64],
+                &[128 * step, 64 * step, step],
+            );
+            let to = out.as_mut_ptr().expose_provenance();
+            let y = operand(to, Code::Bf16, &[3, 2, 64], &[128, 64, 1]);
+            let done = match interleaved {
+                true => {
+                    Layers::rotary::<{ Pairing::Interleaved }>(y, z, long_pairs)
+                }
+                false => {
+                    Layers::rotary::<{ Pairing::Halves }>(y, z, long_pairs)
+                }
+            };
+            assert_eq!(done, Status::Done);
+        }
+        assert_eq!(outs[0], outs[1], "{interleaved}");
+    }
+    let cache: Vec<u16> = (0..10 * 4 * 4).map(|at| value(at, 11)).collect();
+    let queries: Vec<u16> = (0..3 * 16).map(|at| value(at, 17)).collect();
+    let keys: Vec<u16> = (0..3 * 8).map(|at| value(at, 23)).collect();
+    let apart = [spread(&queries), spread(&keys)];
+    for (interleaved, rotary) in [(false, 6), (true, 6), (false, 8), (true, 8)]
+    {
+        let pairs = rotary / 2;
+        let p = isize::try_from(pairs).unwrap_or(1);
+        let table = operand(
+            at(&cache),
+            Code::Bf16,
+            &[10, pairs, 2, 2],
+            &[4 * p, 4, 2, 1],
+        );
+        let mut outs = [0, 1].map(|_| [vec![0_u16; 48], vec![0_u16; 24]]);
+        for (lane, [query_out, key_out]) in outs.iter_mut().enumerate() {
+            let step = 1 + isize::from(lane == 1);
+            let [q, k] = match lane {
+                0 => [&queries, &keys],
+                _ => [&apart[0], &apart[1]],
+            };
+            let query =
+                operand(at(q), Code::Bf16, &[3, 16], &[16 * step, step]);
+            let key = operand(at(k), Code::Bf16, &[3, 8], &[8 * step, step]);
+            let to = query_out.as_mut_ptr().expose_provenance();
+            let query_y = operand(to, Code::Bf16, &[3, 16], &[16, 1]);
+            let to = key_out.as_mut_ptr().expose_provenance();
+            let key_y = operand(to, Code::Bf16, &[3, 8], &[8, 1]);
+            let done = match interleaved {
+                true => Layers::rotary_embedding::<{ Pairing::Interleaved }>(
+                    query_y, key_y, positions, query, key, table, 8, rotary,
+                ),
+                false => Layers::rotary_embedding::<{ Pairing::Halves }>(
+                    query_y, key_y, positions, query, key, table, 8, rotary,
+                ),
+            };
+            assert_eq!(done, Status::Done);
+        }
+        assert_eq!(outs[0], outs[1], "{interleaved} {rotary}");
+    }
+    let waves: [Vec<u16>; 2] =
+        [3, 5].map(|by| (0..12).map(|at| value(at, by)).collect());
+    let [cos, sin] = waves
+        .each_ref()
+        .map(|wave| operand(at(wave), Code::Bf16, &[1, 3, 4], &[12, 4, 1]));
+    let x = |values: &[u16], step: isize| {
+        operand(
+            at(values),
+            Code::Bf16,
+            &[1, 2, 3, 8],
+            &[48 * step, 24 * step, 8 * step, step],
+        )
+    };
+    let mut lined_out = vec![0_u16; 48];
+    let mut apart_out = vec![0_u16; 48];
+    let rows = |values: &mut [u16]| {
+        let to = values.as_mut_ptr().expose_provenance();
+        operand(to, Code::Bf16, &[1, 2, 3, 8], &[48, 24, 8, 1])
+    };
+    assert_eq!(
+        Layers::rotary_cos_sin(rows(&mut lined_out), x(&turned, 1), cos, sin),
+        Status::Done
+    );
+    assert_eq!(
+        Layers::rotary_cos_sin(
+            rows(&mut apart_out),
+            x(&turned_apart, 2),
+            cos,
+            sin
+        ),
+        Status::Done
+    );
+    assert_eq!(lined_out, apart_out);
+    let logits: Vec<u16> = (0..3 * 32).map(|at| value(at * 7, 19)).collect();
+    let logits_apart = spread(&logits);
+    let mut routes = [[0_u16; 12]; 2];
+    let mut places = [[0_i64; 12]; 2];
+    for (lane, (step, values)) in
+        [(1, &logits), (2, &logits_apart)].into_iter().enumerate()
+    {
+        let from =
+            operand(at(values), Code::Bf16, &[3, 32], &[32 * step, step]);
+        let weights = routes[lane].as_mut_ptr().expose_provenance();
+        let weights = operand(weights, Code::Bf16, &[3, 4], &[4, 1]);
+        let chosen = places[lane].as_mut_ptr().expose_provenance();
+        let chosen = operand(chosen, Code::I64, &[3, 4], &[4, 1]);
+        assert_eq!(Layers::route_experts(weights, chosen, from), Status::Done);
+    }
+    assert_eq!(routes[0], routes[1]);
+    assert_eq!(places[0], places[1]);
+    // Logits of bits across their whole range (NaN, the infinities, both
+    // zeros) over 40 rows: the road answers the bits of the composition.
+    let logits: Vec<u16> = (0..40 * 32_u32)
+        .map(|at| {
+            u16::try_from(at.wrapping_mul(0x9e37_79b9) >> 16).unwrap_or(0)
+        })
+        .collect();
+    let logits_apart = spread(&logits);
+    let mut routes = [[0_u16; 160]; 2];
+    let mut places = [[0_i64; 160]; 2];
+    for (lane, (step, values)) in
+        [(1, &logits), (2, &logits_apart)].into_iter().enumerate()
+    {
+        let from =
+            operand(at(values), Code::Bf16, &[40, 32], &[32 * step, step]);
+        let weights = routes[lane].as_mut_ptr().expose_provenance();
+        let weights = operand(weights, Code::Bf16, &[40, 4], &[4, 1]);
+        let chosen = places[lane].as_mut_ptr().expose_provenance();
+        let chosen = operand(chosen, Code::I64, &[40, 4], &[4, 1]);
+        assert_eq!(Layers::route_experts(weights, chosen, from), Status::Done);
+    }
+    assert_eq!(routes[0], routes[1]);
+    assert_eq!(places[0], places[1]);
+    // I32 places, the form the router of GPT-OSS writes, a row at a time.
+    let mut route = [0_u16; 160];
+    let mut place = [0_i32; 160];
+    let from = operand(at(&logits), Code::Bf16, &[40, 32], &[32, 1]);
+    let weights = route.as_mut_ptr().expose_provenance();
+    let weights = operand(weights, Code::Bf16, &[40, 4], &[4, 1]);
+    let chosen = place.as_mut_ptr().expose_provenance();
+    let chosen = operand(chosen, Code::I32, &[40, 4], &[4, 1]);
+    assert_eq!(Layers::route_experts(weights, chosen, from), Status::Done);
+    assert_eq!(route, routes[1]);
+    assert_eq!(place.map(i64::from), places[1]);
+    let frequencies: Vec<f32> =
+        (0..8).map(|at| 1.0 / (1.5_f32).powi(at)).collect();
+    let inv_freq = operand(
+        frequencies.as_ptr().expose_provenance(),
+        Code::F32,
+        &[8],
+        &[1],
+    );
+    let places = [0_i64, 7, 300];
+    let places = operand(
+        places.as_ptr().expose_provenance(),
+        Code::I64,
+        &[1, 3],
+        &[3, 1],
+    );
+    let mut tables = [[0_u16; 48]; 4];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let [cos, sin] = [2 * lane, 2 * lane + 1].map(|at| {
+            let to = tables[at].as_mut_ptr().expose_provenance();
+            operand(to, Code::Bf16, &[1, 3, 8], &[24 * step, 8 * step, step])
+        });
+        assert_eq!(
+            Layers::rotary_tables(cos, sin, places, inv_freq, 1.25),
+            Status::Done
+        );
+    }
+    for table in 0..2 {
+        let apart: Vec<u16> =
+            tables[2 + table].iter().step_by(2).copied().collect();
+        assert_eq!(tables[table][..24], apart[..]);
+    }
+    let halves: [Vec<u16>; 2] = [0, 1]
+        .map(|part| (0..5 * 3 * 40).map(|at| value(at + part, 29)).collect());
+    let mut joined = vec![0_u16; 5 * 3 * 80];
+    let to = joined.as_mut_ptr().expose_provenance();
+    let out = operand(to, Code::Bf16, &[1, 5, 3, 80], &[1200, 240, 80, 1]);
+    let parts = halves.each_ref().map(|half| {
+        operand(at(half), Code::Bf16, &[1, 5, 3, 40], &[600, 120, 40, 1])
+    });
+    assert_eq!(Cats::cat(out, &parts, 3), Status::Done);
+    for (at, &bits) in joined.iter().enumerate() {
+        let (row, channel) = (at / 80, at % 80);
+        assert_eq!(bits, halves[channel / 40][row * 40 + channel % 40]);
+    }
+    let sink_logits: Vec<u16> = (0..3).map(|at| value(at, 7)).collect();
+    for positions in [1_usize, 2] {
+        let scores: Vec<u16> =
+            (0..3 * positions * 5).map(|at| value(at, 13)).collect();
+        let mut combined = vec![0_u16; 3 * positions * 6];
+        let to = combined.as_mut_ptr().expose_provenance();
+        let p = isize::try_from(positions).unwrap_or(1);
+        let out = operand(
+            to,
+            Code::Bf16,
+            &[1, 3, positions, 6],
+            &[18 * p, 6 * p, 6, 1],
+        );
+        let scored = operand(
+            at(&scores),
+            Code::Bf16,
+            &[1, 3, positions, 5],
+            &[15 * p, 5 * p, 5, 1],
+        );
+        let sunk = operand(
+            at(&sink_logits),
+            Code::Bf16,
+            &[1, 3, positions, 1],
+            &[3, 1, 0, 1],
+        );
+        assert_eq!(Cats::cat(out, &[scored, sunk], 3), Status::Done);
+        for (at, &bits) in combined.iter().enumerate() {
+            let (row, key) = (at / 6, at % 6);
+            let expected = match key {
+                5 => sink_logits[row / positions],
+                _ => scores[row * 5 + key],
+            };
+            assert_eq!(bits, expected, "{positions} {at}");
+        }
+    }
+    // A copy into one column of rows apart: each element into its own row.
+    for code in [Code::Bf16, Code::F32] {
+        let sinks: Vec<f32> = (0..4)
+            .map(|at| 1.0 + f32::from(u8::try_from(at).unwrap_or(0)))
+            .collect();
+        let halves: Vec<u16> = sinks
+            .iter()
+            .map(|it| u16::try_from(it.to_bits() >> 16).unwrap_or(0))
+            .collect();
+        let from = match code {
+            Code::Bf16 => {
+                operand(at(&halves), Code::Bf16, &[1, 4, 1, 1], &[4, 1, 1, 1])
+            }
+            _ => operand(
+                sinks.as_ptr().expose_provenance(),
+                Code::F32,
+                &[1, 4, 1, 1],
+                &[4, 1, 1, 1],
+            ),
+        };
+        let mut rows = vec![0_u16; 4 * 6];
+        let to = rows.as_mut_ptr().expose_provenance() + 5 * 2;
+        let column = operand(to, Code::Bf16, &[1, 4, 1, 1], &[24, 6, 6, 1]);
+        assert_eq!(
+            Copies::<{ Rounding::Kept }>::copy(column, from),
+            Status::Done
+        );
+        let placed: Vec<u16> = (0..4).map(|row| rows[row * 6 + 5]).collect();
+        assert_eq!(placed, halves, "{code:?} {rows:?}");
+    }
+    // The sinks attention: BF16 sinks take the joined softmax road, the same
+    // values in binary32 the join and the softmax of the composition.
+    let sink_halves: Vec<u16> = (0..4).map(|at| value(at + 3, 5)).collect();
+    let sink_singles: Vec<f32> = sink_halves
+        .iter()
+        .map(|&bits| f32::from_bits(u32::from(bits) << 16))
+        .collect();
+    for (positions, end) in [(1_usize, 5_usize), (3, 17), (2, 40)] {
+        let [p, e] =
+            [positions, end].map(|it| isize::try_from(it).unwrap_or(1));
+        let queries: Vec<u16> =
+            (0..4 * positions * 8).map(|at| value(at, 11)).collect();
+        let keys: Vec<u16> =
+            (0..4 * end * 8).map(|at| value(at * 3, 13)).collect();
+        let values: Vec<u16> =
+            (0..4 * end * 8).map(|at| value(at * 5, 17)).collect();
+        let mask = vec![0_u16; positions * end];
+        let query = operand(
+            at(&queries),
+            Code::Bf16,
+            &[1, 4, positions, 8],
+            &[32 * p, 8 * p, 8, 1],
+        );
+        let key = operand(
+            at(&keys),
+            Code::Bf16,
+            &[1, 4, end, 8],
+            &[32 * e, 8 * e, 8, 1],
+        );
+        let value = operand(
+            at(&values),
+            Code::Bf16,
+            &[1, 4, end, 8],
+            &[32 * e, 8 * e, 8, 1],
+        );
+        let mask = operand(
+            at(&mask),
+            Code::Bf16,
+            &[1, 1, positions, end],
+            &[p * e, p * e, e, 1],
+        );
+        let halves = operand(at(&sink_halves), Code::Bf16, &[4], &[1]);
+        let singles = operand(
+            sink_singles.as_ptr().expose_provenance(),
+            Code::F32,
+            &[4],
+            &[1],
+        );
+        let mut outs = [0, 1].map(|_| vec![0_u16; positions * 4 * 8]);
+        for (out, sinks) in outs.iter_mut().zip([halves, singles]) {
+            let to = out.as_mut_ptr().expose_provenance();
+            let y = operand(
+                to,
+                Code::Bf16,
+                &[1, positions, 4, 8],
+                &[32 * p, 32, 8, 1],
+            );
+            assert_eq!(
+                Layers::attention_sinks(
+                    y, query, key, value, mask, 0.35, sinks
+                ),
+                Status::Done
+            );
+        }
+        assert_eq!(outs[0], outs[1], "{positions} {end}");
+    }
+    let sinks: Vec<u16> = (0..4).map(|at| value(at, 5)).collect();
+    for positions in [1_usize, 5] {
+        let keys = 37;
+        let mut scores: Vec<u16> =
+            (0..4 * positions * keys).map(|at| value(at, 13)).collect();
+        for at in (0..scores.len()).step_by(7) {
+            scores[at] = 0xff80;
+        }
+        for at in (3..scores.len()).step_by(11) {
+            scores[at] = 0xffc1;
+        }
+        let scores_apart = spread(&scores);
+        let mut joined = [0, 1].map(|_| vec![0_u16; 4 * positions * 38]);
+        for (lane, out) in joined.iter_mut().enumerate() {
+            let step = 1 + isize::from(lane == 1);
+            let source = if lane == 0 { &scores } else { &scores_apart };
+            let [p, k] =
+                [positions, keys].map(|it| isize::try_from(it).unwrap_or(1));
+            let scored = operand(
+                at(source),
+                Code::Bf16,
+                &[1, 4, positions, keys],
+                &[4 * p * k * step, p * k * step, k * step, step],
+            );
+            let sunk = operand(at(&sinks), Code::Bf16, &[4], &[1])
+                .view(&[1, 4, 1, 1])
+                .expand(&[1, 4, positions, 1]);
+            let to = out.as_mut_ptr().expose_provenance();
+            let y = operand(
+                to,
+                Code::Bf16,
+                &[1, 4, positions, keys + 1],
+                &[4 * p * (k + 1), p * (k + 1), k + 1, 1],
+            );
+            assert_eq!(Cats::cat(y, &[scored, sunk], 3), Status::Done);
+        }
+        for (at, &bits) in joined[0].iter().enumerate() {
+            let (row, key) = (at / (keys + 1), at % (keys + 1));
+            let expected = match key == keys {
+                true => sinks[row / positions],
+                false => scores[row * keys + key],
+            };
+            assert_eq!(bits, expected, "{positions} {at}");
+        }
+        assert_eq!(joined[0], joined[1], "{positions}");
+    }
+    let (columns, depth) = (16_usize, 64_usize);
+    let codes: Vec<u8> = (0..columns * depth / 2)
+        .map(|at| u8::try_from(at * 37 % 251).unwrap_or(0))
+        .collect();
+    let exponents: Vec<u8> = (0..columns * depth / 32)
+        .map(|at| 120 + u8::try_from(at % 9).unwrap_or(0))
+        .collect();
+    let bias = vec![0_u16; columns];
+    let tokens: Vec<u16> = (0..33 * depth).map(|at| value(at, 31)).collect();
+    let blocks =
+        operand(at_bytes(&codes), Code::E2m1, &[depth, columns], &[1, 64]);
+    let scales =
+        operand(at_bytes(&exponents), Code::E8m0, &[2, columns], &[1, 2]);
+    let gains = operand(at(&bias), Code::Bf16, &[columns], &[1]);
+    let mut projected = [vec![0_u16; columns], vec![0_u16; 33 * columns]];
+    for (rows, y) in [1_usize, 33].into_iter().zip(&mut projected) {
+        let x = operand(at(&tokens), Code::Bf16, &[rows, depth], &[64, 1]);
+        let to = y.as_mut_ptr().expose_provenance();
+        let out = operand(to, Code::Bf16, &[rows, columns], &[16, 1]);
+        assert_eq!(
+            Layers::expert_linear(out, x, blocks, scales, gains),
+            Status::Done
+        );
+    }
+    for (&a, &b) in projected[0].iter().zip(&projected[1]) {
+        let (a, b) = (wide(a), wide(b));
+        assert!((a - b).abs() <= b.abs() / 64.0 + 1.0e-30, "{a} {b}");
+    }
+    // Nine rows (a group of eight and a lone row of the next) on the road
+    // answer each row's bits as that row alone does.
+    let mut nine = vec![0_u16; 9 * columns];
+    let x = operand(at(&tokens), Code::Bf16, &[9, depth], &[64, 1]);
+    let to = nine.as_mut_ptr().expose_provenance();
+    let out = operand(to, Code::Bf16, &[9, columns], &[16, 1]);
+    assert_eq!(
+        Layers::expert_linear(out, x, blocks, scales, gains),
+        Status::Done
+    );
+    for (row, expected) in nine.chunks(columns).enumerate() {
+        let mut alone = vec![0_u16; columns];
+        let x = operand(
+            at(&tokens[row * depth..]),
+            Code::Bf16,
+            &[1, depth],
+            &[64, 1],
+        );
+        let to = alone.as_mut_ptr().expose_provenance();
+        let out = operand(to, Code::Bf16, &[1, columns], &[16, 1]);
+        assert_eq!(
+            Layers::expert_linear(out, x, blocks, scales, gains),
+            Status::Done
+        );
+        assert_eq!(alone, expected, "{row}");
+    }
+    let (width, inputs) = (64_usize, 256_usize);
+    let eights: Vec<u8> = (0..width * inputs)
+        .map(|at| {
+            (u8::try_from(at * 53 % 239).unwrap_or(0) & 0x7e)
+                ^ (0x80 * u8::from(at % 3 == 0))
+        })
+        .collect();
+    let gains: Vec<f32> = (0..2 * 2)
+        .map(|at| 0.5 + 0.25 * f32::from(u8::try_from(at).unwrap_or(0)))
+        .collect();
+    let weight =
+        operand(at_bytes(&eights), Code::F8e4m3, &[width, inputs], &[256, 1]);
+    let scale = operand(
+        gains.as_ptr().expose_provenance(),
+        Code::F32,
+        &[2, 2],
+        &[2, 1],
+    );
+    let features: Vec<u16> = (0..33 * inputs).map(|at| value(at, 31)).collect();
+    let mut linear = [vec![0_u16; width], vec![0_u16; 33 * width]];
+    for (rows, y) in [1_usize, 33].into_iter().zip(&mut linear) {
+        let input =
+            operand(at(&features), Code::Bf16, &[rows, inputs], &[256, 1]);
+        let to = y.as_mut_ptr().expose_provenance();
+        let out = operand(to, Code::Bf16, &[rows, width], &[64, 1]);
+        assert_eq!(Layers::linear_fp8(out, input, weight, scale), Status::Done);
+    }
+    for (&a, &b) in linear[0].iter().zip(&linear[1]) {
+        let (a, b) = (wide(a), wide(b));
+        assert!((a - b).abs() <= b.abs() / 32.0 + 1.0e-3, "{a} {b}");
+    }
+    let steps: Vec<u16> = (0..2 * 3 * 4).map(|at| value(at, 23)).collect();
+    let steps_apart = spread(&steps);
+    let places = [3_i64, 1, -1];
+    let places =
+        operand(places.as_ptr().expose_provenance(), Code::I64, &[3], &[1]);
+    let mut caches = [[0_u16; 48]; 4];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let source = match step {
+            1 => &steps,
+            _ => &steps_apart,
+        };
+        let step_view = operand(
+            at(source),
+            Code::Bf16,
+            &[1, 2, 3, 4],
+            &[24 * step, 12 * step, 4 * step, step],
+        );
+        let [keys, values] = [2 * lane, 2 * lane + 1].map(|at| {
+            let to = caches[at].as_mut_ptr().expose_provenance();
+            operand(to, Code::Bf16, &[1, 2, 6, 4], &[48, 24, 4, 1])
+        });
+        assert_eq!(
+            Layers::cache_update(keys, values, 2, places, step_view, step_view),
+            Status::Done
+        );
+    }
+    assert_eq!(caches[0], caches[2]);
+    assert_eq!(caches[1], caches[3]);
+    assert_eq!(caches[0][4 * 3..4 * 4], steps[..4]);
+    assert_eq!(caches[0][4 * 5..4 * 6], steps[8..12]);
+    let attention: Vec<u16> = (0..2 * 3 * 5).map(|at| value(at, 11)).collect();
+    let values: Vec<u16> = (0..2 * 5 * 20).map(|at| value(at, 17)).collect();
+    let values_apart = spread(&values);
+    let weights =
+        operand(at(&attention), Code::Bf16, &[1, 2, 3, 5], &[30, 15, 5, 1]);
+    let mut attended = [[0_u16; 120]; 2];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let source = match step {
+            1 => &values,
+            _ => &values_apart,
+        };
+        let value = operand(
+            at(source),
+            Code::Bf16,
+            &[1, 2, 5, 20],
+            &[200 * step, 100 * step, 20 * step, step],
+        );
+        let to = attended[lane].as_mut_ptr().expose_provenance();
+        let y = operand(to, Code::Bf16, &[1, 3, 2, 20], &[120, 40, 20, 1]);
+        assert_eq!(Layers::attend_values(y, weights, value), Status::Done);
+    }
+    assert_eq!(attended[0], attended[1]);
+    let grouped = operand(
+        at(&attention),
+        Code::Bf16,
+        &[1, 2, 3, 1, 5],
+        &[30, 15, 5, 5, 1],
+    );
+    let mut flat = [[0_u16; 120]; 2];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let source = match step {
+            1 => &values,
+            _ => &values_apart,
+        };
+        let value = operand(
+            at(source),
+            Code::Bf16,
+            &[1, 2, 1, 5, 20],
+            &[200 * step, 100 * step, 0, 20 * step, step],
+        );
+        let to = flat[lane].as_mut_ptr().expose_provenance();
+        let y = operand(to, Code::Bf16, &[1, 1, 6, 20], &[120, 120, 20, 1]);
+        assert_eq!(Layers::attend_values(y, grouped, value), Status::Done);
+    }
+    assert_eq!(flat[0], flat[1]);
+    let shared = operand(
+        at(&attention),
+        Code::Bf16,
+        &[1, 1, 6, 1, 5],
+        &[30, 30, 5, 5, 1],
+    );
+    let mut wide = [[0_u16; 120]; 2];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let source = match step {
+            1 => &values,
+            _ => &values_apart,
+        };
+        let value = operand(
+            at(source),
+            Code::Bf16,
+            &[1, 1, 1, 5, 20],
+            &[200 * step, 100 * step, 0, 20 * step, step],
+        );
+        let to = wide[lane].as_mut_ptr().expose_provenance();
+        let y = operand(to, Code::Bf16, &[1, 1, 6, 20], &[120, 120, 20, 1]);
+        assert_eq!(Layers::attend_values(y, shared, value), Status::Done);
+    }
+    assert_eq!(wide[0], wide[1]);
+    let many: Vec<u16> = (0..2 * 200).map(|at| value(at * 3, 23)).collect();
+    let deep: Vec<u16> = (0..200 * 20).map(|at| value(at, 19)).collect();
+    let deep_apart = spread(&deep);
+    let long = operand(
+        at(&many),
+        Code::Bf16,
+        &[1, 1, 2, 1, 200],
+        &[400, 400, 200, 200, 1],
+    );
+    let mut summed = [[0_u16; 40]; 2];
+    for (lane, step) in [1_isize, 2].into_iter().enumerate() {
+        let source = if lane == 0 { &deep } else { &deep_apart };
+        let value = operand(
+            at(source),
+            Code::Bf16,
+            &[1, 1, 1, 200, 20],
+            &[4000 * step, 4000 * step, 0, 20 * step, step],
+        );
+        let to = summed[lane].as_mut_ptr().expose_provenance();
+        let y = operand(to, Code::Bf16, &[1, 1, 2, 20], &[40, 40, 20, 1]);
+        assert_eq!(Layers::attend_values(y, long, value), Status::Done);
+    }
+    assert_eq!(summed[0], summed[1]);
+    let mut apart = Vec::new();
+    let shapes = [(1_usize, 20_usize), (7, 20), (8, 20), (7, 64), (8, 64)];
+    for (per, width) in shapes {
+        for positions in [1_usize, 2, 7, 8, 9, 64, 128, 160, 512] {
+            for keys in [5_usize, 128, 300] {
+                let rows = per * positions;
+                let weights: Vec<u16> =
+                    (0..rows * keys).map(|at| value(at * 3, 23)).collect();
+                let values: Vec<u16> =
+                    (0..keys * width).map(|at| value(at, 19)).collect();
+                let [p, k, n, w] = [per, positions, keys, width]
+                    .map(|it| isize::try_from(it).unwrap_or(1));
+                let shares = operand(
+                    at(&weights),
+                    Code::Bf16,
+                    &[1, 1, per, positions, keys],
+                    &[n * k * p, n * k * p, n * k, n, 1],
+                );
+                // The value and the weights lined in both lanes: the road
+                // declines the spread `y` of the second lane alone, so its
+                // composition reads the operands the road reads.
+                let value = operand(
+                    at(&values),
+                    Code::Bf16,
+                    &[1, 1, 1, keys, width],
+                    &[w * n, w * n, 0, w, 1],
+                );
+                let mut outs =
+                    [1, 2].map(|step| vec![0_u16; step * rows * width]);
+                for (lane, out) in outs.iter_mut().enumerate() {
+                    let step = 1 + isize::from(lane == 1);
+                    let to = out.as_mut_ptr().expose_provenance();
+                    let y = operand(
+                        to,
+                        Code::Bf16,
+                        &[1, positions, per, width],
+                        &[w * p * k * step, w * p * step, w * step, step],
+                    );
+                    assert_eq!(
+                        Layers::attend_values(y, shares, value),
+                        Status::Done
+                    );
+                }
+                let body: Vec<u16> =
+                    outs[1].iter().step_by(2).copied().collect();
+                if outs[0] != body {
+                    apart.push((per, width, positions, keys));
+                }
+            }
+        }
+    }
+    assert_eq!(apart, Vec::new());
+    // The grouped attention of Qwen: two KV heads of seven query heads, the
+    // value a slice of a cache of more places, broadcast over the group.
+    let (kv, per, width, capacity) = (2_usize, 7_usize, 64_usize, 300_usize);
+    let cache: Vec<u16> =
+        (0..kv * capacity * width).map(|at| value(at, 29)).collect();
+    for positions in [1_usize, 128] {
+        for keys in [128_usize, 129, 200, 256] {
+            let rows = kv * per * positions;
+            let weights: Vec<u16> =
+                (0..rows * keys).map(|at| value(at * 5, 31)).collect();
+            let [p, k, n, w, c] = [per, positions, keys, width, capacity]
+                .map(|it| isize::try_from(it).unwrap_or(1));
+            let shares = operand(
+                at(&weights),
+                Code::Bf16,
+                &[1, kv, per, positions, keys],
+                &[2 * p * k * n, p * k * n, k * n, n, 1],
+            );
+            let value = operand(
+                at(&cache),
+                Code::Bf16,
+                &[1, kv, 1, keys, width],
+                &[2 * c * w, c * w, 0, w, 1],
+            );
+            let mut outs = [1, 2].map(|step| vec![0_u16; step * rows * width]);
+            for (lane, out) in outs.iter_mut().enumerate() {
+                let step = 1 + isize::from(lane == 1);
+                let to = out.as_mut_ptr().expose_provenance();
+                let y = operand(
+                    to,
+                    Code::Bf16,
+                    &[1, positions, kv * per, width],
+                    &[2 * w * p * k * step, 2 * w * p * step, w * step, step],
+                );
+                assert_eq!(
+                    Layers::attend_values(y, shares, value),
+                    Status::Done
+                );
+            }
+            let body: Vec<u16> = outs[1].iter().step_by(2).copied().collect();
+            assert_eq!(outs[0], body, "{positions} {keys}");
+        }
+    }
+    // Bits of every finite BF16 kind (subnormals, zeros of both signs,
+    // tiny and large sizes) from one linear congruence.
+    let mut seed = 0x2545_f491_u32;
+    let mut bits = |count: usize, bound: u16| -> Vec<u16> {
+        (0..count)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let raw = u16::try_from(seed >> 16).unwrap_or(0);
+                let size = (raw & 0x7fff) % bound;
+                (raw & 0x8000) | size
+            })
+            .collect()
+    };
+    let mut parted = Vec::new();
+    for (per, positions) in [1_usize, 2, 8, 9, 128]
+        .into_iter()
+        .map(|positions| (per, positions))
+        .chain([(8, 1), (8, 8)])
+    {
+        for keys in [16_usize, 17, 32, 128, 129, 256] {
+            let rows = kv * per * positions;
+            // Weights below 1 in size, values below 2^16.
+            let weights = bits(rows * keys, 0x3f80);
+            let cache = bits(kv * capacity * width, 0x4780);
+            let [p, k, n, w, c] = [per, positions, keys, width, capacity]
+                .map(|it| isize::try_from(it).unwrap_or(1));
+            let shares = operand(
+                at(&weights),
+                Code::Bf16,
+                &[1, kv, per, positions, keys],
+                &[2 * p * k * n, p * k * n, k * n, n, 1],
+            );
+            let value = operand(
+                at(&cache),
+                Code::Bf16,
+                &[1, kv, 1, keys, width],
+                &[2 * c * w, c * w, 0, w, 1],
+            );
+            let mut outs = [1, 2].map(|step| vec![0_u16; step * rows * width]);
+            for (lane, out) in outs.iter_mut().enumerate() {
+                let step = 1 + isize::from(lane == 1);
+                let to = out.as_mut_ptr().expose_provenance();
+                let y = operand(
+                    to,
+                    Code::Bf16,
+                    &[1, positions, kv * per, width],
+                    &[2 * w * p * k * step, 2 * w * p * step, w * step, step],
+                );
+                assert_eq!(
+                    Layers::attend_values(y, shares, value),
+                    Status::Done
+                );
+            }
+            let body: Vec<u16> = outs[1].iter().step_by(2).copied().collect();
+            let first = (0..body.len()).find(|&at| outs[0][at] != body[at]);
+            if let Some(at) = first {
+                parted.push((positions, keys, at, outs[0][at], body[at]));
+            }
+        }
+    }
+    assert_eq!(parted, Vec::new());
+    // Weights whose rows lie one element past the keys apart, as the scores
+    // of a join of sinks: the composition sums them on its panel road, the
+    // road in ascending order.
+    for keys in [32_usize, 128] {
+        let positions = 128_usize;
+        let (rows, pitch) = (kv * per * positions, keys + 1);
+        let weights = bits(rows * pitch, 0x3f80);
+        let cache = bits(kv * capacity * width, 0x4780);
+        let [p, k, n, w, c] = [per, positions, pitch, width, capacity]
+            .map(|it| isize::try_from(it).unwrap_or(1));
+        let shares = operand(
+            at(&weights),
+            Code::Bf16,
+            &[1, kv, per, positions, keys],
+            &[2 * p * k * n, p * k * n, k * n, n, 1],
+        );
+        let value = operand(
+            at(&cache),
+            Code::Bf16,
+            &[1, kv, 1, keys, width],
+            &[2 * c * w, c * w, 0, w, 1],
+        );
+        let mut outs = [1, 2].map(|step| vec![0_u16; step * rows * width]);
+        for (lane, out) in outs.iter_mut().enumerate() {
+            let step = 1 + isize::from(lane == 1);
+            let to = out.as_mut_ptr().expose_provenance();
+            let y = operand(
+                to,
+                Code::Bf16,
+                &[1, positions, kv * per, width],
+                &[2 * w * p * k * step, 2 * w * p * step, w * step, step],
+            );
+            assert_eq!(Layers::attend_values(y, shares, value), Status::Done);
+        }
+        let body: Vec<u16> = outs[1].iter().step_by(2).copied().collect();
+        assert_eq!(outs[0], body, "pitch {keys}");
+    }
+}
+
+/// The address of `values` as a guest address.
+#[cfg(feature = "alloc")]
+fn at_bytes(values: &[u8]) -> usize {
+    values.as_ptr().expose_provenance()
+}
+
+/// The layers of Llama-3.1-8B as its decoder passes them: the attention of
+/// eight key heads of four query heads each over heads of 128 channels (the
+/// query `[1, positions, 4096]` viewed `[1, 8, 4, positions, 128]`, the cache
+/// `[1, 8, capacity, 128]` sliced to `end` places and unsqueezed, the mask
+/// `[1, 1, positions, end]` unsqueezed, `y` `[1, positions, 32, 128]`), the
+/// llama3 inverse frequencies of its configuration and their matrices.
+#[cfg(feature = "alloc")]
+#[test]
+fn test_layers_llama() {
+    let (kv, groups, width, capacity) = (8_usize, 4_usize, 128_usize, 16_usize);
+    let heads = kv * groups;
+    let value = |at: usize| {
+        brain(f32::from(u8::try_from(at % 13).unwrap_or(0)) * 0.125 - 0.75)
+    };
+    let at = |values: &[u16]| values.as_ptr().expose_provenance();
+    for (positions, end) in [(1_usize, 7_usize), (3, 7), (3, 3)] {
+        let query: Vec<u16> =
+            (0..positions * heads * width).map(value).collect();
+        let cache: Vec<u16> =
+            (0..kv * capacity * width).map(|at| value(at * 7)).collect();
+        let mask = vec![0_u16; positions * end];
+        let mut y = vec![0_u16; positions * heads * width];
+        let [p, h, k, w, c, e] = [positions, heads, kv, width, capacity, end]
+            .map(|it| isize::try_from(it).unwrap_or(1));
+        let grouped = operand(
+            at(&query),
+            Code::Bf16,
+            &[1, positions, heads * width],
+            &[p * h * w, h * w, 1],
+        )
+        .view(&[1, positions, kv, groups, width])
+        .permute(&[0, 2, 3, 1, 4]);
+        let keys = operand(
+            at(&cache),
+            Code::Bf16,
+            &[1, kv, capacity, width],
+            &[k * c * w, c * w, w, 1],
+        )
+        .slice(2, 0, end, 1)
+        .unsqueeze(2);
+        let masks = operand(
+            at(&mask),
+            Code::Bf16,
+            &[1, 1, positions, end],
+            &[p * e, p * e, e, 1],
+        )
+        .unsqueeze(1);
+        let out = operand(
+            y.as_mut_ptr().expose_provenance(),
+            Code::Bf16,
+            &[1, positions, heads, width],
+            &[p * h * w, h * w, w, 1],
+        );
+        let done = Layers::attention(out, grouped, keys, keys, masks, 0.088);
+        assert_eq!(done, Status::Done, "{positions} {end}");
+        // The scores of the flat heads `[1, 32, positions, end]` under the
+        // grouped query and its grouped mask.
+        let mut scores = vec![0_u16; heads * positions * end];
+        let flat = operand(
+            scores.as_mut_ptr().expose_provenance(),
+            Code::Bf16,
+            &[1, heads, positions, end],
+            &[h * p * e, p * e, e, 1],
+        );
+        let done = Layers::attention_scores(flat, grouped, keys, masks, 0.088);
+        assert_eq!(done, Status::Done, "scores {positions} {end}");
+        // The scale and the mask of contiguous scores in one pass answer
+        // the bits of their two zips over scores apart.
+        let bias: Vec<u16> =
+            (0..positions * end).map(|at| value(at * 11 + 3)).collect();
+        let biased = operand(
+            at(&bias),
+            Code::Bf16,
+            &[1, 1, positions, end],
+            &[p * e, p * e, e, 1],
+        )
+        .unsqueeze(1);
+        let mut apart = vec![0_u16; 2 * heads * positions * end];
+        let spread = operand(
+            apart.as_mut_ptr().expose_provenance(),
+            Code::Bf16,
+            &[1, heads, positions, end],
+            &[2 * h * p * e, 2 * p * e, 2 * e, 2],
+        );
+        let flat = operand(
+            scores.as_mut_ptr().expose_provenance(),
+            Code::Bf16,
+            &[1, heads, positions, end],
+            &[h * p * e, p * e, e, 1],
+        );
+        for out in [flat, spread] {
+            let done =
+                Layers::attention_scores(out, grouped, keys, biased, 0.088);
+            assert_eq!(done, Status::Done, "biased {positions} {end}");
+        }
+        let body: Vec<u16> = apart.iter().step_by(2).copied().collect();
+        assert_eq!(scores, body, "biased {positions} {end}");
+    }
+    let mut inv_freq = vec![0.0_f32; width / 2];
+    let frequencies = Operand::f32_mut(&mut inv_freq).shape(&[width / 2]);
+    let done = Layers::rotary_frequencies_llama3(
+        frequencies,
+        width,
+        500_000.0,
+        8.0,
+        1.0,
+        4.0,
+        8192.0,
+    );
+    assert_eq!(done, Status::Done);
+    let mut cache = vec![0_u16; capacity * width * 2];
+    let matrices = operand(
+        cache.as_mut_ptr().expose_provenance(),
+        Code::Bf16,
+        &[capacity, width / 2, 2, 2],
+        &[2 * 128, 4, 2, 1],
+    );
+    let frequencies = Operand::f32(&inv_freq).shape(&[width / 2]);
+    assert_eq!(
+        Layers::rotary_matrices(matrices, frequencies, 1.0),
+        Status::Done
+    );
 }

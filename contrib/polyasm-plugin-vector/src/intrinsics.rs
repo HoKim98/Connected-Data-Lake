@@ -249,6 +249,20 @@ macro_rules! vector {
             ($op)(a)
         }
     };
+    (@unpack ($v:ty => $r:ty) $name:ident $op:expr) => {
+        /// Answers the elements of the codes packed in the lanes of `a`, two
+        /// a lane, the low code first.
+        // RNGD: the dequantization Main of the official mid_tokenwise_moe
+        // tasks (mxfp4.py:717-781) fetches each code byte as its pair of the
+        // pair table on context 1 and commits BF16 (VRU cast 0x16); one
+        // vector costs less on the host than one card call, so the machine
+        // keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: $v) -> $r {
+            ($op)(a)
+        }
+    };
     (@map ($v:ty) $name:ident $op:expr) => {
         vector!(@map ($v => $v) $name $op);
     };
@@ -353,6 +367,34 @@ macro_rules! vector {
             array::from_fn(|k| from.get(k).copied().unwrap_or_default())
         }
     };
+    (@loadwide ($v:ty: $t:ty) $name:ident $op:expr) => {
+        /// Answers the elements of `from` through the operation in the first
+        /// lanes, as many as the lanes hold, and zero in each lane past them.
+        // RNGD: a DMA_W descriptor (opcode 22) from card memory into slice
+        // SRAM, widened through the fetch conversion of the vector unit; one
+        // vector costs less on the host than one card call, so the machine
+        // keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(from: &[$t]) -> $v {
+            array::from_fn(|k| from.get(k).map_or(0.0, |&it| ($op)(it)))
+        }
+    };
+    (@storenarrow ($v:ty: $t:ty) $name:ident $op:expr) => {
+        /// Writes the first lanes of `a` through the operation into the
+        /// elements of `to`, as many as `to` holds up to the lanes of `a`.
+        // RNGD: the commit cast of the vector unit (VRU cast 0x16), then a
+        // DMA_W descriptor (opcode 22) from slice SRAM into card memory; one
+        // vector costs less on the host than one card call, so the machine
+        // keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(to: &mut [$t], a: $v) {
+            for (to, x) in to.iter_mut().zip(a) {
+                *to = ($op)(x);
+            }
+        }
+    };
     (@store ($v:ty: $t:ty) $name:ident) => {
         /// Writes the first lanes of `a` into the elements of `to`, as many
         /// as `to` holds up to the lanes of `a`.
@@ -441,6 +483,35 @@ macro_rules! vector {
         pub extern "polyasm" fn ${concat(__, $name)}(a: $v, b: $v) -> $r {
             let n = a.len();
             array::from_fn(|k| ($op)(if k < n { a[k] } else { b[k - n] }))
+        }
+    };
+    (@deinterleave ($v:ty) $name:ident $op:expr) => {
+        /// Answers every other lane of `a` followed by `b` from the lane
+        /// `$op` on: the lanes of `a` first.
+        // RNGD: the transpose engine of the vector route takes every other
+        // lane of both runs; one vector costs less on the host than one card
+        // call, so the machine keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: $v, b: $v) -> $v {
+            let n = a.len();
+            array::from_fn(|k| {
+                let at = 2 * k + $op;
+                if at < n { a[at] } else { b[at - n] }
+            })
+        }
+    };
+    (@interleave ($v:ty => $r:ty) $name:ident $op:expr) => {
+        /// Answers the lanes of `a` and of `b` in turn, the first of `a`
+        /// first, each through the operation.
+        // RNGD: the commit cast of the vector unit (VRU cast 0x16) of both
+        // runs, the transpose engine of the vector route placing their lanes
+        // in turn; one vector costs less on the host than one card call, so
+        // the machine keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: $v, b: $v) -> $r {
+            array::from_fn(|k| ($op)(if k % 2 == 0 { a[k / 2] } else { b[k / 2] }))
         }
     };
     (@extend ($v:ty => $r:ty) $name:ident $op:expr) => {
@@ -558,6 +629,92 @@ macro_rules! vector {
         ) -> $r {
             let [a, b] = [a, b].map(|words| words.map(|it| it.rotate_left(16)));
             self::__f32x16_dot_bf16x32_words_add(c, a, b)
+        }
+    };
+    (@dotcodes ($v:ty => $r:ty) $name:ident) => {
+        /// Answers [`__f32x16_dot_bf16x32_add`] of `c`, of the BFloat16
+        /// elements of `a` and of the E2M1 codes of the bytes of `codes`
+        /// widened as [`__u16x32_widen_e2m1`] widens them, an element past
+        /// either slice zero: the same bits, both runs read from their slices.
+        // RNGD: this body; one vector of 32 pairs costs less on the host than
+        // one card call, so the machine keeps this body.
+        // Expected: bits equal to `f32x16_dot_bf16x32_add` over the widened
+        // codes.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            c: $r,
+            a: &[u16],
+            codes: &[u8],
+        ) -> $r {
+            let a: $v = array::from_fn(|k| a.get(k).copied().unwrap_or(0));
+            let codes = array::from_fn(|k| codes.get(k).copied().unwrap_or(0));
+            self::__f32x16_dot_bf16x32_add(
+                c,
+                a,
+                self::__u16x32_widen_e2m1(codes),
+            )
+        }
+    };
+    (@siluraise ($t:ty) $name:ident) => {
+        /// Writes into each first element of `raised` the exponential of the
+        /// negated BFloat16 element of `gate` at its place, as many as the
+        /// two slices hold, a run of sixteen at a time: [`__f32x16_exp`] of
+        /// [`__f32x16_sub`] from zero, the first pass of the gated SiLU of
+        /// [`__bf16x64_silu_gated`]; the elements past them kept. The native
+        /// code takes 64 lanes a step.
+        // RNGD: the vector unit: the Exp row of the negated gate of the gated
+        // tile, as the official MLP tiles compose it; a block of a row costs
+        // less on the host than one card call, so the machine keeps this body.
+        // Expected: bits equal to the composition of those functions.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            raised: &mut [f32],
+            gate: &[$t],
+        ) {
+            let n = raised.len().min(gate.len());
+            for start in (0..n).step_by(16) {
+                let end = n.min(start + 16);
+                let value = self::__f32x16_load_bf16(&gate[start..end]);
+                let negated = self::__f32x16_sub([-0.0; 16], value);
+                let lanes = self::__f32x16_exp(negated);
+                self::__f32x16_store_partial(&mut raised[start..end], lanes);
+            }
+        }
+    };
+    (@silugated ($t:ty) $name:ident) => {
+        /// Writes into each first element of `y` the gated SiLU of the
+        /// BFloat16 elements of `gate` and `up` at its place over the
+        /// exponentials of their negated gates in `raised`, as many as the
+        /// four slices hold, a run of sixteen at a time: [`__f32x16_add`] of
+        /// one, [`__f32x16_div`] of the gate by it, [`__f32x16_round_bf16`],
+        /// [`__f32x16_mul`] by the up projection and [`__f32x16_store_bf16`],
+        /// the second pass of the gated SiLU over the exponentials of
+        /// [`__bf16x64_silu_raise`]; the elements past them kept. The native
+        /// code takes 64 lanes a step.
+        // RNGD: the vector unit: the Add, Div and Mul rows of the gated tile,
+        // each narrowed by the commit cast (VRU cast 0x16), as the official
+        // MLP tiles compose them; a block of a row costs less on the host
+        // than one card call, so the machine keeps this body.
+        // Expected: bits equal to the composition of those functions.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(
+            y: &mut [$t],
+            gate: &[$t],
+            raised: &[f32],
+            up: &[$t],
+        ) {
+            let n = y.len().min(gate.len()).min(raised.len()).min(up.len());
+            for start in (0..n).step_by(16) {
+                let end = n.min(start + 16);
+                let value = self::__f32x16_load_bf16(&gate[start..end]);
+                let lanes = self::__f32x16_load_partial(&raised[start..end]);
+                let ups = self::__f32x16_load_bf16(&up[start..end]);
+                let below = self::__f32x16_add([1.0; 16], lanes);
+                let quotient = self::__f32x16_div(value, below);
+                let act = self::__f32x16_round_bf16(quotient);
+                let out = self::__f32x16_mul(act, ups);
+                self::__f32x16_store_bf16(&mut y[start..end], out);
+            }
         }
     };
     (@zero ($v:ty => $r:ty) $name:ident $op:expr) => {
@@ -952,6 +1109,8 @@ macro_rules! functions {
     F64x8Mul = f64x8_mul: zip(F64x8) |a, b| a * b;
     I32x16Add = i32x16_add: zip(I32x16) i32::wrapping_add;
     I32x16Mul = i32x16_mul: zip(I32x16) i32::wrapping_mul;
+    I32x16Evens = i32x16_evens: deinterleave(I32x16) 0;
+    I32x16Odds = i32x16_odds: deinterleave(I32x16) 1;
     I64x8Add = i64x8_add: zip(I64x8) i64::wrapping_add;
     I64x8Mul = i64x8_mul: zip(I64x8) i64::wrapping_mul;
     F32x16Fma = f32x16_fma: fused(F32x16) ::libm::fmaf;
@@ -959,16 +1118,24 @@ macro_rules! functions {
     F32x16DotBf16x32Add = f32x16_dot_bf16x32_add: dotadd(U16x32 => F32x16);
     F32x16DotBf16x32WordsAdd = f32x16_dot_bf16x32_words_add: dotwords(U32x16 => F32x16);
     F32x16DotBf16x32WordsLowAdd = f32x16_dot_bf16x32_words_low_add: dotlow(U32x16 => F32x16);
+    F32x16DotBf16E2m1Add = f32x16_dot_bf16_e2m1_add: dotcodes(U16x32 => F32x16);
     F32x16Sub = f32x16_sub: zip(F32x16) |a, b| a - b;
     F32x16Div = f32x16_div: zip(F32x16) |a, b| a / b;
     F32x16Abs = f32x16_abs: map(F32x16) f32::abs;
     F32x16Exp = f32x16_exp: apply(F32x16 => F32x16) self::exp_lanes;
     F32x16NarrowBf16 = f32x16_narrow_bf16: map(F32x16 => U16x16) self::narrow_brain;
+    F32x16WidenBf16 = f32x16_widen_bf16: map(U16x16 => F32x16) self::widen_brain;
+    U16x32WidenE2m1 = u16x32_widen_e2m1: unpack(U8x16 => U16x32) self::widen_codes;
+    F32x16NarrowBf16Pairs = f32x16_narrow_bf16_pairs: interleave(F32x16 => U16x32) self::narrow_brain;
+    F32x16WidenE4m3 = f32x16_widen_e4m3: map(U8x16 => F32x16) self::widen_e4m3;
+    F32x16RoundBf16 = f32x16_round_bf16: map(F32x16) |x| self::widen_brain(self::narrow_brain(x));
     F32x16Lt = f32x16_lt: compare(F32x16 => I32x16) |a, b| a < b;
     F32x16Ne = f32x16_ne: compare(F32x16 => I32x16) |a, b| a != b;
     F32x16Bitselect = f32x16_bitselect: bitselect(F32x16: I32x16);
     F32x16LoadPartial = f32x16_load_partial: load(F32x16: f32);
     F32x16StorePartial = f32x16_store_partial: store(F32x16: f32);
+    F32x16LoadBf16 = f32x16_load_bf16: loadwide(F32x16: u16) self::widen_brain;
+    F32x16StoreBf16 = f32x16_store_bf16: storenarrow(F32x16: u16) self::narrow_brain;
     F64x8LoadPartial = f64x8_load_partial: load(F64x8: f64);
     F64x8StorePartial = f64x8_store_partial: store(F64x8: f64);
     I32x16LoadPartial = i32x16_load_partial: load(I32x16: i32);
@@ -1060,6 +1227,8 @@ macro_rules! functions {
     I8x64EqMask = i8x64_eq_mask: mask(u8: u64) |a, b| a == b;
     I8x64NeMask = i8x64_ne_mask: masks(u8: u64) |a, b| a != b;
     U32x16Gather = u32x16_gather: lookup(U32x16: u32);
+    Bf16x64SiluRaise = bf16x64_silu_raise: siluraise(u16);
+    Bf16x64SiluGated = bf16x64_silu_gated: silugated(u16);
         }
     };
 }
@@ -1215,6 +1384,44 @@ fn exp_lanes(value: F32x16) -> F32x16 {
     >::zip(
         scaled, power(half)
     ))
+}
+
+/// Answers the binary32 lane of the BF16 bits `bits`: the bits in the high
+/// half, the low half zero.
+#[inline(always)]
+fn widen_brain(bits: u16) -> f32 {
+    f32::from_bits(u32::from(bits) << 16)
+}
+
+/// Answers the BF16 bits of the 32 E2M1 codes of `codes`, two a byte, the low
+/// code first: each code its value of [`E2M1_BF16`](crate::consts::E2M1_BF16),
+/// exact in BF16.
+#[inline(always)]
+fn widen_codes(codes: U8x16) -> U16x32 {
+    array::from_fn(|k| {
+        let code = (codes[k / 2] >> (4 * (k % 2))) & 15;
+        crate::consts::E2M1_BF16[usize::from(code)]
+    })
+}
+
+/// Answers the binary32 value of E4M3FN bits, exactly: no infinity,
+/// `S.1111.111` NaN.
+#[inline(always)]
+fn widen_e4m3(bits: u8) -> f32 {
+    let sign = u32::from(bits & 0x80) << 24;
+    let exponent = u32::from((bits >> 3) & 0x0f);
+    let mantissa = u32::from(bits & 0x07);
+    let magnitude = match (exponent, mantissa) {
+        (0x0f, 0x07) => 0x7ff0_0000,
+        (0, 0) => 0,
+        (0, _) => {
+            let shift = mantissa.leading_zeros() - 28;
+            let normal = (mantissa << shift) & 0x07;
+            ((121 - shift) << 23) | (normal << 20)
+        }
+        _ => ((exponent + 120) << 23) | (mantissa << 20),
+    };
+    f32::from_bits(sign | magnitude)
 }
 
 /// Answers the BF16 bits of one binary32 lane, to nearest with ties to even,

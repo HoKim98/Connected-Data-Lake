@@ -24,3 +24,18 @@ pub(crate) const USER: &str = "user";
 /// The variable of the environment that names the account of the process on
 /// Windows, the value of `USER`.
 pub(crate) const USER_ENV: &str = "USERNAME";
+
+/// The switch of the temporary directory of the account, where a controller
+/// outside its package wrote each release it started.
+pub(crate) const TEMPORARY: &str = "temporary";
+
+/// The variable of the environment that names the temporary directory of
+/// the account, the value of `TEMPORARY`.
+pub(crate) const TEMPORARY_ENV: &str = "TEMP";
+
+/// The head of the name of each release a controller wrote in the temporary
+/// directory, before the SHA-256 of its executable.
+pub(crate) const RELEASE: &str = "wasm-direct-controller-";
+
+/// The hexadecimal digits of a SHA-256 in the name of a release.
+pub(crate) const DIGITS: usize = 64;

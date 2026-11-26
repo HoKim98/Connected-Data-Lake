@@ -21,7 +21,8 @@ use wasm_direct_core::{
     math::dense::{
         Cats, Copies, Layers, Layout, Maps, Operand, Products, Zips,
         consts::{
-            Binary, Code, Pairing, Rounding, Status, Summation, Unary, Width,
+            Binary, Code, Pairing, Pooling, Rounding, Status, Summation, Unary,
+            Width,
         },
     },
     result::Result,
@@ -2512,3 +2513,290 @@ functions! {
     1 [1], 8 [8], 13 [13], 100 [100], 1000 [1_000], 4096 [4_096];
     262144 [262_144]
 }
+
+/// The channels of the planes of the framework works.
+const PLANES: usize = 32;
+
+/// The BF16 input, the BF16 channel or element statistics, gain and shift,
+/// and the BF16 output of one framework work.
+struct Framed {
+    x: Vec<u16>,
+    mean: Vec<u16>,
+    spread: Vec<u16>,
+    gain: Vec<u16>,
+    shift: Vec<u16>,
+    y: Vec<u16>,
+}
+
+/// The framework state of `count` input elements, `stats` elements of each
+/// statistic, gain and shift, and `outputs` output elements.
+fn framed(count: usize, stats: usize, outputs: usize) -> Framed {
+    Framed {
+        x: brain(count, GRID_LEFT, GRID_SCALE),
+        mean: brain(stats, GRID_RIGHT, GRID_SCALE),
+        spread: brain(stats, GRID_LEVELS, GRID_SCALE),
+        gain: brain(stats, GRID_RIGHT, GRID_SCALE),
+        shift: brain(stats, GRID_LEFT, GRID_SCALE),
+        y: vec![0; outputs],
+    }
+}
+
+/// The row-major strides of `extents`.
+fn strides_of(extents: &[usize]) -> [isize; 6] {
+    let mut strides = [0_isize; 6];
+    let mut stride = 1_isize;
+    for axis in (0..extents.len()).rev() {
+        strides[axis] = stride;
+        stride *= isize::try_from(extents[axis]).unwrap_or_default();
+    }
+    strides
+}
+
+/// The row-major BF16 view of `values` over `extents`.
+fn rows_of(values: &[u16], extents: &[usize]) -> Operand {
+    let strides = strides_of(extents);
+    let at = kernels::at(values);
+    kernels::view(at, Code::Bf16, extents, &strides[..extents.len()])
+}
+
+/// The row-major BF16 view of `values` over `extents` for writing.
+fn rows_of_mut(values: &mut [u16], extents: &[usize]) -> Operand {
+    let strides = strides_of(extents);
+    let at = kernels::at_mut(values);
+    kernels::view(at, Code::Bf16, extents, &strides[..extents.len()])
+}
+
+/// Writes `torch.nn.functional.layer_norm` of `tokens` BF16 rows of `width`
+/// elements with a BF16 gain and shift through the layers of the dense set
+/// `times` times, and answers the last element of the output.
+fn layer_normed(
+    [tokens, width]: [usize; 2],
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let build = || framed(tokens * width, width, tokens * width);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &[tokens, width]);
+    let gain = rows_of(&state.gain, &[width]);
+    let shift = rows_of(&state.shift, &[width]);
+    let out = rows_of_mut(&mut state.y, &[tokens, width]);
+    for _ in 0..times {
+        let done =
+            Layers::layer_norm(out, x, Some(gain), Some(shift), 1, RMS_EPSILON);
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// Writes `x · gain + shift` of `tokens` BF16 rows of `width` elements
+/// through the layers of the dense set `times` times, and answers the last
+/// element of the output.
+fn affined(
+    [tokens, width]: [usize; 2],
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let build = || framed(tokens * width, width, tokens * width);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &[tokens, width]);
+    let gain = rows_of(&state.gain, &[width]);
+    let shift = rows_of(&state.shift, &[width]);
+    let out = rows_of_mut(&mut state.y, &[tokens, width]);
+    for _ in 0..times {
+        let done = Layers::elementwise_affine(out, x, Some(gain), Some(shift));
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// The planes of `[1, PLANES, side, side]` BF16 elements.
+const fn planes(side: usize) -> [usize; 4] {
+    [1, PLANES, side, side]
+}
+
+/// Writes `torch.nn.functional.group_norm` of eight groups, or
+/// `batch_norm` in evaluation where `batch`, of BF16 planes of `side` by
+/// `side` elements with the BF16 statistics, gain and shift of each channel
+/// through the layers of the dense set `times` times, and answers the last
+/// element of the output.
+fn plane_normed(
+    [side]: [usize; 1],
+    batch: bool,
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let count = PLANES * side * side;
+    let build = || framed(count, PLANES, count);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &planes(side));
+    let mean = rows_of(&state.mean, &[PLANES]);
+    let spread = rows_of(&state.spread, &[PLANES]);
+    let gain = rows_of(&state.gain, &[PLANES]);
+    let shift = rows_of(&state.shift, &[PLANES]);
+    let out = rows_of_mut(&mut state.y, &planes(side));
+    for _ in 0..times {
+        let done = match batch {
+            true => Layers::batch_norm(
+                out,
+                x,
+                mean,
+                spread,
+                Some(gain),
+                Some(shift),
+                1e-5,
+            ),
+            false => {
+                Layers::group_norm(out, x, 8, Some(gain), Some(shift), 1e-5)
+            }
+        };
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// Writes the zero padding of one element around BF16 planes of `side` by
+/// `side` elements through the layers of the dense set `times` times, and
+/// answers the last element of the output.
+fn padded_planes([side]: [usize; 1], times: usize, row: &Row) -> Option<u64> {
+    let wide = side + 2;
+    let build = || framed(PLANES * side * side, 0, PLANES * wide * wide);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &planes(side));
+    let out = rows_of_mut(&mut state.y, &planes(wide));
+    for _ in 0..times {
+        let done = Layers::pad(out, x, 1, 1, 0.0);
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// Writes the pooling `POOLING` of two by two windows two apart over BF16
+/// planes of `side` by `side` elements through the layers of the dense set
+/// `times` times, and answers the last element of the output.
+fn pooled_planes<const POOLING: Pooling>(
+    [side]: [usize; 1],
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let half = side / 2;
+    let build = || framed(PLANES * side * side, 0, PLANES * half * half);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &planes(side));
+    let out = rows_of_mut(&mut state.y, &planes(half));
+    for _ in 0..times {
+        let done = Layers::pool::<POOLING>(out, x, 2, 2, 2, 2, 0, 0, 1, 1);
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// Writes the convolution of BF16 planes of `side` by `side` elements by
+/// `PLANES` BF16 kernels of three by three over every channel, padded by
+/// one, plus a BF16 bias, through the layers of the dense set `times`
+/// times, and answers the last element of the output.
+fn convolved_planes(
+    [side]: [usize; 1],
+    times: usize,
+    row: &Row,
+) -> Option<u64> {
+    let count = PLANES * side * side;
+    let build = || framed(count, PLANES * PLANES * 9, count);
+    // SAFETY: one work runs at a time, and its row is reached by it alone.
+    let state = unsafe { &mut *row.state(build) };
+    let x = rows_of(&state.x, &planes(side));
+    let kernel = rows_of(&state.gain, &[PLANES, PLANES, 3, 3]);
+    let bias = rows_of(&state.shift, &[PLANES]);
+    let out = rows_of_mut(&mut state.y, &planes(side));
+    for _ in 0..times {
+        let done =
+            Layers::conv(out, x, kernel, Some(bias), 1, 1, 1, 1, 1, 1, 1);
+        (done == Status::Done).then_some(())?;
+    }
+    state.y.last().map(|&last| last.into())
+}
+
+/// The framework works of the layers of `torch.nn` over `tokens` rows at
+/// the hidden width of Qwen2.5-0.5B, each the basic scenario of one layer
+/// function of the dense set: the layer normalization ([`layer_normed`])
+/// and the per-element gain and shift ([`affined`]).
+macro_rules! framework_rows {
+    ($($size:literal $tokens:literal),+) => {$(
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_layer_norm_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$tokens, 896].map(arrive);
+            Ok(layer_normed(extent, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_elementwise_affine_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$tokens, 896].map(arrive);
+            Ok(affined(extent, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+    )+};
+}
+
+framework_rows! { "1" 1, "128" 128, "512" 512 }
+
+/// The framework works over `[1, PLANES, side, side]` BF16 planes, each the
+/// basic scenario of one layer function of the dense set: the group and the
+/// batch normalization ([`plane_normed`]), the padding ([`padded_planes`]),
+/// both poolings ([`pooled_planes`]) and the convolution
+/// ([`convolved_planes`]).
+macro_rules! framework_planes {
+    ($($size:literal $side:literal),+) => {$(
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_group_norm_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            Ok(plane_normed(extent, false, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_batch_norm_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            Ok(plane_normed(extent, true, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_pad_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            Ok(padded_planes(extent, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_pool_max_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            let answer =
+                pooled_planes::<{ Pooling::Max }>(extent, arrive(1), &ROW);
+            Ok(answer.unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_pool_average_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            let answer =
+                pooled_planes::<{ Pooling::Average }>(extent, arrive(1), &ROW);
+            Ok(answer.unwrap_or(u64::MAX))
+        }
+
+        #[export(namespace = "tensor")]
+        pub async fn ${concat("layer_conv_bf_16_", $size)}() -> Result<u64> {
+            static ROW: Row = Row::new();
+            let extent = [$side].map(arrive);
+            Ok(convolved_planes(extent, arrive(1), &ROW).unwrap_or(u64::MAX))
+        }
+    )+};
+}
+
+framework_planes! { "16" 16, "32" 32, "64" 64 }

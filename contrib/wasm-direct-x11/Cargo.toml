@@ -32,4 +32,5 @@ wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-fs",
     "builtins-socket",
+    "builtins-time",
 ] }

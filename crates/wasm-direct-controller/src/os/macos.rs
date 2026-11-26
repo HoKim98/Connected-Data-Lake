@@ -1,6 +1,6 @@
 //! The external items of macOS that the controller must use.
 
-#[cfg(any(feature = "tray", feature = "update"))]
+#[cfg(any(feature = "desktop", feature = "tray", feature = "update"))]
 use core::ffi::c_char;
 #[cfg(any(feature = "desktop", feature = "tray"))]
 use core::ffi::c_void;
@@ -87,7 +87,7 @@ unsafe extern "C" {
 // should only be instantiated on the main thread!". Each turn of
 // the loop of events drains the objects AppKit hands it through one pool of
 // the runtime (objc_autoreleasePoolPush and objc_autoreleasePoolPop).
-#[cfg(feature = "tray")]
+#[cfg(any(feature = "desktop", feature = "tray"))]
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "objc")]
 unsafe extern "C" {
@@ -134,6 +134,129 @@ unsafe extern "C" {
     pub(crate) unsafe fn sel_registerName(name: *const c_char) -> *mut c_void;
 }
 
+// 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
+// 프로토콜 상에서 통신하는 것을 원칙으로 한다." and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the sound a macOS session plays reaches a process only through a
+// tap of Core Audio (macOS 14.2 and later): AudioHardwareCreateProcessTap
+// makes the tap a CATapDescription names, AudioHardwareCreateAggregateDevice
+// an aggregate device that reads it, and an IOProc of that device
+// (AudioDeviceCreateIOProcID, AudioDeviceStart) hands each buffer of its PCM.
+// The official GStreamer runtime holds no source of the sound of a session
+// (osxaudiosrc takes input devices alone), a process apart sees no private
+// aggregate device, and a public one outlives its process in
+// com.apple.audio.SystemSettings.plist (Datas-iMac.local: 272 lines left by
+// killed taps kept coreaudiod at 346 %), so the tap and its device stand
+// private in the controller. wasm-direct-core offers no audio work (the
+// builtins named above). The tap functions resolve through dlsym(3), so the
+// controller still loads on a macOS before 14.2, and the PCM leaves through
+// sendto(2) without waiting on the thread of Core Audio, its socket marked
+// SO_NOSIGPIPE so a pipeline that ended raises no SIGPIPE.
+#[cfg(feature = "desktop")]
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    /// Makes an IOProc of the device `device` that calls `proc` with
+    /// `client` and writes its identifier into `id`, or answers a nonzero
+    /// status (AudioDeviceCreateIOProcID).
+    pub(crate) unsafe fn AudioDeviceCreateIOProcID(
+        device: u32,
+        proc: IoProc,
+        client: *mut c_void,
+        id: *mut *mut c_void,
+    ) -> i32;
+
+    /// Ends the IOProc `id` of the device `device`, or answers a nonzero
+    /// status (AudioDeviceDestroyIOProcID).
+    pub(crate) unsafe fn AudioDeviceDestroyIOProcID(
+        device: u32,
+        id: *mut c_void,
+    ) -> i32;
+
+    /// Starts the IOProc `id` of the device `device`, or answers a nonzero
+    /// status (AudioDeviceStart).
+    pub(crate) unsafe fn AudioDeviceStart(device: u32, id: *mut c_void) -> i32;
+
+    /// Stops the IOProc `id` of the device `device`, or answers a nonzero
+    /// status (AudioDeviceStop).
+    pub(crate) unsafe fn AudioDeviceStop(device: u32, id: *mut c_void) -> i32;
+
+    /// Writes the value of the property `address` of the object `object`
+    /// into the `size` bytes at `data`, or answers a nonzero status
+    /// (AudioObjectGetPropertyData).
+    pub(crate) unsafe fn AudioObjectGetPropertyData(
+        object: u32,
+        address: *const Address,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: *mut u32,
+        data: *mut c_void,
+    ) -> i32;
+}
+
+#[cfg(feature = "desktop")]
+unsafe extern "C" {
+    /// Answers the address of the symbol `name` among the images the
+    /// process loaded, or null (dlsym(3) at `RTLD_DEFAULT`).
+    pub(crate) unsafe fn dlsym(
+        handle: *mut c_void,
+        name: *const c_char,
+    ) -> *mut c_void;
+
+    /// Sets the option `name` of the level `level` of the socket `fd` to the
+    /// `length` bytes at `value`, or answers -1 (setsockopt(2)).
+    pub(crate) unsafe fn setsockopt(
+        fd: i32,
+        level: i32,
+        name: i32,
+        value: *const c_void,
+        length: u32,
+    ) -> i32;
+}
+
+/// The address of a property of an object of Core Audio, laid out as
+/// `AudioObjectPropertyAddress`.
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct Address {
+    pub(crate) selector: u32,
+    pub(crate) scope: u32,
+    pub(crate) element: u32,
+}
+
+/// One buffer of the PCM of an IOProc, laid out as `AudioBuffer`.
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct Buffer {
+    pub(crate) channels: u32,
+    pub(crate) size: u32,
+    pub(crate) data: *mut c_void,
+}
+
+/// The buffers of the PCM of an IOProc, laid out as `AudioBufferList`, its
+/// `count` buffers standing from `buffers` on.
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct BufferList {
+    pub(crate) count: u32,
+    pub(crate) buffers: [Buffer; 1],
+}
+
+/// The IOProc of a device of Core Audio (`AudioDeviceIOProc`).
+#[cfg(feature = "desktop")]
+pub(crate) type IoProc = unsafe extern "C" fn(
+    u32,
+    *const c_void,
+    *const BufferList,
+    *const c_void,
+    *mut BufferList,
+    *const c_void,
+    *mut c_void,
+) -> i32;
+
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
 // 을 뚫어 사용하라고 했다." and "반드시 사용해야만 하는 OS-의존성 외부
 // 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
@@ -158,8 +281,9 @@ unsafe extern "C" {
 // reaching the endpoint of its peer through sendto(2) from the bound port,
 // on this host. `MSG_DONTWAIT` keeps the runtime thread free: a socket
 // without room answers `EAGAIN` at once and the packet drops, as a full ring
-// of a network controller drops a frame.
-#[cfg(feature = "vpn")]
+// of a network controller drops a frame. The sound of a macOS session leaves
+// toward its pipeline through the same call on the thread of Core Audio.
+#[cfg(any(feature = "desktop", feature = "vpn"))]
 unsafe extern "C" {
     /// Sends `len` bytes at `buf` from the socket `fd` under `flags` to the
     /// socket address of `tolen` bytes at `to`, or answers -1 on a failure
@@ -348,6 +472,203 @@ cfg_select! {
                 event: *mut c_void,
                 flags: u64,
             );
+        }
+    }
+    _ => {}
+}
+
+// 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
+// OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
+// 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
+// 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과
+// 함께 정의되어야 한다."
+//
+// Ground: the IPv4 routes of the machine and the name of each interface
+// stand in the kernel alone; no file holds them (`/proc` stands absent in
+// Datas-iMac.local), and wasm-direct-core offers no routing work (its
+// builtins are clock, epipe, fs, fs_stream, pipe, process, process_pipe,
+// socket, socket_stream, stdio and time; `socket` opens sockets alone). The
+// process builtins reach the table through a start of `netstat -rn` alone,
+// 10 ms for each read of the Routing view in Datas-iMac.local, against the
+// in-process read of one sysctl.
+unsafe extern "C" {
+    /// Reads the kernel state of the `count` integers at `name` into `old` of
+    /// `*size` bytes, or answers the bytes it needs in `*size` for a null
+    /// `old` (sysctl(3)).
+    pub(crate) unsafe fn sysctl(
+        name: *const i32,
+        count: u32,
+        old: *mut core::ffi::c_void,
+        size: *mut usize,
+        new: *const core::ffi::c_void,
+        new_size: usize,
+    ) -> i32;
+
+    /// Writes the name of the interface of `index` into `name` of
+    /// `IF_NAMESIZE` bytes and answers it, or null (if_indextoname(3)).
+    pub(crate) unsafe fn if_indextoname(
+        index: u32,
+        name: *mut core::ffi::c_char,
+    ) -> *mut core::ffi::c_char;
+}
+
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로" and "반드시
+// 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"
+// 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이
+// 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서
+// 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the clipboard of the session of the console user is the general
+// pasteboard of the pasteboard server, which the Pasteboard Manager reaches
+// over the Mach ports of that session (PasteboardCreate,
+// PasteboardCopyItemFlavorData, PasteboardPutItemFlavor) with its text in an
+// object of CoreFoundation (CFDataCreate, CFDataGetBytePtr); no file, socket
+// or pipe holds its contents. wasm-direct-core offers no work that reaches a
+// Mach port: its builtins are clock, epipe, fs, fs_stream, pipe, process,
+// process_pipe, socket, socket_stream, stdio, tests and time, and the names
+// Pasteboard and NSPasteboard answer zero lines in its sources; its process
+// work hands a started process no standard input, so pbcopy takes no text
+// through it, and a start of pbpaste at each read of a viewer, every 650 ms,
+// would cost a process each time. Each call returns once the server answers,
+// holding the runtime thread for one round trip of the session.
+cfg_select! {
+    feature = "desktop" => {
+        /// The name of the general pasteboard (kPasteboardClipboard).
+        pub(crate) const PASTEBOARD: &core::ffi::CStr =
+            c"com.apple.pasteboard.clipboard";
+
+        /// The flavor of plain text in UTF-8 (public.utf8-plain-text).
+        pub(crate) const PLAIN_TEXT: &core::ffi::CStr =
+            c"public.utf8-plain-text";
+
+        /// The encoding of UTF-8 of CoreFoundation (kCFStringEncodingUTF8).
+        pub(crate) const UTF8: u32 = 0x0800_0100;
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            /// Makes an object of the `length` bytes at `bytes`, or answers
+            /// null (CFDataCreate).
+            pub(crate) unsafe fn CFDataCreate(
+                allocator: *const c_void,
+                bytes: *const u8,
+                length: isize,
+            ) -> *const c_void;
+
+            /// Answers the first byte of the object `data` (CFDataGetBytePtr).
+            pub(crate) unsafe fn CFDataGetBytePtr(
+                data: *const c_void,
+            ) -> *const u8;
+
+            /// Answers the bytes of the object `data` (CFDataGetLength).
+            pub(crate) unsafe fn CFDataGetLength(data: *const c_void) -> isize;
+
+            /// Makes a string of the C string `text` in `encoding`, or answers
+            /// null (CFStringCreateWithCString).
+            pub(crate) unsafe fn CFStringCreateWithCString(
+                allocator: *const c_void,
+                text: *const core::ffi::c_char,
+                encoding: u32,
+            ) -> *const c_void;
+        }
+
+        #[link(name = "ApplicationServices", kind = "framework")]
+        unsafe extern "C" {
+            /// Clears the pasteboard `board` and makes this task its owner
+            /// (PasteboardClear).
+            pub(crate) unsafe fn PasteboardClear(board: *const c_void) -> i32;
+
+            /// Copies the data of the flavor `flavor` of the item `item` of
+            /// the pasteboard `board` into `data`
+            /// (PasteboardCopyItemFlavorData).
+            pub(crate) unsafe fn PasteboardCopyItemFlavorData(
+                board: *const c_void,
+                item: *const c_void,
+                flavor: *const c_void,
+                data: *mut *const c_void,
+            ) -> i32;
+
+            /// Opens the pasteboard of the name `name` into `board`
+            /// (PasteboardCreate).
+            pub(crate) unsafe fn PasteboardCreate(
+                name: *const c_void,
+                board: *mut *const c_void,
+            ) -> i32;
+
+            /// Names the item `index`, from one, of the pasteboard `board` in
+            /// `item` (PasteboardGetItemIdentifier).
+            pub(crate) unsafe fn PasteboardGetItemIdentifier(
+                board: *const c_void,
+                index: isize,
+                item: *mut *const c_void,
+            ) -> i32;
+
+            /// Puts the data `data` of the flavor `flavor` as the item `item`
+            /// of the pasteboard `board` (PasteboardPutItemFlavor).
+            pub(crate) unsafe fn PasteboardPutItemFlavor(
+                board: *const c_void,
+                item: *const c_void,
+                flavor: *const c_void,
+                data: *const c_void,
+                flags: u32,
+            ) -> i32;
+
+            /// Brings the pasteboard `board` up to the server and answers its
+            /// flags of the change (PasteboardSynchronize).
+            pub(crate) unsafe fn PasteboardSynchronize(
+                board: *const c_void,
+            ) -> u32;
+        }
+    }
+    _ => {}
+}
+
+// 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며" and "반드시
+// 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시"
+// 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이
+// 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음 src/os/<platform>.rs 에서
+// 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the controller runs as root under launchd (ps of Datas-iMac.local:
+// user root), so the desktop of the screen belongs to the console user,
+// whom only the dynamic store of configd names (SCDynamicStoreCopyConsoleUser:
+// the name and the number of the user of the console); the home of that
+// user stands in the records of Directory Services (opendirectoryd), which
+// the files of /etc leave out for every user an administrator makes, and a
+// successor the update owner starts takes no environment, so HOME stands
+// absent there (ps eww of the successor: zero variables); getpwuid asks
+// Directory Services for the record of that number, getuid naming the user
+// of the controller where no console user stands. wasm-direct-core offers no
+// work that reads configd or those records: its builtins are clock, epipe,
+// fs, fs_stream, pipe, process, process_pipe, socket, socket_stream, stdio,
+// tests and time, and the names SCDynamicStore, getpwuid and getuid answer
+// zero lines in its sources. Each call answers from the cache of the
+// session once per viewer that joins.
+cfg_select! {
+    feature = "desktop" => {
+        /// The byte offset of `pw_dir` of a `passwd` of pwd.h: the name, the
+        /// password, the user and the group numbers, the change time, the
+        /// class and the comment come first.
+        pub(crate) const PW_DIR: usize = 48;
+
+        unsafe extern "C" {
+            /// The record of the user `uid` in a buffer of the C library, or
+            /// null (getpwuid).
+            pub(crate) unsafe fn getpwuid(uid: u32) -> *const u8;
+
+            /// The real user number of the calling process (getuid).
+            pub(crate) unsafe fn getuid() -> u32;
+        }
+
+        #[link(name = "SystemConfiguration", kind = "framework")]
+        unsafe extern "C" {
+            /// The name of the console user, a string the caller releases,
+            /// its number in `uid` and its group in `gid`, or null without a
+            /// console user (SCDynamicStoreCopyConsoleUser).
+            pub(crate) unsafe fn SCDynamicStoreCopyConsoleUser(
+                store: *const c_void,
+                uid: *mut u32,
+                gid: *mut u32,
+            ) -> *const c_void;
         }
     }
     _ => {}

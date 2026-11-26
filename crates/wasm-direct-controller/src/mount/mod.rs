@@ -130,8 +130,19 @@ impl Answered for Lead {
     }
 }
 
+/// The query of a release: the resource or the mount whose drive ends.
+#[derive(serde::Deserialize)]
+struct Release {
+    resource: String,
+}
+
 /// One order to the mount owner.
 enum Order {
+    // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
+    // 언마운트가능한 상태로 하라."
+    /// The live drive whose console `Mount` names the resource or the mount
+    /// of the string ends, and the pipe takes whether it stood.
+    Release(String, TypedTx<bool, RawFd>),
     /// A mount opens: the descriptor of its stop receiver names it, the
     /// owner takes the sending end of its stop pipe, and a drive of the
     /// machine names its console `Mount` and the root of its volume.
@@ -366,6 +377,20 @@ impl Mount {
                         mounts.values().filter_map(|(_, drive)| drive.clone());
                     answer.send(drives.collect()).await?;
                 }
+                Order::Release(named, answer) => {
+                    let found = mounts.iter().find_map(|(id, (_, drive))| {
+                        let (drive, _) = drive.as_ref()?;
+                        (drive.resource == named || drive.id == named)
+                            .then_some(*id)
+                    });
+                    if let Some(id) = found
+                        && let Some((stop, _)) = mounts.remove(&id)
+                    {
+                        stop.close().await?;
+                        changed = true;
+                    }
+                    answer.send(found.is_some()).await?;
+                }
                 Order::Hand(answer) if hand.is_some() => {
                     answer.send(Vec::new()).await?;
                 }
@@ -467,6 +492,7 @@ impl Mount {
                     self.spawn(fuse, target, rx)
                 }
                 Some(Order::List(answer)) => answer.send(Vec::new()).await?,
+                Some(Order::Release(_, answer)) => answer.send(false).await?,
                 Some(Order::Hand(answer)) => answer.send(Vec::new()).await?,
                 #[cfg(target_os = "linux")]
                 Some(Order::Handed(..)) => {}
@@ -1010,6 +1036,11 @@ impl Mount {
                 HttpMethod::POST => {
                     Self::start(&handle, &queue).await?.to_json_bytes().await
                 }
+                HttpMethod::DELETE => {
+                    let Release { resource } = handle.query()?;
+                    let released = Self::release(&queue, resource).await?;
+                    released.to_json_bytes().await
+                }
                 _ => {
                     let drives = Self::list(&queue).await?.into_iter();
                     let drives: Vec<_> =
@@ -1066,6 +1097,25 @@ impl Mount {
         Self::ask(queue, Order::List).await
     }
 
+    /// Hands the owner on `queue` the release of the drive that `resource`
+    /// names, on the detached sending end of a pipe of its own, and waits on
+    /// the eDMA recv of that pipe for whether it stood.
+    async fn release(
+        queue: &TypedTx<Option<Order>, RawFd>,
+        resource: String,
+    ) -> Result<bool> {
+        let pipe = pipe::pipe2(ANSWER).await?;
+        let answer = pipe.tx.detach();
+        let outcome = async {
+            queue.send(Some(Order::Release(resource, answer))).await?;
+            pipe.rx.next().await
+        };
+        let outcome = outcome.await;
+        pipe.rx.close().await?;
+        pipe.tx.close().await?;
+        outcome
+    }
+
     /// Hands the owner on `queue` the order `order` makes of the detached
     /// sending end of a pipe of its own and waits on the eDMA recv of that
     /// pipe for its one answer.
@@ -1115,7 +1165,7 @@ cfg_select! {
 
         use self::consts::{
             ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
-            DELETE, DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, INSTANCE,
+            DELETE, DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
             NODES, NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
             SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
@@ -1214,14 +1264,18 @@ cfg_select! {
                 }
                 let point = match (&peer, root) {
                     (Some(_), Some(root)) => root,
-                    (Some(_), None) => bail!(NotFound, "root of {resource}"),
+                    (Some(_), None) => {
+                        let peer = peer.clone();
+                        return Self::attach(resource, *queue, None, peer).await;
+                    }
                     (None, _) => {
                         let volumes = Volume::list().await?;
                         let Some(volume) = volumes
                             .iter()
                             .find(|volume| volume.uuid() == resource)
                         else {
-                            return Self::attach(resource, *queue, None).await;
+                            return Self::attach(resource, *queue, None, None)
+                                .await;
                         };
                         String::from(volume.mount_point())
                     }
@@ -1323,17 +1377,33 @@ cfg_select! {
                 resource: String,
                 queue: TypedTx<Option<Order>, RawFd>,
                 instance: Option<String>,
+                peer: Option<String>,
             ) -> Result<Drive> {
-                let disks = Disk::list().await?;
-                let Some(disk) =
-                    disks.iter().find(|disk| disk.uuid() == resource)
-                else {
-                    bail!(NotFound, "resource {resource}");
+                // 교시: "데몬셋 배포 환경에서는 비어있는 디스크에 대한
+                // NVMe-over-WebSocket 검증을 수행해야" An empty disk of
+                // another machine of the account takes its namespace through
+                // the HTTP owner of that machine in the network of the
+                // account, its identity read from its UUID.
+                let (root, id, at) = match &peer {
+                    Some(key) => {
+                        let digits = resource.replace('-', "");
+                        let id = u128::from_str_radix(&digits, HEX)
+                            .map_err(|_| ErrorKind::InvalidInput)?;
+                        (String::new(), id, Self::address(Some(key))?)
+                    }
+                    None => {
+                        let disks = Disk::list().await?;
+                        let Some(disk) =
+                            disks.iter().find(|disk| disk.uuid() == resource)
+                        else {
+                            bail!(NotFound, "resource {resource}");
+                        };
+                        (format!("{NODES}{}", disk.name()), disk.id(), LOCAL)
+                    }
                 };
-                let root = format!("{NODES}{}", disk.name());
                 let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
                 let (network, port) = TARGET;
-                let [low, middle, high, ..] = disk.id().to_le_bytes();
+                let [low, middle, high, ..] = id.to_le_bytes();
                 let ip = Ipv4Addr::new(network, high, middle, low);
                 let address = SocketAddrV4::new(ip, port);
                 let line = format!(
@@ -1344,9 +1414,9 @@ cfg_select! {
                 let opened = async {
                     let target = Target::bind(SocketAddr::V4(address)).await?;
                     let route = format!("{RESOURCE}{resource}");
-                    let link = Link::open_at(LOCAL, &route).await?;
+                    let link = Link::open_at(at, &route).await?;
                     let answer = pipe::pipe2(ANSWER).await?;
-                    Ok((target, (link, route), answer))
+                    Ok((target, (link, route, at), answer))
                 };
                 let (
                     target,
@@ -1365,7 +1435,7 @@ cfg_select! {
                 let drive = Drive {
                     id: resource.clone(),
                     path: String::new(),
-                    peer: None,
+                    peer,
                     resource,
                     state: MountState::MOUNTED,
                     target: String::new(),
@@ -1409,9 +1479,9 @@ cfg_select! {
             /// ahead of the order that ends the drive, and the link and the
             /// pipes close. A fault ahead of the owner goes to `answer`.
             async fn block(
-                (target, (link, route), line, instance): (
+                (target, (link, route, at), line, instance): (
                     Target,
-                    (Link, String),
+                    (Link, String, SocketAddr),
                     String,
                     Option<String>,
                 ),
@@ -1421,13 +1491,14 @@ cfg_select! {
                 answer: TypedTx<Result<Drive>>,
             ) -> Result<()> {
                 let id = rx.as_raw_fd();
+                let address = at;
                 let namespace =
                     async move |state: &mut Queue,
                                 entry: &Entry,
                                 at: usize,
                                 read: &mut Vec<u8>,
                                 into: Option<RawFd>| {
-                        let route = (route.as_str(), queue);
+                        let route = (route.as_str(), address, queue);
                         Self::command(route, state, entry, at, read, into).await
                     };
                 let (mut opened, mut handed) = (false, false);
@@ -1535,9 +1606,10 @@ cfg_select! {
             /// fault of that end goes to the owner on `owner`.
             async fn queue(
                 route: &str,
+                address: SocketAddr,
                 owner: TypedTx<Option<Order>, RawFd>,
             ) -> Result<TypedTx<Ask>> {
-                let link = Link::open_at(LOCAL, route).await?;
+                let link = Link::open_at(address, route).await?;
                 let Pipe2 { rx, tx } = match pipe::pipe2(QUEUE).await {
                     Ok(pipe) => pipe,
                     Err(error) => return link.close().await.and(Err(error)),
@@ -1653,7 +1725,11 @@ cfg_select! {
             /// connection to the link inside the kernel. A command that finds
             /// no answer hands its fault line to the owner on `owner`.
             async fn command(
-                (route, owner): (&str, TypedTx<Option<Order>, RawFd>),
+                (route, address, owner): (
+                    &str,
+                    SocketAddr,
+                    TypedTx<Option<Order>, RawFd>,
+                ),
                 (reply, asks): &mut Queue,
                 entry: &Entry,
                 start: usize,
@@ -1679,7 +1755,7 @@ cfg_select! {
                     };
                     let queue = match asks.take() {
                         Some(queue) => queue,
-                        None => Self::queue(route, owner).await?,
+                        None => Self::queue(route, address, owner).await?,
                     };
                     queue.send((buffer, start, pipe.tx.detach(), into)).await?;
                     *asks = Some(queue);
@@ -1935,8 +2011,12 @@ cfg_select! {
                 {
                     let queue = self.queue.tx.detach();
                     let instance = Some(String::from(instance));
-                    let attached =
-                        Self::attach(drive.resource, queue, instance);
+                    let attached = Self::attach(
+                        drive.resource,
+                        queue,
+                        instance,
+                        drive.peer,
+                    );
                     return attached.await.map(drop);
                 }
                 let device = PathBuf::try_from(format!("{DESCRIPTORS}/{fd}"))?;

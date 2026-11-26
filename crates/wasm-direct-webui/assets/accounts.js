@@ -31,12 +31,23 @@ export class AccountWorkspace {
     };
     const provider = entry => ({providerId: entry.issuer, issuer: entry.issuer, clientId: entry.client ?? ""});
     if (pathname === "/v1/accounts" && method === "GET") {
-      const [account, list] = await Promise.all([today("/v1/account").catch(() => null), today("/v1/account/providers")]);
+      const [account, list, info] = await Promise.all([today("/v1/account").catch(() => null), today("/v1/account/providers"), today("/v1/info").catch(() => ({}))]);
+      // The controller that holds the account, as the original names it.
+      const holder = {...provider({issuer: account?.issuer}), ownerController: info.name || info.id || ""};
       return {providers: (list || []).map(provider),
-        links: account?.sub ? [{provider: provider({issuer: account.issuer}), user: account}] : []};
+        links: account?.sub ? [{provider: holder, user: account}] : []};
     }
     if (pathname === "/v1/accounts/providers" && method === "POST") return today("/v1/account/providers", {client: body.clientId, issuer: body.issuer});
     if (pathname === "/v1/accounts/links" || pathname === "/v1/accounts/refresh") return {};
+    // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
+    const shared = pathname.match(/^\/v1\/accounts\/providers\/([^/]+)\/share$/);
+    if (shared && method === "POST") {
+      const issuer = decodeURIComponent(shared[1]);
+      const entry = (await today("/v1/account/providers") || []).find(item => item.issuer === issuer) || {};
+      const info = await today("/v1/info").catch(() => ({}));
+      return today("/v1/account/providers/share", {audience: null, clientId: entry.client ?? "",
+        issuer, ownerController: info.id, providerId: issuer});
+    }
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
     const pending = this.request?.(url, method, body, token);
     if (pending) return pending.catch(error => {
@@ -185,7 +196,7 @@ export class AccountWorkspace {
     const providers = this.shareView();
     const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
     // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "두 관계는 다대다 관계이자 독립이다."
-    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><p>Controller: ${escape(provider.ownerController)}</p></article>`).join("");
+    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><p>Controller: ${escape(provider.ownerController)}</p><p><button class="button" type="button" data-action="account-invite">Invite a computer to this account</button></p></article>`).join("");
     return `<div class="account-sections">${local ? `<section class="panel"><div class="panel-head"><h2>Account providers</h2></div><div class="panel-body"><div class="account-grid">${providers}</div><form id="account-provider-form" class="account-provider-form"><label>Issuer URL<input type="url" name="issuer" required placeholder="https://accounts.example.com/realms/team" autocomplete="url"></label><label>Client ID<input name="clientId" required autocomplete="off"></label><label>Audience<input name="audience" autocomplete="off" placeholder="Optional"></label><button class="button primary" type="submit">Add provider</button></form></div></section>` : ""}<section class="panel"><div class="panel-head"><h2>Linked accounts</h2></div><div class="panel-body">${links ? `<div class="account-grid">${links}</div>` : `<p>Open a shared account invitation to connect an account.</p>`}</div></section></div>`;
   }
 }

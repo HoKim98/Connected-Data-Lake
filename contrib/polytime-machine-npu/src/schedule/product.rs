@@ -423,9 +423,10 @@ impl Dims {
     /// 256 on in whole runs of 64 a cluster, so each cluster streams half the
     /// weights at every row count, else its rows from 32 on; with the byte
     /// offset of each invocation word of `product` the part of the second
-    /// cluster moves (the left, the right and the product matrix, and the
-    /// exponent rows and the bias row of an MXFP4 product, whose channels
-    /// alone deal, so each cluster dequantizes half the weights).
+    /// cluster moves (the left, the right and the product matrix, the bias
+    /// row of a product its channels deal, and the exponent rows of an MXFP4
+    /// product, whose channels alone deal, so each cluster dequantizes half
+    /// the weights).
     pub(crate) fn deal(
         &self,
         product: &Product,
@@ -435,8 +436,7 @@ impl Dims {
         let (m, n) = (self.rows, self.columns);
         let half = n / 2;
         let alone = self.reach == Reach::Dequantized;
-        let biased = self.bias.is_some() && self.scales.is_none();
-        if self.padded() || alone || biased {
+        if self.padded() || alone {
             return None;
         }
         // an MXFP4 product deals its channels in whole flits of each

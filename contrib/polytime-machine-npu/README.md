@@ -96,7 +96,9 @@ its second) on the Map Single row, `fold_max_single` on the reduce unit, `copy_k
 (the transfer engines within one encoding; a copy across encodings keeps
 its body), `fill` on the Fill row, `select`, `take` and `put`
 on the Select, Gather and Scatter rows, `gemm_single` over two BF16
-matrices on the DPE, and `expert_linear` on the MXFP4 Gemm row: the vector
+matrices on the DPE (a product of 256 channels or more, `DEAL_CHANNELS`,
+deals its channels over both clusters, its bias row with them), and
+`expert_linear` on the MXFP4 Gemm row: the vector
 units dequantize the MXFP4 codes into BF16 rows of the scratch, the DPE
 walks the product over them, and the vector unit adds the bias row to the
 BF16 product rows, one card call a projection whose BF16 weights stay on
@@ -131,17 +133,31 @@ The gated activation `gated_silu` of a BF16 or binary32 gate and BF16 runs of
 4096 output elements or more (`DENSE_LEAST`) reaches the Gated row as the
 official MLP Mains compose it: the SiLU Main of the gate in its lane
 committed in BF16, then the pair Main of its product with the up
-projection. A call of more than 14336 elements a slice (`GATED_SEGMENT`),
-such as the prefill of a long prompt, takes the row in parts of whole rows,
-one run of its text a part. A call of fewer elements runs its body on the host,
-which costs less than one card call, and every other call of it runs its
-body on the host in one call, as do the layer functions `rms_norm`,
-`rms_norm_wide`, `gated_clamped`, `rotary_cos_sin`, `rotary_embedding` and
-`cache_update`: one host call each in place of the instructions their bodies
-compose.
+projection. A call whose slices pass the 64 of the lead PE at more than
+14336 elements a slice (`GATED_SEGMENT`), such as the prefill of a long
+prompt, takes the row in parts of whole rows, one run of its text a part. A
+call of fewer elements runs its body on the host, which costs less than one
+card call, and every other call of it runs its body on the host in one
+call, as do the layer functions `rms_norm`, `rms_norm_wide`,
+`gated_clamped`, `rotary_cos_sin` and `rotary_embedding`: one host call each
+in place of the instructions their bodies compose.
+
+The cache write `cache_update` of 4096 source elements or more
+(`DENSE_LEAST`) in heads of 128 channels or more (`DENSE_CACHE_CHANNELS`) at
+positions one after the other, the keys and the values of a prefill step,
+reaches the Convert row of the transfer engines as the official cache
+writes of the tokenwise tasks move them: the keys and then the values, each
+one strided copy from its head-major view into the window of the cache from
+the first position, one run of its text each. A smaller call, a decode
+step, and a call of narrower heads run their body on the host.
 
 A call whose shape the row leaves runs the fallback body of its instruction
 through the specialized trait of its set, over linear memory; a record whose
 bulk copy names a region or a length no parameter holds runs off the card
-whole. The card session (feature `linux`) carries every row; without it each
-call runs its fallback body.
+whole. The card session (feature `linux`) carries every row, polling the
+completion queue of its ring for the end of each card command, so the
+completion work of the PE queue and the channels runs at its next entry of
+the ring; without it each call runs its fallback body. The session gathers
+the pages of linear memory into transparent huge pages of the host ahead of
+its write watch, so the page map scan of each call walks one entry a huge
+page of the rows the node leaves unwritten.

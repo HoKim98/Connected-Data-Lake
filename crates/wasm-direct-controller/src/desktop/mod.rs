@@ -8,51 +8,79 @@ cfg_select! {
 
         use wasm_direct_core::{
             builtins::fs_stream,
-            fs::{File, FileOptions},
+            fs::{self, File, FileOptions},
             futures::TryStreamExt,
             path::PathBuf,
         };
+        use wasm_direct_x11::{Display, clipboard::Clipboard, drag};
 
         use self::consts::{
-            AUTH, AUTHORITY_SET, COMMAND_LINE, DISPLAY_HEAD, DISPLAY_SET, PAGE,
-            PROCESSES, PROGRAM,
+            ACTIVE, AUTH, AUTHORITY_SET, COMMAND_LINE, DESKTOP_DIR, DIRS,
+            DISPLAY_HEAD, DISPLAY_SET, HOME_MARK, PAGE, PASSWD, PASSWD_FIELD,
+            PASSWD_HOME, PROCESSES, PROGRAM, PULSE_SET, PULSE_TAIL, SEPARATOR,
+            SESSIONS, TARGETS, TEXTS, UID_SET, URI_END, URI_FILE, URI_KEEP,
+            USER_SET,
         };
         use self::input::Input;
     }
     target_os = "macos" => {
-        use core::ptr;
+        mod tap;
 
-        use crate::os::macos::{
-            CFRelease, CGEventCreateKeyboardEvent, CGEventCreateMouseEvent,
-            CGEventCreateScrollWheelEvent, CGEventPost, CGEventSetFlags, Point,
-            TAP, UNIT_LINE,
+        use core::{
+            ffi::{CStr, c_char, c_void},
+            ptr, slice,
         };
 
-        use self::consts::{
-            BUTTON, BUTTONS, KEY, KEYS, MOVES, POINTER, WHEEL_DOWN, WHEEL_UP,
+        use crate::os::macos::{
+            CFDataCreate, CFDataGetBytePtr, CFDataGetLength, CFRelease,
+            CFStringCreateWithCString, CGEventCreateKeyboardEvent,
+            CGEventCreateMouseEvent, CGEventCreateScrollWheelEvent,
+            CGEventPost, CGEventSetFlags, PASTEBOARD, PLAIN_TEXT, PW_DIR,
+            PasteboardClear, PasteboardCopyItemFlavorData, PasteboardCreate,
+            PasteboardGetItemIdentifier, PasteboardPutItemFlavor,
+            PasteboardSynchronize, Point, SCDynamicStoreCopyConsoleUser, TAP,
+            UNIT_LINE, UTF8, getpwuid, getuid,
+        };
+
+        use self::{
+            consts::{
+                BUTTON, BUTTONS, HOME_ENV, HOME_ID, KEY, KEYS, MOVES, POINTER,
+                SEPARATOR, TAP_PARSE, TAP_RATE, TAP_SOURCE, WHEEL_DOWN,
+                WHEEL_UP,
+            },
+            tap::Tap,
         };
     }
     windows => {
+        use core::{ptr, slice};
+
         use crate::os::windows::{
-            Event, INPUT_KEYBOARD, INPUT_MOUSE, Input, KEYEVENTF_EXTENDEDKEY,
+            CF_UNICODETEXT, CloseClipboard, CoTaskMemFree, EmptyClipboard,
+            Event, FOLDERID_DESKTOP, GMEM_MOVEABLE, GetClipboardData,
+            GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
+            INPUT_KEYBOARD, INPUT_MOUSE, Input, KEYEVENTF_EXTENDEDKEY,
             KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KeyInput, MOUSEEVENTF_WHEEL,
-            MouseInput, SendInput, SetCursorPos, WHEEL_DELTA,
+            MouseInput, OpenClipboard, SHGetKnownFolderPath, SendInput,
+            SetClipboardData, SetCursorPos, WHEEL_DELTA,
         };
 
         use self::consts::{
-            BUTTON, BUTTONS, EXTENDED, KEY, PLAIN, POINTER, WHEEL_DOWN,
-            WHEEL_UP,
+            BUTTON, BUTTONS, EXTENDED, HOME_ENV, HOME_ID, KEY, PLAIN, POINTER,
+            SEPARATOR, WHEEL_DOWN, WHEEL_UP,
         };
     }
     _ => {}
 }
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 use core::{
+    future,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
+    str,
 };
 
+use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     builtins::{pipe, process, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
@@ -65,17 +93,19 @@ use wasm_direct_core::{
     },
     pipe::{Pipe2, TypedPipe2, TypedTx},
     result::Result,
+    serde::{BytesDeserialize, BytesSerialize},
 };
 use wasm_direct_http::{HttpHandle, HttpResponse, WebSocketFrame};
 
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, BACKLOG, BINARY, CHUNK, CLOSED,
-    CLOSING, DISPLAY_ENV, DISPLAY_ID, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD,
-    HEAD_LIMIT, ID, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE,
-    QUIET, ROUTE, SINK, SINK_PORT, SOURCE, START, STATUS, UPGRADED, VIEW, WAIT,
-    WORKING,
+    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, BACKLOG, BINARY, CHUNK, CLIPBOARD_GET,
+    CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE, DESKTOP, DISPLAY_ENV,
+    DISPLAY_ID, DROP, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD, HEAD_LIMIT, HEAR,
+    ID, JSON, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE, QUIET,
+    ROUTE, SCAN, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE, SOUNDS,
+    SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT, WORKING,
 };
 
 /// An order of the remote desktop owner.
@@ -89,9 +119,66 @@ enum Order {
     Frame(Vec<u8>),
     /// The capture pipeline ended its stream.
     Ended,
+    /// The viewer the descriptor names turns the sound of the screen on, or
+    /// off.
+    Hear(RawFd, bool),
+    /// One packet of the sound pipeline after `SOUND`.
+    Sound(Vec<u8>),
+    /// The sound pipeline ended its stream.
+    Hushed,
     /// The owner answers the number of its viewers on the detached sending
     /// end of the pipe of the asker.
     Count(TypedTx<u32, RawFd>),
+}
+
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+/// One text message of the owner to a viewer, in the control form of the
+/// original console (`control` of `assets/desktop.js`).
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case", tag = "type")]
+enum Answer<'a> {
+    /// The text of the clipboard of this machine.
+    Clipboard { text: &'a str },
+    /// The operation of the clipboard that failed.
+    ClipboardError { operation: Operation },
+    /// The clipboard of this machine takes the messages of the viewer.
+    ClipboardReady,
+    /// The clipboard of this machine holds the text the viewer set.
+    ClipboardSet,
+    /// The folder of the desktop of the user of the screen, where the files
+    /// the viewer drops go.
+    Folder { path: &'a str },
+    /// The sound of the screen takes the messages `HEAR` of the viewer.
+    SoundReady,
+}
+
+// 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+/// The files a viewer drags out of the page onto the screen of this
+/// machine, `POST /v1/desktop/drop`: their paths and the point of the screen
+/// they leave the page at.
+#[derive(Deserialize)]
+struct Dropping {
+    paths: Vec<String>,
+    x: i32,
+    y: i32,
+}
+
+/// The answer of a drop, in the form of the native file drag of the
+/// original controller: whether the window took the files, and their count.
+#[derive(Serialize)]
+struct Dropped {
+    accepted: bool,
+    count: usize,
+}
+
+/// An operation of the clipboard a viewer asks for.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Operation {
+    /// The read of its text.
+    Get,
+    /// The set of its text.
+    Set,
 }
 
 // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도
@@ -114,20 +201,27 @@ pub struct Desktop {
     queue: TypedPipe2<Option<Order>>,
     display: Option<String>,
     authority: Option<String>,
+    home: Option<String>,
     log: TypedTx<String, RawFd>,
 }
 
 impl Desktop {
     /// Adds the switch `--desktop` of the subsystem, also taken from its
-    /// environment value `WASM_DIRECT_CONTROLLER_DESKTOP`, and the X display
-    /// of the input of its viewers on Linux, `--desktop-display` and
-    /// `--desktop-authority` (`DISPLAY`, `XAUTHORITY`), to the Clap command.
+    /// environment value `WASM_DIRECT_CONTROLLER_DESKTOP`, the X display of
+    /// the input of its viewers on Linux, `--desktop-display` and
+    /// `--desktop-authority` (`DISPLAY`, `XAUTHORITY`), and the home of the
+    /// user of the controller on Windows and macOS, `--desktop-home`
+    /// (`USERPROFILE`, `HOME`), to the Clap command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let display = Arg::new(DISPLAY_ID).long(DISPLAY_ID).env(DISPLAY_ENV);
         let authority =
             Arg::new(AUTHORITY_ID).long(AUTHORITY_ID).env(AUTHORITY_ENV);
-        command.arg(switch).arg(display).arg(authority)
+        let command = command.arg(switch).arg(display).arg(authority);
+        cfg_select! {
+            target_os = "linux" => command,
+            _ => command.arg(Arg::new(HOME_ID).long(HOME_ID).env(HOME_ENV)),
+        }
     }
 
     /// Opens the owner, which hands each line of its faults to the log owner
@@ -143,10 +237,15 @@ impl Desktop {
         let queue = pipe::pipe2(QUEUE).await?;
         let display = switches.get_one::<String>(DISPLAY_ID).cloned();
         let authority = switches.get_one::<String>(AUTHORITY_ID).cloned();
+        let home = cfg_select! {
+            target_os = "linux" => None,
+            _ => switches.get_one::<String>(HOME_ID).cloned(),
+        };
         Ok(Some(Self {
             queue,
             display,
             authority,
+            home,
             log,
         }))
     }
@@ -158,13 +257,58 @@ impl Desktop {
         let queue = self.queue.tx.detach();
         let display = self.display.clone();
         let authority = self.authority.clone();
+        let home = self.home.clone();
+        let (shown, authorized) = (display.clone(), authority.clone());
         http.register(ROUTE, move || {
             let display = display.clone();
             let authority = authority.clone();
+            let home = home.clone();
             Some(move |handle| {
-                Self::serve(handle, queue, display.clone(), authority.clone())
+                let (display, authority) = (display.clone(), authority.clone());
+                Self::serve(handle, queue, display, authority, home.clone())
+            })
+        });
+        http.register(DROP, move || {
+            let (display, authority) = (shown.clone(), authorized.clone());
+            Some(move |handle| {
+                let (display, authority) = (display.clone(), authority.clone());
+                Self::offer(handle, display, authority)
             })
         })
+    }
+
+    // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+    /// Answers `POST /v1/desktop/drop` in JSON: the files of its body leave
+    /// on the window of the screen at its point, through `drop_files` on
+    /// the X display `display` with the Xauthority file `authority`, the
+    /// native file drag of the original controller; a fault answers its
+    /// status.
+    async fn offer(
+        mut handle: HttpHandle,
+        display: Option<String>,
+        authority: Option<String>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let Dropping { paths, x, y } =
+                handle.body().await?.parse_json_bytes().await?;
+            let (display, authority) =
+                (display.as_deref(), authority.as_deref());
+            drop_files(display, authority, &paths, x, y).await?;
+            let count = paths.len();
+            Dropped {
+                accepted: true,
+                count,
+            }
+            .to_json_bytes()
+            .await
+        };
+        let body = match body.await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
     }
 
     // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격
@@ -222,6 +366,8 @@ impl Desktop {
     ) -> Result<()> {
         let mut viewers = Vec::new();
         let mut capture = None;
+        let mut hearing = Vec::new();
+        let mut sound = None;
         let served = loop {
             let order = match self.queue.rx.next().await {
                 Ok(Some(order)) => order,
@@ -238,10 +384,36 @@ impl Desktop {
                 }
                 Order::Leave(id) => {
                     viewers.retain(|(viewer, _)| *viewer != id);
+                    hearing.retain(|viewer| *viewer != id);
                     if viewers.is_empty() {
                         end(&mut capture).await;
                     }
+                    if hearing.is_empty() {
+                        end(&mut sound).await;
+                    }
                 }
+                Order::Hear(id, true) => {
+                    if !hearing.contains(&id) {
+                        hearing.push(id);
+                    }
+                    if sound.is_none() {
+                        sound = self.hear().await;
+                    }
+                }
+                Order::Hear(id, false) => {
+                    hearing.retain(|viewer| *viewer != id);
+                    if hearing.is_empty() {
+                        end(&mut sound).await;
+                    }
+                }
+                Order::Sound(packet) => {
+                    for (id, viewer) in &viewers {
+                        if hearing.contains(id) {
+                            let _ = viewer.send(packet.clone()).await;
+                        }
+                    }
+                }
+                Order::Hushed => release(&mut sound).await,
                 Order::Frame(frame) => {
                     let mut kept = Vec::with_capacity(viewers.len());
                     for (id, viewer) in viewers.drain(..) {
@@ -276,9 +448,11 @@ impl Desktop {
         };
         leave(&mut viewers).await;
         end(&mut capture).await;
-        while capture.is_some() {
+        end(&mut sound).await;
+        while capture.is_some() || sound.is_some() {
             match self.queue.rx.next().await {
                 Ok(Some(Order::Ended)) => release(&mut capture).await,
+                Ok(Some(Order::Hushed)) => release(&mut sound).await,
                 Ok(Some(Order::Count(answer))) => {
                     count(answer, &viewers, &self.log).await;
                 }
@@ -312,15 +486,58 @@ impl Desktop {
     /// the reading task of the one connection it accepts, which hands the
     /// owner each picture and then `Ended`; a pipeline that connects nothing
     /// within `START`, measured by the sleep of the eDMA runtime, ends with
-    /// `TimedOut`.
+    /// `TimedOut`, its listener closed, and its process ends by itself in a
+    /// task of its own within `SCAN`, else at its termination.
     async fn start(&self) -> Result<u64> {
         let head = head(self.display.as_deref(), self.authority.as_deref());
         let head = head.await?;
+        let elements = SOURCE.iter().chain(&ENCODE).chain(&SINK).copied();
+        self.launch(head, elements, Order::Frame, || Order::Ended)
+            .await
+    }
+
+    // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
+    // HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+    /// Starts the sound pipeline of the screen for the viewers who hear it,
+    /// in the form of the capture pipeline: its source `SOUND_SOURCE`, each
+    /// Opus packet one part, which the owner takes as `Sound` and then
+    /// `Hushed`; a machine without a source of sound, or a pipeline that
+    /// fails to start, answers none and leaves one line of the log.
+    async fn hear(&self) -> Option<(u64, bool)> {
+        let started = async {
+            let head = sound_head().await?;
+            let elements = SOUND_SOURCE.iter().chain(&SOUND_ENCODE);
+            let elements = elements.chain(&SINK).copied();
+            self.launch(head, elements, sound, || Order::Hushed).await
+        };
+        match started.await {
+            Ok(process) => Some((process, false)),
+            Err(error) => {
+                let line = format!("failed to start the sound: {error}");
+                let _ = self.log.send(line).await;
+                None
+            }
+        }
+    }
+
+    /// Starts one pipeline of `LAUNCH` with the head `head` of its line and
+    /// the elements `elements`, its sink connected to a loopback listener of
+    /// the owner, whose reading task hands the owner each part as `part`
+    /// and then `ended`, as `start` tells.
+    async fn launch(
+        &self,
+        head: Vec<String>,
+        elements: impl Iterator<Item = &'static str>,
+        part: fn(Vec<u8>) -> Order,
+        ended: fn() -> Order,
+    ) -> Result<u64> {
         let (listener, port) = listen().await?;
         let port = format!("{SINK_PORT}{port}");
         let mut arguments: Vec<_> = head.iter().map(String::as_str).collect();
         arguments.push(QUIET);
-        arguments.extend(SOURCE.iter().chain(&ENCODE).chain(&SINK).copied());
+        for element in elements {
+            arguments.push(element);
+        }
         arguments.push(&port);
         let process =
             process::spawn(LAUNCH, &arguments, WORKING, CLOSED, CLOSED).await?;
@@ -333,13 +550,21 @@ impl Desktop {
         let stream = match accepted {
             Ok(stream) => stream,
             Err(error) => {
-                release(&mut Some((process, true))).await;
+                // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두
+                // 즉각 반응하고"
+                // The pipeline ends by itself once its listener closes, after
+                // the first plugin scan of the machine writes its registry.
+                drop(listener);
+                drop(spawn_local(async move {
+                    let _ = process::wait(process, SCAN).await;
+                    release(&mut Some((process, true))).await;
+                }));
                 return Err(error);
             }
         };
         drop(listener);
         let queue = self.queue.tx.detach();
-        drop(spawn_local(read(stream, queue)));
+        drop(spawn_local(read(stream, queue, part, ended)));
         Ok(process)
     }
 
@@ -358,49 +583,99 @@ impl Desktop {
     /// made again once it ends, in the fused form of the futures of
     /// wasm-direct-core (`future.rs:64-68`), and the newest picture takes the
     /// place of one still unsent, so the pipe drains at once whatever the
-    /// viewer reads and the owner waits on no viewer.
+    /// viewer reads and the owner waits on no viewer. Each answer of the
+    /// clipboard leaves as one text message ahead of the next picture, the
+    /// first ones naming the clipboard and the folder of the desktop of the
+    /// user of the screen, which `folder` finds from `home`.
     async fn serve(
         handle: HttpHandle,
         queue: TypedTx<Option<Order>, RawFd>,
         display: Option<String>,
         authority: Option<String>,
+        home: Option<String>,
     ) -> Result<HttpResponse> {
+        let folder = folder(home.as_deref()).await;
         let mut socket = handle.upgrade_ws().await?;
         let Pipe2 { rx, tx } = pipe::pipe2(FRAMES).await?;
+        let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
         queue.send(Some(Order::Join(id, tx))).await?;
         let served = {
             let (frames, sender) = socket.split();
             let shown = async {
                 let mut next = pin!(rx.next().fuse());
+                let mut answer = pin!(said.next().fuse());
                 let mut sent = pin!(Fuse::terminated());
-                let mut newest = None;
+                let mut newest: Option<Vec<u8>> = None;
+                let mut sounds: VecDeque<Vec<u8>> = VecDeque::new();
+                let ready = Answer::ClipboardReady.to_json_bytes().await?;
+                let mut answers = VecDeque::from([ready]);
+                if let Some(path) = folder.as_deref() {
+                    let folder =
+                        Answer::Folder { path }.to_json_bytes().await?;
+                    answers.push_back(folder);
+                }
+                if audible() {
+                    let sound = Answer::SoundReady.to_json_bytes().await?;
+                    answers.push_back(sound);
+                }
                 loop {
-                    match select(next.as_mut(), sent.as_mut()).await {
-                        Either::Left((Ok(frame), _)) => {
-                            next.set(rx.next().fuse());
-                            newest = Some(frame);
+                    if sent.is_terminated() {
+                        if let Some(text) = answers.pop_front() {
+                            let message = WebSocketFrame::new(TEXT, &text);
+                            sent.set(sender.send(message).fuse());
+                        } else if let Some(packet) = sounds.pop_front() {
+                            let message = WebSocketFrame::new(BINARY, &packet);
+                            sent.set(sender.send(message).fuse());
+                        } else if let Some(frame) = newest.take() {
+                            let message = WebSocketFrame::new(BINARY, &frame);
+                            sent.set(sender.send(message).fuse());
                         }
-                        Either::Left((Err(error), _))
+                    }
+                    let arrived = select(next.as_mut(), answer.as_mut());
+                    match select(arrived, sent.as_mut()).await {
+                        Either::Left((Either::Left((Ok(frame), _)), _)) => {
+                            next.set(rx.next().fuse());
+                            if frame.first() == Some(&SOUND) {
+                                if sounds.len() == SOUNDS {
+                                    sounds.pop_front();
+                                }
+                                sounds.push_back(frame);
+                            } else {
+                                newest = Some(frame);
+                            }
+                        }
+                        Either::Left((Either::Left((Err(error), _)), _))
                             if *error.kind() == ErrorKind::ConnectionReset =>
                         {
                             break Ok(());
                         }
-                        Either::Left((Err(error), _))
+                        Either::Left((Either::Left((Err(error), _)), _))
                         | Either::Right((Err(error), _)) => break Err(error),
+                        Either::Left((Either::Right((text, _)), _)) => {
+                            answer.set(said.next().fuse());
+                            answers.push_back(text?);
+                        }
                         Either::Right((Ok(()), _)) => {}
-                    }
-                    if sent.is_terminated()
-                        && let Some(frame) = newest.take()
-                    {
-                        let message = WebSocketFrame::new(BINARY, &frame);
-                        sent.set(sender.send(message).fuse());
                     }
                 }
             };
+            // A message `HEAR` of the viewer turns the sound on or off at the
+            // owner; every other message goes to `press`.
             let messages = frames.map(|frame| Vec::from(frame.bytes()));
+            let messages = messages.then(move |message| async move {
+                match *message.as_slice() {
+                    [HEAR, on] => {
+                        let _ =
+                            queue.send(Some(Order::Hear(id, on != 0))).await;
+                        None
+                    }
+                    _ => Some(message),
+                }
+            });
+            let messages = messages.filter_map(future::ready);
             let pressed =
-                press(messages, display.as_deref(), authority.as_deref());
+                press(messages, display.as_deref(), authority.as_deref(), &say);
             match select(pin!(shown), pin!(pressed)).await {
                 Either::Left((shown, _)) => shown,
                 Either::Right((pressed, _)) => pressed,
@@ -413,8 +688,9 @@ impl Desktop {
             Either::Right((_, leave)) => leave.await,
         };
         let closed = rx.close().await;
+        let answered = said.close().await.and(say.close().await);
         let response = socket.close().await;
-        served.and(left).and(closed).and(response)
+        served.and(left).and(closed).and(answered).and(response)
     }
 
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
@@ -528,6 +804,196 @@ async fn carry(from: RawFd, to: RawFd) -> Result<()> {
     Ok(())
 }
 
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+/// Takes the clipboard message `message` of a viewer through `board` and
+/// sends its answer on `answers`: the text of the clipboard for
+/// `CLIPBOARD_GET`, nothing while the clipboard holds no text, the mark of
+/// the set for `CLIPBOARD_SET`, and the operation of a failure of the
+/// clipboard, which leaves the session of the viewer standing.
+async fn clip(
+    board: &mut Board,
+    message: &[u8],
+    answers: &TypedTx<Vec<u8>>,
+) -> Result<()> {
+    let answer = match message.split_first() {
+        Some((&CLIPBOARD_GET, _)) => match board.get().await {
+            Ok(Some(text)) => {
+                Answer::Clipboard { text: &text }.to_json_bytes().await?
+            }
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                let operation = Operation::Get;
+                Answer::ClipboardError { operation }.to_json_bytes().await?
+            }
+        },
+        Some((_, text)) => {
+            let set = match str::from_utf8(text) {
+                Ok(text) => board.set(text).await,
+                Err(_) => Err(ErrorKind::InvalidData.into()),
+            };
+            let answer = match set {
+                Ok(()) => Answer::ClipboardSet,
+                Err(_) => {
+                    let operation = Operation::Set;
+                    Answer::ClipboardError { operation }
+                }
+            };
+            answer.to_json_bytes().await?
+        }
+        None => return Ok(()),
+    };
+    answers.send(answer).await
+}
+
+cfg_select! {
+    target_os = "linux" => {
+        // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
+        /// The folder of the desktop of the user of the active session of
+        /// systemd-logind that names an X display (`SESSIONS`): the folder
+        /// `XDG_DESKTOP_DIR` of the file of its folders (`DIRS`) in its home
+        /// of `PASSWD`, else `DESKTOP` in that home; none without such a
+        /// session.
+        async fn folder(_: Option<&str>) -> Option<String> {
+            let (user, _) = session().await?;
+            home(user).await
+        }
+
+        /// The user and the number of the user of the active session of
+        /// systemd-logind that names an X display (`SESSIONS`), none without
+        /// one.
+        async fn session() -> Option<(String, String)> {
+            let sessions = PathBuf::try_from(SESSIONS).ok()?;
+            let entries = fs_stream::listdir(&sessions).await.ok()?;
+            let entries: Vec<_> = entries.try_collect().await.ok()?;
+            for entry in &entries {
+                let name = entry.name().unwrap_or_default().to_string_lossy();
+                let Some(session) = text(sessions.join(&name)).await else {
+                    continue;
+                };
+                let lines = session.lines();
+                let shown = lines.clone().any(|line| line == ACTIVE)
+                    && lines.clone().any(|line| line.starts_with(DISPLAY_SET));
+                if shown {
+                    let field = |head| {
+                        let mut lines = lines.clone();
+                        let found =
+                            lines.find_map(|line| line.strip_prefix(head));
+                        found.map(String::from)
+                    };
+                    return field(USER_SET).zip(field(UID_SET));
+                }
+            }
+            None
+        }
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The head of the line of a sound pipeline through `LAUNCH`: the
+        /// sound server of the user of the active session of the screen in
+        /// the environment of `PROGRAM`; a machine without such a session
+        /// answers `NotFound`.
+        async fn sound_head() -> Result<Vec<String>> {
+            let (_, number) = session().await.ok_or(ErrorKind::NotFound)?;
+            let server = format!("{PULSE_SET}{number}{PULSE_TAIL}");
+            Ok(Vec::from([server, String::from(PROGRAM)]))
+        }
+
+        /// The folder of the desktop of the account `user` in its home of
+        /// `PASSWD`, through the file of its folders when it names one.
+        async fn home(user: String) -> Option<String> {
+            let accounts = text(PathBuf::try_from(PASSWD).ok()?).await?;
+            let home = accounts.lines().find_map(|line| {
+                let mut fields = line.split(PASSWD_FIELD);
+                let name = fields.next()?;
+                let home = fields.nth(PASSWD_HOME - 1)?;
+                (name == user).then(|| String::from(home))
+            })?;
+            let dirs =
+                PathBuf::try_from(format!("{home}{SEPARATOR}{DIRS}")).ok()?;
+            let named = text(dirs).await.and_then(|dirs| {
+                let line = dirs.lines().find_map(|line| {
+                    line.strip_prefix(DESKTOP_DIR)?.strip_suffix('"')
+                })?;
+                Some(line.replace(HOME_MARK, &home))
+            });
+            Some(named.unwrap_or_else(|| format!("{home}{SEPARATOR}{DESKTOP}")))
+        }
+
+        /// The text of the file `path` in one eDMA read, none when it stands
+        /// absent or unread.
+        async fn text(path: PathBuf) -> Option<String> {
+            let bytes = fs::read(&path).await.ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+    windows => {
+        // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
+        /// The known folder of the desktop of the user the controller runs
+        /// as, wherever the shell moved it, else the folder `DESKTOP` in its
+        /// profile `home`.
+        async fn folder(home: Option<&str>) -> Option<String> {
+            let mut path = ptr::null_mut();
+            let none = ptr::null_mut();
+            // SAFETY: the path lands in `path`, a string of the task
+            // allocator with its NUL, freed once below.
+            let found = unsafe {
+                SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, none, &mut path)
+            };
+            let known = (found == 0 && !path.is_null()).then(|| {
+                // SAFETY: `path` holds UTF-16 units up to its NUL.
+                let units = unsafe {
+                    let count = (0..).take_while(|at| *path.add(*at) != 0);
+                    slice::from_raw_parts(path, count.count())
+                };
+                String::from_utf16_lossy(units)
+            });
+            // SAFETY: the task allocator owns `path`, null or not.
+            unsafe { CoTaskMemFree(path.cast()) };
+            known.or_else(|| {
+                home.map(|home| format!("{home}{SEPARATOR}{DESKTOP}"))
+            })
+        }
+    }
+    _ => {
+        // 교시: "파일 또한 드래그 앤 드롭으로 업로드할 수 있어야 하며"
+        /// The folder `DESKTOP` in the home of the console user, the user
+        /// of the screen the controller serves as root, else of the user the
+        /// controller runs as: `pw_dir` of its record of Directory Services,
+        /// else `home`.
+        async fn folder(home: Option<&str>) -> Option<String> {
+            // SAFETY: the dynamic store answers a string this code releases
+            // or null; getpwuid answers a record of the C library or null;
+            // its `pw_dir` names a C string while the record stands, and the
+            // text is copied before the next call.
+            let recorded = unsafe {
+                let (mut user, mut group) = (0, 0);
+                let null = ptr::null();
+                let name =
+                    SCDynamicStoreCopyConsoleUser(null, &mut user, &mut group);
+                let user = match name.is_null() {
+                    true => getuid(),
+                    false => {
+                        CFRelease(name);
+                        user
+                    }
+                };
+                let record = getpwuid(user);
+                match record.is_null() {
+                    true => None,
+                    false => {
+                        let field = record.add(PW_DIR).cast::<*const c_char>();
+                        let text = field.read_unaligned();
+                        (!text.is_null()).then(|| CStr::from_ptr(text))
+                    }
+                }
+            };
+            let recorded = recorded.and_then(|text| text.to_str().ok());
+            let home = recorded.or(home)?;
+            Some(format!("{home}{SEPARATOR}{DESKTOP}"))
+        }
+    }
+}
+
 cfg_select! {
     target_os = "linux" => {
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
@@ -535,45 +1001,274 @@ cfg_select! {
         /// Takes each message of `messages` as the input of a viewer on the
         /// X display `display` with the Xauthority file `authority`, through
         /// one connection opened at the first message and closed at the end
-        /// of the messages or at the first failure, which it answers; a
-        /// viewer without messages opens nothing, and a screen absent from
-        /// `screen` answers `NotFound`.
+        /// of the messages or at the first failure, which it answers, or as
+        /// a message of its clipboard, answered on `answers`; a viewer
+        /// without messages opens nothing, and a screen absent from `screen`
+        /// answers `NotFound`.
         async fn press(
             messages: impl Stream<Item = Vec<u8>>,
             display: Option<&str>,
             authority: Option<&str>,
+            answers: &TypedTx<Vec<u8>>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
-            let Some(message) = messages.next().await else {
+            let Some(mut message) = messages.next().await else {
                 return Ok(());
             };
             let (display, authority) = screen(display, authority).await?;
             let input = Input::open(&display, authority.as_deref()).await?;
-            let mut applied = input.apply(&message).await;
-            while applied.is_ok() {
-                let Some(message) = messages.next().await else {
-                    break;
+            let mut board = Board {
+                display,
+                authority,
+                reader: None,
+            };
+            let applied = loop {
+                let applied = match message.first() {
+                    Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
+                        clip(&mut board, &message, answers).await
+                    }
+                    _ => input.apply(&message).await,
                 };
-                applied = input.apply(&message).await;
-            }
+                if applied.is_err() {
+                    break applied;
+                }
+                match messages.next().await {
+                    Some(next) => message = next,
+                    None => break Ok(()),
+                }
+            };
+            board.close().await;
             applied.and(input.close().await)
+        }
+
+        // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
+        /// Drops the files of `paths` on the window of the screen of the X
+        /// display `display` with the Xauthority file `authority` at its
+        /// point (`x`, `y`) through the XDND offer of wasm-direct-x11, their
+        /// URIs of the scheme `file` in a `text/uri-list` (RFC 2483 clause
+        /// 5); a window that takes none answers `InvalidData`.
+        async fn drop_files(
+            display: Option<&str>,
+            authority: Option<&str>,
+            paths: &[String],
+            x: i32,
+            y: i32,
+        ) -> Result<()> {
+            let (display, authority) = screen(display, authority).await?;
+            let display = Some(display.as_str());
+            let display = Display::discover(display, authority.as_deref());
+            let display = display.await?.ok_or(ErrorKind::NotFound)?;
+            let mut uris = String::new();
+            for path in paths {
+                uris.push_str(URI_FILE);
+                for byte in path.bytes() {
+                    match byte.is_ascii_alphanumeric()
+                        || URI_KEEP.contains(&byte)
+                    {
+                        true => uris.push(char::from(byte)),
+                        false => uris.push_str(&format!("%{byte:02X}")),
+                    }
+                }
+                uris.push_str(URI_END);
+            }
+            drag::files(&display, uris.as_bytes(), x, y).await
+        }
+
+        // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+        /// The clipboard of the X display of a viewer through the clipboard
+        /// of wasm-direct-x11: one connection for its reads, opened at the
+        /// first read, and for each set a connection of its own whose task
+        /// keeps the selection until another client takes it, so the text
+        /// stays after the viewer leaves (ICCCM section 2.1).
+        struct Board {
+            display: String,
+            authority: Option<String>,
+            reader: Option<Clipboard>,
+        }
+
+        impl Board {
+            /// Opens one connection of the clipboard of the display.
+            async fn open(&self) -> Result<Clipboard> {
+                let authority = self.authority.as_deref();
+                let display = Some(self.display.as_str());
+                let display = Display::discover(display, authority);
+                let display = display.await?.ok_or(ErrorKind::NotFound)?;
+                Clipboard::open(&display).await
+            }
+
+            /// Answers the text of the clipboard of the first target of
+            /// `TEXTS` its owner offers, none without an owner or a text; a
+            /// read that fails closes its connection, so the next read opens
+            /// another.
+            async fn get(&mut self) -> Result<Option<String>> {
+                let reader = match self.reader.take() {
+                    Some(reader) => reader,
+                    None => self.open().await?,
+                };
+                let reader = self.reader.insert(reader);
+                match reader.read(&TEXTS).await {
+                    Ok(read) => Ok(read.map(|(_, bytes)| {
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    })),
+                    Err(error) => {
+                        if let Some(reader) = self.reader.take() {
+                            reader.close().await;
+                        }
+                        Err(error)
+                    }
+                }
+            }
+
+            /// Takes the selection of the clipboard with `text` as each
+            /// target of `TARGETS` on a connection of its own, whose task
+            /// answers each request of another client while it holds the
+            /// selection and then closes.
+            async fn set(&mut self, text: &str) -> Result<()> {
+                let mut owner = self.open().await?;
+                let formats = TARGETS.map(|target| (target, text.as_bytes()));
+                if let Err(error) = owner.write(&formats).await {
+                    owner.close().await;
+                    return Err(error);
+                }
+                drop(spawn_local(async move {
+                    while owner.serving() {
+                        let waited = owner.wait().await;
+                        if waited.is_err() || owner.dispatch().await.is_err() {
+                            break;
+                        }
+                    }
+                    owner.close().await;
+                }));
+                Ok(())
+            }
+
+            /// Closes the connection of the reads.
+            async fn close(self) {
+                if let Some(reader) = self.reader {
+                    reader.close().await;
+                }
+            }
         }
     }
     windows => {
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
         // 제어가 즉각 가능하게 한다."
         /// Takes each message of `messages` as the input of a viewer on the
-        /// desktop of the signed-in user and answers the first failure.
+        /// desktop of the signed-in user, or as a message of its clipboard
+        /// answered on `answers`, and answers the first failure.
         async fn press(
             messages: impl Stream<Item = Vec<u8>>,
             _: Option<&str>,
             _: Option<&str>,
+            answers: &TypedTx<Vec<u8>>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
+            let mut board = Board;
             while let Some(message) = messages.next().await {
-                inject(&message)?;
+                match message.first() {
+                    Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
+                        clip(&mut board, &message, answers).await?
+                    }
+                    _ => inject(&message)?,
+                }
             }
             Ok(())
+        }
+
+        /// Drops files on the screen: `Unsupported` on Windows, where the
+        /// viewer drags its files out as downloads.
+        async fn drop_files(
+            _: Option<&str>,
+            _: Option<&str>,
+            _: &[String],
+            _: i32,
+            _: i32,
+        ) -> Result<()> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+        /// The clipboard of the window station of the signed-in user, its
+        /// text in UTF-16 (CF_UNICODETEXT), opened for each operation alone.
+        struct Board;
+
+        impl Board {
+            /// Answers the text of the clipboard, none without a text, and
+            /// `PermissionDenied` while another task holds the clipboard.
+            async fn get(&mut self) -> Result<Option<String>> {
+                // SAFETY: a null owner opens the clipboard for this task.
+                if unsafe { OpenClipboard(ptr::null_mut()) } == 0 {
+                    return Err(ErrorKind::PermissionDenied.into());
+                }
+                // SAFETY: the clipboard stands open; its block stays locked
+                // from GlobalLock to GlobalUnlock and holds GlobalSize bytes.
+                let text = unsafe {
+                    let memory = GetClipboardData(CF_UNICODETEXT);
+                    let units = match memory.is_null() {
+                        true => ptr::null_mut(),
+                        false => GlobalLock(memory).cast::<u16>(),
+                    };
+                    match units.is_null() {
+                        true => None,
+                        false => {
+                            let count = GlobalSize(memory) / size_of::<u16>();
+                            let units = slice::from_raw_parts(units, count);
+                            let end = units.iter().position(|unit| *unit == 0);
+                            let end = end.unwrap_or(count);
+                            let text = String::from_utf16_lossy(&units[..end]);
+                            GlobalUnlock(memory);
+                            Some(text)
+                        }
+                    }
+                };
+                // SAFETY: the clipboard stands open.
+                unsafe { CloseClipboard() };
+                Ok(text)
+            }
+
+            /// Hands `text` to the clipboard in a global memory block that
+            /// the clipboard owns from then on; a block it leaves goes free.
+            async fn set(&mut self, text: &str) -> Result<()> {
+                let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+                let bytes = units.len() * size_of::<u16>();
+                // SAFETY: GlobalAlloc takes its flags and size alone.
+                let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes) };
+                if memory.is_null() {
+                    return Err(ErrorKind::OutOfMemory.into());
+                }
+                // SAFETY: `memory` holds `bytes` bytes while locked; a null
+                // owner opens the clipboard for this task, and the block
+                // belongs to the clipboard once SetClipboardData takes it.
+                let set = unsafe {
+                    let target = GlobalLock(memory).cast::<u16>();
+                    if !target.is_null() {
+                        ptr::copy_nonoverlapping(
+                            units.as_ptr(),
+                            target,
+                            units.len(),
+                        );
+                        GlobalUnlock(memory);
+                    }
+                    let set = !target.is_null()
+                        && OpenClipboard(ptr::null_mut()) != 0
+                        && {
+                            let emptied = EmptyClipboard() != 0;
+                            let set = emptied
+                                && !SetClipboardData(CF_UNICODETEXT, memory)
+                                    .is_null();
+                            CloseClipboard();
+                            set
+                        };
+                    if !set {
+                        GlobalFree(memory);
+                    }
+                    set
+                };
+                match set {
+                    true => Ok(()),
+                    false => Err(ErrorKind::PermissionDenied.into()),
+                }
+            }
         }
 
         /// Hands the message `message` of a viewer to the input stream of
@@ -665,12 +1360,13 @@ cfg_select! {
         // 제어가 즉각 가능하게 한다."
         /// Takes each message of `messages` as the input of a viewer on the
         /// session of the console user through the events of Quartz posted
-        /// at the tap of the human interface devices, and answers the first
-        /// failure.
+        /// at the tap of the human interface devices, or as a message of its
+        /// clipboard answered on `answers`, and answers the first failure.
         async fn press(
             messages: impl Stream<Item = Vec<u8>>,
             _: Option<&str>,
             _: Option<&str>,
+            answers: &TypedTx<Vec<u8>>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
             let point = Point { x: 0.0, y: 0.0 };
@@ -679,10 +1375,150 @@ cfg_select! {
                 held: 0,
                 flags: 0,
             };
+            let mut board = Board;
             while let Some(message) = messages.next().await {
-                hand.post(&message)?;
+                match message.first() {
+                    Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
+                        clip(&mut board, &message, answers).await?
+                    }
+                    _ => hand.post(&message)?,
+                }
             }
             Ok(())
+        }
+
+        /// Drops files on the screen: `Unsupported` on macOS, where the
+        /// viewer drags its files out as downloads.
+        async fn drop_files(
+            _: Option<&str>,
+            _: Option<&str>,
+            _: &[String],
+            _: i32,
+            _: i32,
+        ) -> Result<()> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
+        /// The general pasteboard of the session of the console user, its
+        /// text in the flavor `PLAIN_TEXT` of its first item, reached through
+        /// the Pasteboard Manager for each operation alone.
+        struct Board;
+
+        /// An object of CoreFoundation the calling code made or copied,
+        /// released once at its drop.
+        struct Held(*const c_void);
+
+        impl Held {
+            /// Holds `object`, or answers `PermissionDenied` for null.
+            fn new(object: *const c_void) -> Result<Self> {
+                match object.is_null() {
+                    true => Err(ErrorKind::PermissionDenied.into()),
+                    false => Ok(Self(object)),
+                }
+            }
+        }
+
+        impl Drop for Held {
+            fn drop(&mut self) {
+                // SAFETY: the object came from a make or a copy and is
+                // released once.
+                unsafe { CFRelease(self.0) };
+            }
+        }
+
+        impl Board {
+            /// Opens the general pasteboard, brought up to its server, and the
+            /// name of the flavor `PLAIN_TEXT`.
+            fn open() -> Result<(Held, Held)> {
+                let null = ptr::null();
+                // SAFETY: each name is a C string of UTF-8.
+                let (name, flavor) = unsafe {
+                    let name = CFStringCreateWithCString(
+                        null,
+                        PASTEBOARD.as_ptr(),
+                        UTF8,
+                    );
+                    let flavor = CFStringCreateWithCString(
+                        null,
+                        PLAIN_TEXT.as_ptr(),
+                        UTF8,
+                    );
+                    (Held::new(name), Held::new(flavor))
+                };
+                let (name, flavor) = (name?, flavor?);
+                let mut board = ptr::null();
+                // SAFETY: `name` names a string; the pasteboard lands in
+                // `board`.
+                if unsafe { PasteboardCreate(name.0, &mut board) } != 0 {
+                    return Err(ErrorKind::PermissionDenied.into());
+                }
+                let board = Held::new(board)?;
+                // SAFETY: `board` names the pasteboard just opened.
+                unsafe { PasteboardSynchronize(board.0) };
+                Ok((board, flavor))
+            }
+
+            /// Answers the text of the first item of the pasteboard, none
+            /// without an item or a text in the flavor `PLAIN_TEXT`.
+            async fn get(&mut self) -> Result<Option<String>> {
+                let (board, flavor) = Self::open()?;
+                let mut item = ptr::null();
+                // SAFETY: `board` names the pasteboard; the item lands in
+                // `item`.
+                if unsafe { PasteboardGetItemIdentifier(board.0, 1, &mut item) }
+                    != 0
+                {
+                    return Ok(None);
+                }
+                let mut data = ptr::null();
+                // SAFETY: `item` names an item of `board`; its data lands in
+                // `data`, a copy this code releases.
+                let copied = unsafe {
+                    PasteboardCopyItemFlavorData(
+                        board.0, item, flavor.0, &mut data,
+                    )
+                };
+                if copied != 0 || data.is_null() {
+                    return Ok(None);
+                }
+                let data = Held::new(data)?;
+                // SAFETY: `data` holds CFDataGetLength bytes from
+                // CFDataGetBytePtr while it stands.
+                let text = unsafe {
+                    let length = CFDataGetLength(data.0).max(0) as usize;
+                    let bytes = CFDataGetBytePtr(data.0);
+                    let bytes = slice::from_raw_parts(bytes, length);
+                    String::from_utf8_lossy(bytes).into_owned()
+                };
+                Ok(Some(text))
+            }
+
+            /// Clears the pasteboard and puts `text` as its first item in the
+            /// flavor `PLAIN_TEXT`.
+            async fn set(&mut self, text: &str) -> Result<()> {
+                let (board, flavor) = Self::open()?;
+                let length = isize::try_from(text.len())
+                    .map_err(|_| ErrorKind::InvalidInput)?;
+                // SAFETY: `text` holds `length` bytes for the copy of the
+                // make.
+                let data =
+                    unsafe { CFDataCreate(ptr::null(), text.as_ptr(), length) };
+                let data = Held::new(data)?;
+                let item = ptr::without_provenance(1);
+                // SAFETY: `board`, `flavor` and `data` name their objects; the
+                // item 1 names the one item this task puts.
+                let put = unsafe {
+                    PasteboardClear(board.0) == 0
+                        && PasteboardPutItemFlavor(
+                            board.0, item, flavor.0, data.0, 0,
+                        ) == 0
+                };
+                match put {
+                    true => Ok(()),
+                    false => Err(ErrorKind::PermissionDenied.into()),
+                }
+            }
         }
 
         /// The input of one viewer: the point of its pointer, its button of
@@ -785,6 +1621,12 @@ cfg_select! {
 
 cfg_select! {
     target_os = "linux" => {
+        /// Whether the screen offers its sound: where `SOUND_SOURCE` names a
+        /// source.
+        fn audible() -> bool {
+            !SOUND_SOURCE.is_empty()
+        }
+
         // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
         // 제어가 즉각 가능하게 한다." and "원격 데스크톱도 마찬가지다,
         // 로컬 컨트롤러가 없다면 원격 데스크톱도 없다."
@@ -866,11 +1708,60 @@ cfg_select! {
             Err(ErrorKind::NotFound.into())
         }
     }
+    target_os = "macos" => {
+        /// The head of the line of a capture pipeline, which `LAUNCH` starts
+        /// itself on the screen of the session: empty.
+        async fn head(_: Option<&str>, _: Option<&str>) -> Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The head of the line of a sound pipeline: the loopback source of
+        /// the PCM of a new private tap of the session, whose task feeds the
+        /// pipeline once it connects and ends the tap with it; a macOS
+        /// without taps answers `Unsupported`.
+        async fn sound_head() -> Result<Vec<String>> {
+            let (tap, rate) = Tap::open()?;
+            let (listener, port) = listen().await?;
+            drop(spawn_local(tap.feed(listener)));
+            let source = TAP_SOURCE.iter().map(|part| String::from(*part));
+            let port = format!("{SINK_PORT}{port}");
+            let parse = TAP_PARSE.iter().map(|part| String::from(*part));
+            let rate = format!("{TAP_RATE}{rate}");
+            Ok(source.chain([port]).chain(parse).chain([rate]).collect())
+        }
+
+        /// Whether the screen offers its sound: on a macOS with the taps of
+        /// Core Audio whose TCC grants the controller the sound of the
+        /// session.
+        fn audible() -> bool {
+            Tap::available()
+        }
+    }
     _ => {
         /// The head of the line of a capture pipeline, which `LAUNCH` starts
         /// itself on the screen of the session: empty.
         async fn head(_: Option<&str>, _: Option<&str>) -> Result<Vec<String>> {
             Ok(Vec::new())
+        }
+
+        // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬
+        // 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+        /// The head of the line of a sound pipeline: empty where `LAUNCH`
+        /// starts it itself in the session, and `Unsupported` where
+        /// `SOUND_SOURCE` names no source.
+        async fn sound_head() -> Result<Vec<String>> {
+            match SOUND_SOURCE.is_empty() {
+                true => Err(ErrorKind::Unsupported.into()),
+                false => Ok(Vec::new()),
+            }
+        }
+
+        /// Whether the screen offers its sound: where `SOUND_SOURCE` names a
+        /// source.
+        fn audible() -> bool {
+            !SOUND_SOURCE.is_empty()
         }
     }
 }
@@ -894,12 +1785,14 @@ async fn listen() -> Result<(OwnedFd, u16)> {
     Err(ErrorKind::AddrInUse.into())
 }
 
-/// Reads the multipart stream of the capture pipeline on `stream` and hands
-/// the owner on `queue` each picture of it, then `Ended` once the stream
-/// ends or turns out of form.
+/// Reads the multipart stream of a pipeline on `stream` and hands the owner
+/// on `queue` each part of it as `part`, then `ended` once the stream ends or
+/// turns out of form.
 async fn read(
     stream: OwnedFd,
     queue: TypedTx<Option<Order>, RawFd>,
+    part: fn(Vec<u8>) -> Order,
+    ended: fn() -> Order,
 ) -> Result<()> {
     let mut bytes = Vec::new();
     let read = loop {
@@ -907,8 +1800,7 @@ async fn read(
             Ok(Some((start, end))) => {
                 let frame = Vec::from(&bytes[start..end]);
                 bytes.drain(..end);
-                if let Err(error) = queue.send(Some(Order::Frame(frame))).await
-                {
+                if let Err(error) = queue.send(Some(part(frame))).await {
                     break Err(error);
                 }
                 continue;
@@ -923,7 +1815,14 @@ async fn read(
         }
     };
     drop(stream);
-    read.and(queue.send(Some(Order::Ended)).await)
+    read.and(queue.send(Some(ended())).await)
+}
+
+/// The order of one Opus packet `packet` of the sound pipeline, after the
+/// mark `SOUND` of a message of sound to a viewer.
+fn sound(mut packet: Vec<u8>) -> Order {
+    packet.insert(0, SOUND);
+    Order::Sound(packet)
 }
 
 /// The range of the first whole picture of the multipart stream `bytes`
@@ -1188,6 +2087,7 @@ mod cases {
                 queue,
                 display: None,
                 authority: None,
+                home: None,
                 log: log.tx.detach(),
             };
             let mut http =

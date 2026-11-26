@@ -4,14 +4,16 @@ mod consts;
 
 use alloc::{string::String, vec::Vec};
 
-use wasm_direct_capacity::{capacity::Capacity, volume::Volume};
-use wasm_direct_console::{disk::Disk, sample::Sample};
-use wasm_direct_core::{builtins, result::Result, serde::BytesSerialize};
-use wasm_direct_http::{HttpHandle, HttpResponse};
+use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
+use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
+use wasm_direct_core::{
+    builtins, error::ErrorKind, result::Result, serde::BytesSerialize,
+};
+use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
 use crate::http::Http;
 
-use self::consts::{CONTENT_TYPE, JSON, ROUTE, SESSIONS};
+use self::consts::{CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS};
 
 cfg_select! {
     target_os = "linux" => {
@@ -47,7 +49,27 @@ impl Telemetry {
     {
         http.register(ROUTE, move || {
             Some(move |handle| Self::send(handle, sessions))
-        })
+        });
+        http.register(ROUTING, || Some(Self::routing))
+    }
+
+    // 교시: "남은일같은소리하네복구다끝냈냐고"
+    /// Answers the request `handle` with the routing table of the machine in
+    /// JSON, or with the status of the error of its read; a change of a
+    /// route answers `Unsupported`, so the table of a machine in real use
+    /// stands as it stands.
+    async fn routing(handle: HttpHandle) -> Result<HttpResponse> {
+        let body = match *handle.method() {
+            HttpMethod::GET => Self::routes().await,
+            _ => Err(ErrorKind::Unsupported.into()),
+        };
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
     }
 
     /// The remote desktop sessions of a controller without its remote
@@ -100,15 +122,460 @@ impl Telemetry {
             }}
             _ => disks.collect(),
         };
+        // 교시: "남은일같은소리하네복구다끝냈냐고" The use of the cores, the
+        // memory and the network over one short interval of this request.
+        let usage = Usage::read().await?;
+        let networks =
+            usage
+                .networks()
+                .iter()
+                .map(|(name, received, sent)| Traffic {
+                    capacity_bits_per_second: usage
+                        .links()
+                        .iter()
+                        .find(|(link, _)| link == name)
+                        .map(|(_, speed)| *speed),
+                    name: name.clone(),
+                    received_bytes_per_second: *received,
+                    transmitted_bytes_per_second: *sent,
+                });
         let now = builtins::clock::wall_clock_now().await?;
         let sample = Sample {
+            available_memory_bytes: usage.available_memory(),
             cpu_count: capacity.cores(),
+            cpu_percent: usage.cpu_percent(),
             desktop_sessions: sessions().await?,
             disks,
+            networks: networks.collect(),
             sampled_at: now.as_millisecond(),
             total_memory_bytes: capacity.memory(),
         };
         sample.to_json_bytes().await
+    }
+}
+
+cfg_select! {
+    target_os = "linux" => {
+        use alloc::{collections::BTreeMap, format, string::ToString};
+        use core::net::Ipv4Addr;
+
+        use serde::Serialize;
+        use wasm_direct_core::{
+            builtins::pipe,
+            fd::AsRawFd,
+            fs::{File, FileOptions},
+            path::PathBuf,
+        };
+
+        use self::consts::{HEX, INDEX_HEAD, INDEX_TAIL, LIMIT, ROUTES};
+
+        /// One IPv4 route of the machine in the JSON form the console reads:
+        /// its identity, its prefix, its next hop, the name and the index of
+        /// its interface and its metric.
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Route {
+            id: String,
+            interface_index: u32,
+            interface_name: String,
+            metric: u32,
+            next_hop: String,
+            prefix: String,
+        }
+
+        /// The routing table of the machine in the JSON form the console
+        /// reads.
+        #[derive(Serialize)]
+        struct Table {
+            routes: Vec<Route>,
+        }
+
+        impl Telemetry {
+            /// The IPv4 routes of `/proc/net/route` in JSON, each address in
+            /// the byte order of the machine, and the index of each
+            /// interface through sysfs once per interface.
+            async fn routes() -> Result<Vec<u8>> {
+                let text = Self::kernel(ROUTES).await?;
+                let mut indexes: BTreeMap<String, u32> = BTreeMap::new();
+                let mut routes = Vec::new();
+                let address = |hex: &str| {
+                    let value = u32::from_str_radix(hex, HEX).ok()?;
+                    Some(Ipv4Addr::from(value.to_ne_bytes()))
+                };
+                for line in text.lines().skip(1) {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    let [name, destination, gateway, _, _, _, metric, mask, ..] =
+                        fields.as_slice()
+                    else {
+                        continue;
+                    };
+                    let (Some(destination), Some(gateway), Some(mask)) =
+                        (address(destination), address(gateway), address(mask))
+                    else {
+                        continue;
+                    };
+                    let bits = mask.to_bits().leading_ones();
+                    let index = match indexes.get(*name) {
+                        Some(index) => *index,
+                        None => {
+                            let index = Self::index(name).await.unwrap_or(0);
+                            indexes.insert(String::from(*name), index);
+                            index
+                        }
+                    };
+                    routes.push(Route {
+                        id: format!("{name}:{destination}/{bits}:{gateway}"),
+                        interface_index: index,
+                        interface_name: String::from(*name),
+                        metric: metric.parse().unwrap_or(0),
+                        next_hop: gateway.to_string(),
+                        prefix: format!("{destination}/{bits}"),
+                    });
+                }
+                Table { routes }.to_json_bytes().await
+            }
+
+            /// The index of the interface `name` of sysfs.
+            async fn index(name: &str) -> Result<u32> {
+                let path = format!("{INDEX_HEAD}{name}{INDEX_TAIL}");
+                let index = Self::kernel(&path).await?;
+                index
+                    .trim()
+                    .parse()
+                    .map_err(|_| ErrorKind::InvalidData.into())
+            }
+
+            /// Reads at most `LIMIT` bytes of the kernel file `path` through
+            /// one eDMA read, since its statx size, zero for procfs, leaves
+            /// the read to its count.
+            async fn kernel(path: &str) -> Result<String> {
+                let options = FileOptions::default().read_only();
+                let path = PathBuf::try_new(path)?;
+                let file = File::open(&path, options).await?;
+                let mut text = Vec::new();
+                let offset = 0;
+                let nonblock = false;
+                let fd = file.as_raw_fd();
+                let read = pipe::pread(fd, offset, &mut text, LIMIT, nonblock);
+                let read = read.await;
+                file.close().await?;
+                read?;
+                Ok(String::from_utf8(text)?)
+            }
+        }
+    }
+    windows => {
+        use alloc::{collections::BTreeMap, format, string::ToString};
+        use core::{net::Ipv4Addr, ptr, slice};
+
+        use serde::Serialize;
+
+        use crate::os::windows::{
+            FreeMibTable, GetIfTable2, GetIpForwardTable,
+        };
+
+        use self::consts::{
+            ALIAS, ALIAS_UNITS, FORWARD_ROW, IF_INDEX, IF_ROW, IF_ROWS,
+            INSUFFICIENT,
+        };
+
+        /// One IPv4 route of the machine in the JSON form the console reads:
+        /// its identity, its prefix, its next hop, the name and the index of
+        /// its interface and its metric.
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Route {
+            id: String,
+            interface_index: u32,
+            interface_name: String,
+            metric: u32,
+            next_hop: String,
+            prefix: String,
+        }
+
+        /// The routing table of the machine in the JSON form the console
+        /// reads.
+        #[derive(Serialize)]
+        struct Table {
+            routes: Vec<Route>,
+        }
+
+        impl Telemetry {
+            /// The IPv4 routes of GetIpForwardTable in JSON, each address in
+            /// network byte order inside its `u32`, and the alias of each
+            /// interface of GetIfTable2.
+            async fn routes() -> Result<Vec<u8>> {
+                let aliases = Self::aliases();
+                let mut size = 0_u32;
+                // SAFETY: a null table with a size of zero asks the size.
+                let asked =
+                    unsafe { GetIpForwardTable(ptr::null_mut(), &mut size, 1) };
+                if asked != INSUFFICIENT && asked != 0 {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                let mut words = alloc::vec![0_u32; (size as usize).div_ceil(4)];
+                // SAFETY: `words` holds at least `size` bytes, aligned for the
+                // `u32` fields of the table.
+                let read = unsafe {
+                    GetIpForwardTable(words.as_mut_ptr().cast(), &mut size, 1)
+                };
+                if read != 0 {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                let count = words.first().copied().unwrap_or(0) as usize;
+                let mut routes = Vec::new();
+                for row in words
+                    .get(1..)
+                    .unwrap_or_default()
+                    .chunks(FORWARD_ROW)
+                    .take(count)
+                {
+                    let [
+                        destination,
+                        mask,
+                        _,
+                        gateway,
+                        index,
+                        _,
+                        _,
+                        _,
+                        _,
+                        metric,
+                        ..,
+                    ] = row
+                    else {
+                        continue;
+                    };
+                    let address =
+                        |word: &u32| Ipv4Addr::from(word.to_ne_bytes());
+                    let (destination, mask) =
+                        (address(destination), address(mask));
+                    let gateway = address(gateway);
+                    let bits = mask.to_bits().leading_ones();
+                    let name = aliases.get(index).cloned().unwrap_or_default();
+                    routes.push(Route {
+                        id: format!("{index}:{destination}/{bits}:{gateway}"),
+                        interface_index: *index,
+                        interface_name: name,
+                        metric: *metric,
+                        next_hop: gateway.to_string(),
+                        prefix: format!("{destination}/{bits}"),
+                    });
+                }
+                Table { routes }.to_json_bytes().await
+            }
+
+            /// The alias of each interface of GetIfTable2 by its index.
+            fn aliases() -> BTreeMap<u32, String> {
+                let mut aliases = BTreeMap::new();
+                let mut table = ptr::null_mut();
+                // SAFETY: `table` takes the pointer the call allocates.
+                if unsafe { GetIfTable2(&mut table) } != 0 || table.is_null() {
+                    return aliases;
+                }
+                // SAFETY: the table opens with its count in a `u32`.
+                let count = unsafe { table.cast::<u32>().read() } as usize;
+                let bytes =
+                    IF_ROWS.saturating_add(count.saturating_mul(IF_ROW));
+                // SAFETY: the table holds its count and `count` rows of
+                // `IF_ROW` bytes from `IF_ROWS`, until FreeMibTable below.
+                let bytes = unsafe { slice::from_raw_parts(table, bytes) };
+                for row in
+                    bytes.get(IF_ROWS..).unwrap_or_default().chunks(IF_ROW)
+                {
+                    let Some(index) = row.get(IF_INDEX..IF_INDEX + 4) else {
+                        continue;
+                    };
+                    let index = u32::from_le_bytes([
+                        index[0], index[1], index[2], index[3],
+                    ]);
+                    let alias = row.get(ALIAS..ALIAS + ALIAS_UNITS * 2);
+                    let units = alias.unwrap_or_default().chunks(2);
+                    let units = units
+                        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+                    let units: Vec<u16> =
+                        units.take_while(|unit| *unit != 0).collect();
+                    aliases.insert(index, String::from_utf16_lossy(&units));
+                }
+                // SAFETY: `table` names the table GetIfTable2 allocated.
+                unsafe { FreeMibTable(table) };
+                aliases
+            }
+        }
+    }
+    target_os = "macos" => {
+        use alloc::{format, string::ToString};
+        use core::{ffi::CStr, net::Ipv4Addr, ptr};
+
+        use serde::Serialize;
+
+        use crate::os::macos::{if_indextoname, sysctl};
+
+        use self::consts::{
+            ADDRS, CLONED, DUMP, FLAGS, HEADER, HOPS, INDEX, INET, LLINFO,
+            NAME_SIZE, NETMASK, PLACES, WORD,
+        };
+
+        /// One IPv4 route of the machine in the JSON form the console reads:
+        /// its identity, its prefix, its next hop, the name and the index of
+        /// its interface and its metric.
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Route {
+            id: String,
+            interface_index: u32,
+            interface_name: String,
+            metric: u32,
+            next_hop: String,
+            prefix: String,
+        }
+
+        /// The routing table of the machine in the JSON form the console
+        /// reads.
+        #[derive(Serialize)]
+        struct Table {
+            routes: Vec<Route>,
+        }
+
+        impl Telemetry {
+            /// The IPv4 routes of one `NET_RT_DUMP` of sysctl in JSON: each
+            /// `rt_msghdr` of `HEADER` bytes, its socket addresses after it in
+            /// the order of the bits of `rtm_addrs`, each rounded up to
+            /// `WORD` bytes; a route of the link layer or a clone of one left
+            /// out, as `/proc/net/route` of Linux holds neither.
+            async fn routes() -> Result<Vec<u8>> {
+                let mut size = 0_usize;
+                let (null, empty) = (ptr::null(), 0);
+                // SAFETY: a null `old` asks the size.
+                let asked = unsafe {
+                    sysctl(
+                        DUMP.as_ptr(),
+                        PLACES,
+                        ptr::null_mut(),
+                        &mut size,
+                        null,
+                        empty,
+                    )
+                };
+                if asked != 0 {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                let mut words = alloc::vec![0_u32; size.div_ceil(WORD)];
+                let old = words.as_mut_ptr().cast();
+                // SAFETY: `words` holds at least `size` bytes.
+                let read = unsafe {
+                    sysctl(DUMP.as_ptr(), PLACES, old, &mut size, null, empty)
+                };
+                if read != 0 {
+                    return Err(ErrorKind::NotFound.into());
+                }
+                // SAFETY: `words` holds `size` bytes the call wrote.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts(old.cast::<u8>(), size)
+                };
+                let half = |at: usize| {
+                    Some(u16::from_ne_bytes([
+                        *bytes.get(at)?,
+                        *bytes.get(at + 1)?,
+                    ]))
+                };
+                let full = |at: usize| {
+                    Some(u32::from_ne_bytes(
+                        bytes.get(at..at + 4)?.try_into().ok()?,
+                    ))
+                };
+                let mut routes = Vec::new();
+                let mut at = 0;
+                while let Some(length) = half(at).filter(|length| *length > 0) {
+                    let message = at;
+                    at += usize::from(length);
+                    let (Some(index), Some(flags), Some(addrs), Some(hops)) = (
+                        half(message + INDEX),
+                        full(message + FLAGS),
+                        full(message + ADDRS),
+                        full(message + HOPS),
+                    ) else {
+                        break;
+                    };
+                    if flags & (LLINFO | CLONED) != 0 {
+                        continue;
+                    }
+                    let mut place = message + HEADER;
+                    let mut addresses = [None::<[u8; 4]>; 3];
+                    for bit in 0..8 {
+                        if addrs & (1 << bit) == 0 {
+                            continue;
+                        }
+                        let length =
+                            usize::from(*bytes.get(place).unwrap_or(&0));
+                        let family = *bytes.get(place + 1).unwrap_or(&0);
+                        // The destination and the gateway count in IPv4
+                        // alone; a gateway of the link layer stands at none,
+                        // and a netmask names no family of its own.
+                        if bit == NETMASK || (bit < NETMASK && family == INET) {
+                            let mut octets = [0_u8; 4];
+                            for (octet, byte) in octets.iter_mut().enumerate() {
+                                *byte = if 4 + octet < length {
+                                    *bytes.get(place + 4 + octet).unwrap_or(&0)
+                                } else {
+                                    0
+                                };
+                            }
+                            addresses[bit] = Some(octets);
+                        }
+                        place += if length > 0 {
+                            1 + ((length - 1) | (WORD - 1))
+                        } else {
+                            WORD
+                        };
+                    }
+                    let [Some(destination), gateway, mask] = addresses else {
+                        continue;
+                    };
+                    let destination = Ipv4Addr::from(destination);
+                    let gateway = Ipv4Addr::from(gateway.unwrap_or([0; 4]));
+                    let mask = Ipv4Addr::from(mask.unwrap_or(
+                        if addrs & (1 << NETMASK) == 0 {
+                            [255; 4]
+                        } else {
+                            [0; 4]
+                        },
+                    ));
+                    let bits = mask.to_bits().leading_ones();
+                    let mut name = [0 as core::ffi::c_char; NAME_SIZE];
+                    // SAFETY: `name` holds `IF_NAMESIZE` bytes.
+                    let named = unsafe {
+                        if_indextoname(u32::from(index), name.as_mut_ptr())
+                    };
+                    let name = if named.is_null() {
+                        String::new()
+                    } else {
+                        // SAFETY: the call wrote a name that ends in NUL.
+                        String::from(
+                            unsafe { CStr::from_ptr(named) }.to_string_lossy(),
+                        )
+                    };
+                    routes.push(Route {
+                        id: format!("{index}:{destination}/{bits}:{gateway}"),
+                        interface_index: u32::from(index),
+                        interface_name: name,
+                        metric: hops,
+                        next_hop: gateway.to_string(),
+                        prefix: format!("{destination}/{bits}"),
+                    });
+                }
+                Table { routes }.to_json_bytes().await
+            }
+        }
+    }
+    _ => {
+        impl Telemetry {
+            /// The routing table of a platform whose table stands outside
+            /// the reads of the controller yet.
+            async fn routes() -> Result<Vec<u8>> {
+                Err(ErrorKind::Unsupported.into())
+            }
+        }
     }
 }
 

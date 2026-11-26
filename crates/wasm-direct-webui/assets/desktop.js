@@ -6,7 +6,13 @@ const heartbeatMilliseconds=3000;
 // 교시: "기존디자인그대로쓰라고" The screen of today's controller: JPEG frames
 // on /v1/desktop/<key>, input as POINTER, BUTTON and KEY records, the key
 // codes of the Linux input subsystem (input-event-codes.h) from 1 on.
-const POINTER=0,BUTTON=1,KEY=2,BUTTONS=[1,2,3],WHEEL_UP=4,WHEEL_DOWN=5;
+// 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로" The clipboard
+// as CLIPBOARD_GET and CLIPBOARD_SET (UTF-8 text) records once the controller
+// names it in its text message clipboard-ready, each answered in a text
+// message of the original control form.
+// The sound of the screen once the viewer sends HEAR 1 after sound-ready:
+// each binary message that opens with SOUND carries one Opus packet of 10 ms.
+const POINTER=0,BUTTON=1,KEY=2,CLIPBOARD_GET=3,CLIPBOARD_SET=4,HEAR=5,SOUND=2,BUTTONS=[1,2,3],WHEEL_UP=4,WHEEL_DOWN=5;
 const KEYS=["Escape","Digit1","Digit2","Digit3","Digit4","Digit5","Digit6","Digit7","Digit8","Digit9","Digit0","Minus","Equal","Backspace","Tab",
   "KeyQ","KeyW","KeyE","KeyR","KeyT","KeyY","KeyU","KeyI","KeyO","KeyP","BracketLeft","BracketRight","Enter","ControlLeft","KeyA",
   "KeyS","KeyD","KeyF","KeyG","KeyH","KeyJ","KeyK","KeyL","Semicolon","Quote","Backquote","ShiftLeft","Backslash","KeyZ","KeyX","KeyC",
@@ -78,13 +84,28 @@ export class DesktopSession {
     this.lastPing=now;this.send({type:'ping',time:Date.now()});
   }
   openBridge(generation,failed){
-    const ws=this.socket=new WebSocket(this.bridge(this.controller));ws.binaryType='arraybuffer';
+    const ws=this.socket=new WebSocket(this.bridge(this.controller));ws.binaryType='arraybuffer';this.clipboardBridge=false;this.soundBridge=false;this.folder=undefined;
     ws.onmessage=async event=>{
       if(generation!==this.generation)return;
       try{
+        if(typeof event.data==='string'){
+          const value=JSON.parse(event.data);
+          if(value.type==='clipboard-ready'){this.clipboardBridge=true;if(this.ready)this.startClipboard();}
+          else if(value.type==='sound-ready'){this.soundBridge=true;if(this.captureOptions.audio)this.hearBridge(generation);}
+          else if(value.type==='folder')this.folder=value.path;
+          else await this.control(value);
+          return;
+        }
+        if(new Uint8Array(event.data,0,1)[0]===SOUND){
+          if(this.audio?.state==='configured')this.audio.decode(new EncodedAudioChunk({type:'key',timestamp:this.soundTime+=10000,data:new Uint8Array(event.data,1)}));
+          return;
+        }
+        if(!this.ready&&this.clipboardBridge)setTimeout(()=>this.startClipboard(),0);
         const bitmap=await createImageBitmap(new Blob([event.data],{type:'image/jpeg'}));
         if(generation!==this.generation){bitmap.close();return;}
-        this.ready ??= {options:{},capabilities:{}};
+        // The ready message of the original names the codec and the encoder
+        // of the screen; the bridge carries JPEG pictures.
+        this.ready ??= {options:{codec:'jpeg'},capabilities:{},encoder:'auto'};
         this.ready.options.width=bitmap.width;this.ready.options.height=bitmap.height;
         this.display(bitmap);
       }catch(error){failed(error);}
@@ -92,7 +113,23 @@ export class DesktopSession {
     ws.onerror=()=>failed(Error('desktop-transport-error'));ws.onclose=()=>failed(Error('desktop-transport-closed'));
     this.bind(this.canvas);this.onState({state:this.hasFrame?'reconnecting':'connecting',displayed:this.hasFrame});
   }
+  // The decoder of the ready message of the original for the sound of the
+  // bridge, then HEAR 1 to the controller.
+  hearBridge(generation){
+    if(this.audio||!('AudioDecoder' in window)||this.socket?.readyState!==WebSocket.OPEN)return;
+    if(!this.audioContext){this.audioContext=new AudioContext({latencyHint:'interactive',sampleRate:48000});this.audioContext.resume();this.nextAudio=0;}
+    this.soundTime=0;
+    this.audio=new AudioDecoder({output:data=>{if(generation!==this.generation){data.close();return;}try{this.playAudio(data);}catch(error){this.fail(error);}},error:error=>{if(generation===this.generation)this.notify(error.message,true);}});
+    const header=new Uint8Array(19);header.set(new TextEncoder().encode('OpusHead'));header[8]=1;header[9]=2;new DataView(header.buffer).setUint32(12,48000,true);
+    this.audio.configure({codec:'opus',sampleRate:48000,numberOfChannels:2,description:header});
+    this.socket.send(Uint8Array.from([HEAR,1]));
+  }
   sendBridge(value){
+    if(value.type==='clipboard-get'||value.type==='clipboard-set'){
+      if(!this.clipboardBridge||this.socket?.readyState!==WebSocket.OPEN)return;
+      const text=new TextEncoder().encode(value.type==='clipboard-set'?value.text:''),record=new Uint8Array(text.length+1);
+      record[0]=value.type==='clipboard-set'?CLIPBOARD_SET:CLIPBOARD_GET;record.set(text,1);this.socket.send(record);return;
+    }
     const word=value=>{const number=Math.max(0,Math.min(65535,Math.round(value)));return [number>>8,number&255];};
     const records=value.type==='pointer'?[[POINTER,...word(value.x*this.canvas.width),...word(value.y*this.canvas.height)]]
       :value.type==='button'&&BUTTONS[value.button]?[[BUTTON,BUTTONS[value.button],value.down?1:0]]
@@ -328,6 +365,7 @@ export class DesktopSession {
   }
   async setAudio(enabled){
     this.audioEnabled=enabled;this.options.audio=enabled;this.clearAudio();
+    if(this.bridge&&this.soundBridge&&this.audio&&this.socket?.readyState===WebSocket.OPEN)this.socket.send(Uint8Array.from([HEAR,enabled?1:0]));
     if(enabled&&!this.captureOptions.audio){this.captureOptions.audio=true;await this.restartCapture();return;}
     if(this.audioContext){if(enabled)await this.audioContext.resume();else await this.audioContext.suspend();}
   }

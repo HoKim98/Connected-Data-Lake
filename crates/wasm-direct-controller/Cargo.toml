@@ -27,11 +27,11 @@ default = []
 account = ["http", "dep:ring", "dep:wasm-direct-dns", "dep:wasm-direct-tls"]
 # 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
-desktop = ["http", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]
+desktop = ["http", "dep:wasm-direct-x11", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]
 # 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도
 # 하다." and "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
-filesystem = ["http", "wasm-direct-http/serde-urlencoded"]
+filesystem = ["http", "wasm-direct-core/builtins-process", "wasm-direct-http/serde-urlencoded"]
 # 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 http = ["dep:wasm-direct-capacity", "dep:wasm-direct-host", "dep:wasm-direct-http"]
@@ -88,6 +88,7 @@ wasm-direct-tun = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
 wasm-direct-dbus = { workspace = true, optional = true }
 wasm-direct-nvme-target = { workspace = true, optional = true }
+wasm-direct-x11 = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-kqueue"] }

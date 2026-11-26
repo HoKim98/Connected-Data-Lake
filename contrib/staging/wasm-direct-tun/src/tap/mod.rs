@@ -21,7 +21,8 @@ use wasm_direct_core::{
 
 use crate::os::windows::{
     AddressRow, ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToGuid,
-    GetUnicastIpAddressEntry,
+    GetIpInterfaceEntry, GetUnicastIpAddressEntry, InterfaceRow,
+    SetIpInterfaceEntry,
 };
 
 use self::consts::{
@@ -214,6 +215,34 @@ impl Tun {
         };
         let taken = taken.await;
         witness.close().await.and(taken)
+    }
+
+    // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
+    /// Gives the IPv4 interface of the interface the MTU of `mtu` bytes, the
+    /// largest packet Windows routes through it whole: its row read and
+    /// written again with that MTU through the IP helper; a failure answers
+    /// its status.
+    pub async fn mtu(&self, mtu: u32) -> Result<()> {
+        let mut row = InterfaceRow {
+            family: INET,
+            luid: self.luid,
+            ..InterfaceRow::default()
+        };
+        // SAFETY: `row` names the family and the interface the call reads
+        // and holds the 168 bytes it writes; it lives through the call.
+        let read = unsafe { GetIpInterfaceEntry(&mut row) };
+        if read != 0 {
+            bail!(Other, "the IPv4 interface: {read}");
+        }
+        row.mtu = mtu;
+        row.site_prefix = 0;
+        // SAFETY: `row` holds the 168 bytes of the row just read with its
+        // MTU and lives through the call.
+        let written = unsafe { SetIpInterfaceEntry(&mut row) };
+        if written != 0 {
+            bail!(Other, "the MTU of {mtu} bytes: {written}");
+        }
+        Ok(())
     }
 
     /// Reads the next packet Windows routes through the interface into

@@ -43,16 +43,17 @@ use crate::{
     },
     consts::{
         ATTEND_FLOOR, ATTRIBUTES, AXES, CELLS_DMA, COMPACT_ANSWER,
-        COMPOSED_LEAST, DEALT_SLICES, DENSE_CODES, DENSE_LEAST, DENSE_RECORDED,
-        DENSE_ZIP_LEAST, DESCRIPTOR_WORDS, ENCODING_TRUTH, FRAGMENT_BYTES,
-        GATED_SEGMENT, MXFP4_CODE, MXFP4_EXPONENTS, MXFP4_FRAGMENT,
-        MXFP4_SCALE_BYTES, MXFP4_WORDS, NARROW_HEADS, OPERAND_WORDS, OPERANDS,
-        PATTERN_BYTES, RANK, ROW_COLUMNS, SCAN_BASE, SCAN_SLOT, SET_BINARY,
-        SET_FUNCTION, SET_UNARY, SLICE_STRIDE, SLICES_PE, TOP_LEAST,
-        TOP_ROUNDS, UNARY_COS, UNARY_SIN, VECTOR_AND, VECTOR_CHUNK, VECTOR_DIV,
-        VECTOR_FILE_RUNS, VECTOR_FLOOR, VECTOR_MARK, VECTOR_OPERAND_FIRST,
-        VECTOR_OR, VECTOR_PAIR_CHUNKS, VECTOR_PAIR_ROWS, VECTOR_SRAM,
-        VECTOR_STREAM_BOTH, VECTOR_STREAM_FIRST, VECTOR_WHOLE, WINDOW_FIELDS,
+        COMPOSED_LEAST, DEALT_SLICES, DENSE_CACHE_CHANNELS, DENSE_CODES,
+        DENSE_LEAST, DENSE_RECORDED, DENSE_ZIP_LEAST, DESCRIPTOR_WORDS,
+        ENCODING_TRUTH, FRAGMENT_BYTES, GATED_SEGMENT, MXFP4_CODE,
+        MXFP4_EXPONENTS, MXFP4_FRAGMENT, MXFP4_SCALE_BYTES, MXFP4_WORDS,
+        NARROW_HEADS, OPERAND_WORDS, OPERANDS, PATTERN_BYTES, RANK,
+        ROW_COLUMNS, SCAN_BASE, SCAN_SLOT, SET_BINARY, SET_FUNCTION, SET_UNARY,
+        SLICE_STRIDE, SLICES_PE, TOP_LEAST, TOP_ROUNDS, UNARY_COS, UNARY_SIN,
+        VECTOR_AND, VECTOR_CHUNK, VECTOR_DIV, VECTOR_FILE_RUNS, VECTOR_FLOOR,
+        VECTOR_MARK, VECTOR_OPERAND_FIRST, VECTOR_OR, VECTOR_PAIR_CHUNKS,
+        VECTOR_PAIR_ROWS, VECTOR_SRAM, VECTOR_STREAM_BOTH, VECTOR_STREAM_FIRST,
+        VECTOR_WHOLE, WINDOW_FIELDS,
     },
     extension,
 };
@@ -64,7 +65,7 @@ use super::{
     grouped::Grouped,
     product::{Dims, Element, Place, Walk, Weights},
     shape::Part,
-    take::{Take, width},
+    take::{self, Take, width},
     vector::{
         NEG_INFINITY, OUT, REGIONS, Spread, ZERO, dealt, fragment, piece,
         spans, stride, within,
@@ -128,6 +129,10 @@ pub(crate) struct Call {
     /// slice: the count of runs of its text and the bytes from one run to the
     /// next in each of its three operands.
     parts: Option<(u64, [u64; 3])>,
+    /// Whether the call runs its text twice, the operand addresses of the
+    /// second run past those of the first: the keys and then the values of
+    /// a cache write.
+    twin: bool,
 }
 
 /// A fold of each row of the innermost axis, a row a slice.
@@ -384,6 +389,64 @@ fn dense(
     }
     record[3 + 2 * RANK] = role.word();
     record
+}
+
+/// Answers the first value and the count of the indices of the operand
+/// words `index` over `memory` where each stands one past the one ahead of
+/// it from a first value of 0 or more: 32-bit or 64-bit integers, dense or
+/// one axis at an element stride; nothing for every other operand.
+fn consecutive(memory: &[u8], index: &[u64]) -> Option<(u64, u64)> {
+    let width = match Code::of(index[1])? {
+        Code::I32 => 4,
+        Code::I64 => 8,
+        _ => return None,
+    };
+    let (count, step) = match take::dense(memory, index, width) {
+        Some(count) => (count, width),
+        None => take::strided(memory, index, width)?,
+    };
+    let value = |k: u64| {
+        let at = k.checked_mul(step)?.checked_add(index[0])?;
+        let at = usize::try_from(at).ok()?;
+        let bytes = memory.get(at..at + width as usize)?;
+        let mut word = [0_u8; 8];
+        word[..bytes.len()].copy_from_slice(bytes);
+        match width {
+            4 => {
+                Some(i64::from(i32::from_le_bytes(word[..4].try_into().ok()?)))
+            }
+            _ => Some(i64::from_le_bytes(word)),
+        }
+    };
+    let first = u64::try_from(value(0)?).ok()?;
+    let run = (1..count).all(|k| {
+        let next = first.checked_add(k).and_then(|v| i64::try_from(v).ok());
+        next.is_some() && value(k) == next
+    });
+    run.then_some((first, count))
+}
+
+/// Answers the operand words of the window of `count` places of `table`
+/// along `axis` from place `first`: its address moved by the bytes of
+/// `first` places, its extent along `axis` the count; nothing where the
+/// window passes the extent of the table.
+fn window(
+    mut table: [u64; OPERAND_WORDS],
+    axis: usize,
+    first: u64,
+    count: u64,
+) -> Option<[u64; OPERAND_WORDS]> {
+    let rank = usize::try_from(table[2]).ok().filter(|&r| r <= RANK)?;
+    let end = first.checked_add(count)?;
+    if axis >= rank || end > table[3 + axis] {
+        return None;
+    }
+    let bytes = first
+        .checked_mul(table[9 + axis])?
+        .checked_mul(width(table[1])?)?;
+    table[0] = table[0].checked_add(bytes)?;
+    table[3 + axis] = count;
+    Some(table)
 }
 
 /// Answers the plan of a row over `records` and `attributes`: the head word
@@ -1610,6 +1673,7 @@ impl Call {
             batch: None,
             expand: None,
             parts: None,
+            twin: false,
         }
     }
 
@@ -2237,6 +2301,7 @@ impl Call {
             batch: None,
             expand: None,
             parts: None,
+            twin: false,
         }
     }
 
@@ -3417,6 +3482,47 @@ impl Call {
                         let records = [&y, &q, &k, &v, &mask];
                         Self::attention(memory, records, word(5)?)
                     }
+                    // the cache write of a decoder at positions one after the
+                    // other, as the official tokenwise tasks write it on the
+                    // transfer engines: the keys and then the values each one
+                    // strided copy on the Convert row into the window of the
+                    // cache from the first position, one run of its text each,
+                    // where both take one shape of DENSE_LEAST source elements
+                    // or more in heads of DENSE_CACHE_CHANNELS channels or
+                    // more; fewer elements and narrower heads run the body
+                    dense::Name::Layer(dense::consts::Layer::CacheUpdate) => {
+                        let keys = operand(0, Role::Write)?;
+                        let values = operand(1, Role::Write)?;
+                        let axis = usize::try_from(word(2)?).ok()?;
+                        let positions = operand(3, Role::Read)?;
+                        let key = operand(4, Role::Read)?;
+                        let value = operand(5, Role::Read)?;
+                        let elements = key[3..3 + RANK].iter().product::<u64>();
+                        let rank = usize::try_from(key[2]).ok()?;
+                        let channels = *key.get(2 + rank)?;
+                        let codes = [keys[1], values[1], value[1]];
+                        if elements < DENSE_LEAST
+                            || channels < DENSE_CACHE_CHANNELS
+                            || codes != [key[1]; 3]
+                        {
+                            return None;
+                        }
+                        let (first, count) =
+                            self::consecutive(memory, &positions)?;
+                        let window = |table: [u64; OPERAND_WORDS]| {
+                            self::window(table, axis, first, count)
+                        };
+                        let (mut call, mut addresses) =
+                            Self::copy(memory, &key, &window(keys)?)?;
+                        let (twin, others) =
+                            Self::copy(memory, &value, &window(values)?)?;
+                        if twin != call {
+                            return None;
+                        }
+                        call.twin = true;
+                        addresses.extend(others);
+                        Some((call, addresses))
+                    }
                     // the gated activation of a decoder MLP as the official
                     // MLP Mains compose it on the Gated row: the SiLU Main of
                     // the BF16 or binary32 gate committed in BF16 and the pair
@@ -3439,15 +3545,19 @@ impl Call {
                         }
                         let open = f64::NAN.to_bits();
                         let attributes = [0, 0, open, open, open, 0];
-                        // a call past GATED_SEGMENT elements a slice takes the
-                        // row in parts of whole rows, one run of its text a
-                        // part, where its three operands run dense
+                        // a call whose slices pass the lead PE at more than
+                        // GATED_SEGMENT elements a slice takes the row in
+                        // parts of whole rows, one run of its text a part,
+                        // where its three operands run dense
                         let rank = usize::try_from(y[2]).ok()?;
                         let width = (*y.get(2 + rank)?).max(1);
                         let rows = elements / width;
                         let fits = |count: u64| {
                             within(count, 5, 8 * VECTOR_CHUNK, DEALT_SLICES)
-                                .is_ok_and(|it| it.segment <= GATED_SEGMENT)
+                                .is_ok_and(|it| {
+                                    it.segment <= GATED_SEGMENT
+                                        || it.group <= SLICES_PE
+                                })
                         };
                         let parts = (1..=rows).find(|&parts| {
                             rows.is_multiple_of(parts)
@@ -3754,6 +3864,7 @@ impl Call {
             batch: None,
             expand: None,
             parts: None,
+            twin: false,
         };
         if write > count * element {
             call.inputs.push([1, 1, 0, write]);
@@ -3791,6 +3902,7 @@ impl Call {
             batch: None,
             expand: None,
             parts: None,
+            twin: false,
         };
         if !scatter {
             return Some((call, vec![t, i, d]));
@@ -3804,6 +3916,18 @@ impl Call {
     /// addresses `addresses` names: each input the card reads and the output
     /// it writes, and the residual a normalization writes back.
     pub(crate) fn regions(&self, addresses: &[u64]) -> Vec<(Access, u64, u64)> {
+        // a twin call names the regions of each of its two runs, the
+        // operand addresses of the second past those of the first
+        if self.twin {
+            let (first, second) = addresses.split_at(addresses.len() / 2);
+            let once = Self {
+                twin: false,
+                ..self.clone()
+            };
+            let mut regions = once.regions(first);
+            regions.extend(once.regions(second));
+            return regions;
+        }
         let span = |[word, bytes, _, count]: [u64; 4]| {
             let at = addresses.get(word as usize).copied().unwrap_or(0);
             (at, bytes * count)
@@ -3851,10 +3975,15 @@ impl Call {
 
     /// Answers the operand words of each run of the text of the call among
     /// the operand `addresses`: one run over them, one run an image and a
-    /// key head of an Attend row, or one run a part of a call in parts, each
-    /// operand word moved by the bytes of a part of its operand.
+    /// key head of an Attend row, one run a part of a call in parts, each
+    /// operand word moved by the bytes of a part of its operand, or the two
+    /// runs of a twin call.
     pub(crate) fn runs(&self, addresses: &[u64]) -> Vec<Vec<u64>> {
         match (&self.attend, self.parts) {
+            _ if self.twin => {
+                let (first, second) = addresses.split_at(addresses.len() / 2);
+                vec![first.to_vec(), second.to_vec()]
+            }
             (Some(attend), _) => attend.runs(addresses),
             (None, Some((count, steps))) => (0..count)
                 .map(|k| {
