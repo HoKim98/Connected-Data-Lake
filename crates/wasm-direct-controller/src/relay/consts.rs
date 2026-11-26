@@ -37,13 +37,31 @@ pub(super) const DATA: u8 = 2;
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_RELAY";
 
+/// The mark after the subject of the account in the token of its gate: the
+/// registration that passes only the request lines of `GATES`, so a
+/// controller that lacks the key of the account reaches the key sealed for
+/// the mint of a direct invitation it holds.
+pub(super) const GATE: &str = "#gate";
+
+/// The request lines the gate passes, each a method, a target and the count
+/// of lowercase hex digits after that target: a nonce and its HMAC under the
+/// mint of a direct invitation.
+pub(super) const GATES: [(&[u8], &[u8], usize); 1] =
+    [(b"GET", b"/v1/account/mint/", 128)];
+
 /// The bytes ahead of the payload of a packet of the relay: its kind and the
 /// little-endian identifier of its stream (`PACKET_HEADER`,
 /// `src/consts.rs:41`).
 pub(super) const HEADER: usize = 9;
 
+/// The digits of the lowercase hex the gate passes after a target.
+pub(super) const HEX: &[u8] = b"0123456789abcdef";
+
 /// The switch of the subsystem, `--relay`.
 pub(super) const ID: &str = "relay";
+
+/// The end of the request line of a head (RFC 9112 clause 3).
+pub(super) const LINE: u8 = b'\r';
 
 /// The address of the local HTTP owner, `http://127.0.0.1:17832`, the
 /// `controllerUrl` of the console.
@@ -74,6 +92,10 @@ pub(super) const RELAY: &str = "relay.mobilex.kr";
 /// The wait ahead of the next registration after a session ends, the
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
 pub(super) const RETRY: Duration = Duration::from_secs(20);
+
+/// The mark between the method and the target of a request line (RFC 9112
+/// clause 3).
+pub(super) const SPACE: u8 = b' ';
 
 /// The mark between the issuer and the subject of the account in its token:
 /// the pair that names one user of OpenID Connect (OpenID Connect Core 1.0

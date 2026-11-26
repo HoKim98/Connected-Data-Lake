@@ -27,4 +27,7 @@ unwind = ["wasm-direct-core/unwind"]
 works = ["wasm-direct-core/macros"]
 
 [dependencies]
+# `alloc` holds the dense layer instructions behind `Layers` of
+# `wasm_direct_core::math::dense`.
+polyasm-plugin-dense = { workspace = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }

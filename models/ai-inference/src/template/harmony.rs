@@ -13,15 +13,13 @@
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 
-use wasm_direct_core::math::{
-    op::code,
-    op::{self, View},
-};
+use wasm_direct_core::math::dense::{Operand, consts::Code};
 
 use crate::{
     consts::template::*,
     error::Rejection,
     request::{Chat, Role},
+    tensor::{self, Layout},
     tokenizer::{Tokenizer, Utf8},
 };
 
@@ -495,7 +493,7 @@ impl HarmonyGrammar {
 impl Grammar for HarmonyGrammar {
     /// The text range and the rest as two `Fill` rows, the listed tokens as
     /// one `Scatter` row.
-    fn allowed(&self, allowed: View) -> Option<()> {
+    fn allowed(&self, allowed: Operand) -> Option<()> {
         let width = allowed.extents[0];
         // REFINER:62-97 _GRAMMAR  (the rule at this position)
         // CPU: the text range switch and the listed tokens.
@@ -506,12 +504,12 @@ impl Grammar for HarmonyGrammar {
         if below > 0 {
             // REFINER:86-87 non_specials: non_special*
             // CPU: Fill of the text range (Generation::step runs on the host).
-            op::full(allowed.slice(0, 0, below, 1), 1.0).ok()?;
+            tensor::full(allowed.slice(0, 0, below, 1), 1.0).ok()?;
         }
         if below < width {
             // REFINER:62-97 _GRAMMAR (every other token)
             // CPU: Fill of the rest with false.
-            op::full(allowed.slice(0, below, width, 1), 0.0).ok()?;
+            tensor::full(allowed.slice(0, below, width, 1), 0.0).ok()?;
         }
         let mut held = [0_i64; 3];
         let mut count = 0;
@@ -529,15 +527,15 @@ impl Grammar for HarmonyGrammar {
             let ones = [true; 3];
             // REFINER:89-96 the marker token ids
             // CPU: Scatter of true at the listed ids.
-            op::index_copy(
+            tensor::index_copy(
                 allowed,
                 0,
                 // REFINER:89-96 the marker token ids
                 // CPU: the ids' I64 view.
-                View::of(&held[..count], code::I64),
+                Operand::of(&held[..count], Code::I64),
                 // REFINER:89-96 the marker token ids
                 // CPU: the true values' BOOL8 view.
-                View::of(&ones[..count], code::BOOL8),
+                Operand::of(&ones[..count], Code::Bool8),
             )
             // REFINER:62-97 _GRAMMAR
             // CPU: the call's answer.

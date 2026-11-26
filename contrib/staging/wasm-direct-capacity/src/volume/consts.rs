@@ -35,15 +35,40 @@ cfg_select! {
         /// The word of the bytes of a block, `f_frsize` of `struct statfs`.
         pub(super) const FRAGMENT: usize = 9;
 
+        /// A notification group that closes on exec (FAN_CLOEXEC), takes
+        /// notices without access decisions (FAN_CLASS_NOTIF) and reports
+        /// mounts (FAN_REPORT_MNT), fanotify_init(2).
+        pub(super) const GROUP: u32 = 0x0000_4001;
+
+        /// The directory a relative path of fanotify_mark(2) starts at, the
+        /// working directory (AT_FDCWD).
+        pub(super) const HERE: i32 = -100;
+
         /// The links of the file systems that carry an identity, each named
         /// by its identity and naming its device (udev).
         pub(super) const IDENTITIES: &str = "/dev/disk/by-uuid";
+
+        /// A new mark of a mount namespace, FAN_MARK_ADD with
+        /// FAN_MARK_MNTNS of fanotify_mark(2).
+        pub(super) const MARK: u32 = 0x0000_0111;
 
         /// The mounts of the process, one line each: device, mount point,
         /// type, options and two numbers (proc_pid_mounts(5)).
         pub(super) const MOUNTS: &str = "/proc/self/mounts";
 
-        /// The bytes of each read of `/proc/self/mounts`, one page.
+        /// The notices of a mount and an unmount, FAN_MNT_ATTACH and
+        /// FAN_MNT_DETACH of fanotify(7).
+        pub(super) const MOUNTS_CHANGED: u64 = 0x0300_0000;
+
+        /// The mount namespace of the process.
+        pub(super) const NAMESPACE: &str = "/proc/self/ns/mnt";
+
+        /// The opening flags of the files of the notices, reading alone
+        /// (O_RDONLY), for a group that names no file.
+        pub(super) const NOTICE_FILES: u32 = 0;
+
+        /// The bytes of each read of `/proc/self/mounts` and of each read of
+        /// the mount notices, one page.
         pub(super) const PAGE: u64 = 4_096;
 
         /// The radix of the digits of an identity.
@@ -54,7 +79,10 @@ cfg_select! {
         pub(super) const WORDS: usize = 15;
     }
     target_os = "macos" => {
-        use core::ops::Range;
+        use core::{
+            ffi::{CStr, c_int, c_ulong},
+            ops::Range,
+        };
 
         /// The `struct attrlist` of sys/attr.h that asks the UUID of a
         /// volume, in 32-bit words of a little-endian machine:
@@ -99,6 +127,21 @@ cfg_select! {
         /// stands on a little-endian machine.
         pub(super) const LOW: u64 = 0xFFFF_FFFF;
 
+        /// The notice of notify(3) that macOS posts at each mount of a
+        /// volume.
+        pub(super) const MOUNTED: &CStr = c"com.apple.system.kernel.mount";
+
+        /// The flags of notify_register_file_descriptor(3) for a new
+        /// descriptor.
+        pub(super) const NEW: i32 = 0;
+
+        /// The request that turns the nonblocking mode of a descriptor on or
+        /// off (`FIONBIO`, `_IOW('f', 126, int)`).
+        pub(super) const NONBLOCK: c_ulong = 0x8004_667E;
+
+        /// The value of `FIONBIO` that turns the nonblocking mode on.
+        pub(super) const NONBLOCKING: c_int = 1;
+
         /// `MNT_NOWAIT` of sys/mount.h: the counts the kernel holds, without
         /// a wait on any file system.
         pub(super) const NOWAIT: i32 = 2;
@@ -106,9 +149,24 @@ cfg_select! {
         /// The words of `f_mntonname` of `struct statfs`, bytes 88 to 1,112.
         pub(super) const ON: Range<usize> = 11..139;
 
+        /// The bytes of each read of the mount notices, one page of tokens
+        /// of four bytes.
+        pub(super) const PAGE: u64 = 4_096;
+
+        /// `NOTIFY_STATUS_OK` of notify.h: a registration made.
+        pub(super) const REGISTERED: u32 = 0;
+
         /// The bytes of the reply of getattrlist(2) to `ATTRIBUTES`: its
         /// length word and the `uuid_t`.
         pub(super) const REPLY: usize = 20;
+
+        /// `NOTIFY_REUSE` of notify.h: a registration on the descriptor that
+        /// `fd` already names.
+        pub(super) const REUSE: i32 = 1;
+
+        /// The notice of notify(3) that macOS posts at each unmount of a
+        /// volume.
+        pub(super) const UNMOUNTED: &CStr = c"com.apple.system.kernel.unmount";
 
         /// The 64-bit words of `struct statfs` with 64-bit inodes, 2,168
         /// bytes.

@@ -236,8 +236,10 @@ pub(super) const STAGED: &str = "C:/Program Files/WindowsApps";
 
 /// The milliseconds a program of Windows that the installer starts takes at
 /// most to end: the shell handing the start of the application over, or
-/// `TASKKILL` ending the processes of an image.
-pub(super) const START: u32 = 30_000;
+/// `TASKKILL` ending the processes of an image; 120 s, the longest single
+/// wait that ends with its process (ladder 451), past the more than 30 s a
+/// program of Windows takes to start in DataPond-ARM (release 455).
+pub(super) const START: u32 = 120_000;
 
 /// The task of the desktop user that deploys the package of each later
 /// release through the kept installer, which the update owner of a

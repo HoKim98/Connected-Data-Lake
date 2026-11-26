@@ -1,7 +1,5 @@
 //! Bounded borrowed protobuf wire traversal over hand-written field readers.
 
-use wasm_direct_core::math::consts::ONE;
-
 use crate::consts::*;
 
 /// One protobuf field value, as its wire type spells it.

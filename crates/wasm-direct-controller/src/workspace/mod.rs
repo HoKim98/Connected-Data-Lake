@@ -10,17 +10,21 @@ use core::{
 };
 
 use serde::{Deserialize, Serialize};
+use wasm_direct_capacity::volume::Volume;
 use wasm_direct_console::{
     controller::Controller, document::Document, snapshot_ref::SnapshotRef,
     user::User,
 };
 use wasm_direct_core::{
-    builtins::{clock, pipe, socket},
+    builtins::{clock, pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
     future::spawn_local,
-    futures::future::{Either, join_all, select},
+    futures::{
+        StreamExt,
+        future::{Either, join_all, select},
+    },
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
@@ -35,7 +39,7 @@ use crate::{http::Http, identity::Identity, relay::Relay};
 
 use self::consts::{
     ANSWER, AUTHORIZATION, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON, LIST,
-    OK, PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WORKSPACE,
+    OK, PORT, POST, QUEUE, RELAY, REMOTE, ROUTE, TELEMETRY, WAIT, WORKSPACE,
 };
 
 /// A message to the workspace owner.
@@ -240,8 +244,32 @@ impl Workspace {
         let trust = Trust::open().await?;
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
+        // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
+        // 한다."
+        // A change of the volumes of this machine moves the generation and
+        // hands the notice as a change of the drives does.
+        let mut volumes = pin!(Volume::changes());
+        // The read of the queue stays across the turns the volumes take, so
+        // a message the read already took is never dropped with it.
+        let mut next = pin!(self.queue.rx.next());
         loop {
-            let (answer, notice) = match self.queue.rx.next().await? {
+            let message = match select(next.as_mut(), volumes.next()).await {
+                Either::Left((message, _)) => {
+                    next.set(self.queue.rx.next());
+                    message?
+                }
+                Either::Right((Some(Ok(())), _)) => Message::Drives,
+                Either::Right((changed, _)) => {
+                    if let Some(Err(error)) = changed {
+                        let line = format!(
+                            "failed to watch the volumes of {key}: {error}"
+                        );
+                        let _ = self.log.send(line).await;
+                    }
+                    continue;
+                }
+            };
+            let (answer, notice) = match message {
                 Message::Account(user) => {
                     account = Some(user);
                     (None, true)
@@ -350,13 +378,16 @@ impl Workspace {
         Ok(())
     }
 
+    // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+    // 반응하고"
     /// The workspace of `account`: every controller the relay lists under
     /// its token, each with the identity and the telemetry its local HTTP
     /// owner answers, asked together; a key whose controller answers no
     /// identity, or whose identity fails in transit or in its reading, stays
     /// out, so one controller leaves every other one listed, a controller
     /// that answers no readable telemetry stands without it, and no account
-    /// answers an empty workspace.
+    /// answers an empty workspace; a controller that answers within `WAIT`
+    /// stands, so a silent one holds no page of the account.
     async fn document(
         trust: &Trust,
         account: Option<&User>,
@@ -372,9 +403,16 @@ impl Workspace {
         let keys = Self::get(address, trust, &token, LIST).await?;
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let now = clock::wall_clock_now().await?.as_millisecond();
-        let records = keys
-            .iter()
-            .map(|key| Self::controller(address, trust, &token, key, now));
+        let records = keys.iter().map(|key| {
+            let record = Self::controller(address, trust, &token, key, now);
+            async move {
+                let slept = time::sleep(WAIT);
+                match select(pin!(record), pin!(slept)).await {
+                    Either::Left((record, _)) => record,
+                    Either::Right(_) => Ok(None),
+                }
+            }
+        });
         for record in join_all(records).await {
             if let Ok(Some(record)) = record {
                 controllers.insert(record.info.id.clone(), record);
@@ -526,8 +564,13 @@ mod cases {
 
     use super::{
         Message, Workspace,
-        consts::{ANSWER, ID, INFO, TELEMETRY, WORKSPACE},
+        consts::{ANSWER, ID, INFO, TELEMETRY, WAIT, WORKSPACE},
     };
+
+    /// The address of the local HTTP owner of the silent controller of the
+    /// case, which listens and accepts nothing.
+    const SILENT: SocketAddr =
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 17_352);
 
     /// The address of the case that accepts nothing, so a connection to it
     /// stands open with zero bytes until its listener closes.
@@ -564,6 +607,7 @@ mod cases {
             let user = User {
                 email: None,
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                key: None,
                 name: None,
                 sub: format!("workspace-case-{key}-{run:016x}"),
                 username: None,
@@ -614,6 +658,47 @@ mod cases {
         })
     }
 
+    /// A controller whose local HTTP owner accepts nothing stands out of the
+    /// workspace once `WAIT` passes: under the token of the case account of
+    /// this run (its subject ends with 8 random bytes drawn through eDMA)
+    /// the case registers one controller at the relay whose session carries
+    /// to an address that listens and accepts nothing, and the workspace
+    /// answers zero controllers within twice `WAIT`.
+    #[test]
+    fn silent_controller_of_an_account() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let key = identity.info().id.clone();
+            let trust = Trust::open().await.unwrap();
+            let mut run = 0_u64.to_ne_bytes();
+            builtins::clock::fill_random(&mut run).await.unwrap();
+            let run = u64::from_ne_bytes(run);
+            let user = User {
+                email: None,
+                issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                key: None,
+                name: None,
+                sub: format!("silent-case-{key}-{run:016x}"),
+                username: None,
+            };
+            let silent = builtins::socket::bind_tcp(SILENT).await.unwrap();
+            builtins::socket::listen(silent.as_raw_fd(), 1)
+                .await
+                .unwrap();
+            let wss = Relay::connect(&trust, &key, &user).await.unwrap();
+            let start = builtins::clock::wall_clock_now().await.unwrap();
+            let document = Workspace::document(&trust, Some(&user));
+            let document = Relay::session(wss, SILENT, document).await;
+            let end = builtins::clock::wall_clock_now().await.unwrap();
+            assert!(document.unwrap().unwrap().controllers.is_empty());
+            let spent = end.as_millisecond() - start.as_millisecond();
+            assert!(u128::try_from(spent).unwrap() < 2 * WAIT.as_millis());
+            silent.close().await.unwrap();
+        })
+    }
+
     /// The notice of a change reaches, as `POST /v1/workspace`, the local
     /// HTTP owner of the one controller the case registers at the relay
     /// under the token of the case account of this run (its subject ends
@@ -636,6 +721,7 @@ mod cases {
             let user = User {
                 email: None,
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                key: None,
                 name: None,
                 sub: format!("notice-case-{key}-{run:016x}"),
                 username: None,

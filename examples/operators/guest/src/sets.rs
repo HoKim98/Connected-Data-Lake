@@ -16,14 +16,20 @@
 
 use core::{array, ptr, slice};
 
-use polyasm_plugin_cipher as cipher;
-use polyasm_plugin_math as math;
-use polyasm_plugin_matrix as matrix;
-use polyasm_plugin_memory as memory;
-use polyasm_plugin_vector::{self as vector, Binary, Unary};
 use wasm_direct_core::{
     export,
-    math::op::{self, View, code},
+    math::{
+        cipher,
+        dense::{
+            Copies, Fills, Folds, Maps, Normalizes, Operand, Products, Zips,
+            consts::{
+                Binary, Code, Fold, RANK, Rounding, Softmax, Status, Summation,
+                Unary, Width,
+            },
+        },
+        lane::{Scan, consts::Running},
+        math, matrix, memory, vector,
+    },
     result::Result,
 };
 
@@ -337,32 +343,32 @@ macro_rules! bytes {
 /// Publishes the works of each lane function: its shape, the scalar of its
 /// lanes, its set and its name.
 macro_rules! lanes {
-    ($($shape:ident $lane:ident $set:ident $name:ident;)+) => {$(
+    ($($shape:ident $lane:ident $set:ident $name:ident $call:expr;)+) => {$(
         fn ${concat($set, _, $name)}(
             count: usize,
             index: usize,
             unaligned: bool,
             times: usize,
         ) -> u64 {
-            let call = lanes!(@$shape $lane $set::${concat(__, $name)});
+            let call = lanes!(@$shape $lane $call);
             lanes::<$lane, _>(count, index, unaligned, times, call)
         }
 
         counts!(${concat($set, _, $name)});
     )+};
-    (@unary $lane:ident $call:path) => {
+    (@unary $lane:ident $call:expr) => {
         // SAFETY: `k` stays below the count of the state.
         |at: At, k| unsafe { $call(at.get(0, k)) }
     };
-    (@binary $lane:ident $call:path) => {
+    (@binary $lane:ident $call:expr) => {
         // SAFETY: `k` stays below the count of the state.
         |at: At, k| unsafe { $call(at.get(0, k), at.get(1, k)) }
     };
-    (@ternary $lane:ident $call:path) => {
+    (@ternary $lane:ident $call:expr) => {
         // SAFETY: `k` stays below the count of the state.
         |at: At, k| unsafe { $call(at.get(0, k), at.get(1, k), at.get(2, k)) }
     };
-    (@shuffle $lane:ident $call:path) => {
+    (@shuffle $lane:ident $call:expr) => {
         |at: At, k| {
             // SAFETY: `k` stays below the count of the state.
             let (a, b, lanes) = unsafe { (at.get(0, k), at.get(1, k), at.get(2, k)) };
@@ -370,11 +376,11 @@ macro_rules! lanes {
             $call(a, b, lanes.map(|lane| lane & SHUFFLE_LANES))
         }
     };
-    (@extract $lane:ident $call:path) => {
+    (@extract $lane:ident $call:expr) => {
         // SAFETY: `k` stays below the count of the state.
         |at: At, k| unsafe { $call(at.get(0, k), k % (VECTOR_BYTES / size_of::<$lane>())) }
     };
-    (@replace $lane:ident $call:path) => {
+    (@replace $lane:ident $call:expr) => {
         |at: At, k| {
             let lane = k % (VECTOR_BYTES / size_of::<$lane>());
             // SAFETY: `k` stays below the count of the state.
@@ -405,24 +411,24 @@ macro_rules! slices {
 /// Publishes the map, the zip and the reduce of the vector set over each
 /// floating-point type under each of their operations.
 macro_rules! floats {
-    ($($ty:ident),+) => {$(
-        floats!(@map $ty: Abs abs, Neg neg, Sqrt sqrt, Ceil ceil, Floor floor,
+    ($($ty:ident $Ty:ident),+) => {$(
+        floats!(@map $ty $Ty: Abs abs, Neg neg, Sqrt sqrt, Ceil ceil, Floor floor,
             Trunc trunc, Nearest nearest);
-        floats!(@zip $ty: Add add, Sub sub, Mul mul, Div div, Min min, Max max,
+        floats!(@zip $ty $Ty: Add add, Sub sub, Mul mul, Div div, Min min, Max max,
             Copysign copysign);
     )+};
-    (@map $ty:ident: $($op:ident $name:ident),+) => {
+    (@map $ty:ident $Ty:ident: $($op:ident $name:ident),+) => {
         slices! {$(
             counts ${concat(vector_map_, $ty, _, $name)} $ty |at, count, _last| {
                 // SAFETY: two blocks of the state, each spanning `count`
                 // elements past the skew.
                 let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
-                vector::${concat(__map_, $ty)}(Unary::$op, to, from);
+                <$ty as vector::Elements<{ vector::Name::${concat(Map, $Ty, $op)} }>>::elements(to, from);
                 to.last().map_or(0, |&x: &$ty| x.bits())
             };
         )+}
     };
-    (@zip $ty:ident: $($op:ident $name:ident),+) => {
+    (@zip $ty:ident $Ty:ident: $($op:ident $name:ident),+) => {
         slices! {$(
             counts ${concat(vector_zip_, $ty, _, $name)} $ty |at, count, _last| {
                 // SAFETY: three blocks of the state, each spanning `count`
@@ -430,7 +436,7 @@ macro_rules! floats {
                 let (to, a, b) = unsafe {
                     (at.slice(ANSWER_BLOCK, count), at.slice(0, count), at.slice(1, count))
                 };
-                vector::${concat(__zip_, $ty)}(Binary::$op, to, a, b);
+                <$ty as vector::Pairs<{ vector::Name::${concat(Zip, $Ty, $op)} }>>::pairs(to, a, b);
                 to.last().map_or(0, |&x: &$ty| x.bits())
             };
             counts ${concat(vector_reduce_, $ty, _, $name)} $ty |at, count, last| {
@@ -438,7 +444,7 @@ macro_rules! floats {
                 // the skew.
                 let from = unsafe { at.slice(0, count) };
                 let start = <$ty>::from_bits(last.try_into().unwrap_or_default());
-                vector::${concat(__reduce_, $ty)}(Binary::$op, start, from).bits()
+                <$ty as vector::Fold<{ vector::Name::${concat(Reduce, $Ty, $op)} }>>::fold(start, from).bits()
             };
         )+}
     };
@@ -459,7 +465,7 @@ macro_rules! maths {
                     (at.slice(ANSWER_BLOCK, count), at.slice(0, count), at.slice(1, count))
                 };
                 for ((to, &x), &y) in to.iter_mut().zip(&*a).zip(&*b) {
-                    *to = math::${concat(__pow_, $ty)}(x, y);
+                    *to = <$ty as math::Elementary<{ math::Tolerance::Exact }>>::pow(x, y);
                 }
                 to.last().map_or(0, |&x: &$ty| x.bits())
             };
@@ -467,7 +473,7 @@ macro_rules! maths {
                 // SAFETY: two blocks of the state, each spanning `count`
                 // elements past the skew.
                 let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
-                math::${concat(__softmax_, $ty)}(to, from);
+                <$ty as math::Elementary<{ math::Tolerance::Exact }>>::softmax(to, from);
                 to.last().map_or(0, |&x: &$ty| x.bits())
             };
         }
@@ -479,7 +485,7 @@ macro_rules! maths {
                 // elements past the skew.
                 let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
                 for (to, &x) in to.iter_mut().zip(&*from) {
-                    *to = math::${concat(__, $name, _, $ty)}(x);
+                    *to = <$ty as math::Elementary<{ math::Tolerance::Exact }>>::$name(x);
                 }
                 to.last().map_or(0, |&x: &$ty| x.bits())
             };
@@ -502,14 +508,14 @@ macro_rules! axpys {
                 if last == 0 {
                     y.copy_from_slice(start);
                 }
-                matrix::${concat(__axpy_, $ty)}($alpha, x, y);
+                <$ty as matrix::Axpy>::axpy($alpha, x, y);
                 y.last().map_or(0, |&y: &$ty| y.bits())
             };
         )+}
     };
 }
 
-floats!(f32, f64);
+floats!(f32 F32, f64 F64);
 
 maths!(f32, f64);
 
@@ -525,20 +531,20 @@ slices! {
         let (to, from, indices) = unsafe {
             (at.slice(ANSWER_BLOCK, count), at.slice(0, count), at.slice(INDEX_BLOCK, count))
         };
-        vector::__gather_u32(to, from, indices);
+        <u32 as vector::Gather<{ vector::Name::GatherU32 }>>::gather(to, from, indices);
         to.last().map_or(0, |&x: &u32| x.bits())
     };
     bytes cipher_crc32 u8 |at, count, last| {
         // SAFETY: a block of the state spanning `count` bytes past the skew.
         let bytes = unsafe { at.slice(0, count) };
-        cipher::__crc32(last.try_into().unwrap_or_default(), bytes).bits()
+        <u32 as cipher::Crc32>::crc32(last.try_into().unwrap_or_default(), bytes).bits()
     };
     bytes memory_copy u8 |at, count, _last| {
         // SAFETY: two blocks of the state, apart, each spanning `count` bytes
         // past the skew.
         let (to, from) = unsafe { (at.slice::<u8>(ANSWER_BLOCK, count), at.slice::<u8>(0, count)) };
         // SAFETY: as above.
-        unsafe { memory::__copy(to.as_mut_ptr(), from.as_ptr(), count) };
+        unsafe { <u8 as memory::Memory>::copy(to.as_mut_ptr(), from.as_ptr(), count) };
         to.last().map_or(0, |&x| x.bits())
     };
     bytes memory_copy_within u8 |at, count, _last| {
@@ -546,14 +552,14 @@ slices! {
         // past the skew.
         let (to, from) = unsafe { (at.slice::<u8>(ANSWER_BLOCK, count), at.slice::<u8>(0, count)) };
         // SAFETY: as above.
-        unsafe { memory::__copy_within(to.as_mut_ptr(), from.as_ptr(), count) };
+        unsafe { <u8 as memory::Memory>::copy_within(to.as_mut_ptr(), from.as_ptr(), count) };
         to.last().map_or(0, |&x| x.bits())
     };
     bytes memory_fill u8 |at, count, _last| {
         // SAFETY: the answer block spans `count` bytes past the skew.
         let to = unsafe { at.slice::<u8>(ANSWER_BLOCK, count) };
         // SAFETY: as above.
-        unsafe { memory::__fill(to.as_mut_ptr(), needle(), count) };
+        unsafe { <u8 as memory::Memory>::fill(to.as_mut_ptr(), needle(), count) };
         to.last().map_or(0, |&x| x.bits())
     };
     bytes memory_compare u8 |at, count, _last| {
@@ -561,53 +567,79 @@ slices! {
         // the skew.
         let (a, b) = unsafe { (at.slice::<u8>(0, count), at.slice::<u8>(2, count)) };
         // SAFETY: as above.
-        unsafe { memory::__compare(a.as_ptr(), b.as_ptr(), count) }.bits()
+        unsafe { <u8 as memory::Memory>::compare(a.as_ptr(), b.as_ptr(), count) }.bits()
     };
     bytes memory_find u8 |at, count, _last| {
         // SAFETY: a block of the state spanning `count` bytes past the skew.
-        memory::__find(unsafe { at.slice(0, count) }, needle()).bits()
+        <u8 as memory::Memory>::find(unsafe { at.slice(0, count) }, needle()).bits()
     };
     bytes memory_find_last u8 |at, count, _last| {
         // SAFETY: a block of the state spanning `count` bytes past the skew.
-        memory::__find_last(unsafe { at.slice(0, count) }, needle()).bits()
+        <u8 as memory::Memory>::find_last(unsafe { at.slice(0, count) }, needle()).bits()
     };
     bytes memory_find_two u8 |at, count, _last| {
         let (first, second) = (needle(), needle() ^ 1);
         // SAFETY: a block of the state spanning `count` bytes past the skew.
-        memory::__find_two(unsafe { at.slice(0, count) }, first, second).bits()
+        <u8 as memory::Memory>::find_two(unsafe { at.slice(0, count) }, first, second).bits()
     };
     bytes memory_find_last_two u8 |at, count, _last| {
         let (first, second) = (needle(), needle() ^ 1);
         // SAFETY: a block of the state spanning `count` bytes past the skew.
         let haystack = unsafe { at.slice(0, count) };
-        memory::__find_last_two(haystack, first, second).bits()
+        <u8 as memory::Memory>::find_last_two(haystack, first, second).bits()
     };
     bytes memory_find_three u8 |at, count, _last| {
         let (first, second, third) = (needle(), needle() ^ 1, needle() ^ 2);
         // SAFETY: a block of the state spanning `count` bytes past the skew.
         let haystack = unsafe { at.slice(0, count) };
-        memory::__find_three(haystack, first, second, third).bits()
+        <u8 as memory::Memory>::find_three(haystack, first, second, third).bits()
     };
     bytes memory_find_last_three u8 |at, count, _last| {
         let (first, second, third) = (needle(), needle() ^ 1, needle() ^ 2);
         // SAFETY: a block of the state spanning `count` bytes past the skew.
         let haystack = unsafe { at.slice(0, count) };
-        memory::__find_last_three(haystack, first, second, third).bits()
+        <u8 as memory::Memory>::find_last_three(haystack, first, second, third).bits()
     };
     bytes memory_find_substring u8 |at, count, _last| {
         let needle = [needle(); 2];
         // SAFETY: a block of the state spanning `count` bytes past the skew.
-        memory::__find_substring(unsafe { at.slice(0, count) }, &needle).bits()
+        <u8 as memory::Memory>::find_substring(unsafe { at.slice(0, count) }, &needle).bits()
     };
 }
 
 /// Answers the bits of the last element of `values` once `status` reads
-/// zero, and `u64::MAX` where the operator answered a status.
-fn written<T: Answer>(
-    status: core::result::Result<(), u64>,
-    values: &[T],
-) -> u64 {
-    status.map_or(u64::MAX, |()| values.last().map_or(0, |&x| x.bits()))
+/// [`Status::Done`], and `u64::MAX` where the operator answered another
+/// status.
+fn written<T: Answer>(status: Status, values: &[T]) -> u64 {
+    match status {
+        Status::Done => values.last().map_or(0, |&x| x.bits()),
+        _ => u64::MAX,
+    }
+}
+
+/// The dense operand at `address` of `encoding` over `extents` with
+/// `strides`.
+fn operand(
+    address: usize,
+    encoding: Code,
+    extents: &[usize],
+    strides: &[isize],
+) -> Operand {
+    let mut operand = Operand {
+        address: u64::try_from(address).unwrap_or_default(),
+        encoding,
+        rank: extents.len(),
+        extents: [1; RANK],
+        strides: [0; RANK],
+    };
+    operand.extents[..extents.len()].copy_from_slice(extents);
+    operand.strides[..strides.len()].copy_from_slice(strides);
+    operand
+}
+
+/// The dense binary32 row over `count` elements at `address`.
+fn row(address: usize, count: usize) -> Operand {
+    self::operand(address, Code::F32, &[count], &[1])
 }
 
 slices! {
@@ -615,7 +647,9 @@ slices! {
         // SAFETY: two blocks of the state, each spanning `count` elements
         // past the skew.
         let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
-        self::written(op::silu(View::f32_mut(to), View::f32(from)), to)
+        let y = self::row(to.as_mut_ptr().expose_provenance(), count);
+        let x = self::row(from.as_ptr().expose_provenance(), count);
+        self::written(Maps::<{ Unary::Silu }, { Width::Single }>::map(y, x, 0.0, 0.0), to)
     };
     counts operator_map_binary f32 |at, count, _last| {
         // SAFETY: three blocks of the state, each spanning `count` elements
@@ -623,39 +657,49 @@ slices! {
         let (to, a, b) = unsafe {
             (at.slice(ANSWER_BLOCK, count), at.slice(0, count), at.slice(1, count))
         };
-        let status = op::add(View::f32_mut(to), View::f32(a), View::f32(b), 1.0);
+        let y = self::row(to.as_mut_ptr().expose_provenance(), count);
+        let a = self::row(a.as_ptr().expose_provenance(), count);
+        let b = self::row(b.as_ptr().expose_provenance(), count);
+        let status = Zips::<{ Binary::Add }, { Width::Single }>::zip(y, a, Some(b), 0.0, 1.0);
         self::written(status, to)
     };
     counts operator_reduce f32 |at, count, _last| {
         // SAFETY: two blocks of the state, the first spanning `count`
         // elements and the answer block one past the skew.
         let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, 1), at.slice(0, count)) };
-        let status = op::sum(View::f32_mut(to), View::f32(from), &[0], true);
-        self::written(status, to)
+        let y = self::operand(to.as_mut_ptr().expose_provenance(), Code::F32, &[1], &[0]);
+        let x = self::row(from.as_ptr().expose_provenance(), count);
+        self::written(Folds::<{ Fold::Sum }, { Width::Single }>::fold(y, x, 1), to)
     };
     counts operator_softmax f32 |at, count, _last| {
         // SAFETY: two blocks of the state, each spanning `count` elements
         // past the skew.
         let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
-        let status = op::softmax(View::f32_mut(to), View::f32(from), 0, false);
+        let y = self::row(to.as_mut_ptr().expose_provenance(), count);
+        let x = self::row(from.as_ptr().expose_provenance(), count);
+        let status = Normalizes::<{ Softmax::Plain }, { Width::Single }>::softmax(y, x, 0);
         self::written(status, to)
     };
     counts operator_fill f32 |at, count, _last| {
         // SAFETY: the answer block spans `count` elements past the skew.
         let to = unsafe { at.slice(ANSWER_BLOCK, count) };
-        self::written(op::full(View::f32_mut(to), f64::from(f32::level(0, 2))), to)
+        let y = self::row(to.as_mut_ptr().expose_provenance(), count);
+        self::written(Fills::fill(y, f64::from(f32::level(0, 2)), 0.0), to)
     };
     counts operator_convert f32 |at, count, _last| {
         // SAFETY: two blocks of the state, each spanning `count` elements
         // past the skew.
         let (to, from) = unsafe { (at.slice::<i32>(ANSWER_BLOCK, count), at.slice(0, count)) };
-        self::written(op::copy(View::of_mut(to, code::I32), View::f32(from)), to)
+        let y = self::operand(to.as_mut_ptr().expose_provenance(), Code::I32, &[count], &[1]);
+        let x = self::row(from.as_ptr().expose_provenance(), count);
+        self::written(Copies::<{ Rounding::Kept }>::copy(y, x), to)
     };
     counts operator_scan f32 |at, count, _last| {
         // SAFETY: two blocks of the state, each spanning `count` elements
         // past the skew.
         let (to, from) = unsafe { (at.slice(ANSWER_BLOCK, count), at.slice(0, count)) };
-        self::written(op::cumsum(View::f32_mut(to), View::f32(from), 0), to)
+        <f32 as Scan<{ Running::Sum }>>::scan(count.max(1), from, to);
+        to.last().map_or(0, |&x: &f32| x.bits())
     };
     counts operator_gemm f32 |at, count, _last| {
         // SAFETY: two blocks of the state, each spanning `count` elements
@@ -663,234 +707,457 @@ slices! {
         let (to, a, b) = unsafe {
             (at.slice(ANSWER_BLOCK, 1), at.slice(0, count), at.slice(1, count))
         };
-        let (a, b) = (View::f32(a).shape(&[1, count]), View::f32(b).shape(&[count, 1]));
-        self::written(op::mm(View::f32_mut(to).shape(&[1, 1]), a, b), to)
+        let y = self::operand(to.as_mut_ptr().expose_provenance(), Code::F32, &[1, 1], &[1, 1]);
+        let a = self::operand(a.as_ptr().expose_provenance(), Code::F32, &[1, count], &[0, 1]);
+        let b = self::operand(b.as_ptr().expose_provenance(), Code::F32, &[count, 1], &[1, 0]);
+        self::written(Products::<{ Summation::Single }>::gemm(y, a, b, None, 1.0), to)
     };
 }
 
 lanes! {
-    binary u8 cipher aes_encrypt_round;
-    binary u8 cipher aes_encrypt_last;
-    binary u8 cipher aes_decrypt_round;
-    binary u8 cipher aes_decrypt_last;
-    unary u8 cipher aes_inverse_mix_columns;
-    binary u8 cipher aes_key_assist;
-    unary u32 cipher chacha_quarter_round;
-    unary u32 cipher chacha_double_round;
+    binary u8 cipher aes_encrypt_round
+        <cipher::Block as cipher::Aes>::encrypt_round;
+    binary u8 cipher aes_encrypt_last
+        <cipher::Block as cipher::Aes>::encrypt_last;
+    binary u8 cipher aes_decrypt_round
+        <cipher::Block as cipher::Aes>::decrypt_round;
+    binary u8 cipher aes_decrypt_last
+        <cipher::Block as cipher::Aes>::decrypt_last;
+    unary u8 cipher aes_inverse_mix_columns
+        <cipher::Block as cipher::Aes>::inverse_mix_columns;
+    binary u8 cipher aes_key_assist
+        <cipher::Block as cipher::Aes>::key_assist;
+    unary u32 cipher chacha_quarter_round
+        <u32 as cipher::ChaCha>::quarter_round;
+    unary u32 cipher chacha_double_round
+        <u32 as cipher::ChaCha>::double_round;
 }
 
 lanes! {
-    shuffle i8 vector i8x16_shuffle;
-    binary i8 vector i8x16_swizzle;
-    unary i8 vector i8x16_splat;
-    unary i16 vector i16x8_splat;
-    unary i32 vector i32x4_splat;
-    unary i64 vector i64x2_splat;
-    unary f32 vector f32x4_splat;
-    unary f64 vector f64x2_splat;
-    extract i8 vector i8x16_extract_lane_s;
-    extract u8 vector i8x16_extract_lane_u;
-    extract i16 vector i16x8_extract_lane_s;
-    extract u16 vector i16x8_extract_lane_u;
-    extract i32 vector i32x4_extract_lane;
-    extract i64 vector i64x2_extract_lane;
-    extract f32 vector f32x4_extract_lane;
-    extract f64 vector f64x2_extract_lane;
-    replace i8 vector i8x16_replace_lane;
-    replace i16 vector i16x8_replace_lane;
-    replace i32 vector i32x4_replace_lane;
-    replace i64 vector i64x2_replace_lane;
-    replace f32 vector f32x4_replace_lane;
-    replace f64 vector f64x2_replace_lane;
-    binary i8 vector i8x16_eq;
-    binary i8 vector i8x16_ne;
-    binary i8 vector i8x16_lt_s;
-    binary u8 vector i8x16_lt_u;
-    binary i8 vector i8x16_gt_s;
-    binary u8 vector i8x16_gt_u;
-    binary i8 vector i8x16_le_s;
-    binary u8 vector i8x16_le_u;
-    binary i8 vector i8x16_ge_s;
-    binary u8 vector i8x16_ge_u;
-    binary i16 vector i16x8_eq;
-    binary i16 vector i16x8_ne;
-    binary i16 vector i16x8_lt_s;
-    binary u16 vector i16x8_lt_u;
-    binary i16 vector i16x8_gt_s;
-    binary u16 vector i16x8_gt_u;
-    binary i16 vector i16x8_le_s;
-    binary u16 vector i16x8_le_u;
-    binary i16 vector i16x8_ge_s;
-    binary u16 vector i16x8_ge_u;
-    binary i32 vector i32x4_eq;
-    binary i32 vector i32x4_ne;
-    binary i32 vector i32x4_lt_s;
-    binary u32 vector i32x4_lt_u;
-    binary i32 vector i32x4_gt_s;
-    binary u32 vector i32x4_gt_u;
-    binary i32 vector i32x4_le_s;
-    binary u32 vector i32x4_le_u;
-    binary i32 vector i32x4_ge_s;
-    binary u32 vector i32x4_ge_u;
-    binary i64 vector i64x2_eq;
-    binary i64 vector i64x2_ne;
-    binary i64 vector i64x2_lt_s;
-    binary i64 vector i64x2_gt_s;
-    binary i64 vector i64x2_le_s;
-    binary i64 vector i64x2_ge_s;
-    binary f32 vector f32x4_eq;
-    binary f32 vector f32x4_ne;
-    binary f32 vector f32x4_lt;
-    binary f32 vector f32x4_gt;
-    binary f32 vector f32x4_le;
-    binary f32 vector f32x4_ge;
-    binary f64 vector f64x2_eq;
-    binary f64 vector f64x2_ne;
-    binary f64 vector f64x2_lt;
-    binary f64 vector f64x2_gt;
-    binary f64 vector f64x2_le;
-    binary f64 vector f64x2_ge;
-    unary u64 vector v128_not;
-    binary u64 vector v128_and;
-    binary u64 vector v128_andnot;
-    binary u64 vector v128_or;
-    binary u64 vector v128_xor;
-    ternary u64 vector v128_bitselect;
-    unary u64 vector v128_any_true;
-    unary i8 vector i8x16_abs;
-    unary i8 vector i8x16_neg;
-    unary u8 vector i8x16_popcnt;
-    unary i8 vector i8x16_all_true;
-    unary i8 vector i8x16_bitmask;
-    binary i16 vector i8x16_narrow_i16x8_s;
-    binary i16 vector i8x16_narrow_i16x8_u;
-    binary i8 vector i8x16_shl;
-    binary i8 vector i8x16_shr_s;
-    binary u8 vector i8x16_shr_u;
-    binary i8 vector i8x16_add;
-    binary i8 vector i8x16_add_sat_s;
-    binary u8 vector i8x16_add_sat_u;
-    binary i8 vector i8x16_sub;
-    binary i8 vector i8x16_sub_sat_s;
-    binary u8 vector i8x16_sub_sat_u;
-    binary i8 vector i8x16_min_s;
-    binary u8 vector i8x16_min_u;
-    binary i8 vector i8x16_max_s;
-    binary u8 vector i8x16_max_u;
-    binary u8 vector i8x16_avgr_u;
-    unary i8 vector i16x8_extadd_pairwise_i8x16_s;
-    unary u8 vector i16x8_extadd_pairwise_i8x16_u;
-    unary i16 vector i16x8_abs;
-    unary i16 vector i16x8_neg;
-    binary i16 vector i16x8_q15mulr_sat_s;
-    unary i16 vector i16x8_all_true;
-    unary i16 vector i16x8_bitmask;
-    binary i32 vector i16x8_narrow_i32x4_s;
-    binary i32 vector i16x8_narrow_i32x4_u;
-    unary i8 vector i16x8_extend_low_i8x16_s;
-    unary i8 vector i16x8_extend_high_i8x16_s;
-    unary u8 vector i16x8_extend_low_i8x16_u;
-    unary u8 vector i16x8_extend_high_i8x16_u;
-    binary i16 vector i16x8_shl;
-    binary i16 vector i16x8_shr_s;
-    binary u16 vector i16x8_shr_u;
-    binary i16 vector i16x8_add;
-    binary i16 vector i16x8_add_sat_s;
-    binary u16 vector i16x8_add_sat_u;
-    binary i16 vector i16x8_sub;
-    binary i16 vector i16x8_sub_sat_s;
-    binary u16 vector i16x8_sub_sat_u;
-    binary i16 vector i16x8_mul;
-    binary i16 vector i16x8_min_s;
-    binary u16 vector i16x8_min_u;
-    binary i16 vector i16x8_max_s;
-    binary u16 vector i16x8_max_u;
-    binary u16 vector i16x8_avgr_u;
-    binary i8 vector i16x8_extmul_low_i8x16_s;
-    binary i8 vector i16x8_extmul_high_i8x16_s;
-    binary u8 vector i16x8_extmul_low_i8x16_u;
-    binary u8 vector i16x8_extmul_high_i8x16_u;
-    unary i16 vector i32x4_extadd_pairwise_i16x8_s;
-    unary u16 vector i32x4_extadd_pairwise_i16x8_u;
-    unary i32 vector i32x4_abs;
-    unary i32 vector i32x4_neg;
-    unary i32 vector i32x4_all_true;
-    unary i32 vector i32x4_bitmask;
-    unary i16 vector i32x4_extend_low_i16x8_s;
-    unary i16 vector i32x4_extend_high_i16x8_s;
-    unary u16 vector i32x4_extend_low_i16x8_u;
-    unary u16 vector i32x4_extend_high_i16x8_u;
-    binary i32 vector i32x4_shl;
-    binary i32 vector i32x4_shr_s;
-    binary u32 vector i32x4_shr_u;
-    binary i32 vector i32x4_add;
-    binary i32 vector i32x4_sub;
-    binary i32 vector i32x4_mul;
-    binary i32 vector i32x4_min_s;
-    binary u32 vector i32x4_min_u;
-    binary i32 vector i32x4_max_s;
-    binary u32 vector i32x4_max_u;
-    binary i16 vector i32x4_dot_i16x8_s;
-    binary i16 vector i32x4_extmul_low_i16x8_s;
-    binary i16 vector i32x4_extmul_high_i16x8_s;
-    binary u16 vector i32x4_extmul_low_i16x8_u;
-    binary u16 vector i32x4_extmul_high_i16x8_u;
-    unary i64 vector i64x2_abs;
-    unary i64 vector i64x2_neg;
-    unary i64 vector i64x2_all_true;
-    unary i64 vector i64x2_bitmask;
-    unary i32 vector i64x2_extend_low_i32x4_s;
-    unary i32 vector i64x2_extend_high_i32x4_s;
-    unary u32 vector i64x2_extend_low_i32x4_u;
-    unary u32 vector i64x2_extend_high_i32x4_u;
-    binary i64 vector i64x2_shl;
-    binary i64 vector i64x2_shr_s;
-    binary u64 vector i64x2_shr_u;
-    binary i64 vector i64x2_add;
-    binary i64 vector i64x2_sub;
-    binary i64 vector i64x2_mul;
-    binary i32 vector i64x2_extmul_low_i32x4_s;
-    binary i32 vector i64x2_extmul_high_i32x4_s;
-    binary u32 vector i64x2_extmul_low_i32x4_u;
-    binary u32 vector i64x2_extmul_high_i32x4_u;
-    unary f32 vector f32x4_ceil;
-    unary f32 vector f32x4_floor;
-    unary f32 vector f32x4_trunc;
-    unary f32 vector f32x4_nearest;
-    unary f32 vector f32x4_abs;
-    unary f32 vector f32x4_neg;
-    unary f32 vector f32x4_sqrt;
-    binary f32 vector f32x4_add;
-    binary f32 vector f32x4_sub;
-    binary f32 vector f32x4_mul;
-    binary f32 vector f32x4_div;
-    binary f32 vector f32x4_min;
-    binary f32 vector f32x4_max;
-    binary f32 vector f32x4_pmin;
-    binary f32 vector f32x4_pmax;
-    unary f64 vector f64x2_ceil;
-    unary f64 vector f64x2_floor;
-    unary f64 vector f64x2_trunc;
-    unary f64 vector f64x2_nearest;
-    unary f64 vector f64x2_abs;
-    unary f64 vector f64x2_neg;
-    unary f64 vector f64x2_sqrt;
-    binary f64 vector f64x2_add;
-    binary f64 vector f64x2_sub;
-    binary f64 vector f64x2_mul;
-    binary f64 vector f64x2_div;
-    binary f64 vector f64x2_min;
-    binary f64 vector f64x2_max;
-    binary f64 vector f64x2_pmin;
-    binary f64 vector f64x2_pmax;
-    unary f32 vector i32x4_trunc_sat_f32x4_s;
-    unary f32 vector i32x4_trunc_sat_f32x4_u;
-    unary i32 vector f32x4_convert_i32x4_s;
-    unary u32 vector f32x4_convert_i32x4_u;
-    unary f64 vector i32x4_trunc_sat_f64x2_s_zero;
-    unary f64 vector i32x4_trunc_sat_f64x2_u_zero;
-    unary i32 vector f64x2_convert_low_i32x4_s;
-    unary u32 vector f64x2_convert_low_i32x4_u;
-    unary f64 vector f32x4_demote_f64x2_zero;
-    unary f32 vector f64x2_promote_low_f32x4;
+    shuffle i8 vector i8x16_shuffle
+        <vector::I8x16 as vector::Shuffle<{ vector::Name::I8x16Shuffle }>>::shuffle;
+    binary i8 vector i8x16_swizzle
+        <vector::I8x16 as vector::Swizzle<{ vector::Name::I8x16Swizzle }>>::swizzle;
+    unary i8 vector i8x16_splat
+        <i8 as vector::Splat<{ vector::Name::I8x16Splat }>>::splat;
+    unary i16 vector i16x8_splat
+        <i16 as vector::Splat<{ vector::Name::I16x8Splat }>>::splat;
+    unary i32 vector i32x4_splat
+        <i32 as vector::Splat<{ vector::Name::I32x4Splat }>>::splat;
+    unary i64 vector i64x2_splat
+        <i64 as vector::Splat<{ vector::Name::I64x2Splat }>>::splat;
+    unary f32 vector f32x4_splat
+        <f32 as vector::Splat<{ vector::Name::F32x4Splat }>>::splat;
+    unary f64 vector f64x2_splat
+        <f64 as vector::Splat<{ vector::Name::F64x2Splat }>>::splat;
+    extract i8 vector i8x16_extract_lane_s
+        <vector::I8x16 as vector::Extract<{ vector::Name::I8x16ExtractLaneS }>>::extract;
+    extract u8 vector i8x16_extract_lane_u
+        <vector::U8x16 as vector::Extract<{ vector::Name::I8x16ExtractLaneU }>>::extract;
+    extract i16 vector i16x8_extract_lane_s
+        <vector::I16x8 as vector::Extract<{ vector::Name::I16x8ExtractLaneS }>>::extract;
+    extract u16 vector i16x8_extract_lane_u
+        <vector::U16x8 as vector::Extract<{ vector::Name::I16x8ExtractLaneU }>>::extract;
+    extract i32 vector i32x4_extract_lane
+        <vector::I32x4 as vector::Extract<{ vector::Name::I32x4ExtractLane }>>::extract;
+    extract i64 vector i64x2_extract_lane
+        <vector::I64x2 as vector::Extract<{ vector::Name::I64x2ExtractLane }>>::extract;
+    extract f32 vector f32x4_extract_lane
+        <vector::F32x4 as vector::Extract<{ vector::Name::F32x4ExtractLane }>>::extract;
+    extract f64 vector f64x2_extract_lane
+        <vector::F64x2 as vector::Extract<{ vector::Name::F64x2ExtractLane }>>::extract;
+    replace i8 vector i8x16_replace_lane
+        <vector::I8x16 as vector::Replace<{ vector::Name::I8x16ReplaceLane }>>::replace;
+    replace i16 vector i16x8_replace_lane
+        <vector::I16x8 as vector::Replace<{ vector::Name::I16x8ReplaceLane }>>::replace;
+    replace i32 vector i32x4_replace_lane
+        <vector::I32x4 as vector::Replace<{ vector::Name::I32x4ReplaceLane }>>::replace;
+    replace i64 vector i64x2_replace_lane
+        <vector::I64x2 as vector::Replace<{ vector::Name::I64x2ReplaceLane }>>::replace;
+    replace f32 vector f32x4_replace_lane
+        <vector::F32x4 as vector::Replace<{ vector::Name::F32x4ReplaceLane }>>::replace;
+    replace f64 vector f64x2_replace_lane
+        <vector::F64x2 as vector::Replace<{ vector::Name::F64x2ReplaceLane }>>::replace;
+    binary i8 vector i8x16_eq
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16Eq }>>::compare;
+    binary i8 vector i8x16_ne
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16Ne }>>::compare;
+    binary i8 vector i8x16_lt_s
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16LtS }>>::compare;
+    binary u8 vector i8x16_lt_u
+        <vector::U8x16 as vector::Compare<{ vector::Name::I8x16LtU }>>::compare;
+    binary i8 vector i8x16_gt_s
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16GtS }>>::compare;
+    binary u8 vector i8x16_gt_u
+        <vector::U8x16 as vector::Compare<{ vector::Name::I8x16GtU }>>::compare;
+    binary i8 vector i8x16_le_s
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16LeS }>>::compare;
+    binary u8 vector i8x16_le_u
+        <vector::U8x16 as vector::Compare<{ vector::Name::I8x16LeU }>>::compare;
+    binary i8 vector i8x16_ge_s
+        <vector::I8x16 as vector::Compare<{ vector::Name::I8x16GeS }>>::compare;
+    binary u8 vector i8x16_ge_u
+        <vector::U8x16 as vector::Compare<{ vector::Name::I8x16GeU }>>::compare;
+    binary i16 vector i16x8_eq
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8Eq }>>::compare;
+    binary i16 vector i16x8_ne
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8Ne }>>::compare;
+    binary i16 vector i16x8_lt_s
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8LtS }>>::compare;
+    binary u16 vector i16x8_lt_u
+        <vector::U16x8 as vector::Compare<{ vector::Name::I16x8LtU }>>::compare;
+    binary i16 vector i16x8_gt_s
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8GtS }>>::compare;
+    binary u16 vector i16x8_gt_u
+        <vector::U16x8 as vector::Compare<{ vector::Name::I16x8GtU }>>::compare;
+    binary i16 vector i16x8_le_s
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8LeS }>>::compare;
+    binary u16 vector i16x8_le_u
+        <vector::U16x8 as vector::Compare<{ vector::Name::I16x8LeU }>>::compare;
+    binary i16 vector i16x8_ge_s
+        <vector::I16x8 as vector::Compare<{ vector::Name::I16x8GeS }>>::compare;
+    binary u16 vector i16x8_ge_u
+        <vector::U16x8 as vector::Compare<{ vector::Name::I16x8GeU }>>::compare;
+    binary i32 vector i32x4_eq
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4Eq }>>::compare;
+    binary i32 vector i32x4_ne
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4Ne }>>::compare;
+    binary i32 vector i32x4_lt_s
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4LtS }>>::compare;
+    binary u32 vector i32x4_lt_u
+        <vector::U32x4 as vector::Compare<{ vector::Name::I32x4LtU }>>::compare;
+    binary i32 vector i32x4_gt_s
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4GtS }>>::compare;
+    binary u32 vector i32x4_gt_u
+        <vector::U32x4 as vector::Compare<{ vector::Name::I32x4GtU }>>::compare;
+    binary i32 vector i32x4_le_s
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4LeS }>>::compare;
+    binary u32 vector i32x4_le_u
+        <vector::U32x4 as vector::Compare<{ vector::Name::I32x4LeU }>>::compare;
+    binary i32 vector i32x4_ge_s
+        <vector::I32x4 as vector::Compare<{ vector::Name::I32x4GeS }>>::compare;
+    binary u32 vector i32x4_ge_u
+        <vector::U32x4 as vector::Compare<{ vector::Name::I32x4GeU }>>::compare;
+    binary i64 vector i64x2_eq
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2Eq }>>::compare;
+    binary i64 vector i64x2_ne
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2Ne }>>::compare;
+    binary i64 vector i64x2_lt_s
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2LtS }>>::compare;
+    binary i64 vector i64x2_gt_s
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2GtS }>>::compare;
+    binary i64 vector i64x2_le_s
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2LeS }>>::compare;
+    binary i64 vector i64x2_ge_s
+        <vector::I64x2 as vector::Compare<{ vector::Name::I64x2GeS }>>::compare;
+    binary f32 vector f32x4_eq
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Eq }>>::compare;
+    binary f32 vector f32x4_ne
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Ne }>>::compare;
+    binary f32 vector f32x4_lt
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Lt }>>::compare;
+    binary f32 vector f32x4_gt
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Gt }>>::compare;
+    binary f32 vector f32x4_le
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Le }>>::compare;
+    binary f32 vector f32x4_ge
+        <vector::F32x4 as vector::Compare<{ vector::Name::F32x4Ge }>>::compare;
+    binary f64 vector f64x2_eq
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Eq }>>::compare;
+    binary f64 vector f64x2_ne
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Ne }>>::compare;
+    binary f64 vector f64x2_lt
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Lt }>>::compare;
+    binary f64 vector f64x2_gt
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Gt }>>::compare;
+    binary f64 vector f64x2_le
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Le }>>::compare;
+    binary f64 vector f64x2_ge
+        <vector::F64x2 as vector::Compare<{ vector::Name::F64x2Ge }>>::compare;
+    unary u64 vector v128_not
+        <vector::U64x2 as vector::Map<{ vector::Name::V128Not }>>::map;
+    binary u64 vector v128_and
+        <vector::U64x2 as vector::Zip<{ vector::Name::V128And }>>::zip;
+    binary u64 vector v128_andnot
+        <vector::U64x2 as vector::Zip<{ vector::Name::V128Andnot }>>::zip;
+    binary u64 vector v128_or
+        <vector::U64x2 as vector::Zip<{ vector::Name::V128Or }>>::zip;
+    binary u64 vector v128_xor
+        <vector::U64x2 as vector::Zip<{ vector::Name::V128Xor }>>::zip;
+    ternary u64 vector v128_bitselect
+        <vector::U64x2 as vector::Blend<{ vector::Name::V128Bitselect }>>::blend;
+    unary u64 vector v128_any_true
+        <vector::U64x2 as vector::AnyTrue<{ vector::Name::V128AnyTrue }>>::any_true;
+    unary i8 vector i8x16_abs
+        <vector::I8x16 as vector::Map<{ vector::Name::I8x16Abs }>>::map;
+    unary i8 vector i8x16_neg
+        <vector::I8x16 as vector::Map<{ vector::Name::I8x16Neg }>>::map;
+    unary u8 vector i8x16_popcnt
+        <vector::U8x16 as vector::Map<{ vector::Name::I8x16Popcnt }>>::map;
+    unary i8 vector i8x16_all_true
+        <vector::I8x16 as vector::AllTrue<{ vector::Name::I8x16AllTrue }>>::all_true;
+    unary i8 vector i8x16_bitmask
+        <vector::I8x16 as vector::Bitmask<{ vector::Name::I8x16Bitmask }>>::bitmask;
+    binary i16 vector i8x16_narrow_i16x8_s
+        <vector::I16x8 as vector::Narrow<{ vector::Name::I8x16NarrowI16x8S }>>::narrow;
+    binary i16 vector i8x16_narrow_i16x8_u
+        <vector::I16x8 as vector::Narrow<{ vector::Name::I8x16NarrowI16x8U }>>::narrow;
+    binary i8 vector i8x16_shl
+        <vector::I8x16 as vector::Shift<{ vector::Name::I8x16Shl }>>::shift;
+    binary i8 vector i8x16_shr_s
+        <vector::I8x16 as vector::Shift<{ vector::Name::I8x16ShrS }>>::shift;
+    binary u8 vector i8x16_shr_u
+        <vector::U8x16 as vector::Shift<{ vector::Name::I8x16ShrU }>>::shift;
+    binary i8 vector i8x16_add
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16Add }>>::zip;
+    binary i8 vector i8x16_add_sat_s
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16AddSatS }>>::zip;
+    binary u8 vector i8x16_add_sat_u
+        <vector::U8x16 as vector::Zip<{ vector::Name::I8x16AddSatU }>>::zip;
+    binary i8 vector i8x16_sub
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16Sub }>>::zip;
+    binary i8 vector i8x16_sub_sat_s
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16SubSatS }>>::zip;
+    binary u8 vector i8x16_sub_sat_u
+        <vector::U8x16 as vector::Zip<{ vector::Name::I8x16SubSatU }>>::zip;
+    binary i8 vector i8x16_min_s
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16MinS }>>::zip;
+    binary u8 vector i8x16_min_u
+        <vector::U8x16 as vector::Zip<{ vector::Name::I8x16MinU }>>::zip;
+    binary i8 vector i8x16_max_s
+        <vector::I8x16 as vector::Zip<{ vector::Name::I8x16MaxS }>>::zip;
+    binary u8 vector i8x16_max_u
+        <vector::U8x16 as vector::Zip<{ vector::Name::I8x16MaxU }>>::zip;
+    binary u8 vector i8x16_avgr_u
+        <vector::U8x16 as vector::Zip<{ vector::Name::I8x16AvgrU }>>::zip;
+    unary i8 vector i16x8_extadd_pairwise_i8x16_s
+        <vector::I8x16 as vector::Extadd<{ vector::Name::I16x8ExtaddPairwiseI8x16S }>>::extadd;
+    unary u8 vector i16x8_extadd_pairwise_i8x16_u
+        <vector::U8x16 as vector::Extadd<{ vector::Name::I16x8ExtaddPairwiseI8x16U }>>::extadd;
+    unary i16 vector i16x8_abs
+        <vector::I16x8 as vector::Map<{ vector::Name::I16x8Abs }>>::map;
+    unary i16 vector i16x8_neg
+        <vector::I16x8 as vector::Map<{ vector::Name::I16x8Neg }>>::map;
+    binary i16 vector i16x8_q15mulr_sat_s
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8Q15mulrSatS }>>::zip;
+    unary i16 vector i16x8_all_true
+        <vector::I16x8 as vector::AllTrue<{ vector::Name::I16x8AllTrue }>>::all_true;
+    unary i16 vector i16x8_bitmask
+        <vector::I16x8 as vector::Bitmask<{ vector::Name::I16x8Bitmask }>>::bitmask;
+    binary i32 vector i16x8_narrow_i32x4_s
+        <vector::I32x4 as vector::Narrow<{ vector::Name::I16x8NarrowI32x4S }>>::narrow;
+    binary i32 vector i16x8_narrow_i32x4_u
+        <vector::I32x4 as vector::Narrow<{ vector::Name::I16x8NarrowI32x4U }>>::narrow;
+    unary i8 vector i16x8_extend_low_i8x16_s
+        <vector::I8x16 as vector::Extend<{ vector::Name::I16x8ExtendLowI8x16S }>>::extend;
+    unary i8 vector i16x8_extend_high_i8x16_s
+        <vector::I8x16 as vector::Extend<{ vector::Name::I16x8ExtendHighI8x16S }>>::extend;
+    unary u8 vector i16x8_extend_low_i8x16_u
+        <vector::U8x16 as vector::Extend<{ vector::Name::I16x8ExtendLowI8x16U }>>::extend;
+    unary u8 vector i16x8_extend_high_i8x16_u
+        <vector::U8x16 as vector::Extend<{ vector::Name::I16x8ExtendHighI8x16U }>>::extend;
+    binary i16 vector i16x8_shl
+        <vector::I16x8 as vector::Shift<{ vector::Name::I16x8Shl }>>::shift;
+    binary i16 vector i16x8_shr_s
+        <vector::I16x8 as vector::Shift<{ vector::Name::I16x8ShrS }>>::shift;
+    binary u16 vector i16x8_shr_u
+        <vector::U16x8 as vector::Shift<{ vector::Name::I16x8ShrU }>>::shift;
+    binary i16 vector i16x8_add
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8Add }>>::zip;
+    binary i16 vector i16x8_add_sat_s
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8AddSatS }>>::zip;
+    binary u16 vector i16x8_add_sat_u
+        <vector::U16x8 as vector::Zip<{ vector::Name::I16x8AddSatU }>>::zip;
+    binary i16 vector i16x8_sub
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8Sub }>>::zip;
+    binary i16 vector i16x8_sub_sat_s
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8SubSatS }>>::zip;
+    binary u16 vector i16x8_sub_sat_u
+        <vector::U16x8 as vector::Zip<{ vector::Name::I16x8SubSatU }>>::zip;
+    binary i16 vector i16x8_mul
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8Mul }>>::zip;
+    binary i16 vector i16x8_min_s
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8MinS }>>::zip;
+    binary u16 vector i16x8_min_u
+        <vector::U16x8 as vector::Zip<{ vector::Name::I16x8MinU }>>::zip;
+    binary i16 vector i16x8_max_s
+        <vector::I16x8 as vector::Zip<{ vector::Name::I16x8MaxS }>>::zip;
+    binary u16 vector i16x8_max_u
+        <vector::U16x8 as vector::Zip<{ vector::Name::I16x8MaxU }>>::zip;
+    binary u16 vector i16x8_avgr_u
+        <vector::U16x8 as vector::Zip<{ vector::Name::I16x8AvgrU }>>::zip;
+    binary i8 vector i16x8_extmul_low_i8x16_s
+        <vector::I8x16 as vector::Extmul<{ vector::Name::I16x8ExtmulLowI8x16S }>>::extmul;
+    binary i8 vector i16x8_extmul_high_i8x16_s
+        <vector::I8x16 as vector::Extmul<{ vector::Name::I16x8ExtmulHighI8x16S }>>::extmul;
+    binary u8 vector i16x8_extmul_low_i8x16_u
+        <vector::U8x16 as vector::Extmul<{ vector::Name::I16x8ExtmulLowI8x16U }>>::extmul;
+    binary u8 vector i16x8_extmul_high_i8x16_u
+        <vector::U8x16 as vector::Extmul<{ vector::Name::I16x8ExtmulHighI8x16U }>>::extmul;
+    unary i16 vector i32x4_extadd_pairwise_i16x8_s
+        <vector::I16x8 as vector::Extadd<{ vector::Name::I32x4ExtaddPairwiseI16x8S }>>::extadd;
+    unary u16 vector i32x4_extadd_pairwise_i16x8_u
+        <vector::U16x8 as vector::Extadd<{ vector::Name::I32x4ExtaddPairwiseI16x8U }>>::extadd;
+    unary i32 vector i32x4_abs
+        <vector::I32x4 as vector::Map<{ vector::Name::I32x4Abs }>>::map;
+    unary i32 vector i32x4_neg
+        <vector::I32x4 as vector::Map<{ vector::Name::I32x4Neg }>>::map;
+    unary i32 vector i32x4_all_true
+        <vector::I32x4 as vector::AllTrue<{ vector::Name::I32x4AllTrue }>>::all_true;
+    unary i32 vector i32x4_bitmask
+        <vector::I32x4 as vector::Bitmask<{ vector::Name::I32x4Bitmask }>>::bitmask;
+    unary i16 vector i32x4_extend_low_i16x8_s
+        <vector::I16x8 as vector::Extend<{ vector::Name::I32x4ExtendLowI16x8S }>>::extend;
+    unary i16 vector i32x4_extend_high_i16x8_s
+        <vector::I16x8 as vector::Extend<{ vector::Name::I32x4ExtendHighI16x8S }>>::extend;
+    unary u16 vector i32x4_extend_low_i16x8_u
+        <vector::U16x8 as vector::Extend<{ vector::Name::I32x4ExtendLowI16x8U }>>::extend;
+    unary u16 vector i32x4_extend_high_i16x8_u
+        <vector::U16x8 as vector::Extend<{ vector::Name::I32x4ExtendHighI16x8U }>>::extend;
+    binary i32 vector i32x4_shl
+        <vector::I32x4 as vector::Shift<{ vector::Name::I32x4Shl }>>::shift;
+    binary i32 vector i32x4_shr_s
+        <vector::I32x4 as vector::Shift<{ vector::Name::I32x4ShrS }>>::shift;
+    binary u32 vector i32x4_shr_u
+        <vector::U32x4 as vector::Shift<{ vector::Name::I32x4ShrU }>>::shift;
+    binary i32 vector i32x4_add
+        <vector::I32x4 as vector::Zip<{ vector::Name::I32x4Add }>>::zip;
+    binary i32 vector i32x4_sub
+        <vector::I32x4 as vector::Zip<{ vector::Name::I32x4Sub }>>::zip;
+    binary i32 vector i32x4_mul
+        <vector::I32x4 as vector::Zip<{ vector::Name::I32x4Mul }>>::zip;
+    binary i32 vector i32x4_min_s
+        <vector::I32x4 as vector::Zip<{ vector::Name::I32x4MinS }>>::zip;
+    binary u32 vector i32x4_min_u
+        <vector::U32x4 as vector::Zip<{ vector::Name::I32x4MinU }>>::zip;
+    binary i32 vector i32x4_max_s
+        <vector::I32x4 as vector::Zip<{ vector::Name::I32x4MaxS }>>::zip;
+    binary u32 vector i32x4_max_u
+        <vector::U32x4 as vector::Zip<{ vector::Name::I32x4MaxU }>>::zip;
+    binary i16 vector i32x4_dot_i16x8_s
+        <vector::I16x8 as vector::Dot<{ vector::Name::I32x4DotI16x8S }>>::dot;
+    binary i16 vector i32x4_extmul_low_i16x8_s
+        <vector::I16x8 as vector::Extmul<{ vector::Name::I32x4ExtmulLowI16x8S }>>::extmul;
+    binary i16 vector i32x4_extmul_high_i16x8_s
+        <vector::I16x8 as vector::Extmul<{ vector::Name::I32x4ExtmulHighI16x8S }>>::extmul;
+    binary u16 vector i32x4_extmul_low_i16x8_u
+        <vector::U16x8 as vector::Extmul<{ vector::Name::I32x4ExtmulLowI16x8U }>>::extmul;
+    binary u16 vector i32x4_extmul_high_i16x8_u
+        <vector::U16x8 as vector::Extmul<{ vector::Name::I32x4ExtmulHighI16x8U }>>::extmul;
+    unary i64 vector i64x2_abs
+        <vector::I64x2 as vector::Map<{ vector::Name::I64x2Abs }>>::map;
+    unary i64 vector i64x2_neg
+        <vector::I64x2 as vector::Map<{ vector::Name::I64x2Neg }>>::map;
+    unary i64 vector i64x2_all_true
+        <vector::I64x2 as vector::AllTrue<{ vector::Name::I64x2AllTrue }>>::all_true;
+    unary i64 vector i64x2_bitmask
+        <vector::I64x2 as vector::Bitmask<{ vector::Name::I64x2Bitmask }>>::bitmask;
+    unary i32 vector i64x2_extend_low_i32x4_s
+        <vector::I32x4 as vector::Extend<{ vector::Name::I64x2ExtendLowI32x4S }>>::extend;
+    unary i32 vector i64x2_extend_high_i32x4_s
+        <vector::I32x4 as vector::Extend<{ vector::Name::I64x2ExtendHighI32x4S }>>::extend;
+    unary u32 vector i64x2_extend_low_i32x4_u
+        <vector::U32x4 as vector::Extend<{ vector::Name::I64x2ExtendLowI32x4U }>>::extend;
+    unary u32 vector i64x2_extend_high_i32x4_u
+        <vector::U32x4 as vector::Extend<{ vector::Name::I64x2ExtendHighI32x4U }>>::extend;
+    binary i64 vector i64x2_shl
+        <vector::I64x2 as vector::Shift<{ vector::Name::I64x2Shl }>>::shift;
+    binary i64 vector i64x2_shr_s
+        <vector::I64x2 as vector::Shift<{ vector::Name::I64x2ShrS }>>::shift;
+    binary u64 vector i64x2_shr_u
+        <vector::U64x2 as vector::Shift<{ vector::Name::I64x2ShrU }>>::shift;
+    binary i64 vector i64x2_add
+        <vector::I64x2 as vector::Zip<{ vector::Name::I64x2Add }>>::zip;
+    binary i64 vector i64x2_sub
+        <vector::I64x2 as vector::Zip<{ vector::Name::I64x2Sub }>>::zip;
+    binary i64 vector i64x2_mul
+        <vector::I64x2 as vector::Zip<{ vector::Name::I64x2Mul }>>::zip;
+    binary i32 vector i64x2_extmul_low_i32x4_s
+        <vector::I32x4 as vector::Extmul<{ vector::Name::I64x2ExtmulLowI32x4S }>>::extmul;
+    binary i32 vector i64x2_extmul_high_i32x4_s
+        <vector::I32x4 as vector::Extmul<{ vector::Name::I64x2ExtmulHighI32x4S }>>::extmul;
+    binary u32 vector i64x2_extmul_low_i32x4_u
+        <vector::U32x4 as vector::Extmul<{ vector::Name::I64x2ExtmulLowI32x4U }>>::extmul;
+    binary u32 vector i64x2_extmul_high_i32x4_u
+        <vector::U32x4 as vector::Extmul<{ vector::Name::I64x2ExtmulHighI32x4U }>>::extmul;
+    unary f32 vector f32x4_ceil
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Ceil }>>::map;
+    unary f32 vector f32x4_floor
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Floor }>>::map;
+    unary f32 vector f32x4_trunc
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Trunc }>>::map;
+    unary f32 vector f32x4_nearest
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Nearest }>>::map;
+    unary f32 vector f32x4_abs
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Abs }>>::map;
+    unary f32 vector f32x4_neg
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Neg }>>::map;
+    unary f32 vector f32x4_sqrt
+        <vector::F32x4 as vector::Map<{ vector::Name::F32x4Sqrt }>>::map;
+    binary f32 vector f32x4_add
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Add }>>::zip;
+    binary f32 vector f32x4_sub
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Sub }>>::zip;
+    binary f32 vector f32x4_mul
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Mul }>>::zip;
+    binary f32 vector f32x4_div
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Div }>>::zip;
+    binary f32 vector f32x4_min
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Min }>>::zip;
+    binary f32 vector f32x4_max
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Max }>>::zip;
+    binary f32 vector f32x4_pmin
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Pmin }>>::zip;
+    binary f32 vector f32x4_pmax
+        <vector::F32x4 as vector::Zip<{ vector::Name::F32x4Pmax }>>::zip;
+    unary f64 vector f64x2_ceil
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Ceil }>>::map;
+    unary f64 vector f64x2_floor
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Floor }>>::map;
+    unary f64 vector f64x2_trunc
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Trunc }>>::map;
+    unary f64 vector f64x2_nearest
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Nearest }>>::map;
+    unary f64 vector f64x2_abs
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Abs }>>::map;
+    unary f64 vector f64x2_neg
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Neg }>>::map;
+    unary f64 vector f64x2_sqrt
+        <vector::F64x2 as vector::Map<{ vector::Name::F64x2Sqrt }>>::map;
+    binary f64 vector f64x2_add
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Add }>>::zip;
+    binary f64 vector f64x2_sub
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Sub }>>::zip;
+    binary f64 vector f64x2_mul
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Mul }>>::zip;
+    binary f64 vector f64x2_div
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Div }>>::zip;
+    binary f64 vector f64x2_min
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Min }>>::zip;
+    binary f64 vector f64x2_max
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Max }>>::zip;
+    binary f64 vector f64x2_pmin
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Pmin }>>::zip;
+    binary f64 vector f64x2_pmax
+        <vector::F64x2 as vector::Zip<{ vector::Name::F64x2Pmax }>>::zip;
+    unary f32 vector i32x4_trunc_sat_f32x4_s
+        <vector::F32x4 as vector::Map<{ vector::Name::I32x4TruncSatF32x4S }>>::map;
+    unary f32 vector i32x4_trunc_sat_f32x4_u
+        <vector::F32x4 as vector::Map<{ vector::Name::I32x4TruncSatF32x4U }>>::map;
+    unary i32 vector f32x4_convert_i32x4_s
+        <vector::I32x4 as vector::Map<{ vector::Name::F32x4ConvertI32x4S }>>::map;
+    unary u32 vector f32x4_convert_i32x4_u
+        <vector::U32x4 as vector::Map<{ vector::Name::F32x4ConvertI32x4U }>>::map;
+    unary f64 vector i32x4_trunc_sat_f64x2_s_zero
+        <vector::F64x2 as vector::Zero<{ vector::Name::I32x4TruncSatF64x2SZero }>>::zero;
+    unary f64 vector i32x4_trunc_sat_f64x2_u_zero
+        <vector::F64x2 as vector::Zero<{ vector::Name::I32x4TruncSatF64x2UZero }>>::zero;
+    unary i32 vector f64x2_convert_low_i32x4_s
+        <vector::I32x4 as vector::Extend<{ vector::Name::F64x2ConvertLowI32x4S }>>::extend;
+    unary u32 vector f64x2_convert_low_i32x4_u
+        <vector::U32x4 as vector::Extend<{ vector::Name::F64x2ConvertLowI32x4U }>>::extend;
+    unary f64 vector f32x4_demote_f64x2_zero
+        <vector::F64x2 as vector::Zero<{ vector::Name::F32x4DemoteF64x2Zero }>>::zero;
+    unary f32 vector f64x2_promote_low_f32x4
+        <vector::F32x4 as vector::Extend<{ vector::Name::F64x2PromoteLowF32x4 }>>::extend;
 }

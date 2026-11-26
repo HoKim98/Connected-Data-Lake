@@ -7,6 +7,7 @@ use ::alloc::{collections::BTreeMap, vec::Vec};
 
 use ::polytime_core::{
     Result,
+    consts::PAGE,
     ir::{
         Access, Binary, Compare, Convert, Instruction, Program, Register, Type,
         Unary, Value,
@@ -19,13 +20,22 @@ use ::wasm_direct_core::{
 
 use crate::{Lowered, consts::DEPTH, extension::Engine};
 
-/// One run over the stages of the machine.
+/// The run of a record on the card where its stage text holds commands, over
+/// the bits of its arguments and linear memory, which answers the bits of
+/// each result the card wrote where the record ran there.
+type Stage<'a> =
+    dyn FnMut(u32, &[u64], &mut [u8]) -> Result<Option<Vec<u64>>> + 'a;
+
+/// One run over the stages of the machine: `stage` runs a record on the card
+/// where its stage text holds commands and answers the bits of its results
+/// where it ran there.
 pub(crate) struct Run<'a> {
     pub(crate) laid: &'a BTreeMap<u32, Lowered>,
     pub(crate) program: &'a Program,
     pub(crate) memory: &'a mut [u8],
     pub(crate) globals: &'a mut [Value],
     pub(crate) depth: u32,
+    pub(crate) stage: &'a mut Stage<'a>,
 }
 
 impl Run<'_> {
@@ -50,6 +60,10 @@ impl Run<'_> {
         let Some(source) = program.records.get(record.to_usize()) else {
             return outside();
         };
+        if let Some(answers) = (self.stage)(record, arguments, self.memory)? {
+            self.depth -= 1;
+            return Ok(answers);
+        }
         if let Some(Engine {
             function,
             parameters,
@@ -175,6 +189,14 @@ impl Run<'_> {
                     let ty = self.global(global)?.ty();
                     let at = global.to_usize();
                     self.globals[at] = self::value(ty, get(&from));
+                }
+                Instruction::MemorySize { to } => {
+                    let pages = self.memory.len() as u64 / PAGE;
+                    self::put(&mut regs, to, pages);
+                }
+                // linear memory of the card keeps its size
+                Instruction::MemoryGrow { to, .. } => {
+                    self::put(&mut regs, to, u64::MAX);
                 }
                 Instruction::MemoryCopy { to, from, length } => {
                     self.copy(get(&to), get(&from), get(&length))?;

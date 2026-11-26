@@ -1,9 +1,6 @@
 //! Named dense initializers from an ONNX ModelProto; the graph stays idle.
 
-use wasm_direct_core::math::{
-    consts::{ONE, ZERO},
-    weights::Dtype,
-};
+use wasm_direct_core::math::dense::consts::Code;
 
 use crate::{
     consts::*,
@@ -39,7 +36,7 @@ impl<'a> Onnx<'a> {
     pub fn tensor<const RANK: usize>(
         &self,
         name: &str,
-    ) -> Option<Payload<'a, RANK, Dtype>> {
+    ) -> Option<Payload<'a, RANK, Code>> {
         self.tensor_with(name, |_| None)
     }
 
@@ -51,7 +48,7 @@ impl<'a> Onnx<'a> {
         &self,
         name: &str,
         mut read: impl FnMut(&str) -> Option<&'a [u8]>,
-    ) -> Option<Payload<'a, RANK, Dtype>> {
+    ) -> Option<Payload<'a, RANK, Code>> {
         let mut fields = Cursor::new(self.graph);
         let mut found = None;
         while let Some((field, value)) = fields.next()? {
@@ -86,7 +83,7 @@ fn tensor_name(bytes: &[u8]) -> Option<&str> {
 fn tensor<'a, const RANK: usize>(
     bytes: &'a [u8],
     read: impl FnMut(&str) -> Option<&'a [u8]>,
-) -> Option<Payload<'a, RANK, Dtype>> {
+) -> Option<Payload<'a, RANK, Code>> {
     let mut fields = Cursor::new(bytes);
     let mut dimensions = [ZERO; RANK];
     let mut rank = ZERO;
@@ -117,9 +114,9 @@ fn tensor<'a, const RANK: usize>(
             ONNX_TENSOR_DTYPE => once(
                 &mut dtype,
                 match value.integer()? {
-                    ONNX_DTYPE_F32 => Dtype::F32,
-                    ONNX_DTYPE_F16 => Dtype::F16,
-                    ONNX_DTYPE_BF16 => Dtype::BF16,
+                    ONNX_DTYPE_F32 => Code::F32,
+                    ONNX_DTYPE_F16 => Code::F16,
+                    ONNX_DTYPE_BF16 => Code::Bf16,
                     _ => return None,
                 },
             )?,

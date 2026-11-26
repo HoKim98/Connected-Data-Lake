@@ -133,8 +133,38 @@ pub(super) const WORKING: &str = "/";
 
 cfg_select! {
     target_os = "linux" => {
+        /// The assignment of the Xauthority file of the screen in the
+        /// environment of a capture pipeline.
+        pub(super) const AUTHORITY_SET: &str = "XAUTHORITY=";
+
+        /// The argument of an X server ahead of its Xauthority file.
+        pub(super) const AUTH: &str = "-auth";
+
+        /// The file of procfs with the arguments of a process, each ended
+        /// by a zero byte.
+        pub(super) const COMMAND_LINE: &str = "cmdline";
+
+        /// The assignment of the X display of the screen in the
+        /// environment of a capture pipeline.
+        pub(super) const DISPLAY_SET: &str = "DISPLAY=";
+
+        /// The head of the name of an X display among the arguments of its
+        /// server.
+        pub(super) const DISPLAY_HEAD: char = ':';
+
+        /// The program that starts a capture pipeline in the environment of
+        /// the X display of the screen.
+        pub(super) const LAUNCH: &str = "/usr/bin/env";
+
+        /// The bytes one eDMA read of a file of procfs takes, which answers
+        /// a statx size of zero.
+        pub(super) const PAGE: u64 = 1 << 12;
+
+        /// The processes of the machine in procfs.
+        pub(super) const PROCESSES: &str = "/proc";
+
         /// The program of a capture pipeline.
-        pub(super) const LAUNCH: &str = "/usr/bin/gst-launch-1.0";
+        pub(super) const PROGRAM: &str = "/usr/bin/gst-launch-1.0";
 
         /// The source of a capture pipeline: the screen of the X display
         /// of the environment, every frame read whole.

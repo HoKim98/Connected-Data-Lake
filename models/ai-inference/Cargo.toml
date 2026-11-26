@@ -16,6 +16,9 @@ default = []
 
 [dependencies]
 dynmodel = { workspace = true }
+# `alloc` holds the dense layer instructions and the owned tensors behind
+# `Layers` and `Tensor` of `wasm_direct_core::math::dense`.
+polyasm-plugin-dense = { workspace = true, features = ["alloc"] }
 regex = { workspace = true, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }

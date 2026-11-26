@@ -1626,6 +1626,7 @@ mod cases {
             let user = User {
                 email: None,
                 issuer: String::from(ISSUER),
+                key: None,
                 name: None,
                 sub: format!("vpn-case-{key}-{run:016x}"),
                 username: None,

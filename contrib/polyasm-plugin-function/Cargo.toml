@@ -17,4 +17,3 @@ version = { workspace = true }
 workspace = true
 
 [dependencies]
-polyasm-plugin-math = { workspace = true }

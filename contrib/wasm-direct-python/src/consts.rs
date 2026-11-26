@@ -60,12 +60,27 @@ pub(crate) mod request {
     pub(crate) const ROOT: &str = "root";
 }
 
-/// The descriptors of the standard streams, which the eDMA pipes serve.
-pub(crate) mod stdio {
+/// The standard streams, which the eDMA pipes serve.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stdio {
     /// Standard input.
-    pub(crate) const STDIN: i32 = 0;
+    Input,
     /// Standard output.
-    pub(crate) const STDOUT: i32 = 1;
+    Output,
     /// Standard error.
-    pub(crate) const STDERR: i32 = 2;
+    Error,
+}
+
+impl Stdio {
+    /// Every standard stream.
+    pub(crate) const ALL: [Self; 3] = [Self::Input, Self::Output, Self::Error];
+
+    /// The descriptor the stream holds.
+    pub(crate) const fn descriptor(self) -> i32 {
+        match self {
+            Self::Input => 0,
+            Self::Output => 1,
+            Self::Error => 2,
+        }
+    }
 }

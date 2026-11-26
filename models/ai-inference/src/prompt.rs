@@ -5,9 +5,11 @@
 //! Decode borrowed JSON messages into caller-owned UTF-8 prompt storage.
 
 use dynmodel::chat::{Message, Part, Qwen3, Role as ModelRole};
-use wasm_direct_core::math::consts::ZERO;
 
-use crate::request::{Chat, Role};
+use crate::{
+    consts::ZERO,
+    request::{Chat, Role},
+};
 
 /// The model role of a request role; the developer role takes an explicit
 /// application mapping.

@@ -3,8 +3,8 @@
 //! The driver has two halves that two compilers build. `cargo` builds
 //! `guest/src/*.rs` for `x86_64-unknown-none` as a freestanding archive, and
 //! the Ubuntu rustc that built the kernel builds `guest/src/kmod/*.rs` against
-//! the kernel module tree. This runner drives both halves and the guest that loads the
-//! result.
+//! the kernel module tree. This runner drives both halves and the guest that
+//! loads the result.
 //!
 //! Every artifact this runner writes lands under `--work-dir`, outside the
 //! source tree, including the kbuild `Makefile` and the module sources kbuild

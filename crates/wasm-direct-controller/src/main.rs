@@ -237,12 +237,6 @@ async fn controller(
                     (stop, spawn_local(tray.run(root.sender())))
                 })
             }
-            all(feature = "tray", windows) => {
-                Tray::open(&switches, tx.detach()).await?.map(|tray| {
-                    let stop = tray.stop();
-                    (stop, spawn_local(tray.run(root.sender())))
-                })
-            }
             _ => {
                 None::<(
                     ::core::future::Ready<Result<()>>,
@@ -250,6 +244,14 @@ async fn controller(
                 )>
             }
         };
+        // The tray of Windows hands each change of the devices to the
+        // workspace owner, so it runs once the workspace stands.
+        cfg_select! {
+            all(feature = "tray", windows) => {
+                let tray = Tray::open(&switches, tx.detach()).await?;
+            }
+            _ => {}
+        }
         let outcome = async {
             cfg_select! {
                 feature = "http" => {
@@ -589,6 +591,29 @@ async fn controller(
                         }
                         _ => {}
                     }
+                    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한
+                    // UX 가 없어야 한다."
+                    cfg_select! {
+                        all(feature = "tray", windows) => {
+                            let changed = cfg_select! {
+                                feature = "workspace" => {
+                                    workspace.as_ref().map(Workspace::drives)
+                                }
+                                _ => {
+                                    None::<
+                                        fn()
+                                            -> ::core::future::Ready<Result<()>>,
+                                    >
+                                }
+                            };
+                            let notified = tray.map(|tray| {
+                                let stop = tray.stop();
+                                let run = tray.run(root.sender(), changed);
+                                (stop, spawn_local(run))
+                            });
+                        }
+                        _ => {}
+                    }
                     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고,
                     // 모두 즉각 반응하고"
                     // The VPN and desktop owners hand each change of their
@@ -792,7 +817,13 @@ async fn controller(
                             let ended = ended.and(end(shared).await);
                             let ended = ended.and(end(updated).await);
                             let ended = ended.and(end(shown).await);
-                            ended.and(end(tunneled).await)
+                            let ended = ended.and(end(tunneled).await);
+                            cfg_select! {
+                                all(feature = "tray", windows) => {
+                                    ended.and(end(notified).await)
+                                }
+                                _ => ended,
+                            }
                         };
                         let drives = OptionFuture::from(drives);
                         let (ended, drives) = join(ended, drives).await;

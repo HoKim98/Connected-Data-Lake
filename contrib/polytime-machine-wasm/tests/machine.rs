@@ -1,6 +1,6 @@
-use ::polyasm_plugin_matrix::{
-    __axpy_f32, __dot_i32, __gemm_f32, __sum_i32, Shape,
-};
+use ::polyasm_plugin_math::Tolerance;
+use ::polyasm_plugin_matrix::{Axpy, Dot, Shape, Sum};
+use ::polyasm_plugin_tensor::Gemm;
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_backend_interpret::InterpretBackend;
 use ::polytime_backend_jit::JitBackend;
@@ -1061,19 +1061,35 @@ fn test_machine_matrix() {
     let address = |index| self::register(index, Type::I32);
     let alpha = std::iter::once(self::register(0, Type::F32));
     let functions = [
-        ("dot_i32", (0..4).map(address).collect(), vec![Type::I32]),
         (
+            "matrix",
+            "dot_i32",
+            (0..4).map(address).collect(),
+            vec![Type::I32],
+        ),
+        (
+            "matrix",
             "axpy_f32",
             alpha.chain((1..5).map(address)).collect(),
             vec![],
         ),
-        ("gemm_f32", (0..7).map(address).collect(), vec![]),
-        ("sum_i32", (0..2).map(address).collect(), vec![Type::I32]),
+        (
+            "tensor",
+            "gemm_f32_exact",
+            (0..7).map(address).collect(),
+            vec![],
+        ),
+        (
+            "matrix",
+            "sum_i32",
+            (0..2).map(address).collect(),
+            vec![Type::I32],
+        ),
     ];
-    let records = functions.map(|(name, parameters, results)| {
+    let records = functions.map(|(namespace, name, parameters, results)| {
         let mut record =
             self::record(parameters, results, vec![Instruction::Trap]);
-        record.extension = Some(identity("matrix", name));
+        record.extension = Some(identity(namespace, name));
         record
     });
     let mut program = self::program(records.into());
@@ -1086,20 +1102,27 @@ fn test_machine_matrix() {
     let mut dot = [Value::I32(0)];
     let arguments = [320, 4, 320, 3].map(Value::I32);
     machine.enter(0, &arguments, &mut dot).unwrap();
-    let expected = __dot_i32(&integers, &integers[..3]).cast_unsigned();
+    let expected =
+        <i32 as Dot<{ Tolerance::Exact }>>::dot(&integers, &integers[..3])
+            .cast_unsigned();
     assert_eq!(dot, [Value::I32(expected)]);
     let mut sum = [Value::I32(0)];
     machine
         .enter(3, &[320, 4].map(Value::I32), &mut sum)
         .unwrap();
-    assert_eq!(sum, [Value::I32(__sum_i32(&integers).cast_unsigned())]);
+    assert_eq!(
+        sum,
+        [Value::I32(
+            <i32 as Sum<{ Tolerance::Exact }>>::sum(&integers).cast_unsigned()
+        )]
+    );
     let alpha = Value::F32(2.5_f32.to_bits());
     let arguments = [alpha, Value::I32(64), Value::I32(6)];
     let arguments =
         [&arguments[..], &[Value::I32(128), Value::I32(7)]].concat();
     machine.enter(1, &arguments, &mut []).unwrap();
     let mut y = b.clone();
-    __axpy_f32(2.5, &a, &mut y[..7]);
+    <f32 as Axpy>::axpy(2.5, &a, &mut y[..7]);
     assert_eq!(machine.memory()[128..188], words(&y));
     let arguments = [0, 64, 6, 128, 15, 256, 10].map(Value::I32);
     machine.enter(2, &arguments, &mut []).unwrap();
@@ -1110,7 +1133,7 @@ fn test_machine_matrix() {
         depth: 3,
         strides: [3, 5, 5],
     };
-    __gemm_f32(shape, &a, &y, &mut c);
+    <f32 as Gemm<{ Tolerance::Exact }>>::gemm(shape, &a, &y, &mut c);
     assert_eq!(machine.memory()[256..296], words(&c));
     // the cells of `c` reach past its slice of nine elements
     let arguments = [0, 64, 6, 128, 15, 256, 9].map(Value::I32);

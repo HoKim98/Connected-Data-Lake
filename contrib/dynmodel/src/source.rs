@@ -1,8 +1,13 @@
 //! A common borrowed tensor source for model architecture loaders.
 
-use wasm_direct_core::math::weights::{Dtype, Encoding};
+use wasm_direct_core::math::dense::consts::Code;
 
-use crate::{gguf::Gguf, index::Index, onnx::Onnx, payload::Payload};
+use crate::{
+    gguf::Gguf,
+    index::Index,
+    onnx::Onnx,
+    payload::{Encoding, Payload},
+};
 
 /// Returned payloads borrow checkpoint storage for `'a`, independently of the
 /// lookup borrow, so a loader retains multiple tensors in place, copy-free.
@@ -21,12 +26,12 @@ pub trait Source<'a> {
 impl<'a, const TENSORS: usize, const RANK: usize> Source<'a>
     for Index<'a, TENSORS, RANK>
 {
-    type Encoding = Dtype;
+    type Encoding = Code;
 
     fn tensor<const DIMENSIONS: usize>(
         &mut self,
         name: &str,
-    ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
+    ) -> Option<Payload<'a, DIMENSIONS, Code>> {
         Index::tensor(self, name)
     }
 }
@@ -39,23 +44,23 @@ impl<
     const DEPTH: usize,
 > Source<'a> for Gguf<'a, TENSORS, RANK, METADATA, DEPTH>
 {
-    type Encoding = Dtype;
+    type Encoding = Code;
 
     fn tensor<const DIMENSIONS: usize>(
         &mut self,
         name: &str,
-    ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
+    ) -> Option<Payload<'a, DIMENSIONS, Code>> {
         Gguf::tensor(self, name)
     }
 }
 
 impl<'a> Source<'a> for Onnx<'a> {
-    type Encoding = Dtype;
+    type Encoding = Code;
 
     fn tensor<const RANK: usize>(
         &mut self,
         name: &str,
-    ) -> Option<Payload<'a, RANK, Dtype>> {
+    ) -> Option<Payload<'a, RANK, Code>> {
         Onnx::tensor(self, name)
     }
 }
@@ -74,12 +79,12 @@ pub struct ExternalOnnx<'a, F> {
 impl<'a, F: FnMut(&str) -> Option<&'a [u8]>> Source<'a>
     for ExternalOnnx<'a, F>
 {
-    type Encoding = Dtype;
+    type Encoding = Code;
 
     fn tensor<const RANK: usize>(
         &mut self,
         name: &str,
-    ) -> Option<Payload<'a, RANK, Dtype>> {
+    ) -> Option<Payload<'a, RANK, Code>> {
         self.model.tensor_with(name, &mut self.read)
     }
 }

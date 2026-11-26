@@ -57,8 +57,7 @@ use wasm_direct_fs::Filesystem;
 use crate::{
     consts::{
         CHUNK, DEVICE, DIRECTORY_MODE, FILE_MODE, FIRST_FD, INODE_BASIS,
-        INODE_PRIME, NANOS_PER_MILLI, RETRY, STREAM_MODE, UNNAMED,
-        stdio::{STDERR, STDIN, STDOUT},
+        INODE_PRIME, NANOS_PER_MILLI, RETRY, STREAM_MODE, Stdio, UNNAMED,
     },
     tree::Tree,
 };
@@ -296,15 +295,15 @@ impl Guest {
     ) -> io::Result<Self> {
         let mut entries = BTreeMap::new();
         entries.insert(
-            STDIN,
+            Stdio::Input.descriptor(),
             Entry::Input {
                 pending: stdin,
                 eof: false,
                 blocking: true,
             },
         );
-        entries.insert(STDOUT, Entry::Output);
-        entries.insert(STDERR, Entry::Output);
+        entries.insert(Stdio::Output.descriptor(), Entry::Output);
+        entries.insert(Stdio::Error.descriptor(), Entry::Output);
         let guest = Self {
             fs,
             argv,
@@ -461,7 +460,12 @@ impl Guest {
         if *eof {
             return Ok(());
         }
-        match block_on(builtins::pipe::read(STDIN, pending, CHUNK, true)) {
+        match block_on(builtins::pipe::read(
+            Stdio::Input.descriptor(),
+            pending,
+            CHUNK,
+            true,
+        )) {
             Ok(0) => *eof = true,
             Ok(_) => {}
             Err(error) if waits(&error) => {}
@@ -619,7 +623,7 @@ impl Host for Guest {
     }
 
     fn close(&self, fd: RawFd) -> io::Result<()> {
-        if matches!(fd, STDIN | STDOUT | STDERR) {
+        if Stdio::ALL.iter().any(|stream| stream.descriptor() == fd) {
             return Ok(());
         }
         let entry = self

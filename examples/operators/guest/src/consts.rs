@@ -1,5 +1,7 @@
 //! Every constant this crate defines.
 
+use core::marker::ConstParamTy;
+
 /// The byte boundary every grid block starts on, and the elements a grid
 /// block holds past the count it is built for.
 pub const ALIGN: usize = 64;
@@ -38,6 +40,14 @@ pub const LEVELS: [(u8, f32, f32); INPUTS] = [
 ];
 /// The byte the searches of a set work look for, which no haystack holds.
 pub const NEEDLE: u8 = 0xa5;
+/// The operator of each operation word of a row header, from word zero on.
+pub const OPERATIONS: [Operator; 5] = [
+    Operator::Fma,
+    Operator::Addcmul,
+    Operator::Addcdiv,
+    Operator::Lerp,
+    Operator::Clamp,
+];
 /// The bytes one read of standard input asks for at most.
 pub const READ_BYTES: usize = 65_536;
 /// How many times a `-1000-x` grid work repeats its operator.
@@ -83,3 +93,18 @@ pub const WORD_BYTES: usize = 8;
 pub const WORK_NAME: &str = "run";
 /// The namespace the guest publishes its work under.
 pub const WORK_NAMESPACE: &str = "operators";
+
+/// One ternary operator of a row.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ConstParamTy)]
+pub enum Operator {
+    /// `a·b + c`, rounded once.
+    Fma,
+    /// `c + (v·a)·b`.
+    Addcmul,
+    /// `c + (v·a)/b`.
+    Addcdiv,
+    /// From `a` toward `b` by the weight `c`.
+    Lerp,
+    /// `a` clamped between `b` and `c`.
+    Clamp,
+}

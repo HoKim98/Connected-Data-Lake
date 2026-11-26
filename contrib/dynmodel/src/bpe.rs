@@ -5,7 +5,7 @@
 
 use core::ops::Range;
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
+use crate::consts::{ONE, ZERO};
 
 /// Merge a pre-tokenized piece in caller-owned workspace. Arrays have const
 /// capacity; slices have runtime capacity. The returned prefix contains only

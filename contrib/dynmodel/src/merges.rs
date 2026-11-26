@@ -1,9 +1,7 @@
 //! Borrowed GPT-2-style `merges.txt` priorities for byte-level BPE.
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
-
 use crate::{
-    consts::BPE_MERGES_HEADER,
+    consts::{BPE_MERGES_HEADER, ONE, ZERO},
     token::{ByteLevel, search},
 };
 

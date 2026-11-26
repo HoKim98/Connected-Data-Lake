@@ -1,7 +1,5 @@
 //! Borrowed text-chat formatting with explicit template token boundaries.
 
-use wasm_direct_core::math::consts::ONE;
-
 use crate::consts::*;
 
 /// The speaker of one chat message.

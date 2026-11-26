@@ -242,10 +242,6 @@ impl Mount {
     /// detached sending end of the pipe of the owner, the hand also the
     /// sending end `root` of the root owner.
     pub fn register(&self, http: &mut Http, root: TypedTx<Result<()>, RawFd>) {
-        let queue = self.queue.tx.detach();
-        http.register(ROUTE, move || {
-            Some(move |handle| Self::link(handle, queue))
-        });
         self.show(http);
         let queue = self.queue.tx.detach();
         http.register(HAND, move || {
@@ -256,12 +252,18 @@ impl Mount {
     // 교시: "애초에 모든 리소스는 로컬/원격을 구분할 필요조차 없다." and
     // "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야
     // 한다."
-    /// Registers the drives at `/v1/mounts` of the HTTP owner `http`, and on
-    /// Linux the namespace of each empty disk at `GET /v1/namespace`, each
-    /// holding a detached sending end of the pipe of the owner, so the HTTP
-    /// owner of the network of the account shows the drives and the empty
-    /// disks of this machine to the local controllers of the other machines.
+    /// Registers the mounts at `GET /v1/mount` and the drives at
+    /// `/v1/mounts` of the HTTP owner `http`, and on Linux the namespace of
+    /// each empty disk at `GET /v1/namespace`, each holding a detached
+    /// sending end of the pipe of the owner, so the HTTP owner of the network
+    /// of the account shows the drives and the empty disks of this machine
+    /// to the local controllers of the other machines and serves the drives
+    /// they mount over the volumes of this machine.
     pub fn show(&self, http: &mut Http) {
+        let queue = self.queue.tx.detach();
+        http.register(ROUTE, move || {
+            Some(move |handle| Self::link(handle, queue))
+        });
         let queue = self.queue.tx.detach();
         http.register(DRIVES, move || {
             Some(move |handle| Self::drives(handle, queue))
@@ -1142,10 +1144,14 @@ cfg_select! {
         /// both made at its first command.
         type Queue = (Reply, Option<TypedTx<Ask>>);
 
-        /// The query of a drive: the UUID of the resource it mounts.
+        /// The query of a drive: the UUID of the resource it mounts, and for
+        /// a resource of another machine the key of that machine in the
+        /// network of the account and the mount point of the volume there.
         #[derive(Deserialize)]
         struct Query {
+            peer: Option<String>,
             resource: String,
+            root: Option<String>,
         }
 
         /// What the drive owner of a drive takes on its worker: the drive and
@@ -1183,14 +1189,22 @@ cfg_select! {
             /// `handle` names at the directory of that UUID under the run
             /// directory of the user, through a `Fuse` drive linked to
             /// `GET /v1/mount` of this controller, and hands its work to the
-            /// owner on `queue`; a resource that stands mounted answers its
-            /// live drive, and a resource outside the volumes goes to
-            /// `attach` as an empty disk.
+            /// owner on `queue`; a query that names a peer and the mount
+            /// point of a volume of its machine links the drive to
+            /// `GET /v1/mount` of that machine in the network of the account
+            /// instead, and a peer without a mount point answers `NotFound`;
+            /// a resource that stands mounted answers its live drive, and a
+            /// resource outside the volumes goes to `attach` as an empty
+            /// disk.
             async fn start(
                 handle: &HttpHandle,
                 queue: &TypedTx<Option<Order>, RawFd>,
             ) -> Result<Drive> {
-                let Query { resource } = handle.query()?;
+                let Query {
+                    peer,
+                    resource,
+                    root,
+                } = handle.query()?;
                 let drives = Self::list(queue).await?;
                 if let Some((drive, _)) = drives
                     .into_iter()
@@ -1198,18 +1212,27 @@ cfg_select! {
                 {
                     return Ok(drive);
                 }
-                let volumes = Volume::list().await?;
-                let Some(volume) =
-                    volumes.iter().find(|volume| volume.uuid() == resource)
-                else {
-                    return Self::attach(resource, *queue, None).await;
+                let point = match (&peer, root) {
+                    (Some(_), Some(root)) => root,
+                    (Some(_), None) => bail!(NotFound, "root of {resource}"),
+                    (None, _) => {
+                        let volumes = Volume::list().await?;
+                        let Some(volume) = volumes
+                            .iter()
+                            .find(|volume| volume.uuid() == resource)
+                        else {
+                            return Self::attach(resource, *queue, None).await;
+                        };
+                        String::from(volume.mount_point())
+                    }
                 };
-                let root =
-                    format!("{}/", volume.mount_point().trim_end_matches('/'));
+                let root = format!("{}/", point.trim_end_matches('/'));
+                let address = Self::address(peer.as_deref())?;
                 let (target, owner) = Self::target(&resource).await?;
                 let drive = Drive {
                     id: resource.clone(),
                     path: String::new(),
+                    peer,
                     resource,
                     state: MountState::MOUNTED,
                     target,
@@ -1222,7 +1245,7 @@ cfg_select! {
                 let point = PathBuf::try_from(drive.target.as_str())?;
                 let mounted = async {
                     builtins::fs::mkdir(&point, DIR_MODE, true).await?;
-                    let link = Link::open(LOCAL).await;
+                    let link = Link::open(address).await;
                     let fuse = async {
                         Fuse::mount(link?, &root, &drive.target, owner).await
                     };
@@ -1258,6 +1281,24 @@ cfg_select! {
                     return unmounted.and(removed).and(Err(error));
                 }
                 Ok(drive)
+            }
+
+            // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬
+            // 컨트롤러를 통해야 한다."
+            /// The mounts a drive links to: `LOCAL` of this controller, or the
+            /// HTTP owner of the machine of `peer` in the network of the
+            /// account, whose key outside that network answers `NotFound`.
+            fn address(peer: Option<&str>) -> Result<SocketAddr> {
+                let Some(key) = peer else {
+                    return Ok(LOCAL);
+                };
+                cfg_select! {
+                    feature = "vpn" => match crate::vpn::Vpn::peer(key) {
+                        Some(address) => Ok(address),
+                        None => bail!(NotFound, "peer {key}"),
+                    },
+                    _ => bail!(NotFound, "peer {key}"),
+                }
             }
 
             // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket
@@ -1324,6 +1365,7 @@ cfg_select! {
                 let drive = Drive {
                     id: resource.clone(),
                     path: String::new(),
+                    peer: None,
                     resource,
                     state: MountState::MOUNTED,
                     target: String::new(),
@@ -1745,7 +1787,7 @@ cfg_select! {
                 queue: TypedTx<Option<Order>, RawFd>,
             ) -> Result<HttpResponse> {
                 let opened = async {
-                    let Query { resource } = handle.query()?;
+                    let Query { resource, .. } = handle.query()?;
                     let disks = Disk::list().await?;
                     let Some(disk) =
                         disks.iter().find(|disk| disk.uuid() == resource)
@@ -1907,10 +1949,11 @@ cfg_select! {
                 // SAFETY: `fd` names the /dev/fuse descriptor of the drive,
                 // open from the start of this controller.
                 let device = unsafe { OwnedFd::from_raw_fd(fd) }?;
+                let address = Self::address(drive.peer.as_deref())?;
                 let queue = self.queue.tx.detach();
                 runtime::spawn_local(async move {
                     let adopted = async {
-                        let link = Link::open(LOCAL).await?;
+                        let link = Link::open(address).await?;
                         let fuse = Fuse::adopt(device, &state, link).await?;
                         let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
                         let id = rx.as_raw_fd();
@@ -2389,7 +2432,13 @@ cfg_select! {
                     let next = format!("{walked}{SLASH}{name}");
                     let drive =
                         drives.iter().find(|(drive, _)| drive.target == next);
-                    if let Some((_, root)) = drive {
+                    if let Some((drive, root)) = drive {
+                        if let Some(peer) = &drive.peer {
+                            bail!(
+                                Unsupported,
+                                "path {path:?}: drive of {peer}"
+                            );
+                        }
                         walked = String::from(root.trim_end_matches(SLASH));
                         crossed = true;
                         continue;
@@ -2426,6 +2475,8 @@ cfg_select! {
         }
     }
     windows => {
+        use core::net::SocketAddr;
+
         use serde::Deserialize;
         use wasm_direct_capacity::volume::Volume;
         use wasm_direct_console::mount_state::MountState;
@@ -2443,26 +2494,33 @@ cfg_select! {
             BACKSLASH, COLON, LETTERS, LOCAL, REPLIES, SEPARATORS, THREADS,
         };
 
-        /// The query of a drive: the UUID of the resource it mounts.
+        /// The query of a drive: the UUID of the resource it mounts, and for
+        /// a resource of another machine the key of that machine in the
+        /// network of the account and the mount point of the volume there.
         #[derive(Deserialize)]
         struct Query {
+            peer: Option<String>,
             resource: String,
+            root: Option<String>,
         }
 
-        /// The ask of a `WinFsp` drive to the mount owner: the serial of its
-        /// volume, the root of its volume of the machine, and the sending
-        /// end of the pipe that answers the asker once the drive stands.
+        /// The ask of a `WinFsp` drive to the mount owner: the mounts its
+        /// link reaches, the serial of its volume, the root of its volume,
+        /// and the sending end of the pipe that answers the asker once the
+        /// drive stands.
         struct Asked {
+            address: SocketAddr,
             serial: u32,
             root: String,
             mounted: TypedTx<Result<()>, RawFd>,
         }
 
-        /// What the volume owner of a drive takes on its worker: the serial
-        /// and the drive letter of its volume, the root it serves, and the
-        /// reply pipes of the descriptor of its volume and of the outcome of
-        /// its serve.
+        /// What the volume owner of a drive takes on its worker: the mounts
+        /// its link reaches, the serial and the drive letter of its volume,
+        /// the root it serves, and the reply pipes of the descriptor of its
+        /// volume and of the outcome of its serve.
         struct Owned {
+            address: SocketAddr,
             serial: u32,
             letter: String,
             root: String,
@@ -2480,35 +2538,60 @@ cfg_select! {
             /// `handle` names as a drive letter of the logon session of the
             /// controller, through a `WinFsp` drive linked to
             /// `GET /v1/mount` of this controller, whose work the owner on
-            /// `queue` runs, and answers once the drive stands; a resource
-            /// that stands mounted answers its live drive, and a volume of
-            /// another UUID answers `NotFound`.
+            /// `queue` runs, and answers once the drive stands; a query that
+            /// names a peer and the mount point of a volume of its machine
+            /// links the drive to `GET /v1/mount` of that machine in the
+            /// network of the account instead, the serial of its volume the
+            /// first eight hexadecimal digits of the UUID, and a peer without
+            /// a mount point answers `NotFound`; a resource that stands
+            /// mounted answers its live drive, and a volume of another UUID
+            /// answers `NotFound`.
             async fn start(
                 handle: &HttpHandle,
                 queue: &TypedTx<Option<Order>, RawFd>,
             ) -> Result<Drive> {
-                let Query { resource } = handle.query()?;
+                let Query {
+                    peer,
+                    resource,
+                    root,
+                } = handle.query()?;
                 let drives = Self::list(queue).await?;
                 if let Some((drive, _)) =
                     drives.iter().find(|(drive, _)| drive.resource == resource)
                 {
                     return Ok(drive.clone());
                 }
-                let volumes = Volume::list().await?;
-                let Some(volume) =
-                    volumes.iter().find(|volume| volume.uuid() == resource)
-                else {
-                    bail!(NotFound, "resource {resource}");
+                let (point, serial) = match (&peer, root) {
+                    (Some(_), Some(root)) => {
+                        let head = resource.get(..8).unwrap_or_default();
+                        (
+                            root,
+                            u32::from_str_radix(head, 16).unwrap_or_default(),
+                        )
+                    }
+                    (Some(_), None) => bail!(NotFound, "root of {resource}"),
+                    (None, _) => {
+                        let volumes = Volume::list().await?;
+                        let Some(volume) = volumes
+                            .iter()
+                            .find(|volume| volume.uuid() == resource)
+                        else {
+                            bail!(NotFound, "resource {resource}");
+                        };
+                        let bytes = volume.id().to_le_bytes();
+                        let serial = bytes.first_chunk().copied();
+                        let serial =
+                            u32::from_le_bytes(serial.unwrap_or_default());
+                        (String::from(volume.mount_point()), serial)
+                    }
                 };
-                let root = volume.mount_point().trim_end_matches(SEPARATORS);
-                let root = String::from(root);
-                let bytes = volume.id().to_le_bytes();
-                let serial = bytes.first_chunk().copied().unwrap_or_default();
-                let serial = u32::from_le_bytes(serial);
+                let root = String::from(point.trim_end_matches(SEPARATORS));
+                let address = Self::address(peer.as_deref())?;
                 let target = Self::letter(&drives).await?;
                 let drive = Drive {
                     id: resource.clone(),
                     path: String::new(),
+                    peer,
                     resource,
                     state: MountState::MOUNTED,
                     target,
@@ -2519,6 +2602,7 @@ cfg_select! {
                 let open =
                     Order::Open(id, tx, Some((drive.clone(), root.clone())));
                 let asked = Asked {
+                    address,
                     serial,
                     root,
                     mounted: mounted.tx.detach(),
@@ -2533,6 +2617,24 @@ cfg_select! {
                 let closed = mounted.rx.close().await;
                 closed.and(mounted.tx.close().await).and(told)?;
                 Ok(drive)
+            }
+
+            // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬
+            // 컨트롤러를 통해야 한다."
+            /// The mounts a drive links to: `LOCAL` of this controller, or the
+            /// HTTP owner of the machine of `peer` in the network of the
+            /// account, whose key outside that network answers `NotFound`.
+            fn address(peer: Option<&str>) -> Result<SocketAddr> {
+                let Some(key) = peer else {
+                    return Ok(LOCAL);
+                };
+                cfg_select! {
+                    feature = "vpn" => match crate::vpn::Vpn::peer(key) {
+                        Some(address) => Ok(address),
+                        None => bail!(NotFound, "peer {key}"),
+                    },
+                    _ => bail!(NotFound, "peer {key}"),
+                }
             }
 
             /// Runs the drive `asked` at the letter `letter` beside the read
@@ -2574,6 +2676,7 @@ cfg_select! {
                 queue: TypedTx<Option<Order>, RawFd>,
             ) -> Result<()> {
                 let Asked {
+                    address,
                     serial,
                     root,
                     mounted,
@@ -2582,6 +2685,7 @@ cfg_select! {
                 let volumes = pipe::pipe2(REPLIES).await?;
                 let ends = pipe::pipe2(REPLIES).await?;
                 let owned = Owned {
+                    address,
                     serial,
                     letter,
                     root,
@@ -2657,6 +2761,7 @@ cfg_select! {
             /// its outcome back.
             async fn own(args: ThreadArgs<Owned>) -> Result<()> {
                 let Owned {
+                    address,
                     serial,
                     letter,
                     root,
@@ -2666,7 +2771,7 @@ cfg_select! {
                 let opened = async {
                     let mut volume = WinFsp::open(serial).await?;
                     let linked = match volume.mount(&letter) {
-                        Ok(()) => Link::open(LOCAL).await,
+                        Ok(()) => Link::open(address).await,
                         Err(error) => Err(error),
                     };
                     match linked {
@@ -3486,6 +3591,7 @@ mod cases {
                 let drive = Drive {
                     id: String::new(),
                     path: String::new(),
+                    peer: None,
                     resource: String::new(),
                     state: MountState::MOUNTED,
                     target: String::from(target),

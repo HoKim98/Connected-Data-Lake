@@ -2,12 +2,33 @@
 
 use alloc::string::String;
 
+use serde::Deserialize;
 use wasm_direct_console::assets::Assets;
 use wasm_direct_core::{path::PathBuf, result::Result};
-use wasm_direct_http::{HttpHandle, HttpResponse};
+use wasm_direct_http::{
+    HttpHandle, HttpResponse,
+    base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD},
+};
 use wasm_direct_static::directory::Directory;
 
-use crate::consts::INDEX;
+use crate::consts::{
+    AGENT, BROWSER, CONTENT_TYPE, INDEX, JOIN, MARKS, MOZILLA, SCRIPT, SHELL,
+    TEXT, TOKEN,
+};
+
+// 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
+// 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
+/// The direct invitation of an account in the JSON form of the token of its
+/// link (`Invitation` of `crates/wasm-direct-controller`,
+/// `src/account/mod.rs`): the key of the controller that minted it, the
+/// issuer and the subject of the account, and the mint of that controller.
+#[derive(Deserialize)]
+struct Invitation {
+    controller: String,
+    issuer: String,
+    mint: String,
+    sub: String,
+}
 
 // 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH
 // 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로
@@ -46,10 +67,47 @@ impl Site {
     /// request path everywhere else.
     pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
         let path = match handle.path() {
-            INDEX => self.index.clone(),
+            INDEX => match Self::join(&handle) {
+                Some(script) => {
+                    let mut response = handle.ok().await?;
+                    response.append_header(CONTENT_TYPE, TEXT);
+                    return response.body(script.into_bytes()).await;
+                }
+                None => self.index.clone(),
+            },
             path => String::from(path),
         };
         self.directory.send(handle, &path).await
+    }
+
+    // 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선
+    // 레이아웃으로, CLI 에선 status code 와 메세지로."
+    /// The script of the direct invitation that the query `join` of `handle`
+    /// names, for a CLI client: one that sends neither `sec-fetch-mode` nor
+    /// a `user-agent` of `Mozilla/` outside PowerShell (the browser rule of
+    /// the invitation of the controller); `SCRIPT` filled with the token when
+    /// it and each of its fields hold ASCII letters, digits and `MARKS`
+    /// alone, else `None`, which answers the page.
+    fn join(handle: &HttpHandle) -> Option<String> {
+        let agent = handle.get_header_first(AGENT).unwrap_or_default();
+        let browser = handle.get_header_first(BROWSER).is_some()
+            || (agent.starts_with(MOZILLA) && !agent.contains(SHELL));
+        let token = handle.query_str()?.strip_prefix(JOIN)?;
+        let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
+        let invitation: Invitation = serde_json::from_slice(&bytes).ok()?;
+        let Invitation {
+            controller,
+            issuer,
+            mint,
+            sub,
+        } = &invitation;
+        let fields = [token, controller, issuer, mint, sub];
+        let plain = fields.iter().all(|field| {
+            field
+                .chars()
+                .all(|one| one.is_ascii_alphanumeric() || MARKS.contains(one))
+        });
+        (!browser && plain).then(|| SCRIPT.replace(TOKEN, token))
     }
 }
 
@@ -69,10 +127,27 @@ mod cases {
     };
 
     use super::Site;
+    use crate::consts::{SCRIPT, TOKEN};
 
     /// The request paths of the case: the page of the console, a file, an
-    /// absent name, then the installation script of the releases.
-    const PATHS: [&str; 4] = ["/", "/src/lib.rs", "/absent", "/?releases"];
+    /// absent name, the installation script of the releases, then a direct
+    /// invitation of a CLI client and one whose issuer holds quotes and
+    /// semicolons.
+    const PATHS: [&str; 6] = [
+        "/",
+        "/src/lib.rs",
+        "/absent",
+        "/?releases",
+        concat!(
+            "/?join=eyJjb250cm9sbGVyIjoiNWQ2ZDQzMGYiLCJpc3N1ZXIiOiJodHRwczovL2",
+            "F1dGgubW9iaWxleC5rci9yZWFsbXMvdGVzdCIsIm1pbnQiOiJiZDBjIiwic3ViIjoi",
+            "MDU5YTczNTcifQ",
+        ),
+        concat!(
+            "/?join=eyJjb250cm9sbGVyIjoiNWQ2ZDQzMGYiLCJpc3N1ZXIiOiJodHRwczovL2",
+            "EnO3NoOyciLCJtaW50IjoiYmQwYyIsInN1YiI6IjA1OWE3MzU3In0",
+        ),
+    ];
 
     /// Answers each request with the site of the console deployment, or with
     /// the site of the release deployment under the query `releases`.
@@ -129,11 +204,16 @@ mod cases {
             let (server, answers) = join(server, fetch(address)).await;
             server.unwrap();
             let answers = answers.unwrap();
+            let manifest = manifest.unwrap();
+            let token = PATHS[4].trim_start_matches("/?join=");
+            let script = SCRIPT.replace(TOKEN, token);
             let expected = [
-                (200, manifest.unwrap()),
+                (200, manifest.clone()),
                 (200, lib.clone()),
                 (404, Vec::new()),
                 (200, lib),
+                (200, script.into_bytes()),
+                (200, manifest),
             ];
             assert_eq!(answers, expected);
         });

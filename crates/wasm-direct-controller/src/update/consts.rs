@@ -1,7 +1,6 @@
 //! The automatic update of the controller.
 
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-#[cfg(target_os = "windows")]
 use core::time::Duration;
 
 /// The processor architecture of the machine, chosen at build time.
@@ -50,6 +49,16 @@ pub(super) const CONSOLE: &str = "u=$(/usr/bin/stat -f %u /dev/console) && \
 pub(super) const CONTROLLER: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
 
+/// The filter of `TASKKILL` and the pattern of `PKILL` of the images of
+/// every controller: the packaged `wasm-direct-controller` and each release
+/// a controller started from its temporary directory, named after `KIND`
+/// and its SHA-256.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(super) const CONTROLLERS: &str = cfg_select! {
+    target_os = "macos" => "^wasm-direct-controller",
+    target_os = "windows" => "IMAGENAME eq wasm-direct-controller*",
+};
+
 /// The temporary directory the release that follows lands in where its
 /// environment value stands absent.
 pub(super) const DIRECTORY: &str = cfg_select! {
@@ -68,10 +77,20 @@ pub(super) const DIRECTORY_ENV: &str = cfg_select! {
 /// `--update-directory`.
 pub(super) const DIRECTORY_ID: &str = "update-directory";
 
-/// The longest wait of a controller on Windows for the end of the controller
-/// before it after its stop: 120 s.
-#[cfg(target_os = "windows")]
+/// The path under `HOST` of the published files the table `INSTALLERS`
+/// names.
+#[cfg(target_os = "linux")]
+pub(super) const DOWNLOADS: &str = "/downloads/";
+
+/// The longest wait of a controller for the answer of the controller before
+/// it to its stop, and on Linux, macOS and Windows for the end of that
+/// controller after its stop: 120 s.
 pub(super) const END: Duration = Duration::from_secs(120);
+
+/// The switches of `TASKKILL`: the force that ends a process at once, and the
+/// switch ahead of each filter of the processes it ends.
+#[cfg(target_os = "windows")]
+pub(super) const ENDING: [&str; 2] = ["/f", "/fi"];
 
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_UPDATE";
@@ -87,6 +106,11 @@ pub(super) const EXECUTABLE: &str = "/proc/self/exe";
 #[cfg(unix)]
 pub(super) const EXECUTABLE_MODE: u16 = 0o755;
 
+/// The keys of os-release(5) that name the distribution, the distributions
+/// it derives from and its release, the fields install.sh reads.
+#[cfg(target_os = "linux")]
+pub(super) const FIELDS: [&str; 3] = ["ID=", "ID_LIKE=", "VERSION_ID="];
+
 /// The method that reads the manifest (RFC 9110 clause 9.3.1).
 pub(super) const GET: &str = "GET";
 
@@ -101,6 +125,23 @@ pub(super) const HOST: &str = "get.mobilex.kr";
 
 /// The switch of the subsystem, `--update`.
 pub(super) const ID: &str = "update";
+
+/// The table under `HOST` of the native packages of the release, one row
+/// per package: platform, distribution, release, architecture, format,
+/// SHA-256 and file name, apart by tabs (publish.sh).
+#[cfg(target_os = "linux")]
+pub(super) const INSTALLERS: &str = "/downloads/installers.tsv";
+
+/// The program that sends a signal to each process its arguments name past
+/// the signal (kill(1)).
+#[cfg(target_os = "linux")]
+pub(super) const KILL: &str = "/bin/kill";
+
+/// The argument of `KILL` ahead of the process ID and of `PKILL` ahead of
+/// its pattern: the signal that ends a process at once and that no process
+/// catches (signal(7)).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) const KILLED: &str = "-KILL";
 
 /// The kind of the rows of the controller in the manifest.
 pub(super) const KIND: &str = "wasm-direct-controller";
@@ -133,6 +174,15 @@ pub(super) const MAIN: &str = "MAINPID=";
 /// The path of the manifest of the releases on `HOST`.
 pub(super) const MANIFEST: &str = "/downloads/manifest.json";
 
+/// The package manager of each format of `INSTALLERS` and its arguments
+/// ahead of the path of the package, the forms of install.sh.
+#[cfg(target_os = "linux")]
+pub(super) const MANAGERS: [(&str, &str, &[&str]); 3] = [
+    ("deb", "/usr/bin/apt-get", &["install", "-y", "--reinstall"]),
+    ("pacman", "/usr/bin/pacman", &["--upgrade", "--noconfirm"]),
+    ("rpm", "/usr/bin/dnf", &["install", "-y"]),
+];
+
 /// The longest path of the executable of the controller its platform names:
 /// the `MAXPATHLEN` of macOS (sys/param.h) and the 32,767 UTF-16 units of a
 /// long path of Windows with its NUL.
@@ -142,9 +192,11 @@ pub(super) const NAME: usize = cfg_select! {
     _ => 32_768,
 };
 
-/// The milliseconds of the eDMA process wait on `NOTIFY`: 5 s, within
-/// which systemd-notify(1) ends once the service manager took its message.
-#[cfg(target_os = "linux")]
+/// The milliseconds of the eDMA process wait on `NOTIFY`, `KILL`, `PKILL`
+/// and `RUNNER`: 5 s, within which systemd-notify(1) ends once the service
+/// manager took its message, kill(1) and pkill(1) once the kernel took
+/// their signals, and systemd-run(1) once its unit started.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) const NOTIFIED: u32 = 5_000;
 
 /// The program that sends a message to the service manager as its parent
@@ -164,6 +216,15 @@ pub(super) const NOTIFY_ID: &str = "update-notify-socket";
 
 /// The status of a whole answer (RFC 9110 clause 15.3.1).
 pub(super) const OK: u16 = 200;
+
+/// The file of the distribution of the machine (os-release(5)).
+#[cfg(target_os = "linux")]
+pub(super) const OS_RELEASE: &str = "/etc/os-release";
+
+/// The filter of `TASKKILL` ahead of the image of this controller: the
+/// processes of every other image.
+#[cfg(target_os = "windows")]
+pub(super) const OTHER: &str = "IMAGENAME ne ";
 
 /// The end of the path of the executable of a packaged controller on
 /// Windows, the image the package of the installer registers.
@@ -202,6 +263,12 @@ pub(super) const PLATFORM: &str = cfg_select! {
     windows => "windows",
 };
 
+/// The program of macOS that sends a signal to every process whose name
+/// its pattern matches, apart from itself and each process it descends from
+/// (pkill(1), the default without `-a`).
+#[cfg(target_os = "macos")]
+pub(super) const PKILL: &str = "/usr/bin/pkill";
+
 /// The port of HTTPS (RFC 9110 clause 4.2.2).
 pub(super) const PORT: u16 = 443;
 
@@ -217,16 +284,30 @@ pub(super) const PROCESSES: &str = "/proc";
 /// The messages the pipe of the update owner holds at once: its stop.
 pub(super) const QUEUE: i32 = 1;
 
+/// The quotes around a value of os-release(5).
+#[cfg(target_os = "linux")]
+pub(super) const QUOTES: [char; 2] = ['"', '\''];
+
 /// The bytes the body of a release holds at most: 64 MiB, above the
 /// 26,260,992 bytes of the largest release the manifest names (Windows
 /// x86_64) and the 16 MiB of `ResponseDecoder::new` of wasm-direct-http.
 pub(super) const RELEASE: usize = 64 << 20;
+
+/// The release of a distribution whose os-release(5) names none, the one
+/// release of a rolling distribution in `INSTALLERS`.
+#[cfg(target_os = "linux")]
+pub(super) const ROLLING: &str = "rolling";
 
 /// The arguments of `SCHTASKS` that start the task the installer registers
 /// at its elevated install, which deploys the package of the release the
 /// manifest names.
 #[cfg(target_os = "windows")]
 pub(super) const RUN: [&str; 3] = ["/Run", "/TN", "DataPond-Update"];
+
+/// The program that starts the package manager in a transient unit of the
+/// system manager, outside the unit of the controller.
+#[cfg(target_os = "linux")]
+pub(super) const RUNNER: &str = "/usr/bin/systemd-run";
 
 /// The status `builtins::process::status` of wasm-direct-core answers while
 /// its process runs.
@@ -238,6 +319,11 @@ pub(super) const SCHEME: &str = "https://";
 /// The program of Windows that starts a task of the task scheduler.
 #[cfg(target_os = "windows")]
 pub(super) const SCHTASKS: &str = r"C:\Windows\System32\schtasks.exe";
+
+/// The separator of the parts of a path of Windows, ahead of the image of the
+/// executable.
+#[cfg(target_os = "windows")]
+pub(super) const SEPARATOR: u8 = b'\\';
 
 /// The route of the hand into the session of a console user on the local
 /// HTTP owner, which the launch agent of the package asks at each login.
@@ -252,9 +338,16 @@ pub(super) const SETTINGS_ID: &str = "settings";
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const SHELL: &str = "/bin/sh";
 
-/// The milliseconds of the eDMA process wait on `SCHTASKS` `RUN`: 30 s.
+/// The milliseconds of the eDMA process wait on `SCHTASKS` `RUN`: 120 s, the
+/// longest single wait that ends with its process (ladder 451), past the
+/// more than 30 s `RUN` takes in DataPond-ARM (release 455).
 #[cfg(target_os = "windows")]
-pub(super) const STARTED: u32 = 30_000;
+pub(super) const STARTED: u32 = 120_000;
+
+/// The file of procfs that holds the status fields of a process, the process
+/// ID of its parent past its state (proc_pid_stat(5)).
+#[cfg(target_os = "linux")]
+pub(super) const STAT: &str = "stat";
 
 /// The path of the stop of the controller on its local HTTP owner.
 pub(super) const STOP: &str = "/v1/stop";
@@ -265,6 +358,10 @@ pub(super) const STOP: &str = "/v1/stop";
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const TAKEOVER: &str = "/var/run/data-pond.sock";
 
+/// The program of Windows that ends the processes its filters name.
+#[cfg(target_os = "windows")]
+pub(super) const TASKKILL: &str = r"C:\Windows\System32\taskkill.exe";
+
 /// The directory of procfs that holds one directory per thread of the
 /// calling process, each with the file `CHILDREN` (proc_pid_task(5)).
 #[cfg(target_os = "linux")]
@@ -273,6 +370,17 @@ pub(super) const TASKS: &str = "/proc/self/task";
 /// The status of a download the release deployment answers with the place
 /// of its blob (RFC 9110 clause 15.4.8).
 pub(super) const TEMPORARY_REDIRECT: u16 = 307;
+
+/// The switches of `RUNNER`: the unit leaves at its end, its own output
+/// stays quiet, and the package manager runs with the environment of
+/// install.sh.
+#[cfg(target_os = "linux")]
+pub(super) const TRANSIENT: [&str; 4] = [
+    "--collect",
+    "--quiet",
+    "--setenv=DEBIAN_FRONTEND=noninteractive",
+    "--setenv=NEEDRESTART_SUSPEND=1",
+];
 
 /// The switch of the menu bar, `--tray`, which the release in the session
 /// of the console user takes.
@@ -284,3 +392,7 @@ pub(super) const TRAY: &str = "tray";
 /// leaves the controller as the one of that session (true(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const TRUE: &str = "/usr/bin/true";
+
+/// The status of `PKILL` that matched zero processes (pkill(1)).
+#[cfg(target_os = "macos")]
+pub(super) const UNMATCHED: i32 = 1;

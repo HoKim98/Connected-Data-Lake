@@ -1,5 +1,7 @@
 //! Every constant of this crate.
 
+use ::core::marker::ConstParamTy;
+
 /// The namespace of this extension instruction set.
 pub const NAMESPACE: &str = "math";
 
@@ -138,3 +140,48 @@ pub(crate) const INVERSE_PI: [u64; 4] = [
 /// sine and cosine, a 64-bit integer with 63 bits below its point, to radians.
 pub(crate) const WAVE_SCALE: f64 =
     ::core::f64::consts::PI / 9_223_372_036_854_775_808.0;
+
+/// How far an answer stands at most from the exact answer, as one class of
+/// relative bound; each class is its own instruction of every function that
+/// takes it, and a machine answers each by any means that keeps the bound.
+#[derive(Copy, Debug, ConstParamTy)]
+#[derive_const(Clone, PartialEq, Eq)]
+pub enum Tolerance {
+    /// The exact answer, bit for bit.
+    Exact,
+    /// Any answer within one part in a million of the exact answer.
+    Micro,
+    /// Any answer within one part in a thousand of the exact answer.
+    Milli,
+}
+
+/// The terms of the series of the binary32 logarithm.
+pub(crate) const LOG_TERMS: usize = 18;
+
+/// The scale that lifts a subnormal binary32 value into the normal range,
+/// two to the power [`SUBNORMAL_SHIFT`].
+pub(crate) const SUBNORMAL_SCALE: f32 = 16_777_216.0;
+
+/// The binary exponent [`SUBNORMAL_SCALE`] adds.
+pub(crate) const SUBNORMAL_SHIFT: i32 = 24;
+
+/// The bound past which the complement of the error function rounds to one
+/// half unit of binary64 and the error function answers its sign.
+pub(crate) const ERF_ONE: f64 = 6.0;
+
+/// The bound below which the error function sums its Maclaurin series, and
+/// above which it takes the continued fraction of its complement.
+pub(crate) const ERF_SERIES: f64 = 2.0;
+
+/// The ratio of a term to the sum below which the Maclaurin series of the
+/// error function stops.
+pub(crate) const ERF_STOP: f64 = 1.0e-17;
+
+/// The terms of the continued fraction of the complement of the error
+/// function.
+pub(crate) const ERF_TERMS: i32 = 60;
+/// The magnitude past which the hyperbolic tangent answers its sign.
+pub(crate) const TANH_ONE: f64 = 22.0;
+
+/// The magnitude below which the hyperbolic tangent answers its argument.
+pub(crate) const TANH_SMALL: f64 = 1.0e-9;

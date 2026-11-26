@@ -20,6 +20,10 @@ pub struct Mount {
     pub id: String,
     /// The directory inside the resource, empty for the root of the resource.
     pub path: String,
+    /// The key of the machine in the network of the account that serves the
+    /// resource, absent for a resource of the machine of the controller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
     /// The UUID of the mounted resource.
     pub resource: String,
     /// The state of the mount.
@@ -57,6 +61,16 @@ mod cases {
             assert_eq!(&mount.resource[..8], "9f8e7d6c");
             let target = (mount.state, mount.target.as_str());
             assert_eq!(target, (MountState::MOUNTED, "D:"));
+            let bytes = mount.to_json_bytes().await.unwrap();
+            assert_eq!(bytes, form.as_bytes());
+            assert_eq!(mount.peer, None);
+            let form = concat!(
+                r#"{"id":"a","path":"/","peer":"5d6d430f","resource":"b","#,
+                r#""state":"mounted","target":"/run/user/1000/b"}"#,
+            );
+            let mount: Mount =
+                form.as_bytes().parse_json_bytes().await.unwrap();
+            assert_eq!(mount.peer.as_deref(), Some("5d6d430f"));
             let bytes = mount.to_json_bytes().await.unwrap();
             assert_eq!(bytes, form.as_bytes());
             let form = concat!(

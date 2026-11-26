@@ -2,8 +2,6 @@
 
 use core::fmt::{self, Write};
 
-use wasm_direct_core::math::consts::*;
-
 use crate::{consts::*, layer::Layer, payload::Payload, source::Source};
 
 /// Published Qwen3-0.6B geometry, retaining a generic checkpoint encoding.

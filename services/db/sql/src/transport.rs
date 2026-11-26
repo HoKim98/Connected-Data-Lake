@@ -19,7 +19,7 @@ use wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 use crate::{
     Engine, consts,
-    consts::transport::{BIND, NOTIFY, SIGNAL_BIND},
+    consts::transport::Command,
     query::RingContext,
     subring::{Arena, Entry, Payload, SubRing, Transfer},
     subring_device::{self as accelerator, ComparisonDevice},
@@ -216,18 +216,20 @@ impl DeviceCommands {
     fn issue(
         &mut self,
         file: &File,
-        command: u32,
+        command: Command,
         offset: u64,
         length: u64,
     ) -> io::Result<()> {
         let mut arguments = [0; 16];
         arguments[..8].copy_from_slice(&offset.to_le_bytes());
         arguments[8..].copy_from_slice(&length.to_le_bytes());
-        let entry =
-            opcode::UringCmd16::new(types::Fd(file.as_raw_fd()), command)
-                .cmd(arguments)
-                .build()
-                .user_data(u64::from(command));
+        let entry = opcode::UringCmd16::new(
+            types::Fd(file.as_raw_fd()),
+            command.word(),
+        )
+        .cmd(arguments)
+        .build()
+        .user_data(u64::from(command));
         unsafe { self.queue.submission().push(&entry) }
             .map_err(|_| fault("Device command queue requires credit"))?;
         loop {
@@ -407,7 +409,7 @@ impl Link {
         };
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         if let Some(commands) = &mut commands {
-            commands.issue(&file, BIND, 0, length.to_u64())?;
+            commands.issue(&file, Command::Bind, 0, length.to_u64())?;
         }
         let mapping = Mapping::map(file, length)?;
         while mapping.word(STATE).load(Ordering::Acquire) != READY {
@@ -425,7 +427,7 @@ impl Link {
                 })?
                 .issue(
                     &mapping.file,
-                    SIGNAL_BIND,
+                    Command::SignalBind,
                     (base * 8).to_u64(),
                     (SIGNAL_WORDS * 8).to_u64(),
                 )?;
@@ -524,7 +526,7 @@ impl Link {
 
     fn notify(&mut self) -> io::Result<()> {
         if let Some(commands) = &mut self.commands {
-            commands.issue(&self.mapping.file, NOTIFY, 0, 0)
+            commands.issue(&self.mapping.file, Command::Notify, 0, 0)
         } else {
             self.mapping.word(BELL).fetch_add(1, Ordering::Release);
             Ok(())
@@ -1512,7 +1514,7 @@ pub unsafe fn serve_poly_signal(
     };
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     if let Some(commands) = &mut commands {
-        commands.issue(&file, BIND, 0, length.to_u64())?;
+        commands.issue(&file, Command::Bind, 0, length.to_u64())?;
     }
     let mapping = Mapping::map(file, length)?;
     while mapping.word(STATE).load(Ordering::Acquire) != READY {
@@ -1528,7 +1530,7 @@ pub unsafe fn serve_poly_signal(
             .ok_or_else(|| fault("sigBPF requires its kernel device endpoint"))?
             .issue(
                 &mapping.file,
-                SIGNAL_BIND,
+                Command::SignalBind,
                 (base * 8).to_u64(),
                 (SIGNAL_WORDS * 8).to_u64(),
             )?;
@@ -1543,7 +1545,7 @@ pub unsafe fn serve_poly_signal(
             .ok_or_else(|| {
                 fault("RTL signal execution requires the PCI endpoint")
             })?
-            .issue(&file, BIND, 0, length.to_u64())?;
+            .issue(&file, Command::Bind, 0, length.to_u64())?;
         Some(file)
     } else {
         None
@@ -1660,7 +1662,7 @@ pub unsafe fn serve_poly_signal(
                                         plain.as_ref().expect(
                                             "RTL notification endpoint",
                                         ),
-                                        NOTIFY,
+                                        Command::Notify,
                                         0,
                                         0,
                                     )?;
@@ -1670,7 +1672,7 @@ pub unsafe fn serve_poly_signal(
                             commands
                                 .as_mut()
                                 .expect("sigBPF device binding")
-                                .issue(&mapping.file, NOTIFY, 0, 0)
+                                .issue(&mapping.file, Command::Notify, 0, 0)
                         }
                     })();
                     if let Err(error) = answer {
@@ -1689,7 +1691,7 @@ pub unsafe fn serve_poly_signal(
             let completed = mapping.word(12).load(Ordering::Acquire);
             while notified < completed {
                 let answer = if let Some(commands) = &mut commands {
-                    commands.issue(&mapping.file, NOTIFY, 0, 0)
+                    commands.issue(&mapping.file, Command::Notify, 0, 0)
                 } else {
                     mapping.word(BELL).fetch_add(1, Ordering::Release);
                     Ok(())

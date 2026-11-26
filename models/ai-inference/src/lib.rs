@@ -14,6 +14,7 @@
 //! Source coordinates of the line notes below: APP = furiosa-llm 2026.3.0
 //! `furiosa_llm/server/app.py`; the second line of each note names where
 //! the call runs (`CPU` is the host).
+#![feature(adt_const_params)]
 #![feature(core_float_math)]
 #![feature(decl_macro)]
 #![no_std]
@@ -36,6 +37,7 @@ pub mod sampling;
 pub mod serve;
 pub mod stream;
 pub mod template;
+pub mod tensor;
 pub mod tokenizer;
 
 /// Registers the one HTTP handler of a model crate: `POST` on

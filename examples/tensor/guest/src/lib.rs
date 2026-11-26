@@ -14,6 +14,8 @@
     feature = "works",
     feature(macro_metavar_expr_concat, type_alias_impl_trait)
 )]
+#![feature(adt_const_params)]
+#![feature(core_float_math)]
 #![no_std]
 
 extern crate alloc;

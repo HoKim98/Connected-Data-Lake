@@ -36,7 +36,7 @@ use wasm_direct_core::{
     error::Error,
     fd::AsRawFd,
     fs::{File, FileOptions},
-    math::op::{View, code},
+    math::dense::{Operand, consts::Code},
     path::{Path, PathBuf},
 };
 
@@ -46,6 +46,7 @@ use crate::{
     error::Rejection,
     model::{Model, Tensors},
     template::Template,
+    tensor::Layout,
     tokenizer::Tokenizer,
 };
 
@@ -70,7 +71,7 @@ pub struct Entry {
     pub shard: usize,
     /// The encoding code of its safetensors data type; `None` for a type
     /// the operators read through another tensor.
-    pub encoding: Option<u64>,
+    pub encoding: Option<Code>,
     /// The extents, outermost first.
     pub shape: Vec<usize>,
     /// The payload's absolute byte offset in the shard file.
@@ -139,20 +140,20 @@ impl Inventory {
 }
 
 /// The encoding code of one safetensors data type.
-fn encoding(dtype: Text<'_>) -> Option<u64> {
+fn encoding(dtype: Text<'_>) -> Option<Code> {
     [
-        ("BF16", code::BF16),
-        ("F16", code::F16),
-        ("F32", code::F32),
-        ("F64", code::F64),
-        ("F8_E4M3", code::F8E4M3),
-        ("F8_E5M2", code::F8E5M2),
-        ("I8", code::I8),
-        ("U8", code::U8),
-        ("I16", code::I16),
-        ("I32", code::I32),
-        ("I64", code::I64),
-        ("BOOL", code::BOOL8),
+        ("BF16", Code::Bf16),
+        ("F16", Code::F16),
+        ("F32", Code::F32),
+        ("F64", Code::F64),
+        ("F8_E4M3", Code::F8e4m3),
+        ("F8_E5M2", Code::F8e5m2),
+        ("I8", Code::I8),
+        ("U8", Code::U8),
+        ("I16", Code::I16),
+        ("I32", Code::I32),
+        ("I64", Code::I64),
+        ("BOOL", Code::Bool8),
     ]
     // SAFE:427-443 _TYPES = {"F64": torch.float64, …}
     // CPU: the type table.
@@ -387,7 +388,7 @@ async fn shards(directory: &Path) -> Result<Vec<String>, AssetError> {
 /// offsets.
 fn descriptor(
     cursor: &mut Cursor<'_>,
-) -> Option<(Option<u64>, Vec<usize>, u64, u64)> {
+) -> Option<(Option<Code>, Vec<usize>, u64, u64)> {
     let mut dtype = None;
     // SAFEPYI:146 def shape(self) -> List[int]
     // CPU: the empty shape.
@@ -799,7 +800,7 @@ async fn bind<M: Model, T: Template>(
             name.to_string(),
             // SAFE:455-456 def _getdtype(dtype_str: str)
             // CPU: a dense view of the bytes.
-            View::dense(address, encoding, &entry.shape),
+            Operand::dense(address, encoding, &entry.shape),
         );
     }
     // MODELING:4182 convert_and_load_state_dict_in_model(

@@ -11,6 +11,7 @@ use ::alloc::{
     vec::Vec,
 };
 use ::core::{mem::offset_of, slice::from_ref, str::FromStr};
+use ::inkwell::targets::TargetMachine;
 
 use ::polyasm_plugin_math::{self as math, consts::NAMESPACE as MATH};
 use ::polyasm_plugin_memory::{self as memory, consts::NAMESPACE as MEMORY};
@@ -458,15 +459,18 @@ impl Writer<'_> {
     /// its body.
     fn vector(&mut self, name: vector::Name, record: &Record) -> bool {
         use vector::Name::{
-            F32x16Bitselect, F32x16LoadPartial, F32x16StorePartial,
-            F64x8LoadPartial, F64x8StorePartial, I8x64EqMask, I8x64NeMask,
-            I32x16LoadPartial, I32x16StorePartial, I64x8LoadPartial,
-            I64x8StorePartial, U32x16Gather,
+            F32x16Bitselect, F32x16DotBf16x32Add, F32x16DotBf16x32WordsAdd,
+            F32x16LoadPartial, F32x16StorePartial, F64x8LoadPartial,
+            F64x8StorePartial, I8x64EqMask, I8x64NeMask, I32x16LoadPartial,
+            I32x16StorePartial, I64x8LoadPartial, I64x8StorePartial,
+            U32x16Gather,
         };
         let (p, results) = (&record.parameters[..], &record.results[..]);
         match name {
             I8x64EqMask | I8x64NeMask => return self.mask(name, p, results),
             F32x16Bitselect => return self.bitselect(p, results),
+            F32x16DotBf16x32Add => return self.dotted(p, results),
+            F32x16DotBf16x32WordsAdd => return self.worded(p, results),
             F32x16LoadPartial | F32x16StorePartial => {
                 return self.partial(p, results, (Type::F32, 16));
             }
@@ -601,6 +605,69 @@ impl Writer<'_> {
         let bits = self.temp(&format!("or <16 x i32> {kept}, {other}"));
         let answer =
             self.temp(&format!("bitcast <16 x i32> {bits} to <16 x float>"));
+        self.lanes(&answer, results)
+    }
+
+    /// Writes the body of the `f32x16_dot_bf16x32_add` of the vector set over
+    /// the lanes of a vector of sixteen binary32 sums in `p` and the addresses
+    /// of two vectors of thirty-two BFloat16 elements after them, as the Rust
+    /// ABI of PolyASM passes them, as the one pair dot of AVX512-BF16, whose
+    /// lanes add the odd pair, then the even pair, each sum rounded once,
+    /// subnormals as zeros, as the body answers, and answers whether the
+    /// processor running the process holds that pair dot and `p` and
+    /// `results` hold the lanes and the addresses of the function.
+    fn dotted(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        let held = held.split(',').any(|it| it == "+avx512bf16");
+        let lanes = p.iter().map(|it| it.ty);
+        let sums = lanes.take(16).all(|ty| ty == Type::F32);
+        if !held || p.len() != 18 || results.len() != 16 || !sums {
+            return false;
+        }
+        let c = self.gathered("float", &p[..16]);
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [a, b] = [p[16], p[17]].map(|each| {
+            let at = self.wide(each);
+            let from = self.read(&at, "64", &bytes);
+            let load =
+                format!("load <32 x bfloat>, ptr {from}, align 1, !tbaa !5");
+            self.temp(&load)
+        });
+        let call = format!(
+            "call <16 x float> @llvm.x86.avx512bf16.dpbf16ps.512(<16 x float> \
+             {c}, <32 x bfloat> {a}, <32 x bfloat> {b})"
+        );
+        let answer = self.temp(&call);
+        self.lanes(&answer, results)
+    }
+
+    /// Writes the body of the `f32x16_dot_bf16x32_words_add` of the vector set
+    /// over the lanes of a vector of sixteen binary32 sums and of two vectors
+    /// of sixteen words in `p`, each word two BFloat16 elements, the lane `2k`
+    /// in the low half of the word `k`, as [`Writer::dotted`] writes its pair
+    /// dot, and answers whether the processor running the process holds that
+    /// pair dot and `p` and `results` hold the lanes of the function.
+    fn worded(&mut self, p: &[Register], results: &[Type]) -> bool {
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        let held = held.split(',').any(|it| it == "+avx512bf16");
+        let lanes = p.iter().map(|it| it.ty);
+        let sums = lanes.clone().take(16).all(|ty| ty == Type::F32);
+        let words = lanes.skip(16).all(|ty| ty == Type::I32);
+        if !held || p.len() != 48 || results.len() != 16 || !sums || !words {
+            return false;
+        }
+        let c = self.gathered("float", &p[..16]);
+        let [a, b] = [&p[16..32], &p[32..]].map(|it| {
+            let vector = self.gathered("i32", it);
+            self.temp(&format!("bitcast <16 x i32> {vector} to <32 x bfloat>"))
+        });
+        let call = format!(
+            "call <16 x float> @llvm.x86.avx512bf16.dpbf16ps.512(<16 x float> \
+             {c}, <32 x bfloat> {a}, <32 x bfloat> {b})"
+        );
+        let answer = self.temp(&call);
         self.lanes(&answer, results)
     }
 

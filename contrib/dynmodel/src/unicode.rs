@@ -5,7 +5,7 @@
 //! classifies, with the exact categories of that data.
 //! Format: <https://www.unicode.org/reports/tr44/>.
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
+use crate::consts::{ONE, ZERO};
 
 use crate::{consts::*, pretoken::Class};
 

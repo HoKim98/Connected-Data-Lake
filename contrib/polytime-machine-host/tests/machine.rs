@@ -984,12 +984,12 @@ fn test_machine_extensions() {
     // body.
     let machine = HostMachine::default();
     for (namespace, name, accelerated) in [
-        ("math", "exp_f32", false),
+        ("math", "exp_f32_exact", false),
         ("math", "fma_f64", true),
-        ("matrix", "gemm_f64", false),
+        ("tensor", "gemm_f64_exact", false),
         ("matrix", "axpy_f32", false),
-        ("matrix", "dot_f32", false),
-        ("matrix", "sum_f32", false),
+        ("matrix", "dot_f32_exact", false),
+        ("matrix", "sum_f32_exact", false),
         ("matrix", "sum_i32", false),
         ("matrix", "sum_i64", false),
         ("cipher", "aes_encrypt_round", true),
@@ -1012,7 +1012,7 @@ fn test_machine_extensions() {
     }
     let state: [u8; 16] = ::std::array::from_fn(|k| u8::try_from(k).unwrap());
     let key = [0x2b; 16];
-    let round = ::polyasm_plugin_cipher::__aes_encrypt_round(state, key);
+    let round = <::polyasm_plugin_cipher::Block as ::polyasm_plugin_cipher::Aes>::encrypt_round(state, key);
     let data = vec![Data {
         at: 64,
         bytes: [state, key].concat(),
@@ -1068,9 +1068,7 @@ fn test_machine_vectors() {
     // The machine accelerates the lane functions of the vector set: each lane
     // function writes its answer at the address of parameter 0 or returns it,
     // and a lane past the lanes of a vector traps.
-    use ::polyasm_plugin_vector::{
-        __i8x16_add, __i8x16_shuffle, __i32x4_extract_lane, __v128_any_true,
-    };
+    use ::polyasm_plugin_vector::{AnyTrue, Extract, Name, Shuffle, Zip};
 
     let (a, b): ([i8; 16], [i8; 16]) = (
         ::std::array::from_fn(|k| i8::try_from(k).unwrap().wrapping_mul(9)),
@@ -1091,7 +1089,10 @@ fn test_machine_vectors() {
     let (_, memory) =
         self::laid("vector.i8x16_add", &arguments, Vec::new(), data.clone())
             .unwrap();
-    assert_eq!(memory[128..144], bytes(__i8x16_add(a, b)));
+    assert_eq!(
+        memory[128..144],
+        bytes(Zip::<{ Name::I8x16Add }>::zip(a, b))
+    );
     let arguments = [64, 3].map(Value::I32);
     let (values, _) = self::laid(
         "vector.i32x4_extract_lane",
@@ -1103,7 +1104,8 @@ fn test_machine_vectors() {
     let lanes: [i32; 4] = ::std::array::from_fn(|k| {
         i32::from_le_bytes(bytes(a)[4 * k..4 * k + 4].try_into().unwrap())
     });
-    let lane = __i32x4_extract_lane(lanes, 3).cast_unsigned();
+    let lane = Extract::<{ Name::I32x4ExtractLane }>::extract(lanes, 3)
+        .cast_unsigned();
     assert_eq!(values, [Value::I32(lane)]);
     let arguments = [64, 4].map(Value::I32);
     let stop = self::laid(
@@ -1120,7 +1122,7 @@ fn test_machine_vectors() {
         data.clone(),
     )
     .unwrap();
-    let any = __v128_any_true([0, 1].map(|k| {
+    let any = AnyTrue::<{ Name::V128AnyTrue }>::any_true([0, 1].map(|k| {
         u64::from_le_bytes(bytes(a)[8 * k..8 * k + 8].try_into().unwrap())
     }));
     assert_eq!(values, [Value::I32(u32::from(any))]);
@@ -1138,7 +1140,10 @@ fn test_machine_vectors() {
     )
     .unwrap();
     let lanes = ::std::array::from_fn(|k| 31 - 2 * u8::try_from(k).unwrap());
-    assert_eq!(memory[128..144], bytes(__i8x16_shuffle(a, b, lanes)));
+    assert_eq!(
+        memory[128..144],
+        bytes(Shuffle::<{ Name::I8x16Shuffle }>::shuffle(a, b, lanes))
+    );
     shuffle[2].bytes[5] = 32;
     let stop =
         self::laid("vector.i8x16_shuffle", &arguments, Vec::new(), shuffle);
@@ -2434,7 +2439,7 @@ fn test_machine_native_vector_pointed() {
     // operation over the vectors it loads from linear memory: the wrapping
     // sums of the lanes and the truths of a comparison, all ones or zeros, land
     // at their answers, and the bodies, which trap, never run.
-    use ::polyasm_plugin_vector::{__i32x4_add, __i32x4_gt_s};
+    use ::polyasm_plugin_vector::{Name, Zip};
     let [to, a, b] = [0, 1, 2].map(|k| self::at(k, Type::I32));
     let trap = vec![Instruction::Trap];
     let mut add = self::record(vec![to, a, b], Vec::new(), trap.clone());
@@ -2457,10 +2462,13 @@ fn test_machine_native_vector_pointed() {
     LlvmFrontend.target(&(), compile).unwrap();
     let arguments = [3072, 1024, 1040].map(Value::I32);
     machine.enter(0, &arguments, &mut []).unwrap();
-    let sums: Vec<_> = lanes(__i32x4_add(x, y)).collect();
+    let sums: Vec<_> = lanes(Zip::<{ Name::I32x4Add }>::zip(x, y)).collect();
     assert_eq!(machine.memory()[3072..3088], sums);
     machine.enter(1, &arguments, &mut []).unwrap();
-    let truths: Vec<_> = lanes(__i32x4_gt_s(x, y)).collect();
+    let truths: Vec<_> = lanes(::polyasm_plugin_vector::Compare::<
+        { Name::I32x4GtS },
+    >::compare(x, y))
+    .collect();
     assert_eq!(machine.memory()[3072..3088], truths);
 }
 

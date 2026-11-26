@@ -269,7 +269,22 @@ pub(crate) mod syntax {
 /// Constants of [`crate::transport`].
 #[cfg(all(feature = "subring-native", target_os = "linux"))]
 pub(crate) mod transport {
-    pub(crate) const BIND: u32 = 1;
-    pub(crate) const NOTIFY: u32 = 2;
-    pub(crate) const SIGNAL_BIND: u32 = 3;
+    /// The commands of the kernel device endpoint.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Command {
+        Bind,
+        Notify,
+        SignalBind,
+    }
+
+    impl Command {
+        /// The `cmd_op` word the kernel device endpoint reads.
+        pub(crate) const fn word(self) -> u32 {
+            match self {
+                Self::Bind => 1,
+                Self::Notify => 2,
+                Self::SignalBind => 3,
+            }
+        }
+    }
 }

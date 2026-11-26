@@ -8,9 +8,11 @@
 
 set -eu
 
+# 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+# 하는 것을 포함한다."
+# An upgrade leaves the running unit: the resident that serves hands itself
+# over to the release of the manifest through its own update, so mounts, VPN
+# and desktop sessions stay.
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
-    if [ "$1" -ge 1 ]; then
-        systemctl try-restart wasm-direct-controller.service
-    fi
 fi

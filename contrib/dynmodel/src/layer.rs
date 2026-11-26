@@ -1,11 +1,10 @@
 //! Named checkpoint tensors connected to complete decoder-block math.
 
-use wasm_direct_core::math::{
-    block::Block, consts::*, decoder::Attention, feedforward::SwiGlu,
-    weights::Encoding,
+use crate::{
+    consts::{F32_ZERO, MATRIX_RANK, ONE, ZERO},
+    payload::{Encoding, Payload},
+    source::Source,
 };
-
-use crate::{payload::Payload, source::Source};
 
 /// Explicit architecture/exporter names, borrowed as given. A named optional
 /// norm exists in the checkpoint with the exact shape.
@@ -111,30 +110,51 @@ impl<
         })
     }
 
-    /// Borrows the loaded tensors as a mathematical block and leaves the
+    /// Borrows the loaded tensors as one decoder block and leaves the
     /// checkpoint bytes in place. Cache state and transcendental policy belong
     /// to its caller.
-    pub fn block(
-        &self,
-    ) -> Option<Block<'_, WIDTH, HIDDEN, QUERIES, KEYS, HEAD, E>> {
-        Some(Block {
-            attention: Attention {
-                query: self.query.weights(),
-                key: self.key.weights(),
-                value: self.value.weights(),
-                output: self.output.weights(),
-                query_norm: self.query_norm.as_ref(),
-                key_norm: self.key_norm.as_ref(),
-            },
-            feedforward: SwiGlu::new(
-                self.gate.weights(),
-                self.up.weights(),
-                self.down.weights(),
-            )?,
+    pub fn block(&self) -> Block<'_, 'a, WIDTH, HEAD, E> {
+        Block {
+            query: &self.query,
+            key: &self.key,
+            value: &self.value,
+            output: &self.output,
+            gate: &self.gate,
+            up: &self.up,
+            down: &self.down,
             attention_norm: self.attention_norm.as_ref(),
             feedforward_norm: self.feedforward_norm.as_ref(),
-        })
+            query_norm: self.query_norm.as_ref(),
+            key_norm: self.key_norm.as_ref(),
+        }
     }
+}
+
+/// The tensors of one decoder block borrowed from its [`Layer`]: the
+/// attention projections, the gated feed-forward projections and the norms.
+pub struct Block<'b, 'a, const WIDTH: usize, const HEAD: usize, E> {
+    /// The query projection.
+    pub query: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The key projection.
+    pub key: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The value projection.
+    pub value: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The attention output projection.
+    pub output: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The feed-forward gate projection.
+    pub gate: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The feed-forward up projection.
+    pub up: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The feed-forward down projection.
+    pub down: &'b Payload<'a, MATRIX_RANK, E>,
+    /// The norm before the attention, when the layer carries one.
+    pub attention_norm: Option<&'b [f32; WIDTH]>,
+    /// The norm before the feed-forward block, when the layer carries one.
+    pub feedforward_norm: Option<&'b [f32; WIDTH]>,
+    /// The norm of each query head, when the layer carries one.
+    pub query_norm: Option<&'b [f32; HEAD]>,
+    /// The norm of each key head, when the layer carries one.
+    pub key_norm: Option<&'b [f32; HEAD]>,
 }
 
 /// Resolves one matrix and holds it to its exact shape.
@@ -160,7 +180,7 @@ fn norm<'a, const WIDTH: usize, S: Source<'a>>(
         return None;
     }
     let mut values = [F32_ZERO; WIDTH];
-    payload.weights().decode_into(&mut values)?;
+    payload.decode_into(&mut values)?;
     if values.iter().any(|value| !value.is_finite()) {
         return None;
     }

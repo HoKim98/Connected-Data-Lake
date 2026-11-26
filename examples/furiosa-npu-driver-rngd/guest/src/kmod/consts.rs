@@ -346,11 +346,12 @@ pub(crate) mod node {
     pub(crate) const INLINE_BYTES: u64 = 1 << 20;
 
     /// The smallest transfer that stripes across the channels free at its
-    /// admission.
-    pub(crate) const STRIPE_BYTES: u64 = 16 << 20;
+    /// admission: a transfer of one MiB already runs faster on the striped
+    /// channels than on one.
+    pub(crate) const STRIPE_BYTES: u64 = 1 << 20;
 
     /// The most channels one striped transfer takes.
-    pub(crate) const STRIPES: usize = 4;
+    pub(crate) const STRIPES: usize = 8;
 
     pub(crate) const URING_NONBLOCK: u32 = 1 << 31;
 

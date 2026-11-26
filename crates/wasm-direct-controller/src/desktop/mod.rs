@@ -6,6 +6,17 @@ cfg_select! {
     target_os = "linux" => {
         mod input;
 
+        use wasm_direct_core::{
+            builtins::fs_stream,
+            fs::{File, FileOptions},
+            futures::TryStreamExt,
+            path::PathBuf,
+        };
+
+        use self::consts::{
+            AUTH, AUTHORITY_SET, COMMAND_LINE, DISPLAY_HEAD, DISPLAY_SET, PAGE,
+            PROCESSES, PROGRAM,
+        };
         use self::input::Input;
     }
     target_os = "macos" => {
@@ -296,14 +307,19 @@ impl Desktop {
     }
 
     /// Starts the capture pipeline: a loopback listener on the first free
-    /// port of `PORTS`, the pipeline connecting to it, and the reading task
-    /// of the one connection it accepts, which hands the owner each picture
-    /// and then `Ended`; a pipeline that connects nothing within `START`,
-    /// measured by the sleep of the eDMA runtime, ends with `TimedOut`.
+    /// port of `PORTS`, the pipeline connecting to it after the head of its
+    /// line (the environment of the X display of the screen on Linux), and
+    /// the reading task of the one connection it accepts, which hands the
+    /// owner each picture and then `Ended`; a pipeline that connects nothing
+    /// within `START`, measured by the sleep of the eDMA runtime, ends with
+    /// `TimedOut`.
     async fn start(&self) -> Result<u64> {
+        let head = head(self.display.as_deref(), self.authority.as_deref());
+        let head = head.await?;
         let (listener, port) = listen().await?;
         let port = format!("{SINK_PORT}{port}");
-        let mut arguments = Vec::from([QUIET]);
+        let mut arguments: Vec<_> = head.iter().map(String::as_str).collect();
+        arguments.push(QUIET);
         arguments.extend(SOURCE.iter().chain(&ENCODE).chain(&SINK).copied());
         arguments.push(&port);
         let process =
@@ -520,8 +536,8 @@ cfg_select! {
         /// X display `display` with the Xauthority file `authority`, through
         /// one connection opened at the first message and closed at the end
         /// of the messages or at the first failure, which it answers; a
-        /// viewer without messages opens nothing, and a display absent
-        /// answers `NotFound`.
+        /// viewer without messages opens nothing, and a screen absent from
+        /// `screen` answers `NotFound`.
         async fn press(
             messages: impl Stream<Item = Vec<u8>>,
             display: Option<&str>,
@@ -531,8 +547,8 @@ cfg_select! {
             let Some(message) = messages.next().await else {
                 return Ok(());
             };
-            let display = display.ok_or(ErrorKind::NotFound)?;
-            let input = Input::open(display, authority).await?;
+            let (display, authority) = screen(display, authority).await?;
+            let input = Input::open(&display, authority.as_deref()).await?;
             let mut applied = input.apply(&message).await;
             while applied.is_ok() {
                 let Some(message) = messages.next().await else {
@@ -763,6 +779,98 @@ cfg_select! {
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+cfg_select! {
+    target_os = "linux" => {
+        // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든
+        // 제어가 즉각 가능하게 한다." and "원격 데스크톱도 마찬가지다,
+        // 로컬 컨트롤러가 없다면 원격 데스크톱도 없다."
+        /// The head of the line of a capture pipeline through `LAUNCH`: the
+        /// X display of the screen of `screen` and its Xauthority file in
+        /// the environment of `PROGRAM`.
+        async fn head(
+            display: Option<&str>,
+            authority: Option<&str>,
+        ) -> Result<Vec<String>> {
+            let (display, authority) = screen(display, authority).await?;
+            let mut head = Vec::from([format!("{DISPLAY_SET}{display}")]);
+            let authority =
+                authority.map(|file| format!("{AUTHORITY_SET}{file}"));
+            head.extend(authority);
+            head.push(String::from(PROGRAM));
+            Ok(head)
+        }
+
+        /// The X display of the screen and its Xauthority file: `display`
+        /// and `authority` of the switches when the display stands among
+        /// them, else the display and the file after `-auth` among the
+        /// arguments of the first X server of the processes of procfs, each
+        /// line of arguments taken through one eDMA read of one page, since
+        /// a file of procfs answers a statx size of zero; a machine with
+        /// neither answers `NotFound`.
+        async fn screen(
+            display: Option<&str>,
+            authority: Option<&str>,
+        ) -> Result<(String, Option<String>)> {
+            if let Some(display) = display {
+                let authority = authority.map(String::from);
+                return Ok((String::from(display), authority));
+            }
+            let processes = PathBuf::try_from(PROCESSES)?;
+            let processes = fs_stream::listdir(&processes).await?;
+            let processes: Vec<_> = processes.try_collect().await?;
+            let processes = processes
+                .iter()
+                .filter_map(|process| process.name().ok()?.to_str().ok());
+            for process in processes
+                .filter(|process| process.bytes().all(|b| b.is_ascii_digit()))
+            {
+                let path = format!("{PROCESSES}/{process}/{COMMAND_LINE}");
+                let options = FileOptions::default().read_only();
+                // A process that ended after the listing holds no file.
+                let path = PathBuf::try_from(&*path)?;
+                let Ok(file) = File::open(&path, options).await else {
+                    continue;
+                };
+                let mut line = Vec::new();
+                let fd = file.as_raw_fd();
+                let read = pipe::pread(fd, 0, &mut line, PAGE, false).await;
+                file.close().await?;
+                if read.is_err() {
+                    continue;
+                }
+                let mut arguments = line
+                    .split(|&b| b == 0)
+                    .filter_map(|argument| core::str::from_utf8(argument).ok());
+                let (mut display, mut authority) = (None, None);
+                while let Some(argument) = arguments.next() {
+                    if argument == AUTH {
+                        authority = arguments.next();
+                    } else if argument.strip_prefix(DISPLAY_HEAD).is_some_and(
+                        |number| {
+                            !number.is_empty()
+                                && number.bytes().all(|b| b.is_ascii_digit())
+                        },
+                    ) {
+                        display = Some(argument);
+                    }
+                }
+                if let (Some(display), Some(authority)) = (display, authority) {
+                    let authority = Some(String::from(authority));
+                    return Ok((String::from(display), authority));
+                }
+            }
+            Err(ErrorKind::NotFound.into())
+        }
+    }
+    _ => {
+        /// The head of the line of a capture pipeline, which `LAUNCH` starts
+        /// itself on the screen of the session: empty.
+        async fn head(_: Option<&str>, _: Option<&str>) -> Result<Vec<String>> {
+            Ok(Vec::new())
         }
     }
 }
@@ -1185,6 +1293,25 @@ mod cases {
     }
 
     cfg_select! {
+        target_os = "linux" => {
+            /// The display and the Xauthority file of the switches name the
+            /// screen ahead of the X servers of the machine, and the head of
+            /// a capture pipeline sets both in the environment of its
+            /// program.
+            #[test]
+            fn the_switches_name_the_screen() {
+                let builder = RuntimeBuilder::try_default().unwrap();
+                let runtime = builder.build_local().unwrap();
+                runtime.block_on(async {
+                    let screen = super::screen(Some(":7"), Some("/a")).await;
+                    let screen = screen.unwrap();
+                    assert_eq!(screen.0, ":7");
+                    assert_eq!(screen.1.as_deref(), Some("/a"));
+                    let head = super::head(Some(":7"), None).await.unwrap();
+                    assert_eq!(head, ["DISPLAY=:7", "/usr/bin/gst-launch-1.0"]);
+                });
+            }
+        }
         target_os = "macos" => {
             use crate::os::macos::{MASK_SHIFT, Point};
 

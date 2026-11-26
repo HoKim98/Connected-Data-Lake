@@ -31,9 +31,8 @@ use wasm_direct_fs::Filesystem;
 
 use crate::{
     consts::{
-        CHUNK, RETRY,
+        CHUNK, RETRY, Stdio,
         request::{ARGV, CWD, ENV, PATH, ROOT},
-        stdio::STDIN,
     },
     host::Guest,
     tree::Tree,
@@ -49,7 +48,14 @@ async fn read_request() -> Result<(Vec<u8>, Vec<u8>)> {
             input.truncate(end);
             return Ok((input, rest));
         }
-        match builtins::pipe::read(STDIN, &mut input, CHUNK, true).await {
+        match builtins::pipe::read(
+            Stdio::Input.descriptor(),
+            &mut input,
+            CHUNK,
+            true,
+        )
+        .await
+        {
             Ok(0) => return Ok((input, Vec::new())),
             Ok(_) => {}
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock) => {

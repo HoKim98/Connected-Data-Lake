@@ -1,6 +1,6 @@
 //! Borrowed byte-level `vocab.json` lookup with caller-owned index storage.
 
-use wasm_direct_core::math::consts::ZERO;
+use crate::consts::ZERO;
 
 use crate::{
     json::{Cursor, Text},

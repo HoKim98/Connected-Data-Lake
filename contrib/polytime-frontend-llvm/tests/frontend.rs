@@ -1578,12 +1578,18 @@ fn test_frontend_target_native_memory() {
 #[test]
 fn test_frontend_target_native_matrix() {
     // A machine of the processor running the process that accelerates the
-    // matrix set takes one object, over 32-bit and over 64-bit addresses, in
-    // which each function of the set enters the engine; each record keeps its
-    // entry.
-    let names = ["gemm_i32", "gemm_i64", "gemm_f32", "gemm_f64", "dot_f32"];
+    // matrix and the tensor sets takes one object, over 32-bit and over 64-bit
+    // addresses, in which each function of the set enters the engine; each
+    // record keeps its entry.
+    let names = [
+        "gemm_i32",
+        "gemm_i64",
+        "gemm_f32_exact",
+        "gemm_f64_exact",
+        "dot_f32_exact",
+    ];
     for ty in [Type::I32, Type::I64] {
-        let records: Vec<_> = (names.iter().chain(&["gemm_f32"]))
+        let records: Vec<_> = (names.iter().chain(&["gemm_f32_exact"]))
             .enumerate()
             .map(|(k, &name)| {
                 let count = if k < 4 { 7 } else { 4 };
@@ -1593,7 +1599,7 @@ fn test_frontend_target_native_matrix() {
                 let mut record =
                     self::record(name, parameters.collect(), results, trap);
                 record.extension = Some(Extension {
-                    namespace: "matrix".into(),
+                    namespace: if k == 4 { "matrix" } else { "tensor" }.into(),
                     name: name.into(),
                 });
                 record
@@ -1641,7 +1647,7 @@ fn test_frontend_target_native_math() {
     );
     exp.extension = Some(Extension {
         namespace: "math".into(),
-        name: "exp_f32".into(),
+        name: "exp_f32_exact".into(),
     });
     let call = vec![
         Instruction::Call {

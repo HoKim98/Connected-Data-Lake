@@ -371,3 +371,18 @@ pub const QWEN_TOOL_RESPONSE_OPEN: &str = "<tool_response>";
 
 /// The text that closes a Qwen3 tool response message.
 pub const QWEN_TOOL_RESPONSE_CLOSE: &str = "</tool_response>";
+
+/// The first axis, offset, or empty element count.
+pub const ZERO: usize = 0;
+
+/// Scalar cardinality and unit stride.
+pub const ONE: usize = 1;
+
+/// Matrix rank and contraction axis count.
+pub const MATRIX_RANK: usize = 2;
+
+/// The empty count of a 32-bit word.
+pub const U32_ZERO: u32 = 0;
+
+/// The binary32 zero a norm vector starts from.
+pub const F32_ZERO: f32 = 0.0;

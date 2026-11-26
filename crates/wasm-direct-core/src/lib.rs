@@ -39,7 +39,6 @@
 #![feature(associated_type_defaults)]
 #![feature(async_fn_traits)]
 #![feature(coerce_unsized)]
-#![feature(core_float_math)]
 #![feature(core_intrinsics)]
 #![feature(const_clone)]
 #![feature(const_cmp)]

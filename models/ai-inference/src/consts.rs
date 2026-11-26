@@ -1,5 +1,10 @@
 //! Every constant this crate defines.
 
+/// The first offset, or an empty count.
+pub const ZERO: usize = 0;
+/// One step of a count.
+pub const ONE: usize = 1;
+
 /// The request field that closes the prompt with the assistant header.
 pub const ADD_GENERATION_PROMPT: &str = "add_generation_prompt";
 /// The request field of a message text.
@@ -127,9 +132,6 @@ pub mod checkpoint {
 
 /// Constants of [`crate::layer`].
 pub mod layer {
-    /// The smallest finite bfloat16 (`torch.finfo(torch.bfloat16).min`), the
-    /// additive mask of a masked position.
-    pub const MASKED: f64 = -3.3895313892515355e38;
     /// The bound `linear_ramp_factor` widens an empty YaRN range by.
     pub const RAMP_FLOOR: f64 = 0.001;
     /// The `rope_type` of the YaRN frequencies.

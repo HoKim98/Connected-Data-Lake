@@ -226,6 +226,9 @@ case "$CDL_FORMAT" in
         CDL_TAP=$(brew --repository data-pond/local)
         mkdir -p "$CDL_TAP/Casks"
         cp "$CDL_PACKAGE" "$CDL_TAP/Casks/$CDL_NAME"
+        # Homebrew loads a cask of a tap only once it is trusted, so the
+        # install trusts this one cask of the local tap.
+        brew trust --cask "data-pond/local/${CDL_NAME%.rb}" >/dev/null 2>&1 || :
         NONINTERACTIVE=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 \
             brew reinstall --cask "data-pond/local/${CDL_NAME%.rb}"
         ;;

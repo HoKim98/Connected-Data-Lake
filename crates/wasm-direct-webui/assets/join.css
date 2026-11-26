@@ -1,0 +1,361 @@
+/* 교시: "물론 스크립트는 Monokai 스타일에 Fira Code 등 오픈소스 폰트를 사용한다." */
+@font-face {
+  font-family: "Fira Code";
+  src: url("fira-code.woff2") format("woff2");
+}
+
+:root {
+  --accent: #1f6feb;
+  --ink: #1f2328;
+  --muted: #59636e;
+  --surface: #f6f8fa;
+  --monokai-background: #272822;
+  --monokai-flag: #fd971f;
+  --monokai-foreground: #f8f8f2;
+  --monokai-pipe: #f92672;
+  --monokai-program: #a6e22e;
+  --monokai-text: #e6db74;
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: var(--ink);
+  font-family: system-ui, sans-serif;
+}
+
+/* 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고" (a view that sets its own display keeps the hidden attribute) */
+[hidden] {
+  display: none !important;
+}
+
+/* 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다. 화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." */
+.dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.dashboard header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dashboard header .logo {
+  width: 40px;
+  height: 40px;
+}
+
+.dashboard h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.tabs {
+  display: flex;
+  gap: 16px;
+  margin-left: 12px;
+}
+
+.tabs a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.settings h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.settings p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.providers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.providers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.providers small {
+  color: var(--muted);
+}
+
+.providers output {
+  font-family: "Fira Code", monospace;
+  font-size: 13px;
+}
+
+.provider {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.controllers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 16px;
+  width: 100%;
+}
+
+.controller {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 280px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.controller.stopped {
+  opacity: 0.5;
+}
+
+.controller .title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.controller .title img {
+  width: 32px;
+  height: 32px;
+}
+
+.controller h2 {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.screen {
+  width: 100%;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.files h2 {
+  width: 100%;
+  margin: 0;
+  font-size: 18px;
+}
+
+.controller .facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.controller ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.controller li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.controller meter {
+  width: 100%;
+}
+
+.controller small {
+  color: var(--muted);
+}
+
+/* 교시: "설치 안내 페이지는 예외로 Flex 도 가운데 정렬한다." */
+.installation {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 48px 24px;
+  text-align: center;
+}
+
+.installation h1 {
+  margin: 0;
+  font-size: 40px;
+}
+
+.installation .logo {
+  width: 96px;
+  height: 96px;
+}
+
+.installation .lead {
+  margin: 0;
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.installation .about {
+  max-width: 640px;
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.features {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.features li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 200px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.features span {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+/* 교시: "사용자명도 강조한다." */
+.join dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 8px 16px;
+  margin: 0;
+  text-align: left;
+}
+
+.join dd {
+  margin: 0;
+}
+
+.join .user {
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.install {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.install .platform {
+  width: 72px;
+  height: 72px;
+}
+
+.install h2 {
+  margin: 0;
+}
+
+.command {
+  margin: 0;
+  padding: 16px 24px;
+  border-radius: 12px;
+  background: var(--monokai-background);
+  color: var(--monokai-foreground);
+  font-family: "Fira Code", monospace;
+  font-size: 15px;
+  text-align: left;
+  white-space: pre-wrap;
+}
+
+.command .flag {
+  color: var(--monokai-flag);
+}
+
+.command .pipe {
+  color: var(--monokai-pipe);
+}
+
+.command .program {
+  color: var(--monokai-program);
+}
+
+.command .text {
+  color: var(--monokai-text);
+}
+
+.packages {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
+
+.packages a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.packages img {
+  width: 24px;
+  height: 24px;
+}
+
+.packages small {
+  color: var(--muted);
+}

@@ -18,7 +18,7 @@ use wasm_direct_core::{
     error::{Error, ErrorKind},
     fd::RawFd,
     fs,
-    futures::future::{Either, select},
+    futures::future::{Either, join, select},
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -33,8 +33,8 @@ use crate::os::windows::{
     NIM_DELETE, NotifyIconData, Point, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
     Shell_NotifyIconW, TPM_RETURNCMD, TrackPopupMenu, UnregisterClassW,
-    WM_CLOSE, WM_LBUTTONUP, WM_NOTICE, WM_RBUTTONUP, WM_TRAY, WindowClass,
-    notice,
+    WM_CLOSE, WM_DEVICECHANGE, WM_LBUTTONUP, WM_NOTICE, WM_RBUTTONUP, WM_TRAY,
+    WindowClass, notice,
 };
 
 use self::consts::{
@@ -65,7 +65,8 @@ pub struct Tray {
 
 /// What the tray owner takes on its worker: the sending end of the root
 /// owner, that of the log owner, the system directory of Windows, the
-/// directory of the icon, and the reply pipes of its window and of its end.
+/// directory of the icon, the reply pipes of its window and of its end, and
+/// the pipe of the changes of the devices.
 struct Owned {
     root: TypedTx<Result<()>, RawFd>,
     log: TypedTx<String, RawFd>,
@@ -73,6 +74,7 @@ struct Owned {
     assets: Option<String>,
     windows: TypedTx<Result<usize>>,
     ends: TypedTx<Result<()>>,
+    changes: TypedTx<Option<()>>,
 }
 
 impl Tray {
@@ -126,9 +128,14 @@ impl Tray {
     /// the worker ahead of the stop, such as a close of the window by
     /// another process, hands the root owner its outcome and the owner
     /// waits on for its stop; then the pipe closes inside the work of the
-    /// owner.
-    pub async fn run(self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
-        let served = self.serve(root).await;
+    /// owner. Each arrival and removal of a device goes to `drives`, when
+    /// given.
+    pub async fn run(
+        self,
+        root: TypedTx<Result<()>, RawFd>,
+        drives: Option<impl AsyncFn() -> Result<()>>,
+    ) -> Result<()> {
+        let served = self.serve(root, drives.as_ref()).await;
         let closed = self.queue.rx.close().await;
         served.and(closed).and(self.queue.tx.close().await)
     }
@@ -136,10 +143,16 @@ impl Tray {
     /// Starts the worker of the tray owner, takes the handle of its window
     /// and waits for the stop or for the end of the worker; a window that
     /// stays unopened hands its fault to the root owner, and the owner then
-    /// waits for its stop.
-    async fn serve(&self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
+    /// waits for its stop; each change of the devices the worker hands on
+    /// the way goes to `drives`, when given.
+    async fn serve(
+        &self,
+        root: TypedTx<Result<()>, RawFd>,
+        drives: Option<&impl AsyncFn() -> Result<()>>,
+    ) -> Result<()> {
         let windows = pipe::pipe2(REPLIES).await?;
         let ends = pipe::pipe2(REPLIES).await?;
+        let changes = pipe::pipe2(REPLIES).await?;
         let owned = Owned {
             root,
             log: self.log.detach(),
@@ -147,6 +160,7 @@ impl Tray {
             assets: self.assets.clone(),
             windows: windows.tx,
             ends: ends.tx,
+            changes: changes.tx,
         };
         let opened = async {
             let pool = Self::pool(owned).await;
@@ -161,27 +175,69 @@ impl Tray {
             Err(error) => {
                 let sent = root.send(Err(error)).await;
                 let stopped = self.queue.rx.next().await.map(drop);
-                return sent.and(stopped).and(ends.rx.close().await);
+                let closed = ends.rx.close().await;
+                return sent
+                    .and(stopped)
+                    .and(closed)
+                    .and(changes.rx.close().await);
             }
         };
         let window = ptr::with_exposed_provenance_mut::<c_void>(window);
         let served = {
             let mut stopped = pin!(self.queue.rx.next());
-            let serving = pin!(ends.rx.next());
-            match select(serving, stopped.as_mut()).await {
+            let mut serving = pin!(ends.rx.next());
+            // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가
+            // 없어야 한다."
+            // The read of the changes stays across the turns, so a read in
+            // flight is never dropped; a closed pipe of changes comes with
+            // the end of the worker, so the owner then waits on its end and
+            // its stop alone.
+            let mut changed = pin!(changes.rx.next());
+            let mut open = true;
+            let ended = loop {
+                let ended = select(serving.as_mut(), stopped.as_mut());
+                match select(changed.as_mut(), ended).await {
+                    Either::Left((Ok(_), _)) => {
+                        changed.set(changes.rx.next());
+                        if let Some(drives) = drives
+                            && let Err(error) = drives().await
+                        {
+                            let line = format!(
+                                "failed to hand the change of the drives: {error}"
+                            );
+                            let _ = self.log.send(line).await;
+                        }
+                    }
+                    Either::Left((Err(_), ended)) => {
+                        open = false;
+                        break ended.await;
+                    }
+                    Either::Right((ended, _)) => break ended,
+                }
+            };
+            // The worker hands changes up to its end, so the owner takes
+            // them to their close on the way to that end.
+            let drained = async {
+                while open && changed.as_mut().await.is_ok() {
+                    changed.set(changes.rx.next());
+                }
+            };
+            match ended {
                 Either::Left((served, stopped)) => {
                     let sent = root.send(served.and_then(identity)).await;
-                    sent.and(stopped.await.map(drop))
+                    let (stopped, ()) = join(stopped, drained).await;
+                    sent.and(stopped.map(drop))
                 }
                 Either::Right((stopped, serving)) => {
                     unsafe { PostMessageW(window, WM_CLOSE, 0, 0) };
-                    let served = serving.await.and_then(identity);
-                    stopped.map(drop).and(served)
+                    let (served, ()) = join(serving, drained).await;
+                    stopped.map(drop).and(served.and_then(identity))
                 }
             }
         };
         drop(pool);
-        served.and(ends.rx.close().await)
+        let closed = ends.rx.close().await;
+        served.and(closed).and(changes.rx.close().await)
     }
 
     /// The worker of the tray owner, one local thread of `PoolBuilder` of
@@ -211,6 +267,7 @@ impl Tray {
             assets,
             windows,
             ends,
+            changes,
         } = args.signal.next().await?;
         let icon = match Self::icon(assets).await {
             Ok(icon) => icon,
@@ -257,7 +314,10 @@ impl Tray {
             let sent = windows.send(Ok(window.expose_provenance())).await;
             match sent {
                 Ok(()) => {
-                    Self::serve_window(window, icon, &system, &log, root).await
+                    Self::serve_window(
+                        window, icon, &system, &log, &changes, root,
+                    )
+                    .await
                 }
                 Err(error) => Err(error),
             }
@@ -269,20 +329,22 @@ impl Tray {
         }
         let ended = ends.send(served).await;
         let closed = windows.close().await.and(ends.close().await);
-        ended.and(closed)
+        ended.and(closed).and(changes.close().await)
     }
 
     /// Adds the icon `icon` of `window` to the notification area with its
     /// menu and serves the queue of the thread until WM_QUIT: a click on
     /// the icon shows the menu, its chosen item acts, and `TaskbarCreated`
     /// adds the icon again to a taskbar that starts anew; a desktop whose
-    /// taskbar has yet to start takes the icon at that message. Then the
-    /// icon and the menu leave.
+    /// taskbar has yet to start takes the icon at that message, and each
+    /// arrival and removal of a device goes to `changes`. Then the icon and
+    /// the menu leave.
     async fn serve_window(
         window: *mut c_void,
         icon: *mut c_void,
         system: &str,
         log: &TypedTx<String, RawFd>,
+        changes: &TypedTx<Option<()>>,
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
         let mut tip = [0; 64];
@@ -303,6 +365,7 @@ impl Tray {
         let taskbar = unsafe { RegisterWindowMessageW(taskbar.as_ptr()) };
         let taskbar = usize::try_from(taskbar).unwrap_or_default();
         let tray = usize::try_from(WM_TRAY).unwrap_or_default();
+        let change = usize::try_from(WM_DEVICECHANGE).unwrap_or_default();
         let menu = unsafe { CreatePopupMenu() };
         for (id, item) in MENU {
             let item = wide(item);
@@ -328,6 +391,10 @@ impl Tray {
             }
             if message.wparam == taskbar {
                 unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
+                continue;
+            }
+            if message.wparam == change {
+                let _ = changes.send(Some(())).await;
                 continue;
             }
             let click = u32::try_from(message.lparam);
@@ -436,6 +503,7 @@ fn wide(text: &str) -> Vec<u16> {
 #[cfg(test)]
 mod cases {
     use alloc::string::String;
+    use core::future::Ready;
 
     use wasm_direct_core::{
         RuntimeBuilder, builtins::pipe, clap::Command, default::TryDefault,
@@ -460,8 +528,9 @@ mod cases {
                 let tray = Tray::open(&switches, log.tx.detach());
                 let tray = tray.await.unwrap().unwrap();
                 let stop = tray.stop();
+                let drives = None::<fn() -> Ready<Result<()>>>;
                 let (ended, stopped) =
-                    join(tray.run(root.tx.detach()), stop).await;
+                    join(tray.run(root.tx.detach(), drives), stop).await;
                 ended.unwrap();
                 stopped.unwrap();
             }

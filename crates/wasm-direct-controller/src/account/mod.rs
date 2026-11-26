@@ -2,32 +2,112 @@
 
 mod consts;
 
-use serde::{Serialize, de::DeserializeOwned};
+use alloc::{format, string::String, vec::Vec};
+use core::{
+    net::{SocketAddr, SocketAddrV4},
+    str,
+};
+
+use ring::{
+    aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
+    hmac::{HMAC_SHA256, Key, sign, verify},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_console::{provider::Provider, user::User};
 use wasm_direct_core::{
-    builtins::pipe,
+    builtins::{clock, pipe},
     clap::{Arg, ArgAction, ArgMatches, Command},
+    error::{Error, ErrorKind},
     fd::RawFd,
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
 };
-use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
+use wasm_direct_dns::resolver::Resolver;
+use wasm_direct_http::{
+    HttpHandle, HttpMethod, HttpResponse,
+    base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD},
+    wire::HttpRequest,
+};
+use wasm_direct_tls::{response::Response, trust::Trust};
 
-use crate::{http::Http, settings::Settings};
+use crate::{http::Http, identity::Identity, settings::Settings};
 
 use self::consts::{
-    ANSWER, CONTENT_TYPE, ENV, ID, JSON, PROVIDERS, QUEUE, ROUTE,
+    AGENT, ANSWER, AUTHORIZATION, BEARER, BODY, BROWSER, CONSENT, CONTENT_TYPE,
+    DEST, DISCOVERY, DOCUMENT, EMAIL, ENTITIES, ENV, FRAMES, GATE, GET, GO,
+    HOST, HTML, HTTPS, ID, INVITE, INVITED, JOIN, JOINED, JOINED_PAGE, JSON,
+    KEY, KIND, LIFE, LINK, LOCAL, MINT, MINT_BYTES, MINTED, MOZILLA, NAME,
+    ORIGIN, PAGE, POLICY, PORT, POST, PROVIDERS, QUEUE, REALM, RELAY, REMOTE,
+    ROUTE, SAME_ORIGIN, SCHEME, SHELL, SITE, SUBJECT, TEXT, USERNAME,
 };
 
 /// A change a request makes to the settings file.
 enum Change {
     /// The account of a sign-in.
     Account(User),
+    /// The go.mobilex.kr link of the direct invitation link of the mint,
+    /// which takes the place of the one before.
+    Go(String),
+    /// The mint of the direct invitation links of the account, made once
+    /// the account stands and anew with the key it mints, and kept until the
+    /// account or its key changes.
+    Mint,
     /// A third-party account management system, which takes the place of
     /// the one of the same issuer.
     Provider(Provider),
+}
+
+/// The OpenID Connect discovery document of an issuer in its JSON form: the
+/// issuer it names and its userinfo endpoint (OpenID Connect Discovery 1.0
+/// clause 3).
+#[derive(Deserialize)]
+struct Discovery {
+    issuer: String,
+    userinfo_endpoint: String,
+}
+
+/// The account of a direct invitation link in the payload of its
+/// go.mobilex.kr link: its user name and its issuer.
+#[derive(Serialize)]
+struct Holder<'a> {
+    account: &'a str,
+    issuer: &'a str,
+}
+
+// 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
+// 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
+/// The direct invitation of an account in the JSON form of the token of its
+/// link: the key of the controller that minted it, the issuer and the
+/// subject of the account, and the mint of that controller.
+#[derive(Serialize, Deserialize)]
+struct Invitation {
+    controller: String,
+    issuer: String,
+    mint: String,
+    sub: String,
+}
+
+/// The direct invitation link of an account in the JSON form of the answer
+/// of the link service: its `url`, and its go.mobilex.kr form `go` once the
+/// link service makes one.
+#[derive(Serialize, Deserialize)]
+struct Link {
+    url: String,
+    go: Option<String>,
+}
+
+/// The go.mobilex.kr link of a direct invitation link in the form the link
+/// service takes (`Create` of `crates/wasm-direct-kv`, `src/links/model.rs`):
+/// its destination, its kind, its account and its time to live in seconds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Record<'a> {
+    destination: &'a str,
+    kind: &'a str,
+    payload: Holder<'a>,
+    ttl_seconds: u64,
 }
 
 /// A request to the account owner: its change, or `None` to read, beside the
@@ -35,6 +115,28 @@ enum Change {
 struct Request {
     answer: TypedTx<Result<Settings>, RawFd>,
     change: Option<Change>,
+}
+
+/// The go.mobilex.kr link the link service answers at
+/// `/v1/links/<key>` in its JSON form (`Link` of `crates/wasm-direct-kv`,
+/// `src/links/model.rs`): its destination.
+#[derive(Deserialize)]
+struct Stood {
+    destination: String,
+}
+
+/// The answer of a userinfo endpoint in its JSON form: the subject of the
+/// access token it took (OpenID Connect Core 1.0 clause 5.3.2).
+#[derive(Deserialize)]
+struct Subject {
+    sub: String,
+}
+
+/// The access token of a sign-in beside its claims in the body of a `POST`
+/// of `/v1/account` (RFC 6749 clause 5.1).
+#[derive(Serialize, Deserialize)]
+struct Token {
+    access_token: String,
 }
 
 // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이
@@ -50,12 +152,22 @@ struct Request {
 /// while the controller runs: it waits on the eDMA recv of its pipe for the
 /// requests the local HTTP owner hands it from `/v1/account`, where `GET`
 /// answers the account the controller stands registered to and `POST` with
-/// the account of a sign-in in JSON registers it in the settings file, and
+/// the account of a sign-in and its access token in JSON registers it in the
+/// settings file once the userinfo endpoint of its issuer answers its
+/// subject under that token, and
 /// from `/v1/account/providers`, where `GET` answers the third-party account
 /// management systems the operator registered and `POST` with one OpenID
 /// Connect provider in JSON registers it in the place of the one of the same
-/// issuer; it reads the file at each request, so an edit of the user reaches
-/// the next start, and each answer leaves through a pipe of its request; the
+/// issuer; from `/v1/account/invite`, where `GET` answers the direct
+/// invitation link of the account under the mint of the controller, from
+/// `/v1/account/mint/<mint>`, which answers the account for that mint
+/// alone, and from that link at `/v1/account/invite/<token>`, which asks
+/// the controller of the link for the account of its mint through the
+/// relay, and where a CLI client registers the account that answer names
+/// at once and a browser reads its consent page with one Yes, whose `POST`
+/// registers it; it reads the file at each request, so an edit
+/// of the user reaches the next start, and each answer leaves through a pipe
+/// of its request; the
 /// account of a sign-in under another issuer or subject also leaves on the
 /// pipe of the owner that follows it, when one does. The switch `--account`
 /// turns it on; with zero requests it waits on its pipe, so the scheduler
@@ -99,17 +211,28 @@ impl Account {
         }))
     }
 
-    /// Registers the account at `/v1/account` and the third-party account
+    // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면
+    // 그 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다. 이때, CLI 환경에서
+    // curl 등으로 링크를 들어가도 즉시 계정 등록되도록 한다."
+    /// Registers the account at `/v1/account`, its direct invitation link at
+    /// `/v1/account/invite`, its mint at `/v1/account/mint/<mint>` and each
+    /// such link at `/v1/account/invite/<token>`, and the third-party account
     /// management systems at `/v1/account/providers` of the local HTTP
     /// owner, each request handed to this owner through a detached sending
     /// end of its pipe.
     pub fn register(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
         http.register(ROUTE, move || {
-            Some(move |handle| {
-                let pick = |settings: Settings| settings.account;
-                Self::send(handle, queue, Change::Account, pick)
-            })
+            Some(move |handle| Self::sign(handle, queue))
+        });
+        http.register(INVITE, move || {
+            Some(move |handle| Self::link(handle, queue))
+        });
+        http.register(MINT, move || {
+            Some(move |handle| Self::minted(handle, queue))
+        });
+        http.register(INVITED, move || {
+            Some(move |handle| Self::invite(handle, queue))
         });
         http.register(PROVIDERS, move || {
             Some(move |handle| {
@@ -153,8 +276,14 @@ impl Account {
 
     /// Reads the settings file and answers its settings, after it writes
     /// `change` into the file when given and hands an account under another
-    /// issuer or subject to the follower; a fault answers its error, and
-    /// settings beyond the 4 KiB of the file leave the file as it stands.
+    /// issuer, subject or key to the follower, whose mint then leaves, so a
+    /// link minted before that change opens nothing; the mint takes 32 random
+    /// bytes of the machine once an account stands and none stood, and so do
+    /// the key of an account that lacks one, which then leaves for the
+    /// follower, and its mint beside it, so every link of the mint carries an
+    /// account with its key; a fault
+    /// answers its error, and settings beyond the 4 KiB of the file leave the
+    /// file as it stands.
     async fn settle(&self, change: Option<Change>) -> Result<Settings> {
         let mut settings = Settings::load(&self.path).await?;
         let Some(change) = change else {
@@ -163,11 +292,36 @@ impl Account {
         let follows = match change {
             Change::Account(account) => {
                 let follows = settings.account.as_ref().is_none_or(|stood| {
-                    stood.issuer != account.issuer || stood.sub != account.sub
+                    stood.issuer != account.issuer
+                        || stood.sub != account.sub
+                        || stood.key != account.key
                 });
                 let follows = follows.then(|| account.clone());
+                if follows.is_some() {
+                    settings.mint = None;
+                }
                 settings.account = Some(account);
                 follows
+            }
+            Change::Mint => {
+                let Some(account) = &mut settings.account else {
+                    return Ok(settings);
+                };
+                if settings.mint.is_some() && account.key.is_some() {
+                    return Ok(settings);
+                }
+                settings.mint = Some(Self::random().await?);
+                match account.key {
+                    Some(_) => None,
+                    None => {
+                        account.key = Some(Self::random().await?);
+                        Some(account.clone())
+                    }
+                }
+            }
+            Change::Go(go) => {
+                settings.go = Some(go);
+                None
             }
             Change::Provider(provider) => {
                 let providers = &mut settings.providers;
@@ -199,13 +353,53 @@ impl Account {
             Ok(settings) => pick(settings).to_json_bytes().await,
             Err(error) => Err(error),
         };
-        let body = match body {
-            Ok(body) => body,
-            Err(error) => return Http::fault(handle, error).await,
+        Self::json(handle, body).await
+    }
+
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
+    /// Answers the request `handle` of `/v1/account` with the account in
+    /// JSON: a `POST` registers the account of the claims of its body
+    /// through `queue` once `verify` finds the subject of those claims under
+    /// the access token beside them, and every other request reads it; a
+    /// body without the token answers 400 and a token of another subject or
+    /// of no sign-in answers 403, each with the settings unchanged. The
+    /// account takes the key the settings hold for it, else 32 new random
+    /// bytes of the machine, so the access token of the sign-in and the key
+    /// stay on the machine; a key of the body counts for zero.
+    async fn sign(
+        mut handle: HttpHandle,
+        queue: TypedTx<Option<Request>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let change = match handle.method() {
+                HttpMethod::POST => {
+                    let body = handle.body().await?;
+                    let mut account: User =
+                        body.as_slice().parse_json_bytes().await?;
+                    let token: Token =
+                        body.as_slice().parse_json_bytes().await?;
+                    Self::verify(&account, &token.access_token).await?;
+                    let stood = Self::ask(queue, None).await?.account;
+                    let stood = stood.filter(|stood| {
+                        stood.issuer == account.issuer
+                            && stood.sub == account.sub
+                    });
+                    account.key = match stood.and_then(|stood| stood.key) {
+                        Some(key) => Some(key),
+                        None => Some(Self::random().await?),
+                    };
+                    Some(Change::Account(account))
+                }
+                _ => None,
+            };
+            Self::ask(queue, change)
+                .await?
+                .account
+                .to_json_bytes()
+                .await
         };
-        let mut response = Http::ok(handle).await?;
-        response.append_header(CONTENT_TYPE, JSON);
-        response.body(body).await
+        let body = body.await;
+        Self::json(handle, body).await
     }
 
     /// Hands the account owner the request of `handle` through `queue`, the
@@ -225,6 +419,16 @@ impl Account {
             }
             _ => None,
         };
+        Self::ask(queue, change).await
+    }
+
+    /// Hands the account owner `change`, or `None` to read, through `queue`
+    /// and waits on the eDMA recv of a pipe of its own for the settings the
+    /// owner leaves.
+    async fn ask(
+        queue: TypedTx<Option<Request>, RawFd>,
+        change: Option<Change>,
+    ) -> Result<Settings> {
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
         let outcome = async {
@@ -236,11 +440,427 @@ impl Account {
         pipe.tx.close().await?;
         outcome
     }
+
+    /// Answers the request `handle` with the direct invitation link of the
+    /// account the controller stands registered to in JSON, under the key of
+    /// the controller and its mint, beside its go.mobilex.kr form, `null`
+    /// before the first sign-in.
+    async fn link(
+        handle: HttpHandle,
+        queue: TypedTx<Option<Request>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let Settings {
+                account, go, mint, ..
+            } = Self::ask(queue, Some(Change::Mint)).await?;
+            let link = match (account, mint) {
+                (Some(account), Some(mint)) => {
+                    let identity = Identity::read().await?;
+                    let invitation = Invitation {
+                        controller: identity.info().id.clone(),
+                        issuer: account.issuer,
+                        mint,
+                        sub: account.sub,
+                    };
+                    let token = invitation.to_json_bytes().await?;
+                    let token = URL_SAFE_NO_PAD.encode(token);
+                    let url = format!("{LINK}{token}");
+                    let page = format!("{JOIN}{token}");
+                    let name = account.username.as_deref();
+                    let payload = Holder {
+                        account: name.unwrap_or(&invitation.sub),
+                        issuer: &invitation.issuer,
+                    };
+                    let go = Self::go(queue, go, &page, payload).await.ok();
+                    Some(Link { url, go })
+                }
+                _ => None,
+            };
+            link.to_json_bytes().await
+        };
+        Self::json(handle, body.await).await
+    }
+
+    /// Answers the request `handle` of the mint of a direct invitation link,
+    /// whose path names a nonce and the HMAC-SHA256 of that nonce under the
+    /// mint, so the mint itself never crosses the relay: when that HMAC is
+    /// the HMAC under the mint of the settings, compared in constant time,
+    /// it answers the account the controller stands registered to in JSON
+    /// with its key sealed by `seal` for that HMAC, which only a holder of
+    /// the mint opens, else 404, the answer of settings that hold no mint.
+    async fn minted(
+        handle: HttpHandle,
+        queue: TypedTx<Option<Request>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let asked = handle.path().rsplit('/').next().unwrap_or_default();
+        let asked = String::from(asked);
+        let body = async {
+            let Settings { account, mint, .. } = Self::ask(queue, None).await?;
+            let split = asked.split_at_checked(MINT_BYTES + MINT_BYTES);
+            let (nonce, proof) = split.unwrap_or_default();
+            let mint = mint.ok_or(ErrorKind::NotFound)?;
+            let mint = Key::new(HMAC_SHA256, mint.as_bytes());
+            let tag = Self::bytes(proof).unwrap_or_default();
+            let proven = verify(&mint, nonce.as_bytes(), &tag).is_ok();
+            let mut account = account.filter(|_| proven);
+            let account = account.as_mut().ok_or(ErrorKind::NotFound)?;
+            let key = account.key.take().ok_or(ErrorKind::NotFound)?;
+            account.key = Some(Self::seal(&mint, proof, key).await?);
+            account.to_json_bytes().await
+        };
+        Self::json(handle, body.await).await
+    }
+
+    /// Seals `key` by ChaCha20-Poly1305 under `sealing` of `mint` and
+    /// `proof` with a random nonce, and answers the nonce, the sealed key and
+    /// its tag in lowercase hex.
+    async fn seal(mint: &Key, proof: &str, key: String) -> Result<String> {
+        let mut nonce = [0; NONCE_LEN];
+        clock::fill_random(&mut nonce).await?;
+        let once = Nonce::assume_unique_for_key(nonce);
+        let mut sealed = key.into_bytes();
+        let sealing = Self::sealing(mint, proof)?;
+        sealing
+            .seal_in_place_append_tag(once, Aad::empty(), &mut sealed)
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        Ok(Self::hexed(&[&nonce[..], &sealed].concat()))
+    }
+
+    /// Opens `sealed`, the nonce, the sealed key and its tag `seal` made for
+    /// `proof` under `mint`, and answers the key when it opens as 64
+    /// lowercase hex digits, else `None`.
+    fn unseal(mint: &Key, proof: &str, sealed: &[u8]) -> Option<String> {
+        let (once, sealed) = sealed.split_at_checked(NONCE_LEN)?;
+        let once = Nonce::try_assume_unique_for_key(once).ok()?;
+        let mut sealed = sealed.to_vec();
+        let sealing = Self::sealing(mint, proof).ok()?;
+        let key = sealing.open_in_place(once, Aad::empty(), &mut sealed);
+        let key = String::from(str::from_utf8(key.ok()?).ok()?);
+        Self::hex(&key).then_some(key)
+    }
+
+    /// The ChaCha20-Poly1305 key of the key of an account for a link of
+    /// `mint`: the HMAC-SHA256 of `proof`, the HMAC of the nonce of the ask,
+    /// under `mint`.
+    fn sealing(mint: &Key, proof: &str) -> Result<LessSafeKey> {
+        let tag = sign(mint, proof.as_bytes());
+        let key = UnboundKey::new(&CHACHA20_POLY1305, tag.as_ref());
+        Ok(LessSafeKey::new(key.map_err(|_| ErrorKind::InvalidInput)?))
+    }
+
+    /// Answers whether `key` is 64 lowercase hex digits, the form of a key.
+    fn hex(key: &str) -> bool {
+        let digit =
+            |one: char| one.is_ascii_hexdigit() && !one.is_ascii_uppercase();
+        key.len() == MINT_BYTES + MINT_BYTES && key.chars().all(digit)
+    }
+
+    /// Answers 32 random bytes of the machine in lowercase hex, the form of a
+    /// mint and of a key.
+    async fn random() -> Result<String> {
+        let mut bytes = [0; MINT_BYTES];
+        clock::fill_random(&mut bytes).await?;
+        Ok(Self::hexed(&bytes))
+    }
+
+    /// Answers `bytes` in lowercase hex.
+    fn hexed(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Answers the bytes of the hex digits `text`, `None` for an odd count
+    /// of digits or a character outside them.
+    fn bytes(text: &str) -> Option<Vec<u8>> {
+        let byte = |two: &[u8]| {
+            let two = str::from_utf8(two).ok().filter(|two| two.len() == 2)?;
+            u8::from_str_radix(two, 16).ok()
+        };
+        text.as_bytes().chunks(2).map(byte).collect()
+    }
+
+    /// Answers the request `handle` with `body` in JSON, or with the status
+    /// of its error.
+    async fn json(
+        handle: HttpHandle,
+        body: Result<Vec<u8>>,
+    ) -> Result<HttpResponse> {
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
+    // 교시: "CLI 환경과 브라우저 환경을 구분해, 브라우저 환경에서는 어느 인증
+    // 집단의 어느 계정 (계정명 등 표시 포함) 에 가입할 의사가 있는지 동의를
+    // 묻는 레이아웃을 보인다. 예 버튼만 둔다, 아니오 하고싶으면 브라우저를
+    // 끄거나 뒤로가기하면 되니까 중복기능이다. 예 버튼은 길고 강조한다.
+    // 사용자명도 강조한다. CLI 환경에서는 본인이 무엇을 하는지 명확히 알고
+    // 있다고 가정하므로, 동의 창을 띄우지 않는다"
+    /// Answers the request `handle` of a direct invitation link: a browser,
+    /// which sends `sec-fetch-mode` or a `user-agent` of `Mozilla/` outside
+    /// PowerShell, reads the consent page of the account of the link unless
+    /// it sends the `POST` of a top-level page (`sec-fetch-dest`) of the
+    /// same origin (`sec-fetch-site`), or of the origin of the consent page
+    /// when it sends no `sec-fetch-site`, the Yes of that consent page, and
+    /// every other request registers that account through `queue` and reads
+    /// the line, or the page for a browser, that names it; the account of
+    /// the link is the one the controller of the link answers for its mint
+    /// through `check`; no other page frames an answer, and a token out of
+    /// form or a mint no controller of the account made answers the status
+    /// of its error and registers nothing.
+    async fn invite(
+        handle: HttpHandle,
+        queue: TypedTx<Option<Request>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let agent = handle.get_header_first(AGENT).unwrap_or_default();
+        let browser = handle.get_header_first(BROWSER).is_some()
+            || (agent.starts_with(MOZILLA) && !agent.contains(SHELL));
+        let post = matches!(handle.method(), HttpMethod::POST);
+        let site = match handle.get_header_first(SITE) {
+            Some(site) => {
+                site == SAME_ORIGIN
+                    && handle.get_header_first(DEST) == Some(DOCUMENT)
+            }
+            None => handle.get_header_first(ORIGIN) == Some(LOCAL),
+        };
+        let consent = browser && !(post && site);
+        let token = handle.path().rsplit('/').next().unwrap_or_default();
+        let token = URL_SAFE_NO_PAD.decode(token);
+        let body = async {
+            let token =
+                token.map_err(|_| Error::from(ErrorKind::InvalidData))?;
+            let invitation: Invitation = token.parse_json_bytes().await?;
+            let account = Self::check(&invitation).await?;
+            if !consent {
+                let change = Some(Change::Account(account.clone()));
+                Self::ask(queue, change).await?;
+            }
+            let line = |text: &str| String::from(text);
+            let page = |template| Self::fill(template, &account, Self::escape);
+            Ok(match (browser, consent) {
+                (true, true) => PAGE.replace(BODY, &page(CONSENT)),
+                (true, false) => PAGE.replace(BODY, &page(JOINED_PAGE)),
+                (false, _) => Self::fill(JOINED, &account, line),
+            })
+        };
+        let body: Result<String> = body.await;
+        let body = match body {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, if browser { HTML } else { TEXT });
+        response.append_header(POLICY, FRAMES);
+        response.body(body.into_bytes()).await
+    }
+
+    // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면
+    // 그 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
+    /// Asks the controller that minted `invitation` for the account of its
+    /// mint through the relay with a random nonce and its HMAC-SHA256 under
+    /// the mint, under the token of the gate of the account the
+    /// invitation names and then under its bare token, the registration of a
+    /// minter that lacks its key, over one TLS connection to the first address
+    /// the name of the relay resolves to (the form of `Relay::fetch`,
+    /// `src/relay/mod.rs:299-318`), and answers that account with the key it
+    /// opens through `unseal` when it is the account the invitation names; a
+    /// key or a mint with a character outside `KEY`, an answer other than
+    /// 200, another account and a key sealed under no holder of the mint
+    /// answer `PermissionDenied`.
+    async fn check(invitation: &Invitation) -> Result<User> {
+        let Invitation {
+            controller,
+            issuer,
+            mint,
+            sub,
+        } = invitation;
+        let plain = |text: &String| text.chars().all(|one| KEY.contains(one));
+        if !plain(controller) || !plain(mint) {
+            return Err(Error::from(ErrorKind::PermissionDenied));
+        }
+        let addresses = Resolver::open().await?.resolve(RELAY).await?;
+        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        let bare = format!("{BEARER}{issuer}{SUBJECT}{sub}");
+        let gate = format!("{bare}{GATE}");
+        let nonce = Self::random().await?;
+        let mint = Key::new(HMAC_SHA256, mint.as_bytes());
+        let proof = Self::hexed(sign(&mint, nonce.as_bytes()).as_ref());
+        let path = format!("{REMOTE}{controller}{MINTED}{nonce}{proof}");
+        let trust = Trust::open().await?;
+        for token in [gate, bare] {
+            let request = HttpRequest {
+                method: GET,
+                host: RELAY,
+                path: &path,
+                headers: &[(AUTHORIZATION, &token)],
+                body: &[],
+            };
+            let response = Response::fetch(address, &trust, request).await?;
+            if response.status != 200 {
+                continue;
+            }
+            let mut account: User = response.body.parse_json_bytes().await?;
+            let sealed = account.key.as_deref().and_then(Self::bytes);
+            let key =
+                sealed.and_then(|sealed| Self::unseal(&mint, &proof, &sealed));
+            if account.issuer == *issuer && account.sub == *sub && key.is_some()
+            {
+                account.key = key;
+                return Ok(account);
+            }
+        }
+        Err(Error::from(ErrorKind::PermissionDenied))
+    }
+
+    // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
+    /// Asks the userinfo endpoint that the discovery document of the issuer
+    /// of `account` names for the subject of the access token `token`, and
+    /// answers `Ok` when that subject is the subject of `account`; a document
+    /// that names another issuer, an answer other than 200 and another
+    /// subject answer `PermissionDenied`, and the token leaves only for the
+    /// endpoint of a document of the same issuer.
+    async fn verify(account: &User, token: &str) -> Result<()> {
+        let trust = Trust::open().await?;
+        let url = format!("{}{DISCOVERY}", account.issuer);
+        let discovery: Discovery =
+            Self::read(&trust, GET, &url, &[], &[]).await?;
+        if discovery.issuer != account.issuer {
+            return Err(Error::from(ErrorKind::PermissionDenied));
+        }
+        let bearer = format!("{BEARER}{token}");
+        let headers = [(AUTHORIZATION, bearer.as_str())];
+        let endpoint = &discovery.userinfo_endpoint;
+        let subject: Subject =
+            Self::read(&trust, GET, endpoint, &headers, &[]).await?;
+        match subject.sub == account.sub {
+            true => Ok(()),
+            false => Err(Error::from(ErrorKind::PermissionDenied)),
+        }
+    }
+
+    // 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선
+    // 레이아웃으로, CLI 에선 status code 와 메세지로."
+    /// Answers the go.mobilex.kr link `kept` of the settings while the link
+    /// service answers it with the destination `page`, the console page of
+    /// the direct invitation; else makes the go.mobilex.kr link of `page` for
+    /// the account `payload` for `LIFE` seconds through the link service,
+    /// keeps it in the settings through `queue` and answers it.
+    async fn go(
+        queue: TypedTx<Option<Request>, RawFd>,
+        kept: Option<String>,
+        page: &str,
+        payload: Holder<'_>,
+    ) -> Result<String> {
+        let trust = Trust::open().await?;
+        if let Some(kept) = kept {
+            let key = kept.rsplit('/').next().unwrap_or_default();
+            let stood = format!("{GO}/{key}");
+            let stood: Result<Stood> =
+                Self::read(&trust, GET, &stood, &[], &[]).await;
+            if stood.is_ok_and(|stood| stood.destination == page) {
+                return Ok(kept);
+            }
+        }
+        let record = Record {
+            destination: page,
+            kind: KIND,
+            payload,
+            ttl_seconds: LIFE,
+        };
+        let body = record.to_json_bytes().await?;
+        let headers = [(CONTENT_TYPE, JSON)];
+        let made: Link = Self::read(&trust, POST, GO, &headers, &body).await?;
+        Self::ask(queue, Some(Change::Go(made.url.clone()))).await?;
+        Ok(made.url)
+    }
+
+    /// Reads the JSON document that `method` with `headers` and `body`
+    /// answers at the `https` URL `url` over one TLS connection to the first
+    /// address its host resolves to (the form of `check`); a URL of another
+    /// scheme answers `InvalidData` and an answer other than 200 or 201
+    /// answers `PermissionDenied`.
+    async fn read<T>(
+        trust: &Trust,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<T>
+    where
+        T: DeserializeOwned,
+    {
+        let place = url.strip_prefix(HTTPS).ok_or(ErrorKind::InvalidData)?;
+        let (host, path) =
+            place.split_at(place.find('/').unwrap_or(place.len()));
+        let addresses = Resolver::open().await?.resolve(host).await?;
+        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        let request = HttpRequest {
+            method,
+            host,
+            path,
+            headers,
+            body,
+        };
+        let response = Response::fetch(address, trust, request).await?;
+        match response.status {
+            200 | 201 => response.body.parse_json_bytes().await,
+            _ => Err(Error::from(ErrorKind::PermissionDenied)),
+        }
+    }
+
+    /// Fills `template` with the authentication group of `account`, the host
+    /// and the realm of its issuer, and with its user name, full name and
+    /// email address, each written through `mark`; the user name stands for
+    /// the full name or the subject when the account lacks it.
+    fn fill(
+        template: &str,
+        account: &User,
+        mark: fn(&str) -> String,
+    ) -> String {
+        let issuer = account.issuer.as_str();
+        let host = issuer.split(SCHEME).nth(1).unwrap_or(issuer);
+        let host = host.split('/').next().unwrap_or(host);
+        let realm = issuer.rsplit('/').next().unwrap_or(issuer);
+        let username = account.username.as_ref().or(account.name.as_ref());
+        let username = username.unwrap_or(&account.sub);
+        let name = account.name.as_deref().unwrap_or_default();
+        let email = account.email.as_deref().unwrap_or_default();
+        let places = [
+            (HOST, host),
+            (REALM, realm),
+            (NAME, name),
+            (EMAIL, email),
+            (USERNAME, username),
+        ];
+        let fill = |page: String, (place, text): &(&str, &str)| {
+            page.replace(place, &mark(text))
+        };
+        places.iter().fold(String::from(template), fill)
+    }
+
+    /// Writes `text` for a page, each character of `ENTITIES` as its
+    /// character reference.
+    fn escape(text: &str) -> String {
+        let mut escaped = String::with_capacity(text.len());
+        for character in text.chars() {
+            let entity = ENTITIES.iter().find(|entity| entity.0 == character);
+            match entity {
+                Some((_, reference)) => escaped.push_str(reference),
+                None => escaped.push(character),
+            }
+        }
+        escaped
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "relay"))]
 mod cases {
-    use alloc::{format, vec::Vec};
+    use alloc::{format, string::String, vec::Vec};
     use core::net::SocketAddr;
 
     use wasm_direct_core::{
@@ -255,18 +875,65 @@ mod cases {
         result::Result,
     };
     use wasm_direct_http::{
-        HttpClient, HttpRoutePattern, HttpServer, StaticHttpRouter,
+        HeaderMap, HttpClient, HttpRoutePattern, HttpServer, StaticHttpRouter,
+        base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD},
     };
 
     use crate::settings::Settings;
 
     use super::{
         Account, Change,
-        consts::{ID, PROVIDERS, ROUTE},
+        consts::{
+            AGENT, BROWSER, CONTENT_TYPE, DEST, FRAMES, ID, INVITE, INVITED,
+            LOCAL, ORIGIN, POLICY, PROVIDERS, ROUTE, SITE,
+        },
     };
 
     /// The status and the body of each answer.
     type Answers = Vec<(u16, Vec<u8>)>;
+
+    /// The status, the media type and the body of each answer.
+    type Pages = Vec<(u16, Option<String>, String)>;
+
+    /// The path of a request, its headers, and whether it posts.
+    type Asked<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+
+    /// Opens each path of `requests` once, one connection each, at
+    /// `address`: a `POST` of an empty body or a `GET`, with its headers;
+    /// every answer of 200 to a direct invitation link carries `FRAMES`.
+    async fn open(
+        address: SocketAddr,
+        requests: &[Asked<'_>],
+    ) -> Result<Pages> {
+        let mut answers = Vec::new();
+        for (path, headers, post) in requests {
+            let mut client = HttpClient::connect(address).await?;
+            let mut request = match post {
+                true => client.post(path),
+                false => client.get(path),
+            };
+            for &(name, value) in *headers {
+                request.header(name, value)?;
+            }
+            let request = match post {
+                true => request.body(Vec::new()).await?,
+                false => request.send().await?,
+            };
+            let response = request.response().await?;
+            let kind = response.headers().get_str(CONTENT_TYPE);
+            let kind = kind.map(String::from);
+            let status = response.status();
+            if status == 200 && path.contains("/invite/") {
+                let policy = response.headers().get_str(POLICY);
+                assert_eq!(policy, Some(FRAMES));
+            }
+            let body = response.body().await?;
+            let body = String::from_utf8(body).unwrap_or_default();
+            answers.push((status, kind, body));
+            client.close().await?;
+        }
+        Ok(answers)
+    }
 
     /// Asks each path of `requests` once, one connection each, at `address`:
     /// a `POST` of its body, or a `GET` for `None`.
@@ -429,6 +1096,349 @@ mod cases {
                 registered, second,
             );
             assert_eq!(saved.unwrap(), file.as_bytes());
+        })
+    }
+
+    /// The direct invitation link between two controllers of one account
+    /// through the relay: the first stands at the relay under the key of the
+    /// machine; its `/v1/account/invite` answers `null` before the first
+    /// sign-in and then the link under that key and its mint, the same link
+    /// at each ask, each beside a go.mobilex.kr form of its own; at the
+    /// second, a browser
+    /// that opens that link with `GET` reads the consent page of the account
+    /// the first answers for its mint, the user name emphasized, the realm and
+    /// the host of its issuer, its full name with each character of `ENTITIES`
+    /// as its reference and the one Yes button, while the settings of the
+    /// second stay; a link of the same account with a mint the first never made
+    /// answers 403 and registers nothing, and a token out of form answers 400;
+    /// a browser `POST` of another site or of a frame reads the consent page
+    /// and changes nothing; a CLI client that opens the link registers the
+    /// account and reads the line that names it; the `POST` of the Yes of a
+    /// browser and the CLI of PowerShell register it again and read the page
+    /// and the line that name it.
+    #[test]
+    fn invitation_of_an_account() {
+        use wasm_direct_console::user::User;
+        use wasm_direct_core::{
+            error::Error, futures::future::join3, serde::BytesSerialize,
+        };
+        use wasm_direct_tls::trust::Trust;
+
+        use crate::{identity::Identity, relay::Relay};
+
+        use super::consts::MINT;
+
+        let on = Account::switch(Command::new(ID));
+        let on = on.try_get_matches_from([ID, "--account"]).unwrap();
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let minter = SocketAddr::from(([127, 0, 0, 1], 17_331));
+        let joiner = SocketAddr::from(([127, 0, 0, 1], 17_332));
+        // The working directory of the case: the crate under cargo, the home
+        // directory of the user in a virtual machine.
+        let first = PathBuf::try_from(".account-minter-case.json").unwrap();
+        let second = PathBuf::try_from(".account-invitation-case.json");
+        let second = second.unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let key = identity.info().id.clone();
+            let trust = Trust::open().await.unwrap();
+            let mut run = 0_u64.to_ne_bytes();
+            builtins::clock::fill_random(&mut run).await.unwrap();
+            let run = u64::from_ne_bytes(run);
+            let issuer = "https://auth.mobilex.kr/realms/test";
+            let sub = format!("account-case-{key}-{run:016x}");
+            let user = User {
+                email: None,
+                issuer: String::from(issuer),
+                key: None,
+                name: Some(String::from("Ho <Kim>")),
+                sub: sub.clone(),
+                username: Some(String::from("ho.kim")),
+            };
+            let account = user.to_json_bytes().await.unwrap();
+            let minting = Account::open(first.clone(), &on, None).await;
+            let minting = minting.unwrap().unwrap();
+            let joining = Account::open(second.clone(), &on, None).await;
+            let joining = joining.unwrap().unwrap();
+            let queue = minting.queue.tx.detach();
+            let router = StaticHttpRouter::<&str>::default();
+            let mut minted = HttpServer::bind_with_router(minter, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static(ROUTE);
+            minted.register(ROUTE, route, move || {
+                Some(move |handle| {
+                    let pick = |settings: Settings| settings.account;
+                    Account::send(handle, queue, Change::Account, pick)
+                })
+            });
+            let route = HttpRoutePattern::from_static(INVITE);
+            minted.register(INVITE, route, move || {
+                Some(move |handle| Account::link(handle, queue))
+            });
+            let route = HttpRoutePattern::from_static(MINT);
+            minted.register(MINT, route, move || {
+                Some(move |handle| Account::minted(handle, queue))
+            });
+            let queue = joining.queue.tx.detach();
+            let router = StaticHttpRouter::<&str>::default();
+            let mut joined = HttpServer::bind_with_router(joiner, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static(ROUTE);
+            joined.register(ROUTE, route, move || {
+                Some(move |handle| {
+                    let pick = |settings: Settings| settings.account;
+                    Account::send(handle, queue, Change::Account, pick)
+                })
+            });
+            let route = HttpRoutePattern::from_static(INVITED);
+            joined.register(INVITED, route, move || {
+                Some(move |handle| Account::invite(handle, queue))
+            });
+            // The five asks of the case and the ten checks of the second.
+            let minted = async move {
+                for _ in 0..15 {
+                    let fd = minted.accept().await?.unwrap();
+                    minted.handle_raw_many(fd.as_raw_fd()).await;
+                    fd.close().await?;
+                }
+                minted.close().await
+            };
+            let joined = async move {
+                for _ in 0..14 {
+                    let fd = joined.accept().await?.unwrap();
+                    joined.handle_raw_once(fd.as_raw_fd()).await;
+                    fd.close().await?;
+                }
+                joined.close().await
+            };
+            let link = "/v1/account/invite";
+            let asked = async {
+                let made = [
+                    (link, None),
+                    ("/v1/account", Some(account.as_slice())),
+                    (link, None),
+                    (link, None),
+                    ("/v1/account", None),
+                ];
+                let made = fetch(minter, &made).await?;
+                let url = String::from_utf8(made[2].1.clone());
+                let url = url.unwrap_or_default();
+                let go = r#""go":"https://go.mobilex.kr/"#;
+                assert!(url.contains(go), "{url}");
+                let url = url.split(r#""url":""#).nth(1).unwrap_or_default();
+                let url = url.split('"').next().unwrap_or_default();
+                let invited = String::from(url.trim_start_matches(LOCAL));
+                let token = invited.rsplit('/').next().unwrap_or_default();
+                let token = URL_SAFE_NO_PAD.decode(token).unwrap_or_default();
+                let token = String::from_utf8(token).unwrap_or_default();
+                let mint = token.split(r#""mint":""#).nth(1);
+                let mint = mint.and_then(|rest| rest.split('"').next());
+                let mint = String::from(mint.unwrap_or_default());
+                let forged = token.replace(&mint, &"0".repeat(64));
+                let forged = URL_SAFE_NO_PAD.encode(forged);
+                let forged = format!("{link}/{forged}");
+                let navigate = |site, dest| {
+                    [(BROWSER, "navigate"), (SITE, site), (DEST, dest)]
+                };
+                let page = navigate("none", "document");
+                let yes = navigate("same-origin", "document");
+                let away = navigate("cross-site", "document");
+                let frame = navigate("same-origin", "iframe");
+                let safari =
+                    "Mozilla/5.0 (Macintosh) Version/15.6 Safari/605.1.15";
+                let old = [(AGENT, safari)];
+                let old_away = [(AGENT, safari), (ORIGIN, "https://example.com")];
+                let old_yes = [(AGENT, safari), (ORIGIN, LOCAL)];
+                let shell = concat!(
+                    "Mozilla/5.0 (Windows NT; Windows NT 10.0; en-US) ",
+                    "WindowsPowerShell/5.1.26100.1",
+                );
+                let shell = [(AGENT, shell)];
+                let invited = invited.as_str();
+                let requests: [Asked<'_>; 14] = [
+                    (invited, &page, false),
+                    ("/v1/account", &[], false),
+                    (forged.as_str(), &[], false),
+                    ("/v1/account/invite/a", &[], false),
+                    (invited, &away, true),
+                    (invited, &frame, true),
+                    (invited, &old, false),
+                    (invited, &old_away, true),
+                    ("/v1/account", &[], false),
+                    (invited, &[], false),
+                    ("/v1/account", &[], false),
+                    (invited, &yes, true),
+                    (invited, &shell, false),
+                    (invited, &old_yes, true),
+                ];
+                let opened = open(joiner, &requests).await?;
+                Ok::<_, Error>((made, opened, token, mint))
+            };
+            let root = pipe::pipe2::<Result<()>>(1).await.unwrap();
+            let stops = join(minting.stop(), joining.stop());
+            let work = async {
+                let served = join3(minted, joined, asked).await;
+                let (first, second) = stops.await;
+                first.and(second).map(|()| served)
+            };
+            let wss = Relay::connect(&trust, &key, &user).await.unwrap();
+            let relayed = Relay::session(wss, minter, work);
+            let owned = join(
+                minting.run(root.tx.detach()),
+                joining.run(root.tx.detach()),
+            );
+            let (owned, relayed) = join(owned, relayed).await;
+            builtins::fs::unlink(&first).await.unwrap();
+            builtins::fs::unlink(&second).await.unwrap();
+            root.rx.close().await.unwrap();
+            root.tx.close().await.unwrap();
+            owned.0.unwrap();
+            owned.1.unwrap();
+            let (minted, joined, asked) = relayed.unwrap().unwrap();
+            minted.unwrap();
+            joined.unwrap();
+            let (made, answers, token, mint) = asked.unwrap();
+            let statuses = made.iter().map(|answer| answer.0);
+            assert_eq!(statuses.collect::<Vec<_>>(), [200; 5]);
+            assert_eq!(made[0].1, b"null");
+            assert_eq!(made[1].1, account);
+            // The second ask answers the go link the first one kept.
+            assert_eq!(made[2].1, made[3].1);
+            assert_eq!(mint.len(), 64);
+            assert!(mint.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            let invitation = format!(
+                r#"{{"controller":"{key}","issuer":"{issuer}","mint":"{mint}","sub":"{sub}"}}"#
+            );
+            assert_eq!(token, invitation);
+            let statuses = answers.iter().map(|answer| answer.0);
+            let statuses: Vec<_> = statuses.collect();
+            let mut answered = [200; 14];
+            answered[2] = 403;
+            answered[3] = 400;
+            assert_eq!(statuses, answered);
+            let html = Some(String::from("text/html; charset=utf-8"));
+            let text = Some(String::from("text/plain; charset=utf-8"));
+            for answer in [1, 8] {
+                assert_eq!(answers[answer].2, "null");
+            }
+            // The second registers the account with the key the first
+            // minted beside its mint and sealed for the HMAC of its ask.
+            let keyed = String::from_utf8(made[4].1.clone()).unwrap();
+            assert!(keyed.contains(r#""key":""#), "{keyed}");
+            assert_eq!(answers[10].2, keyed);
+            let consent = &answers[0];
+            assert_eq!(consent.1, html);
+            for part in [
+                "<dd>test realm of auth.mobilex.kr</dd>",
+                r#"<dd class="user">ho.kim</dd>"#,
+                "<dd>Ho &lt;Kim&gt;</dd>",
+                r#"<form method="post"><button type="submit">Yes</button>"#,
+            ] {
+                assert!(consent.2.contains(part), "{part}");
+            }
+            assert_eq!(consent.2.matches("<button").count(), 1);
+            for answer in [4, 5, 6, 7] {
+                assert_eq!(&answers[answer], consent);
+            }
+            let line = concat!(
+                "This computer joined ho.kim of the test realm of ",
+                "auth.mobilex.kr.\n",
+            );
+            for answer in [9, 12] {
+                let answer = &answers[answer];
+                assert_eq!((&answer.1, answer.2.as_str()), (&text, line));
+            }
+            for answer in [11, 13] {
+                let page = &answers[answer];
+                assert_eq!(page.1, html);
+                for part in [
+                    "<h1>This computer joined the account</h1>",
+                    "<dd>test realm of auth.mobilex.kr</dd>",
+                    r#"<dd class="user">ho.kim</dd>"#,
+                ] {
+                    assert!(page.2.contains(part), "{part}");
+                }
+            }
+        })
+    }
+
+    /// The route of the account registers the claims of a `POST` only under
+    /// an access token their issuer answers for their subject: the claims
+    /// without the token answer 400, under a token the test realm of
+    /// auth.mobilex.kr never issued 403, and under an issuer outside
+    /// `https` 400, while the account stays `null`; the case serves each
+    /// connection to the end in place and ends the owner through its stop.
+    #[test]
+    fn sign_in_under_its_token() {
+        let on = Account::switch(Command::new(ID));
+        let on = on.try_get_matches_from([ID, "--account"]).unwrap();
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_334));
+        // The working directory of the case: the crate under cargo, the home
+        // directory of the user in a virtual machine.
+        let path = PathBuf::try_from(".sign-in-case.json").unwrap();
+        runtime.block_on(async {
+            let account = Account::open(path.clone(), &on, None).await;
+            let account = account.unwrap().unwrap();
+            let queue = account.queue.tx.detach();
+            let claims = concat!(
+                r#"{"iss":"https://auth.mobilex.kr/realms/test","#,
+                r#""sub":"059a7357-e05e-4421-be20-239bd78e4571""#,
+            );
+            let bare = format!("{claims}}}");
+            let forged = format!(r#"{claims},"access_token":"a"}}"#);
+            let plain = concat!(
+                r#"{"access_token":"a","#,
+                r#""iss":"http://auth.mobilex.kr/realms/test","sub":"a"}"#,
+            );
+            let a = "/v1/account";
+            let requests: [(&str, Option<&[u8]>); 4] = [
+                (a, Some(bare.as_bytes())),
+                (a, Some(forged.as_bytes())),
+                (a, Some(plain.as_bytes())),
+                (a, None),
+            ];
+            let router = StaticHttpRouter::<&str>::default();
+            let mut server = HttpServer::bind_with_router(address, 8, router)
+                .await
+                .unwrap();
+            let route = HttpRoutePattern::from_static(ROUTE);
+            server.register(ROUTE, route, move || {
+                Some(move |handle| Account::sign(handle, queue))
+            });
+            let server = async move {
+                for _ in requests {
+                    let fd = server.accept().await?.unwrap();
+                    server.handle_raw_once(fd.as_raw_fd()).await;
+                    fd.close().await?;
+                }
+                server.close().await
+            };
+            let root = pipe::pipe2::<Result<()>>(1).await.unwrap();
+            let stop = account.stop();
+            let asked = async {
+                let asked = join(server, fetch(address, &requests)).await;
+                stop.await.map(|()| asked)
+            };
+            let owned = account.run(root.tx.detach());
+            let (owned, asked) = join(owned, asked).await;
+            owned.unwrap();
+            let (server, answers) = asked.unwrap();
+            builtins::fs::unlink(&path).await.unwrap();
+            root.rx.close().await.unwrap();
+            root.tx.close().await.unwrap();
+            server.unwrap();
+            let answers = answers.unwrap();
+            let statuses = answers.iter().map(|answer| answer.0);
+            let statuses: Vec<_> = statuses.collect();
+            assert_eq!(statuses, [400, 403, 400, 200]);
+            assert_eq!(answers[3].1, b"null");
         })
     }
 }

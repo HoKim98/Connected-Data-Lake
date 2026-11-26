@@ -1,6 +1,6 @@
 //! ONNX external-data metadata over the caller's protobuf bytes.
 
-use wasm_direct_core::math::consts::ZERO;
+use crate::consts::ZERO;
 
 use crate::{consts::*, json::decimal, once, protobuf::Cursor};
 

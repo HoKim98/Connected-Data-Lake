@@ -111,7 +111,7 @@ fn machine_extensions() {
     // The machine accelerates the extension functions the composed Machine
     // accelerates and hands the record of each one to that Machine, whose
     // artifact the runner reads.
-    let exp = self::identity("exp_f32");
+    let exp = self::identity("exp_f32_exact");
     let runner = ["sh", "-c", "cat"].map(String::from).into();
     let mut machine = DeviceMachine::from((Spelled::default(), runner));
     assert!(machine.accelerates(&exp));
@@ -121,10 +121,10 @@ fn machine_extensions() {
     program.records[0].extension = Some(exp);
     self::compile(&program, &mut machine).unwrap();
     machine.enter(0, &[Value::I64(2)], &mut []).unwrap();
-    assert_eq!(machine.memory(), b"math.exp_f32");
+    assert_eq!(machine.memory(), b"math.exp_f32_exact");
 }
 
-/// The machine that spells the extension function `math.exp_f32` with an
+/// The machine that spells the extension function `math.exp_f32_exact` with an
 /// engine of its own, its artifact the identity of each function it spells.
 #[derive(Debug, Default)]
 struct Spelled(Vec<u8>);
@@ -164,14 +164,14 @@ impl Emitter for Spelled {
     }
 }
 
-/// The machine accelerates `math.exp_f32` alone.
+/// The machine accelerates `math.exp_f32_exact` alone.
 impl Machine for Spelled {
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
     }
 
     fn accelerates(&self, extension: &Extension) -> bool {
-        *extension == self::identity("exp_f32")
+        *extension == self::identity("exp_f32_exact")
     }
 
     fn open(&mut self, _program: &Program, _record: u32) -> Result<()> {

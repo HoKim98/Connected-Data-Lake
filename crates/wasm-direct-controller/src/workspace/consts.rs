@@ -1,5 +1,7 @@
 //! The workspace of the account of the controller.
 
+use core::time::Duration;
+
 /// The answers the pipe of one request holds: its one answer.
 pub(super) const ANSWER: i32 = 1;
 
@@ -60,6 +62,11 @@ pub(super) const ROUTE: &str = "^/v1/workspace$";
 
 /// The route of the telemetry of a controller on its local HTTP owner.
 pub(super) const TELEMETRY: &str = "/v1/telemetry";
+
+/// The time each controller of the account takes at most to answer its
+/// identity and its telemetry through the relay (the bound of a route of
+/// another machine, `peer/consts.rs:22`).
+pub(super) const WAIT: Duration = Duration::from_secs(2);
 
 /// The route of the workspace of a controller on its local HTTP owner, the
 /// one the notice of a change takes.

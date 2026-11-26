@@ -1,11 +1,7 @@
 use ::core::array;
 
-use ::polyasm_plugin_cipher::{
-    __aes_decrypt_last, __aes_decrypt_round, __aes_encrypt_last,
-    __aes_encrypt_round, __aes_inverse_mix_columns, __aes_key_assist,
-    __chacha_double_round, __chacha_quarter_round, __crc32, Block, Name,
-    consts::NAMESPACE,
-};
+use ::polyasm_plugin_cipher::{Aes, ChaCha, Crc32};
+use ::polyasm_plugin_cipher::{Block, Name, consts::NAMESPACE};
 
 /// The round constants of the key expansion of AES-128, FIPS 197.
 const ROUNDS: [u8; 10] = [1, 2, 4, 8, 16, 32, 64, 128, 27, 54];
@@ -24,7 +20,7 @@ fn add(a: Block, b: Block) -> Block {
 fn expand(key: Block) -> [Block; 11] {
     let mut keys = [key; 11];
     for (k, round) in ROUNDS.into_iter().enumerate() {
-        let assist = __aes_key_assist(keys[k], round);
+        let assist = <Block as Aes>::key_assist(keys[k], round);
         let mut word: [u8; 4] = assist[12..].try_into().unwrap();
         for at in (0..16).step_by(4) {
             let previous = &keys[k][at..at + 4];
@@ -40,14 +36,17 @@ fn expand(key: Block) -> [Block; 11] {
 fn encrypt(plain: Block, keys: &[Block; 11]) -> Block {
     let mut state = add(plain, keys[0]);
     for &key in &keys[1..10] {
-        state = __aes_encrypt_round(state, key);
+        state = <Block as Aes>::encrypt_round(state, key);
     }
-    let cipher = __aes_encrypt_last(state, keys[10]);
+    let cipher = <Block as Aes>::encrypt_last(state, keys[10]);
     let mut state = add(cipher, keys[10]);
     for &key in keys[1..10].iter().rev() {
-        state = __aes_decrypt_round(state, __aes_inverse_mix_columns(key));
+        state = <Block as Aes>::decrypt_round(
+            state,
+            <Block as Aes>::inverse_mix_columns(key),
+        );
     }
-    assert_eq!(__aes_decrypt_last(state, keys[0]), plain);
+    assert_eq!(<Block as Aes>::decrypt_last(state, keys[0]), plain);
     cipher
 }
 
@@ -68,13 +67,14 @@ fn test_cipher_aes() {
 fn test_cipher_chacha() {
     let words = [0x11111111, 0x01020304, 0x9b8d6f43, 0x01234567];
     let quarter = [0xea2a92f4, 0xcb1cf8ce, 0x4581472e, 0x5881c4bb];
-    assert_eq!(__chacha_quarter_round(words), quarter);
+    assert_eq!(<u32 as ChaCha>::quarter_round(words), quarter);
     let start = [
         0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0x03020100, 0x07060504,
         0x0b0a0908, 0x0f0e0d0c, 0x13121110, 0x17161514, 0x1b1a1918, 0x1f1e1d1c,
         0x00000001, 0x09000000, 0x4a000000, 0x00000000,
     ];
-    let state = (0..10).fold(start, |state, _| __chacha_double_round(state));
+    let state =
+        (0..10).fold(start, |state, _| <u32 as ChaCha>::double_round(state));
     let block: [u32; 16] = array::from_fn(|k| state[k].wrapping_add(start[k]));
     let answer = [
         0xe4e7f110, 0x15593bd1, 0x1fdd0f50, 0xc47120a3, 0xc7f4d1c7, 0x0368c033,
@@ -87,9 +87,15 @@ fn test_cipher_chacha() {
 #[test]
 fn test_cipher_crc32() {
     // The check value of CRC-32/ISO-HDLC, and a state carried across a split.
-    assert_eq!(!__crc32(u32::MAX, b"123456789"), 0xcbf4_3926);
-    assert_eq!(__crc32(__crc32(u32::MAX, b"1234"), b"56789"), !0xcbf4_3926);
-    assert_eq!(__crc32(7, b""), 7);
+    assert_eq!(!<u32 as Crc32>::crc32(u32::MAX, b"123456789"), 0xcbf4_3926);
+    assert_eq!(
+        <u32 as Crc32>::crc32(
+            <u32 as Crc32>::crc32(u32::MAX, b"1234"),
+            b"56789"
+        ),
+        !0xcbf4_3926
+    );
+    assert_eq!(<u32 as Crc32>::crc32(7, b""), 7);
 }
 
 #[test]

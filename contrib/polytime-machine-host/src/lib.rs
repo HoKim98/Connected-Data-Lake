@@ -28,13 +28,7 @@
 //! carry out to the entry of the run.
 
 #![expect(internal_features, reason = "the entry of a run catches its trap")]
-#![feature(
-    asm_unwind,
-    core_intrinsics,
-    macro_metavar_expr_concat,
-    sync_unsafe_cell,
-    thread_local
-)]
+#![feature(asm_unwind, core_intrinsics, sync_unsafe_cell, thread_local)]
 #![no_std]
 
 extern crate alloc;

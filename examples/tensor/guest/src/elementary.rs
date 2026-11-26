@@ -1,33 +1,48 @@
-//! Decoder transcendentals, computed with core arithmetic alone.
+//! The transcendentals of the elementary works, each through the exact
+//! class of the math set.
 
-use wasm_direct_core::math::elementary::Elementary;
+use wasm_direct_core::math::{
+    math::{Elementary, Tolerance},
+    vector::{Elements, Name},
+};
 
-/// The exponential.
+/// Answers e raised to `value`.
 pub fn exp(value: f32) -> f32 {
-    Elementary::exp(value)
+    <f32 as Elementary<{ Tolerance::Exact }>>::exp(value)
 }
 
-/// `base` raised to `exponent`.
+/// Answers `base` raised to `exponent`.
 pub fn pow(base: f32, exponent: f32) -> f32 {
-    Elementary::pow(base, exponent)
+    <f32 as Elementary<{ Tolerance::Exact }>>::pow(base, exponent)
 }
 
-/// The sine.
+/// Answers the sine of `value`.
 pub fn sin(value: f32) -> f32 {
-    Elementary::sin(value)
+    <f32 as Elementary<{ Tolerance::Exact }>>::sin(value)
 }
 
-/// The cosine.
+/// Answers the cosine of `value`.
 pub fn cos(value: f32) -> f32 {
-    Elementary::cos(value)
+    <f32 as Elementary<{ Tolerance::Exact }>>::cos(value)
 }
 
-/// The square root.
+/// Answers the square root of `value`.
 pub fn sqrt(value: f32) -> f32 {
-    Elementary::sqrt(value)
+    core::f32::math::sqrt(value)
 }
 
-/// Sums the five functions at one argument, `pow` raising it to itself.
+/// Writes each element of `from` raised to itself into `to`.
+pub fn powers(to: &mut [f32], from: &[f32]) {
+    <f32 as Elementary<{ Tolerance::Exact }>>::powers(to, from, from);
+}
+
+/// Writes the square root of each element of `from` into `to` through the
+/// slice map of the vector set.
+pub fn square_roots(to: &mut [f32], from: &[f32]) {
+    <f32 as Elements<{ Name::MapF32Sqrt }>>::elements(to, from);
+}
+
+/// Answers the sum of the five transcendentals of `value`.
 pub fn combined(value: f32) -> f32 {
     exp(value) + pow(value, value) + sin(value) + cos(value) + sqrt(value)
 }

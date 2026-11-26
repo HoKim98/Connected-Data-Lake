@@ -19,6 +19,7 @@ workspace = true
 [dependencies]
 polyasm-format = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-tensor = { workspace = true }
 polyasm-plugin-vector = { workspace = true }
 polytime-core = { workspace = true }
 # The WebAssembly engine runs through `std`, which owns `panic_impl` and the
@@ -27,6 +28,7 @@ wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 wasmtime = { workspace = true, features = ["cranelift", "runtime", "threads"] }
 
 [dev-dependencies]
+polyasm-plugin-math = { workspace = true }
 polytime-backend-aot = { workspace = true }
 polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true }

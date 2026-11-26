@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::{provider::Provider, user::User};
@@ -34,9 +34,23 @@ pub struct Settings {
     /// sign-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<User>,
+    // 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선
+    // 레이아웃으로, CLI 에선 status code 와 메세지로."
+    /// The go.mobilex.kr link of the direct invitation link of the mint, made
+    /// at an ask for that link and kept while the link service answers it;
+    /// the file leaves it out until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub go: Option<String>,
     /// The log files that stand at once, the log of the running controller
     /// among them.
     pub log_files: usize,
+    // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면
+    // 그 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
+    /// The unguessable part of the direct invitation links of the account,
+    /// 32 random bytes in lowercase hex that the controller mints at the
+    /// first ask for its link; the file leaves it out until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mint: Option<String>,
     // 교시: "(1) 로컬 컨트롤러를 보유한 Ops 는 콘솔에서 사용자설정 탭에서
     // 써드파티 계정 관리 시스템을 등록한다."
     /// The third-party account management systems the operator registers in
@@ -51,7 +65,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             account: None,
+            go: None,
             log_files: LOG_FILES,
+            mint: None,
             providers: Vec::new(),
         }
     }

@@ -5,9 +5,7 @@
 //! `char::is_alphabetic`, which also admits some combining marks. Added
 //! special tokens leave the text before it reaches this segmenter.
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
-
-use crate::consts::QWEN_APOSTROPHE_SUFFIXES;
+use crate::consts::{ONE, QWEN_APOSTROPHE_SUFFIXES, ZERO};
 
 /// Disjoint properties used by the model's split expression.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

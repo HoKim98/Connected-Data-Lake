@@ -490,15 +490,15 @@ pub fn experiment(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         Role::Local => local(layout, arguments),
         Role::Node => node(arguments),
         Role::Guest => guest(arguments).inspect_err(|failed| {
-            if let Some(run_directory) = &arguments.run {
-                if let Err(error) = write_file(
+            if let Some(run_directory) = &arguments.run
+                && let Err(error) = write_file(
                     &run_directory.join("control/guest-fault.txt"),
                     &format!("{failed}\n"),
-                ) {
-                    ::wasm_direct_core::tracing::warn!(
-                        "failed to write the guest fault: {error}"
-                    );
-                }
+                )
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to write the guest fault: {error}"
+                );
             }
         }),
     }
@@ -1217,12 +1217,12 @@ fn polylogy_on(
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|source| fault("polylogy", source))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(error) = stdin.write_all(call.to_string().as_bytes()) {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to write a polylogy call: {error}"
-            );
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(call.to_string().as_bytes())
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to write a polylogy call: {error}"
+        );
     }
     let output = child
         .wait_with_output()
@@ -1302,12 +1302,11 @@ fn unlock(cards: &[usize]) {
     let lock = lock_path(cards);
     if std::fs::read_to_string(lock.join("owner"))
         .is_ok_and(|owner| owner.trim() == holder())
+        && let Err(error) = std::fs::remove_dir_all(&lock)
     {
-        if let Err(error) = std::fs::remove_dir_all(&lock) {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to remove a hardware lock: {error}"
-            );
-        }
+        ::wasm_direct_core::tracing::warn!(
+            "failed to remove a hardware lock: {error}"
+        );
     }
 }
 
@@ -1627,10 +1626,6 @@ pub(crate) fn gateway_command(
     let scratch = |name: &str| scratch.join(name).display().to_string();
     vec![
         at("gateway/wasm-direct"),
-        "--fs-cache-home".to_owned(),
-        scratch("cache"),
-        "--fs-home".to_owned(),
-        scratch("home"),
         "gateway".to_owned(),
         "--fs-root".to_owned(),
         at("fs"),
@@ -1800,10 +1795,6 @@ fn run_plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         })?;
         let mut command = vec![
             at("gateway/wasm-direct"),
-            "--fs-cache-home".to_owned(),
-            "/tmp/cache".to_owned(),
-            "--fs-home".to_owned(),
-            "/tmp/home".to_owned(),
             "run".to_owned(),
             "--namespace".to_owned(),
             namespace.to_owned(),
@@ -1871,12 +1862,12 @@ fn fs_call(
     let Ok(mut child) = child else {
         return json!({"error": "wasm-direct-fs"});
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(error) = stdin.write_all(request.to_string().as_bytes()) {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to write a request: {error}"
-            );
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(request.to_string().as_bytes())
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to write a request: {error}"
+        );
     }
     let Ok(output) = child.wait_with_output() else {
         return json!({"error": "wasm-direct-fs"});
@@ -2248,12 +2239,12 @@ fn boot(
     // The serial log lands readable, so the local role takes it home.
     if let Some(serial) = serial {
         let log = run_directory.join("vm.log");
-        if std::fs::copy(&serial, &log).is_ok() {
-            if let Err(error) = crate::vm::set_readable(&log) {
-                ::wasm_direct_core::tracing::warn!(
-                    "failed to make the VM log readable: {error}"
-                );
-            }
+        if std::fs::copy(&serial, &log).is_ok()
+            && let Err(error) = crate::vm::set_readable(&log)
+        {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to make the VM log readable: {error}"
+            );
         }
     }
     ::wasm_direct_core::tracing::info!(
@@ -3088,15 +3079,15 @@ fn block(
                 json!(ready_gateway(&mut server, &log, plan, deadline)?);
             // The gateway's lease loads the own module itself: its PE
             // request trace turns on once the module stands.
-            if traced {
-                if let Err(error) = std::fs::write(
+            if traced
+                && let Err(error) = std::fs::write(
                     format!("/sys/module/{MODULE}/parameters/pe_trace"),
                     "1",
-                ) {
-                    ::wasm_direct_core::tracing::warn!(
-                        "failed to turn the PE trace on: {error}"
-                    );
-                }
+                )
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "failed to turn the PE trace on: {error}"
+                );
             }
         } else {
             ready_official(&mut server, deadline)?;
@@ -3311,12 +3302,12 @@ fn run_once(
     let copying = child.stdout.take().map(|mut piped| {
         std::thread::spawn(move || std::io::copy(&mut piped, &mut stdout))
     });
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(error) = stdin.write_all(input.as_bytes()) {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to write a command input: {error}"
-            );
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(input.as_bytes())
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to write a command input: {error}"
+        );
     }
     ::wasm_direct_core::tracing::info!(
         run = tag,
@@ -3342,12 +3333,12 @@ fn run_once(
         }
     };
     let seconds = started.elapsed().as_secs_f64();
-    if let Some(copying) = copying {
-        if let Err(error) = copying.join() {
-            ::wasm_direct_core::tracing::warn!(
-                "failed to join the copy thread: {error:?}"
-            );
-        }
+    if let Some(copying) = copying
+        && let Err(error) = copying.join()
+    {
+        ::wasm_direct_core::tracing::warn!(
+            "failed to join the copy thread: {error:?}"
+        );
     }
     record["seconds"] = json!(seconds);
     record["status"] = json!(status);

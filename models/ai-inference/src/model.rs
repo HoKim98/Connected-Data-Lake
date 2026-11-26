@@ -3,12 +3,12 @@
 
 use alloc::{collections::BTreeMap, string::String};
 
-use wasm_direct_core::math::op::{Tensor, View};
+use wasm_direct_core::math::dense::Operand;
 
-use crate::config::Config;
+use crate::{config::Config, tensor::Tensor};
 
 /// Every published tensor of one checkpoint in resident memory, by name.
-pub type Tensors = BTreeMap<String, View>;
+pub type Tensors = BTreeMap<String, Operand>;
 
 /// One causal language model over a resident checkpoint.
 pub trait Model: Sized + Send + Sync + 'static {
@@ -30,7 +30,7 @@ pub trait Model: Sized + Send + Sync + 'static {
     /// position, its last axis the vocabulary.
     fn forward(
         &self,
-        input_ids: View,
+        input_ids: Operand,
         cache: &mut Self::Cache,
         past: usize,
     ) -> Option<Tensor>;

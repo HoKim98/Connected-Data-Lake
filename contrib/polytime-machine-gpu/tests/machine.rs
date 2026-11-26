@@ -1,8 +1,8 @@
 use ::std::iter::once;
 
-use ::polyasm_plugin_matrix::{
-    __axpy_f32, __dot_f32, __gemm_f32, __sum_f32, Shape,
-};
+use ::polyasm_plugin_math::Tolerance;
+use ::polyasm_plugin_matrix::{Axpy, Dot, Shape, Sum};
+use ::polyasm_plugin_tensor::Gemm;
 use ::polytime_backend_aot::AotBackend;
 use ::polytime_core::{
     Result,
@@ -1028,8 +1028,8 @@ fn test_machine_matrix() {
         name: name.into(),
     };
     let machine = GpuMachine::default();
-    assert!(machine.accelerates(&identity("matrix", "gemm_i64")));
-    assert!(!machine.accelerates(&identity("math", "exp_f32")));
+    assert!(machine.accelerates(&identity("tensor", "gemm_i64")));
+    assert!(!machine.accelerates(&identity("math", "exp_f32_exact")));
     let words = |values: &[f32]| -> Vec<u8> {
         values.iter().flat_map(|each| each.to_le_bytes()).collect()
     };
@@ -1047,19 +1047,35 @@ fn test_machine_matrix() {
     let address = |index| self::register(index, Type::I32);
     let alpha = once(self::register(0, Type::F32));
     let functions = [
-        ("dot_f32", (0..4).map(address).collect(), vec![Type::F32]),
         (
+            "matrix",
+            "dot_f32_exact",
+            (0..4).map(address).collect(),
+            vec![Type::F32],
+        ),
+        (
+            "matrix",
             "axpy_f32",
             alpha.chain((1..5).map(address)).collect(),
             vec![],
         ),
-        ("gemm_f32", (0..7).map(address).collect(), vec![]),
-        ("sum_f32", (0..2).map(address).collect(), vec![Type::F32]),
+        (
+            "tensor",
+            "gemm_f32_exact",
+            (0..7).map(address).collect(),
+            vec![],
+        ),
+        (
+            "matrix",
+            "sum_f32_exact",
+            (0..2).map(address).collect(),
+            vec![Type::F32],
+        ),
     ];
-    let records = functions.map(|(name, parameters, results)| {
+    let records = functions.map(|(namespace, name, parameters, results)| {
         let mut record =
             self::record(parameters, results, vec![Instruction::Trap]);
-        record.extension = Some(identity("matrix", name));
+        record.extension = Some(identity(namespace, name));
         record
     });
     let mut program = self::program(records.into());
@@ -1071,14 +1087,23 @@ fn test_machine_matrix() {
     let mut machine = self::laid(&program);
     let arguments = [64, 6, 88, 4].map(Value::I32);
     let dot = self::run(&mut machine, 0, &arguments, 1).unwrap();
-    assert_eq!(dot, [self::single(__dot_f32(&a, &b[..4]))]);
+    assert_eq!(
+        dot,
+        [self::single(<f32 as Dot<{ Tolerance::Exact }>>::dot(
+            &a,
+            &b[..4]
+        ))]
+    );
     let sum = self::run(&mut machine, 3, &[64, 6].map(Value::I32), 1).unwrap();
-    assert_eq!(sum, [self::single(__sum_f32(&a))]);
+    assert_eq!(
+        sum,
+        [self::single(<f32 as Sum<{ Tolerance::Exact }>>::sum(&a))]
+    );
     let arguments = [64, 6, 88, 6].map(Value::I32);
     let arguments = [&[self::single(2.0)], &arguments[..]].concat();
     self::run(&mut machine, 1, &arguments, 0).unwrap();
     let mut y = b;
-    __axpy_f32(2.0, &a, &mut y);
+    <f32 as Axpy>::axpy(2.0, &a, &mut y);
     assert_eq!(machine.memory()[88..112], words(&y));
     let arguments = [0, 64, 6, 88, 6, 128, 5].map(Value::I32);
     self::run(&mut machine, 2, &arguments, 0).unwrap();
@@ -1090,7 +1115,7 @@ fn test_machine_matrix() {
         depth: 3,
         strides,
     };
-    __gemm_f32(shape, &a, &y, &mut c);
+    <f32 as Gemm<{ Tolerance::Exact }>>::gemm(shape, &a, &y, &mut c);
     assert_eq!(machine.memory()[128..148], words(&c));
     // the rows of `a` reach past its slice of five elements
     let arguments = [0, 64, 5, 88, 6, 128, 5].map(Value::I32);

@@ -4,7 +4,10 @@ mod consts;
 
 use alloc::{format, string::String, vec::Vec};
 
-use wasm_direct_core::result::Result;
+use wasm_direct_core::{
+    futures::{Stream, stream},
+    result::Result,
+};
 
 use self::consts::{DASH, DASHES};
 
@@ -33,6 +36,26 @@ impl Volume {
     /// Reads every volume of the machine with its space at this call.
     pub async fn list() -> Result<Vec<Self>> {
         Self::machine().await
+    }
+
+    // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야
+    // 한다." and "아무 요청이 없는 상태에서는 프로세서 사용량이 0에 가까워야
+    // 한다."
+    /// The changes of the volumes of the machine: one `Ok` at each batch of
+    /// mounts and unmounts after the item before it, read from the notices
+    /// of the mount namespace of the program on Linux and from the mount
+    /// notices of notify(3) on macOS, and on a fault one `Err` after which
+    /// the stream stays pending; the stream never ends, and it stays pending
+    /// where the system hands no such notice to a program, such as on
+    /// Windows, where the changes reach a window of the session of the user
+    /// as `WM_DEVICECHANGE`.
+    pub fn changes() -> impl Stream<Item = Result<()>> {
+        cfg_select! {
+            any(target_os = "linux", target_os = "macos") => {
+                stream::unfold(None, Self::change)
+            }
+            _ => stream::pending(),
+        }
     }
 
     /// The bytes of the volume free for the program.
@@ -78,21 +101,24 @@ impl Volume {
 
 cfg_select! {
     target_os = "linux" => {
+        use core::future;
+
         use wasm_direct_core::{
             builtins::{self, pipe},
             error::{Error, ErrorKind, bail},
-            fd::AsRawFd,
+            fd::{AsRawFd, FromRawFd, OwnedFd},
             fs::{File, FileOptions, FileType},
             futures::TryStreamExt,
             path::PathBuf,
             primitive::U64Primitive,
         };
 
-        use crate::os::linux::statfs;
+        use crate::os::linux::{fanotify_init, fanotify_mark, statfs};
 
         use self::consts::{
-            AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, IDENTITIES,
-            MOUNTS, PAGE, RADIX, WORDS,
+            AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, GROUP, HERE,
+            IDENTITIES, MARK, MOUNTS, MOUNTS_CHANGED, NAMESPACE, NOTICE_FILES,
+            PAGE, RADIX, WORDS,
         };
 
         impl Volume {
@@ -141,6 +167,56 @@ cfg_select! {
                     });
                 }
                 Ok(volumes)
+            }
+
+            /// Takes the next change of the volumes from `notices`: a first
+            /// turn opens the notices of the mount namespace, and each turn
+            /// waits on one eDMA read of a batch of them; a fault answers
+            /// once and leaves every later turn pending.
+            async fn change(
+                notices: Option<Option<OwnedFd>>,
+            ) -> Option<(Result<()>, Option<Option<OwnedFd>>)> {
+                let notices = match notices {
+                    None => Self::notices(),
+                    Some(Some(notices)) => Ok(notices),
+                    Some(None) => future::pending().await,
+                };
+                let read = match notices {
+                    Ok(notices) => {
+                        let mut batch = Vec::<u8>::new();
+                        let fd = notices.as_raw_fd();
+                        let read = pipe::read(fd, &mut batch, PAGE, true);
+                        read.await.map(|_| notices)
+                    }
+                    Err(error) => Err(error),
+                };
+                Some(match read {
+                    Ok(notices) => (Ok(()), Some(Some(notices))),
+                    Err(error) => (Err(error), Some(None)),
+                })
+            }
+
+            /// Opens a notification group of the mounts and unmounts of the
+            /// mount namespace of the program (fanotify(7)).
+            fn notices() -> Result<OwnedFd> {
+                let namespace = PathBuf::try_new(NAMESPACE)?;
+                // SAFETY: fanotify_init(2) takes two words of flags.
+                let fd = unsafe { fanotify_init(GROUP, NOTICE_FILES) };
+                if fd < 0 {
+                    return Err(Error::last_os_error());
+                }
+                // SAFETY: `fd` names the group fanotify_init(2) made, owned
+                // from here on.
+                let notices = unsafe { OwnedFd::from_raw_fd(fd) }?;
+                // SAFETY: `namespace` ends in NUL.
+                let marked = unsafe {
+                    let path = namespace.as_ptr();
+                    fanotify_mark(fd, MARK, MOUNTS_CHANGED, HERE, path)
+                };
+                if marked != 0 {
+                    return Err(Error::last_os_error());
+                }
+                Ok(notices)
             }
 
             /// Answers each link of `/dev/disk/by-uuid` as the device it
@@ -246,15 +322,23 @@ cfg_select! {
     }
     target_os = "macos" => {
         use alloc::vec;
-        use core::{ffi::c_int, ptr};
+        use core::{ffi::c_int, future, ptr};
 
-        use wasm_direct_core::{error::bail, path::PathBuf};
+        use wasm_direct_core::{
+            builtins::pipe,
+            error::bail,
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            path::PathBuf,
+        };
 
-        use crate::os::macos::{getattrlist, getfsstat};
+        use crate::os::macos::{
+            getattrlist, getfsstat, ioctl, notify_register_file_descriptor,
+        };
 
         use self::consts::{
             ATTRIBUTES, AVAILABLE, BLOCKS, BROWSE, BSIZE, DEVICE, FLAGS, FROM,
-            IDENTITY, LOCAL, LOW, NOWAIT, ON, REPLY, WORDS,
+            IDENTITY, LOCAL, LOW, MOUNTED, NEW, NONBLOCK, NONBLOCKING, NOWAIT,
+            ON, PAGE, REGISTERED, REPLY, REUSE, UNMOUNTED, WORDS,
         };
 
         impl Volume {
@@ -317,6 +401,74 @@ cfg_select! {
                     });
                 }
                 Ok(volumes)
+            }
+
+            /// Takes the next change of the volumes from `notices`: a first
+            /// turn opens the mount notices of notify(3), and each turn
+            /// waits on one eDMA read of a batch of them; a fault answers
+            /// once and leaves every later turn pending.
+            async fn change(
+                notices: Option<Option<OwnedFd>>,
+            ) -> Option<(Result<()>, Option<Option<OwnedFd>>)> {
+                let notices = match notices {
+                    None => Self::notices(),
+                    Some(Some(notices)) => Ok(notices),
+                    Some(None) => future::pending().await,
+                };
+                let read = match notices {
+                    Ok(notices) => {
+                        let mut batch = Vec::<u8>::new();
+                        let fd = notices.as_raw_fd();
+                        let read = pipe::read(fd, &mut batch, PAGE, true);
+                        read.await.map(|_| notices)
+                    }
+                    Err(error) => Err(error),
+                };
+                Some(match read {
+                    Ok(notices) => (Ok(()), Some(Some(notices))),
+                    Err(error) => (Err(error), Some(None)),
+                })
+            }
+
+            /// Opens one descriptor of the mount and unmount notices of
+            /// notify(3) (notify_register_file_descriptor(3)) in the
+            /// nonblocking mode (`NONBLOCK`), so its eDMA read waits in the
+            /// kqueue kind and leaves the runtime thread to every other work.
+            fn notices() -> Result<OwnedFd> {
+                let mut fd = c_int::default();
+                let mut token = c_int::default();
+                // SAFETY: `MOUNTED` ends in NUL, and `fd` and `token` take
+                // one word each.
+                let status = unsafe {
+                    let name = MOUNTED.as_ptr();
+                    notify_register_file_descriptor(
+                        name, &mut fd, NEW, &mut token,
+                    )
+                };
+                if status != REGISTERED {
+                    bail!(Unsupported, "mount notices, status {status}");
+                }
+                // SAFETY: `fd` names the descriptor notify(3) made, owned
+                // from here on.
+                let notices = unsafe { OwnedFd::from_raw_fd(fd) }?;
+                // SAFETY: `UNMOUNTED` ends in NUL, and `fd` names the
+                // descriptor of the mount notices that `REUSE` shares.
+                let status = unsafe {
+                    let name = UNMOUNTED.as_ptr();
+                    notify_register_file_descriptor(
+                        name, &mut fd, REUSE, &mut token,
+                    )
+                };
+                if status != REGISTERED {
+                    bail!(Unsupported, "unmount notices, status {status}");
+                }
+                let mut on = NONBLOCKING;
+                // SAFETY: `on` holds the one int `NONBLOCK` reads, and lives
+                // through the call.
+                if unsafe { ioctl(fd, NONBLOCK, &raw mut on) } < 0 {
+                    bail!(Unsupported, "nonblocking notices");
+                }
+                Ok(notices)
             }
 
             /// The text of the name that `words` hold up to its NUL.

@@ -24,7 +24,7 @@ default = []
 # 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는
 # 로컬 컨트롤러에 있다." and "즉, 각 task 는 VPN, 파일시스템 등 각각의
 # 전문분야를 가지는 서브시스템이기도 하다."
-account = ["http"]
+account = ["http", "dep:ring", "dep:wasm-direct-dns", "dep:wasm-direct-tls"]
 # 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 desktop = ["http", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]

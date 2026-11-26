@@ -16,8 +16,15 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = []
+alloc = []
+
 [dependencies]
+polyasm-plugin-lane = { workspace = true }
 polyasm-plugin-math = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
 polyasm-plugin-memory = { workspace = true }
+polyasm-plugin-tensor = { workspace = true }
+polyasm-plugin-transfer = { workspace = true }
 polyasm-plugin-vector = { workspace = true }

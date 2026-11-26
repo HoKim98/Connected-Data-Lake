@@ -185,10 +185,14 @@ cfg_select! {
         impl Filesystem {
             /// The kind of the target of `path` through the open of
             /// wasm-direct-core, which follows a reparse point, since its
-            /// `statx` work opens a reparse point itself.
+            /// `statx` work opens a reparse point itself; a target whose open
+            /// meets a denial, such as a junction that denies its listing,
+            /// takes the kind of the reparse point itself.
             async fn kind(path: &PathBuf) -> Result<FileType> {
                 let options = FileOptions::default().read_only();
-                let file = File::open(path, options).await?;
+                let Ok(file) = File::open(path, options).await else {
+                    return Ok(builtins::fs::statx(path).await?.ty());
+                };
                 let kind = file.metadata.ty();
                 file.close().await?;
                 Ok(kind)
@@ -391,6 +395,31 @@ mod cases {
             assert_eq!(answers[5].0, 400);
             let spliced = u64::try_from(answers[6].2.len());
             assert_eq!((answers[6].0, spliced), (200, Ok(BUFFER + 1)));
+        })
+    }
+
+    /// The junction `C:\Documents and Settings` of every Windows denies the
+    /// listing of its target to every user and still reads as a directory.
+    #[cfg(windows)]
+    #[test]
+    fn junction() {
+        use wasm_direct_core::{fs::FileType, futures::TryStreamExt};
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let root = PathBuf::try_from("C:\\").unwrap();
+        let name = "Documents and Settings";
+        runtime.block_on(async {
+            let entries = builtins::fs_stream::listdir(&root).await.unwrap();
+            let entries = TryStreamExt::try_collect::<Vec<_>>(entries);
+            let entries = entries.await.unwrap();
+            let entry = entries.iter().find(|entry| {
+                entry.name().unwrap_or_default().to_string_lossy() == name
+            });
+            let ty = entry.unwrap().ty();
+            let kind = Filesystem::kind(&root.join(name)).await;
+            let directory = matches!(kind, Ok(FileType::Directory));
+            assert!(directory, "{ty:?} {kind:?}");
         })
     }
 }

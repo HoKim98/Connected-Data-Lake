@@ -5,9 +5,10 @@
 //! data and a measured work spends its time in the kernel alone. The
 //! runner's `kernel-data` command writes the same inputs.
 
-use polyasm_plugin_cipher as cipher;
-use polyasm_plugin_matrix as matrix;
-use wasm_direct_core::math::instruction::Gathers;
+use wasm_direct_core::math::{
+    cipher, matrix,
+    vector::{Name, Summed},
+};
 
 use crate::consts::{
     CRC_BYTES, CRC_POLYNOMIAL, ELEMENTS, GATHER_ELEMENTS, GATHER_MULTIPLIER,
@@ -73,7 +74,7 @@ pub const fn crc_table() -> [u32; 256] {
 /// Answers CRC-32/ISO-HDLC of `bytes` through the CRC-32 of the cipher set:
 /// reflected, with the initial value and the final XOR both `0xffffffff`.
 pub fn crc32(bytes: &[u8]) -> u32 {
-    !cipher::__crc32(u32::MAX, bytes)
+    !<u32 as cipher::Crc32>::crc32(u32::MAX, bytes)
 }
 
 /// Answers `i mod period` for every element `i`, as binary64.
@@ -99,7 +100,7 @@ pub const fn periodic(period: f64) -> [f64; ELEMENTS] {
 /// Answers the binary64 dot product of `left` and `right` through the dot
 /// product of the matrix set.
 pub fn dot(left: &[f64], right: &[f64]) -> f64 {
-    matrix::__dot_f64(left, right)
+    <f64 as matrix::Dot<{ ::wasm_direct_core::math::math::Tolerance::Exact }>>::dot(left, right)
 }
 
 /// Answers the gather values: element `i` is `0x9e3779b9 i + 0x7f4a7c15`,
@@ -137,5 +138,5 @@ pub const fn gather_indices() -> [u32; ELEMENTS] {
 /// Answers the wrapping sum of `values` read in the order `indices` names,
 /// through the summed gather of the math module.
 pub fn gather(values: &[u32], indices: &[u32]) -> u32 {
-    u32::gather_sum(0, values, indices)
+    <u32 as Summed<{ Name::GatherSumU32 }>>::summed(0, values, indices)
 }

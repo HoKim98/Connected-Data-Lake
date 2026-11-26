@@ -7,6 +7,7 @@
 
 #![cfg_attr(feature = "grid", feature(macro_metavar_expr_concat))]
 #![no_std]
+#![feature(adt_const_params)]
 #![feature(type_alias_impl_trait)]
 
 extern crate alloc;
@@ -23,32 +24,74 @@ use wasm_direct_core::{
     builtins,
     error::{Error, ErrorKind},
     export,
-    math::op::{self, View},
+    math::operator::Ternary,
     result::Result,
 };
 
 use self::consts::{
-    ELAPSED_BYTES, ELEMENT_BYTES, HEADER_BYTES, INPUTS, READ_BYTES, WORD_BYTES,
+    ELAPSED_BYTES, ELEMENT_BYTES, HEADER_BYTES, INPUTS, OPERATIONS, Operator,
+    READ_BYTES, WORD_BYTES,
 };
 
-/// One common operator, the same plain body on every target; the runtime
-/// places it.
-pub fn apply(
-    operation: u64,
+/// The common operator `OP` over the dense rows `a`, `b` and `c` into
+/// `out`, the same plain body on every target; the runtime places it.
+#[expect(
+    clippy::as_conversions,
+    reason = "the scale rounds once to the nearest binary32"
+)]
+fn apply<const OP: Operator>(
     scale: f64,
     a: &[f32],
     b: &[f32],
     c: &[f32],
     out: &mut [f32],
-) -> core::result::Result<(), u64> {
-    op::map_ternary(
-        View::f32_mut(out),
-        View::f32(a),
-        View::f32(b),
-        View::f32(c),
-        operation,
-        scale,
-    )
+) {
+    let count = out.len();
+    let strides = [1; 4];
+    let value = scale as f32;
+    match OP {
+        Operator::Fma => <f32 as Ternary>::fma(count, strides, a, b, c, out),
+        Operator::Addcmul => {
+            <f32 as Ternary>::addcmul(value, count, strides, a, b, c, out)
+        }
+        Operator::Addcdiv => {
+            <f32 as Ternary>::addcdiv(value, count, strides, a, b, c, out)
+        }
+        Operator::Lerp => <f32 as Ternary>::lerp(count, strides, a, b, c, out),
+        Operator::Clamp => {
+            <f32 as Ternary>::clamp(count, strides, a, b, c, out)
+        }
+    }
+}
+
+/// Runs the operator `OP` once and then `repeats` times over the rows `a`,
+/// `b` and `c`, and answers its frame: the elapsed nanoseconds of the
+/// repetitions and every output element, in little-endian order.
+async fn measured<const OP: Operator>(
+    scale: f64,
+    repeats: u64,
+    a: &[f32],
+    b: &[f32],
+    c: &[f32],
+) -> Result<Vec<u8>> {
+    let count = a.len();
+    let mut output = alloc::vec![0.0_f32; count];
+    apply::<OP>(scale, a, b, c, &mut output);
+    let mut answer = Vec::with_capacity(ELAPSED_BYTES + count * ELEMENT_BYTES);
+    answer.resize(ELAPSED_BYTES, 0);
+    let started = builtins::clock::wall_clock_now().await?;
+    for _ in 0..repeats {
+        apply::<OP>(scale, a, b, c, &mut output);
+    }
+    for value in output {
+        answer.extend_from_slice(&value.to_bits().to_le_bytes());
+    }
+    let stopped = builtins::clock::wall_clock_now().await?;
+    let elapsed =
+        u64::try_from(stopped.as_nanosecond() - started.as_nanosecond())
+            .map_err(|_| input_error())?;
+    answer[..ELAPSED_BYTES].copy_from_slice(&elapsed.to_le_bytes());
+    Ok(answer)
 }
 
 /// Answers the error of a malformed input frame.
@@ -85,7 +128,8 @@ pub async fn run() -> Result<()> {
         ))
     };
     let count = usize::try_from(word(0)?).map_err(|_| input_error())?;
-    let operation = word(1)?;
+    let operation = usize::try_from(word(1)?).map_err(|_| input_error())?;
+    let operator = *OPERATIONS.get(operation).ok_or_else(input_error)?;
     let repeats = word(2)?;
     let scale = f64::from_bits(word(3)?);
     let bytes = count
@@ -102,23 +146,23 @@ pub async fn run() -> Result<()> {
     }
     let (a, rest) = values.split_at(count);
     let (b, c) = rest.split_at(count);
-    let mut output = alloc::vec![0.0_f32; count];
-    apply(operation, scale, a, b, c, &mut output).map_err(|_| input_error())?;
-    let mut answer = Vec::with_capacity(ELAPSED_BYTES + count * ELEMENT_BYTES);
-    answer.resize(ELAPSED_BYTES, 0);
-    let started = builtins::clock::wall_clock_now().await?;
-    for _ in 0..repeats {
-        apply(operation, scale, a, b, c, &mut output)
-            .map_err(|_| input_error())?;
-    }
-    for value in output {
-        answer.extend_from_slice(&value.to_bits().to_le_bytes());
-    }
-    let stopped = builtins::clock::wall_clock_now().await?;
-    let elapsed =
-        u64::try_from(stopped.as_nanosecond() - started.as_nanosecond())
-            .map_err(|_| input_error())?;
-    answer[..ELAPSED_BYTES].copy_from_slice(&elapsed.to_le_bytes());
+    let answer = match operator {
+        Operator::Fma => {
+            measured::<{ Operator::Fma }>(scale, repeats, a, b, c).await?
+        }
+        Operator::Addcmul => {
+            measured::<{ Operator::Addcmul }>(scale, repeats, a, b, c).await?
+        }
+        Operator::Addcdiv => {
+            measured::<{ Operator::Addcdiv }>(scale, repeats, a, b, c).await?
+        }
+        Operator::Lerp => {
+            measured::<{ Operator::Lerp }>(scale, repeats, a, b, c).await?
+        }
+        Operator::Clamp => {
+            measured::<{ Operator::Clamp }>(scale, repeats, a, b, c).await?
+        }
+    };
     let mut rest = answer.as_slice();
     while !rest.is_empty() {
         let length = u64::try_from(rest.len()).map_err(|_| input_error())?;

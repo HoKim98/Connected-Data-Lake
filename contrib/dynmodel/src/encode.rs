@@ -2,7 +2,7 @@
 
 use core::ops::Range;
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
+use crate::consts::{ONE, ZERO};
 
 use crate::{
     bpe,

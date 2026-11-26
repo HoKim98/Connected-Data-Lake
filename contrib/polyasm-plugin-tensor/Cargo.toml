@@ -18,4 +18,7 @@ workspace = true
 
 [dependencies]
 polyasm-plugin-lane = { workspace = true }
+polyasm-plugin-math = { workspace = true }
 polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-memory = { workspace = true }
+polyasm-plugin-vector = { workspace = true }

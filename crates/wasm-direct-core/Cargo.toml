@@ -385,6 +385,19 @@ openark-core = { workspace = true, optional = true }
 backtrace = { workspace = true, optional = true }
 gimli = { workspace = true, optional = true }
 
+# PolyASM
+polyasm-plugin-cipher = { workspace = true }
+polyasm-plugin-dense = { workspace = true }
+polyasm-plugin-function = { workspace = true }
+polyasm-plugin-lane = { workspace = true }
+polyasm-plugin-math = { workspace = true }
+polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-memory = { workspace = true }
+polyasm-plugin-operator = { workspace = true }
+polyasm-plugin-tensor = { workspace = true }
+polyasm-plugin-transfer = { workspace = true }
+polyasm-plugin-vector = { workspace = true }
+
 # Random
 rand = { workspace = true, optional = true }
 
@@ -430,13 +443,6 @@ unwinding = { workspace = true, optional = true, features = [
 [target.'cfg(all(not(target_os = "cuda"), not(target_os = "none"), not(all(target_os = "linux", target_pointer_width = "64", any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))))'.dependencies]
 # Allocators
 dlmalloc = { workspace = true, optional = true, features = ["global"] }
-
-[target.'cfg(target_abi = "polyasm")'.dependencies]
-# PolyASM
-polyasm-plugin-math = { workspace = true }
-polyasm-plugin-matrix = { workspace = true }
-polyasm-plugin-operator = { workspace = true }
-polyasm-plugin-vector = { workspace = true }
 
 [target.'cfg(target_os = "hyperlight")'.dependencies]
 # Dynamic Linking

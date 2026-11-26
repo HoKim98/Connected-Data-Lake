@@ -65,6 +65,14 @@ cfg_select! {
         /// icon of the notification area.
         pub(crate) const SM_CXSMICON: i32 = 49;
 
+        /// The arrival of a device, a volume among them, in the `wParam` of
+        /// WM_DEVICECHANGE (DBT_DEVICEARRIVAL).
+        pub(crate) const DBT_DEVICEARRIVAL: usize = 0x8000;
+
+        /// The removal of a device, a volume among them, in the `wParam` of
+        /// WM_DEVICECHANGE (DBT_DEVICEREMOVECOMPLETE).
+        pub(crate) const DBT_DEVICEREMOVECOMPLETE: usize = 0x8004;
+
         /// The version of the icon form CreateIconFromResourceEx reads.
         pub(crate) const ICON_VERSION: u32 = 0x0003_0000;
 
@@ -90,6 +98,13 @@ cfg_select! {
 
         /// The close of a window (WM_CLOSE).
         pub(crate) const WM_CLOSE: u32 = 0x0010;
+
+        /// The change of the devices that Windows sends to every top-level
+        /// window of the session (WM_DEVICECHANGE): the one notice of a
+        /// change of the volumes that reaches the session of the user, since
+        /// the open of the mount manager answers permission denied there
+        /// (ground a14 651) and wasm-direct-core holds no device notice.
+        pub(crate) const WM_DEVICECHANGE: u32 = 0x0219;
 
         /// The release of the left mouse button (WM_LBUTTONUP).
         pub(crate) const WM_LBUTTONUP: u32 = 0x0202;
@@ -304,8 +319,9 @@ cfg_select! {
 
         /// The window procedure of the tray window: the shell sends the
         /// callback message of the icon and its registered messages, such
-        /// as `TaskbarCreated`, to the window outside its queue, so each one
-        /// goes back to the queue as `WM_NOTICE` for the tray owner; the
+        /// as `TaskbarCreated`, and Windows the arrival and the removal of a
+        /// device, to the window outside its queue, so each one goes back
+        /// to the queue as `WM_NOTICE` for the tray owner; the
         /// close posts WM_QUIT, which ends the menu, the About window and
         /// the queue loop of the thread alike; every other message takes
         /// DefWindowProcW.
@@ -318,6 +334,14 @@ cfg_select! {
             let notice = usize::try_from(message).unwrap_or_default();
             match message {
                 WM_CLOSE => unsafe { PostQuitMessage(0) },
+                WM_DEVICECHANGE
+                    if matches!(
+                        wparam,
+                        DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE
+                    ) =>
+                unsafe {
+                    PostMessageW(window, WM_NOTICE, notice, lparam);
+                },
                 WM_TRAY | WM_REGISTERED.. => unsafe {
                     PostMessageW(window, WM_NOTICE, notice, lparam);
                 },

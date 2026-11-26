@@ -696,9 +696,8 @@ impl Deployment {
     /// Starts the application of the package `full_name` through the shell
     /// started by the eDMA process start of wasm-direct-core: the shell runs
     /// it at the integrity of the desktop user with the parameters of its
-    /// manifest; the start ends with the shell, or with the installer when
-    /// the shell runs past `START`, as the openers of the notifier stay held
-    /// while they run.
+    /// manifest, and its handle leaves at once, since the shell hands the
+    /// application to the desktop and ends.
     async fn start(full_name: &str) -> Result<()> {
         let (Some((name, _)), Some((_, publisher))) =
             (full_name.split_once('_'), full_name.rsplit_once('_'))
@@ -708,10 +707,7 @@ impl Deployment {
         let target = format!("{APPS}{name}_{publisher}!{APPLICATION}");
         let id = process::spawn(EXPLORER, &[&target], WORKING, CLOSED, CLOSED)
             .await?;
-        if process::wait(id, START).await.is_ok() {
-            process::release(id).await?;
-        }
-        Ok(())
+        process::release(id).await
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이

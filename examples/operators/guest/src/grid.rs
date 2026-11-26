@@ -15,14 +15,11 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use wasm_direct_core::{
-    export,
-    math::op::{self, View, code},
-    result::Result,
-};
+use wasm_direct_core::{export, math::operator::Ternary, result::Result};
 
 use crate::consts::{
-    ALIGN, GRID_SCALE, GRID_SEED, GRID_SIZES, LEVELS, REPEAT, SKEW, STRIDE,
+    ALIGN, GRID_SCALE, GRID_SEED, GRID_SIZES, LEVELS, Operator, REPEAT, SKEW,
+    STRIDE,
 };
 
 /// The word every arriving value joins.
@@ -35,22 +32,28 @@ static SINGLE: [Row; GRID_SIZES] = [const { Row::new() }; GRID_SIZES];
 static DOUBLE: [Row; GRID_SIZES] = [const { Row::new() }; GRID_SIZES];
 
 /// An element type of the grid.
-trait Element: Copy + Default {
-    /// The encoding code of the type.
-    const ENCODING: u64;
-
+trait Element: Copy + Default + Ternary {
     /// Answers `step` times `scale`, less `offset`.
     fn level(step: u8, scale: f32, offset: f32) -> Self;
+
+    /// Answers `value` rounded once into this type.
+    fn scale(value: f64) -> Self;
 
     /// Answers the bits of this value as an answer word.
     fn bits(self) -> u64;
 }
 
 impl Element for f32 {
-    const ENCODING: u64 = code::F32;
-
     fn level(step: u8, scale: f32, offset: f32) -> Self {
         f32::from(step) * scale - offset
+    }
+
+    #[expect(
+        clippy::as_conversions,
+        reason = "`as` rounds to the nearest binary32 with ties to even"
+    )]
+    fn scale(value: f64) -> Self {
+        value as f32
     }
 
     fn bits(self) -> u64 {
@@ -59,30 +62,17 @@ impl Element for f32 {
 }
 
 impl Element for f64 {
-    const ENCODING: u64 = code::F64;
-
     fn level(step: u8, scale: f32, offset: f32) -> Self {
         f64::from(step) * f64::from(scale) - f64::from(offset)
+    }
+
+    fn scale(value: f64) -> Self {
+        value
     }
 
     fn bits(self) -> u64 {
         self.to_bits()
     }
-}
-
-/// One ternary operator of the grid.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Operator {
-    /// `a·b + c`, rounded once.
-    Fma,
-    /// `c + (v·a)·b`.
-    Addcmul,
-    /// `c + (v·a)/b`.
-    Addcdiv,
-    /// From `a` toward `b` by the weight `c`.
-    Lerp,
-    /// `a` clamped between `b` and `c`.
-    Clamp,
 }
 
 /// One layout of the operands of a grid work.
@@ -160,10 +150,9 @@ fn block<T: Element>(count: usize, operand: usize) -> Block<T> {
     })
 }
 
-/// Writes `operator` over `count` elements in `layout` `times` times, and
-/// answers the bits of the last element written.
-fn apply<T: Element>(
-    operator: Operator,
+/// Writes the operator `OP` over `count` elements in `layout` `times` times,
+/// and answers the bits of the last element written.
+fn apply<T: Element, const OP: Operator>(
     layout: Layout,
     count: usize,
     times: usize,
@@ -177,30 +166,41 @@ fn apply<T: Element>(
     let [a, b, c, output] = unsafe { &mut *row.state(build) };
     let skew = if layout == Layout::Unaligned { SKEW } else { 0 };
     let scale = GRID_SCALE * f64::from(u32::try_from(arrive(1)).ok()?);
-    let a = match layout {
-        Layout::Strided => View::of(&*a.view(0, STRIDE * count), T::ENCODING)
-            .strided(0, &[count], &[isize::try_from(STRIDE).ok()?]),
-        _ => View::of(&*a.view(skew, count), T::ENCODING),
+    let value = T::scale(scale);
+    let a: &[T] = match layout {
+        Layout::Strided => a.view(0, STRIDE * count),
+        _ => a.view(skew, count),
     };
-    let [b, c] = [b, c].map(|operand| match layout {
-        Layout::Scalar => {
-            View::of(&*operand.view(0, 1), T::ENCODING).expand(&[count])
-        }
-        _ => View::of(&*operand.view(skew, count), T::ENCODING),
-    });
-    let out = View::of_mut(output.view(skew, count), T::ENCODING);
+    let [b, c]: [&[T]; 2] = match layout {
+        Layout::Scalar => [b.view(0, 1), c.view(0, 1)],
+        _ => [b.view(skew, count), c.view(skew, count)],
+    };
+    let strides = match layout {
+        Layout::Strided => [STRIDE, 1, 1, 1],
+        Layout::Scalar => [1, 0, 0, 1],
+        _ => [1; 4],
+    };
+    let y = output.view(skew, count);
     for _ in 0..times {
-        match operator {
-            Operator::Fma => op::fma(out, a, b, c),
-            Operator::Addcmul => op::addcmul(out, c, a, b, scale),
-            Operator::Addcdiv => op::addcdiv(out, c, a, b, scale),
-            Operator::Lerp => op::lerp(out, a, b, c),
-            Operator::Clamp => op::clamp_tensor(out, a, b, c),
+        match OP {
+            Operator::Fma => {
+                <T as Ternary>::fma(count, strides, a, b, c, y);
+            }
+            Operator::Addcmul => {
+                <T as Ternary>::addcmul(value, count, strides, a, b, c, y);
+            }
+            Operator::Addcdiv => {
+                <T as Ternary>::addcdiv(value, count, strides, a, b, c, y);
+            }
+            Operator::Lerp => {
+                <T as Ternary>::lerp(count, strides, a, b, c, y);
+            }
+            Operator::Clamp => {
+                <T as Ternary>::clamp(count, strides, a, b, c, y);
+            }
         }
-        .ok()?;
     }
-    let last = output.view(skew, count).last();
-    Some(last.map_or(0, |&last| last.bits()))
+    Some(y.last().map_or(0, |&last| last.bits()))
 }
 
 /// Publishes the works of every operator, element type and layout at each
@@ -233,7 +233,7 @@ macro_rules! operators {
         pub async fn ${concat($name, "_", $type, "_", $form, "_", $size, $suffix)}() -> Result<u64> {
             let (count, times) = (arrive($size), arrive($times));
             let row = &$states[$index];
-            let answer = apply::<$ty>(Operator::$operator, Layout::$layout, count, times, row);
+            let answer = apply::<$ty, { Operator::$operator }>(Layout::$layout, count, times, row);
             Ok(answer.unwrap_or(u64::MAX))
         }
     )+};

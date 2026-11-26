@@ -1,6 +1,6 @@
 //! The external items of macOS that `Capacity` and `Volume` must use.
 
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{c_char, c_int, c_ulong, c_void};
 
 // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트 수
 // 등 수량을 아주 간단히 보여주고" and "반드시 사용해야만 하는 OS-의존성 외부
@@ -107,4 +107,48 @@ unsafe extern "C" {
         size: usize,
         options: u32,
     ) -> c_int;
+}
+
+// 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
+// and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
+// 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대
+// 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음
+// src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다."
+//
+// Ground: the volumes of the machine change at each mount and unmount, and
+// every page that shows them takes the change with zero reload.
+// wasm-direct-core offers no notice of the mount table: its builtins are
+// clock, epipe, fs, fs_stream, pipe, process, process_pipe, socket,
+// socket_stream, stdio and time, and getfsstat(2) answers the table at once,
+// changed or not, so its one route reads the table on a period, a wake with
+// no event against "아무 요청이 없는 상태에서는 프로세서 사용량이 0에
+// 가까워야 한다" and a delay of one period on each change. macOS posts the
+// notices `com.apple.system.kernel.mount` and
+// `com.apple.system.kernel.unmount` of notify(3): the run A14 636 in
+// Datas-iMac.local shows each, `notifyutil -1` of the one answering at the
+// attach of a disk image and of the other at its detach.
+// notify_register_file_descriptor(3) writes the token of each notice to a
+// descriptor, a pipe in the blocking mode: the run 642b in Datas-iMac.local
+// shows the runtime thread of the kqueue kind held in read(2) on it (/v1/info
+// 000 at its 5 s limit before a mount, 200 in 0.019 s right after it, 000
+// again once its notices stand read), and `builtins::fs::device_control` of
+// wasm-direct-core answers `Unsupported` in the kqueue kind, so the `FIONBIO`
+// request of ioctl(2) makes its reads answer `EAGAIN`, and the eDMA read of
+// wasm-direct-core waits in the kqueue kind for the next notice.
+unsafe extern "C" {
+    /// Runs the control `request` of the descriptor `fd` on the structure
+    /// its one variadic argument points to, or answers -1 on a failure
+    /// (ioctl(2)).
+    pub(crate) unsafe fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+
+    /// Registers the notice `name` on a descriptor, a new one written into
+    /// `fd` or, under `NOTIFY_REUSE` in `flags`, the one `fd` names, writes
+    /// the token of the registration into `token`, and answers zero
+    /// (`NOTIFY_STATUS_OK`) or the status of a failure (notify(3)).
+    pub(crate) unsafe fn notify_register_file_descriptor(
+        name: *const c_char,
+        fd: *mut c_int,
+        flags: c_int,
+        token: *mut c_int,
+    ) -> u32;
 }

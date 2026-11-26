@@ -32,7 +32,8 @@ use crate::identity::Identity;
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CREDIT, DATA, ENV,
-    HEADER, ID, LOCAL, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SUBJECT,
+    GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH, PORT, QUEUE,
+    RELAY, RETRY, SPACE, SUBJECT,
 };
 
 /// A message to the relay owner.
@@ -199,7 +200,9 @@ impl Relay {
     /// stands for each account, the one of the start included, hands that
     /// account to the follower, so the follower learns that the relay
     /// lists this controller under it; a session that opens again hands
-    /// nothing.
+    /// nothing. An account that holds its key registers under that key and,
+    /// beside it, under the gate of the account, whose session ends with the
+    /// session of the key.
     async fn serve(&self, account: Option<User>) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
@@ -219,7 +222,14 @@ impl Relay {
                 {
                     follower.send(at.clone()).await?;
                 }
-                Self::carry(wss, LOCAL, queue, &mut stopped).await
+                let carried =
+                    Self::carry(wss, LOCAL, queue, false, &mut stopped);
+                if at.key.is_none() {
+                    return carried.await;
+                }
+                let gate =
+                    Self::register(&trust, key, &Self::gate(&at)).await?;
+                Self::beside(gate, LOCAL, true, carried).await?
             };
             let carried = carried.await;
             if stopped {
@@ -287,9 +297,19 @@ impl Relay {
     }
 
     /// The token of the account of `user` in the form the relay compares:
-    /// the issuer and the subject of its sign-in.
+    /// the key of the account, or the issuer and the subject of its sign-in
+    /// while the account lacks its key.
     pub fn token(user: &User) -> String {
-        format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub)
+        match &user.key {
+            Some(key) => format!("{BEARER}{key}"),
+            None => format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub),
+        }
+    }
+
+    /// The token of the gate of the account of `user`: its issuer and its
+    /// subject with the mark `GATE`.
+    pub fn gate(user: &User) -> String {
+        format!("{BEARER}{}{SUBJECT}{}{GATE}", user.issuer, user.sub)
     }
 
     /// Asks the relay for `path` through `method` with `body` under the
@@ -321,12 +341,17 @@ impl Relay {
     /// over one TLS connection to the relay; the relay commits the
     /// registration ahead of its 101 answer.
     pub async fn connect(trust: &Trust, key: &str, user: &User) -> Result<Wss> {
+        Self::register(trust, key, &Self::token(user)).await
+    }
+
+    /// Registers the controller under `token` and the key `key` over one TLS
+    /// connection to the relay, the form of `connect`.
+    async fn register(trust: &Trust, key: &str, token: &str) -> Result<Wss> {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
-        let token = Self::token(user);
         let path = format!("{PATH}{key}");
-        let headers = [(AUTHORIZATION, token.as_str())];
+        let headers = [(AUTHORIZATION, token)];
         Wss::connect(address, trust, RELAY, &path, &headers).await
     }
 
@@ -338,6 +363,17 @@ impl Relay {
         local: SocketAddr,
         work: impl Future<Output = T>,
     ) -> Result<T> {
+        Self::beside(wss, local, false, work).await
+    }
+
+    /// The session of `session`, which passes only the request lines of
+    /// `GATES` when `gate` stands.
+    async fn beside<T>(
+        wss: Wss,
+        local: SocketAddr,
+        gate: bool,
+        work: impl Future<Output = T>,
+    ) -> Result<T> {
         let queue = pipe::pipe2(QUEUE).await?;
         let tx = queue.tx.detach();
         let beside = async {
@@ -345,7 +381,7 @@ impl Relay {
             tx.send(Message::Stop).await.map(|()| value)
         };
         let mut stopped = false;
-        let carried = Self::carry(wss, local, &queue, &mut stopped);
+        let carried = Self::carry(wss, local, &queue, gate, &mut stopped);
         let (carried, value) = join(carried, beside).await;
         let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
@@ -356,11 +392,13 @@ impl Relay {
     /// at `local` through the pipe `queue` of the owner: the receiving half
     /// and the owner run together to their ends, and the descriptor closes
     /// after both; answers the account of a new sign-in that ended the
-    /// session, when one did, and sets `stopped` when `Stop` ended it.
+    /// session, when one did, and sets `stopped` when `Stop` ended it; a
+    /// `gate` session passes only the request lines of `GATES`.
     async fn carry(
         wss: Wss,
         local: SocketAddr,
         queue: &TypedPipe2<Message>,
+        gate: bool,
         stopped: &mut bool,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
@@ -369,7 +407,7 @@ impl Relay {
             let received = Self::receive(&mut receiver, tx).await;
             tx.send(Message::End(received)).await
         };
-        let owning = Self::own(&queue.rx, sender, tx, local, stopped);
+        let owning = Self::own(&queue.rx, sender, tx, local, gate, stopped);
         let (received, owned) = join(receiving, owning).await;
         let closed = receiver.close().await;
         received.and(closed).and(owned)
@@ -413,12 +451,15 @@ impl Relay {
     /// the owner answers on until the receiving half met the closing frame of
     /// the relay and every answer task ended, and then the closing alert of
     /// the client leaves (RFC 6455 clause 7.1.1); answers the new account,
-    /// when one came, and sets `stopped` when `Stop` came.
+    /// when one came, and sets `stopped` when `Stop` came. A `gate` session
+    /// opens a stream only for a head whose request line `GATES` names, and
+    /// any other head leaves at once as `CLOSE`.
     async fn own(
         rx: &TypedRx<Message>,
         mut sender: Sender,
         tx: TypedTx<Message, RawFd>,
         local: SocketAddr,
+        gate: bool,
         stopped: &mut bool,
     ) -> Result<Option<User>> {
         let mut streams = BTreeMap::<u64, Stream>::new();
@@ -464,6 +505,9 @@ impl Relay {
                         match kind {
                             OPEN => {
                                 let opened = async {
+                                    if gate && !gated(payload) {
+                                        return Err(ErrorKind::NotFound.into());
+                                    }
                                     let fd = socket::connect_tcp(local).await?;
                                     let raw = fd.as_raw_fd();
                                     socket::send_exact(payload, raw).await?;
@@ -636,6 +680,22 @@ impl Relay {
     }
 }
 
+/// Answers whether the request line of `head` is one of `GATES`: its method,
+/// its target and then exactly the count of lowercase hex digits it names.
+fn gated(head: &[u8]) -> bool {
+    let line = head.split(|&byte| byte == LINE).next().unwrap_or_default();
+    let mut parts = line.split(|&byte| byte == SPACE);
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    GATES.iter().any(|&(name, path, digits)| {
+        let rest = target.strip_prefix(path).filter(|_| method == name);
+        rest.is_some_and(|rest| {
+            rest.len() == digits && rest.iter().all(|byte| HEX.contains(byte))
+        })
+    })
+}
+
 /// The packet of the relay tunnel of `kind` for stream `id` with `payload`.
 fn packet(kind: u8, id: u64, payload: &[u8]) -> Vec<u8> {
     [&[kind][..], &id.to_le_bytes(), payload].concat()
@@ -663,7 +723,39 @@ mod cases {
     use super::{
         Relay,
         consts::{PORT, RELAY},
+        gated,
     };
+
+    // 교시: "그 어떤 거부, 대기, 금지, 미지원, 권한부족 따위가 코드 수준에서
+    // 존재할 수 없다." and "릴레이: 신원증명 및 다른 컨트롤러를 중계."
+    /// The gate passes the request line of the mint with 128 lowercase hex
+    /// digits, and every other line, a target with a query, a digit too many
+    /// or too few, an uppercase digit, another method and the `POST` of the
+    /// key included, leaves as `CLOSE`.
+    #[test]
+    fn request_lines_of_the_gate() {
+        let mint = "0123456789abcdef".repeat(8);
+        let head = format!("GET /v1/account/mint/{mint} HTTP/1.1\r\nhost: a");
+        assert!(gated(head.as_bytes()));
+        let upper = mint.to_uppercase();
+        let short = &mint[1..];
+        let closed = [
+            format!("GET /v1/account/mint/{mint}?a=b HTTP/1.1\r\n"),
+            format!("GET /v1/account/mint/{mint}0 HTTP/1.1\r\n"),
+            format!("GET /v1/account/mint/{short} HTTP/1.1\r\n"),
+            format!("GET /v1/account/mint/{upper} HTTP/1.1\r\n"),
+            format!("POST /v1/account/mint/{mint} HTTP/1.1\r\n"),
+            String::from("GET /v1/account/key HTTP/1.1\r\n"),
+            String::from("POST /v1/account/key HTTP/1.1\r\n\r\n"),
+            String::from("POST /v1/account/key/a HTTP/1.1\r\n"),
+            String::from("GET /v1/workspace HTTP/1.1\r\n"),
+            String::from("GET /v1/account HTTP/1.1\r\n"),
+            String::new(),
+        ];
+        for head in closed {
+            assert!(!gated(head.as_bytes()), "{head}");
+        }
+    }
 
     /// A request of the console reaches the local HTTP owner through the
     /// registration: `GET /remote/<key>/v1/info` at the relay under the
@@ -695,6 +787,7 @@ mod cases {
             let user = User {
                 email: None,
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                key: None,
                 name: None,
                 sub: format!("relay-case-{key}-{run:016x}"),
                 username: None,
@@ -772,6 +865,7 @@ mod cases {
             let user = User {
                 email: None,
                 issuer: String::from("https://auth.mobilex.kr/realms/test"),
+                key: None,
                 name: None,
                 sub: format!("relay-handover-{key}-{run:016x}"),
                 username: None,

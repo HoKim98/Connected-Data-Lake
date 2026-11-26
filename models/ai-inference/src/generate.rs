@@ -17,10 +17,7 @@
 
 use alloc::{collections::BTreeSet, vec::Vec};
 
-use wasm_direct_core::math::{
-    op::code,
-    op::{self, Tensor, View},
-};
+use wasm_direct_core::math::dense::{Operand, consts::Code};
 
 use crate::{
     consts::request::TOP_LOGPROBS,
@@ -30,6 +27,7 @@ use crate::{
     response::Finish,
     sampling::{self, Bf16Table, Draws, Sample},
     template::Grammar,
+    tensor::{self, Layout, Tensor},
 };
 
 /// One generation step.
@@ -86,10 +84,10 @@ fn last_row(logits: Tensor) -> Option<Tensor> {
     }
     // Q2:600 the logits of the last position
     // CPU: allocation of the row.
-    let mut row = Tensor::empty(code::BF16, &[width]);
+    let mut row = Tensor::empty(Code::Bf16, &[width]);
     // Q2:600 the logits of the last position
     // CPU: one copy row of the host.
-    op::copy(
+    tensor::copy(
         // Q2:600 the logits row  (the output)
         // CPU: the output view.
         row.out(),
@@ -114,13 +112,13 @@ fn last_row(logits: Tensor) -> Option<Tensor> {
 }
 
 /// `torch.argmax(scores, dim=-1)`.
-fn argmax(scores: View) -> Option<usize> {
+fn argmax(scores: Operand) -> Option<usize> {
     // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
     // CPU: allocation of the token id.
-    let mut next_tokens = Tensor::empty(code::I64, &[]);
+    let mut next_tokens = Tensor::empty(Code::I64, &[]);
     // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
     // CPU: one argmax row of the host over the vocabulary.
-    op::argmax(next_tokens.out(), scores, &[0], false).ok()?;
+    tensor::argmax(next_tokens.out(), scores, &[0]).ok()?;
     // PARAMS:121 the greedy token id
     // CPU: one conversion.
     usize::try_from(*next_tokens.integers().first()?).ok()
@@ -222,16 +220,16 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
     fn masked(&self, grammar: &G) -> Option<Tensor> {
         // PARAMS:38 StructuredOutputsParams  (the allowed tokens)
         // CPU: allocation of the Bool8 mask.
-        let mut allowed = Tensor::empty(code::BOOL8, self.logits.sizes());
+        let mut allowed = Tensor::empty(Code::Bool8, self.logits.sizes());
         // PARAMS:39 One of these fields will be used to build a logit ...
         // CPU: the grammar writes the mask.
         grammar.allowed(allowed.out())?;
         // PARAMS:39 a logit processor  (masked scores)
         // CPU: allocation of the scores.
-        let mut scores = Tensor::empty(code::BF16, self.logits.sizes());
+        let mut scores = Tensor::empty(Code::Bf16, self.logits.sizes());
         // PARAMS:39 a logit processor: scores.masked_fill(~allowed, -inf)
         // CPU: one select row of the host.
-        op::where_scalar_other(
+        tensor::where_scalar_other(
             // PARAMS:39 the masked scores  (the output)
             // CPU: the output view.
             scores.out(),
@@ -359,11 +357,11 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
                         }
                         // PARAMS:121 Zero means greedy sampling.  (argmax)
                         // CPU: one argmax row of the host, the report at None.
-                        None => argmax(View::of(
+                        None => argmax(Operand::of(
                             // LOGITS:106 logits[..., : self.org_vocab_size]
                             // CPU: a view of the BF16 logits.
                             self.logits.halves().get(..extent)?,
-                            code::BF16,
+                            Code::Bf16,
                         ))?,
                     }
                 }
@@ -373,11 +371,11 @@ impl<'a, M: Model, G: Grammar> Generation<'a, M, G> {
                     let extent = self.extent.min(self.logits.halves().len());
                     // PARAMS:121 Zero means greedy sampling.  (torch.argmax)
                     // CPU: one argmax row of the host.
-                    argmax(View::of(
+                    argmax(Operand::of(
                         // LOGITS:106 logits[..., : self.org_vocab_size]
                         // CPU: a view of the BF16 logits.
                         self.logits.halves().get(..extent)?,
-                        code::BF16,
+                        Code::Bf16,
                     ))?
                 }
             }

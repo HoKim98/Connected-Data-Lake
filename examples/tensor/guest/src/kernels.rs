@@ -2,35 +2,169 @@
 //!
 //! Each workload fills its inputs from one seed, runs its kernel and sums
 //! every output element, so every cell of a matrix output reaches the
-//! answer.
+//! answer. Every kernel reaches the extension instruction sets through the
+//! traits wasm-direct-core redistributes: the products, the dot products,
+//! the sums and the scaled sums of the matrix set, and the folds of the
+//! dense set over a strided view.
+
+use core::ops::{Add, Mul};
 
 use wasm_direct_core::math::{
-    consts::{
-        BENCH_CUBE_LEN, BENCH_EDGE, BENCH_HYPERCUBE_LEN, BENCH_LEN,
-        BENCH_RIGHT, CUBE_RANK, HYPERCUBE_RANK, HYPERCUBE_REVERSE, MATRIX_RANK,
-        TILE_EDGE, U32_ZERO,
+    dense::{
+        Folds, Operand,
+        consts::{Code, Fold, RANK, Status, Width},
     },
-    shape::{Hypercube, Static},
-    tensor::{Tensor, dot, matmul},
+    math::Tolerance,
+    matrix::{Axpy, Dot, Shape, Sum},
+    tensor::Gemm,
 };
+
+use crate::consts::{
+    BENCH_CUBE_LEN, BENCH_EDGE, BENCH_HYPERCUBE_LEN, BENCH_LEN, BENCH_RIGHT,
+    HYPERCUBE_RANK, U32_ZERO,
+};
+
+/// An element type of the kernels: its encoding in a strided view and the
+/// exact products, sums and scaled sums of the matrix set.
+pub trait Scalar:
+    Copy
+    + Default
+    + Add<Output = Self>
+    + Mul<Output = Self>
+    + Axpy
+    + Dot<{ Tolerance::Exact }>
+    + for<'a> Gemm<
+        { Tolerance::Exact },
+        Factor = Self,
+        Sum = Self,
+        Weights<'a> = &'a [Self],
+    > + Sum<{ Tolerance::Exact }>
+{
+    /// The encoding of this type in a strided view.
+    const CODE: Code;
+
+    /// Writes the sum of `x` over the axes `axes` into `y` through the fold
+    /// of the dense set at the width of this type.
+    fn fold(y: Operand, x: Operand, axes: u64) -> Status;
+}
+
+impl Scalar for i32 {
+    const CODE: Code = Code::I32;
+
+    fn fold(y: Operand, x: Operand, axes: u64) -> Status {
+        Folds::<{ Fold::Sum }, { Width::Single }>::fold(y, x, axes)
+    }
+}
+
+impl Scalar for i64 {
+    const CODE: Code = Code::I64;
+
+    fn fold(y: Operand, x: Operand, axes: u64) -> Status {
+        Folds::<{ Fold::Sum }, { Width::Double }>::fold(y, x, axes)
+    }
+}
+
+impl Scalar for f32 {
+    const CODE: Code = Code::F32;
+
+    fn fold(y: Operand, x: Operand, axes: u64) -> Status {
+        Folds::<{ Fold::Sum }, { Width::Single }>::fold(y, x, axes)
+    }
+}
+
+impl Scalar for f64 {
+    const CODE: Code = Code::F64;
+
+    fn fold(y: Operand, x: Operand, axes: u64) -> Status {
+        Folds::<{ Fold::Sum }, { Width::Double }>::fold(y, x, axes)
+    }
+}
+
+/// Answers the address of the first element of `values`.
+pub fn at<T>(values: &[T]) -> u64 {
+    u64::try_from(values.as_ptr().expose_provenance()).unwrap_or_default()
+}
+
+/// Answers the address of the first element of `values`, written through.
+pub fn at_mut<T>(values: &mut [T]) -> u64 {
+    u64::try_from(values.as_mut_ptr().expose_provenance()).unwrap_or_default()
+}
+
+/// Answers the strided view at `address` of `encoding` over `extents`, each
+/// axis `strides` elements from the next index.
+pub fn view(
+    address: u64,
+    encoding: Code,
+    extents: &[usize],
+    strides: &[isize],
+) -> Operand {
+    let mut view = Operand {
+        address,
+        encoding,
+        rank: extents.len(),
+        extents: [1; RANK],
+        strides: [0; RANK],
+    };
+    view.extents[..extents.len()].copy_from_slice(extents);
+    view.strides[..strides.len()].copy_from_slice(strides);
+    view
+}
+
+/// Writes the product of an `m` by `k` and a `k` by `n` row-major matrix
+/// into `c`.
+pub fn matmul<T: Scalar>([m, k, n]: [usize; 3], a: &[T], b: &[T], c: &mut [T]) {
+    let shape = Shape {
+        rows: m,
+        columns: n,
+        depth: k,
+        strides: [k, n, n],
+    };
+    <T as Gemm<{ Tolerance::Exact }>>::gemm(shape, a, b, c);
+}
+
+/// Writes `a * scale + b` into `c` element by element.
+pub fn fuse<T: Scalar>(a: &[T], b: &[T], c: &mut [T], scale: T) {
+    c.copy_from_slice(b);
+    <T as Axpy>::axpy(scale, a, c);
+}
+
+/// Answers the dot product of `a` and `b`.
+pub fn dot<T: Scalar>(a: &[T], b: &[T]) -> T {
+    <T as Dot<{ Tolerance::Exact }>>::dot(a, b)
+}
+
+/// Answers the sum of every element of `a`.
+pub fn sum<T: Scalar>(a: &[T]) -> T {
+    <T as Sum<{ Tolerance::Exact }>>::sum(a)
+}
+
+/// Answers the sum of the hypercube of edge `edge` at `a` read with its axes
+/// reversed, through the fold of the dense set.
+pub fn reversed<T: Scalar>(a: &[T], edge: usize) -> Option<T> {
+    let extents = [edge; HYPERCUBE_RANK];
+    let step = isize::try_from(edge).ok()?;
+    let strides = [1, step, step * step, step * step * step];
+    let x = view(at(a), T::CODE, &extents, &strides);
+    let mut total = [T::default()];
+    let to = at_mut(&mut total);
+    let y = view(to, T::CODE, &[1; HYPERCUBE_RANK], &[0; HYPERCUBE_RANK]);
+    let done = T::fold(y, x, (1 << HYPERCUBE_RANK) - 1) == Status::Done;
+    done.then_some(total[0])
+}
+
+/// Answers `values` as signed words of the same bits.
+fn signed<const N: usize>(values: &[u32; N]) -> [i32; N] {
+    values.map(u32::cast_signed)
+}
 
 /// Reduces a permuted rank-four hypercube.
 pub fn hypercube(input: &[u32; BENCH_HYPERCUBE_LEN]) -> Option<u32> {
-    Tensor::<HYPERCUBE_RANK, _, _, Hypercube<Static<BENCH_EDGE>>>::new(
-        input,
-        &[BENCH_EDGE; HYPERCUBE_RANK],
-    )?
-    .permute(&HYPERCUBE_REVERSE)?
-    .fold(None, u32::wrapping_add)
+    reversed(&signed(input), BENCH_EDGE).map(i32::cast_unsigned)
 }
 
 /// Reduces a rank-three cube.
 pub fn cube(input: &[u32; BENCH_CUBE_LEN]) -> Option<u32> {
-    Tensor::<CUBE_RANK, _, _, Hypercube<Static<BENCH_EDGE>>>::new(
-        input,
-        &[BENCH_EDGE; CUBE_RANK],
-    )?
-    .fold(None, u32::wrapping_add)
+    Some(sum(&signed(input)).cast_unsigned())
 }
 
 /// Answers the dot product of two square matrices.
@@ -38,33 +172,19 @@ pub fn product(
     left: &[u32; BENCH_LEN],
     right: &[u32; BENCH_LEN],
 ) -> Option<u32> {
-    let left =
-        Tensor::<MATRIX_RANK, _, _>::new(left, &[BENCH_EDGE; MATRIX_RANK])?;
-    let right =
-        Tensor::<MATRIX_RANK, _, _>::new(right, &[BENCH_EDGE; MATRIX_RANK])?;
-    dot(&left, &right, None)
+    Some(dot(&signed(left), &signed(right)).cast_unsigned())
 }
 
-/// Multiplies two square matrices through accumulator tiles.
+/// Multiplies two square matrices through the product of the matrix set.
 pub fn multiply(
     left: &[u32; BENCH_LEN],
     right: &[u32; BENCH_LEN],
     output: &mut [u32; BENCH_LEN],
 ) -> Option<()> {
-    let left =
-        Tensor::<MATRIX_RANK, _, _>::new(left, &[BENCH_EDGE; MATRIX_RANK])?;
-    let right =
-        Tensor::<MATRIX_RANK, _, _>::new(right, &[BENCH_EDGE; MATRIX_RANK])?;
-    let mut output =
-        Tensor::<MATRIX_RANK, _, _>::new(output, &[BENCH_EDGE; MATRIX_RANK])?;
-    matmul::<TILE_EDGE, _, _, _, _, _, _, _, _, _, _, _>(
-        &left,
-        &right,
-        &mut output,
-        U32_ZERO,
-        |a, b| a.wrapping_mul(*b),
-        u32::wrapping_add,
-    )
+    let mut product = signed(output);
+    matmul([BENCH_EDGE; 3], &signed(left), &signed(right), &mut product);
+    *output = product.map(i32::cast_unsigned);
+    Some(())
 }
 
 /// Writes `left * scale + right` into `output` element by element.
@@ -74,15 +194,15 @@ pub fn fused(
     output: &mut [u32; BENCH_LEN],
     scale: u32,
 ) -> Option<()> {
-    let left =
-        Tensor::<MATRIX_RANK, _, _>::new(left, &[BENCH_EDGE; MATRIX_RANK])?;
-    let right =
-        Tensor::<MATRIX_RANK, _, _>::new(right, &[BENCH_EDGE; MATRIX_RANK])?;
-    let mut output =
-        Tensor::<MATRIX_RANK, _, _>::new(output, &[BENCH_EDGE; MATRIX_RANK])?;
-    left.zip_into(&right, &mut output, |a, b| {
-        a.wrapping_mul(scale).wrapping_add(*b)
-    })
+    let mut fused = signed(output);
+    fuse(
+        &signed(left),
+        &signed(right),
+        &mut fused,
+        scale.cast_signed(),
+    );
+    *output = fused.map(i32::cast_unsigned);
+    Some(())
 }
 
 /// Sums every element of `output`.

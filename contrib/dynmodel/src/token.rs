@@ -8,9 +8,9 @@
 
 use core::cmp::Ordering;
 
-use wasm_direct_core::math::consts::{ONE, ZERO};
-
-use crate::consts::{TOKEN_BYTE_COUNT, TOKEN_DIRECT_RANGES, TOKEN_STEP};
+use crate::consts::{
+    ONE, TOKEN_BYTE_COUNT, TOKEN_DIRECT_RANGES, TOKEN_STEP, ZERO,
+};
 
 /// Finds the entry `compare` orders equal in the sorted, populated slots of a
 /// caller-owned index, in O(log n) comparisons.

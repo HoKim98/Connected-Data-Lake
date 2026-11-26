@@ -130,64 +130,62 @@ just example tensor --works matmul,swiglu --sample-size 50
 just example tensor --target host
 ```
 
-## Tensor types
+## Kernels
 
-`wasm_direct_core::math` holds allocation-free tensor operations over
-caller-owned storage.
+The guest reaches every extension instruction through the traits
+`wasm_direct_core::math` redistributes, one set each:
 
-```rust
-use wasm_direct_core::math::{
-    shape::{Matrix, Runtime, Static},
-    tensor::Tensor,
-};
+| Work                                   | Trait                                                      |
+| -------------------------------------- | ---------------------------------------------------------- |
+| `matmul`, the SwiGLU projections       | `matrix::Gemm` of the exact class                          |
+| `dot`, the attention scores            | `matrix::Dot` of the exact class                           |
+| `fused`, the attention values          | `matrix::Axpy`                                             |
+| `cube`                                 | `matrix::Sum` of the exact class                           |
+| `hypercube`                            | `dense::Folds` sum over the view with its axes reversed    |
+| `linear-bf-16-*`                       | `dense::Products` over BF16 views, the weight `[out, in]`  |
+| `linear-paired-bf-16-*`                | `dense::Products` of `Summation::Paired`, the same views   |
+| `zip-add-bf-16-*`, `zip-mul-bf-16-*`   | `dense::Zips` of `Binary::Add` and `Binary::Mul` over BF16 |
+| `map-silu-bf-16-*`                     | `dense::Maps` of `Unary::Silu` over BF16                   |
+| `copy-widen-bf-16-*`, `copy-narrow-*`  | `dense::Copies` of `Rounding::Kept`, BF16 and binary32     |
+| `layer-rms-norm-bf-16-*`               | `dense::Layers::rms_norm`, BF16 rows of 896                |
+| `layer-gated-silu-bf-16-*`             | `dense::Layers::gated_silu`, BF16 rows of 4864             |
+| `layer-embedding-bf-16-*`              | `dense::Layers::embedding`, a BF16 table of 151936 by 896  |
+| `layer-rms-norm-wide-bf-16-*`          | `dense::Layers::rms_norm_wide`, BF16 rows of 4096          |
+| `layer-rms-normalized-bf-16-*`         | `dense::Layers::rms_normalized`, binary32 rows of 896      |
+| `layer-gated-clamped-bf-16-*`          | `dense::Layers::gated_clamped`, BF16 rows of 2880          |
+| `layer-rotary-embedding-halves-*`      | `dense::Layers::rotary_embedding` of `Pairing::Halves`     |
+| `layer-attention-biased-bf-16-*`       | `dense::Layers::attention_biased`, 2 by 7 heads of 64      |
+| `layer-cache-update-bf-16-*`           | `dense::Layers::cache_update`, a cache of 2 heads of 64    |
+| `layer-attention-mask-bf-16-*`         | `dense::Layers::attention_mask`, causal                    |
+| `layer-attention-bf-16-*`              | `dense::Layers::attention`, 2 by 7 heads of 64             |
+| `layer-attention-scores-bf-16-*`       | `dense::Layers::attention_scores`, the masked scores       |
+| `layer-attend-values-bf-16-*`          | `dense::Layers::attend_values`, the weights by the values  |
+| `layer-cat-bf-16-*`                    | `dense::Cats::cat`, two halves of 14 heads of 64           |
+| `layer-rotary-*-bf-16-*`               | `dense::Layers` rotary, rotary_heads of each `Pairing`     |
+| `layer-rotary-cos-sin-bf-16-*`         | `dense::Layers::rotary_cos_sin`, 14 heads of 64            |
+| `layer-rotary-tables-bf-16-*`          | `dense::Layers::rotary_tables`, 32 inverse frequencies     |
+| `layer-rotary-matrices-bf-16-*`        | `dense::Layers::rotary_matrices`, 32 inverse frequencies   |
+| `layer-rotary-powers-f-32-*`           | `dense::Layers::rotary_powers`, head dimension 64 or 128   |
+| `layer-rotary-frequencies-f-32-*`      | `dense::Layers::rotary_frequencies`, dimensions 64 and 128 |
+| `layer-rotary-frequencies-llama3-*`    | `dense::Layers::rotary_frequencies_llama3`, Llama-3.1-8B   |
+| `layer-rotary-frequencies-yarn-*`      | `dense::Layers::rotary_frequencies_yarn`, GPT-OSS-20B      |
+| `layer-route-experts-bf-16-*`          | `dense::Layers::route_experts`, top 4 of 32 experts        |
+| `layer-attention-sinks-bf-16-*`        | `dense::Layers::attention_sinks`, 64 heads of 64           |
+| `layer-linear-fp8-*`                   | `dense::Layers::linear_fp8`, E4M3 4096 by 14336            |
+| `layer-expert-linear-*`, `layer-expert-*` | `dense::Layers` expert_linear and expert, MXFP4 2880    |
+| `layer-experts-*-stationary-*`         | `dense::Layers` routed experts, 32 experts, top 4          |
+| the attention weights                  | `math::Elementary::softmax` of the exact class             |
+| `elementary-*`, the SiLU               | `math::Elementary` of the exact class                      |
 
-type Shape = Matrix<Static<2>, Runtime>;
-let input = Tensor::<2, _, _, Shape>::new([1u32; 6], &[2, 3]);
-```
-
-`Tensor<R, T, B, S>` separates rank capacity, element type, storage and
-shape. Storage implements `AsRef<[T]>`, and `AsMut<[T]>` for writes.
-
-| Type               | Axis rule                                        |
-| ------------------ | ------------------------------------------------ |
-| `Static<N>`        | Compile-time extent                              |
-| `Runtime`          | Runtime extent                                   |
-| `Dynamic<R>`       | Fixed rank, runtime extents                      |
-| `Bounded`          | Runtime rank up to the rank capacity             |
-| `Axis<D, Tail>`    | Recursive list of independently constrained axes |
-| `Matrix<M, N>`     | Two axes                                         |
-| `Hypercube<D>`     | Equal extents on every axis                      |
-| `Cube<N, T, B>`    | Rank three with a static edge                    |
-| `Tile<R, N, T, S>` | Owned array of `N` elements                      |
-
-`map_into` and `zip_into` apply caller-defined fused arithmetic, `zip_into`
-with right-aligned singleton broadcasting. `permute` and `reshape` answer
-borrowed views. `fold`, `dot` and `reduce_into` reduce with explicit initial
-values. `Matmul<TILE>` multiplies through const-sized accumulator tiles and
-handles partial edges; `typed` fixes compatible matrix axes at compile time,
-and `product` multiplies `i32`, `i64`, `f32` and `f64` matrices as `typed`
-does with `*` and `+`, on PolyASM through the product of the matrix
-extension set; every grid matrix product runs through `product`. The free
-function `product` carries the dot product of those four types as `dot`
-does, on PolyASM through the dot product of the matrix extension set, whose
-machine sums in the order of its vectors; every grid dot product runs
-through it. The free function `sum` carries the sum of the elements of those
-four types as `fold` does with `+`, on PolyASM through the sum of the matrix
-extension set over the storage of the tensor; every grid cube and hypercube
-sums through it. Input, accumulation and output types are independent, and every operation
-keeps its documented reduction order.
-
-`math` also holds encoded linear projection, embeddings, RMSNorm, split-half
-RoPE, grouped-query attention with KV caches, SwiGLU, residual decoder
-blocks, greedy sampling, and `math::learning` with softmax cross entropy,
-linear-layer gradients and SGD. `elementary::Elementary` answers the
-transcendentals of each float type, on PolyASM through the math extension
-set, and the guest's `elementary` module publishes them.
+`kernels::Scalar` names the four element types of the typed works (`i32`,
+`i64`, `f32` and `f64`) with their encoding in a strided view;
+`network::Cache` holds the keys and values of the cached tokens with the
+scores and weights of one attention, and `network::swiglu` writes the
+residual SwiGLU block. The slice square roots run through the binary32 map
+of the vector set.
 
 ## Architecture references
 
-Storage, compute tiles, mixed static and runtime shapes and accumulator
-types follow [cuTile Rust: Tensors and Tiles](https://nvlabs.github.io/cutile-rs/main/guide/tensors-and-tiles.html).
 The separation of arithmetic and backend execution draws on
 [furiosa-opt's virtual ISA library](https://github.com/furiosa-ai/furiosa-opt/blob/main/furiosa-opt-std/src/lib.rs).
-Both projects stand outside the dependency graph.
+The project stands outside the dependency graph.

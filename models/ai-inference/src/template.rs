@@ -14,7 +14,7 @@ pub mod llama;
 use alloc::string::String;
 use core::convert::Infallible;
 
-use wasm_direct_core::math::op::View;
+use wasm_direct_core::math::dense::Operand;
 
 use crate::{error::Rejection, request::Chat, tokenizer::Tokenizer};
 
@@ -60,14 +60,14 @@ pub trait Template: Sync + 'static {
 pub trait Grammar {
     /// Writes true into the BOOL8 row `allowed` for each token the grammar
     /// admits next and false elsewhere.
-    fn allowed(&self, allowed: View) -> Option<()>;
+    fn allowed(&self, allowed: Operand) -> Option<()>;
 
     /// Moves past the selected token.
     fn advance(&mut self, token: usize);
 }
 
 impl Grammar for Infallible {
-    fn allowed(&self, _: View) -> Option<()> {
+    fn allowed(&self, _: Operand) -> Option<()> {
         match *self {}
     }
 

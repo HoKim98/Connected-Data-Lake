@@ -2,8 +2,6 @@
 
 use core::cmp::Ordering;
 
-use wasm_direct_core::math::consts::{ONE, U32_ZERO, ZERO};
-
 use crate::consts::*;
 
 /// One JSON string token, borrowed with its escapes.

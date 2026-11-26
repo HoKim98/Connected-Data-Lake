@@ -11,7 +11,7 @@
 use alloc::{vec, vec::Vec};
 
 use wasm_direct_core::{
-    math::elementary::{exp, ln},
+    math::math::{Elementary, Tolerance},
     primitive::Primitive,
 };
 
@@ -168,7 +168,8 @@ pub fn draw(
     for entry in &mut kept {
         // 원문 PARAMS:115-128의 penalty·temperature·top-k/p/min-p 정책.
         // CPU: 순위·정규화·추출의 Rust 어댑터; 난수열은 SplitMix64.
-        entry.1 = exp(entry.1 - maximum);
+        entry.1 =
+            <f32 as Elementary<{ Tolerance::Exact }>>::exp(entry.1 - maximum);
     }
     if sampling.top_p < 1.0 {
         // 원문 PARAMS:115-128의 penalty·temperature·top-k/p/min-p 정책.
@@ -492,7 +493,12 @@ impl Bf16Table {
             if index != selected {
                 // 원문 PARAMS:149-155의 선택 토큰과 top logprobs 보고.
                 // CPU: 저장된 BF16 확률의 FP32 자연로그와 응답 벡터.
-                top.push((index, ln(f32::from_bits(value))));
+                top.push((
+                    index,
+                    <f32 as Elementary<{ Tolerance::Exact }>>::ln(
+                        f32::from_bits(value),
+                    ),
+                ));
             }
         }
         // 원문 PARAMS:149-155의 선택 토큰과 top logprobs 보고.
@@ -608,7 +614,7 @@ impl Bf16Table {
             values[usize::from(bits)] =
                 // 원문 NATIVE3:0x290243b-0x2902475 앞의 FP32 exp(x-max).
                 // CPU: FP32 exp to the lane sum, its BF16 RNE to the numerator.
-                exp(f32::from_bits(u32::from(bits) << 16) - maximum).to_bits();
+                <f32 as Elementary<{ Tolerance::Exact }>>::exp(f32::from_bits(u32::from(bits) << 16) - maximum).to_bits();
         }
         let mut partial = [0.0_f32; LANES];
         // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
@@ -656,7 +662,7 @@ impl Bf16Table {
         let logprob =
             // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
             // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
-            ln(f32::from_bits(values[usize::from(*logits.get(selected)?)]));
+            <f32 as Elementary<{ Tolerance::Exact }>>::ln(f32::from_bits(values[usize::from(*logits.get(selected)?)]));
         // NATIVE3:0x290243b-0x2902733; PARAMS:149 logprobs
         // CPU: FP32 exp, 16-lane sum, two BF16 RNE stores.
         heap.clear();

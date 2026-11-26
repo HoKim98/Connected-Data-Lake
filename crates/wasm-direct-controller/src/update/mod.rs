@@ -57,10 +57,10 @@ use self::consts::EXECUTABLE_MODE;
 #[cfg(not(target_os = "linux"))]
 use self::consts::NAME;
 use self::consts::{
-    ARCH, CLOSED, CONTROLLER, DIRECTORY, DIRECTORY_ENV, DIRECTORY_ID, ENV, GET,
-    HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, OK, PERIOD, PERIOD_ENV,
-    PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RUNNING, SCHEME, SETTINGS_ID,
-    STOP, TEMPORARY_REDIRECT,
+    ARCH, CLOSED, CONTROLLER, DIRECTORY, DIRECTORY_ENV, DIRECTORY_ID, END, ENV,
+    GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, OK, PERIOD,
+    PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RUNNING, SCHEME,
+    SETTINGS_ID, STOP, TEMPORARY_REDIRECT,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use self::consts::{
@@ -69,11 +69,18 @@ use self::consts::{
 };
 #[cfg(target_os = "linux")]
 use self::consts::{
-    CHILDREN, EXECUTABLE, LINK, MAIN, NOTIFIED, NOTIFY, NOTIFY_ENV, NOTIFY_ID,
-    PAGE, PID_ENV, PID_ID, PROCESS, PROCESSES, TASKS,
+    CHILDREN, DOWNLOADS, EXECUTABLE, FIELDS, INSTALLERS, KILL, KILLED, LINK,
+    MAIN, MANAGERS, NOTIFIED, NOTIFY, NOTIFY_ENV, NOTIFY_ID, OS_RELEASE, PAGE,
+    PID_ENV, PID_ID, PROCESS, PROCESSES, QUOTES, ROLLING, RUNNER, STAT, TASKS,
+    TRANSIENT,
 };
 #[cfg(target_os = "windows")]
-use self::consts::{END, PACKAGED, PAGE, RUN, SCHTASKS, STARTED};
+use self::consts::{
+    CONTROLLERS, ENDING, OTHER, PACKAGED, PAGE, RUN, SCHTASKS, SEPARATOR,
+    STARTED, TASKKILL,
+};
+#[cfg(target_os = "macos")]
+use self::consts::{CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED};
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind of
 /// its program, the platform and the architecture it runs on, the SHA-256 of
@@ -238,9 +245,10 @@ impl Update {
     /// of `precede`, when it stands, and waits through `hand_over` for the
     /// end of that controller, which frees the one adapter of the network of
     /// the account that Windows admits per machine for the open of this
-    /// controller; the wait lasts at most `END`, a fault or the end of that
-    /// wait writes one warning line, and the rest of that wait (`handing`)
-    /// goes on in `run`. Once that controller ended, `deployed` starts the
+    /// controller; at `END` that controller ends through `close` and the wait
+    /// goes on to its end, a fault or that end writes one warning line, and
+    /// a `taskkill` that fails leaves the rest of that wait (`handing`) to
+    /// `run`. Once that controller ended, `deployed` starts the
     /// deployment of the package of this release, and a fault of it writes
     /// one warning line while this controller keeps serving.
     #[cfg(target_os = "windows")]
@@ -253,12 +261,23 @@ impl Update {
                 Either::Left((Err(error), _)) => Some(format!(
                     "failed to stop the controller before this one: {error}"
                 )),
-                Either::Right(_) => {
-                    self.handing = Some(handed);
-                    Some(String::from(
-                        "the controller before this one stands past its stop",
-                    ))
-                }
+                Either::Right(_) => match self.close().await {
+                    Ok(0) => {
+                        let _ = handed.await;
+                        let line = self.deployed().await;
+                        line.or(Some(String::from(
+                            "the controller before this one ended past its \
+                             stop",
+                        )))
+                    }
+                    _ => {
+                        self.handing = Some(handed);
+                        Some(String::from(
+                            "the controller before this one stands past its \
+                             stop",
+                        ))
+                    }
+                },
             };
             if let Some(line) = line {
                 let _ = self.log.send(line).await;
@@ -267,12 +286,40 @@ impl Update {
         self
     }
 
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
+    /// Ends every controller of this machine whose image stands apart from
+    /// the image of this one through the `taskkill` of Windows, started by
+    /// the eDMA process start of wasm-direct-core in the temporary
+    /// directory, and answers the status of `taskkill`: the controller
+    /// before this one that stands past its stop ends so, and the adapter of
+    /// the network of the account it holds comes free for the open of this
+    /// controller. The processes that controller started keep running, as
+    /// this controller stands among them when that controller started it
+    /// from its temporary directory.
+    #[cfg(target_os = "windows")]
+    async fn close(&self) -> Result<i32> {
+        let path = Self::executable()?;
+        let mut image = path.as_bytes().rsplit(|byte| *byte == SEPARATOR);
+        let image = core::str::from_utf8(image.next().unwrap_or_default())?;
+        let [force, filter] = ENDING;
+        let other = format!("{OTHER}{image}");
+        let ending = [force, filter, CONTROLLERS, filter, &other];
+        let directory = &self.directory;
+        let id = process::spawn(TASKKILL, &ending, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, STARTED).await;
+        process::release(id).await?;
+        waited
+    }
+
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
     // 무중단 배포하라."
     /// Starts the deployment of the package of this release through
     /// `deploy` and answers its warning line: none for a status of 0, else
-    /// the status of `schtasks` or the fault of its start.
-    #[cfg(target_os = "windows")]
+    /// the status of `schtasks` on Windows or of `systemd-run` on Linux, or
+    /// the fault of its start.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     async fn deployed(&self) -> Option<String> {
         match self.deploy().await {
             Ok(0) => None,
@@ -312,6 +359,90 @@ impl Update {
         let waited = process::wait(id, STARTED).await;
         process::release(id).await?;
         waited
+    }
+
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라." and "설치는 winget, deb, yum 등 패키징 방식만
+    // 허용한다. 예외는 없다." The own update hands over the binary alone, so
+    // a machine installed before a file of the package (the session bus
+    // policy of the tray, release 442) holds that file on no later release
+    // (data-pond-ubuntu aarch64 on 390, rebuild-o20-716c.out).
+    /// Deploys the package of this release on Linux, the form of `deploy`
+    /// on Windows: the row of `INSTALLERS` for the platform and the
+    /// architecture of the machine whose distribution is the first of the
+    /// `ID` and `ID_LIKE` of os-release(5) with a row of its `VERSION_ID`
+    /// (`ROLLING` when it names none) and a format of `MANAGERS`, the form
+    /// of install.sh; its bytes through `download`; and its package manager
+    /// started by `RUNNER` in a transient unit of the system manager by the
+    /// eDMA process start of wasm-direct-core, outside the unit of this
+    /// controller, so a package script that stops or starts that unit
+    /// leaves the deployment running. It answers the status of `RUNNER`,
+    /// and a distribution with no row answers `NotFound`.
+    #[cfg(target_os = "linux")]
+    async fn deploy(&self) -> Result<i32> {
+        let release = fs::read(&PathBuf::try_from(OS_RELEASE)?).await?;
+        let release = core::str::from_utf8(&release)?;
+        let [id, like, version] = FIELDS.map(|key| Self::field(release, key));
+        let version = version.unwrap_or(ROLLING);
+        let like = like.into_iter().flat_map(str::split_ascii_whitespace);
+        let mut names = id.into_iter().chain(like);
+        let resolver = Resolver::open().await?;
+        let trust = Trust::open().await?;
+        let response =
+            Self::follow(&resolver, &trust, HOST, INSTALLERS).await?;
+        if response.status != OK {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let rows = core::str::from_utf8(&response.body)?.lines();
+        let rows: Vec<Vec<&str>> =
+            rows.map(|row| row.split('\t').collect()).collect();
+        let row = names.find_map(|name| {
+            rows.iter().find_map(|row| match row[..] {
+                [
+                    platform,
+                    distribution,
+                    number,
+                    arch,
+                    format,
+                    sha256,
+                    file,
+                ] if (platform, distribution, number, arch)
+                    == (PLATFORM, name, version, ARCH) =>
+                {
+                    let mut managers = MANAGERS.iter();
+                    let manager = managers.find(|manager| manager.0 == format);
+                    Some((manager?, sha256, file))
+                }
+                _ => None,
+            })
+        });
+        let ((_, manager, arguments), sha256, file) =
+            row.ok_or(ErrorKind::NotFound)?;
+        let row = Row {
+            sha256: String::from(sha256),
+            url: format!("{SCHEME}{HOST}{DOWNLOADS}{file}"),
+            ..Row::default()
+        };
+        let path = self.download(&resolver, &trust, &row, file).await?;
+        let mut line = Vec::from(TRANSIENT);
+        line.push(*manager);
+        line.extend_from_slice(arguments);
+        line.push(&**path);
+        let directory = &self.directory;
+        let id = process::spawn(RUNNER, &line, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, NOTIFIED).await;
+        process::release(id).await?;
+        waited
+    }
+
+    /// The value of the field `key` of the os-release(5) text `release`,
+    /// its quotes left out, or `None` when no line names it.
+    #[cfg(target_os = "linux")]
+    fn field<'a>(release: &'a str, key: &str) -> Option<&'a str> {
+        let mut lines = release.lines();
+        let value = lines.find_map(|line| line.strip_prefix(key))?;
+        Some(value.trim_matches(QUOTES))
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -364,8 +495,11 @@ impl Update {
     }
 
     /// Hands the stop to the controller before this one over `predecessor`,
-    /// when it stands, and its session to this release (`console`), then
-    /// reads the SHA-256 of its own executable once, then in each period
+    /// when it stands, beside the eDMA recv of its pipe within `END`, so a
+    /// controller before this one that takes the connection and answers
+    /// nothing writes one warning line at `END` and a stop beside that wait
+    /// ends the owner at once, and its session to this release (`console`),
+    /// then reads the SHA-256 of its own executable once, then in each period
     /// clears the releases before its own and takes and starts the release
     /// that follows from the manifest and waits out the period beside the eDMA
     /// recv of its pipe and the end of that release, until its stop; a stop of
@@ -375,14 +509,42 @@ impl Update {
     /// at once, its dropped eDMA works aborted. On Linux a stop with a
     /// started release under a unit that names `NOTIFY_SOCKET` names that
     /// release the main process of the unit first (`main`), and a fault of
-    /// it writes one warning line. On Windows the rest of the wait for the
-    /// end of the controller before this one that `succeed` left
-    /// (`handing`) goes first beside the eDMA recv of its pipe, and that end
-    /// starts `deployed`, whose warning line it writes.
+    /// it writes one warning line. On Linux and macOS, `END` after that stop
+    /// or after the start without the connection of `precede` (on Linux the
+    /// owner of the drives takes that connection), the controllers before
+    /// this one that still stand end through `close` (on macOS every other
+    /// controller apart from the ones this one descends from), and a fault of
+    /// it writes one warning line. On Windows the rest of the
+    /// wait for the end of the controller before this one that `succeed`
+    /// left (`handing`) goes first beside the eDMA recv of its pipe, and that
+    /// end starts `deployed`, whose warning line it writes.
     async fn serve(&mut self, predecessor: Option<OwnedFd>) -> Result<()> {
+        let mut stopped = pin!(self.queue.rx.next());
         if let Some(predecessor) = predecessor {
-            match Self::hand_over(predecessor).await {
-                Ok(()) => self.console().await,
+            // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+            // 컨트롤러를 무중단 배포하라."
+            let handed = pin!(Self::hand_over(predecessor));
+            let bound = pin!(time::sleep(END));
+            let handed = select(select(handed, bound), stopped.as_mut());
+            let handed = match handed.await {
+                Either::Left((Either::Left((handed, _)), _)) => handed,
+                Either::Left((Either::Right((bound, _)), _)) => {
+                    bound.and(Err(ErrorKind::TimedOut.into()))
+                }
+                Either::Right((stopped, _)) => return stopped.map(drop),
+            };
+            match handed {
+                Ok(()) => {
+                    self.console().await;
+                    cfg_select! {
+                        target_os = "linux" => {
+                            if let Some(line) = self.deployed().await {
+                                let _ = self.log.send(line).await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 Err(error) => {
                     let line = format!(
                         "failed to stop the controller before this one: {error}"
@@ -391,9 +553,31 @@ impl Update {
                 }
             }
         }
+        cfg_select! {
+            any(target_os = "linux", target_os = "macos") => {
+                // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고,
+                // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                let ended = pin!(time::sleep(END));
+                match select(ended, stopped.as_mut()).await {
+                    Either::Left((ended, _)) => {
+                        ended?;
+                        if let Err(error) = self.close().await {
+                            let line = format!(
+                                "failed to end the controllers apart from \
+                                 this one: {error}"
+                            );
+                            let _ = self.log.send(line).await;
+                        }
+                    }
+                    Either::Right((stopped, _)) => return stopped.map(drop),
+                }
+            }
+            _ => {}
+        }
         let own = Self::own().await?;
         let mut successor = (None, String::new());
-        let mut stopped = pin!(self.queue.rx.next());
         cfg_select! {
             target_os = "windows" => {
                 if let Some(handing) = self.handing.take() {
@@ -534,6 +718,97 @@ impl Update {
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
     // 극도로 높은 경우 외엔 예외는 없다."
+    /// Ends every controller before this one that still stands `END` after
+    /// its stop: the parent process of this controller in procfs and each
+    /// parent of it in turn whose executable link names `KIND`, which
+    /// started the release after it and stays past the stop that release
+    /// handed it, through one `KILL` `KILLED` started by the eDMA process
+    /// start of wasm-direct-core, the form of the `taskkill` of `close` on
+    /// Windows. systemd then takes the main process of the unit from its PID
+    /// file, which names this controller (`name`). A parent apart from a
+    /// controller answers `Ok`, a status other than 0 answers a fault, and a
+    /// run past `NOTIFIED` ends it first.
+    #[cfg(target_os = "linux")]
+    async fn close(&self) -> Result<()> {
+        let (mut ancestor, mut parents) = (String::from(PROCESS), vec![KILLED]);
+        let mut held = Vec::new();
+        loop {
+            let path = PathBuf::try_from(&*format!("{ancestor}/{STAT}"))?;
+            let options = FileOptions::default().read_only();
+            let file = File::open(&path, options).await?;
+            let mut stat = Vec::new();
+            let fd = file.as_raw_fd();
+            let read = pipe::pread(fd, 0, &mut stat, PAGE, false).await;
+            file.close().await?;
+            read?;
+            // The name of the command stands in parentheses ahead of the
+            // state and the process ID of the parent.
+            let stat = core::str::from_utf8(&stat)?;
+            let fields = stat.rsplit_once(')').map(|(_, fields)| fields);
+            let parent = fields
+                .and_then(|fields| fields.split_ascii_whitespace().nth(1));
+            let parent = parent.ok_or(ErrorKind::InvalidData)?;
+            ancestor = format!("{PROCESSES}/{parent}");
+            let link = PathBuf::try_from(&*format!("{ancestor}/{LINK}"))?;
+            // A parent that ended hands this controller to the service
+            // manager, whose link names no controller or answers no link.
+            if !builtins::fs::read_link(&link).await.is_ok_and(|link| {
+                link.as_bytes()
+                    .windows(KIND.len())
+                    .any(|name| name == KIND.as_bytes())
+            }) {
+                break;
+            }
+            held.push(String::from(parent));
+        }
+        if held.is_empty() {
+            return Ok(());
+        }
+        parents.extend(held.iter().map(String::as_str));
+        let (line, directory) = (parents, &self.directory);
+        let id = process::spawn(KILL, &line, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, NOTIFIED).await;
+        if waited.is_err() {
+            process::terminate(id).await?;
+        }
+        process::release(id).await?;
+        if waited? != 0 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
+    // 트레이 아이콘을 가져야 한다."
+    /// Ends every controller of this machine whose image `CONTROLLERS`
+    /// matches apart from this controller and each controller it descends
+    /// from, through one `PKILL` `KILLED` started by the eDMA process start
+    /// of wasm-direct-core, the form of the `taskkill` of `close` on Windows:
+    /// a controller past its stop whose parent is launchd stands apart from
+    /// every parent chain, so it ends so, and the port of the network of the
+    /// account it holds comes free. A status of 0 or `UNMATCHED` answers
+    /// `Ok`, another status answers a fault, and a run past `NOTIFIED` ends it
+    /// first.
+    #[cfg(target_os = "macos")]
+    async fn close(&self) -> Result<()> {
+        let (line, directory) = ([KILLED, CONTROLLERS], &self.directory);
+        let id = process::spawn(PKILL, &line, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, NOTIFIED).await;
+        if waited.is_err() {
+            process::terminate(id).await?;
+        }
+        process::release(id).await?;
+        let waited = waited?;
+        if waited != 0 && waited != UNMATCHED {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
+    // 극도로 높은 경우 외엔 예외는 없다."
     /// Stays pending beside the release that follows the controller, which
     /// `id` names: on Linux, macOS and Windows alike one process wait holds
     /// the thread that asks it for its whole limit, the thread of the local
@@ -598,7 +873,8 @@ impl Update {
         if row.sha256 == successor.1 {
             return Ok(None);
         }
-        let path = self.download(&resolver, &trust, &row).await?;
+        let name = format!("{KIND}-{}", row.sha256);
+        let path = self.download(&resolver, &trust, &row, &name).await?;
         let arguments = self.arguments.iter().map(String::as_str);
         let arguments: Vec<_> = arguments.collect();
         let directory = &self.directory;
@@ -860,24 +1136,15 @@ impl Update {
         Ok(row.filter(|row| row.sha256 != own))
     }
 
-    /// Reads the bytes of the release of `row` from its URL, following the
-    /// `307` of a release deployment to its blob on the same host, checks
-    /// them against the SHA-256 of `row`, and writes them through one eDMA
-    /// write into a new file of the temporary directory named by the kind
-    /// and the SHA-256 of the release, with the rights of an executable on
-    /// Linux and macOS, answering its path; a file of that name in the
-    /// directory leaves first, so the exclusive create makes the file the
-    /// owner's own and a link in its place answers a fault. The body of each
-    /// response holds up to `RELEASE` bytes.
-    async fn download(
-        &self,
+    /// Reads `path` of `host` over one TLS connection, following the `307`
+    /// of a release deployment to its blob on the same host; the body of
+    /// each response holds up to `RELEASE` bytes.
+    async fn follow(
         resolver: &Resolver,
         trust: &Trust,
-        row: &Row,
-    ) -> Result<PathBuf> {
-        let url = row.url.strip_prefix(SCHEME);
-        let url = url.ok_or(ErrorKind::InvalidInput)?;
-        let (host, path) = url.split_at(url.find('/').unwrap_or(url.len()));
+        host: &str,
+        path: &str,
+    ) -> Result<Response> {
         let decoder = || ResponseDecoder::with_body_capacity(RELEASE);
         let response = Self::fetch(resolver, trust, host, path, decoder());
         let mut response = response.await?;
@@ -891,10 +1158,31 @@ impl Update {
             let moved = Self::fetch(resolver, trust, host, path, decoder());
             response = moved.await?;
         }
+        Ok(response)
+    }
+
+    /// Reads the bytes of the release of `row` from its URL through
+    /// `follow`, checks them against the SHA-256 of `row`, and writes them
+    /// through one eDMA write into a new file `name` of the temporary
+    /// directory, with the rights of an executable on Linux and macOS,
+    /// answering its path; a file of that name in the directory leaves
+    /// first, so the exclusive create makes the file the owner's own and a
+    /// link in its place answers a fault.
+    async fn download(
+        &self,
+        resolver: &Resolver,
+        trust: &Trust,
+        row: &Row,
+        name: &str,
+    ) -> Result<PathBuf> {
+        let url = row.url.strip_prefix(SCHEME);
+        let url = url.ok_or(ErrorKind::InvalidInput)?;
+        let (host, path) = url.split_at(url.find('/').unwrap_or(url.len()));
+        let response = Self::follow(resolver, trust, host, path).await?;
         if response.status != OK || Self::hex(&response.body) != row.sha256 {
             return Err(ErrorKind::InvalidData.into());
         }
-        let path = self.directory.join(&format!("{KIND}-{}", row.sha256));
+        let path = self.directory.join(name);
         match builtins::fs::unlink(&path).await {
             Err(error) if *error.kind() != ErrorKind::NotFound => {
                 return Err(error);
@@ -1051,6 +1339,8 @@ mod cases {
 
     #[cfg(unix)]
     use super::consts::EXECUTABLE_MODE;
+    #[cfg(target_os = "linux")]
+    use super::consts::FIELDS;
     use super::{
         Row, Update,
         consts::{ARCH, HOST, KIND, PLATFORM, RUNNING},
@@ -1081,6 +1371,19 @@ mod cases {
             let kinds: Vec<_> = kinds.collect();
             assert_eq!(kinds, [("riscv", "riscv64"), ("", "")]);
         })
+    }
+
+    /// The fields of an os-release(5) text that choose the package of the
+    /// machine: a quoted value reads without its quotes, a bare one as it
+    /// stands, and a key no line names answers `None`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fields_of_the_distribution() {
+        let release = "NAME=\"Ubuntu\"\nVERSION_ID=\"26.04\"\nID=ubuntu\n\
+                       ID_LIKE='debian'\n";
+        let fields = FIELDS.map(|key| Update::field(release, key));
+        assert_eq!(fields, [Some("ubuntu"), Some("debian"), Some("26.04")]);
+        assert_eq!(Update::field("ID=arch\n", FIELDS[2]), None);
     }
 
     /// The release of the controller: the manifest at `get.mobilex.kr` holds
@@ -1119,8 +1422,11 @@ mod cases {
                 Update::open(&args(), &switches.unwrap(), log.tx.detach())
                     .await;
             let update = update.unwrap().unwrap();
-            let first = update.download(&resolver, &trust, &row).await.unwrap();
-            let path = update.download(&resolver, &trust, &row).await.unwrap();
+            let name = format!("{KIND}-{}", row.sha256);
+            let first = update.download(&resolver, &trust, &row, &name);
+            let first = first.await.unwrap();
+            let path = update.download(&resolver, &trust, &row, &name);
+            let path = path.await.unwrap();
             assert_eq!(&*first, &*path);
             println!("RELEASE {path:?}");
             let bytes = fs::read(&path).await.unwrap();
@@ -1328,6 +1634,44 @@ mod cases {
         })
     }
 
+    // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
+    // 무중단 배포하라."
+    /// A controller before this one that takes the connection and answers
+    /// nothing to the stop leaves the stop of the update owner beside the
+    /// hand over, so the owner ends at once at its stop.
+    #[test]
+    fn stop_beside_a_silent_controller_before() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_326));
+        runtime.block_on(async {
+            let router = StaticHttpRouter::<&str>::default();
+            let silent = HttpServer::bind_with_router(address, 8, router).await;
+            let silent = silent.unwrap();
+            let predecessor = builtins::socket::connect_tcp(address).await;
+            let command = Update::switch(Command::new("controller"));
+            let switches =
+                command.try_get_matches_from(["controller", "--update"]);
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let update =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
+            let mut update = update.unwrap().unwrap();
+            update.predecessor = Some(predecessor.unwrap());
+            let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
+            let stop = update.stop();
+            let (ended, stopped) =
+                join(update.run(root.tx.detach()), stop).await;
+            ended.unwrap();
+            stopped.unwrap();
+            silent.close().await.unwrap();
+            root.rx.close().await.unwrap();
+            root.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
+        })
+    }
+
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
     // 않게 하는 것을 포함한다."
     /// The open of the update owner under a service unit that names
@@ -1407,6 +1751,27 @@ mod cases {
             assert_eq!(*absent.kind(), kind);
             let kind = wasm_direct_core::error::ErrorKind::InvalidData;
             assert_eq!(*found.kind(), kind);
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parent_apart_from_a_controller() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let command = Update::switch(Command::new("controller"));
+            let switches =
+                command.try_get_matches_from(["controller", "--update"]);
+            let switches = switches.unwrap();
+            let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let args = args();
+            let update = Update::open(&args, &switches, log.tx.detach());
+            let update = update.await.unwrap().unwrap();
+            // The parent of the cases, cargo, stays.
+            update.close().await.unwrap();
             log.rx.close().await.unwrap();
             log.tx.close().await.unwrap();
         })

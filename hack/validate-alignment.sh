@@ -324,6 +324,11 @@ set -o nounset -o pipefail
 #   conversion.
 # - `macro-rules`: a declarative macro is a `pub macro` item (decl_macro),
 #   in place of `macro_rules!`.
+# - `const-enum`: a choice among named alternatives is an enum; a module of
+#   integer constants numbered 0.. or 1.. in order stands for one.
+# - `anonymous-type`: a trait names its Self and takes its arguments as
+#   parameters; a one-tuple or an impl for a tuple stands for an anonymous
+#   type.
 # - `exposure`: exposure goes through `#[export]` or `#[offload]`;
 #   `no_mangle` and `export_name` attributes stay in the driver, authority
 #   and plugin crates: examples/furiosa-npu-driver-rngd, the kernel
@@ -2712,6 +2717,37 @@ function drop_value(s,    name) {
     }
     if ($0 ~ /[Tt][Oo][Dd][Oo]/ && $0 ~ /(^|[^A-Za-z0-9_])[Tt][Oo][Dd][Oo]([^A-Za-z0-9_]|$)/ && clean !~ /(^|[^A-Za-z0-9_])[Tt][Oo][Dd][Oo]([^A-Za-z0-9_]|$)/) {
         report(FNR, "harness", "comments state present knowledge (AGENTS.md)")
+    }
+
+    # A trait names its Self: zero one-tuples and zero impls for a tuple.
+    if (clean ~ /(^|[^$])\([^(),]*[^ (),],\)/ || clean ~ /^[ \t]*impl(<[^>]*>)?[ \t]+[^{]*[ \t]for[ \t]+\([^)]/) {
+        report(FNR, "anonymous-type", "a trait names its Self and takes its arguments as parameters: zero one-tuples, zero impls for a tuple")
+    }
+
+    # A choice among named alternatives is an enum: a module of integer
+    # constants numbered 0.. or 1.. in order stands for one.
+    if (consts_module_line && clean ~ /^[ \t]*}[ \t]*$/) {
+        if (enum_ok && enum_count >= 2) {
+            report(consts_module_line, "const-enum", "a choice among named alternatives is an enum, never a module of numbered constants")
+        }
+        consts_module_line = 0
+    } else if (consts_module_line && clean ~ /^[ \t]*(pub(\([^)]*\))?[ \t]+)?const[ \t]+[A-Z0-9_]+[ \t]*:[ \t]*[iu](8|16|32|64|128|size)[ \t]*=[ \t]*[0-9]+[ \t]*;[ \t]*$/) {
+        value = clean
+        sub(/;.*/, "", value)
+        sub(/.*=[ \t]*/, "", value)
+        value += 0
+        if ((enum_count == 0 && value > 1) || (enum_count > 0 && value != enum_value + 1)) {
+            enum_ok = 0
+        }
+        enum_value = value
+        enum_count++
+    } else if (consts_module_line && clean !~ /^[ \t]*$/) {
+        enum_ok = 0
+    }
+    if (clean ~ /^[ \t]*(pub(\([^)]*\))?[ \t]+)?mod[ \t]+[a-z0-9_]+[ \t]*\{[ \t]*$/) {
+        consts_module_line = FNR
+        enum_ok = 1
+        enum_count = 0
     }
 
     # Exposure goes through #[export] or #[offload].

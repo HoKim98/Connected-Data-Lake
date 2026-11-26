@@ -18,9 +18,11 @@ workspace = true
 
 [dependencies]
 polyasm-plugin-matrix = { workspace = true }
+polyasm-plugin-tensor = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-polyasm = { workspace = true }
 wasm-direct-core = { workspace = true }
 
 [dev-dependencies]
+polyasm-plugin-math = { workspace = true }
 polytime-backend-aot = { workspace = true }

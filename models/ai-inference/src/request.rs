@@ -11,10 +11,7 @@
 use alloc::vec::Vec;
 
 use dynmodel::json::{Cursor, Text};
-use wasm_direct_core::{
-    math::consts::{ONE, ZERO},
-    primitive::{FloatPrimitive, Primitive, U64Primitive},
-};
+use wasm_direct_core::primitive::{FloatPrimitive, Primitive, U64Primitive};
 
 pub use crate::consts::request::TOP_LOGPROBS;
 use crate::consts::{

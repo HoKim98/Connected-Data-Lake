@@ -16,11 +16,15 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 
-use polyasm_plugin_cipher as cipher;
-use polyasm_plugin_matrix as matrix;
-use polyasm_plugin_memory as memory;
 use regex::bytes::Regex;
-use wasm_direct_core::{export, math::instruction::Gathers, result::Result};
+use wasm_direct_core::{
+    export,
+    math::{
+        cipher, matrix, memory,
+        vector::{Name, Summed},
+    },
+    result::Result,
+};
 
 use crate::consts::{
     ALIGN, DOT_LEFT_PERIOD, DOT_RIGHT_PERIOD, GATHER_MULTIPLIER, GATHER_OFFSET,
@@ -117,7 +121,9 @@ fn copy(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
         unsafe { (view(from, skew, bytes), view(to, skew, bytes)) };
     for _ in 0..times {
         // SAFETY: two regions of `bytes` bytes each, in two blocks apart.
-        unsafe { memory::__copy(to.as_mut_ptr(), from.as_ptr(), bytes) };
+        unsafe {
+            <u8 as memory::Memory>::copy(to.as_mut_ptr(), from.as_ptr(), bytes)
+        };
     }
     to.last().copied().map_or(0, u64::from)
 }
@@ -135,8 +141,13 @@ fn compare(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
         let at = skew + drift;
         let (left, right) = (&left[at..][..bytes], &right[at..][..bytes]);
         // SAFETY: two regions of `bytes` bytes each.
-        let order =
-            unsafe { memory::__compare(left.as_ptr(), right.as_ptr(), bytes) };
+        let order = unsafe {
+            <u8 as memory::Memory>::compare(
+                left.as_ptr(),
+                right.as_ptr(),
+                bytes,
+            )
+        };
         let same = order == 0;
         drift = usize::from(!same);
         equal += usize::from(same);
@@ -152,7 +163,7 @@ fn crc(bytes: usize, skew: usize, times: usize, row: &Row) -> u64 {
     let input = unsafe { view(row.block(0, bytes, byte), skew, bytes) };
     let mut crc = u32::MAX;
     for _ in 0..times {
-        crc = cipher::__crc32(crc, input);
+        crc = <u32 as cipher::Crc32>::crc32(crc, input);
     }
     u64::from(!crc)
 }
@@ -169,7 +180,7 @@ fn dot(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
         unsafe { (view(left, skew, count), view(right, skew, count)) };
     let mut sum = 0.0;
     for _ in 0..times {
-        sum += matrix::__dot_f64(left, right);
+        sum += <f64 as matrix::Dot<{ ::wasm_direct_core::math::math::Tolerance::Exact }>>::dot(left, right);
     }
     sum.to_bits()
 }
@@ -193,7 +204,9 @@ fn gather(count: usize, skew: usize, times: usize, row: &Row) -> u64 {
         unsafe { (view(values, skew, count), view(indices, skew, count)) };
     let mut sum = 0_u32;
     for _ in 0..times {
-        sum = u32::gather_sum(sum, values, indices);
+        sum = <u32 as Summed<{ Name::GatherSumU32 }>>::summed(
+            sum, values, indices,
+        );
     }
     u64::from(sum)
 }

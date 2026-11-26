@@ -13,7 +13,7 @@ use wasm_direct_fs::{
     listing::Listing, name::Name, object_path::ObjectPath, row::Row,
     row_path::RowPath,
 };
-use wasm_direct_http::{HttpHandle, HttpResponse};
+use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
 use self::consts::{
     ATTACHMENT, BLOB, BLOBS, CONTENT_DISPOSITION, DOWNLOADS, QUOTE, SEPARATOR,
@@ -41,9 +41,11 @@ impl Blobs {
     /// the object key names the file through `content-disposition`, the
     /// contents carried in its row go as the body, and larger contents go
     /// from the object file of the key to the connection through one eDMA
-    /// splice of `copy_from_file`. A path outside the blob form and a key
-    /// that no download holds answer `404`.
+    /// splice of `copy_from_file`. A `HEAD` answers the name alone, ahead of
+    /// any body length. A path outside the blob form and a key that no
+    /// download holds answer `404`.
     pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
+        let head = matches!(*handle.method(), HttpMethod::HEAD);
         let key = handle.path().strip_prefix(BLOBS);
         let key = key.and_then(|blob| blob.strip_suffix(BLOB));
         let found = match key {
@@ -57,6 +59,9 @@ impl Blobs {
         let disposition = format!("{ATTACHMENT}{QUOTE}{name}{QUOTE}");
         let mut response = handle.ok().await?;
         response.append_header(CONTENT_DISPOSITION, &disposition);
+        if head {
+            return response.send().await;
+        }
         match row.contents() {
             Some(contents) => response.body(contents).await,
             None => {

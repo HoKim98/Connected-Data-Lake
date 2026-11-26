@@ -94,7 +94,7 @@
 //! matrices of the published `cos_sin_cache`, full causal attention, the RMS
 //! norm and the tied output head), its attention through Furiosa's
 //! `compute_attention_output` over a contiguous KV adapter: one
-//! `wasm_direct_core::math::op` call per reference operator, in the
+//! `tensor` call (a trait of the dense set) per reference operator, in the
 //! reference order and dtypes, over the shared blocks of
 //! `cdl_model_ai_inference::layer` and `cdl_model_ai_inference::rotary`.
 
@@ -104,11 +104,9 @@ use cdl_model_ai_inference::{
     layer::{self, Cache, Embedding, Linear, RmsNorm, parameter},
     model::{Model, Tensors},
     rotary::RotaryEmbeddingLayer,
+    tensor::{self, Layout, Tensor},
 };
-use wasm_direct_core::math::{
-    op::code,
-    op::{self, Tensor, View},
-};
+use wasm_direct_core::math::dense::{Operand, consts::Code};
 
 use crate::{
     config::Qwen2Config,
@@ -142,25 +140,19 @@ impl Qwen2Mlp {
         })
     }
 
-    fn forward(&self, x: View) -> Option<Tensor> {
+    fn forward(&self, x: Operand) -> Option<Tensor> {
         // Q2:101 self.gate_proj(x)  (FP32 sums) · HF:46
         // RNGD decode: quads 0x2f, MID 0x10078 fields; prefill: route 9 FP32.
         let gate = self.gate_proj.forward_f32(x)?;
-        // Q2:101 self.act_fn(...)  (its BF16 output) · HF:46
-        // CPU: allocation; arena place inside a stage.
-        let mut act = Tensor::empty(code::BF16, gate.sizes());
-        // Q2:101 self.act_fn(self.gate_proj(x)) · HF:46 act_fn
-        // RNGD decode: in the gate quads pass, VRU 0x3145; prefill: 0x2b chain.
-        op::silu(act.out(), gate.view()).ok()?;
         // Q2:101 ... * self.up_proj(x) · HF:46
         // RNGD decode: quads 0x2f, MID 0xf4e8 fields; prefill: route 9 (0x27).
         let up = self.up_proj.forward(x)?;
         // Q2:101 x = act * up  (its BF16 output) · HF:46
         // CPU: allocation; arena place inside a stage.
-        let mut gated = Tensor::empty(code::BF16, up.sizes());
+        let mut gated = Tensor::empty(Code::Bf16, up.sizes());
         // Q2:101 x = self.act_fn(self.gate_proj(x)) * self.up_proj(x) · HF:46
-        // RNGD vector mul pair Main (0x2b) = MID FMA 0x88000000020023 Main.
-        op::mul(gated.out(), act.view(), up.view()).ok()?;
+        // RNGD SiLU (decode VRU 0x3145), mul pair Main 0x2b = MID FMA Main.
+        tensor::gated_silu(gated.out(), gate.view(), up.view()).ok()?;
         // Q2:102 x = self.down_proj(x) · HF:46; MID Main 0x114a8
         // RNGD dpe gemm K groups BF16 = MID 0xbc70; decode: residual in commit.
         self.down_proj.forward(gated.view())
@@ -243,12 +235,12 @@ impl Qwen2Attention {
 
     fn forward(
         &self,
-        position_ids: View,
-        hidden_states: View,
+        position_ids: Operand,
+        hidden_states: Operand,
         cache: &mut Cache,
-        cache_position: View,
+        cache_position: Operand,
         end: usize,
-        attention_mask: View,
+        attention_mask: Operand,
     ) -> Option<Tensor> {
         // Q2:219 q = self.q_proj(hidden_states) · HF:218
         // RNGD dpe gemm route 11 + bias past the K groups (0x2f); MID Q dot.
@@ -299,13 +291,13 @@ impl Qwen2Attention {
     )]
     fn attn(
         &self,
-        query: View,
-        key: View,
-        value: View,
+        query: Operand,
+        key: Operand,
+        value: Operand,
         cache: &mut Cache,
-        cache_position: View,
+        cache_position: Operand,
         end: usize,
-        attention_mask: View,
+        attention_mask: Operand,
     ) -> Option<Tensor> {
         let positions = query.extents[1];
         // BACKEND:308 query.view(batch_size, q_len, …) · HF:216 hidden_shape
@@ -347,64 +339,27 @@ impl Qwen2Attention {
             // UTILS:47 [B, L, Hk, G, D] read as [B, Hk, G, L, D] · HF:170
             // CPU: view metadata; the reading row's descriptor strides.
             .permute(&[0, 2, 3, 1, 4]);
-        let scores_shape = [1, heads, positions, end];
-        let grouped_scores = [1, kv_heads, groups, positions, end];
-        // ATT:95 masked_attn_score = _apply_attention_mask(...) · HF:176
-        // CPU: allocation; arena place inside a stage.
-        let mut masked = Tensor::empty(code::BF16, &scores_shape);
-        // ATT:93 query @ key.transpose(-2, -1) * scale · HF:173 * scaling
-        // RNGD dpe attend: Q·Kᵀ pass with VRD Mul (0x2f) = ATT_EDF 0x9f00.
-        op::gemm(
-            // ATT:95 masked_attn_score (BF16 scores) · HF:176 attn_weights
-            // CPU: the output view.
-            masked.out().view(&grouped_scores),
-            grouped,
-            // ATT:93 key.transpose(-2, -1) · HF:173 key_states.transpose(2, 3)
-            // CPU: view metadata; the reading row's descriptor strides.
-            key_states.transpose(3, 4),
-            // ATT:95 _apply_attention_mask(…) · HF:176 + causal_mask
-            // RNGD dpe attend: mask Add (0x2b) of ATT_EDF 0x8340 on the sums.
-            Some(attention_mask.unsqueeze(1)),
-            // ATT:93 ... * scale · HF:173 * scaling
-            // RNGD dpe attend: VRD Mul 0.125 in Q·Kᵀ = ATT_EDF 0x9f00.
-            self.scaling,
-        )
-        // ATT:93-95 attn_score, masked_attn_score · HF:173-176
-        // CPU: the call's answer.
-        .ok()?;
-        // ATT:116 attn_weight = torch.softmax(masked_attn_score, …) · HF:178
-        // CPU: allocation; arena place inside a stage.
-        let mut attn_weights = Tensor::empty(code::BF16, &scores_shape);
-        // ATT:116 torch.softmax(masked_attn_score, dim=-1) · HF:178
-        // RNGD dpe attend: max, exp-sum, ÷ Mains = ATT_EDF prefill fields.
-        op::softmax(attn_weights.out(), masked.view(), 3, false).ok()?;
-        let mut attended =
-            // ATT:118 return attn_weight @ value · HF:180
+        let mut transposed =
+            // BACKEND:393 attn_output.reshape(batch_size, q_len, -1) · HF:181
             // CPU: allocation; arena place inside a stage.
-            Tensor::empty(code::BF16, &[1, heads, positions, width]);
-        // ATT:118 return attn_weight @ value · HF:180 torch.matmul(…)
-        // RNGD dpe attend: Vᵀ on transpose (0x33), P·V (0x27); ATT_EDF 0xbfe0.
-        op::matmul(
-            // ATT:118 attn_weight @ value  ([B, Hk, G, L, D]) · HF:180
-            // CPU: view metadata of the output rows.
-            attended
-                .out()
-                .view(&[1, kv_heads, groups, positions, width]),
-            // ATT:118 attn_weight  ([B, Hk, G, L, S]) · HF:180
-            // CPU: view metadata of the weights.
-            attn_weights.view().view(&grouped_scores),
+            Tensor::empty(Code::Bf16, &[1, positions, heads, width]);
+        // ATT:93-118 softmax(query @ key.T * scale + mask) @ value · HF:173-180
+        // RNGD dpe attend: Q·Kᵀ VRD Mul, mask Add, softmax, Vᵀ, P·V = ATT_EDF.
+        tensor::attention_biased(
+            // BACKEND:393 [B, H, L, D] to [B, L, H * D] · HF:181
+            // CPU: the output view.
+            transposed.out(),
+            grouped,
+            key_states,
             value_states,
+            // ATT:95 _apply_attention_mask(…) · HF:176 + causal_mask
+            // CPU: view metadata; the reading row's descriptor strides.
+            attention_mask.unsqueeze(1),
+            self.scaling,
         )
         // ATT:118 attn_weight @ value · HF:180
         // CPU: the call's answer.
         .ok()?;
-        let mut transposed =
-            // BACKEND:393 attn_output.reshape(batch_size, q_len, …) · HF:181
-            // CPU: allocation; arena place inside a stage.
-            Tensor::empty(code::BF16, &[1, positions, heads, width]);
-        // BACKEND:393 [B, H, L, D] laid out as [B, L, H * D] · HF:181
-        // RNGD dma Convert strided copy (prefill); decode: the Attend row's Y.
-        op::copy(transposed.out(), attended.view().transpose(1, 2)).ok()?;
         // BACKEND:393 output = attn_output.reshape(…) · HF:246
         // CPU: view metadata of the copied rows.
         Some(transposed.reshaped(&[1, positions, heads * width]))
@@ -467,12 +422,12 @@ impl Qwen2Decoder {
 
     fn forward(
         &self,
-        position_ids: View,
+        position_ids: Operand,
         hidden_states: Tensor,
         cache: &mut Cache,
-        cache_position: View,
+        cache_position: Operand,
         end: usize,
-        attention_mask: View,
+        attention_mask: Operand,
     ) -> Option<Tensor> {
         // Q2:308 residual = hidden_states · HF:295
         let residual = hidden_states;
@@ -493,10 +448,11 @@ impl Qwen2Decoder {
         )?;
         // Q2:319 hidden_states = residual + hidden_states · HF:308
         // CPU: allocation; arena place inside a stage.
-        let mut hidden = Tensor::empty(code::BF16, residual.sizes());
+        let mut hidden = Tensor::empty(Code::Bf16, residual.sizes());
         // Q2:319 hidden_states = residual + hidden_states · HF:308; MID 0xbc70
         // RNGD vector-maps add (prefill); decode: in the o_proj dpe gemm.
-        op::add(hidden.out(), residual.view(), attended.view(), 1.0).ok()?;
+        tensor::add(hidden.out(), residual.view(), attended.view(), 1.0)
+            .ok()?;
         // Q2:321 residual = hidden_states · HF:311
         let residual = hidden;
         let normalized =
@@ -508,10 +464,10 @@ impl Qwen2Decoder {
         let mixed = self.mlp.forward(normalized.view())?;
         // Q2:324 hidden_states = hidden_states + residual · HF:314
         // CPU: allocation; arena place inside a stage.
-        let mut hidden = Tensor::empty(code::BF16, residual.sizes());
+        let mut hidden = Tensor::empty(Code::Bf16, residual.sizes());
         // Q2:324 hidden_states + residual · HF:314; MID Main 0x114a8
         // RNGD vector-maps add (prefill); decode: in the down dpe gemm.
-        op::add(hidden.out(), mixed.view(), residual.view(), 1.0).ok()?;
+        tensor::add(hidden.out(), mixed.view(), residual.view(), 1.0).ok()?;
         // Q2:326 return hidden_states · HF:315
         Some(hidden)
     }
@@ -573,12 +529,12 @@ impl Qwen2Model {
 
     fn forward(
         &self,
-        input_ids: View,
-        position_ids: View,
+        input_ids: Operand,
+        position_ids: Operand,
         kv_caches: &mut [Cache],
-        cache_position: View,
+        cache_position: Operand,
         end: usize,
-        attention_mask: View,
+        attention_mask: Operand,
     ) -> Option<Tensor> {
         // Q2:457-462 if len(kv_caches) != len(self.layers): raise
         // CPU: the layer count compare, a constant inside the stage.
@@ -619,7 +575,7 @@ impl Qwen2ForCausalLM {
     /// `compute_logits`: `LogitsProcessor.forward` over the tied head,
     /// `lm_head(hidden_states)[..., :org_vocab_size]` (the published head
     /// holds `vocab_size` rows) times `logit_scale`.
-    fn compute_logits(&self, hidden_states: View) -> Option<Tensor> {
+    fn compute_logits(&self, hidden_states: Operand) -> Option<Tensor> {
         // LOGITS:105 logits = self.lm_head(hidden_states) · HF:489
         // RNGD dpe gemm 896→151936, N/2 a cluster (0x141, 0x27); LAST 0x117c0.
         let logits = self.lm_head.forward(hidden_states)?;
@@ -630,13 +586,17 @@ impl Qwen2ForCausalLM {
         }
         // LOGITS:90 logits *= self.scale
         // CPU: allocation; arena place inside a stage.
-        let mut scaled = Tensor::empty(code::BF16, logits.sizes());
+        let mut scaled = Tensor::empty(Code::Bf16, logits.sizes());
         // LOGITS:90 logits *= self.scale
         // RNGD vector-maps MapBinary mul (EXEC 0x2b) at logit_scale ≠ 1.
-        op::mul_scalar(scaled.out(), logits.view(), self.config.logit_scale)
-            // LOGITS:90 logits *= self.scale
-            // CPU: the call's answer.
-            .ok()?;
+        tensor::mul_scalar(
+            scaled.out(),
+            logits.view(),
+            self.config.logit_scale,
+        )
+        // LOGITS:90 logits *= self.scale
+        // CPU: the call's answer.
+        .ok()?;
         // LOGITS:92 return logits
         Some(scaled)
     }
@@ -704,7 +664,7 @@ impl Model for Qwen2ForCausalLM {
     /// the logits of the last position.
     fn forward(
         &self,
-        input_ids: View,
+        input_ids: Operand,
         cache: &mut Vec<Cache>,
         past: usize,
     ) -> Option<Tensor> {

@@ -16,6 +16,11 @@ pub struct User {
     /// linked to, from the `iss` claim of OpenID Connect.
     #[serde(alias = "iss")]
     pub issuer: String,
+    /// The key of the account at the relay: 32 random bytes in lowercase hex
+    /// that a signed-in controller of the account mints, derived from no
+    /// claim; the JSON leaves it out while the account holds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     /// The full name of the account.
     pub name: Option<String>,
     /// The subject identifier: the one identity of the account in its

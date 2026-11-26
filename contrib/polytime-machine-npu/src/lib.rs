@@ -2,17 +2,20 @@
 //! own TUC command schedule.
 //!
 //! The machine writes each record whole: a device family keeps its engine form
-//! and a base family keeps its PolyASM form, so one record becomes the static
-//! command and operand ring the card replays and the PE core body beside it.
-//! `Vec::<u8>::from(&machine)` answers the command image of every record it
-//! closes, in order: each record's ring counts, its command words and its
-//! operand words, little endian. A bulk memory operation runs on the transfer
-//! engine as a `DMA_W` and its `WAIT`, and the record of a function of the math
-//! or the matrix set runs on its engine: the product of two matrices on the
-//! DPE and every other function on the vector unit, each as the `SETSFR` words
-//! of its register plan, a `LOADSFR` of the Main image, an `EXEC` of the mask
-//! of its unit and its `WAIT`; `src/arch` branches name the PEs of a cluster,
-//! the slices and the EXEC masks of each engine, RNGD first.
+//! and a base family keeps its PolyASM form, so one record becomes the stage
+//! text the core of the first processing element streams into the command
+//! ring and the PE core body beside it. `Vec::<u8>::from(&machine)` answers
+//! the stage text of every record it closes, in order: the relocation groups,
+//! the data blocks at 256-byte boundaries and the batch table, each batch its
+//! header, its operand cells and its command words, little endian. A bulk
+//! memory operation runs on the transfer engine as a `Direct Memory Access`
+//! command of its descriptor and the `Wait` of its tag, and the record of a
+//! function of the math or the matrix set runs on its engine: the product of
+//! two matrices on the DPE and every other function on the vector unit, each
+//! as a `Load Registers` of its Main image, a `Start` of the form of its unit
+//! and the `Wait` of that Start. The `src/arch` branches carry the command
+//! sets of each card, RNGD first: the Tensor Unit Controller, management, PE
+//! queue and channel command sets.
 //!
 //! `Environment::enter` runs the stages of a record over linear memory and the
 //! globals of the machine: the device engines write the result the official
@@ -31,6 +34,8 @@
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "linux")]
+extern crate std;
 
 mod arch;
 mod consts;
@@ -38,6 +43,8 @@ mod emit;
 mod extension;
 mod run;
 mod schedule;
+#[cfg(feature = "linux")]
+mod session;
 
 use ::alloc::{collections::BTreeMap, vec::Vec};
 use ::core::mem::take;
@@ -53,12 +60,14 @@ use ::wasm_direct_core::{
     error::{Error, bail},
     primitive::ShortPrimitive,
 };
+use ::zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use self::{
     arch::Arch,
-    consts::{ACCELERATES, DEMANDS, EXTENSIONS, SPELLS},
+    consts::{ACCELERATES, DEMANDS, EXTENSIONS, LINE, SPELLS},
     extension::{Engine, Function},
     run::Run,
+    schedule::Text,
 };
 
 /// The Machine of the Furiosa RNGD card; `Vec::<u8>::from(&machine)` answers
@@ -80,19 +89,32 @@ pub struct RngdMachine {
     body: Vec<Instruction>,
     /// The engine of the extension function the open record holds.
     engine: Option<Engine>,
-    /// Linear memory.
-    memory: Vec<u8>,
+    /// Linear memory, from a 64-byte boundary.
+    memory: Vec<Line>,
     /// The globals.
     globals: Vec<Value>,
+    /// The card the stages of the machine run on.
+    #[cfg(feature = "linux")]
+    grant: session::Grant,
 }
 
-/// The stages of one record: its body, run on the PE core, its command
-/// image, replayed on the engines, and the engine of the extension function
-/// it holds.
+/// One 64-byte line of linear memory: linear memory starts at a 64-byte
+/// boundary on the node as on the card, so each region a channel moves
+/// stands at the same place of a line on both sides, the placement the
+/// channels move whole and at full rate.
+#[derive(
+    Copy, Clone, Debug, PartialEq, Eq, FromBytes, Immutable, IntoBytes,
+)]
+#[repr(C, align(64))]
+struct Line([u8; LINE]);
+
+/// The stages of one record: its body, run on the PE core, its stage text,
+/// streamed into the command ring of the engines, and the engine of the
+/// extension function it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Lowered {
     body: Vec<Instruction>,
-    image: Vec<u8>,
+    text: Text,
     engine: Option<Engine>,
 }
 
@@ -112,7 +134,7 @@ impl From<&RngdMachine> for Vec<u8> {
     fn from(machine: &RngdMachine) -> Self {
         let mut image = Vec::new();
         for lowered in machine.laid.values() {
-            image.extend_from_slice(&lowered.image);
+            image.extend_from_slice(&lowered.text.bytes);
         }
         image
     }
@@ -122,7 +144,7 @@ impl From<&RngdMachine> for Vec<u8> {
 /// stages of a record.
 impl Environment for RngdMachine {
     fn memory(&mut self) -> &mut [u8] {
-        &mut self.memory
+        self.memory.as_mut_bytes()
     }
 
     fn globals(&mut self) -> &mut [Value] {
@@ -135,6 +157,26 @@ impl Environment for RngdMachine {
         arguments: &[Value],
         results: &mut [Value],
     ) -> Result<()> {
+        let mut memory = take(&mut self.memory);
+        let entered =
+            self.enter_lent(record, memory.as_mut_bytes(), arguments, results);
+        self.memory = memory;
+        entered
+    }
+}
+
+/// The run of the stages of a record over memory the caller lends.
+impl RngdMachine {
+    /// Runs the stages over `memory` in place: the PE core body and the card
+    /// session reach the bytes the caller holds, and the card moves the
+    /// regions each stage names alone.
+    fn enter_lent(
+        &mut self,
+        record: u32,
+        memory: &mut [u8],
+        arguments: &[Value],
+        results: &mut [Value],
+    ) -> Result<()> {
         let source = self.program.records.get(record.to_usize());
         let Some(source) = source.filter(|_| self.laid.contains_key(&record))
         else {
@@ -143,12 +185,39 @@ impl Environment for RngdMachine {
         let types = source.results.clone();
         let inputs: Vec<u64> =
             arguments.iter().map(|&v| run::bits(v)).collect();
+        let laid = &self.laid;
+        #[cfg(feature = "linux")]
+        let (arch, grant) = (self.arch, &mut self.grant);
+        // each record whose stage text holds commands runs on the card where
+        // the machine holds the card session, the record entered and each
+        // record its calls enter
+        let mut stage = |record: u32, inputs: &[u64], memory: &mut [u8]| {
+            let text = laid.get(&record).map(|lowered| &lowered.text);
+            let text = text.filter(|text| {
+                !text.bytes.is_empty()
+                    || text.product.is_some()
+                    || text.vector.is_some()
+                    || text.set.is_some()
+                    || text.spelled.is_some()
+            });
+            cfg_select! {
+                feature = "linux" => match text {
+                    Some(text) => grant.run(arch, record, text, inputs, memory),
+                    None => Ok(None),
+                },
+                _ => {
+                    let _ = (record, text, inputs, memory);
+                    Ok(None)
+                }
+            }
+        };
         let mut run = Run {
-            laid: &self.laid,
+            laid,
             program: &self.program,
-            memory: self.memory.as_mut_slice(),
+            memory,
             globals: self.globals.as_mut_slice(),
             depth: 0,
+            stage: &mut stage,
         };
         let answers = run.record(record, &inputs)?;
         for ((result, &ty), bits) in results.iter_mut().zip(&types).zip(answers)
@@ -159,10 +228,9 @@ impl Environment for RngdMachine {
     }
 }
 
-/// The RNGD target, which spells float arithmetic, division and bulk memory,
-/// accelerates bulk memory on its transfer engine and the math and the matrix
-/// sets on its vector unit and its DPE, and demands bounded memory and bounded
-/// loops.
+/// The RNGD target, which spells float arithmetic, division, the size of
+/// linear memory and bulk memory, accelerates bulk memory and the memory set
+/// on its transfer engines, and demands bounded memory and bounded loops.
 impl Machine for RngdMachine {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -199,16 +267,12 @@ impl Machine for RngdMachine {
         };
         self.names.close()?;
         let (body, engine) = (take(&mut self.body), self.engine.take());
-        let image = schedule::image(self.arch, &body, engine.as_ref());
-        let bytes = image.len();
-        self.laid.insert(
-            record,
-            Lowered {
-                body,
-                image,
-                engine,
-            },
-        );
+        let parameters = self.program.records.get(record.to_usize());
+        let parameters = parameters.map_or(&[][..], |r| &r.parameters);
+        let text =
+            schedule::text(self.arch, parameters, &body, engine.as_ref())?;
+        let bytes = text.bytes.len();
+        self.laid.insert(record, Lowered { body, text, engine });
         Ok(bytes)
     }
 }
@@ -221,15 +285,17 @@ impl RngdMachine {
             .checked_mul(PAGE)
             .and_then(|n| usize::try_from(n).ok());
         let mut memory = Vec::new();
-        let reserved = |&n: &usize| memory.try_reserve_exact(n).is_ok();
+        let reserved =
+            |&n: &usize| memory.try_reserve_exact(n.div_ceil(LINE)).is_ok();
         let Some(bytes) = bytes.filter(reserved) else {
             bail!(OutOfMemory, "{pages} pages pass the memory of the host")
         };
-        memory.resize(bytes, 0);
+        memory.resize(bytes.div_ceil(LINE), Line([0; LINE]));
         for data in &program.data {
             let start = usize::try_from(data.at).ok();
             let span = |at: usize| Some(at..at.checked_add(data.bytes.len())?);
-            let place = start.and_then(span).and_then(|at| memory.get_mut(at));
+            let lines = memory.as_mut_bytes();
+            let place = start.and_then(span).and_then(|at| lines.get_mut(at));
             let Some(place) = place else {
                 bail!(InvalidInput, "the data at {} lies past memory", data.at)
             };

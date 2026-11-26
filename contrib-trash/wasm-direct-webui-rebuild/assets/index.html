@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Data Pond</title>
+    <link rel="icon" href="assets/data-pond.png">
+    <link rel="stylesheet" href="assets/style.css">
+    <script type="module" src="assets/console.js"></script>
+  </head>
+  <body>
+    <!-- 교시: "사용자 설정, 응답체계, 원격 데스크톱 등 나열형은 Flex 정렬 혹은 좌측 정렬한다. 화면의 빈 공간 전체를 점유하여 Flex 정렬이 좌측부터 시작하도록 한다." -->
+    <main class="dashboard" hidden>
+      <header>
+        <img class="logo" src="assets/data-pond.png" alt="">
+        <h1>Data Pond</h1>
+        <nav class="tabs">
+          <a href="#">Dashboard</a>
+          <a href="#settings">User settings</a>
+        </nav>
+      </header>
+      <section class="controllers"></section>
+      <!-- 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도 없다." -->
+      <img class="screen" alt="" tabindex="0" hidden>
+      <!-- 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다." -->
+      <section class="files" hidden></section>
+      <!-- 교시: "(1) 로컬 컨트롤러를 보유한 Ops 는 콘솔에서 사용자설정 탭에서 써드파티 계정 관리 시스템을 등록한다." "(8) Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." -->
+      <section class="settings" hidden>
+        <h2>Account</h2>
+        <p class="account"></p>
+        <p class="invite" hidden><button type="button">Invite a computer to this account</button> <output></output></p>
+        <h2>Account management systems</h2>
+        <ul class="providers"></ul>
+        <form class="provider">
+          <input name="issuer" type="url" placeholder="Issuer URL" required>
+          <input name="client" placeholder="Client ID" required>
+          <button>Register</button>
+        </form>
+      </section>
+    </main>
+    <!-- 교시: "컨트롤러 설치 안내 페이지는 소개 페이지이자, 홍보 페이지이기도 하다. 소개 정보를 포함하라." -->
+    <main class="installation" hidden>
+      <img class="logo" src="assets/data-pond.png" alt="Data Pond">
+      <h1>Data Pond</h1>
+      <p class="lead">One account, one cluster.</p>
+      <!-- 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선 레이아웃으로, CLI 에선 status code 와 메세지로." "사용자명도 강조한다." -->
+      <section class="join" hidden>
+        <h2>Install the controller to join this computer to the account</h2>
+        <dl>
+          <dt>Authentication group</dt><dd class="group"></dd>
+          <dt>Account name</dt><dd class="user"></dd>
+          <dt>Full name</dt><dd class="name"></dd>
+          <dt>Email</dt><dd class="email"></dd>
+        </dl>
+        <p>After the install, open <a class="go"></a> again to join.</p>
+      </section>
+      <p class="about">Install the Data Pond controller on each machine you use. Every machine signed in to your account joins one cluster, and this console reaches all of them from any browser.</p>
+      <ul class="features">
+        <li><strong>Network</strong><span>Every machine of your account reaches every other one.</span></li>
+        <li><strong>VPN</strong><span>Hole-punched tunnels carry traffic straight between your machines.</span></li>
+        <li><strong>File systems</strong><span>Browse, open and mount every disk as a drive of your own machine.</span></li>
+        <li><strong>Remote desktop</strong><span>Live screen and input of every desktop, at once.</span></li>
+      </ul>
+      <!-- 교시: "설치 안내 페이지엔 현재 OS 의 심볼 이미지를 적극 사용하라." -->
+      <section class="install">
+        <img class="platform" alt="">
+        <h2></h2>
+        <pre class="command"></pre>
+        <nav class="packages"></nav>
+      </section>
+    </main>
+  </body>
+</html>

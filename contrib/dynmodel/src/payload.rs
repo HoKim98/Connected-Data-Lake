@@ -1,10 +1,52 @@
 //! A dtype, shape and borrowed byte range common to checkpoint importers.
 
-use wasm_direct_core::math::{
-    consts::{ONE, ZERO},
-    tensor::Tensor,
-    weights::{Dtype, Encoding, Weights},
+use wasm_direct_core::math::dense::{
+    Copies, Operand,
+    consts::{Code, RANK as AXES, Rounding, Status},
 };
+
+use crate::consts::{ONE, ZERO};
+
+/// The encoding of the elements of a checkpoint tensor: the encoding code of
+/// the dense set its bytes hold, and the bytes and elements of one block.
+pub trait Encoding: Copy {
+    /// The encoding code of the dense set.
+    fn code(self) -> Code;
+
+    /// Encoded bytes per block.
+    fn bytes(self) -> usize;
+
+    /// Elements per block.
+    fn elements(self) -> usize;
+}
+
+impl Encoding for Code {
+    #[inline(always)]
+    fn code(self) -> Code {
+        self
+    }
+
+    #[inline(always)]
+    fn bytes(self) -> usize {
+        match self {
+            Code::F64 | Code::I64 => 8,
+            Code::F32 | Code::I32 => 4,
+            Code::Bf16 | Code::F16 | Code::I16 => 2,
+            Code::Q4_0 => 18,
+            Code::Q8_0 => 34,
+            _ => ONE,
+        }
+    }
+
+    #[inline(always)]
+    fn elements(self) -> usize {
+        match self {
+            Code::E2m1 | Code::I4 | Code::U4 => 2,
+            Code::Q4_0 | Code::Q8_0 => 32,
+            _ => ONE,
+        }
+    }
+}
 
 /// Counts the scalars a row-major shape holds, and stops on an overflow.
 ///
@@ -33,7 +75,7 @@ pub(crate) struct Entry<N, const RANK: usize> {
     pub(crate) rank: usize,
 
     /// The scalar encoding.
-    pub(crate) dtype: Dtype,
+    pub(crate) dtype: Code,
 
     /// The first byte within the tensor data.
     pub(crate) start: usize,
@@ -47,7 +89,7 @@ impl<N, const RANK: usize> Entry<N, RANK> {
     pub(crate) fn payload<'a, const DIMENSIONS: usize>(
         &self,
         data: &'a [u8],
-    ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
+    ) -> Option<Payload<'a, DIMENSIONS, Code>> {
         if self.rank != DIMENSIONS {
             return None;
         }
@@ -140,7 +182,8 @@ impl<N: Copy + PartialEq, const TENSORS: usize, const RANK: usize>
 #[derive(Debug)]
 pub struct Payload<'a, const RANK: usize, E> {
     dimensions: [usize; RANK],
-    weights: Weights<'a, E>,
+    bytes: &'a [u8],
+    encoding: E,
 }
 
 impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
@@ -151,13 +194,16 @@ impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
         encoding: E,
     ) -> Option<Self> {
         let count = elements(&dimensions)?;
-        let weights = Weights::new(bytes, encoding)?;
-        if count != weights.len() {
+        let width = encoding.bytes();
+        if bytes.len() % width != ZERO
+            || (bytes.len() / width).checked_mul(encoding.elements())? != count
+        {
             return None;
         }
         Some(Self {
             dimensions,
-            weights,
+            bytes,
+            encoding,
         })
     }
 
@@ -166,19 +212,21 @@ impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
         &self.dimensions
     }
 
-    /// The encoded weights.
-    pub fn weights(&self) -> &Weights<'a, E> {
-        &self.weights
+    /// The encoded bytes.
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
-    /// Decodes into caller-owned storage and returns its checked tensor view.
-    /// A custom encoding that stops partway leaves its earlier elements
-    /// written.
-    pub fn decode_into<'b>(
-        &self,
-        output: &'b mut [f32],
-    ) -> Option<Tensor<RANK, f32, &'b mut [f32]>> {
-        if output.len() != self.weights.len() {
+    /// The encoding of the bytes.
+    pub fn encoding(&self) -> E {
+        self.encoding
+    }
+
+    /// Decodes into caller-owned storage through the copy of the dense set
+    /// and answers the binary32 operand of the decoded tensor.
+    pub fn decode_into(&self, output: &mut [f32]) -> Option<Operand> {
+        let count = elements(&self.dimensions)?;
+        if output.len() != count || RANK > AXES {
             return None;
         }
         ::wasm_direct_core::tracing::debug!(
@@ -186,7 +234,35 @@ impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
             elements = output.len(),
             "decoding tensor payload"
         );
-        self.weights.decode_into(output)?;
-        Tensor::new(output, &self.dimensions)
+        let mut x = Operand {
+            address: u64::try_from(self.bytes.as_ptr().expose_provenance())
+                .ok()?,
+            encoding: self.encoding.code(),
+            rank: ONE,
+            extents: [ONE; AXES],
+            strides: [0; AXES],
+        };
+        x.extents[ZERO] = count;
+        x.strides[ZERO] = 1;
+        let y = Operand {
+            address: u64::try_from(output.as_mut_ptr().expose_provenance())
+                .ok()?,
+            encoding: Code::F32,
+            ..x
+        };
+        (Copies::<{ Rounding::Kept }>::copy(y, x) == Status::Done)
+            .then_some(())?;
+        let mut shaped = Operand {
+            rank: RANK,
+            extents: [ONE; AXES],
+            ..y
+        };
+        let mut stride = 1_isize;
+        for axis in (ZERO..RANK).rev() {
+            shaped.extents[axis] = self.dimensions[axis];
+            shaped.strides[axis] = stride;
+            stride *= isize::try_from(self.dimensions[axis]).ok()?;
+        }
+        Some(shaped)
     }
 }

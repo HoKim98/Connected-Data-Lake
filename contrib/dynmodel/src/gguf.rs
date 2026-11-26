@@ -1,13 +1,10 @@
 //! Bounded, borrowed GGUF v3 tensor import (explicit little endian).
 
-use wasm_direct_core::math::{
-    consts::{ONE, ZERO},
-    weights::{Dtype, Encoding},
-};
+use wasm_direct_core::math::dense::consts::Code;
 
 use crate::{
     consts::*,
-    payload::{Entries, Entry, Payload, elements},
+    payload::{Encoding, Entries, Entry, Payload, elements},
 };
 
 /// A little-endian reader over a GGUF file.
@@ -192,11 +189,11 @@ impl<
                 dimensions[axis] = cursor.size()?;
             }
             let dtype = match cursor.u32()? {
-                GGUF_TYPE_F32 => Dtype::F32,
-                GGUF_TYPE_F16 => Dtype::F16,
-                GGUF_TYPE_BF16 => Dtype::BF16,
-                GGUF_TYPE_Q4_0 => Dtype::Q4_0,
-                GGUF_TYPE_Q8_0 => Dtype::Q8_0,
+                GGUF_TYPE_F32 => Code::F32,
+                GGUF_TYPE_F16 => Code::F16,
+                GGUF_TYPE_BF16 => Code::Bf16,
+                GGUF_TYPE_Q4_0 => Code::Q4_0,
+                GGUF_TYPE_Q8_0 => Code::Q8_0,
                 _ => return None,
             };
             let block = dtype.elements();
@@ -254,7 +251,7 @@ impl<
     pub fn tensor<const DIMENSIONS: usize>(
         &self,
         name: &str,
-    ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
+    ) -> Option<Payload<'a, DIMENSIONS, Code>> {
         self.entries
             .find(|entry| *entry == name)?
             .payload(self.data)

@@ -20,6 +20,7 @@ use ::core::{fmt::Debug, iter::once};
 
 use ::polyasm_format::Bytecode;
 use ::polyasm_plugin_matrix as matrix;
+use ::polyasm_plugin_tensor as tensor;
 use ::polyasm_plugin_vector as vector;
 use ::polytime_core::{
     Result,
@@ -419,23 +420,67 @@ impl Emitter for WasmMachine {
             return self.lanes(op, arity, record);
         }
         match self::accelerated(extension) {
-            Some(matrix::Name::DotI32) => self.dot(Type::I32, operands),
-            Some(matrix::Name::AxpyI32) => self.axpy(Type::I32, operands),
-            Some(matrix::Name::GemmI32) => self.gemm(Type::I32, operands),
-            Some(matrix::Name::SumI32) => self.sum(Type::I32, operands),
-            Some(matrix::Name::DotI64) => self.dot(Type::I64, operands),
-            Some(matrix::Name::AxpyI64) => self.axpy(Type::I64, operands),
-            Some(matrix::Name::GemmI64) => self.gemm(Type::I64, operands),
-            Some(matrix::Name::SumI64) => self.sum(Type::I64, operands),
-            Some(matrix::Name::DotF32) => self.dot(Type::F32, operands),
-            Some(matrix::Name::AxpyF32) => self.axpy(Type::F32, operands),
-            Some(matrix::Name::GemmF32) => self.gemm(Type::F32, operands),
-            Some(matrix::Name::SumF32) => self.sum(Type::F32, operands),
-            Some(matrix::Name::DotF64) => self.dot(Type::F64, operands),
-            Some(matrix::Name::AxpyF64) => self.axpy(Type::F64, operands),
-            Some(matrix::Name::GemmF64) => self.gemm(Type::F64, operands),
-            Some(matrix::Name::SumF64) => self.sum(Type::F64, operands),
-            None => {
+            Some(Spelled::Matrix(matrix::Name::DotI32)) => {
+                self.dot(Type::I32, operands)
+            }
+            Some(Spelled::Matrix(matrix::Name::AxpyI32)) => {
+                self.axpy(Type::I32, operands)
+            }
+            Some(Spelled::Tensor(tensor::Name::GemmI32)) => {
+                self.gemm(Type::I32, operands)
+            }
+            Some(Spelled::Matrix(matrix::Name::SumI32)) => {
+                self.sum(Type::I32, operands)
+            }
+            Some(Spelled::Matrix(matrix::Name::DotI64)) => {
+                self.dot(Type::I64, operands)
+            }
+            Some(Spelled::Matrix(matrix::Name::AxpyI64)) => {
+                self.axpy(Type::I64, operands)
+            }
+            Some(Spelled::Tensor(tensor::Name::GemmI64)) => {
+                self.gemm(Type::I64, operands)
+            }
+            Some(Spelled::Matrix(matrix::Name::SumI64)) => {
+                self.sum(Type::I64, operands)
+            }
+            Some(Spelled::Matrix(
+                matrix::Name::DotF32Exact
+                | matrix::Name::DotF32WithinMicro
+                | matrix::Name::DotF32WithinMilli,
+            )) => self.dot(Type::F32, operands),
+            Some(Spelled::Matrix(matrix::Name::AxpyF32)) => {
+                self.axpy(Type::F32, operands)
+            }
+            Some(Spelled::Tensor(
+                tensor::Name::GemmF32Exact
+                | tensor::Name::GemmF32WithinMicro
+                | tensor::Name::GemmF32WithinMilli,
+            )) => self.gemm(Type::F32, operands),
+            Some(Spelled::Matrix(
+                matrix::Name::SumF32Exact
+                | matrix::Name::SumF32WithinMicro
+                | matrix::Name::SumF32WithinMilli,
+            )) => self.sum(Type::F32, operands),
+            Some(Spelled::Matrix(
+                matrix::Name::DotF64Exact
+                | matrix::Name::DotF64WithinMicro
+                | matrix::Name::DotF64WithinMilli,
+            )) => self.dot(Type::F64, operands),
+            Some(Spelled::Matrix(matrix::Name::AxpyF64)) => {
+                self.axpy(Type::F64, operands)
+            }
+            Some(Spelled::Tensor(
+                tensor::Name::GemmF64Exact
+                | tensor::Name::GemmF64WithinMicro
+                | tensor::Name::GemmF64WithinMilli,
+            )) => self.gemm(Type::F64, operands),
+            Some(Spelled::Matrix(
+                matrix::Name::SumF64Exact
+                | matrix::Name::SumF64WithinMicro
+                | matrix::Name::SumF64WithinMilli,
+            )) => self.sum(Type::F64, operands),
+            Some(Spelled::Tensor(_)) | None => {
                 let Extension { namespace, name } = extension;
                 bail!(
                     Unsupported,
@@ -1227,10 +1272,30 @@ pub(crate) fn lanewise(extension: &Extension) -> Option<(u8, usize)> {
 }
 
 /// Answers the function of the matrix set `extension` names.
-pub(crate) fn accelerated(extension: &Extension) -> Option<matrix::Name> {
+/// One function of the extension sets this machine spells.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Spelled {
+    /// A function of the matrix set.
+    Matrix(matrix::Name),
+    /// A product of two matrices of a wide element type of the tensor set.
+    Tensor(tensor::Name),
+}
+
+pub(crate) fn accelerated(extension: &Extension) -> Option<Spelled> {
     let Extension { namespace, name } = extension;
     match namespace.as_str() {
-        matrix::consts::NAMESPACE => name.parse().ok(),
+        matrix::consts::NAMESPACE => name.parse().ok().map(Spelled::Matrix),
+        tensor::consts::NAMESPACE => match name.parse().ok()? {
+            name @ (tensor::Name::GemmI32
+            | tensor::Name::GemmI64
+            | tensor::Name::GemmF32Exact
+            | tensor::Name::GemmF32WithinMicro
+            | tensor::Name::GemmF32WithinMilli
+            | tensor::Name::GemmF64Exact
+            | tensor::Name::GemmF64WithinMicro
+            | tensor::Name::GemmF64WithinMilli) => Some(Spelled::Tensor(name)),
+            _ => None,
+        },
         _ => None,
     }
 }

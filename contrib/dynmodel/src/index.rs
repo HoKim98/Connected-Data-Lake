@@ -1,14 +1,12 @@
 //! A bounded index of checked Safetensors descriptors.
 
-use wasm_direct_core::math::{
-    consts::{ONE, ZERO},
-    weights::{Dtype, Encoding},
-};
+use wasm_direct_core::math::dense::consts::Code;
 
 use crate::{
+    consts::{ONE, ZERO},
     json::{Cursor, Text},
     once,
-    payload::{Entries, Entry, Payload, elements},
+    payload::{Encoding, Entries, Entry, Payload, elements},
 };
 
 /// Name lookup after complete schema, shape, duplicate and byte-coverage
@@ -56,11 +54,11 @@ fn descriptor<'a, const RANK: usize>(
             once(
                 &mut dtype,
                 if value.is("F32") {
-                    Dtype::F32
+                    Code::F32
                 } else if value.is("F16") {
-                    Dtype::F16
+                    Code::F16
                 } else if value.is("BF16") {
-                    Dtype::BF16
+                    Code::Bf16
                 } else {
                     return None;
                 },
@@ -141,7 +139,7 @@ impl<'a, const TENSORS: usize, const RANK: usize> Index<'a, TENSORS, RANK> {
     pub fn tensor<const DIMENSIONS: usize>(
         &self,
         name: &str,
-    ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
+    ) -> Option<Payload<'a, DIMENSIONS, Code>> {
         self.entries
             .find(|entry| entry.is(name))?
             .payload(self.data)
