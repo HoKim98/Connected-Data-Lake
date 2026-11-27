@@ -241,6 +241,30 @@ pub(super) const STAGED: &str = "C:/Program Files/WindowsApps";
 /// program of Windows takes to start in DataPond-ARM (release 455).
 pub(super) const START: u32 = 120_000;
 
+/// The stage of an install that deploys the package.
+pub(super) const STEP_DEPLOY: &str = "deploy";
+
+/// The stage of an install that installs the drivers of the package.
+pub(super) const STEP_DRIVERS: &str = "drivers";
+
+/// The stage of an install that makes the directory of the settings.
+pub(super) const STEP_HOME: &str = "home";
+
+/// The stage of an install that keeps the installer with its tasks.
+pub(super) const STEP_KEEP: &str = "keep";
+
+/// The stage of an install that reads the payload of the program.
+pub(super) const STEP_PAYLOAD: &str = "payload";
+
+/// The stage of an install that reads the row of the package.
+pub(super) const STEP_ROW: &str = "row";
+
+/// The stage of an install that starts the application of the package.
+pub(super) const STEP_START: &str = "start";
+
+/// The stage of an install that unlinks the payload beside the program.
+pub(super) const STEP_UNLINK: &str = "unlink";
+
 /// The task of the desktop user that deploys the package of each later
 /// release through the kept installer, which the update owner of a
 /// controller run from its temporary directory starts.

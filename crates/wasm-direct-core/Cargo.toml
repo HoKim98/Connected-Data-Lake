@@ -461,6 +461,7 @@ io-uring = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 # eDMA / Windows
 windows-sys = { workspace = true, features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Security",

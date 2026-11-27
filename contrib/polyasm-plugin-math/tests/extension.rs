@@ -56,6 +56,53 @@ fn test_math_softmax() {
     assert_eq!(to.map(|x| (x * 4.0).round()), [1.0, 1.0, 2.0]);
 }
 
+/// The binary32 softmax over runs of every length class (part of one
+/// vector, one, and whole vectors with a part after them), from bits of sizes
+/// below 100 and from full-range bits: each element the bits of the exact
+/// exponential of the element less the largest one over the sum of those
+/// exponentials in order, a not-a-number for a not-a-number.
+#[test]
+fn test_math_softmax_runs() {
+    let mut seed = 0x2545_f491_u32;
+    for count in [1_usize, 7, 8, 15, 16, 17, 33, 100] {
+        for bounded in [true, false] {
+            let from: Vec<f32> = (0..count)
+                .map(|_| {
+                    seed = seed
+                        .wrapping_mul(1_664_525)
+                        .wrapping_add(1_013_904_223);
+                    let size = match bounded {
+                        true => (seed & !(1 << 31)) % 0x42c8_0000,
+                        false => seed & !(1 << 31),
+                    };
+                    f32::from_bits((seed & 1 << 31) | size)
+                })
+                .collect();
+            let peak = from.iter().fold(f32::NEG_INFINITY, |p, &x| p.max(x));
+            let raised: Vec<f32> = from
+                .iter()
+                .map(|&x| {
+                    <f32 as Elementary<{ Tolerance::Exact }>>::exp(x - peak)
+                })
+                .collect();
+            let mut sum = 0.0_f32;
+            for &x in &raised {
+                sum += x;
+            }
+            let mut to = vec![0.0_f32; count];
+            <f32 as Elementary<{ Tolerance::Exact }>>::softmax(&mut to, &from);
+            for (&answer, &x) in to.iter().zip(&raised) {
+                let expected = x / sum;
+                let missing = answer.is_nan() && expected.is_nan();
+                assert!(
+                    missing || answer.to_bits() == expected.to_bits(),
+                    "{count} {bounded}: {answer} {expected}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn test_math_sin_cos() {
     for k in -10_000..=10_000_i16 {

@@ -145,12 +145,44 @@ pub(super) const SCAN: u32 = 90_000;
 /// reaches this controller, ends here and the viewer connects again.
 pub(super) const SILENT: Duration = Duration::from_secs(90);
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The level, the option and the value of each option of the connection to
+/// the screen of another machine that probes that machine once the
+/// connection carries nothing for 2 s, again every 1 s, and ends the
+/// connection at the third probe unanswered or at the reset of a machine
+/// whose controller started again (`SO_KEEPALIVE`, then the idle time, the
+/// interval and the count of the probes): a machine whose controller ended
+/// behind the network of the account ends the view here within seconds,
+/// while a capture that starts answers the probes and keeps it (DataPond-VM
+/// at release 517: the view waited out `SILENT` 90 s at its update).
+pub(super) const KEEPALIVE: [(i32, i32, i32); 4] = cfg_select! {
+    target_os = "linux" => [(1, 9, 1), (6, 4, 2), (6, 5, 1), (6, 6, 3)],
+    target_os = "macos" => {
+        [(0xFFFF, 0x8, 1), (6, 0x10, 2), (6, 0x101, 1), (6, 0x102, 3)]
+    }
+    windows => [(0xFFFF, 0x8, 1), (6, 3, 2), (6, 17, 1), (6, 16, 3)],
+};
+
 /// The sink of a capture pipeline: the loopback listener of the owner, its
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
 
 /// The prefix of the port argument of the sink of a capture pipeline.
 pub(super) const SINK_PORT: &str = "port=";
+
+// 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
+// 반응하고"
+/// The level, the option and the value of the send buffer of the connection
+/// of a viewer (`SO_SNDBUF`, 256 KiB, a few pictures): a send pends once the
+/// network falls behind, so the newest picture takes the place of the unsent
+/// one, where the 4 MiB wasm-direct-core gives each socket held pictures of
+/// seconds before (DataPond-VM at release 522: 20 pictures each second
+/// through the network of the account, its round trip 0.3-1.5 s).
+pub(super) const SENDING: [(i32, i32, i32); 1] = cfg_select! {
+    target_os = "linux" => [(1, 7, 262_144)],
+    _ => [(0xFFFF, 0x1001, 262_144)],
+};
 
 /// The time a capture pipeline takes at most to connect to its listener: the
 /// first pipeline after a rest loads its program and plugins cold, past 10 s

@@ -27,6 +27,13 @@ pub(super) const BUSY: Duration = Duration::from_millis(250);
 /// held: 30 s of `BUSY`.
 pub(super) const BUSY_BINDS: u32 = 120;
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The time the owner carries the packets of the interface on after its
+/// stop, so the end of each connection that an owner stopped ahead of it
+/// closed, such as a viewer of the remote desktop, reaches its peer.
+pub(super) const DRAIN: Duration = Duration::from_millis(500);
+
 /// The header that names the media type of a body (RFC 9110 clause 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";
 
@@ -274,6 +281,14 @@ cfg_select! {
         /// answers `WSAEWOULDBLOCK` at once while it holds no room for it,
         /// through `NONBLOCK`.
         pub(super) const DONTWAIT: i32 = 0;
+
+        /// The access of the process of the successor that copies a handle
+        /// into it (`PROCESS_DUP_HANDLE` of the winnt.h of the Windows SDK).
+        pub(super) const DUP_HANDLE: u32 = 0x0040;
+
+        /// The option of DuplicateHandle that gives the copy the access of
+        /// its source (`DUPLICATE_SAME_ACCESS` of the winnt.h).
+        pub(super) const SAME_ACCESS: u32 = 0x0002;
 
         /// The first two bytes of a `sockaddr_in` of Windows: `AF_INET` as
         /// its `ADDRESS_FAMILY` (the ws2def.h of the Windows SDK).

@@ -11973,6 +11973,27 @@ trait Summand {
     /// Reads the element at `offset` in the width of the sum.
     unsafe fn term(base: *const u8, offset: isize) -> Self::Sum;
 
+    /// The bytes of one element.
+    const SIZE: usize;
+
+    /// Reads the element at `offset` as [`Summand::term`] reads it, its
+    /// bytes in one volatile load, so a loop of such reads keeps each word
+    /// alone.
+    #[inline(always)]
+    unsafe fn word(base: *const u8, offset: isize) -> Self::Sum {
+        let mut held = [0_u8; 8];
+        // SAFETY: the caller holds the element.
+        unsafe {
+            let at = base.offset(offset * Self::SIZE as isize);
+            match Self::SIZE {
+                4 => held[..4]
+                    .copy_from_slice(&ptr::read_volatile(at.cast::<[u8; 4]>())),
+                _ => held = ptr::read_volatile(at.cast::<[u8; 8]>()),
+            }
+            Self::term(held.as_ptr(), 0)
+        }
+    }
+
     /// The sum as the value [`encode`] writes.
     fn wide(sum: Self::Sum) -> f64;
 }
@@ -11980,6 +12001,7 @@ trait Summand {
 impl Summand for f32 {
     type Sum = f32;
 
+    const SIZE: usize = 4;
     const ZERO: f32 = 0.0;
 
     #[inline(always)]
@@ -11997,6 +12019,7 @@ impl Summand for f32 {
 impl Summand for i32 {
     type Sum = f32;
 
+    const SIZE: usize = 4;
     const ZERO: f32 = 0.0;
 
     #[inline(always)]
@@ -12014,6 +12037,7 @@ impl Summand for i32 {
 impl Summand for f64 {
     type Sum = f64;
 
+    const SIZE: usize = 8;
     const ZERO: f64 = 0.0;
 
     #[inline(always)]
@@ -12031,6 +12055,7 @@ impl Summand for f64 {
 impl Summand for i64 {
     type Sum = f64;
 
+    const SIZE: usize = 8;
     const ZERO: f64 = 0.0;
 
     #[inline(always)]
@@ -12059,9 +12084,22 @@ unsafe fn summed<X: Summand>(x: &Operand, y: &Operand) -> Status {
     let mut sum = X::ZERO;
     loop {
         let first = x.offset(&index[..x.rank]);
-        for i in 0..width {
-            // SAFETY: the caller holds every element of X.
-            sum = sum + unsafe { X::term(base, first + i as isize * step) };
+        match step {
+            1 => {
+                for i in 0..width {
+                    // SAFETY: the caller holds every element of X.
+                    sum = sum + unsafe { X::term(base, first + i as isize) };
+                }
+            }
+            // A strided row read word by word into the ordered sum, so no
+            // gather of the row stands in its chain.
+            _ => {
+                for i in 0..width {
+                    // SAFETY: the caller holds every element of X.
+                    sum = sum
+                        + unsafe { X::word(base, first + i as isize * step) };
+                }
+            }
         }
         if !advance(&mut index[..last], &x.extents[..last]) {
             break;

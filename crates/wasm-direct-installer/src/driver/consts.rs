@@ -93,6 +93,16 @@ pub(super) const REPLIES: i32 = 1;
 /// its process runs.
 pub(super) const RUNNING: i32 = -1;
 
+/// The entries of a listing of a directory on Windows that name the
+/// directory itself and its parent (FindFirstFileW, the listing of
+/// `builtins::fs_stream::listdir`).
+pub(super) const DOTS: [&str; 2] = [".", ".."];
+
+/// The directory of the GStreamer runtime of the package below its root,
+/// where the capture of the controller starts its pipelines
+/// (package-windows.sh `mapped_file`).
+pub(super) const GSTREAMER: &str = r"VFS\ProgramFilesX64\gstreamer";
+
 /// The C runtime of the package that tapctl loads from its own directory.
 pub(super) const RUNTIME: &str = "vcruntime140.dll";
 

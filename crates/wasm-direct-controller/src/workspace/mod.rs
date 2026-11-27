@@ -453,9 +453,13 @@ impl Workspace {
     /// each request under `account`, the account of the last sign-in, and
     /// then under each new account, until its stop; then closes the owning
     /// sending end of the accounts, which ends that task, awaits its end
-    /// and closes the pipes inside the work of the owner. A fault hands its
-    /// outcome to the root owner through `root`, and the owner then waits
-    /// for its stop, so the stop lands on an open pipe.
+    /// while it reads the queue, each request and notice there answered
+    /// with `Interrupted`, so an account that task hands a queue the stop
+    /// left full lands and the task ends (DataPond-VM at release 517 stood
+    /// with its workspace owner past its stop till the successor ended it
+    /// at `END`), and closes the pipes inside the work of the owner. A
+    /// fault hands its outcome to the root owner through `root`, and the
+    /// owner then waits for its stop, so the stop lands on an open pipe.
     pub async fn run(
         self,
         account: Option<User>,
@@ -480,7 +484,26 @@ impl Workspace {
             {}
         }
         let closed = self.accounts.tx.close().await;
-        let closed = closed.and(followed.await);
+        let drained = async {
+            while let Ok(message) = self.queue.rx.next().await {
+                match message {
+                    Message::Notice(_, answer) => {
+                        let interrupted = Err(ErrorKind::Interrupted.into());
+                        let _ = answer.send(interrupted).await;
+                    }
+                    Message::Request(_, answer) => {
+                        let interrupted = Err(ErrorKind::Interrupted.into());
+                        let _ = answer.send(interrupted).await;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let followed = match select(pin!(followed), pin!(drained)).await {
+            Either::Left((followed, _)) => followed,
+            Either::Right((_, followed)) => followed.await,
+        };
+        let closed = closed.and(followed);
         let closed = closed.and(self.accounts.rx.close().await);
         let closed = closed.and(self.queue.rx.close().await);
         closed.and(self.queue.tx.close().await)

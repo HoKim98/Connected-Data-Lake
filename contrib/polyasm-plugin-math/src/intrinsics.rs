@@ -6,6 +6,66 @@ use ::core::{
     array, f32::math as binary32, f64::consts::FRAC_1_SQRT_2, str::FromStr,
 };
 
+use ::polyasm_plugin_vector as vector;
+
+/// The exponentials of a softmax: each element less the largest one raised
+/// as the exact exponential of this set raises it.
+#[cfg(not(bootstrap))]
+trait Raised: Sized {
+    /// Writes into `to` the exponential of each element of `from` less
+    /// `peak`, both of one count, and answers their sum in order from zero.
+    fn raised(to: &mut [Self], from: &[Self], peak: Self) -> Self;
+}
+
+#[cfg(not(bootstrap))]
+impl Raised for f32 {
+    /// Fewer than [`RAISED`](crate::consts::RAISED) elements one by one, each
+    /// added into the sum as it rises, else sixteen lanes at a time through the
+    /// exponential of the vector set, the bits of the binary32 exponential of
+    /// this set at each lane, the last run read and written in part, then the
+    /// sum in order in a pass of its own.
+    #[inline(always)]
+    fn raised(to: &mut [f32], from: &[f32], peak: f32) -> f32 {
+        let mut sum = 0.0;
+        if from.len() < crate::consts::RAISED {
+            for (to, &x) in to.iter_mut().zip(from) {
+                *to = __exp_f32_exact(x - peak);
+                sum += *to;
+            }
+            return sum;
+        }
+        for (to, from) in to.chunks_mut(16).zip(from.chunks(16)) {
+            let lanes =
+                vector::Load::<{ vector::Name::F32x16LoadPartial }>::load(from);
+            let lanes = vector::Zip::<{ vector::Name::F32x16Sub }>::zip(
+                lanes, [peak; 16],
+            );
+            let raised = vector::Map::<{ vector::Name::F32x16Exp }>::map(lanes);
+            vector::Store::<{ vector::Name::F32x16StorePartial }>::store(
+                to, raised,
+            );
+        }
+        for &raised in &*to {
+            sum += raised;
+        }
+        sum
+    }
+}
+
+#[cfg(not(bootstrap))]
+impl Raised for f64 {
+    /// One by one, each added into the sum as it rises.
+    #[inline(always)]
+    fn raised(to: &mut [f64], from: &[f64], peak: f64) -> f64 {
+        let mut sum = 0.0;
+        for (to, &x) in to.iter_mut().zip(from) {
+            *to = __exp_f64_exact(x - peak);
+            sum += *to;
+        }
+        sum
+    }
+}
+
 /// Defines, for one floating-point type, the instructions of the elementary
 /// functions within each relative bound class of their exact answers (one
 /// part in a million for `within_micro`, one in a thousand for
@@ -478,7 +538,8 @@ macro_rules! math {
 
             /// Writes into `to` the softmax of `from`, each of the same count
             /// of elements: the exponential of each element less the largest
-            /// one, over the sum of those exponentials.
+            /// one, over the sum of those exponentials, the exponentials in
+            /// one pass and their sum in order in the next.
             #[cfg(not(bootstrap))]
             // RNGD: f32 on the vector unit in the composition of the official
             // softmax Mains: the largest element into register row 0 by the
@@ -495,11 +556,12 @@ macro_rules! math {
                 let peak = from
                     .iter()
                     .fold($ty::NEG_INFINITY, |peak, &x| peak.max(x));
-                let mut sum = 0.0;
-                for (to, &x) in to.iter_mut().zip(from) {
-                    *to = ${concat(__exp_, $ty, _exact)}(x - peak);
-                    sum += *to;
-                }
+                let count = to.len().min(from.len());
+                let sum = <$ty as self::Raised>::raised(
+                    &mut to[..count],
+                    &from[..count],
+                    peak,
+                );
                 to.iter_mut().for_each(|to| *to /= sum);
             }
 

@@ -7,6 +7,10 @@ use core::{
     sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering},
 };
 
+use windows_sys::Wdk::Storage::FileSystem::{
+    FILE_COMPLETION_INFORMATION, FileReplaceCompletionInformation,
+    NtSetInformationFile,
+};
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
@@ -524,6 +528,40 @@ pub(super) fn attach(handle: HANDLE) -> Result<RawFd> {
     let ret = unsafe { CreateIoCompletionPort(handle, port()?, 0, 0) };
     if ret.is_null() {
         return Err(last_error());
+    }
+    Ok(fd)
+}
+
+/// [`attach`] for a handle another process opened and handed this one,
+/// whose file object stands bound to the completion port of that process:
+/// the binding is replaced with the port of this one.
+#[inline]
+pub(super) fn adopt(handle: HANDLE) -> Result<RawFd> {
+    let fd = handle.addr().try_to_i32();
+    let fd = match fd {
+        Some(fd) => fd,
+        None => return Err(ErrorKind::InvalidInput.into()),
+    };
+    let ret = unsafe { SetFileCompletionNotificationModes(handle, 1) };
+    if ret == 0 {
+        return Err(last_error());
+    }
+    let information = FILE_COMPLETION_INFORMATION {
+        Port: port()?,
+        Key: ptr::null_mut(),
+    };
+    let mut status = unsafe { core::mem::zeroed() };
+    let ret = unsafe {
+        NtSetInformationFile(
+            handle,
+            &mut status,
+            ptr::from_ref(&information).cast(),
+            size_of_val(&information).try_to_u32().unwrap(),
+            FileReplaceCompletionInformation,
+        )
+    };
+    if ret < 0 {
+        return Err(from_error(unsafe { RtlNtStatusToDosError(ret) }));
     }
     Ok(fd)
 }

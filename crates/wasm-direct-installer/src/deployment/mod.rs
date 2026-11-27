@@ -15,7 +15,7 @@ use serde::Deserialize;
 use wasm_direct_core::{
     builtins::{self, pipe, process},
     digest::{SHA256, digest},
-    error::{ErrorKind, bail},
+    error::{ErrorKind, bail, error},
     fd::AsRawFd,
     fs::{self, DIR_MODE, File, FileOptions},
     futures::TryStreamExt,
@@ -24,6 +24,7 @@ use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
     serde::BytesDeserialize,
+    tracing::warn,
 };
 use wasm_direct_dns::resolver::Resolver;
 use wasm_direct_http::wire::{HttpRequest, ResponseDecoder};
@@ -50,8 +51,9 @@ use self::consts::{
     KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
     MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
     OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, SCHEME,
-    SCHTASKS, STAGED, START, TASKKILL, TASKS, TEMPORARY_REDIRECT, URI, URI_ID,
-    WORKING,
+    SCHTASKS, STAGED, START, STEP_DEPLOY, STEP_DRIVERS, STEP_HOME, STEP_KEEP,
+    STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK, TASKKILL, TASKS,
+    TEMPORARY_REDIRECT, URI, URI_ID, WORKING,
 };
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind,
@@ -273,9 +275,17 @@ impl Deployment {
     /// deployment, since the package manager answers a registration it defers
     /// as registered and a deployment 0.4 s after their end still counts them
     /// running (DataPond-VM, release 400), and the registered package then
-    /// starts its application; a package that another process still holds
-    /// answers `ResourceBusy`.
-    pub async fn install(&self, user: &str) -> Result<()> {
+    /// starts its application; a registration the package manager defers
+    /// lands as this program ends, and the package manager starts the
+    /// application it shut down, so the install answers `Ok` there too. Each
+    /// stage names itself in `step` ahead of its work, so the log of a fault
+    /// names the stage it came from.
+    pub async fn install(
+        &self,
+        user: &str,
+        step: &mut &'static str,
+    ) -> Result<()> {
+        *step = STEP_PAYLOAD;
         let program = Self::program()?;
         let package = Package::open(&program).await?;
         let Some(directory) = program.parent() else {
@@ -283,26 +293,35 @@ impl Deployment {
         };
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
+        *step = STEP_ROW;
         let row = Self::row(FORMAT).await?;
         // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
         // 컨트롤러가 설치되어야 한다."
+        *step = STEP_DEPLOY;
         let added = match package.write(&path).await {
             Ok(_) => self.deploy(&path, &row.sha256, user).await,
             Err(error) => Err(error),
         };
         let unlinked = builtins::fs::unlink(&path).await;
         let registered = added?;
+        *step = STEP_UNLINK;
         unlinked?;
+        *step = STEP_DRIVERS;
         Driver::open(package.full_name())?
             .install(directory)
             .await?;
+        *step = STEP_HOME;
         Self::home(user).await?;
+        *step = STEP_KEEP;
         Self::keep(&program, user).await?;
+        *step = STEP_START;
+        // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
+        // 컨트롤러가 설치되어야 한다." The WinGet installs of releases 513 and
+        // 514 in DataPond-VM: each registration stood deferred through 30
+        // asks over 30 s, landed as the installer ended, and the controller
+        // of the package ran within that second.
         if !registered {
-            bail!(
-                ResourceBusy,
-                "a process past the controller holds the package"
-            );
+            return Ok(());
         }
         Self::start(package.full_name()).await
     }
@@ -314,9 +333,12 @@ impl Deployment {
     /// update owner of a controller run from its temporary directory starts:
     /// the package downloaded into the directory of the program, deployed
     /// once it carries the SHA-256 of its row, then unlinked, a package cut
-    /// short by a fault of its download included, and its application
-    /// started, which hands the stop to the controller that started the task,
-    /// then the earlier releases of its family removed through `clear`;
+    /// short by a fault of its download included, its application started,
+    /// which hands the stop to the controller that started the task, the
+    /// GStreamer runtime of the package read once (`Driver::warm`, whose
+    /// fault writes one warning line), its
+    /// installer kept through `renew` whatever the start answers, then the
+    /// earlier releases of its family removed through `clear`;
     /// a package that another process still holds answers `ResourceBusy`.
     pub async fn update(&self, user: &str) -> Result<()> {
         let program = Self::program()?;
@@ -334,15 +356,34 @@ impl Deployment {
         let unlinked = builtins::fs::unlink(&path).await;
         let registered = added?;
         unlinked?;
-        if !registered {
-            bail!(
+        // The application starts at once after the deployment, ahead of the
+        // renewal (DataPond-VM at release 519: the renewal ahead of it held
+        // the start 21 s), and the installer of the deployed release stands
+        // kept whatever the start answers, so the next update runs it
+        // (DataPond-ARM kept the installer of 11-26 through every later
+        // update, each of which answered `ResourceBusy` ahead of `renew`).
+        let started = if registered {
+            let started = Self::start(package.full_name()).await;
+            if started.is_ok() {
+                let driver = Driver::open(package.full_name());
+                let warmed = match driver {
+                    Ok(driver) => driver.warm().await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = warmed {
+                    warn!("failed to read the runtime of the package: {error}");
+                }
+            }
+            started
+        } else {
+            Err(error!(
                 ResourceBusy,
                 "a process past the controller holds the package"
-            );
-        }
-        Self::start(package.full_name()).await?;
-        self.clear(package.full_name()).await?;
-        Self::renew().await
+            ))
+        };
+        Self::renew().await?;
+        started?;
+        self.clear(package.full_name()).await
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -696,8 +737,12 @@ impl Deployment {
     /// Starts the application of the package `full_name` through the shell
     /// started by the eDMA process start of wasm-direct-core: the shell runs
     /// it at the integrity of the desktop user with the parameters of its
-    /// manifest, and its handle leaves at once, since the shell hands the
-    /// application to the desktop and ends.
+    /// manifest, and its handle leaves once the shell ends, which hands the
+    /// application to the desktop and answers a status of its own; the wait
+    /// takes `START` at most, as each other program the installer starts
+    /// (`close`), since a release of the handle of the shell still running
+    /// answered `ResourceBusy` (the WinGet install of release 515 in
+    /// DataPond-VM, the application started all the same).
     async fn start(full_name: &str) -> Result<()> {
         let (Some((name, _)), Some((_, publisher))) =
             (full_name.split_once('_'), full_name.rsplit_once('_'))
@@ -707,7 +752,9 @@ impl Deployment {
         let target = format!("{APPS}{name}_{publisher}!{APPLICATION}");
         let id = process::spawn(EXPLORER, &[&target], WORKING, CLOSED, CLOSED)
             .await?;
-        process::release(id).await
+        let waited = process::wait(id, START).await;
+        process::release(id).await?;
+        waited.map(drop)
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이

@@ -5,6 +5,13 @@ use ::core::marker::ConstParamTy;
 /// The namespace of this extension instruction set.
 pub const NAMESPACE: &str = "math";
 
+/// The count of elements from which the binary32 exponentials of a softmax
+/// raise sixteen lanes at a time; fewer raise one by one: one element raised
+/// through the vector of sixteen lanes took 1.9 times as long as alone, eight
+/// elements 0.93 of the time one by one (attention rows of the tensor grid,
+/// 2026-11-27).
+pub(crate) const RAISED: usize = 4;
+
 /// The binary32 values the exponential reduces its argument with: the bound
 /// of the size of the argument, past which it answers zero for a negative
 /// argument and infinity for a positive one; `log2(e)`; `1.5 · 2^23`, whose

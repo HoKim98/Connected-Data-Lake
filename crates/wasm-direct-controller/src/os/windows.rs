@@ -1,6 +1,6 @@
 //! The external items of Windows that the controller must use.
 
-#[cfg(any(feature = "desktop", feature = "tray", feature = "update"))]
+#[cfg(any(feature = "desktop", feature = "tray", feature = "update", feature = "vpn"))]
 use core::ffi::c_void;
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -706,4 +706,88 @@ cfg_select! {
         }
     }
     _ => {}
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,
+// extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
+// wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을
+// 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
+// 한다."
+//
+// Ground: the view of a screen of another machine reaches this controller
+// over one TCP connection through the network of the account, and a
+// controller of that machine that ends behind that network sends no end, so
+// the view stands silent for `SILENT` (DataPond-VM at release 517: 90 s with
+// zero pictures at its update). The keepalive of TCP ends such a connection
+// at the reset or the silence of its peer within seconds while a live peer
+// answers each probe. wasm-direct-core sets REUSEADDR, the buffers and
+// NODELAY on each stream socket it makes (edma/windows/socket.rs
+// `set_option`) and its `builtins::socket` holds no work that sets another
+// option of a socket.
+#[cfg(feature = "desktop")]
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    /// Sets the option `optname` of the level `level` of the socket `s` to
+    /// the `optlen` bytes at `optval`, or answers -1 on a failure (setsockopt
+    /// of winsock2.h).
+    pub(crate) unsafe fn setsockopt(
+        s: usize,
+        level: i32,
+        optname: i32,
+        optval: *const u8,
+        optlen: i32,
+    ) -> i32;
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,
+// extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
+// wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을
+// 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
+// 한다."
+//
+// Ground: the network of the account carries each session of a peer over the
+// TAP device and the UDP endpoint of the VPN owner, and Windows opens that
+// device once at a time (a second open of the device of DataPond-VM answers
+// "A device attached to the system is not functioning" while the controller
+// holds it), so the sessions continue across a handover only on copies of the
+// very handles of the controller before, which Windows makes in another
+// process through DuplicateHandle on a handle of that process opened with
+// PROCESS_DUP_HANDLE; the successor names itself through
+// GetCurrentProcessId. wasm-direct-core offers no work that copies a handle
+// into another process or names the id of the calling process: its builtins
+// are clock, epipe, fs, fs_stream, pipe, process, process_pipe, socket,
+// socket_stream, stdio and time, and Filesystem::adopt takes a copy once it
+// stands in this process.
+#[cfg(feature = "vpn")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Ends the handle `handle` (CloseHandle).
+    pub(crate) unsafe fn CloseHandle(handle: *mut c_void) -> i32;
+
+    /// Copies the handle `source` of the process `from` into the process `to`
+    /// and writes the copy into `target` (DuplicateHandle).
+    pub(crate) unsafe fn DuplicateHandle(
+        from: *mut c_void,
+        source: *mut c_void,
+        to: *mut c_void,
+        target: *mut *mut c_void,
+        access: u32,
+        inherit: i32,
+        options: u32,
+    ) -> i32;
+
+    /// The pseudo handle of the calling process (GetCurrentProcess).
+    pub(crate) unsafe fn GetCurrentProcess() -> *mut c_void;
+
+    /// The id of the calling process (GetCurrentProcessId).
+    pub(crate) unsafe fn GetCurrentProcessId() -> u32;
+
+    /// Opens the process `id` for `access` (OpenProcess).
+    pub(crate) unsafe fn OpenProcess(
+        access: u32,
+        inherit: i32,
+        id: u32,
+    ) -> *mut c_void;
 }

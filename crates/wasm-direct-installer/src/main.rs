@@ -28,7 +28,7 @@ use wasm_direct_core::{
 };
 
 #[cfg(windows)]
-use self::consts::{DIGITS, RELEASE};
+use self::consts::{DIGITS, OPEN, RELEASE};
 use self::consts::{
     LOG, NAME, REMOVED, SILENT, TEMPORARY, TEMPORARY_ENV, UPDATE, USER,
     USER_ENV,
@@ -52,6 +52,8 @@ async fn main() -> Result<()> {
         windows => {
             let user = matches.get_one::<String>(USER);
             let user = user.map_or("", String::as_str);
+            // The stage of an install whose fault the log names.
+            let mut step = OPEN;
             let installed = match Deployment::open() {
                 Ok(deployment) if matches.get_flag(UPDATE) => {
                     deployment.update(user).await
@@ -59,7 +61,7 @@ async fn main() -> Result<()> {
                 Ok(deployment) if matches.get_flag(REMOVED) => {
                     deployment.removed().await
                 }
-                Ok(deployment) => deployment.install(user).await,
+                Ok(deployment) => deployment.install(user, &mut step).await,
                 Err(error) => Err(error),
             };
             // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은
@@ -68,10 +70,9 @@ async fn main() -> Result<()> {
             // leave once the package stands.
             if let (Ok(()), Some(directory)) =
                 (&installed, matches.get_one::<String>(TEMPORARY))
+                && let Err(error) = clear(directory).await
             {
-                if let Err(error) = clear(directory).await {
-                    warn!("failed to clear the earlier releases: {error}");
-                }
+                warn!("failed to clear the earlier releases: {error}");
             }
             if let (Err(error), Some(log)) =
                 (&installed, matches.get_one::<String>(LOG))
@@ -79,7 +80,8 @@ async fn main() -> Result<()> {
                 let file =
                     File::create(&PathBuf::try_new(log.as_str())?, false)
                         .await?;
-                file.write_all(format!("{error}\n").into_bytes()).await?;
+                let line = format!("{step}: {error}\n");
+                file.write_all(line.into_bytes()).await?;
                 file.close().await?;
             }
             installed

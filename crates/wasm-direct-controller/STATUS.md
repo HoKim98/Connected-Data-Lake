@@ -112,9 +112,9 @@
 | D32 | Short-key latency and service throughput optimization; Gateway API shard routing and control-plane election; accepted source freeze | ☐ 구현금지 | ☑ 실행가능 | ☐ 구현금지 | - | - |
 | D33K | Product SCRATCH publication and exact image cleanup (K) | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D33R | Product SCRATCH publication and exact image cleanup (R) | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| D34 | Complete deployment and account/relay acceptance: package entry, local control and original identities | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| D34 | Complete deployment and account/relay acceptance: package entry, local control and original identities | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | D34-A | D34 allocation: invitations and account relations | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| D34-R | D34 allocation: anonymous sharing, controller selection, relay control and constrained data paths | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| D34-R | D34 allocation: anonymous sharing, controller selection, relay control and constrained data paths | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | D35 | Helm resource names without a repeated name | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D36 | Direct account invitation link: a CLI client registers the local controller at once, a browser consents with one Yes | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | D37 | Account relay key held by the signed-in controllers and the console session alone | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |

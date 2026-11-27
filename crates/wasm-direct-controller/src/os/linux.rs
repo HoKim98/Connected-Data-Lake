@@ -1,5 +1,8 @@
 //! The external items of Linux that the controller must use.
 
+#[cfg(feature = "desktop")]
+use core::ffi::c_void;
+
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다." and "반드시 사용해야만 하는 OS-의존성
 // 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
@@ -92,4 +95,35 @@ unsafe extern "C" {
         to: *const u8,
         tolen: u32,
     ) -> isize;
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,
+// extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히
+// wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을
+// 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
+// 한다."
+//
+// Ground: the view of a screen of another machine reaches this controller
+// over one TCP connection through the network of the account, and a
+// controller of that machine that ends behind that network (the deployment
+// of its package ends it) sends no end, so the view stands silent until
+// `SILENT` (DataPond-VM at release 517: 90 s with zero pictures at its
+// update, then the next view at once). The keepalive of TCP ends such a
+// connection at the reset or the silence of its peer within seconds while a
+// live peer answers each probe. wasm-direct-core sets REUSEADDR, REUSEPORT,
+// the buffers and NODELAY on each socket it makes (edma/blocking/socket.rs
+// `setsockopts`) and its `builtins::socket` holds no work that sets another
+// option of a socket.
+#[cfg(feature = "desktop")]
+unsafe extern "C" {
+    /// Sets the option `name` of the level `level` of the socket `fd` to the
+    /// `length` bytes at `value`, or answers -1 (setsockopt(2)).
+    pub(crate) unsafe fn setsockopt(
+        fd: i32,
+        level: i32,
+        name: i32,
+        value: *const c_void,
+        length: u32,
+    ) -> i32;
 }

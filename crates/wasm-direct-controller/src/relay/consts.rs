@@ -34,6 +34,12 @@ pub(super) const CREDIT: u8 = 5;
 /// (`src/consts.rs:45`).
 pub(super) const DATA: u8 = 2;
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The time a stopped session waits at most for the closing frame of the
+/// relay and the end of the answers in flight.
+pub(super) const ENDED: Duration = Duration::from_secs(2);
+
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_RELAY";
 

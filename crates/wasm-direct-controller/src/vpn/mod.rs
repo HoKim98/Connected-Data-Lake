@@ -6,6 +6,7 @@ use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
 };
 use core::{
+    mem,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     ops::Range,
     pin::pin,
@@ -46,12 +47,12 @@ use crate::{
 
 use self::consts::{
     ADDRESS, ADDRESS_LENGTH, ANSWER, BUSY, BUSY_BINDS, CHECKSUM_AT,
-    CONTENT_TYPE, CONTROL, DASH, DESTINATION, DONTWAIT, END, ENV, FAMILY,
-    FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE, KEY,
-    KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP, OFFSET_AT,
-    PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL, PROTOCOL_AT,
-    PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SEGMENT, SENDER, SOURCE, SPARE,
-    STATE, SYN, TCP, VERSION, WORD,
+    CONTENT_TYPE, CONTROL, DASH, DESTINATION, DONTWAIT, DRAIN, END, ENV,
+    FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE,
+    KEY, KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
+    OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
+    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SEGMENT, SENDER, SOURCE,
+    SPARE, STATE, SYN, TCP, VERSION, WORD,
 };
 
 cfg_select! {
@@ -69,9 +70,12 @@ cfg_select! {
         use wasm_direct_core::primitive::ShortPrimitive as _;
         use wasm_direct_tun::tap::Tun;
 
-        use crate::os::windows::{ioctlsocket, sendto};
+        use crate::os::windows::{
+            CloseHandle, DuplicateHandle, GetCurrentProcess, OpenProcess,
+            ioctlsocket, sendto,
+        };
 
-        use self::consts::NONBLOCK;
+        use self::consts::{DUP_HANDLE, NONBLOCK, SAME_ACCESS};
     }
 }
 
@@ -101,8 +105,64 @@ struct Pair {
     highest: u64,
     key: LessSafeKey,
     preshared: bool,
+    /// The agreed bytes of `key`, which a handover hands the successor.
+    secret: [u8; KEY],
     sent: u64,
     window: u64,
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// One pair as a controller hands it to its successor at a handover: the
+/// address of the peer, its endpoints, the agreed key bytes, the counter of
+/// the next datagram this machine seals and the window of the counters it
+/// opened.
+#[derive(Deserialize, Serialize)]
+struct Handed {
+    address: Ipv4Addr,
+    endpoint: Option<SocketAddrV4>,
+    endpoints: Vec<SocketAddrV4>,
+    highest: u64,
+    preshared: bool,
+    secret: [u8; KEY],
+    sent: u64,
+    window: u64,
+}
+
+/// The handover of the VPN owner as the stop at `/v1/stop` asks it.
+pub struct Handing(TypedTx<Message, RawFd>);
+
+impl Handing {
+    /// A detached copy of this handing, one for each request of the stop.
+    pub fn detach(&self) -> Self {
+        Self(self.0.detach())
+    }
+
+    /// Hands the owner `Hand` and answers the `Handover` it writes in JSON
+    /// on a pipe of its own, which ends the owner with its interface and
+    /// endpoint left open.
+    pub async fn hand(&self, process: u32) -> Result<Vec<u8>> {
+        let pipe = pipe::pipe2(ANSWER).await?;
+        let hand = Message::Hand(process, pipe.tx.detach());
+        let sent = self.0.send(hand).await;
+        let answer = match sent {
+            Ok(()) => pipe.rx.next().await.and_then(|answer| answer),
+            Err(error) => Err(error),
+        };
+        let closed = pipe.rx.close().await.and(pipe.tx.close().await);
+        closed.and(answer)
+    }
+}
+
+/// The handover of the VPN owner to the successor of its controller: the
+/// handle values of its interface and endpoint in this process, which the
+/// successor copies into its own, the port of the endpoint and each pair.
+#[derive(Deserialize, Serialize)]
+pub struct Handover {
+    device: RawFd,
+    endpoint: RawFd,
+    pairs: Vec<Handed>,
+    port: u16,
 }
 
 impl Pair {
@@ -148,14 +208,58 @@ impl Pair {
             context.finish()
         })
         .map_err(|_| ErrorKind::InvalidData)?;
-        let key = UnboundKey::new(&CHACHA20_POLY1305, digest.as_ref())
+        let secret = <[u8; KEY]>::try_from(digest.as_ref())
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        Self::keyed(secret, endpoints, preshared.is_some())
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// The record of this pair with the peer at `address` that this
+    /// controller hands its successor: the key bytes, both counters and the
+    /// window, so the successor seals and opens on where this one stopped.
+    fn hand(&self, address: Ipv4Addr) -> Handed {
+        Handed {
+            address,
+            endpoint: self.endpoint,
+            endpoints: self.endpoints.clone(),
+            highest: self.highest,
+            preshared: self.preshared,
+            secret: self.secret,
+            sent: self.sent,
+            window: self.window,
+        }
+    }
+
+    /// The pair of the record `handed`, at the counters and the window it
+    /// names, beside the address of its peer.
+    fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
+        let mut pair =
+            Self::keyed(handed.secret, handed.endpoints, handed.preshared)?;
+        pair.endpoint = handed.endpoint;
+        pair.highest = handed.highest;
+        pair.sent = handed.sent;
+        pair.window = handed.window;
+        Ok((handed.address, pair))
+    }
+
+    /// The pair of the agreed key bytes `secret` at `endpoints`, at its first
+    /// counters: the form `new` ends in, and the one the successor of this
+    /// controller takes each pair this one hands it in.
+    fn keyed(
+        secret: [u8; KEY],
+        endpoints: Vec<SocketAddrV4>,
+        preshared: bool,
+    ) -> Result<Self> {
+        let key = UnboundKey::new(&CHACHA20_POLY1305, &secret)
             .map_err(|_| ErrorKind::InvalidInput)?;
         Ok(Self {
             endpoint: None,
             endpoints,
             highest: u64::MIN,
             key: LessSafeKey::new(key),
-            preshared: preshared.is_some(),
+            preshared,
+            secret,
             sent: u64::MIN,
             window: u64::MIN,
         })
@@ -249,6 +353,11 @@ enum Message {
     /// The options the operator chose, if any, beside the sending end of the
     /// pipe that takes the state of the network in JSON.
     State(Option<VpnOptions>, TypedTx<Result<Vec<u8>>, RawFd>),
+    /// The handover to the successor of this controller, the id of whose
+    /// process the stop at `/v1/stop` names, beside the sending end of the
+    /// pipe that takes the `Handover` of this owner in JSON; the owner then
+    /// ends at once with its interface and endpoint left open.
+    Hand(u32, TypedTx<Result<Vec<u8>>, RawFd>),
     /// The stop of the root owner, which ends the owner.
     Stop,
 }
@@ -506,6 +615,82 @@ impl Vpn {
         Some(SocketAddr::V4(SocketAddrV4::new(address, PEERS)))
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// The handover of this owner to the process `process` of its
+    /// successor: copies of the handles of its interface and endpoint made in
+    /// that process, the port of the endpoint and each pair of `peers`; a
+    /// copy that fails answers the error of the system, and this owner then
+    /// keeps serving.
+    fn hand(
+        &self,
+        process: u32,
+        peers: &BTreeMap<Ipv4Addr, Pair>,
+    ) -> Result<Handover> {
+        cfg_select! {
+            windows => {
+                // SAFETY: `process` names a process the call opens for the
+                // copy alone, closed below.
+                let target = unsafe { OpenProcess(DUP_HANDLE, 0, process) };
+                if target.is_null() {
+                    return Err(Error::last_os_error());
+                }
+                let copy = |fd: RawFd| {
+                    let mut copied = core::ptr::null_mut();
+                    let source = core::ptr::without_provenance_mut(
+                        fd.cast_unsigned().to_usize(),
+                    );
+                    // SAFETY: `source` names a handle this owner holds,
+                    // `target` the process opened above and `copied` the slot
+                    // the call writes; all live through the call.
+                    let done = unsafe {
+                        DuplicateHandle(
+                            GetCurrentProcess(),
+                            source,
+                            target,
+                            &mut copied,
+                            0,
+                            0,
+                            SAME_ACCESS,
+                        )
+                    };
+                    if done == 0 {
+                        return Err(Error::last_os_error());
+                    }
+                    copied.addr().try_into().map_err(|_| {
+                        Error::from(ErrorKind::InvalidData)
+                    })
+                };
+                let copied = copy(self.tun.as_raw_fd())
+                    .and_then(|device| Ok((device, copy(self.endpoint.as_raw_fd())?)));
+                // SAFETY: `target` names the process opened above.
+                unsafe { CloseHandle(target) };
+                let (device, endpoint) = copied?;
+                Ok(Handover {
+                    device,
+                    endpoint,
+                    pairs: peers
+                        .iter()
+                        .map(|(address, pair)| pair.hand(*address))
+                        .collect(),
+                    port: self.port,
+                })
+            }
+            _ => {
+                let _ = (process, peers);
+                Err(ErrorKind::Unsupported.into())
+            }
+        }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// The handover of the owner for the stop at `/v1/stop`, through a
+    /// detached sending end of its pipe.
+    pub fn handing(&self) -> Handing {
+        Handing(self.queue.tx.detach())
+    }
+
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
     /// The stop of the owner for the root owner: it hands the owner `Stop`
     /// through a detached sending end of its pipe, which ends `run`.
@@ -535,6 +720,10 @@ impl Vpn {
         let tx = self.queue.tx.detach();
         let followed = spawn_local(Self::follow(accounts, tx));
         let outcome = self.serve(account, changed.as_ref()).await;
+        let (outcome, handed) = match outcome {
+            Ok(handed) => (Ok(()), handed),
+            Err(error) => (Err(error), false),
+        };
         if outcome.is_err() {
             root.send(outcome).await?;
             let rx = &self.queue.rx;
@@ -542,7 +731,8 @@ impl Vpn {
                 Message::Account(_)
                 | Message::Pairs(_)
                 | Message::Request(..)
-                | Message::State(..),
+                | Message::State(..)
+                | Message::Hand(..),
             ) = rx.next().await
             {}
         }
@@ -556,8 +746,15 @@ impl Vpn {
         let closed = accounts.tx.close().await;
         let closed = closed.and(followed.await);
         let closed = closed.and(accounts.rx.close().await);
-        let closed = closed.and(tun.close().await);
-        let closed = closed.and(endpoint.close().await);
+        // A handed interface and endpoint stay open for the successor, which
+        // takes copies of their handles; the end of this process closes them.
+        let closed = if handed {
+            mem::forget((tun, endpoint));
+            closed
+        } else {
+            let closed = closed.and(tun.close().await);
+            closed.and(endpoint.close().await)
+        };
         let closed = closed.and(queue.rx.close().await);
         closed.and(queue.tx.close().await)
     }
@@ -588,8 +785,9 @@ impl Vpn {
     /// port, waits for that answer and then opens as any other; an
     /// account asks the relay for the address of this machine; a request
     /// agrees the key of its pair, records the pair and answers the record
-    /// of this machine, until its stop. A request of a peer that this
-    /// machine asks for its pair at that moment, from a higher address,
+    /// of this machine, until its stop, after which each packet of the
+    /// interface leaves toward its peer for `DRAIN`. A request of a peer that
+    /// this machine asks for its pair at that moment, from a higher address,
     /// answers busy, so of two crossing asks the one of the lower address
     /// agrees the pair on both sides. Each event that moves the count of the
     /// pairs hands that change to `changed`, when given.
@@ -597,7 +795,7 @@ impl Vpn {
         &self,
         mut account: Option<User>,
         changed: Option<&impl AsyncFn() -> Result<()>>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let trust = Trust::open().await?;
         let mut options = self.options.clone();
         if let Err(error) = self.tun.mtu(options.mtu).await {
@@ -775,7 +973,48 @@ impl Vpn {
                             };
                             answer.send(state).await?;
                         }
-                        Message::Stop => return Ok(()),
+                        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                        // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                        // The end of each connection an owner stopped ahead
+                        // of this one closed, the remote desktop among them,
+                        // still stands in the interface; it leaves toward
+                        // its peer within `DRAIN`, so that peer connects to
+                        // the successor of this controller at once.
+                        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                        // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                        // The successor seals and opens on each pair where
+                        // this owner stopped, on the very interface and
+                        // endpoint, so each peer keeps its session.
+                        Message::Hand(process, answer) => {
+                            let handover = self.hand(process, &peers);
+                            let handed = handover.is_ok();
+                            let handover = match handover {
+                                Ok(handover) => handover.to_json_bytes().await,
+                                Err(error) => Err(error),
+                            };
+                            answer.send(handover).await?;
+                            if handed {
+                                return Ok(true);
+                            }
+                        }
+                        Message::Stop => {
+                            let mut drained = pin!(time::sleep(DRAIN));
+                            loop {
+                                let mut packet = match select(
+                                    read.as_mut(),
+                                    drained.as_mut(),
+                                )
+                                .await
+                                {
+                                    Either::Left((Ok(packet), _)) => packet,
+                                    Either::Left((Err(_), _))
+                                    | Either::Right(_) => return Ok(false),
+                                };
+                                Self::clamp(&mut packet, options.mtu);
+                                self.leave(&mut peers, &packet, &mut sealed);
+                                read.set(Self::read(&self.tun, packet));
+                            }
+                        }
                     }
                     ordered.set(self.queue.rx.next());
                 }

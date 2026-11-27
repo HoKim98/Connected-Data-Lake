@@ -49,6 +49,14 @@ pub trait Filesystem {
 
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()>;
 
+    /// Takes the descriptor `fd` of a file or a socket that another process
+    /// opened and handed this one into the works of the runtime; a backend
+    /// whose works read every descriptor of the process answers `fd`.
+    #[inline]
+    async fn adopt(&self, fd: RawFd) -> Result<RawFd> {
+        Ok(fd)
+    }
+
     async fn fsync(&self, fd: RawFd) -> Result<()>;
 
     #[inline]

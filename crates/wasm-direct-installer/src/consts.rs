@@ -39,3 +39,8 @@ pub(crate) const RELEASE: &str = "wasm-direct-controller-";
 
 /// The hexadecimal digits of a SHA-256 in the name of a release.
 pub(crate) const DIGITS: usize = 64;
+
+/// The stage of an install ahead of its deployment, which the log names at
+/// a fault of the open of the package manager.
+#[cfg(windows)]
+pub(crate) const OPEN: &str = "open";

@@ -10,6 +10,7 @@ extern crate alloc;
 
 use alloc::{format, string::String};
 
+use core::{pin::pin, time::Duration};
 #[cfg(feature = "account")]
 use wasm_direct_controller::account::Account;
 #[cfg(feature = "desktop")]
@@ -69,9 +70,20 @@ use wasm_direct_core::future::spawn_local;
 use wasm_direct_core::futures::future::OptionFuture;
 #[cfg(all(feature = "tray", target_os = "macos"))]
 use wasm_direct_core::thread::pool::ThreadArgs;
+
 use wasm_direct_core::{
-    clap::ArgMatches, futures::future::join, pipe::TypedTx, result::Result,
+    builtins::time,
+    clap::ArgMatches,
+    futures::future::{Either, join, select},
+    pipe::TypedTx,
+    result::Result,
 };
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The time an owner takes to end after its stop before the log names it,
+/// so the owner that holds the stop of a handover stands named.
+const SLOW: Duration = Duration::from_secs(5);
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
 // 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
@@ -693,6 +705,12 @@ async fn controller(
                         ) => tunnel.map(|vpn| {
                             if let Some(http) = &mut http {
                                 vpn.register(http);
+                                #[cfg(target_os = "windows")]
+                                Stop::register_handing(
+                                    http,
+                                    root.sender(),
+                                    vpn.handing(),
+                                );
                             }
                             let stop = vpn.stop();
                             let account = settings.account.clone();
@@ -821,11 +839,15 @@ async fn controller(
                         // task of a stream of the relay that carries one
                         // reads its whole answer and the session ends.
                         let ended = async {
-                            let ended = end(owned).await;
-                            let ended = ended.and(end(workspaced).await);
-                            let ended = ended.and(end(relayed).await);
-                            let ended = ended.and(end(shared).await);
-                            let ended = ended.and(end(updated).await);
+                            let ended = end(owned, "account", &tx).await;
+                            let ended = ended
+                                .and(end(workspaced, "workspace", &tx).await);
+                            let ended =
+                                ended.and(end(relayed, "relay", &tx).await);
+                            let ended =
+                                ended.and(end(shared, "share", &tx).await);
+                            let ended =
+                                ended.and(end(updated, "update", &tx).await);
                             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속
                             // 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
                             // The second stop of the HTTP owner of the
@@ -839,11 +861,13 @@ async fn controller(
                                 Some(stop) => ended.and(stop.send(None).await),
                                 None => ended,
                             };
-                            let ended = ended.and(end(shown).await);
-                            let ended = ended.and(end(tunneled).await);
+                            let ended =
+                                ended.and(end(shown, "desktop", &tx).await);
+                            let ended =
+                                ended.and(end(tunneled, "VPN", &tx).await);
                             cfg_select! {
                                 all(feature = "tray", windows) => {
-                                    ended.and(end(notified).await)
+                                    ended.and(end(notified, "tray", &tx).await)
                                 }
                                 _ => ended,
                             }
@@ -872,8 +896,8 @@ async fn controller(
                 }
             }
         };
-        let outcome = outcome.await.and(end(signaled).await);
-        let outcome = outcome.and(end(trayed).await);
+        let outcome = outcome.await.and(end(signaled, "signal", &tx).await);
+        let outcome = outcome.and(end(trayed, "tray", &tx).await);
         let outcome = outcome.and(root.close().await);
         if let Err(error) = &outcome {
             tx.send(format!("{error}")).await?;
@@ -908,8 +932,13 @@ async fn worker(
 
 // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
 /// Hands the stop of `owner`, when it stands, to its owner and awaits the
-/// end of the task of that owner.
-async fn end<S, O>(owner: Option<(S, O)>) -> Result<()>
+/// end of the task of that owner; an owner that stands `SLOW` past its stop
+/// leaves one line with its name `name` on `log`.
+async fn end<S, O>(
+    owner: Option<(S, O)>,
+    name: &str,
+    log: &TypedTx<String>,
+) -> Result<()>
 where
     S: Future<Output = Result<()>>,
     O: Future<Output = Result<()>>,
@@ -918,5 +947,13 @@ where
         return Ok(());
     };
     stop.await?;
-    owned.await
+    let mut owned = pin!(owned);
+    match select(owned.as_mut(), pin!(time::sleep(SLOW))).await {
+        Either::Left((ended, _)) => ended,
+        Either::Right(_) => {
+            let line = format!("the {name} owner stands past its stop");
+            let _ = log.send(line).await;
+            owned.await
+        }
+    }
 }

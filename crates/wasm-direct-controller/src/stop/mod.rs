@@ -7,6 +7,8 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::http::Http;
 
+#[cfg(feature = "vpn")]
+use self::consts::{CONTENT_TYPE, JSON};
 use self::consts::ROUTE;
 
 // 교시: "트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을 순서대로 두어야
@@ -19,6 +21,14 @@ use self::consts::ROUTE;
 /// it.
 pub struct Stop;
 
+/// The query of a stop from the successor of this controller: the id of its
+/// process, where the handover copies the handles it hands.
+#[cfg(feature = "vpn")]
+#[derive(serde::Deserialize)]
+struct Successor {
+    process: u32,
+}
+
 impl Stop {
     /// Registers the stop at `/v1/stop` of the local HTTP owner, handing its
     /// outcome to the sending end `root` of the root owner.
@@ -26,6 +36,44 @@ impl Stop {
         http.register(ROUTE, move || {
             Some(move |handle| Self::send(handle, root))
         })
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Registers the stop at `/v1/stop` in place of the one of `register`
+    /// once the VPN owner stands: the answer carries the handover of that
+    /// owner through `handing` in its body, ahead of the stop.
+    #[cfg(feature = "vpn")]
+    pub fn register_handing(
+        http: &mut Http,
+        root: TypedTx<Result<()>, RawFd>,
+        handing: crate::vpn::Handing,
+    ) {
+        http.register(ROUTE, move || {
+            let (root, handing) = (root.detach(), handing.detach());
+            Some(move |handle| Self::hand(handle, root.detach(), handing.detach()))
+        })
+    }
+
+    /// Answers the request `handle` with 200 and the handover `handing`
+    /// writes in its body, or a fault of it, then hands the root owner the
+    /// outcome `Ok(())` through `root`.
+    #[cfg(feature = "vpn")]
+    async fn hand(
+        handle: HttpHandle,
+        root: TypedTx<Result<()>, RawFd>,
+        handing: crate::vpn::Handing,
+    ) -> Result<HttpResponse> {
+        let Successor { process } = handle.query()?;
+        let handover = match handing.hand(process).await {
+            Ok(handover) => handover,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        let response = response.body(handover).await?;
+        root.send(Ok(())).await?;
+        Ok(response)
     }
 
     /// Answers the request `handle` with 200, then hands the root owner the

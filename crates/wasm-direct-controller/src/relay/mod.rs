@@ -8,6 +8,7 @@ use alloc::{
 use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
+    pin::pin,
     str,
 };
 
@@ -18,7 +19,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
-    futures::future::join,
+    futures::future::{Either, Fuse, FutureExt, join, select},
     pipe::{TypedPipe2, TypedRx, TypedTx},
     primitive::U64Primitive,
     result::Result,
@@ -35,8 +36,8 @@ use crate::{account::Account, identity::Identity};
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
-    ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH, PORT,
-    QUEUE, RELAY, RETRY, SPACE, SUBJECT, VERIFIED,
+    ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH,
+    PORT, QUEUE, RELAY, RETRY, SPACE, SUBJECT, VERIFIED,
 };
 
 /// The requests a session of the relay carries to the local HTTP owner.
@@ -720,8 +721,22 @@ impl Relay {
                 answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
             }
         }
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A stop waits for the closing frame of the relay and the answers in
+        // flight for `ENDED` at most, so the stop of a handover stands bound
+        // (DataPond-VM: "the relay owner stands past its stop" held the
+        // successor past its END of 120 s).
+        let mut bound = pin!(Fuse::terminated());
+        if *stopped {
+            bound.set(time::sleep(ENDED).fuse());
+        }
         while received.is_none() || tasks > usize::MIN {
-            match rx.next().await? {
+            let message = match select(pin!(rx.next()), bound.as_mut()).await {
+                Either::Left((message, _)) => message?,
+                Either::Right(_) => break,
+            };
+            match message {
                 Message::Account(user) => next = Some(user),
                 Message::Answer(_, _, answer) => {
                     answer.send(Err(ErrorKind::BrokenPipe.into())).await?;

@@ -18,3 +18,4 @@ workspace = true
 
 [dependencies]
 libm = { workspace = true }
+polyasm-plugin-vector = { workspace = true }

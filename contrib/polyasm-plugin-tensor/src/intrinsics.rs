@@ -1152,20 +1152,41 @@ fn product_wide<
         return self::narrowed::<T, L, R>(shape, (a, b, c), &step, parts);
     }
     if rows == 1 {
-        let at = (a, b, c);
-        let (lined, dense) = crate::consts::LINED;
-        let dense = down == columns && columns >= dense * L;
-        match columns >= lined * L || dense {
-            true if size_of_val(b) >= crate::consts::RESIDENT.start => {
-                self::line::<T, L, true>(shape, at, &step, parts)
-            }
-            true => self::line::<T, L, false>(shape, at, &step, parts),
-            false => self::single::<T, L>(shape, at, &step, (&add, parts)),
-        }
-        return;
+        return self::one_row::<T, L>(shape, (a, b, c), &step, (&add, parts));
     }
     let sums = (&dot, sums);
     self::wider::<T, L, R, S>(shape, (a, b, c), &step, sums, parts);
+}
+
+/// Writes the one row of `c` of the product `a · b` of the extents `shape`
+/// of `L` columns or more where `a` holds one row, as [`self::product_wide`]
+/// chooses: through [`self::line`] or [`self::single`], in a function out of
+/// line, so the entry of [`self::product_wide`] holds neither.
+#[inline(never)]
+fn one_row<T: Copy + Default, const L: usize>(
+    shape: Shape,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    (add, parts): (
+        &impl Fn(T, T) -> T,
+        (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
+    ),
+) {
+    let Shape {
+        columns,
+        strides: [_, down, _],
+        ..
+    } = shape;
+    let at = (a, b, c);
+    let (lined, dense) = crate::consts::LINED;
+    let dense = down == columns && columns >= dense * L;
+    match columns >= lined * L || dense {
+        true if size_of_val(b) >= crate::consts::RESIDENT.start => {
+            self::line::<T, L, true>(shape, at, step, parts)
+        }
+        true => self::line::<T, L, false>(shape, at, step, parts),
+        false => self::single::<T, L>(shape, at, step, (add, parts)),
+    }
 }
 
 /// Writes the product `a · b` of the extents `shape` of one column of `b` on
@@ -1483,9 +1504,8 @@ fn tails<T: Copy + Default, const L: usize, const C: usize>(
 /// every row as [`self::band`] writes them, over one panel of the rows of
 /// `b`, [`crate::consts::DEEP`] at most, the two vectors of the run of each row
 /// first copied one row after the other, so every block of rows reads the
-/// panel in order, in a function out of line, so the panel stays out of the
-/// frames of [`self::product_wide`].
-#[inline(never)]
+/// panel in order.
+#[inline(always)]
 fn packed<T: Copy + Default, const L: usize, const R: usize>(
     shape: Shape,
     column: usize,
@@ -1718,9 +1738,11 @@ fn block<
         // partial load of the vector set, the whole runs too: a copy of `L`
         // lanes out of linear memory reads them apart, one or a few at a
         // time.
+        // The last vector of a part reads whole while a whole vector stays
+        // inside `b`; its lanes past the part add into cells left unwritten.
         let ys: [[T; L]; N] = array::from_fn(|v| unsafe {
             let start = line + v * L;
-            match PART && v + 1 == N {
+            match PART && v + 1 == N && start + L > b.len() {
                 true => part(b.get_unchecked(start..start + lanes)),
                 false => part(b.get_unchecked(start..start + L)),
             }
@@ -2157,8 +2179,10 @@ fn narrow<
 /// each row holds `L / 4` lanes of each column one column after the other,
 /// and the lanes of each pair of rows add in pairs, level by level, into
 /// vectors of `L / 4` rows one row after the other, one store of each where
-/// the rows of `c` lie one after the other, else one cell a lane.
-#[inline(always)]
+/// the rows of `c` lie one after the other, else one cell a lane, in a
+/// function out of line, so the entry of [`self::product_wide`] holds its
+/// call alone.
+#[inline(never)]
 fn eights<T: Copy + Default, const L: usize, const Q: usize>(
     Shape {
         depth,
@@ -2181,13 +2205,15 @@ fn eights<T: Copy + Default, const L: usize, const Q: usize>(
     };
     let mut sums = [[[T::default(); L]; 2]; Q];
     let (rows, quarter) = (L / 2, L / 4);
+    // The indices of constants alone (`L / 2`, `L / 4`, no `rows` held), so
+    // the move keeps them constant where it runs out of line.
     let moved = |[low, high]: [[T; L]; 2]| -> [[T; L]; 2] {
         array::from_fn(|p| {
             array::from_fn(|l| {
-                let (at, column) = (l % rows, 2 * p + l / rows);
-                match at < quarter {
+                let (at, column) = (l % (L / 2), 2 * p + l / (L / 2));
+                match at < L / 4 {
                     true => low[at * 4 + column],
-                    false => high[(at - quarter) * 4 + column],
+                    false => high[(at - L / 4) * 4 + column],
                 }
             })
         })
@@ -2222,8 +2248,12 @@ fn eights<T: Copy + Default, const L: usize, const Q: usize>(
             }
         }
     }
-    let mut vectors: [[T; L]; Q] =
-        array::from_fn(|g| pair(sums[g][0], sums[g][1]));
+    // The rows built in a plain loop over the sums, so no closure holds the
+    // sums and they stay out of the frame.
+    let mut vectors = [[T::default(); L]; Q];
+    for (vector, &[low, high]) in vectors.iter_mut().zip(&sums) {
+        *vector = pair(low, high);
+    }
     let (mut count, mut span) = (Q, 1);
     while span < quarter {
         for i in 0..count / 2 {
@@ -2284,28 +2314,12 @@ fn single<T: Copy + Default, const L: usize>(
 ) {
     let columns = shape.columns;
     let (vectors, at) = ((columns - 1) / L + 1, (a, b, &mut *c));
-    let run = (0, columns - (vectors - 1) * L);
+    let lanes = columns - (vectors - 1) * L;
     match vectors {
-        5 => {
-            return self::chained::<T, L, 5, 1, true>(
-                shape, run, at, step, sums,
-            );
-        }
-        6 => {
-            return self::chained::<T, L, 6, 1, true>(
-                shape, run, at, step, sums,
-            );
-        }
-        7 => {
-            return self::chained::<T, L, 7, 1, true>(
-                shape, run, at, step, sums,
-            );
-        }
-        8 => {
-            return self::chained::<T, L, 8, 1, true>(
-                shape, run, at, step, sums,
-            );
-        }
+        5 => return self::one_run::<T, L, 4, 5>(shape, lanes, at, step, sums),
+        6 => return self::one_run::<T, L, 5, 6>(shape, lanes, at, step, sums),
+        7 => return self::one_run::<T, L, 6, 7>(shape, lanes, at, step, sums),
+        8 => return self::one_run::<T, L, 7, 8>(shape, lanes, at, step, sums),
         _ => {}
     }
     let (quads, whole) = (columns / (4 * L) * (4 * L), columns / L * L);
@@ -2324,6 +2338,32 @@ fn single<T: Copy + Default, const L: usize>(
         let run = (whole, columns - whole);
         self::chained::<T, L, 1, 8, true>(shape, run, (a, b, c), step, sums);
     }
+}
+
+/// Writes the one row of `c` of `N` vectors, its last of `lanes` lanes, as
+/// one run of one chain through [`self::chained`]: `N` whole vectors where the
+/// last one is whole, else the `M` whole vectors and then the last one apart,
+/// each of one chain, so the loop over the whole vectors reads no part and
+/// each cell sums its rows of `b` in order as one run sums them.
+#[inline(always)]
+fn one_run<T: Copy + Default, const L: usize, const M: usize, const N: usize>(
+    shape: Shape,
+    lanes: usize,
+    (a, b, c): (&[T], &[T], &mut [T]),
+    step: &impl Fn([T; L], [T; L], [T; L]) -> [T; L],
+    sums: (
+        &impl Fn(T, T) -> T,
+        (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
+    ),
+) {
+    if lanes == L {
+        let at = (a, b, c);
+        return self::chained::<T, L, N, 1, false>(shape, (0, L), at, step, sums);
+    }
+    let at = (a, b, &mut *c);
+    self::chained::<T, L, M, 1, false>(shape, (0, L), at, step, sums);
+    let run = (M * L, lanes);
+    self::chained::<T, L, 1, 1, true>(shape, run, (a, b, c), step, sums);
 }
 
 /// Writes the cells of the one row of `c` over the run of `N` vectors from

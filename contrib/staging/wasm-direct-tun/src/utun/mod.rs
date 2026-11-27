@@ -48,6 +48,13 @@ pub struct Tun {
     name: String,
 }
 
+/// The socket of the interface, which a controller hands its successor.
+impl AsRawFd for Tun {
+    fn as_raw_fd(&self) -> RawFd {
+        self.control.as_raw_fd()
+    }
+}
+
 impl Tun {
     /// Makes a new utun interface: `utun%d` takes the first free number and
     /// `utun<number>` that number; any other name answers `InvalidInput`,

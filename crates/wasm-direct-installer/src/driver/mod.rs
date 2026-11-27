@@ -4,7 +4,7 @@
 
 mod consts;
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::ptr::null_mut;
 
 use wasm_direct_core::{
@@ -12,7 +12,8 @@ use wasm_direct_core::{
     builtins::{self, pipe, process},
     default::TryDefault,
     error::bail,
-    fs::{self, File},
+    fs::{self, File, FileType},
+    futures::TryStreamExt,
     path::PathBuf,
     pipe::TypedTx,
     primitive::{Primitive, ShortPrimitive},
@@ -26,9 +27,9 @@ use crate::os::windows::{
 };
 
 use self::consts::{
-    ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DELETE, DRIVER, ENDPOINT,
-    INSTALLED, NETSH, PATH, PNPUTIL, REPLIES, RUNNING, TAPCTL, THREADS, WAIT,
-    WAITS, WINFSP, WORKING,
+    ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DELETE, DOTS, DRIVER,
+    ENDPOINT, GSTREAMER, INSTALLED, NETSH, PATH, PNPUTIL, REPLIES, RUNNING,
+    TAPCTL, THREADS, WAIT, WAITS, WINFSP, WORKING,
 };
 
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
@@ -110,6 +111,40 @@ impl Driver {
             builtins::fs::unlink(&copy).await?;
         }
         created
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Reads each file of `GSTREAMER` in the directory of the package once
+    /// through eDMA reads, so the first capture of the application of the
+    /// package finds its program and plugins in the cache of the system
+    /// (DataPond-VM at release 520: the first capture after its update
+    /// started in 14 s, a capture on the package read before in 1 s).
+    pub async fn warm(&self) -> Result<()> {
+        let mut directories = vec![PathBuf::try_new(format!(
+            r"{}\{GSTREAMER}",
+            self.root
+        ))?];
+        while let Some(directory) = directories.pop() {
+            let entries = builtins::fs_stream::listdir(&directory).await?;
+            let entries: Vec<_> = entries.try_collect().await?;
+            for entry in entries {
+                let Some(name) = entry.name().ok().and_then(|n| n.to_str().ok())
+                else {
+                    continue;
+                };
+                if DOTS.contains(&name) {
+                    continue;
+                }
+                let path = directory.join(name);
+                match entry.ty() {
+                    FileType::Directory => directories.push(path),
+                    FileType::File => drop(fs::read(&path).await?),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Starts `program` with `arguments` through one eDMA process start and

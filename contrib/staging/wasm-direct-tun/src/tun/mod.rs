@@ -41,6 +41,13 @@ pub struct Tun {
     name: String,
 }
 
+/// The descriptor of the interface, which a controller hands its successor.
+impl AsRawFd for Tun {
+    fn as_raw_fd(&self) -> RawFd {
+        self.device.as_raw_fd()
+    }
+}
+
 impl Tun {
     /// Opens /dev/net/tun and attaches it to a new interface named `name`,
     /// where `%d` stands for the first free number; a name of 16 bytes or

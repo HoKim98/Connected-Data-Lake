@@ -11,7 +11,7 @@ use core::{
 use wasm_direct_core::{
     builtins,
     error::bail,
-    fd::{AsRawFd, OwnedFd},
+    fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     fs::FileOptions,
     futures::future::{Either, select},
     path::PathBuf,
@@ -46,6 +46,13 @@ pub struct Tun {
     device: OwnedFd,
     luid: u64,
     name: String,
+}
+
+/// The device of the interface, which a controller hands its successor.
+impl AsRawFd for Tun {
+    fn as_raw_fd(&self) -> RawFd {
+        self.device.as_raw_fd()
+    }
 }
 
 impl Tun {
@@ -90,6 +97,34 @@ impl Tun {
         let path = PathBuf::try_from(path)?;
         let options = FileOptions::default().read_write();
         let device = builtins::fs::open_file(&path, options).await?;
+        let name = String::from(name);
+        Ok(Self { device, luid, name })
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Takes the device `fd` of the interface `name` that another process
+    /// opened and copied into this one through `builtins::fs::adopt`: the
+    /// copy names the very device, whose media stays connected and whose
+    /// address stands while any of its handles stays open, so the interface
+    /// carries packets on at once; a name no interface carries answers
+    /// `NotFound` and leaves `fd` to the caller.
+    pub async fn adopt(name: &str, fd: RawFd) -> Result<Self> {
+        if name.as_bytes().contains(&0) {
+            bail!(InvalidInput, "interface name contains a NUL byte");
+        }
+        let alias = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let mut luid = 0;
+        // SAFETY: `alias` holds the name with its NUL and `luid` names the
+        // slot the call writes; both live through the call.
+        let named =
+            unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) };
+        if named != 0 {
+            bail!(NotFound, "interface {name:?}, status {named}");
+        }
+        let fd = builtins::fs::adopt(fd).await?;
+        // SAFETY: `fd` names the device this process holds alone from here.
+        let device = unsafe { OwnedFd::from_raw_fd(fd)? };
         let name = String::from(name);
         Ok(Self { device, luid, name })
     }

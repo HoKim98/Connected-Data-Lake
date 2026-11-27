@@ -62,6 +62,11 @@ impl crate::builtins::fs::Filesystem for super::LocalIocp {
     }
 
     #[inline]
+    async fn adopt(&self, fd: RawFd) -> Result<RawFd> {
+        super::iocp::adopt(super::iocp::handle(fd))
+    }
+
+    #[inline]
     async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
         let fd = crate::fd::validate(fd)?;
         let lock = operation & !consts::LOCK_NB;

@@ -14,6 +14,8 @@ cfg_select! {
         };
         use wasm_direct_x11::{Display, clipboard::Clipboard, drag};
 
+        use crate::os::linux::setsockopt;
+
         use self::consts::{
             ACTIVE, AUTH, AUTHORITY_SET, COMMAND_LINE, DESKTOP_DIR, DIRS,
             DISPLAY_HEAD, DISPLAY_SET, HOME_MARK, PAGE, PASSWD, PASSWD_FIELD,
@@ -41,7 +43,7 @@ cfg_select! {
             PasteboardClear, PasteboardCopyItemFlavorData, PasteboardCreate,
             PasteboardGetItemIdentifier, PasteboardPutItemFlavor,
             PasteboardSynchronize, Point, SCDynamicStoreCopyConsoleUser, TAP,
-            UNIT_LINE, UTF8, getpwuid, getuid,
+            UNIT_LINE, UTF8, getpwuid, getuid, setsockopt,
         };
 
         use self::{
@@ -58,6 +60,8 @@ cfg_select! {
     windows => {
         use core::{ptr, slice};
 
+        use wasm_direct_core::primitive::ShortPrimitive as _;
+
         use crate::os::windows::{
             CF_UNICODETEXT, CloseClipboard, CoTaskMemFree, EmptyClipboard,
             Event, FOLDERID_DESKTOP, GMEM_MOVEABLE, GetClipboardData,
@@ -65,7 +69,7 @@ cfg_select! {
             INPUT_KEYBOARD, INPUT_MOUSE, Input, KEYEVENTF_EXTENDEDKEY,
             KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KeyInput, MOUSEEVENTF_WHEEL,
             MouseInput, OpenClipboard, SHGetKnownFolderPath, SendInput,
-            SetClipboardData, SetCursorPos, WHEEL_DELTA,
+            SetClipboardData, SetCursorPos, WHEEL_DELTA, setsockopt,
         };
 
         use self::consts::{
@@ -88,7 +92,7 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
     builtins::{pipe, process, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
-    error::ErrorKind,
+    error::{Error, ErrorKind},
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
     futures::{
@@ -107,9 +111,10 @@ use self::consts::{
     ANSWER, AUTHORITY_ENV, AUTHORITY_ID, BACKLOG, BINARY, CHUNK, CLIPBOARD_GET,
     CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE, DESKTOP, DISPLAY_ENV,
     DISPLAY_ID, DROP, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD, HEAD_LIMIT, HEAR,
-    ID, JSON, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE, QUIET,
-    ROUTE, SCAN, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
-    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT, WORKING,
+    ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE,
+    QUIET, ROUTE, SCAN, SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE,
+    SOUND_SOURCE, SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT,
+    WORKING,
 };
 
 /// An order of the remote desktop owner.
@@ -592,7 +597,8 @@ impl Desktop {
     /// under the descriptor of its receiver, and each picture leaves as one
     /// binary message until the owner closes that end or the viewer leaves,
     /// while each message of the viewer is its input on the X display
-    /// `display` with the Xauthority file `authority`; then the owner takes
+    /// `display` with the Xauthority file `authority`; then the connection
+    /// shuts down and the owner takes
     /// `Leave` ahead of the close of the receiver, the pipe draining until
     /// the owner takes it, so the owner waits on no viewer that leaves while
     /// its queue stands full of pictures. One eDMA read of the frame
@@ -612,6 +618,8 @@ impl Desktop {
         home: Option<String>,
     ) -> Result<HttpResponse> {
         let folder = folder(home.as_deref()).await;
+        let fd = handle.as_raw_fd();
+        keep(fd, &SENDING)?;
         let mut socket = handle.upgrade_ws().await?;
         let Pipe2 { rx, tx } = pipe::pipe2(FRAMES).await?;
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
@@ -698,6 +706,16 @@ impl Desktop {
                 Either::Right((pressed, _)) => pressed,
             }
         };
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The end of the connection leaves at once, while the network of the
+        // account stands at the stop of the owner, so a viewer relayed by
+        // another controller connects to the successor of this one at once
+        // (DataPond-VM at release 514: zero FIN reached data-pond-ubuntu
+        // ahead of the end of the network, and the view waited out `SILENT`
+        // there); a viewer that left first answers its own fault, which
+        // changes nothing.
+        let _ = socket::shutdown(fd).await;
         let leave = queue.send(Some(Order::Leave(id)));
         let drained = async { while rx.next().await.is_ok() {} };
         let left = match select(pin!(leave), pin!(drained)).await {
@@ -771,7 +789,8 @@ impl Desktop {
     }
 }
 
-/// Connects to the HTTP owner at `address` and upgrades the connection to
+/// Connects to the HTTP owner at `address`, its connection probed through
+/// `keep`, and upgrades the connection to
 /// its remote desktop, in the form of `Link::open` of wasm-direct-fs-driver
 /// (`link/mod.rs:43-65`): an answer other than the 101 of wasm-direct-http
 /// answers `InvalidData`, a status line outside `HTTP/1.1 101` as soon as
@@ -780,6 +799,9 @@ impl Desktop {
 async fn upgrade(address: SocketAddr) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
+    if let Err(error) = keep(fd, &KEEPALIVE) {
+        return remote.close().await.and(Err(error));
+    }
     let mut upgraded = [0; UPGRADED.len()];
     let (status, rest) = upgraded.split_at_mut(STATUS);
     let upgrade = async {
@@ -799,6 +821,36 @@ async fn upgrade(address: SocketAddr) -> Result<OwnedFd> {
         }
         Err(error) => remote.close().await.and(Err(error)),
     }
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// Sets each option of `options` on the connection `fd`, in the form of the
+/// `SO_NOSIGPIPE` of the tap of macOS (`tap/mod.rs:227-238`): `KEEPALIVE`
+/// on the connection to the screen of another machine, so a controller of
+/// that machine that ends behind the network of the account ends the view
+/// within seconds, and `SENDING` on the connection of a viewer; an option
+/// the system leaves unset answers the error of the system.
+fn keep(fd: RawFd, options: &[(i32, i32, i32)]) -> Result<()> {
+    for &(level, option, value) in options {
+        // SAFETY: `value` holds the `int` the option takes and lives through
+        // the call.
+        let set = cfg_select! {
+            windows => unsafe {
+                let length = i32::try_from(size_of::<i32>()).unwrap_or(i32::MAX);
+                let socket = fd.cast_unsigned().to_usize();
+                setsockopt(socket, level, option, (&raw const value).cast(), length)
+            },
+            _ => unsafe {
+                let length = u32::try_from(size_of::<i32>()).unwrap_or(u32::MAX);
+                setsockopt(fd, level, option, (&raw const value).cast(), length)
+            },
+        };
+        if set < 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Carries each byte the connection `from` reads to the connection `to`
@@ -2093,8 +2145,9 @@ mod cases {
     /// whatever the capture pipeline does (a pipeline that fails to start
     /// has ended them already, and one that streams or stays silent ends at
     /// the stop), so the viewer reads each byte that machine sends until it
-    /// ends the connection; the stops then end both HTTP owners and the
-    /// remote desktop owner, each with `Ok(())`.
+    /// ends the connection: the upgrade, the messages that machine sent ahead
+    /// of its stop and the closing frame; the stops then end both HTTP owners
+    /// and the remote desktop owner, each with `Ok(())`.
     #[test]
     fn a_viewer_reaches_another_machine() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -2146,7 +2199,8 @@ mod cases {
             let (absent, silent, viewed) = asked.unwrap();
             assert_eq!(absent, b"HTTP/1.1 404");
             assert_eq!(silent, b"HTTP/1.1 504");
-            assert_eq!(viewed, [UPGRADED, &CLOSING].concat());
+            assert!(viewed.starts_with(UPGRADED));
+            assert!(viewed.ends_with(&CLOSING));
         });
     }
 
