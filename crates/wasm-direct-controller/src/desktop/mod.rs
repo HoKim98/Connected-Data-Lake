@@ -31,6 +31,8 @@ cfg_select! {
             ptr, slice,
         };
 
+        use wasm_direct_core::{builtins::fs::mkdir, fs, path::PathBuf};
+
         use crate::os::macos::{
             CFDataCreate, CFDataGetBytePtr, CFDataGetLength, CFRelease,
             CFStringCreateWithCString, CGEventCreateKeyboardEvent,
@@ -44,9 +46,11 @@ cfg_select! {
 
         use self::{
             consts::{
-                BUTTON, BUTTONS, HOME_ENV, HOME_ID, KEY, KEYS, MOVES, POINTER,
-                SEPARATOR, TAP_PARSE, TAP_RATE, TAP_SOURCE, WHEEL_DOWN,
-                WHEEL_UP,
+                BUTTON, BUTTONS, BYPASS, BYPASS_KEY, HOME_ENV, HOME_ID, KEY,
+                KEY_END, KEYS, MANAGED, MANAGED_ACCESS, MANAGED_CREATE,
+                MANAGED_MODE, MOVES, PKILL, PLUTIL, POINTER, PREFERENCE_WAIT,
+                REREAD, SEPARATOR, TAP_PARSE, TAP_RATE, TAP_SOURCE, TRUE,
+                UNMATCHED, WHEEL_DOWN, WHEEL_UP,
             },
             tap::Tap,
         };
@@ -104,8 +108,8 @@ use self::consts::{
     CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE, DESKTOP, DISPLAY_ENV,
     DISPLAY_ID, DROP, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD, HEAD_LIMIT, HEAR,
     ID, JSON, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE, QUIET,
-    ROUTE, SCAN, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE, SOUNDS,
-    SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT, WORKING,
+    ROUTE, SCAN, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
+    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT, WORKING,
 };
 
 /// An order of the remote desktop owner.
@@ -364,6 +368,19 @@ impl Desktop {
         self,
         changed: Option<impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
+        cfg_select! {
+            target_os = "macos" => {
+                // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든
+                // 권한을 제공하는 것에 동의한 것이다."
+                if let Err(error) = bypass().await {
+                    let line = format!(
+                        "failed to skip the approval of the capture: {error}"
+                    );
+                    let _ = self.log.send(line).await;
+                }
+            }
+            _ => {}
+        }
         let mut viewers = Vec::new();
         let mut capture = None;
         let mut hearing = Vec::new();
@@ -785,13 +802,22 @@ async fn upgrade(address: SocketAddr) -> Result<OwnedFd> {
 }
 
 /// Carries each byte the connection `from` reads to the connection `to`
-/// through the eDMA socket works until `from` ends its stream, holding back
-/// a closing frame at the end of the bytes read until more bytes follow, so
-/// the closing frame that ends the stream of `from` stays behind and the
-/// viewer takes the one of its own connection alone (RFC 6455 clause 5.5.1).
+/// through the eDMA socket works until `from` ends its stream, or answers
+/// `TimedOut` once `from` stays silent for `SILENT`, holding back a closing
+/// frame at the end of the bytes read until more bytes follow, so the
+/// closing frame that ends the stream of `from` stays behind and the viewer
+/// takes the one of its own connection alone (RFC 6455 clause 5.5.1).
 async fn carry(from: RawFd, to: RawFd) -> Result<()> {
     let mut bytes = Vec::<u8>::new();
-    while socket::recv(from, &mut bytes, CHUNK, false).await? > 0 {
+    loop {
+        let read = socket::recv(from, &mut bytes, CHUNK, false);
+        let read = match select(pin!(read), pin!(time::sleep(SILENT))).await {
+            Either::Left((read, _)) => read?,
+            Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
+        };
+        if read == 0 {
+            return Ok(());
+        }
         let held = if bytes.ends_with(&CLOSING) {
             CLOSING.len()
         } else {
@@ -801,7 +827,6 @@ async fn carry(from: RawFd, to: RawFd) -> Result<()> {
         socket::send_exact(&bytes[..sent], to).await?;
         bytes.drain(..sent);
     }
-    Ok(())
 }
 
 // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
@@ -1397,6 +1422,61 @@ cfg_select! {
             _: i32,
         ) -> Result<()> {
             Err(ErrorKind::Unsupported.into())
+        }
+
+        // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
+        // 제공하는 것에 동의한 것이다."
+        /// Has replayd skip the approval it asks the console user for at
+        /// each capture whose binary path it cannot resolve, the capture of
+        /// the controller as root in the session of that user, whose
+        /// unanswered approvals stall every later capture: the managed
+        /// application access preference `MANAGED_ACCESS` takes `BYPASS_KEY`
+        /// true through `PLUTIL` when it holds that key apart from true, and
+        /// `PKILL` ends replayd and the notification center, which read it at
+        /// their start, so launchd starts them again on demand.
+        async fn bypass() -> Result<()> {
+            let held = fs::read(&PathBuf::try_from(MANAGED_ACCESS)?).await;
+            if held.as_deref().is_ok_and(bypassed) {
+                return Ok(());
+            }
+            if held.is_err() {
+                mkdir(&PathBuf::try_from(MANAGED)?, MANAGED_MODE, true).await?;
+                if tool(PLUTIL, &MANAGED_CREATE).await? != 0 {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+            }
+            if tool(PLUTIL, &BYPASS).await? != 0 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            match tool(PKILL, &REREAD).await? {
+                0 | UNMATCHED => Ok(()),
+                _ => Err(ErrorKind::InvalidData.into()),
+            }
+        }
+
+        /// Whether the XML form `held` of `MANAGED_ACCESS` holds `BYPASS_KEY`
+        /// true.
+        fn bypassed(held: &[u8]) -> bool {
+            let key = BYPASS_KEY.as_bytes();
+            let at = held.windows(key.len()).position(|name| name == key);
+            at.and_then(|at| held.get(at + key.len()..))
+                .and_then(|rest| rest.strip_prefix(KEY_END))
+                .is_some_and(|rest| rest.trim_ascii_start().starts_with(TRUE))
+        }
+
+        /// Runs `program` with `arguments` through the eDMA process start of
+        /// wasm-direct-core, its standard streams closed, and answers its
+        /// status; a run past `PREFERENCE_WAIT` ends first.
+        async fn tool(program: &str, arguments: &[&str]) -> Result<i32> {
+            let id =
+                process::spawn(program, arguments, WORKING, CLOSED, CLOSED);
+            let id = id.await?;
+            let waited = process::wait(id, PREFERENCE_WAIT).await;
+            if waited.is_err() {
+                process::terminate(id).await?;
+            }
+            process::release(id).await?;
+            waited
         }
 
         // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"

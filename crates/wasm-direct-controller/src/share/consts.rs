@@ -15,10 +15,17 @@ pub(super) const GO: &str = "go.mobilex.kr";
 /// The switch of the subsystem, `--share`.
 pub(super) const ID: &str = "share";
 
+/// The origin of the console, the head of every destination of an anonymous
+/// link.
+pub(super) const CONSOLE: &str = "https://console.mobilex.kr/";
+
 /// The destination of the anonymous link of a provider: the console page,
 /// with the key of the link in place of `{key}` (the key reference of the
 /// link service).
 pub(super) const INVITE: &str = "https://console.mobilex.kr/?invite={key}";
+
+/// The key reference of the link service in a destination.
+pub(super) const KEY: &str = "{key}";
 
 /// The media type of a link and of its answer (RFC 8259 clause 11).
 pub(super) const JSON: &str = "application/json";

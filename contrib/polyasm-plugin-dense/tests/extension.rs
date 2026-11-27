@@ -189,6 +189,101 @@ fn test_fold() {
     }
 }
 
+/// The sums of a rank-four hypercube of edge `edge` at `x`, read with its
+/// axes reversed, at the width `WIDTH` into one element of `encoding`: on the
+/// whole road (every axis folded) and on the element road (the same view
+/// under an outer axis of one left unfolded).
+fn wholes<const WIDTH: Width, T: Copy + Default>(
+    x: &[T],
+    encoding: Code,
+    edge: usize,
+) -> [T; 2] {
+    let step = isize::try_from(edge).unwrap_or(1);
+    let strides = [1, step, step * step, step * step * step];
+    let at = x.as_ptr().expose_provenance();
+    let mut ys = [T::default(); 2];
+    let out = ys.as_mut_ptr().expose_provenance();
+    let whole = operand(at, encoding, &[edge; 4], &strides);
+    let outer = [0, strides[0], strides[1], strides[2], strides[3]];
+    let element = operand(at, encoding, &[1, edge, edge, edge, edge], &outer);
+    let to = operand(out, encoding, &[1; 4], &[0; 4]);
+    let beside = operand(out + size_of::<T>(), encoding, &[1; 5], &[0; 5]);
+    assert_eq!(
+        Folds::<{ Fold::Sum }, WIDTH>::fold(to, whole, 0b1111),
+        Status::Done
+    );
+    assert_eq!(
+        Folds::<{ Fold::Sum }, WIDTH>::fold(beside, element, 0b1_1110),
+        Status::Done
+    );
+    ys
+}
+
+/// The sum of every element of a hypercube read with its axes reversed, over
+/// binary32 and 32-bit words at the single width and binary64 and 64-bit
+/// words at the double width, from full-range bits and from bits of sizes
+/// whose sums stay finite: the whole road and the element road answer the
+/// same bits, a not-a-number for a not-a-number.
+#[test]
+fn test_fold_whole() {
+    // Bits from one linear congruence: subnormals, zeros of both signs,
+    // infinities and not-a-numbers among the full range.
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut bits = |count: usize| -> Vec<u64> {
+        (0..count)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                seed
+            })
+            .collect()
+    };
+    for edge in [1_usize, 2, 3, 7, 11] {
+        for bounded in [false, true] {
+            let words = bits(edge.pow(4));
+            let doubles: Vec<u64> = words
+                .iter()
+                .map(|&word| match bounded {
+                    true => {
+                        (word & 1 << 63)
+                            | ((word & !(1 << 63)) % 0x4330_0000_0000_0000)
+                    }
+                    false => word,
+                })
+                .collect();
+            let singles: Vec<u32> = words
+                .iter()
+                .map(|&word| {
+                    let raw = u32::try_from(word >> 32).unwrap_or(0);
+                    match bounded {
+                        true => {
+                            (raw & 1 << 31) | ((raw & !(1 << 31)) % 0x4b00_0000)
+                        }
+                        false => raw,
+                    }
+                })
+                .collect();
+            for encoding in [Code::F32, Code::I32] {
+                let [whole, element] =
+                    wholes::<{ Width::Single }, u32>(&singles, encoding, edge);
+                let missing = matches!(encoding, Code::F32)
+                    && f32::from_bits(whole).is_nan()
+                    && f32::from_bits(element).is_nan();
+                assert!(missing || whole == element, "{edge} {bounded}");
+            }
+            for encoding in [Code::F64, Code::I64] {
+                let [whole, element] =
+                    wholes::<{ Width::Double }, u64>(&doubles, encoding, edge);
+                let missing = matches!(encoding, Code::F64)
+                    && f64::from_bits(whole).is_nan()
+                    && f64::from_bits(element).is_nan();
+                assert!(missing || whole == element, "{edge} {bounded}");
+            }
+        }
+    }
+}
+
 /// The unary functions of the decoder layers (the activation, the
 /// normalization and the rotary embedding) over BF16 and binary32 rows on
 /// the row road (rows of `y` one after the other) and on the element road

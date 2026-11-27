@@ -138,6 +138,10 @@ pub(super) const KIND: &str = "account";
 /// seconds: one day.
 pub(super) const LIFE: u64 = 86_400;
 
+/// The route of the other accounts the controller stands registered to on
+/// the local HTTP owner.
+pub(super) const LINKS: &str = "^/v1/account/links$";
+
 /// The direct invitation link of an account without its token: the local
 /// controller of the machine that opens it, `http://127.0.0.1:17832`.
 pub(super) const LINK: &str = "http://127.0.0.1:17832/v1/account/invite/";

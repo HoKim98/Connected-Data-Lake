@@ -3,6 +3,7 @@
 use core::{
     net::Ipv4Addr,
     ops::{Range, RangeInclusive},
+    time::Duration,
 };
 
 /// The bytes of a `sockaddr_in` of the platform (RFC 3493 clause 3.4).
@@ -13,6 +14,18 @@ pub(super) const ADDRESS_LENGTH: u32 = 16;
 
 /// The answers the pipe of one request holds: its one answer.
 pub(super) const ANSWER: i32 = 1;
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The wait between two binds of the endpoint while `PORT` and `SPARE` both
+/// stand held, by the controller before this one and by a controller that
+/// starts beside this one, as the two starts of one install of the macOS
+/// package do; the one that hands the stop first frees its port.
+pub(super) const BUSY: Duration = Duration::from_millis(250);
+
+/// The binds of the endpoint at most while `PORT` and `SPARE` both stand
+/// held: 30 s of `BUSY`.
+pub(super) const BUSY_BINDS: u32 = 120;
 
 /// The header that names the media type of a body (RFC 9110 clause 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";

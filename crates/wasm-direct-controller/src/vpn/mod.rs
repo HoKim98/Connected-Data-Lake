@@ -45,12 +45,13 @@ use crate::{
 };
 
 use self::consts::{
-    ADDRESS, ADDRESS_LENGTH, ANSWER, CHECKSUM_AT, CONTENT_TYPE, CONTROL, DASH,
-    DESTINATION, DONTWAIT, END, ENV, FAMILY, FLAGS_AT, FORWARDED, GET, HEADS,
-    HEX, HOSTS, ID, JSON, KEEPALIVE, KEY, KEYS, LIST, LOW, MSS, MTU, MTUS,
-    NAME, NETWORK, NONCE, NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT,
-    POST, PREFIX, PROTOCOL, PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, ROUTE,
-    SEGMENT, SENDER, SOURCE, SPARE, STATE, SYN, TCP, VERSION, WORD,
+    ADDRESS, ADDRESS_LENGTH, ANSWER, BUSY, BUSY_BINDS, CHECKSUM_AT,
+    CONTENT_TYPE, CONTROL, DASH, DESTINATION, DONTWAIT, END, ENV, FAMILY,
+    FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE, KEY,
+    KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP, OFFSET_AT,
+    PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL, PROTOCOL_AT,
+    PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SEGMENT, SENDER, SOURCE, SPARE,
+    STATE, SYN, TCP, VERSION, WORD,
 };
 
 cfg_select! {
@@ -360,7 +361,8 @@ impl Vpn {
     /// this machine, the endpoint and the pipes of the accounts and of the
     /// owner when the switch stands in `switches`, else answers `None`; the
     /// endpoint stands at `SPARE` while another socket, the endpoint of the
-    /// controller before this one, holds `PORT`; a
+    /// controller before this one, holds `PORT`, and `bind` waits while both
+    /// stand held; a
     /// fault of the address, the endpoint or a pipe closes what stands and
     /// answers that fault; a fault of the serve hands one line to the log
     /// owner through `log`. The options of the operator stand in `options`,
@@ -380,15 +382,7 @@ impl Vpn {
         let tun = Tun::open(NAME).await?;
         let opened = async {
             tun.address(address, PREFIX).await?;
-            let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT));
-            let (endpoint, port) = match socket::bind_udp(any).await {
-                Ok(endpoint) => (endpoint, PORT),
-                Err(error) if *error.kind() == ErrorKind::AddrInUse => {
-                    let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, SPARE));
-                    (socket::bind_udp(any).await?, SPARE)
-                }
-                Err(error) => return Err(error),
-            };
+            let (endpoint, port) = Self::bind().await?;
             cfg_select! {
                 windows => {
                     let mut on = 1;
@@ -434,6 +428,34 @@ impl Vpn {
                 tun,
             })),
             Err(error) => tun.close().await.and(Err(error)),
+        }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// Binds the endpoint at `PORT`, else at `SPARE` while another socket
+    /// holds `PORT`, and while both stand held binds again after `BUSY`, at
+    /// most `BUSY_BINDS` times, so a controller that starts beside another
+    /// successor of the same controller takes the port the first of them
+    /// frees at its handover; answers the endpoint and its port.
+    async fn bind() -> Result<(OwnedFd, u16)> {
+        let mut binds = u32::MIN;
+        loop {
+            for port in [PORT, SPARE] {
+                let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+                match socket::bind_udp(any).await {
+                    Ok(endpoint) => return Ok((endpoint, port)),
+                    Err(error) if *error.kind() != ErrorKind::AddrInUse => {
+                        return Err(error);
+                    }
+                    Err(error) if port == SPARE && binds >= BUSY_BINDS => {
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+            }
+            binds += 1;
+            time::sleep(BUSY).await?;
         }
     }
 
@@ -970,11 +992,13 @@ impl Vpn {
     // VPN 을 뚫어 사용하라고 했다."
     /// Takes the datagram `datagram` that came from `from` when it opens
     /// under the key of its pair in `peers`, and answers whether it opened:
-    /// the sender of the first opened datagram of a pair is the endpoint the
-    /// address translation in front of the peer opened (RFC 8445 clause
-    /// 7.3.1.3), an IPv4 packet from the address of its sender enters the
-    /// interface through one eDMA write, and any other packet is a control
-    /// packet of the pair.
+    /// the sender of each opened datagram of a pair is the endpoint the
+    /// address translation in front of the peer holds open (RFC 8445 clause
+    /// 7.3.1.3), so a peer that moves to another port, as the successor of a
+    /// handover does at 51821, takes the packets of its pair there at once,
+    /// an IPv4 packet from the address of its sender enters the interface
+    /// through one eDMA write, and any other packet is a control packet of
+    /// the pair.
     async fn take(
         &self,
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
@@ -988,7 +1012,7 @@ impl Vpn {
         if let (Some(pair), SocketAddr::V4(from)) =
             (peers.get_mut(&sender), from)
         {
-            pair.endpoint.get_or_insert(from);
+            pair.endpoint = Some(from);
         }
         if Self::at(packet, SOURCE) == Some(sender) {
             self.tun.send(packet).await?;

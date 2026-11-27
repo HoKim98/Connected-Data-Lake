@@ -4,7 +4,9 @@
 
 #[cfg(feature = "alloc")]
 use ::core::mem;
-use ::core::{array, cell::Cell, mem::transmute, ptr, slice, str::FromStr};
+use ::core::{
+    array, cell::Cell, mem::transmute, ops::Add, ptr, slice, str::FromStr,
+};
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
 
@@ -8662,7 +8664,7 @@ const ATTENDED: usize = 16 * VECTOR;
 /// The most positions of the weights the row road of [`__attend_values`]
 /// takes; past them the product of the composition runs faster.
 #[cfg(feature = "alloc")]
-const ATTEND_POSITIONS: usize = 512;
+const ATTEND_POSITIONS: usize = 128;
 
 /// The row road of [`__attend_values`] where `weights` `[1, heads..,
 /// positions, keys]` holds binary32 or BF16 rows of stride one of at most
@@ -10920,8 +10922,10 @@ fn cache_pair(
         [keys.strides[axis], key.strides[axis]].map(|stride| stride * step);
     let mut outer = [0_usize; RANK];
     loop {
-        let [to, at] =
-            [keys, key].map(|view| view.offset(&outer[..rank]) * step);
+        // Two offsets in the loop of the caller, no closure out of line, the
+        // whole index (its axes past the rank zero, as `offset` takes them).
+        let to = keys.offset(&outer) * step;
+        let at = key.offset(&outer) * step;
         for row in 0..count {
             let place = place(row);
             let [from, to] = [at + row as isize * from, to + place * into];
@@ -11900,8 +11904,10 @@ unsafe fn map_unary_body<const OP: Unary, const WIDTH: Width>(
 /// extent one, and answers its status word: the sum, the mean, the sum of
 /// squares, the maximum, the minimum and their first places of binary32 or
 /// BF16 rows along their elements over the innermost axis alone on the row
-/// road ([`folded`]), every other fold on the element road ([`reduce_body`]),
-/// each sum in the order and precision both roads keep.
+/// road ([`folded`]), the sum of every element of binary32 or 32-bit words at
+/// the single width and of binary64 or 64-bit words at the double width on
+/// the whole road ([`summed`]), every other fold on the element road
+/// ([`reduce_body`]), each sum in the order and precision the roads keep.
 #[cfg(not(bootstrap))]
 #[inline(always)]
 fn fold_entry<const OP: Fold, const WIDTH: Width>(
@@ -11928,9 +11934,18 @@ fn fold_entry<const OP: Fold, const WIDTH: Width>(
                 | Fold::ArgMax
                 | Fold::ArgMin
         );
-    let road: Option<Folded> = match (served, x.encoding) {
-        (true, Code::F32) => Some(folded::<OP, Single>),
-        (true, Code::Bf16) => Some(folded::<OP, Brain>),
+    let whole = matches!(OP, Fold::Sum)
+        && x.rank > 0
+        && x.rank == y.rank
+        && axes == (1 << x.rank) - 1
+        && (0..x.rank).all(|axis| x.extents[axis] > 0 && y.extents[axis] == 1);
+    let road: Option<Folded> = match (served, whole, WIDTH, x.encoding) {
+        (true, _, _, Code::F32) => Some(folded::<OP, Single>),
+        (true, _, _, Code::Bf16) => Some(folded::<OP, Brain>),
+        (_, true, Width::Single, Code::F32) => Some(summed::<f32>),
+        (_, true, Width::Single, Code::I32) => Some(summed::<i32>),
+        (_, true, Width::Double, Code::F64) => Some(summed::<f64>),
+        (_, true, Width::Double, Code::I64) => Some(summed::<i64>),
         _ => None,
     };
     // SAFETY: every operand names memory its caller holds for its role.
@@ -11944,6 +11959,120 @@ fn fold_entry<const OP: Fold, const WIDTH: Width>(
 
 /// One road of the rows of a fold.
 type Folded = unsafe fn(&Operand, &Operand) -> Status;
+
+/// One element type of the whole road of [`__fold`]: each element read as
+/// [`decode`] reads it and rounded as [`rounded`] rounds it at the width of
+/// its sum, which keeps each step of the sum in that width.
+trait Summand {
+    /// The width each element and each step of the sum rounds to.
+    type Sum: Copy + Add<Output = Self::Sum>;
+
+    /// The sum of no element.
+    const ZERO: Self::Sum;
+
+    /// Reads the element at `offset` in the width of the sum.
+    unsafe fn term(base: *const u8, offset: isize) -> Self::Sum;
+
+    /// The sum as the value [`encode`] writes.
+    fn wide(sum: Self::Sum) -> f64;
+}
+
+impl Summand for f32 {
+    type Sum = f32;
+
+    const ZERO: f32 = 0.0;
+
+    #[inline(always)]
+    unsafe fn term(base: *const u8, offset: isize) -> f32 {
+        // SAFETY: the caller holds the element.
+        f32::from_le_bytes(unsafe { bytes::<4>(base, offset * 4) })
+    }
+
+    #[inline(always)]
+    fn wide(sum: f32) -> f64 {
+        f64::from(sum)
+    }
+}
+
+impl Summand for i32 {
+    type Sum = f32;
+
+    const ZERO: f32 = 0.0;
+
+    #[inline(always)]
+    unsafe fn term(base: *const u8, offset: isize) -> f32 {
+        // SAFETY: the caller holds the element.
+        i32::from_le_bytes(unsafe { bytes::<4>(base, offset * 4) }) as f32
+    }
+
+    #[inline(always)]
+    fn wide(sum: f32) -> f64 {
+        f64::from(sum)
+    }
+}
+
+impl Summand for f64 {
+    type Sum = f64;
+
+    const ZERO: f64 = 0.0;
+
+    #[inline(always)]
+    unsafe fn term(base: *const u8, offset: isize) -> f64 {
+        // SAFETY: the caller holds the element.
+        f64::from_le_bytes(unsafe { bytes::<8>(base, offset * 8) })
+    }
+
+    #[inline(always)]
+    fn wide(sum: f64) -> f64 {
+        sum
+    }
+}
+
+impl Summand for i64 {
+    type Sum = f64;
+
+    const ZERO: f64 = 0.0;
+
+    #[inline(always)]
+    unsafe fn term(base: *const u8, offset: isize) -> f64 {
+        // SAFETY: the caller holds the element.
+        i64::from_le_bytes(unsafe { bytes::<8>(base, offset * 8) }) as f64
+    }
+
+    #[inline(always)]
+    fn wide(sum: f64) -> f64 {
+        sum
+    }
+}
+
+/// The whole road of [`__fold`]: the sum of every element of `x` in
+/// row-major order from zero, each element and each step rounded to the
+/// width of the sum of `X`, one loop a row of the innermost axis, the bits
+/// [`reduce_body`] writes.
+#[inline(always)]
+unsafe fn summed<X: Summand>(x: &Operand, y: &Operand) -> Status {
+    let last = x.rank - 1;
+    let width = x.extents[last];
+    let step = x.strides[last];
+    let base = x.base();
+    let mut index = [0_usize; RANK];
+    let mut sum = X::ZERO;
+    loop {
+        let first = x.offset(&index[..x.rank]);
+        for i in 0..width {
+            // SAFETY: the caller holds every element of X.
+            sum = sum + unsafe { X::term(base, first + i as isize * step) };
+        }
+        if !advance(&mut index[..last], &x.extents[..last]) {
+            break;
+        }
+    }
+    // SAFETY: the caller holds Y for writing.
+    match unsafe { encode(y, 0, X::wide(sum)) } {
+        true => Status::Done,
+        false => Status::Unanswered,
+    }
+}
 
 /// The row road of [`__fold`]: each row of `x` one loop over its elements
 /// read as binary32, each sum rounded to binary32 at each step in ascending

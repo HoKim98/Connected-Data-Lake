@@ -38,9 +38,9 @@ use self::consts::{
     AGENT, ANSWER, AUTHORIZATION, BEARER, BODY, BROWSER, CONSENT, CONTENT_TYPE,
     DEST, DISCOVERY, DOCUMENT, EMAIL, ENTITIES, ENV, FRAMES, GATE, GET, GO,
     HOST, HTML, HTTPS, ID, INVITE, INVITED, JOIN, JOINED, JOINED_PAGE, JSON,
-    KEY, KIND, LIFE, LINK, LOCAL, MINT, MINT_BYTES, MINTED, MOZILLA, NAME,
-    ORIGIN, PAGE, POLICY, PORT, POST, PROVIDERS, QUEUE, REALM, RELAY, REMOTE,
-    ROUTE, SAME_ORIGIN, SCHEME, SHELL, SITE, SUBJECT, TEXT, USERNAME,
+    KEY, KIND, LIFE, LINK, LINKS, LOCAL, MINT, MINT_BYTES, MINTED, MOZILLA,
+    NAME, ORIGIN, PAGE, POLICY, PORT, POST, PROVIDERS, QUEUE, REALM, RELAY,
+    REMOTE, ROUTE, SAME_ORIGIN, SCHEME, SHELL, SITE, SUBJECT, TEXT, USERNAME,
 };
 
 /// A change a request makes to the settings file.
@@ -154,7 +154,9 @@ struct Token {
 /// answers the account the controller stands registered to and `POST` with
 /// the account of a sign-in and its access token in JSON registers it in the
 /// settings file once the userinfo endpoint of its issuer answers its
-/// subject under that token, and
+/// subject under that token, and keeps the account it replaces among the
+/// other accounts of the controller, which `/v1/account/links` answers to
+/// `GET`, and
 /// from `/v1/account/providers`, where `GET` answers the third-party account
 /// management systems the operator registered and `POST` with one OpenID
 /// Connect provider in JSON registers it in the place of the one of the same
@@ -215,7 +217,8 @@ impl Account {
     // 그 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다. 이때, CLI 환경에서
     // curl 등으로 링크를 들어가도 즉시 계정 등록되도록 한다."
     /// Registers the account at `/v1/account`, its direct invitation link at
-    /// `/v1/account/invite`, its mint at `/v1/account/mint/<mint>` and each
+    /// `/v1/account/invite`, the other accounts at `/v1/account/links`, its
+    /// mint at `/v1/account/mint/<mint>` and each
     /// such link at `/v1/account/invite/<token>`, and the third-party account
     /// management systems at `/v1/account/providers` of the local HTTP
     /// owner, each request handed to this owner through a detached sending
@@ -227,6 +230,9 @@ impl Account {
         });
         http.register(INVITE, move || {
             Some(move |handle| Self::link(handle, queue))
+        });
+        http.register(LINKS, move || {
+            Some(move |handle| Self::linked(handle, queue))
         });
         http.register(MINT, move || {
             Some(move |handle| Self::minted(handle, queue))
@@ -282,8 +288,10 @@ impl Account {
     /// the key of an account that lacks one, which then leaves for the
     /// follower, and its mint beside it, so every link of the mint carries an
     /// account with its key; a fault
-    /// answers its error, and settings beyond the 4 KiB of the file leave the
-    /// file as it stands.
+    /// answers its error; an account under another issuer or subject keeps
+    /// the one it replaces among the other accounts, the oldest of which
+    /// leave while the settings exceed the 4 KiB of the file, and settings
+    /// beyond those 4 KiB without them leave the file as it stands.
     async fn settle(&self, change: Option<Change>) -> Result<Settings> {
         let mut settings = Settings::load(&self.path).await?;
         let Some(change) = change else {
@@ -299,6 +307,16 @@ impl Account {
                 let follows = follows.then(|| account.clone());
                 if follows.is_some() {
                     settings.mint = None;
+                }
+                // 교시: "두 관계는 다대다 관계이자 독립이다."
+                let same = |user: &User| {
+                    user.issuer == account.issuer && user.sub == account.sub
+                };
+                settings.links.retain(|link| !same(link));
+                if let Some(stood) = settings.account.take()
+                    && !same(&stood)
+                {
+                    settings.links.push(stood);
                 }
                 settings.account = Some(account);
                 follows
@@ -330,7 +348,16 @@ impl Account {
                 None
             }
         };
-        settings.save(&self.path).await?;
+        // 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
+        let mut saved = settings.save(&self.path).await;
+        while let Err(error) = &saved
+            && *error.kind() == ErrorKind::FileTooLarge
+            && !settings.links.is_empty()
+        {
+            settings.links.remove(0);
+            saved = settings.save(&self.path).await;
+        }
+        saved?;
         if let (Some(follower), Some(account)) = (&self.follower, follows) {
             follower.send(account).await?;
         }
@@ -363,7 +390,8 @@ impl Account {
     /// the access token beside them, and every other request reads it; a
     /// body without the token answers 400 and a token of another subject or
     /// of no sign-in answers 403, each with the settings unchanged. The
-    /// account takes the key the settings hold for it, else 32 new random
+    /// account takes the key the settings hold for it as the account or as
+    /// one of the other accounts, else 32 new random
     /// bytes of the machine, so the access token of the sign-in and the key
     /// stay on the machine; a key of the body counts for zero.
     async fn sign(
@@ -379,8 +407,13 @@ impl Account {
                     let token: Token =
                         body.as_slice().parse_json_bytes().await?;
                     Self::verify(&account, &token.access_token).await?;
-                    let stood = Self::ask(queue, None).await?.account;
-                    let stood = stood.filter(|stood| {
+                    let Settings {
+                        account: stood,
+                        links,
+                        ..
+                    } = Self::ask(queue, None).await?;
+                    let mut stood = stood.into_iter().chain(links);
+                    let stood = stood.find(|stood| {
                         stood.issuer == account.issuer
                             && stood.sub == account.sub
                     });
@@ -477,6 +510,23 @@ impl Account {
                 _ => None,
             };
             link.to_json_bytes().await
+        };
+        Self::json(handle, body.await).await
+    }
+
+    // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."
+    /// Answers the request `handle` with the other accounts the controller
+    /// stands registered to in JSON, the oldest first, each without its key,
+    /// so the keys stay on the machine.
+    async fn linked(
+        handle: HttpHandle,
+        queue: TypedTx<Option<Request>, RawFd>,
+    ) -> Result<HttpResponse> {
+        let body = async {
+            let links = Self::ask(queue, None).await?.links;
+            let links =
+                links.into_iter().map(|link| User { key: None, ..link });
+            links.collect::<Vec<_>>().to_json_bytes().await
         };
         Self::json(handle, body.await).await
     }
@@ -723,7 +773,7 @@ impl Account {
     /// that names another issuer, an answer other than 200 and another
     /// subject answer `PermissionDenied`, and the token leaves only for the
     /// endpoint of a document of the same issuer.
-    async fn verify(account: &User, token: &str) -> Result<()> {
+    pub async fn verify(account: &User, token: &str) -> Result<()> {
         let trust = Trust::open().await?;
         let url = format!("{}{DISCOVERY}", account.issuer);
         let discovery: Discovery =
@@ -885,7 +935,7 @@ mod cases {
         Account, Change,
         consts::{
             AGENT, BROWSER, CONTENT_TYPE, DEST, FRAMES, ID, INVITE, INVITED,
-            LOCAL, ORIGIN, POLICY, PROVIDERS, ROUTE, SITE,
+            LINKS, LOCAL, ORIGIN, POLICY, PROVIDERS, ROUTE, SITE,
         },
     };
 
@@ -965,7 +1015,10 @@ mod cases {
     /// provider of the same issuer take its place and answers a provider
     /// without its issuer with 400; the account of the first sign-in leaves
     /// on the pipe of the follower, and the same account signed in again
-    /// stays; the case serves each connection to the end in place and ends
+    /// stays; a sign-in of another account follows and keeps the first among
+    /// the other accounts, `[]` before it, and the first signed in again
+    /// follows and keeps the other; the case serves each connection to the
+    /// end in place and ends
     /// the owner through its stop, so it ends with every work done.
     #[test]
     fn account_of_sign_ins() {
@@ -982,7 +1035,7 @@ mod cases {
         runtime.block_on(async {
             let none = Account::open(path.clone(), &off, None).await;
             assert!(none.unwrap().is_none());
-            let follower = pipe::pipe2(2).await.unwrap();
+            let follower = pipe::pipe2(3).await.unwrap();
             let follows = Some(follower.tx.detach());
             let account = Account::open(path.clone(), &on, follows).await;
             let account = account.unwrap().unwrap();
@@ -1006,8 +1059,13 @@ mod cases {
                 r#"{"client":"dashboard","#,
                 r#""issuer":"https://keycloak.example.com/realms/test"}"#,
             );
+            let other = concat!(
+                r#"{"iss":"https://keycloak.example.com/realms/test","#,
+                r#""name":"Dev","sub":"b"}"#,
+            );
             let (a, p) = ("/v1/account", "/v1/account/providers");
-            let requests: [(&str, Option<&[u8]>); 11] = [
+            let l = "/v1/account/links";
+            let requests: [(&str, Option<&[u8]>); 15] = [
                 (a, None),
                 (a, Some(claims.as_bytes())),
                 (a, None),
@@ -1018,6 +1076,10 @@ mod cases {
                 (p, Some(second.as_bytes())),
                 (p, Some(br#"{"client":"a"}"#)),
                 (a, None),
+                (a, Some(claims.as_bytes())),
+                (l, None),
+                (a, Some(other.as_bytes())),
+                (l, None),
                 (a, Some(claims.as_bytes())),
             ];
             let router = StaticHttpRouter::<&str>::default();
@@ -1037,6 +1099,10 @@ mod cases {
                     let pick = |settings: Settings| settings.providers;
                     Account::send(handle, queue, Change::Provider, pick)
                 })
+            });
+            let route = HttpRoutePattern::from_static(LINKS);
+            server.register(LINKS, route, move || {
+                Some(move |handle| Account::linked(handle, queue))
             });
             let server = async move {
                 for _ in requests {
@@ -1060,7 +1126,11 @@ mod cases {
             builtins::fs::unlink(&path).await.unwrap();
             root.rx.close().await.unwrap();
             root.tx.close().await.unwrap();
-            let followed = follower.rx.next().await.unwrap();
+            let mut followed = Vec::new();
+            for _ in 0..3 {
+                let user = follower.rx.next().await.unwrap();
+                followed.push(user.sub);
+            }
             follower.tx.close().await.unwrap();
             let after = follower.rx.next().await;
             follower.rx.close().await.unwrap();
@@ -1070,30 +1140,40 @@ mod cases {
                 r#""issuer":"https://keycloak.example.com/realms/test","#,
                 r#""name":"Ho Kim","sub":"a","username":null}"#,
             );
+            let linked = concat!(
+                r#"{"email":null,"#,
+                r#""issuer":"https://keycloak.example.com/realms/test","#,
+                r#""name":"Dev","sub":"b","username":null}"#,
+            );
             let answers = answers.unwrap();
             let statuses = answers.iter().map(|answer| answer.0);
             let statuses: Vec<_> = statuses.collect();
-            let ok = [200, 200, 200, 400, 413, 200, 200, 200, 400, 200, 200];
+            let ok = [
+                200, 200, 200, 400, 413, 200, 200, 200, 400, 200, 200, 200,
+                200, 200, 200,
+            ];
             assert_eq!(statuses, ok);
             assert_eq!(answers[0].1, b"null");
-            for answer in [1, 2, 9, 10] {
+            for answer in [1, 2, 9, 10, 14] {
                 assert_eq!(answers[answer].1, registered.as_bytes());
             }
             // The first sign-in follows; the second of the same account
-            // stays.
-            let followed = (followed.issuer.as_str(), followed.sub.as_str());
-            let issuer = "https://keycloak.example.com/realms/test";
-            assert_eq!(followed, (issuer, "a"));
+            // stays; another account follows and keeps the first among the
+            // other accounts, and the first again follows and keeps it.
+            assert_eq!(followed, ["a", "b", "a"]);
             assert!(after.is_err());
             assert_eq!(answers[5].1, b"[]");
             assert_eq!(answers[6].1, format!("[{first}]").as_bytes());
             assert_eq!(answers[7].1, format!("[{second}]").as_bytes());
+            assert_eq!(answers[11].1, b"[]");
+            assert_eq!(answers[12].1, linked.as_bytes());
+            assert_eq!(answers[13].1, format!("[{registered}]").as_bytes());
             let file = format!(
                 concat!(
-                    r#"{{"account":{},"logFiles":3,"#,
+                    r#"{{"account":{},"links":[{}],"logFiles":3,"#,
                     r#""providers":[{}]}}"#,
                 ),
-                registered, second,
+                registered, linked, second,
             );
             assert_eq!(saved.unwrap(), file.as_bytes());
         })

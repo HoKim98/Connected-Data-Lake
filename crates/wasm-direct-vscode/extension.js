@@ -38,6 +38,11 @@ const QUESTION =
 // the dashboard of the console waits.
 const RETRY = 1000;
 
+// The readings after RETRY that the status bar item takes once a held
+// reading fails, the controller standing restarted within them at the
+// handover of an update, before it asks for the install.
+const RETRIES = 30;
+
 // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트 수
 // 등 수량을 아주 간단히 보여주고, 클릭한 경우 vscode extension 전용
 // 대시보드로 안내, 여기서 대시보드는 콘솔의 것과 그대로 연동)"
@@ -84,9 +89,17 @@ exports.activate = (context) => {
   // Each reading after the first names the generation its counts stand on,
   // and the controller answers it once its workspace changes, so a count
   // that moves shows at once; a reading that fails takes the item off the
-  // status bar and holds none, and the next focus of the window reads again.
+  // status bar: a held reading that fails, as at the handover of an update,
+  // reads at once after RETRY up to RETRIES times, as the dashboard reads
+  // again, so the controller that stands restarted brings the item back, and
+  // the install question comes only once they all fail; a first reading
+  // that fails asks at once and holds none, and the next focus of the window
+  // reads again.
   let status = null;
+  let again = null;
+  let tries = 0;
   const end = () => {
+    clearTimeout(again);
     const reading = status;
     status = null;
     reading?.kill();
@@ -99,8 +112,15 @@ exports.activate = (context) => {
       status = null;
       if (error) {
         item.hide();
+        if (generation !== undefined || (tries > 0 && tries < RETRIES)) {
+          tries += 1;
+          again = setTimeout(show, RETRY);
+          return;
+        }
+        tries = 0;
         return asked || ask();
       }
+      tries = 0;
       const line = text.indexOf('\n');
       item.text = text.slice(line + 1);
       item.show();

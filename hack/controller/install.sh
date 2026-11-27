@@ -179,7 +179,7 @@ as_root() {
     if [ "$(id -u)" = 0 ]; then
         "$@"
     elif command -v sudo >/dev/null 2>&1; then
-        sudo "$@"
+        sudo ${SUDO_ASKPASS:+-A} "$@"
     elif command -v doas >/dev/null 2>&1; then
         doas "$@"
     else
@@ -213,6 +213,21 @@ case "$CDL_FORMAT" in
         as_root apk add --allow-untrusted "$CDL_PACKAGE"
         ;;
     cask)
+        # 교시: "의사를 확인한 경우에 강제 설치하며" A run without a terminal,
+        # as the install command of VS Code starts it, has sudo ask the
+        # password of an administrator through a dialog of macOS, the consent
+        # UAC asks on Windows; Homebrew passes -A to sudo once SUDO_ASKPASS
+        # names the program that asks.
+        if [ -z "${SUDO_ASKPASS:-}" ] && ! sudo -n true 2>/dev/null \
+            && ! (: < /dev/tty) 2>/dev/null; then
+            SUDO_ASKPASS=$CDL_WORKDIR/askpass
+            cat > "$SUDO_ASKPASS" <<'EOF'
+#!/bin/sh
+exec /usr/bin/osascript -e 'text returned of (display dialog "Data Pond would like to install its controller on this Mac. Enter the password of an administrator to allow this." default answer "" with hidden answer with title "Data Pond" with icon caution buttons {"Cancel", "OK"} default button "OK")'
+EOF
+            chmod 700 "$SUDO_ASKPASS"
+            export SUDO_ASKPASS
+        fi
         # The official native package installs Homebrew for Intel and Apple Silicon.
         if ! command -v brew >/dev/null 2>&1; then
             CDL_HOMEBREW_PACKAGE=$CDL_WORKDIR/Homebrew.pkg

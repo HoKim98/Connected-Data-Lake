@@ -108,11 +108,15 @@ pub(crate) fn write(
             || writer.spelled::<vector::Name>(k, each, VECTOR).is_some()
     });
     writer.sets = sets.collect();
+    // The records whose bodies the module writes: those it defines and the
+    // internal copies of the sets every caller holds.
+    let mut written = vec![false; program.records.len()];
     for (k, record) in program.records.iter().enumerate() {
         let parameters = record.parameters.iter().map(|each| each.ty);
         let parameters = parameters.map(self::passed).collect::<Vec<_>>();
         let results = self::answers(&record.results);
         let copied = writer.sets[k] || writer.math(k, record);
+        written[k] = copied || native.defines.get(k) == Some(&true);
         out += &match native.defines.get(k) {
             Some(&true) => writer.record(k, record)? + &writer.entry(k, record),
             _ if copied => {
@@ -133,7 +137,7 @@ pub(crate) fn write(
     let count = program.records.len();
     let defined = (0..).zip(&program.records);
     let calls = defined
-        .filter(|&(k, _)| native.defines.get(k) == Some(&true))
+        .filter(|&(k, _)| written[k])
         .flat_map(|(_, each)| &each.body);
     let mut indirect =
         calls.filter(|each| matches!(each, Instruction::CallIndirect { .. }));
@@ -774,7 +778,7 @@ impl Writer<'_> {
             return self.rounded_bits_of(v, n);
         }
         let float = format!("<{n} x float>");
-        let mut halves = Vec::new();
+        let mut parts = Vec::new();
         let mut odd = Vec::new();
         for run in 0..n / 16 {
             let places = (16 * run..16 * run + 16)
@@ -785,29 +789,37 @@ impl Writer<'_> {
                 "shufflevector {float} {v}, {float} poison, <16 x i32> \
                  <{places}>"
             ));
-            let half = self.temp(&format!(
-                "call <16 x bfloat> @llvm.x86.avx512bf16.cvtneps2bf16.512(<16 \
-                 x float> {part})"
-            ));
-            halves.push(
-                self.temp(&format!(
-                    "bitcast <16 x bfloat> {half} to <16 x i16>"
-                )),
-            );
             // The classes QNaN, SNaN and subnormal of the lanes.
             let class = self.temp(&format!(
                 "call <16 x i1> @llvm.x86.avx512.fpclass.ps.512(<16 x float> \
                  {part}, i32 161)"
             ));
             odd.push(self.temp(&format!("bitcast <16 x i1> {class} to i16")));
+            parts.push(part);
         }
+        // Each two runs in one conversion of two vectors, the first run in
+        // the low half.
+        let mut halves: Vec<_> = parts
+            .chunks(2)
+            .map(|pair| {
+                let half = self.temp(&format!(
+                    "call <32 x bfloat> \
+                     @llvm.x86.avx512bf16.cvtne2ps2bf16.512(<16 x float> {}, \
+                     <16 x float> {})",
+                    pair[1], pair[0]
+                ));
+                self.temp(&format!(
+                    "bitcast <32 x bfloat> {half} to <32 x i16>"
+                ))
+            })
+            .collect();
         let mut any = odd[0].clone();
         for bits in &odd[1..] {
             any = self.temp(&format!("or i16 {any}, {bits}"));
         }
         let any = self.temp(&format!("icmp ne i16 {any}, 0"));
         // The runs joined in pairs up to the `n` lanes.
-        let mut lanes = 16;
+        let mut lanes = 32;
         while halves.len() > 1 {
             let places = (0..2 * lanes)
                 .map(|k| format!("i32 {k}"))
@@ -841,6 +853,101 @@ impl Writer<'_> {
         self.open = true;
         self.temp(&format!(
             "phi <{n} x i16> [ {quick}, %b{near} ], [ {slow}, %b{far} ]"
+        ))
+    }
+
+    /// Answers each of the `n` binary32 lanes of `v`, a multiple of sixteen,
+    /// rounded to BFloat16 and back in binary32, the BFloat16 bits of
+    /// [`Writer::brains`] in the high half of each lane: on a processor of
+    /// the BF16 conversion each run of sixteen widened from its own
+    /// conversion where no lane of the `n` holds NaN or a subnormal value,
+    /// those through the bits of [`Writer::rounded_bits_of`].
+    fn wides(&mut self, v: &str, n: usize) -> String {
+        let (float, int) = (format!("<{n} x float>"), format!("<{n} x i32>"));
+        let features = TargetMachine::get_host_cpu_features();
+        let held = features.to_string_lossy();
+        if !held.split(',').any(|it| it == "+avx512bf16") {
+            let bits = self.rounded_bits_of(v, n);
+            let bits = self.temp(&format!("zext <{n} x i16> {bits} to {int}"));
+            let bits = self.temp(&format!("shl {int} {bits}, splat (i32 16)"));
+            return self.temp(&format!("bitcast {int} {bits} to {float}"));
+        }
+        let mut wide = Vec::new();
+        let mut odd = Vec::new();
+        for run in 0..n / 16 {
+            let places = (16 * run..16 * run + 16)
+                .map(|k| format!("i32 {k}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let part = self.temp(&format!(
+                "shufflevector {float} {v}, {float} poison, <16 x i32> \
+                 <{places}>"
+            ));
+            let half = self.temp(&format!(
+                "call <16 x bfloat> @llvm.x86.avx512bf16.cvtneps2bf16.512(<16 \
+                 x float> {part})"
+            ));
+            let half = self
+                .temp(&format!("bitcast <16 x bfloat> {half} to <16 x i16>"));
+            let half =
+                self.temp(&format!("zext <16 x i16> {half} to <16 x i32>"));
+            let half =
+                self.temp(&format!("shl <16 x i32> {half}, splat (i32 16)"));
+            wide.push(
+                self.temp(&format!(
+                    "bitcast <16 x i32> {half} to <16 x float>"
+                )),
+            );
+            // The classes QNaN, SNaN and subnormal of the lanes.
+            let class = self.temp(&format!(
+                "call <16 x i1> @llvm.x86.avx512.fpclass.ps.512(<16 x float> \
+                 {part}, i32 161)"
+            ));
+            odd.push(self.temp(&format!("bitcast <16 x i1> {class} to i16")));
+        }
+        let mut any = odd[0].clone();
+        for bits in &odd[1..] {
+            any = self.temp(&format!("or i16 {any}, {bits}"));
+        }
+        let any = self.temp(&format!("icmp ne i16 {any}, 0"));
+        // The runs joined in pairs up to the `n` lanes.
+        let mut lanes = 16;
+        while wide.len() > 1 {
+            let places = (0..2 * lanes)
+                .map(|k| format!("i32 {k}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let v = format!("<{lanes} x float>");
+            wide = wide
+                .chunks(2)
+                .map(|pair| {
+                    self.temp(&format!(
+                        "shufflevector {v} {}, {v} {}, <{} x i32> <{places}>",
+                        pair[0],
+                        pair[1],
+                        2 * lanes
+                    ))
+                })
+                .collect();
+            lanes *= 2;
+        }
+        let quick = wide[0].clone();
+        let [near, far, done] = [(); 3].map(|()| self.number());
+        self.end(&format!("br i1 {any}, label %b{far}, label %b{near}"));
+        self.text += &format!("b{near}:\n");
+        self.open = true;
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{far}:\n");
+        self.open = true;
+        let bits = self.rounded_bits_of(v, n);
+        let bits = self.temp(&format!("zext <{n} x i16> {bits} to {int}"));
+        let bits = self.temp(&format!("shl {int} {bits}, splat (i32 16)"));
+        let slow = self.temp(&format!("bitcast {int} {bits} to {float}"));
+        self.end(&format!("br label %b{done}"));
+        self.text += &format!("b{done}:\n");
+        self.open = true;
+        self.temp(&format!(
+            "phi {float} [ {quick}, %b{near} ], [ {slow}, %b{far} ]"
         ))
     }
 
@@ -1805,7 +1912,7 @@ impl Writer<'_> {
     /// the four slices hold, 64 lanes a step ([`Writer::steps`]), the last
     /// step masked to the elements left: one added to each exponential, the
     /// gate over it, its BFloat16 bits back in the high halves
-    /// ([`Writer::brains`]), times the up projection and narrowed into `y`,
+    /// ([`Writer::wides`]), times the up projection and narrowed into `y`,
     /// the bits its body answers, and answers whether `p` and `results` hold
     /// the words of the function.
     fn gated_raised(&mut self, p: &[Register], results: &[Type]) -> bool {
@@ -1827,7 +1934,7 @@ impl Writer<'_> {
         let y = self.inside(&y, &span, &bytes);
         let splat = |c: f32| format!("splat (float {})", self::single(c));
         self.steps(&n, &mut |w, at, mask| {
-            let (float, int) = ("<64 x float>", "<64 x i32>");
+            let float = "<64 x float>";
             let [value, ups] =
                 [&gate, &up].map(|from| w.widened64(from, at, mask));
             let lanes = w.loaded64(SINGLES, &raised, at, mask);
@@ -1838,10 +1945,7 @@ impl Writer<'_> {
             // value) ran 1.2 x slower here too, the road bound by its count
             // of vector operations, not by the divider.
             let quotient = w.operation("fdiv", v, &[value, below]);
-            let act = w.brains(&quotient, 64);
-            let act = w.temp(&format!("zext <64 x i16> {act} to {int}"));
-            let act = w.temp(&format!("shl {int} {act}, splat (i32 16)"));
-            let act = w.temp(&format!("bitcast {int} {act} to {float}"));
+            let act = w.wides(&quotient, 64);
             let out = w.operation("fmul", v, &[act, ups]);
             let halves = w.brains(&out, 64);
             w.stored64(HALVES, &halves, (&y, at), mask);

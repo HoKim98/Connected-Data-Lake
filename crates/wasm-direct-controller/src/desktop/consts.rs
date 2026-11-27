@@ -136,6 +136,15 @@ pub(super) const ROUTE: &str = "^/v1/desktop$";
 /// 65 s under TCG (DataPond-ARM, ground arm 720).
 pub(super) const SCAN: u32 = 90_000;
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The silence of the screen of another machine past which the view of a
+/// viewer through this controller ends: a capture sends its pictures without
+/// a pause once it runs, within about 40 s of its start, so a connection
+/// whose controller ended behind the network of the account, whose end never
+/// reaches this controller, ends here and the viewer connects again.
+pub(super) const SILENT: Duration = Duration::from_secs(90);
+
 /// The sink of a capture pipeline: the loopback listener of the owner, its
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
@@ -450,6 +459,21 @@ cfg_select! {
             (RIGHT_DOWN, RIGHT_UP, 1),
         ];
 
+        // 교시: "사용자는 컨트롤러를 설치하는 것으로, 해당 PC 의 모든 권한을
+        // 제공하는 것에 동의한 것이다."
+        /// The arguments of `PLUTIL` that set `BYPASS_KEY` true in
+        /// `MANAGED_ACCESS`.
+        pub(super) const BYPASS: [&str; 5] =
+            ["-replace", BYPASS_KEY, "-bool", "YES", MANAGED_ACCESS];
+
+        /// The key of the managed application access preference that has
+        /// replayd skip the approval it asks the console user for at a
+        /// capture.
+        pub(super) const BYPASS_KEY: &str = "forceBypassScreenCaptureAlert";
+
+        /// The end of the tag of a key in the XML form of a property list.
+        pub(super) const KEY_END: &[u8] = b"</key>";
+
         /// The virtual key code of macOS and the flag of a modifier for each
         /// key code of the Linux input subsystem that the console sends.
         pub(super) const KEYS: [(u8, u16, u64); 85] = [
@@ -540,6 +564,23 @@ cfg_select! {
             (127, 0x6E, 0),
         ];
 
+        /// The directory of the managed preferences of the machine.
+        pub(super) const MANAGED: &str = "/Library/Managed Preferences";
+
+        /// The managed application access preference of the machine, which
+        /// replayd reads at its start.
+        pub(super) const MANAGED_ACCESS: &str =
+            "/Library/Managed Preferences/com.apple.applicationaccess.plist";
+
+        /// The arguments of `PLUTIL` that create `MANAGED_ACCESS` in the XML
+        /// form.
+        pub(super) const MANAGED_CREATE: [&str; 3] =
+            ["-create", "xml1", MANAGED_ACCESS];
+
+        /// The mode of `MANAGED` when the controller makes it: replayd of
+        /// the console user reads through it.
+        pub(super) const MANAGED_MODE: u32 = 0o755;
+
         /// The move of the pointer and its button of Quartz with no button
         /// pressed and with the button 1, 2 or 3 of the X protocol pressed.
         pub(super) const MOVES: [(u32, u32); 4] = [
@@ -548,6 +589,28 @@ cfg_select! {
             (OTHER_DRAGGED, 2),
             (RIGHT_DRAGGED, 1),
         ];
+
+        /// The program that ends the processes that read `MANAGED_ACCESS`.
+        pub(super) const PKILL: &str = "/usr/bin/pkill";
+
+        /// The program that reads and writes property lists.
+        pub(super) const PLUTIL: &str = "/usr/bin/plutil";
+
+        /// The milliseconds of the eDMA process wait on `PLUTIL` and `PKILL`.
+        pub(super) const PREFERENCE_WAIT: u32 = 10_000;
+
+        /// The arguments of `PKILL` that end replayd and the notification
+        /// center that shows its approvals, by their whole names, with the
+        /// signal that no process catches (pkill(1), signal(7)), so launchd
+        /// starts them again on demand with `MANAGED_ACCESS` read.
+        pub(super) const REREAD: [&str; 3] =
+            ["-KILL", "-x", "replayd|UserNotificationCenter"];
+
+        /// The value true in the XML form of a property list.
+        pub(super) const TRUE: &[u8] = b"<true/>";
+
+        /// The status of `PKILL` that matched zero processes (pkill(1)).
+        pub(super) const UNMATCHED: i32 = 1;
     }
     windows => {
         use crate::os::windows::{

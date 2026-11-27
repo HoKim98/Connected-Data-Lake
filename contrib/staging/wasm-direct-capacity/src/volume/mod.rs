@@ -115,19 +115,25 @@ cfg_select! {
 
         use crate::os::linux::{fanotify_init, fanotify_mark, statfs};
 
+        use wasm_direct_host::host::Host;
+
         use self::consts::{
             AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, GROUP, HERE,
             IDENTITIES, MARK, MOUNTS, MOUNTS_CHANGED, NAMESPACE, NOTICE_FILES,
-            PAGE, RADIX, WORDS,
+            PAGE, RADIX, ROOT, ROOT_MARK, WORDS,
         };
 
         impl Volume {
             /// Answers the first mount of each device in
             /// `/proc/self/mounts` that carries an identity in
             /// `/dev/disk/by-uuid`, with the space statfs(2) answers for its
-            /// mount point.
+            /// mount point; a machine without `/dev/disk/by-uuid`, such as a
+            /// container without udev, answers its root alone, named after
+            /// the source of its mount, under the identity of the machine
+            /// that names its controller with `ROOT_MARK`, the same at each
+            /// start.
             async fn machine() -> Result<Vec<Self>> {
-                let mounts = Self::mounts().await?;
+                let mounts = Self::text(MOUNTS).await?;
                 let identities = Self::identities().await?;
                 let mut volumes = Vec::<Self>::new();
                 for line in mounts.lines() {
@@ -147,26 +153,46 @@ cfg_select! {
                     let point = ESCAPES.iter().fold(point, |point, escape| {
                         point.replace(escape.0, escape.1)
                     });
-                    let path = PathBuf::try_new(point.as_str())?;
-                    let mut status = [0_u64; WORDS];
-                    // SAFETY: `path` ends in NUL and `status` holds the 120
-                    // bytes of a `struct statfs`.
-                    let stated = unsafe {
-                        statfs(path.as_ptr(), status.as_mut_ptr().cast())
-                    };
-                    if stated != 0 {
-                        bail!(NotFound, "volume {point:?}, status {stated}");
-                    }
-                    let block = status[FRAGMENT];
-                    volumes.push(Self {
-                        available: status[AVAILABLE].saturating_mul(block),
-                        id,
-                        mount_point: point,
-                        name: String::from(name),
-                        total: status[BLOCKS].saturating_mul(block),
+                    volumes.push(Self::spaced(point, String::from(name), id)?);
+                }
+                // 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야
+                // 한다."
+                if identities.is_empty() {
+                    let id = Host::read().await?.id() ^ ROOT_MARK;
+                    let source = mounts.lines().find_map(|line| {
+                        let mut fields = line.split(FIELD);
+                        let source = fields.next()?;
+                        (fields.next()? == ROOT).then_some(source)
                     });
+                    let source = source.unwrap_or(ROOT);
+                    let name = source.strip_prefix(DEVICE).unwrap_or(source);
+                    let point = String::from(ROOT);
+                    volumes.push(Self::spaced(point, String::from(name), id)?);
                 }
                 Ok(volumes)
+            }
+
+            /// The volume `name` of the identity `id` at the mount point
+            /// `point`, with the space statfs(2) answers for that point.
+            fn spaced(point: String, name: String, id: u128) -> Result<Self> {
+                let path = PathBuf::try_new(point.as_str())?;
+                let mut status = [0_u64; WORDS];
+                // SAFETY: `path` ends in NUL and `status` holds the 120
+                // bytes of a `struct statfs`.
+                let stated = unsafe {
+                    statfs(path.as_ptr(), status.as_mut_ptr().cast())
+                };
+                if stated != 0 {
+                    bail!(NotFound, "volume {point:?}, status {stated}");
+                }
+                let block = status[FRAGMENT];
+                Ok(Self {
+                    available: status[AVAILABLE].saturating_mul(block),
+                    id,
+                    mount_point: point,
+                    name,
+                    total: status[BLOCKS].saturating_mul(block),
+                })
             }
 
             /// Takes the next change of the volumes from `notices`: a first
@@ -294,12 +320,13 @@ cfg_select! {
                 Ok(Some(id))
             }
 
-            /// Reads the whole of `/proc/self/mounts` through eDMA reads of
-            /// one page each up to the read that answers zero bytes, since
-            /// its statx size of zero leaves each read to its count.
-            async fn mounts() -> Result<String> {
+            /// Reads the whole of the file `path`, such as
+            /// `/proc/self/mounts`, through eDMA reads of one page each up to
+            /// the read that answers zero bytes, since the statx size of zero
+            /// of a file of procfs leaves each read to its count.
+            async fn text(path: &str) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(MOUNTS)?;
+                let path = PathBuf::try_new(path)?;
                 let file = File::open(&path, options).await?;
                 let mut text = Vec::new();
                 let mut offset = 0;

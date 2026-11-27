@@ -709,8 +709,9 @@ async fn controller(
                     let relayed = cfg_select! {
                         feature = "relay" => relay.map(|relay| {
                             let stop = relay.stop();
-                            let run =
-                                relay.run(settings.account, root.sender());
+                            let account = settings.account;
+                            let links = settings.links;
+                            let run = relay.run(account, links, root.sender());
                             (stop, spawn_local(run))
                         }),
                         _ => relay.map(|()| {
@@ -799,7 +800,8 @@ async fn controller(
                     // zero new connections; the drives of the mount owner
                     // end beside the end of the other owners, each closing
                     // its link through its own closing frame, and then the
-                    // second stop shuts down every connection still live,
+                    // second stop of the local HTTP owner shuts down every
+                    // connection still live,
                     // the one of a mount whose client keeps it against the
                     // closing frame among them, ahead of the end of the
                     // mount owner.
@@ -824,6 +826,19 @@ async fn controller(
                             let ended = ended.and(end(relayed).await);
                             let ended = ended.and(end(shared).await);
                             let ended = ended.and(end(updated).await);
+                            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속
+                            // 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                            // The second stop of the HTTP owner of the
+                            // network of the account shuts down each
+                            // connection of another controller while that
+                            // network stands, ahead of the end of the remote
+                            // desktop and the VPN owner, so the end of each
+                            // one reaches its controller, which connects to
+                            // the successor of this controller at once.
+                            let ended = match &peered {
+                                Some(stop) => ended.and(stop.send(None).await),
+                                None => ended,
+                            };
                             let ended = ended.and(end(shown).await);
                             let ended = ended.and(end(tunneled).await);
                             cfg_select! {
@@ -836,10 +851,6 @@ async fn controller(
                         let drives = OptionFuture::from(drives);
                         let (ended, drives) = join(ended, drives).await;
                         let ended = match &stop {
-                            Some(stop) => ended.and(stop.send(None).await),
-                            None => ended,
-                        };
-                        let ended = match &peered {
                             Some(stop) => ended.and(stop.send(None).await),
                             None => ended,
                         };

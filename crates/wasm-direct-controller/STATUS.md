@@ -2,17 +2,17 @@
 
 | 작업 ID | 주요 기능 | Windows | Linux | macOS | 담당 | Started at (UTC) |
 | ------- | --------- | ------- | ----- | ----- | ---- | ---------------- |
-| A02 | Controller eDMA ownership | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A02 | Controller eDMA ownership | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A03 | Installed-controller capabilities and minimal automatic UX | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A04 | Windows installation-page winget instruction component | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A05 | Right-panel entry and exit animation component | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| A06 | Full-width lists, welcome layout, and installation-page alignment | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A06 | Full-width lists, welcome layout, and installation-page alignment | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A07 | Filesystem root page uses the ordinary directory presentation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A08 | Background process launch | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A09 | One Windows resident and the ordered English native tray | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A10 | Immediate controller shutdown | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| A11 | Existing Windows local HTTP service and two native display streams | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A12 | Immediate Windows pointer, keyboard, native windows, and desktop actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A11 | Existing Windows local HTTP service and two native display streams | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| A12 | Immediate Windows pointer, keyboard, native windows, and desktop actions | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A13 | Stable resource UUID and display-alias separation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A14 | Automatic resource enumeration, registration, and refresh | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A15 | Windows FS-over-WebSocket native filesystem mount driver | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
@@ -33,8 +33,8 @@
 | A30 | NVMe-over-WebSocket bandwidth and latency optimization | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | A31 | Automatic response-system and channel configuration | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | A32 | Channel response exercise and learned-rule improvement | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
-| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| A34 | VSCode controller detection, consent, and unified installation command | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| A33 | VSCode-native console shell, commands, counts, panels, and actions | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
+| A34 | VSCode controller detection, consent, and unified installation command | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | A35 | Local Windows control | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | A36 | x86_64 and aarch64 native packages and controllers | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
 | B02 | Installation introduction | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -53,7 +53,7 @@
 | B15 | Diagnostic log lifecycle and rotation | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B16 | Update DLL and temporary-file lifecycle | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B17 | Windows tray icon and menu actions | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| B18 | Background desktop, mount and update operations | ☑ 실행가능 | ☑ 실행가능 | ☐ 부재 | - | - |
+| B18 | Background desktop, mount and update operations | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B19 | Subsystem task and queue ownership | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B20 | Subsystem feature and runtime selection | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B21 | Empty-feature idle runtime | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
@@ -76,7 +76,7 @@
 | B38 | macOS and plank dashboard layout | 관계없음 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B39 | Modec and channel integration | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | B40 | Clippy-clean configuration and ledger owners | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| B41 | Container desktop environments (DGX Spark 37) | 관계없음 | ☐ 부재 | 관계없음 | - | - |
+| B41 | Container desktop environments (DGX Spark 37) | 관계없음 | ☑ 실행가능 | 관계없음 | - | - |
 | B42 | One account cluster across every OS | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | D01 | Working release/catalog consistency | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D02 | All eight Store README requirements and Data Pond name | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
@@ -92,8 +92,8 @@
 | D12 | Direct console local-control entry | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D13 | Ops OIDC provider registration | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D14 | Anonymous OIDC invitation and Dev login | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
-| D15 | Independent many-to-many account relations | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| D16 | Anonymous sharing destinations and own relay URLs | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| D15 | Independent many-to-many account relations | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
+| D16 | Anonymous sharing destinations and own relay URLs | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D17 | Generic relay Bearer and key namespaces | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D18 | Local controller account binding | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D19 | UUID-backed relay local WebSocket registration | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
@@ -107,13 +107,13 @@
 | D27 | Relay rendezvous and controller-owned VPN data path | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D28 | Provided gateway traffic restrictions and Helm inputs | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D29 | Linux VM controller package/runtime completion | 관계없음 | ☑ 실행가능 | 관계없음 | - | - |
-| D30 | macOS VM controller package/runtime completion | 관계없음 | 관계없음 | ☐ 부재 | - | - |
+| D30 | macOS VM controller package/runtime completion | 관계없음 | 관계없음 | ☑ 실행가능 | - | - |
 | D31 | Cross-OS and multiple-node interaction | ☐ 구현금지 | ☐ 구현금지 | ☐ 구현금지 | - | - |
 | D32 | Short-key latency and service throughput optimization; Gateway API shard routing and control-plane election; accepted source freeze | ☐ 구현금지 | ☑ 실행가능 | ☐ 구현금지 | - | - |
 | D33K | Product SCRATCH publication and exact image cleanup (K) | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D33R | Product SCRATCH publication and exact image cleanup (R) | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D34 | Complete deployment and account/relay acceptance: package entry, local control and original identities | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
-| D34-A | D34 allocation: invitations and account relations | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
+| D34-A | D34 allocation: invitations and account relations | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | D34-R | D34 allocation: anonymous sharing, controller selection, relay control and constrained data paths | ☐ 부재 | ☐ 부재 | ☐ 부재 | - | - |
 | D35 | Helm resource names without a repeated name | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | D36 | Direct account invitation link: a CLI client registers the local controller at once, a browser consents with one Yes | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |

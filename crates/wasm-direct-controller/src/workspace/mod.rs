@@ -21,11 +21,11 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::{AsRawFd, RawFd},
     future::spawn_local,
-    path::PathBuf,
     futures::{
         StreamExt,
         future::{Either, join_all, select},
     },
+    path::PathBuf,
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
     serde::{BytesDeserialize, BytesSerialize},
@@ -329,7 +329,8 @@ impl Workspace {
         state: Vec<u8>,
         boards: &mut Option<Vec<u8>>,
     ) -> Result<Vec<u8>> {
-        let dashboards: Dashboards = state.as_slice().parse_json_bytes().await?;
+        let dashboards: Dashboards =
+            state.as_slice().parse_json_bytes().await?;
         let mut settings = Settings::load(&self.settings).await?;
         settings.dashboards = Some(dashboards);
         settings.save(&self.settings).await?;
@@ -613,18 +614,33 @@ impl Workspace {
     /// as `POST /v1/workspace` through `https://relay.mobilex.kr/remote/<key>`,
     /// asked together, so each moves its generation and answers its held
     /// pages; a controller that takes no notice leaves every other one
-    /// noticed, and each notice that fails leaves one line on `log`.
+    /// noticed, and each notice that fails leaves one line on `log`. The
+    /// relay answers the list and each controller its notice within `WAIT`,
+    /// else that ask answers `TimedOut`, so a silent controller holds the
+    /// owner, and with it every page of the account, no longer than `WAIT`.
     async fn notice(
         trust: &Trust,
         user: &User,
         own: &str,
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
-        let keys = Relay::fetch(trust, user, GET, LIST, &[]).await?;
+        let listed = Relay::fetch(trust, user, GET, LIST, &[]);
+        let slept = time::sleep(WAIT);
+        let keys = match select(pin!(listed), pin!(slept)).await {
+            Either::Left((keys, _)) => keys?,
+            Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
+        };
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let notices = keys.iter().filter(|key| *key != own).map(|key| {
             let path = format!("{REMOTE}{key}{WORKSPACE}");
-            async move { Relay::fetch(trust, user, POST, &path, &[]).await }
+            async move {
+                let noticed = Relay::fetch(trust, user, POST, &path, &[]);
+                let slept = time::sleep(WAIT);
+                match select(pin!(noticed), pin!(slept)).await {
+                    Either::Left((noticed, _)) => noticed.map(|_| ()),
+                    Either::Right(_) => Err(ErrorKind::TimedOut.into()),
+                }
+            }
         });
         for notice in join_all(notices).await {
             if let Err(error) = notice {
@@ -663,7 +679,8 @@ impl Workspace {
     /// out, so one controller leaves every other one listed, a controller
     /// that answers no readable telemetry stands without it, and no account
     /// answers an empty workspace; a controller that answers within `WAIT`
-    /// stands, so a silent one holds no page of the account.
+    /// stands, so a silent one holds no page of the account, and a list the
+    /// relay answers no sooner than `WAIT` answers `TimedOut`.
     async fn document(
         trust: &Trust,
         account: Option<&User>,
@@ -676,7 +693,12 @@ impl Workspace {
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let token = Relay::token(user);
-        let keys = Self::get(address, trust, &token, LIST).await?;
+        let listed = Self::get(address, trust, &token, LIST);
+        let slept = time::sleep(WAIT);
+        let keys = match select(pin!(listed), pin!(slept)).await {
+            Either::Left((keys, _)) => keys?,
+            Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
+        };
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let now = clock::wall_clock_now().await?.as_millisecond();
         let records = keys.iter().map(|key| {
@@ -1057,7 +1079,8 @@ mod cases {
             let command = Workspace::switch(Command::new(ID));
             let switches = command.get_matches_from([ID, "--workspace"]);
             let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
-            let settings = PathBuf::try_from(String::from(".workspace-case.json"));
+            let settings =
+                PathBuf::try_from(String::from(".workspace-case.json"));
             let settings = settings.unwrap();
             let workspace =
                 Workspace::open(&switches, None, log.tx.detach(), settings);

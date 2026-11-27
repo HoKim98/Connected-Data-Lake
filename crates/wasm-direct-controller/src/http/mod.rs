@@ -8,7 +8,7 @@ use core::{net::SocketAddr, pin::pin};
 use wasm_direct_core::{
     builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
-    error::Error,
+    error::{Error, ErrorKind},
     fd::{AsRawFd, RawFd},
     futures::future::{Either, select},
     pipe::{TypedPipe2, TypedTx},
@@ -257,8 +257,9 @@ impl Http {
     /// work ends at the end of the stream and the work ends; the owner reads
     /// its pipe on until the last work hands its descriptor back. The read
     /// of the pipe waits beside every accept, so each read runs to its
-    /// completion. A fault of a connection end or of a shutdown hands one
-    /// line to the log owner through `log`.
+    /// completion. A fault of a connection end or of a shutdown, and an
+    /// accept its client reset or aborted, hand one line to the log owner
+    /// through `log`, and the owner serves on.
     async fn serve(
         server: Server,
         queue: &TypedPipe2<Option<RawFd>>,
@@ -295,6 +296,23 @@ impl Http {
                         }
                     });
                     live.insert(id, fd);
+                }
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+                // 끊기지 않게 하는 것을 포함한다."
+                // A connection its client reset or aborted ahead of its
+                // accept names that connection alone, so the owner accepts
+                // on, as `handle_multishot` of wasm-direct-http does
+                // (`server.rs:2122-2126`).
+                (Either::Left(Err(error)), Some(_))
+                    if matches!(
+                        *error.kind(),
+                        ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    let line =
+                        format!("failed to accept a connection: {error}");
+                    let _ = log.send(line).await;
                 }
                 (Either::Left(accepted), _) => {
                     if let Some(server) = listening.take() {

@@ -22,9 +22,27 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, CONTENT_TYPE, ENV, GO, ID, INVITE, JSON, KIND, LINKS, PORT, POST,
-    QUEUE, ROUTE,
+    ANSWER, CONSOLE, CONTENT_TYPE, ENV, GO, ID, INVITE, JSON, KEY, KIND, LINKS,
+    PORT, POST, QUEUE, ROUTE,
 };
+
+// 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한
+// 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다." and "TTL 은 발급자가
+// 옵션값으로 매번 지정하는 소프트리밋과 배포 시의 환경변수로 강제하는
+// 하드리밋으로 구분한다."
+/// The body of a share: the provider, the console page the link reaches
+/// with `{key}` in place of its key, and its time to live in seconds the
+/// sharer chose; the destination stands as `INVITE` when it names no page of
+/// the console with `{key}`, and the time to live as the maximum of the
+/// service when it names none.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Asked {
+    destination: Option<String>,
+    #[serde(flatten)]
+    provider: Payload,
+    ttl_seconds: Option<u64>,
+}
 
 /// The anonymous link of a provider in the form the link service takes
 /// (`Create` of `crates/wasm-direct-kv`, `src/links/model.rs`): its time to
@@ -52,11 +70,11 @@ struct Payload {
     provider_id: String,
 }
 
-/// A request to the share owner: the provider to share, beside the sending
+/// A request to the share owner: the share it asks for, beside the sending
 /// end of the pipe that takes the answer of the link service.
 struct Request {
     answer: TypedTx<Result<Vec<u8>>, RawFd>,
-    provider: Payload,
+    asked: Asked,
 }
 
 // 교시: "(3) Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
@@ -139,27 +157,37 @@ impl Share {
     async fn serve(&self) -> Result<()> {
         let trust = Trust::open().await?;
         while let Some(request) = self.queue.rx.next().await? {
-            let Request { answer, provider } = request;
-            let link = Self::link(&trust, &provider, None).await;
-            answer.send(link).await?;
+            let Request { answer, asked } = request;
+            let Asked {
+                destination,
+                provider,
+                ttl_seconds,
+            } = asked;
+            let destination = destination.filter(|destination| {
+                destination.starts_with(CONSOLE) && destination.contains(KEY)
+            });
+            let destination = destination.as_deref().unwrap_or(INVITE);
+            let link = Self::link(&trust, &provider, destination, ttl_seconds);
+            answer.send(link.await).await?;
         }
         Ok(())
     }
 
-    /// Makes the anonymous link of `provider` at `go.mobilex.kr` with the
-    /// time to live `life` in seconds (`None` for the maximum of the
-    /// service) over one TLS connection and answers the body of the answer
-    /// of the link service.
+    /// Makes the anonymous link of `provider` at `go.mobilex.kr` toward
+    /// `destination` with the time to live `life` in seconds (`None` for the
+    /// maximum of the service) over one TLS connection and answers the body
+    /// of the answer of the link service.
     async fn link(
         trust: &Trust,
         provider: &Payload,
+        destination: &str,
         life: Option<u64>,
     ) -> Result<Vec<u8>> {
         let addresses = Resolver::open().await?.resolve(GO).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let link = Link {
-            destination: INVITE,
+            destination,
             kind: KIND,
             payload: provider,
             ttl_seconds: life,
@@ -198,11 +226,11 @@ impl Share {
         handle: &mut HttpHandle,
         queue: TypedTx<Option<Request>, RawFd>,
     ) -> Result<Vec<u8>> {
-        let provider = handle.body().await?.parse_json_bytes().await?;
+        let asked = handle.body().await?.parse_json_bytes().await?;
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
         let outcome = async {
-            queue.send(Some(Request { answer, provider })).await?;
+            queue.send(Some(Request { answer, asked })).await?;
             pipe.rx.next().await?
         };
         let outcome = outcome.await;
@@ -268,7 +296,7 @@ mod cases {
                     "deeda4e6-d92f-8d9e-838f-49bb950dd3b2",
                 ),
             };
-            let made = Share::link(&trust, &provider, Some(LIFE));
+            let made = Share::link(&trust, &provider, INVITE, Some(LIFE));
             let made = made.await;
             let made: Made = made.unwrap().parse_json_bytes().await.unwrap();
             println!("LINK key={} life={LIFE} s", made.key);

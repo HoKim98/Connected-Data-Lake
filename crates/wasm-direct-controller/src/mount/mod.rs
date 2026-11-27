@@ -1266,7 +1266,8 @@ cfg_select! {
                     (Some(_), Some(root)) => root,
                     (Some(_), None) => {
                         let peer = peer.clone();
-                        return Self::attach(resource, *queue, None, peer).await;
+                        return Self::attach(resource, *queue, None, peer)
+                            .await;
                     }
                     (None, _) => {
                         let volumes = Volume::list().await?;

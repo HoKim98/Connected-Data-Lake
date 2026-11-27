@@ -1483,8 +1483,9 @@ fn tails<T: Copy + Default, const L: usize, const C: usize>(
 /// every row as [`self::band`] writes them, over one panel of the rows of
 /// `b`, [`crate::consts::DEEP`] at most, the two vectors of the run of each row
 /// first copied one row after the other, so every block of rows reads the
-/// panel in order.
-#[inline(always)]
+/// panel in order, in a function out of line, so the panel stays out of the
+/// frames of [`self::product_wide`].
+#[inline(never)]
 fn packed<T: Copy + Default, const L: usize, const R: usize>(
     shape: Shape,
     column: usize,
@@ -1897,8 +1898,11 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
         part(unsafe { from.get_unchecked(start..(start + L).min(depth)) })
     };
     let ys = [rest(b, 0), rest(b, 1)];
-    let rows: [[T; L]; 4] = array::from_fn(|g| {
-        let [mut p, mut q] = sums[g];
+    // The rows in a plain loop over the sums, no closure that holds them out
+    // of line, so the sums stay values of the loop above.
+    let mut rows = [[T::default(); L]; 4];
+    for (g, (cells, &[mut p, mut q])) in rows.iter_mut().zip(&sums).enumerate()
+    {
         if pairs < depth {
             let cell = (row + g) * at;
             // SAFETY: the row `row + g` lies inside the rows of `a`, the
@@ -1909,8 +1913,8 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
                 q = step(q, rest(xs, 1), ys[1]);
             }
         }
-        merge(p, q)
-    });
+        *cells = merge(p, q);
+    }
     let pair = |x: [T; L], y: [T; L]| {
         let half = |odd: usize| -> [T; L] {
             array::from_fn(|k| match k < L / 2 {
@@ -2012,8 +2016,10 @@ fn narrow<
 ) {
     let high = L / C;
     let (lines, steps) = (depth / high * high, depth / (V * high) * (V * high));
+    // The indices of constants alone (`L / C`, no `high` held), so the move
+    // keeps them constant where it runs out of line.
     let moved = |ys: [T; L]| -> [T; L] {
-        array::from_fn(|l| ys[l % high * C + l / high])
+        array::from_fn(|l| ys[l % (L / C) * C + l / (L / C)])
     };
     // SAFETY: each caller below passes a `k` whose `high` rows of `b` from
     // `k` on lie inside the depth, and the rows `row + g` lie inside the
@@ -2061,11 +2067,12 @@ fn narrow<
             sum[0] = step(sum[0], array::from_fn(|l| xs[l % high]), ys);
         }
     }
-    let rows: [[T; L]; Q] = array::from_fn(|g| {
-        sums[g][1..]
-            .iter()
-            .fold(sums[g][0], |lanes, &x| merge(lanes, x))
-    });
+    // The rows in a plain loop over the sums, no closure that holds them out
+    // of line, so the sums stay values of the loops above.
+    let mut rows = [[T::default(); L]; Q];
+    for (cells, sum) in rows.iter_mut().zip(&sums) {
+        *cells = sum[1..].iter().fold(sum[0], |lanes, &x| merge(lanes, x));
+    }
     if high <= Q {
         let pair = |x: [T; L], y: [T; L]| {
             let half = |odd: usize| -> [T; L] {

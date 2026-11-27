@@ -74,6 +74,17 @@ cfg_select! {
         /// The radix of the digits of an identity.
         pub(super) const RADIX: u32 = 16;
 
+        /// The root of the file tree, the one volume of a machine without
+        /// `IDENTITIES`.
+        pub(super) const ROOT: &str = "/";
+
+        // 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야 한다."
+        /// The bits the identity of the machine takes for the identity of
+        /// its root on a machine without `IDENTITIES`, such as a container
+        /// without udev, "root" in ASCII in its last bytes, so the root
+        /// stands apart from the controller that the same identity names.
+        pub(super) const ROOT_MARK: u128 = 0x726f_6f74;
+
         /// The 64-bit words of `struct statfs` of x86_64 and aarch64, 120
         /// bytes.
         pub(super) const WORDS: usize = 15;

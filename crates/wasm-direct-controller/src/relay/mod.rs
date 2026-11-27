@@ -2,15 +2,18 @@
 
 mod consts;
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{
+    boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
+};
 use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
+    str,
 };
 
 use wasm_direct_console::user::User;
 use wasm_direct_core::{
-    builtins::{pipe, socket, time},
+    builtins::{clock, pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
@@ -28,13 +31,29 @@ use wasm_direct_tls::{
     wss::{Wss, receiver::Receiver, sender::Sender},
 };
 
-use crate::identity::Identity;
+use crate::{account::Account, identity::Identity};
 
 use self::consts::{
-    ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CREDIT, DATA, ENV,
-    GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH, PORT, QUEUE,
-    RELAY, RETRY, SPACE, SUBJECT,
+    ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
+    ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH, PORT,
+    QUEUE, RELAY, RETRY, SPACE, SUBJECT, VERIFIED,
 };
+
+/// The requests a session of the relay carries to the local HTTP owner.
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    /// Every request: the session of the key of the account.
+    Key,
+    /// The request lines of `GATES` alone: the session of the gate of the
+    /// account.
+    Gate,
+    // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+    /// Each request whose `CONSOLE` header names an access token that the
+    /// userinfo endpoint of the issuer of the account answers for its
+    /// subject: the session of the subject of the account, the token the
+    /// console names at the relay without a local controller.
+    Console(&'a User),
+}
 
 /// A message to the relay owner.
 enum Message {
@@ -104,10 +123,11 @@ struct Stream {
 /// runs to its completion. A new sign-in ends the session of the account at
 /// hand through its closing frame and opens the session of the new account,
 /// which leaves on the pipe of the owner that follows the account, when one
-/// does, once its first session stands. The switch `--relay` turns it on;
-/// between the heartbeats of the relay it waits on its pipes, so the scheduler
-/// gives it zero CPU, and its stop on the pipe of the owner ends the session at
-/// hand through its closing frame and then the owner.
+/// does, once its first session stands; a session for each other account
+/// the controller stands registered to stands beside it. The switch `--relay`
+/// turns it on; between the heartbeats of the relay it waits on its pipes, so
+/// the scheduler gives it zero CPU, and its stop on the pipe of the owner ends
+/// the session at hand through its closing frame and then the owner.
 pub struct Relay {
     accounts: TypedPipe2<User>,
     follower: Option<TypedTx<User, RawFd>>,
@@ -165,7 +185,9 @@ impl Relay {
 
     /// Spawns the task that follows the pipe of the accounts and keeps the
     /// controller registered under `account`, the account of the last
-    /// sign-in, and then under each new account, until its stop; then closes
+    /// sign-in, and then under each new account, beside `links`, the other
+    /// accounts the controller stands registered to, until its stop; then
+    /// closes
     /// the owning sending end of the accounts, which ends that task, awaits
     /// its end and closes the pipes inside the work of the owner. A fault
     /// hands its outcome to the root owner through `root`, and the owner
@@ -173,12 +195,13 @@ impl Relay {
     pub async fn run(
         self,
         account: Option<User>,
+        links: Vec<User>,
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
         let accounts = self.accounts.rx.detach();
         let tx = self.queue.tx.detach();
         let followed = spawn_local(Self::follow(accounts, tx));
-        let outcome = self.serve(account).await;
+        let outcome = self.serve(account, links).await;
         if outcome.is_err() {
             root.send(outcome).await?;
             let rx = &self.queue.rx;
@@ -202,8 +225,17 @@ impl Relay {
     /// lists this controller under it; a session that opens again hands
     /// nothing. An account that holds its key registers under that key and,
     /// beside it, under the gate of the account, whose session ends with the
-    /// session of the key.
-    async fn serve(&self, account: Option<User>) -> Result<()> {
+    /// session of the key, and under the subject of the account, the token
+    /// the console names without a local controller, whose session opens a
+    /// stream only for a request whose access token `admit` verifies; each
+    /// of `links` registers beside them through `linked`, and a new account
+    /// keeps the one it replaces among `links`, the way the account owner
+    /// keeps it.
+    async fn serve(
+        &self,
+        account: Option<User>,
+        mut links: Vec<User>,
+    ) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
         let trust = Trust::open().await?;
@@ -215,6 +247,7 @@ impl Relay {
         };
         let mut stopped = false;
         while let Some(at) = user {
+            let stood = at.clone();
             let carried = async {
                 let wss = Self::connect(&trust, key, &at).await?;
                 if mem::take(&mut hand)
@@ -223,13 +256,18 @@ impl Relay {
                     follower.send(at.clone()).await?;
                 }
                 let carried =
-                    Self::carry(wss, LOCAL, queue, false, &mut stopped);
+                    Self::carry(wss, LOCAL, queue, Kind::Key, &mut stopped);
+                let carried = self.linked(&trust, key, &links, carried);
+                let console =
+                    Self::register(&trust, key, &Self::console(&at)).await?;
+                let kind = Kind::Console(&at);
+                let carried = Self::beside(console, LOCAL, kind, carried);
                 if at.key.is_none() {
-                    return carried.await;
+                    return carried.await?;
                 }
                 let gate =
                     Self::register(&trust, key, &Self::gate(&at)).await?;
-                Self::beside(gate, LOCAL, true, carried).await?
+                Self::beside(gate, LOCAL, Kind::Gate, carried).await??
             };
             let carried = carried.await;
             if stopped {
@@ -249,8 +287,79 @@ impl Relay {
                     Self::wait(&queue.rx, Some(at), &mut hand).await?
                 }
             };
+            // 교시: "두 관계는 다대다 관계이자 독립이다."
+            if let Some(next) = &user
+                && (next.issuer != stood.issuer || next.sub != stood.sub)
+            {
+                links.retain(|link| {
+                    link.issuer != next.issuer || link.sub != next.sub
+                });
+                links.push(stood);
+            }
         }
         Ok(())
+    }
+
+    /// Carries `work` beside two sessions for each of `links`, the other
+    /// accounts the controller stands registered to, under the token of the
+    /// account and under its subject, each with the key `key`, so a
+    /// controller and a console of each of those accounts reach the
+    /// controller through the relay too; answers the outcome of `work`
+    /// through `aside`.
+    async fn linked<T>(
+        &self,
+        trust: &Trust,
+        key: &str,
+        links: &[User],
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let sessions = links
+            .iter()
+            .flat_map(|link| [(link, Kind::Key), (link, Kind::Console(link))]);
+        let sessions: Vec<_> = sessions.collect();
+        self.aside(trust, key, &sessions, work).await
+    }
+
+    /// Carries `work` beside each of `sessions`, an account and the kind of
+    /// its session; a session that fails leaves its line in the log while
+    /// `work` and the other sessions serve on, and each session ends once
+    /// `work` completes; answers the outcome of `work`.
+    async fn aside<T>(
+        &self,
+        trust: &Trust,
+        key: &str,
+        sessions: &[(&User, Kind<'_>)],
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let Some(((link, kind), rest)) = sessions.split_first() else {
+            return work.await;
+        };
+        let work = Box::pin(self.aside(trust, key, rest, work));
+        let token = match kind {
+            Kind::Console(_) => Self::console(link),
+            _ => Self::token(link),
+        };
+        let wss = match Self::register(trust, key, &token).await {
+            Ok(wss) => wss,
+            Err(error) => {
+                let line = format!(
+                    "the relay session of {key} under {} failed: {error}",
+                    link.sub
+                );
+                let _ = self.log.send(line).await;
+                return work.await;
+            }
+        };
+        let mut value = None;
+        let worked = async { value = Some(work.await) };
+        if let Err(error) = Self::beside(wss, LOCAL, *kind, worked).await {
+            let line = format!(
+                "the relay session of {key} under {} ended: {error}",
+                link.sub
+            );
+            let _ = self.log.send(line).await;
+        }
+        value.ok_or(ErrorKind::BrokenPipe)?
     }
 
     /// Hands each account of `accounts` to the relay owner through `tx`,
@@ -304,6 +413,15 @@ impl Relay {
             Some(key) => format!("{BEARER}{key}"),
             None => format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub),
         }
+    }
+
+    // 교시: "https://relay.mobilex.kr/remote GET 으로 현재 사용자의 token 과
+    // 일치하는 key 목록을 조회한 다음, 그 중 하나를 활용하고"
+    /// The token of the subject of the account of `user`, the token the
+    /// console names at the relay without a local controller
+    /// (`controllerHeaders`, `crates/wasm-direct-webui/assets/discovery.js`).
+    pub fn console(user: &User) -> String {
+        format!("{BEARER}{}", user.sub)
     }
 
     /// The token of the gate of the account of `user`: its issuer and its
@@ -363,15 +481,14 @@ impl Relay {
         local: SocketAddr,
         work: impl Future<Output = T>,
     ) -> Result<T> {
-        Self::beside(wss, local, false, work).await
+        Self::beside(wss, local, Kind::Key, work).await
     }
 
-    /// The session of `session`, which passes only the request lines of
-    /// `GATES` when `gate` stands.
+    /// The session of `session`, which passes the requests of `kind`.
     async fn beside<T>(
         wss: Wss,
         local: SocketAddr,
-        gate: bool,
+        kind: Kind<'_>,
         work: impl Future<Output = T>,
     ) -> Result<T> {
         let queue = pipe::pipe2(QUEUE).await?;
@@ -381,7 +498,7 @@ impl Relay {
             tx.send(Message::Stop).await.map(|()| value)
         };
         let mut stopped = false;
-        let carried = Self::carry(wss, local, &queue, gate, &mut stopped);
+        let carried = Self::carry(wss, local, &queue, kind, &mut stopped);
         let (carried, value) = join(carried, beside).await;
         let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
@@ -392,13 +509,13 @@ impl Relay {
     /// at `local` through the pipe `queue` of the owner: the receiving half
     /// and the owner run together to their ends, and the descriptor closes
     /// after both; answers the account of a new sign-in that ended the
-    /// session, when one did, and sets `stopped` when `Stop` ended it; a
-    /// `gate` session passes only the request lines of `GATES`.
+    /// session, when one did, and sets `stopped` when `Stop` ended it; the
+    /// session passes the requests of `kind`.
     async fn carry(
         wss: Wss,
         local: SocketAddr,
         queue: &TypedPipe2<Message>,
-        gate: bool,
+        kind: Kind<'_>,
         stopped: &mut bool,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
@@ -407,7 +524,7 @@ impl Relay {
             let received = Self::receive(&mut receiver, tx).await;
             tx.send(Message::End(received)).await
         };
-        let owning = Self::own(&queue.rx, sender, tx, local, gate, stopped);
+        let owning = Self::own(&queue.rx, sender, tx, local, kind, stopped);
         let (received, owned) = join(receiving, owning).await;
         let closed = receiver.close().await;
         received.and(closed).and(owned)
@@ -451,18 +568,20 @@ impl Relay {
     /// the owner answers on until the receiving half met the closing frame of
     /// the relay and every answer task ended, and then the closing alert of
     /// the client leaves (RFC 6455 clause 7.1.1); answers the new account,
-    /// when one came, and sets `stopped` when `Stop` came. A `gate` session
-    /// opens a stream only for a head whose request line `GATES` names, and
+    /// when one came, and sets `stopped` when `Stop` came. A session of
+    /// `Kind::Gate` opens a stream only for a head whose request line `GATES`
+    /// names, and one of `Kind::Console` only for a head that `admit` admits;
     /// any other head leaves at once as `CLOSE`.
     async fn own(
         rx: &TypedRx<Message>,
         mut sender: Sender,
         tx: TypedTx<Message, RawFd>,
         local: SocketAddr,
-        gate: bool,
+        passes: Kind<'_>,
         stopped: &mut bool,
     ) -> Result<Option<User>> {
         let mut streams = BTreeMap::<u64, Stream>::new();
+        let mut verified = BTreeMap::<String, i64>::new();
         let mut tasks = usize::MIN;
         let carried: Result<(Option<User>, Option<Result<()>>)> = async {
             loop {
@@ -505,8 +624,19 @@ impl Relay {
                         match kind {
                             OPEN => {
                                 let opened = async {
-                                    if gate && !gated(payload) {
-                                        return Err(ErrorKind::NotFound.into());
+                                    match passes {
+                                        Kind::Gate if !gated(payload) => {
+                                            let error = ErrorKind::NotFound;
+                                            return Err(error.into());
+                                        }
+                                        Kind::Console(user) => {
+                                            let verified = &mut verified;
+                                            Self::admit(
+                                                user, payload, verified,
+                                            )
+                                            .await?;
+                                        }
+                                        _ => {}
                                     }
                                     let fd = socket::connect_tcp(local).await?;
                                     let raw = fd.as_raw_fd();
@@ -615,6 +745,29 @@ impl Relay {
         }
     }
 
+    // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+    /// Admits `head`, the head of a stream of the session of the subject of
+    /// `user`, once its `CONSOLE` header names a bearer access token that the
+    /// userinfo endpoint of the issuer of `user` answers for the subject of
+    /// `user` (`Account::verify`); the token then stays in `verified` for
+    /// `VERIFIED` milliseconds, so the later streams under it pass at once,
+    /// and a head without such a token answers `PermissionDenied`.
+    async fn admit(
+        user: &User,
+        head: &[u8],
+        verified: &mut BTreeMap<String, i64>,
+    ) -> Result<()> {
+        let now = clock::wall_clock_now().await?.as_millisecond();
+        verified.retain(|_, until| *until > now);
+        let token = bearer(head).ok_or(ErrorKind::PermissionDenied)?;
+        if verified.contains_key(token) {
+            return Ok(());
+        }
+        Account::verify(user, token).await?;
+        verified.insert(String::from(token), now + VERIFIED);
+        Ok(())
+    }
+
     // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계."
     // and "wasm-direct-core, wasm-direct-http 를 쓰지 않고 니놈 새끼들이 감히
     // 지좆대로 구현을 쳐 해서 코드가 씨발 개판이 돼가는 모습을 더는 보고있을 수
@@ -680,6 +833,20 @@ impl Relay {
     }
 }
 
+/// Answers the access token that the `CONSOLE` header among the header lines
+/// of `head` names after `BEARER`, when one does.
+fn bearer(head: &[u8]) -> Option<&str> {
+    let head = str::from_utf8(head).ok()?;
+    let mut lines = head.split("\r\n").take_while(|line| !line.is_empty());
+    let value = lines.find_map(|line| {
+        let (name, value) = line.split_at_checked(CONSOLE.len())?;
+        name.as_bytes()
+            .eq_ignore_ascii_case(CONSOLE)
+            .then_some(value)
+    });
+    value?.trim().strip_prefix(BEARER)
+}
+
 /// Answers whether the request line of `head` is one of `GATES`: its method,
 /// its target and then exactly the count of lowercase hex digits it names.
 fn gated(head: &[u8]) -> bool {
@@ -721,7 +888,7 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Relay,
+        Relay, bearer,
         consts::{PORT, RELAY},
         gated,
     };
@@ -754,6 +921,37 @@ mod cases {
         ];
         for head in closed {
             assert!(!gated(head.as_bytes()), "{head}");
+        }
+    }
+
+    // 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+    /// The session of the subject reads the access token of the console from
+    /// its header in any case of its name, and a head without that header,
+    /// with another scheme or with the header after the end of the head
+    /// names none.
+    #[test]
+    fn access_token_of_the_console() {
+        let heads: [(&str, Option<&str>); 5] = [
+            (
+                "GET / HTTP/1.1\r\nX-Controller-Authorization: Bearer a.b\r\n",
+                Some("a.b"),
+            ),
+            (
+                "GET / HTTP/1.1\r\nx-controller-authorization:Bearer c\r\n\r\n",
+                Some("c"),
+            ),
+            ("GET / HTTP/1.1\r\nAuthorization: Bearer d\r\n\r\n", None),
+            (
+                "GET / HTTP/1.1\r\nX-Controller-Authorization: Basic e\r\n",
+                None,
+            ),
+            (
+                "GET / HTTP/1.1\r\n\r\nX-Controller-Authorization: Bearer f",
+                None,
+            ),
+        ];
+        for (head, token) in heads {
+            assert_eq!(bearer(head.as_bytes()), token, "{head}");
         }
     }
 

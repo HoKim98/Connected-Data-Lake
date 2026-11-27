@@ -24,6 +24,7 @@ let renewal, localInfo, localId = "", selected = "", loadingWorkspace, detecting
 const accounts = new AccountWorkspace({claims, escape, icon, linkOrigin:()=>config.anonymousLinkOrigin,
   // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
   owner:origin=>origin===backendBase && localId?JSON.stringify([origin,localId,accountOwner(tokens)]):null,
+  headers:base=>bridgeHeaders(base),
   request:(url,method,body,authorization)=>{
   // 교시: "다시 말해, 모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
   const route=backendContext();
@@ -773,12 +774,25 @@ function linkLocal(origin) {
 // The original console reads the controller API of today: a path of the
 // original API answers from its counterpart, in the shape the original reads.
 async function bridgeRead(path,method="GET",body) {
-  const response=await fetch(backendBase+path,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+  const response=await bridgeFetch(backendBase+path,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   const text=await response.text();
   let value;
   try {value=JSON.parse(text);}catch {value={};}
   if(!response.ok){const error=new Error(value.error || `The request failed (${response.status}).`);error.status=response.status;throw error;}
   return value;
+}
+// The headers of a request of the bridge to `base`: the account namespace
+// and the access token of the sign-in toward the controller the relay
+// reaches (`/remote/<key>`), none toward the local controller.
+async function bridgeHeaders(base) {
+  return base===backendBase && relayMachine?controllerHeaders(await access(),backendContext().namespace):{};
+}
+// 교시: "Authorization Bearer token 헤더 값이 없으면 모든 종류의 요청을 거절한다."
+// Each request of the bridge to the selected controller, under the headers
+// of its selection.
+async function bridgeFetch(url,init={}) {
+  const headers=url.startsWith(backendBase+"/")?await bridgeHeaders(backendBase):{};
+  return fetch(url,{...init,headers:{...headers,...init.headers}});
 }
 let bridgeBoards;
 // The account of the sign-in of this page in the form of the controller
@@ -826,6 +840,12 @@ function bridgeBoardsEdit(state,edit) {
 }
 // The folder of this machine a file of another machine lands in before its drop.
 const bridgeDragFolder="/tmp/data-pond-drag";
+// 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
+// The server of the console answers /auth/callback with 303 to "/" under the
+// same query (crates/wasm-direct-webui/src/lib.rs), and this page signs in at
+// /auth/callback alone, so a sign-in it holds takes that path back and ends
+// at the page the link named.
+if(location.pathname==="/"&&sessionStorage.getItem("cdl-login")){const query=new URLSearchParams(location.search);if(query.get("state")&&(query.get("code")||query.get("error")))history.replaceState({},"","/auth/callback"+location.search);}
 // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
 // The state of the network of each controller (GET /v1/vpn/state, release
 // 496 on), read beside the workspace at most every 30 s; an earlier
@@ -880,12 +900,12 @@ async function bridge(url,method,body) {
     let paths=body.paths.map(name=>!name?root:root.endsWith(separator)?root+name:root+separator+name);
     if(body.controller!==localId) {
       const prefix=`/v1/peers/${encodeURIComponent(body.controller)}`,copied=[];
-      await fetch(`${backendBase}/v1/files/change?op=mkdir&path=${encodeURIComponent(bridgeDragFolder)}`,{method:"POST"});
+      await bridgeFetch(`${backendBase}/v1/files/change?op=mkdir&path=${encodeURIComponent(bridgeDragFolder)}`,{method:"POST"});
       for(const source of paths) {
-        const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(source)}`);
+        const response=await bridgeFetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(source)}`);
         if(!response.ok)throw new Error(`The request failed (${response.status}).`);
         const target=`${bridgeDragFolder}/${source.split(/[\\/]/).filter(Boolean).at(-1)}`;
-        const written=await fetch(`${backendBase}/v1/files/change?op=write&path=${encodeURIComponent(target)}`,{method:"POST",body:await response.arrayBuffer()});
+        const written=await bridgeFetch(`${backendBase}/v1/files/change?op=write&path=${encodeURIComponent(target)}`,{method:"POST",body:await response.arrayBuffer()});
         if(!written.ok)throw new Error(`The request failed (${written.status}).`);
         copied.push(target);
       }
@@ -937,7 +957,7 @@ async function bridge(url,method,body) {
   // The controller keeps the notices from release 484 on; an earlier one
   // answers 404, and the page keeps its notices for itself.
   if(path==="/v1/notifications" || path==="/v1/notifications/read") {
-    const response=await fetch(url,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+    const response=await bridgeFetch(url,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
     if(response.ok)return response.json();
     if(path.endsWith("/read"))return {readThrough:0};
     return method==="GET"?{entries:[],total:0,readThrough:0,unread:0,previousPage:null}:body;
@@ -949,14 +969,14 @@ async function bridge(url,method,body) {
     bridgeBoards ??= fetch("/assets/dashboard-templates.json").then(response=>response.json())
       .then(templates=>({state:{revision:0,default:"overview",menu:[],pages:[{...templates[0],id:"overview"}]},templates}));
     const boards=await bridgeBoards;
-    const kept=await fetch(url).then(response=>response.ok?response.json():undefined,()=>undefined);
+    const kept=await bridgeFetch(url).then(response=>response.ok?response.json():undefined,()=>undefined);
     if(Array.isArray(kept?.pages) && Array.isArray(kept?.menu) && kept.revision>=boards.state.revision)boards.state=kept;
     // An edit (PATCH) or a whole state (PUT) goes to the controller as the
     // state it keeps; a controller that holds none, a fresh install among
     // them, takes the one this page holds, so its next read answers it.
     const state=method==="PATCH"?bridgeBoardsEdit(boards.state,body):method==="PUT"?body:!Array.isArray(kept?.pages)?boards.state:undefined;
     if(state) {
-      const response=await fetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(state)});
+      const response=await bridgeFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(state)});
       if(!response.ok && method!=="GET")throw new Error(`Saving the dashboards failed (${response.status}).`);
       boards.state=state;
     }
@@ -997,7 +1017,7 @@ async function bridge(url,method,body) {
   }
   // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
   if(path==="/v1/umount" && method==="POST") {
-    const response=await fetch(`${backendBase}/v1/mounts?resource=${encodeURIComponent(body.id)}`,{method:"DELETE"});
+    const response=await bridgeFetch(`${backendBase}/v1/mounts?resource=${encodeURIComponent(body.id)}`,{method:"DELETE"});
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return {id:body.id,resource:body.id,state:"unmounted",target:"",path:""};
   }
@@ -1005,7 +1025,7 @@ async function bridge(url,method,body) {
   if(path==="/v1/mount" && method==="POST") {
     const peer=body.source?.details?.sourceController,root=body.source?.details?.mountPoint ?? "";
     const query=peer?`?resource=${encodeURIComponent(body.resource)}&peer=${encodeURIComponent(peer)}&root=${encodeURIComponent(root)}`:`?resource=${encodeURIComponent(body.resource)}`;
-    const response=await fetch(`${backendBase}/v1/mounts${query}`,{method:"POST"});
+    const response=await bridgeFetch(`${backendBase}/v1/mounts${query}`,{method:"POST"});
     if(!response.ok)throw new Error(response.status===501?"Unsupported":`The request failed (${response.status}).`);
     return {id:body.resource,resource:body.resource,state:"mounted",target:"",path:body.path || ""};
   }
@@ -1027,14 +1047,14 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
   // the peers of the local controller carry to another machine.
   const change=async(op,target,body,to)=>{
     const query=`?op=${op}&path=${encodeURIComponent(target)}${to===undefined?"":`&to=${encodeURIComponent(to)}`}`;
-    let response=await fetch(`${backendBase}${prefix}/v1/files/change${query}`,{method:"POST",...(body===undefined?{}:{body})});
+    let response=await bridgeFetch(`${backendBase}${prefix}/v1/files/change${query}`,{method:"POST",...(body===undefined?{}:{body})});
     // A local controller of release 483 or 484 takes each change by its own
     // method on the routes of the files.
     if(response.status===404 && !prefix) {
       const path=`?path=${encodeURIComponent(target)}`;
       const form={mkdir:["POST","/v1/files"+path],move:["PATCH",`/v1/files${path}&to=${encodeURIComponent(to ?? "")}`],
         delete:["DELETE","/v1/files"+path],write:["PUT","/v1/files/content"+path]}[op];
-      response=await fetch(`${backendBase}${form[1]}`,{method:form[0],...(body===undefined?{}:{body})});
+      response=await bridgeFetch(`${backendBase}${form[1]}`,{method:form[0],...(body===undefined?{}:{body})});
     }
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return {};
@@ -1054,7 +1074,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
   // of a ZIP archive (APPNOTE 6.3.10) through DecompressionStream, while the
   // controller unpacks each TAR archive; bzip2, xz and 7z stay unavailable.
   const content=async target=>{
-    const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(target)}`);
+    const response=await bridgeFetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(target)}`);
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return new Uint8Array(await response.arrayBuffer());
   };
@@ -1175,10 +1195,10 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
         for(let offset=0;offset<count;offset+=block.length) {
           const t0=performance.now();
           if(kind==="write") {
-            const response=await fetch(`${backendBase}${prefix}/v1/files/change?op=write&path=${encodeURIComponent(`${file}.${offset}`)}`,{method:"POST",body:block});
+            const response=await bridgeFetch(`${backendBase}${prefix}/v1/files/change?op=write&path=${encodeURIComponent(`${file}.${offset}`)}`,{method:"POST",body:block});
             if(!response.ok)throw new Error(`The request failed (${response.status}).`);
           } else {
-            const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(`${file}.${offset}`)}`);
+            const response=await bridgeFetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(`${file}.${offset}`)}`);
             if(!response.ok)throw new Error(`The request failed (${response.status}).`);
             await response.arrayBuffer();
           }
@@ -1217,7 +1237,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
   if(operation==="upload") {
     const id=crypto.randomUUID();
     await change("write",full,new Uint8Array(0));
-    const probe=await fetch(`${parted}/change?op=put&path=${encodeURIComponent(full)}&offset=0`,{method:"POST",body:new Uint8Array(0)});
+    const probe=await bridgeFetch(`${parted}/change?op=put&path=${encodeURIComponent(full)}&offset=0`,{method:"POST",body:new Uint8Array(0)});
     bridgeTransfers.set(id,probe.ok?{path:full}:{path:full,bytes:new Uint8Array(size || 0)});
     return {transfer:id,partSize:1048576};
   }
@@ -1225,7 +1245,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
     const upload=bridgeTransfers.get(transfer);
     if(!upload)throw new Error("The transfer ended.");
     if(upload.bytes){upload.bytes.set(new Uint8Array(data),offset);return {};}
-    const response=await fetch(`${parted}/change?op=put&path=${encodeURIComponent(upload.path)}&offset=${offset}`,{method:"POST",body:data});
+    const response=await bridgeFetch(`${parted}/change?op=put&path=${encodeURIComponent(upload.path)}&offset=${offset}`,{method:"POST",body:data});
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return {};
   }
@@ -1246,9 +1266,9 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
   }
   if(operation==="download") {
     const id=crypto.randomUUID(),name=path.split("/").at(-1),entry=await entryOf(full);
-    const probe=typeof entry?.size==="number"?await fetch(`${parted}/part?path=${encodeURIComponent(full)}&offset=0&length=0`):undefined;
+    const probe=typeof entry?.size==="number"?await bridgeFetch(`${parted}/part?path=${encodeURIComponent(full)}&offset=0&length=0`):undefined;
     if(probe?.ok){bridgeTransfers.set(id,{path:full});return {transfer:id,name,size:entry.size};}
-    const response=await fetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(full)}`);
+    const response=await bridgeFetch(`${backendBase}${prefix}/v1/files/content?path=${encodeURIComponent(full)}`);
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     const bytes=new Uint8Array(await response.arrayBuffer());
     bridgeTransfers.set(id,bytes);
@@ -1258,7 +1278,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
     const held=bridgeTransfers.get(transfer);
     if(!held)throw new Error("The transfer ended.");
     if(held instanceof Uint8Array)return {offset,data:held.subarray(offset,offset+1048576)};
-    const response=await fetch(`${parted}/part?path=${encodeURIComponent(held.path)}&offset=${offset}&length=1048576`);
+    const response=await bridgeFetch(`${parted}/part?path=${encodeURIComponent(held.path)}&offset=${offset}&length=1048576`);
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return {offset,data:new Uint8Array(await response.arrayBuffer())};
   }
@@ -1267,7 +1287,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
   // original numbered them.
   if(operation==="metadata" || operation==="metadata-update") {
     const record=`${backendBase}/v1/records?key=${encodeURIComponent(`files:${location.controller}:${location.id}:${path}`)}`;
-    const kept=await fetch(record).then(response=>response.ok?response.json():undefined,()=>undefined);
+    const kept=await bridgeFetch(record).then(response=>response.ok?response.json():undefined,()=>undefined);
     const current={attributes:kept?.attributes ?? {},revision:kept?.revision ?? null};
     if(operation==="metadata")return current;
     const {key,value,revision}=arguments[2];
@@ -1275,7 +1295,7 @@ async function bridgeFile(operation,location,{path="",offset=0,transfer,destinat
     const attributes={...current.attributes};
     if(value===null || value===undefined)delete attributes[key];else attributes[key]=String(value);
     const next={attributes,revision:String(Number(current.revision ?? 0)+1)};
-    const response=await fetch(record,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});
+    const response=await bridgeFetch(record,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(next)});
     if(!response.ok)throw new Error(`The request failed (${response.status}).`);
     return next;
   }

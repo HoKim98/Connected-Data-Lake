@@ -48,6 +48,15 @@ pub struct Settings {
     /// the file leaves it out until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub go: Option<String>,
+    // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다.
+    // 물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자
+    // 독립이다."
+    /// The other accounts the controller stands registered to, each the
+    /// account of an earlier sign-in or invitation under another issuer or
+    /// subject with its key, the oldest first; the file leaves them out until
+    /// a second account.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<User>,
     /// The log files that stand at once, the log of the running controller
     /// among them.
     pub log_files: usize,
@@ -131,6 +140,7 @@ impl Default for Settings {
             account: None,
             dashboards: None,
             go: None,
+            links: Vec::new(),
             log_files: LOG_FILES,
             mint: None,
             providers: Vec::new(),

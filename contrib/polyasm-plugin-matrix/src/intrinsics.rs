@@ -149,7 +149,9 @@ macro_rules! matrix {
             }
 
             /// Adds `alpha` times each element of `x` into the element of `y`
-            /// at its place.
+            /// at its place: a row of a line or more, in a function out of
+            /// line, takes the elements up to the line boundary of `y` apart,
+            /// and the rest from the boundary on.
             #[cfg(not(bootstrap))]
             // RNGD: f32 and i32 on the vector unit, one TUC Start of the Vector
             // form: `alpha` in the register file, the FMA MulF and AddF over
@@ -163,6 +165,21 @@ macro_rules! matrix {
                 x: &[$ty],
                 y: &mut [$ty],
             ) {
+                // The row from the line boundary of `y` on, its head apart.
+                #[inline(never)]
+                fn lined(alpha: $ty, x: &[$ty], y: &mut [$ty]) {
+                    let lead = y.as_ptr().align_offset(crate::consts::LINE).min(y.len());
+                    let (head, rest) = y.split_at_mut(lead);
+                    for (y, &x) in head.iter_mut().zip(x) {
+                        *y = $add(*y, $mul(alpha, x));
+                    }
+                    for (y, &x) in rest.iter_mut().zip(x.get(lead..).unwrap_or_default()) {
+                        *y = $add(*y, $mul(alpha, x));
+                    }
+                }
+                if y.len() >= crate::consts::LINE {
+                    return lined(alpha, x, y);
+                }
                 for (y, &x) in y.iter_mut().zip(x) {
                     *y = $add(*y, $mul(alpha, x));
                 }

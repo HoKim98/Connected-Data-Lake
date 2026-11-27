@@ -3,9 +3,10 @@ import { requestText } from "/assets/requests.js";
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 // "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
 export class AccountWorkspace {
-  constructor({claims, escape, icon, linkOrigin, request, owner}) {
+  constructor({claims, escape, headers, icon, linkOrigin, request, owner}) {
     this.claims = claims;
     this.escape = escape;
+    this.headers = headers;
     this.icon = icon;
     this.linkOrigin = linkOrigin;
     this.request = request;
@@ -18,11 +19,15 @@ export class AccountWorkspace {
   async json(url, method = "GET", body, token = "") {
     // 교시: "기존디자인그대로쓰라고" The account paths of the original answer
     // from the account API of today, in the shape the original reads.
-    const {origin, pathname} = new URL(url);
+    // The base of a controller the relay reaches carries its `/remote/<key>`
+    // path ahead of the API path.
+    const {origin, pathname: whole} = new URL(url);
+    const at = Math.max(whole.indexOf("/v1/"), 0);
+    const base = origin + whole.slice(0, at), pathname = whole.slice(at);
     const today = async (path, value) => {
-      const {response, body: text} = await requestText(origin + path, {
+      const {response, body: text} = await requestText(base + path, {
         method: value === undefined ? "GET" : "POST",
-        headers: {"Content-Type": "application/json"},
+        headers: {...await this.headers?.(base), "Content-Type": "application/json"},
         ...(value === undefined ? {} : {body: JSON.stringify(value)}),
       });
       const result = text ? JSON.parse(text) : null;
@@ -31,11 +36,14 @@ export class AccountWorkspace {
     };
     const provider = entry => ({providerId: entry.issuer, issuer: entry.issuer, clientId: entry.client ?? ""});
     if (pathname === "/v1/accounts" && method === "GET") {
-      const [account, list, info] = await Promise.all([today("/v1/account").catch(() => null), today("/v1/account/providers"), today("/v1/info").catch(() => ({}))]);
-      // The controller that holds the account, as the original names it.
-      const holder = {...provider({issuer: account?.issuer}), ownerController: info.name || info.id || ""};
-      return {providers: (list || []).map(provider),
-        links: account?.sub ? [{provider: holder, user: account}] : []};
+      const [account, list, info, others] = await Promise.all([today("/v1/account").catch(() => null), today("/v1/account/providers"), today("/v1/info").catch(() => ({})), today("/v1/account/links").catch(() => [])]);
+      const providers = (list || []).map(provider);
+      // 교시: "두 관계는 다대다 관계이자 독립이다." Each account the controller
+      // holds, the account of the last sign-in first, under the provider of
+      // its issuer and the controller that holds it, as the original names it.
+      const holder = user => ({...(providers.find(entry => entry.issuer === user.issuer) || provider({issuer: user.issuer})), ownerController: info.name || info.id || ""});
+      return {providers,
+        links: [account, ...(others || [])].filter(user => user?.sub).map(user => ({provider: holder(user), user}))};
     }
     if (pathname === "/v1/accounts/providers" && method === "POST") return today("/v1/account/providers", {client: body.clientId, issuer: body.issuer});
     if (pathname === "/v1/accounts/links" || pathname === "/v1/accounts/refresh") return {};
@@ -45,8 +53,11 @@ export class AccountWorkspace {
       const issuer = decodeURIComponent(shared[1]);
       const entry = (await today("/v1/account/providers") || []).find(item => item.issuer === issuer) || {};
       const info = await today("/v1/info").catch(() => ({}));
+      // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
+      // The page the share names and the life the sharer chose reach the link.
       return today("/v1/account/providers/share", {audience: null, clientId: entry.client ?? "",
-        issuer, ownerController: info.id, providerId: issuer});
+        issuer, ownerController: info.id, providerId: issuer,
+        destination: body?.destination, ttlSeconds: body?.ttlSeconds});
     }
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
     const pending = this.request?.(url, method, body, token);
@@ -196,7 +207,8 @@ export class AccountWorkspace {
     const providers = this.shareView();
     const connected = this.links.length ? this.links : session?.provider ? [{provider: session.provider, user: session.user}] : [];
     // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다." "두 관계는 다대다 관계이자 독립이다."
-    const links = connected.map(({provider, user}) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><p>Controller: ${escape(provider.ownerController)}</p><p><button class="button" type="button" data-action="account-invite">Invite a computer to this account</button></p></article>`).join("");
+    // An invitation binds the account of the last sign-in alone, so its card alone holds the invitation.
+    const links = connected.map(({provider, user}, index) => `<article class="account-card"><div class="account-card-title">${icon("user")}<strong>${escape(user.name || user.username)}</strong></div><p>${escape(user.email || user.username)}</p><p>${escape(provider.issuer)}</p><p>Client: ${escape(provider.clientId)}</p><p>Audience: ${escape(provider.audience || "Default")}</p><p>Controller: ${escape(provider.ownerController)}</p>${index ? "" : `<p><button class="button" type="button" data-action="account-invite">Invite a computer to this account</button></p>`}</article>`).join("");
     return `<div class="account-sections">${local ? `<section class="panel"><div class="panel-head"><h2>Account providers</h2></div><div class="panel-body"><div class="account-grid">${providers}</div><form id="account-provider-form" class="account-provider-form"><label>Issuer URL<input type="url" name="issuer" required placeholder="https://accounts.example.com/realms/team" autocomplete="url"></label><label>Client ID<input name="clientId" required autocomplete="off"></label><label>Audience<input name="audience" autocomplete="off" placeholder="Optional"></label><button class="button primary" type="submit">Add provider</button></form></div></section>` : ""}<section class="panel"><div class="panel-head"><h2>Linked accounts</h2></div><div class="panel-body">${links ? `<div class="account-grid">${links}</div>` : `<p>Open a shared account invitation to connect an account.</p>`}</div></section></div>`;
   }
 }

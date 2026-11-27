@@ -37,6 +37,12 @@ pub(super) const DATA: u8 = 2;
 /// The environment value of the switch of the subsystem.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_RELAY";
 
+// 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+/// The header in which the console names the access token of its sign-in
+/// beside the subject of its account as the token of the relay, in lowercase
+/// for a comparison that ignores case (RFC 9110 clause 5.1).
+pub(super) const CONSOLE: &[u8] = b"x-controller-authorization:";
+
 /// The mark after the subject of the account in the token of its gate: the
 /// registration that passes only the request lines of `GATES`, so a
 /// controller that lacks the key of the account reaches the key sealed for
@@ -101,3 +107,10 @@ pub(super) const SPACE: u8 = b' ';
 /// the pair that names one user of OpenID Connect (OpenID Connect Core 1.0
 /// clause 5.7).
 pub(super) const SUBJECT: char = '#';
+
+// 교시: "당연하겠지만, 유효한 사용자 검증은 각 로컬 컨트롤러에서 한다."
+/// The milliseconds an access token that the userinfo endpoint of the issuer
+/// answered for the subject of the account opens the streams of the session
+/// of that subject without a new ask, the life of an access token of the
+/// provider (`accessTokenLifespan` of Keycloak, 300 s).
+pub(super) const VERIFIED: i64 = 300_000;
