@@ -24,6 +24,33 @@ macro_rules! matrix {
                     &mut y,
                 );
                 assert_eq!(y, [9_u8, 12, 15].map(<$ty>::from));
+                let x: Vec<$ty> = (0..9000_u32).map(|k| <$ty>::from(u8::try_from(k % 251).unwrap_or_default())).collect();
+                for (rows, width, stride) in [(0, 3, 4), (1, 3, 4), (5, 8, 16), (7, 64, 128), (3, 70, 70), (4, 200, 211), (2, 5, 0)] {
+                    let alpha: Vec<$ty> = (0..rows).map(|t| <$ty>::from(u8::try_from(t % 7 + 1).unwrap_or_default())).collect();
+                    let mut each: Vec<$ty> = x[1..=width].to_vec();
+                    let mut many = each.clone();
+                    for (t, &alpha) in alpha.iter().enumerate() {
+                        <$ty as ::polyasm_plugin_matrix::Axpy>::axpy(alpha, &x[t * stride..t * stride + width], &mut each);
+                    }
+                    <$ty as ::polyasm_plugin_matrix::Axpy>::axpys(&alpha, &x, stride, &mut many);
+                    assert_eq!(each, many, "{rows} rows of {width} a stride of {stride}");
+                }
+                for (rows, width, stride) in [(0, 3, 4), (1, 8, 8), (9, 8, 32), (5, 64, 128), (3, 100, 100), (2, 5, 0)] {
+                    let a = &x[3..3 + width];
+                    let mut each = vec![<$ty>::from(0_u8); rows];
+                    for (t, cell) in each.iter_mut().enumerate() {
+                        *cell = <$ty as ::polyasm_plugin_matrix::Dot<{ Tolerance::Exact }>>::dot(a, &x[t * stride..t * stride + width]);
+                    }
+                    let mut many = vec![<$ty>::from(0_u8); rows];
+                    <$ty as ::polyasm_plugin_matrix::Dots>::dots(a, &x, stride, &mut many);
+                    assert_eq!(each, many, "{rows} rows of {width} a stride of {stride}");
+                }
+                let (a, b) = (&x[..300], &x[7..307]);
+                let mut copied = b.to_vec();
+                <$ty as ::polyasm_plugin_matrix::Axpy>::axpy(<$ty>::from(3_u8), a, &mut copied);
+                let mut z = vec![<$ty>::from(0_u8); 300];
+                <$ty as ::polyasm_plugin_matrix::Axpy>::axpy_to(<$ty>::from(3_u8), a, b, &mut z);
+                assert_eq!(copied, z);
                 let a = [1_u8, 2, 3, 0, 4, 5, 6].map(<$ty>::from);
                 assert_eq!(
                     <$ty as ::polyasm_plugin_matrix::Sum<{ Tolerance::Exact }>>::sum(&a),
@@ -32,6 +59,9 @@ macro_rules! matrix {
                 let names = [
                     (concat!("dot_", stringify!($tag)), Name::${concat(Dot, $Tag)}),
                     (concat!("axpy_", stringify!($ty)), Name::${concat(Axpy, $Ty)}),
+                    (concat!("dots_", stringify!($tag)), Name::${concat(Dots, $Tag)}),
+                    (concat!("axpys_", stringify!($ty)), Name::${concat(Axpys, $Ty)}),
+                    (concat!("axpy_to_", stringify!($ty)), Name::${concat(AxpyTo, $Ty)}),
                     (concat!("sum_", stringify!($tag)), Name::${concat(Sum, $Tag)}),
                 ];
                 for (name, function) in names {
@@ -42,6 +72,9 @@ macro_rules! matrix {
                 $(
                     Name::${concat(Dot, $Tag)}
                     | Name::${concat(Axpy, $Ty)}
+                    | Name::${concat(Dots, $Tag)}
+                    | Name::${concat(Axpys, $Ty)}
+                    | Name::${concat(AxpyTo, $Ty)}
                     | Name::${concat(Sum, $Tag)} => stringify!($ty),
                 )+
                 Name::DotF32WithinMicro
@@ -239,5 +272,46 @@ fn test_matrix_short_slices() {
                 "{count} {skew}"
             );
         }
+    }
+}
+
+/// The dot products of many rows on the sixteen-row road answer the bits of
+/// the dot product of each row, over fractional binary32 values whose sums
+/// round, for rows of two, four and six vectors and counts past sixteen.
+#[test]
+fn test_matrix_dots_sixteen() {
+    let x: Vec<f32> = (0..40_000_u32)
+        .map(|k| {
+            f32::from(u16::try_from(k * 7919 % 4093).unwrap_or(0)) * 0.001_37
+                - 2.3
+        })
+        .collect();
+    for (rows, width, stride) in [
+        (16, 32, 40),
+        (35, 64, 64),
+        (17, 96, 130),
+        (48, 64, 200),
+        (16, 8, 32),
+        (33, 8, 16),
+        (20, 4, 9),
+        (17, 12, 30),
+        (16, 16, 16),
+        (40, 8, 48),
+    ] {
+        let a = &x[11..11 + width];
+        let each: Vec<u32> = (0..rows)
+            .map(|t| {
+                <f32 as ::polyasm_plugin_matrix::Dot<
+                        { Tolerance::Exact },
+                    >>::dot(
+                        a, &x[t * stride..t * stride + width]
+                    )
+                    .to_bits()
+            })
+            .collect();
+        let mut many = vec![0.0_f32; rows];
+        <f32 as ::polyasm_plugin_matrix::Dots>::dots(a, &x, stride, &mut many);
+        let many: Vec<u32> = many.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(each, many, "{rows} rows of {width} a stride of {stride}");
     }
 }

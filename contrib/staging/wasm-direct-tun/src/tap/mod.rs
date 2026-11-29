@@ -11,7 +11,7 @@ use core::{
 use wasm_direct_core::{
     builtins,
     error::bail,
-    fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
     fs::FileOptions,
     futures::future::{Either, select},
     path::PathBuf,
@@ -26,10 +26,30 @@ use crate::os::windows::{
 };
 
 use self::consts::{
-    BITS, CONFIG_DHCP, CONFIG_TUN, CONNECTED, DIRECTORY, HEADER, INET, LEASE,
-    LONGEST, PACKET, PAUSE, PREFERRED, PROBES, SET_MEDIA, SUFFIX, TAIL,
-    WITNESS,
+    BITS, CONFIG_DHCP, CONFIG_TUN, CONNECTED, CONTROL, DENIED, DIRECTORY,
+    HEADER, INET, LEASE, LONGEST, PACKET, PAUSE, PREFERRED, PROBES, PROOFS,
+    SET_MEDIA, SUFFIX, TAIL, WITNESS,
 };
+
+/// The version of IPv4 in the high nibble of the first byte of its header
+/// (RFC 791 clause 3.1).
+const IPV4: u8 = 4;
+
+/// The protocol of UDP in an IPv4 header (RFC 768).
+const UDP: u8 = 17;
+
+/// The byte of the protocol in an IPv4 header (RFC 791 clause 3.1).
+const PROTOCOL_AT: usize = 9;
+
+/// The bytes of the destination address in an IPv4 header (RFC 791 clause
+/// 3.1).
+const DESTINATION_AT: core::ops::Range<usize> = 16..20;
+
+/// The bytes of one word of the header length of IPv4 (RFC 791 clause 3.1).
+const WORD: usize = 4;
+
+/// The offset of the destination port in a UDP header (RFC 768).
+const PORT_AT: usize = 2;
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
 // 을 뚫어 사용하라고 했다." and "모든 I/O 와 프로세스 작업은 오직 eDMA 를
@@ -203,7 +223,20 @@ impl Tun {
         for (code, request) in requests {
             let mut answer = [0; 16];
             let answer = &mut answer[..request.len()];
-            builtins::fs::device_control(fd, code, request, answer).await?;
+            let answered =
+                pin!(builtins::fs::device_control(fd, code, request, answer));
+            let bound = pin!(builtins::time::sleep(CONTROL));
+            match select(answered, bound).await {
+                Either::Left((answered, _)) => answered?,
+                Either::Right((slept, _)) => {
+                    slept?;
+                    bail!(
+                        TimedOut,
+                        "request {code:#010x} of the device: zero answer \
+                         within {CONTROL:?}"
+                    );
+                }
+            };
         }
         let mut probes = 0;
         loop {
@@ -225,6 +258,110 @@ impl Tun {
             probes += 1;
             builtins::time::sleep(PAUSE).await?;
         }
+        self.witness(address, server, PROBES).await
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Proves that a device taken through `adopt` carries packets both ways
+    /// for the address `address` of a `prefix`-bit network: the witness of
+    /// `address` takes a datagram the device writes, and the device reads a
+    /// datagram a socket of this host sends to the server at the port
+    /// `WITNESS`, which Windows routes through the interface, each within
+    /// `PROOFS` pauses. One read of the device stands submitted through the
+    /// probes, a new one only after one completes, and a datagram proves the
+    /// read only when its mark names a probe sent after that read stood
+    /// submitted, so the read completes through the completion port of this
+    /// process: the device answers a read synchronously from the packets it
+    /// holds, which skips the port (`SetFileCompletionNotificationModes`),
+    /// and a probe read that way proves nothing of the port. The read stays
+    /// through every pause, since a dropped read waits for its cancel, which
+    /// the adapter of DataPond-ARM completes at the next packet alone. It
+    /// answers the packets other than probes and those toward the server that
+    /// the device read meanwhile,
+    /// in their order, for the caller to carry on. Either way that stays
+    /// silent answers `TimedOut`, and a prefix beyond 30 bits `InvalidInput`.
+    pub async fn proven(
+        &self,
+        address: Ipv4Addr,
+        prefix: u8,
+    ) -> Result<Vec<Vec<u8>>> {
+        if prefix > LONGEST {
+            bail!(InvalidInput, "a prefix of {prefix} bits");
+        }
+        let host = BITS - u32::from(prefix);
+        let mask = u32::MAX.checked_shl(host).unwrap_or(0);
+        let last = ((address.to_bits() & mask) | !mask) - 1;
+        let server = if last == address.to_bits() {
+            last - 1
+        } else {
+            last
+        };
+        self.witness(address, server, PROOFS).await?;
+        let to = SocketAddrV4::new(Ipv4Addr::from_bits(server), WITNESS);
+        let sender = builtins::socket::connect_udp(SocketAddr::V4(to)).await?;
+        let read = async {
+            let mut read = pin!(self.taken());
+            let mut since = 0;
+            let mut held = Vec::new();
+            for probe in 0..PROOFS {
+                let mut tail = Vec::from(TAIL);
+                tail.push(probe.to_le_bytes()[0]);
+                let fd = sender.as_raw_fd();
+                let sent = pin!(async {
+                    builtins::socket::send_exact(tail, fd).await?;
+                    builtins::time::sleep(PAUSE).await
+                });
+                match select(read.as_mut(), sent).await {
+                    Either::Left((taken, _)) => {
+                        let packet = taken?;
+                        let marks = probe - since;
+                        let first = since.to_le_bytes()[0];
+                        let marked = packet.last().is_some_and(|mark| {
+                            marks <= usize::from(u8::MAX)
+                                && usize::from(mark.wrapping_sub(first))
+                                    <= marks
+                        });
+                        let probed = carries(&packet, to);
+                        if probed && marked {
+                            return Ok(held);
+                        }
+                        // A packet toward the server, the driver itself,
+                        // stays here: no peer of the network takes it.
+                        let destination = packet.get(DESTINATION_AT);
+                        let served = destination == Some(&to.ip().octets()[..]);
+                        if !probed && !served {
+                            held.push(packet);
+                        }
+                        read.set(self.taken());
+                        since = probe + 1;
+                    }
+                    Either::Right((slept, _)) => slept?,
+                }
+            }
+            // One datagram more completes the read ahead of its drop, whose
+            // cancel the adapter of DataPond-ARM completes at the next
+            // packet alone.
+            let fd = sender.as_raw_fd();
+            builtins::socket::send_exact(Vec::from(TAIL), fd).await?;
+            bail!(
+                TimedOut,
+                "address {address}: the device read zero datagrams"
+            )
+        };
+        let read = read.await;
+        sender.close().await.and(read)
+    }
+
+    /// Writes a datagram from the port `WITNESS` of `server` to the witness
+    /// of `address` every `PAUSE` and answers once the witness takes one,
+    /// within `writes` writes.
+    async fn witness(
+        &self,
+        address: Ipv4Addr,
+        server: u32,
+        writes: usize,
+    ) -> Result<()> {
         let from = SocketAddrV4::new(Ipv4Addr::from_bits(server), WITNESS);
         let to = SocketAddrV4::new(address, WITNESS);
         let witness = builtins::socket::bind_udp(SocketAddr::V4(to)).await?;
@@ -234,7 +371,7 @@ impl Tun {
         let taken = async {
             let read = builtins::socket::recv(fd, &mut received, PACKET, true);
             let mut read = pin!(read);
-            for _ in 0..PROBES {
+            for _ in 0..writes {
                 self.send(&packet).await?;
                 let pause = pin!(builtins::time::sleep(PAUSE));
                 if let Either::Left((read, _)) =
@@ -255,8 +392,10 @@ impl Tun {
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     /// Gives the IPv4 interface of the interface the MTU of `mtu` bytes, the
     /// largest packet Windows routes through it whole: its row read and
-    /// written again with that MTU through the IP helper; a failure answers
-    /// its status.
+    /// written again with that MTU through the IP helper, a row that already
+    /// carries it left as it stands, since the write asks the rights of an
+    /// administrator that the limited token of the resident lacks; a failure
+    /// answers its status.
     pub async fn mtu(&self, mtu: u32) -> Result<()> {
         let mut row = InterfaceRow {
             family: INET,
@@ -269,11 +408,17 @@ impl Tun {
         if read != 0 {
             bail!(Other, "the IPv4 interface: {read}");
         }
+        if row.mtu == mtu {
+            return Ok(());
+        }
         row.mtu = mtu;
         row.site_prefix = 0;
         // SAFETY: `row` holds the 168 bytes of the row just read with its
         // MTU and lives through the call.
         let written = unsafe { SetIpInterfaceEntry(&mut row) };
+        if written == DENIED {
+            bail!(PermissionDenied, "the MTU of {mtu} bytes: {written}");
+        }
         if written != 0 {
             bail!(Other, "the MTU of {mtu} bytes: {written}");
         }
@@ -291,6 +436,12 @@ impl Tun {
             .map(drop)
     }
 
+    /// [`Self::receive`] into a packet of its own, which it answers.
+    async fn taken(&self) -> Result<Vec<u8>> {
+        let mut packet = Vec::new();
+        self.receive(&mut packet).await.map(|()| packet)
+    }
+
     /// Hands the IP packet `packet` to Windows as one that arrived on the
     /// interface: one eDMA write.
     pub async fn send(&self, packet: &[u8]) -> Result<()> {
@@ -301,11 +452,37 @@ impl Tun {
             .map(drop)
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Answers the handle of the device and leaves it open, so the media of
+    /// the interface stays connected and its address stands for a successor
+    /// in this process, which takes it through `adopt`; the caller holds
+    /// zero read of the device pending, since Windows binds an open device
+    /// to another completion port only with none.
+    pub fn into_raw(self) -> RawFd {
+        self.device.into_raw_fd()
+    }
+
     /// Closes the device, which disconnects the media of the interface; the
     /// interface stands for the next open.
     pub async fn close(self) -> Result<()> {
         self.device.close().await
     }
+}
+
+/// Whether `packet` is an IPv4 datagram of UDP to `to`: version 4, protocol
+/// 17 and the destination address and port of `to` past a header of the
+/// length its first byte names (RFC 791 clause 3.1, RFC 768).
+fn carries(packet: &[u8], to: SocketAddrV4) -> bool {
+    let Some(&first) = packet.first() else {
+        return false;
+    };
+    let header = usize::from(first & 0x0F) * WORD;
+    let port = packet.get(header + PORT_AT..header + PORT_AT + 2);
+    first >> 4 == IPV4
+        && packet.get(PROTOCOL_AT) == Some(&UDP)
+        && packet.get(DESTINATION_AT) == Some(&to.ip().octets()[..])
+        && port == Some(&to.port().to_be_bytes()[..])
 }
 
 /// The IPv4 datagram of UDP of the witness from `from` to `to`, its header

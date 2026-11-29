@@ -526,7 +526,26 @@ impl Relay {
             tx.send(Message::End(received)).await
         };
         let owning = Self::own(&queue.rx, sender, tx, local, kind, stopped);
-        let (received, owned) = join(receiving, owning).await;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The receiving half that outlives the owner waits for the closing
+        // frame of the relay `ENDED` at most, as the owner does, so the stop
+        // of a handover stands bound while the relay sends no closing frame
+        // or the pipe the owner left fills (DataPond-ARM: "the relay owner
+        // stands past its stop" at 12:26:02Z on a release with `ENDED`).
+        let (received, owned) = {
+            let mut receiving = pin!(receiving);
+            match select(receiving.as_mut(), pin!(owning)).await {
+                Either::Left((received, owning)) => (received, owning.await),
+                Either::Right((owned, _)) => {
+                    let bound = pin!(time::sleep(ENDED));
+                    match select(receiving, bound).await {
+                        Either::Left((received, _)) => (received, owned),
+                        Either::Right((bound, _)) => (bound, owned),
+                    }
+                }
+            }
+        };
         let closed = receiver.close().await;
         received.and(closed).and(owned)
     }
@@ -649,6 +668,15 @@ impl Relay {
                                     sender.send(&close).await?;
                                     continue;
                                 };
+                                // The pipe of the answer stands ahead of the
+                                // table, so every stream the table takes
+                                // ends with `Finish`.
+                                let Ok(pipe) = pipe::pipe2(ANSWER).await else {
+                                    fd.close().await?;
+                                    let close = packet(CLOSE, id, &[]);
+                                    sender.send(&close).await?;
+                                    continue;
+                                };
                                 let stream = Stream {
                                     credits: CHUNKS,
                                     fd: Some(fd.as_raw_fd()),
@@ -656,7 +684,7 @@ impl Relay {
                                 };
                                 streams.insert(id, stream);
                                 tasks += ONE;
-                                spawn_local(Self::answer(id, fd, tx));
+                                spawn_local(Self::answer(id, fd, pipe, tx));
                             }
                             DATA => {
                                 if let Some(stream) = streams.get_mut(&id) {
@@ -726,9 +754,11 @@ impl Relay {
         // A stop waits for the closing frame of the relay and the answers in
         // flight for `ENDED` at most, so the stop of a handover stands bound
         // (DataPond-VM: "the relay owner stands past its stop" held the
-        // successor past its END of 120 s).
+        // successor past its END of 120 s). A new account ends the session
+        // under the same bound, so its own session opens within `ENDED`
+        // while the relay sends no closing frame.
         let mut bound = pin!(Fuse::terminated());
-        if *stopped {
+        if *stopped || next.is_some() {
             bound.set(time::sleep(ENDED).fuse());
         }
         while received.is_none() || tasks > usize::MIN {
@@ -789,7 +819,7 @@ impl Relay {
     // 없다."
     /// The task of the answer of stream `id`: hands each chunk the local
     /// HTTP owner answers on `fd` to the session owner through `tx` and
-    /// waits on the eDMA recv of a pipe of its own for the outcome of its
+    /// waits on the eDMA recv of its pipe `pipe` for the outcome of its
     /// packet, until the `ResponseDecoder` of wasm-direct-http reads a whole
     /// answer or the local HTTP owner closes the connection; an answer the
     /// decoder leaves, the 101 of an upgrade, streams until that close. Then
@@ -801,10 +831,10 @@ impl Relay {
     async fn answer(
         id: u64,
         fd: OwnedFd,
+        pipe: TypedPipe2<Result<()>>,
         tx: TypedTx<Message, RawFd>,
     ) -> Result<()> {
         let answered = async {
-            let pipe = pipe::pipe2(ANSWER).await?;
             let sent = async {
                 let mut decoder = Some(ResponseDecoder::new());
                 loop {

@@ -37,6 +37,63 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+//
+// Ground: the engine library names its own release by the SHA-256 of the
+// library it runs from, and the loader keeps the path of a library in the
+// loader data of the process alone, reached through the handle of that
+// library; the library knows no handle of its own but an address inside it,
+// which `GetModuleHandleExW` turns into that handle. wasm-direct-core offers
+// zero works that name a loaded library.
+#[cfg(feature = "engine")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Writes into `module` the handle of the library that holds the address
+    /// `name` under `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS` in `flags`, or
+    /// of the loaded file name `name` without it, leaving its count of loads
+    /// under `GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT`, and answers a
+    /// value other than zero while it stays loaded (GetModuleHandleExW).
+    pub(crate) unsafe fn GetModuleHandleExW(
+        flags: u32,
+        name: *const u16,
+        module: *mut *mut c_void,
+    ) -> i32;
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+//
+// Ground: the engine that took over runs on a thread of its own, and a
+// return from the main function of the resident ends the process with every
+// thread in it, that engine among them; the end of the main thread alone
+// keeps the process, which Windows ends with its last thread.
+// wasm-direct-core offers zero works that end one thread.
+#[cfg(feature = "resident")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Ends the calling thread with the exit code `code`, and the process
+    /// with it when it is the last thread (ExitThread).
+    pub(crate) unsafe fn ExitThread(code: u32) -> !;
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+//
+// Ground: an engine that handed over to a follower in its process keeps its
+// thread and its runtime, since the queue of its eDMA works stands in the
+// storage of that thread, which Windows frees at its end while the kernel
+// still completes works into it; the engine that ends with zero follower
+// then ends the process, those threads among it. wasm-direct-core offers
+// zero works that end a process.
+#[cfg(feature = "engine")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Ends the process with the exit code `code`, every thread in it
+    /// (ExitProcess).
+    pub(crate) unsafe fn ExitProcess(code: u32) -> !;
+}
+
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
 // 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
 // 순서대로 두어야 한다. About 창 등 트레이 일체를 영어로 작성한다." and "반드시
@@ -416,6 +473,36 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+//
+// Ground: a capture pipeline connects to the loopback listener of its owner
+// on a port of `PORTS` of the desktop mod, the first port free taken; the
+// sockets of wasm-direct-core on Windows carry SO_REUSEADDR, under which
+// Windows binds and listens on a port another listener holds with zero
+// fault, so the bind answers no `AddrInUse` and two captures (two engines
+// of one process, two controllers of a handover, two sessions) take one
+// port and a pipeline reaches the listener of another. The listeners of the
+// machine stand in the TCP table of the kernel alone, which
+// wasm-direct-core reads in zero works.
+#[cfg(feature = "desktop")]
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    /// Writes the table of the TCP listeners of the address family `family`
+    /// under the class `class`, its count in its first `u32` and rows of six
+    /// `u32` after it, into the `size` bytes at `table`, or answers
+    /// `ERROR_INSUFFICIENT_BUFFER` with the bytes it needs in `size`
+    /// (GetExtendedTcpTable of iphlpapi.h).
+    pub(crate) unsafe fn GetExtendedTcpTable(
+        table: *mut u8,
+        size: *mut u32,
+        order: i32,
+        family: u32,
+        class: i32,
+        reserved: u32,
+    ) -> u32;
+}
+
 // 교시: "남은일같은소리하네복구다끝냈냐고" and "반드시 사용해야만 하는
 // OS-의존성 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는
 // 근거를, 특히 wasm-direct-core 로는 절대 불가능하거나 비용이 비싼 (성능을
@@ -747,47 +834,22 @@ unsafe extern "system" {
 // 명확히 입증한 다음 src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야
 // 한다."
 //
-// Ground: the network of the account carries each session of a peer over the
-// TAP device and the UDP endpoint of the VPN owner, and Windows opens that
-// device once at a time (a second open of the device of DataPond-VM answers
-// "A device attached to the system is not functioning" while the controller
-// holds it), so the sessions continue across a handover only on copies of the
-// very handles of the controller before, which Windows makes in another
-// process through DuplicateHandle on a handle of that process opened with
-// PROCESS_DUP_HANDLE; the successor names itself through
-// GetCurrentProcessId. wasm-direct-core offers no work that copies a handle
-// into another process or names the id of the calling process: its builtins
-// are clock, epipe, fs, fs_stream, pipe, process, process_pipe, socket,
-// socket_stream, stdio and time, and Filesystem::adopt takes a copy once it
-// stands in this process.
+// Ground: the stop of a handover names the id of the process of the
+// successor, under which a controller of an earlier release copies the
+// handles of its TAP device and its UDP endpoint into that process; those
+// copies hold the device, which Windows opens once at a time (a second open
+// of the device of DataPond-VM answers "A device attached to the system is
+// not functioning" while a handle stands), so the successor ends them
+// through CloseHandle ahead of its own open. wasm-direct-core offers no work
+// that names the id of the calling process or ends a handle it never
+// opened: its builtins are clock, epipe, fs, fs_stream, pipe, process,
+// process_pipe, socket, socket_stream, stdio and time.
 #[cfg(feature = "vpn")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     /// Ends the handle `handle` (CloseHandle).
     pub(crate) unsafe fn CloseHandle(handle: *mut c_void) -> i32;
 
-    /// Copies the handle `source` of the process `from` into the process `to`
-    /// and writes the copy into `target` (DuplicateHandle).
-    pub(crate) unsafe fn DuplicateHandle(
-        from: *mut c_void,
-        source: *mut c_void,
-        to: *mut c_void,
-        target: *mut *mut c_void,
-        access: u32,
-        inherit: i32,
-        options: u32,
-    ) -> i32;
-
-    /// The pseudo handle of the calling process (GetCurrentProcess).
-    pub(crate) unsafe fn GetCurrentProcess() -> *mut c_void;
-
     /// The id of the calling process (GetCurrentProcessId).
     pub(crate) unsafe fn GetCurrentProcessId() -> u32;
-
-    /// Opens the process `id` for `access` (OpenProcess).
-    pub(crate) unsafe fn OpenProcess(
-        access: u32,
-        inherit: i32,
-        id: u32,
-    ) -> *mut c_void;
 }

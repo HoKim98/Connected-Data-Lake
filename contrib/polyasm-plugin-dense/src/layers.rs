@@ -247,6 +247,18 @@ pub trait Layers: Sized {
         sinks: Self,
     ) -> Status;
 
+    /// Writes into `self` the attention of [`Self::attention_sinks`] with
+    /// one sink logit a row of each head in `sinks`.
+    fn attention_sinks_rows(
+        self,
+        query: Self,
+        key: Self,
+        value: Self,
+        mask: Self,
+        scale: f64,
+        sinks: Self,
+    ) -> Status;
+
     /// Writes into `self` the row of `weight` each id of `ids` names:
     /// `nn.Embedding`.
     fn embedding(self, weight: Self, ids: Self) -> Status;
@@ -656,6 +668,21 @@ impl Layers for Operand {
         sinks: Operand,
     ) -> Status {
         intrinsics::__attention_sinks(
+            self, query, key, value, mask, scale, sinks,
+        )
+    }
+
+    #[inline(always)]
+    fn attention_sinks_rows(
+        self,
+        query: Operand,
+        key: Operand,
+        value: Operand,
+        mask: Operand,
+        scale: f64,
+        sinks: Operand,
+    ) -> Status {
+        intrinsics::__attention_sinks_rows(
             self, query, key, value, mask, scale, sinks,
         )
     }

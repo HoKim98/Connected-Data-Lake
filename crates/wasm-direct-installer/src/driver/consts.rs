@@ -72,6 +72,20 @@ pub(super) const HARDWARE: &str = r"root\tap0901";
 /// (ERROR_SUCCESS_REBOOT_REQUIRED).
 pub(super) const INSTALLED: [i32; 3] = [0, 259, 3010];
 
+/// The arguments of netsh that give the IPv4 interface of the network of the
+/// account the MTU of the VPN owner (`MTU` of the vpn mod of the controller,
+/// 1420 bytes) in its stored configuration, which the limited token of the
+/// resident leaves unchanged (Data Pond at 1500 in DataPond-VM).
+pub(super) const MTU: [&str; 7] = [
+    "interface",
+    "ipv4",
+    "set",
+    "subinterface",
+    ADAPTER,
+    "mtu=1420",
+    "store=persistent",
+];
+
 /// The name of the inbound rule of the network of the account, one argument
 /// of netsh free of spaces for the quoted process start of wasm-direct-core.
 pub(super) const NAME: &str = "name=DataPond";

@@ -2,6 +2,9 @@
 
 mod consts;
 
+#[cfg(all(feature = "mount", windows))]
+use alloc::vec::Vec;
+
 use wasm_direct_core::{fd::RawFd, pipe::TypedTx, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
@@ -9,6 +12,8 @@ use crate::http::Http;
 
 #[cfg(feature = "vpn")]
 use self::consts::{CONTENT_TYPE, JSON};
+#[cfg(all(feature = "mount", windows))]
+use self::consts::{CLOSE, DRIVES};
 use self::consts::ROUTE;
 
 // 교시: "트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을 순서대로 두어야
@@ -22,11 +27,15 @@ use self::consts::ROUTE;
 pub struct Stop;
 
 /// The query of a stop from the successor of this controller: the id of its
-/// process, where the handover copies the handles it hands.
+/// process, where the handover copies the handles it hands, and whether it
+/// takes a device left open in its process, which a successor of an earlier
+/// release leaves unnamed.
 #[cfg(feature = "vpn")]
 #[derive(serde::Deserialize)]
 struct Successor {
-    process: u32,
+    #[serde(default)]
+    kept: bool,
+    process: Option<u32>,
 }
 
 impl Stop {
@@ -48,10 +57,23 @@ impl Stop {
         http: &mut Http,
         root: TypedTx<Result<()>, RawFd>,
         handing: crate::vpn::Handing,
+        #[cfg(all(feature = "mount", windows))] drives: Option<crate::mount::Handing>,
     ) {
         http.register(ROUTE, move || {
             let (root, handing) = (root.detach(), handing.detach());
-            Some(move |handle| Self::hand(handle, root.detach(), handing.detach()))
+            #[cfg(all(feature = "mount", windows))]
+            let drives = drives.as_ref().map(crate::mount::Handing::detach);
+            Some(move |handle| {
+                let (root, handing) = (root.detach(), handing.detach());
+                cfg_select! {
+                    all(feature = "mount", windows) => {
+                        let drives =
+                            drives.as_ref().map(crate::mount::Handing::detach);
+                        Self::hand(handle, root, handing, drives)
+                    }
+                    _ => Self::hand(handle, root, handing),
+                }
+            })
         })
     }
 
@@ -63,17 +85,74 @@ impl Stop {
         handle: HttpHandle,
         root: TypedTx<Result<()>, RawFd>,
         handing: crate::vpn::Handing,
+        #[cfg(all(feature = "mount", windows))] drives: Option<crate::mount::Handing>,
     ) -> Result<HttpResponse> {
-        let Successor { process } = handle.query()?;
-        let handover = match handing.hand(process).await {
-            Ok(handover) => handover,
-            Err(error) => return Http::fault(handle, error).await,
+        // A stop that names no process, from a successor of an earlier
+        // release or from the tray, stops at once with zero handover.
+        let Ok(Successor {
+            kept,
+            process: Some(process),
+        }) = handle.query()
+        else {
+            return Self::send(handle, root).await;
         };
-        let mut response = Http::ok(handle).await?;
-        response.append_header(CONTENT_TYPE, JSON);
-        let response = response.body(handover).await?;
+        // The update owner leaves the successor running through the
+        // handover, and ends it again by its period once the handover fails.
+        #[cfg(feature = "update")]
+        crate::update::Update::handing(true);
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The drives end ahead of the VPN owner, whose network carries the
+        // link of a drive of a peer, and ride beside its pairs in the one
+        // JSON object of the answer.
+        #[cfg(all(feature = "mount", windows))]
+        let carried = match &drives {
+            Some(drives) => match drives.hand().await {
+                Ok(carried) => Some(carried),
+                Err(error) => {
+                    #[cfg(feature = "update")]
+                    crate::update::Update::handing(false);
+                    return Http::fault(handle, error).await;
+                }
+            },
+            None => None,
+        };
+        let handover = match handing.hand(process, kept).await {
+            Ok(handover) => handover,
+            Err(error) => {
+                #[cfg(feature = "update")]
+                crate::update::Update::handing(false);
+                return Http::fault(handle, error).await;
+            }
+        };
+        #[cfg(all(feature = "mount", windows))]
+        let handover = Self::carry(handover, carried);
+        // The stop of the root owner follows the handover whether its answer
+        // lands or not: the device and the pairs left this controller with
+        // it, so a fault of the answer leaves no controller standing without
+        // its network.
+        let answered = async {
+            let mut response = Http::ok(handle).await?;
+            response.append_header(CONTENT_TYPE, JSON);
+            response.body(handover).await
+        };
+        let answered = answered.await;
         root.send(Ok(())).await?;
-        Ok(response)
+        answered
+    }
+
+    /// The JSON object `handover` of the VPN owner with the drives `carried`
+    /// of the mount owner, when given, as its last field.
+    #[cfg(all(feature = "mount", windows))]
+    fn carry(mut handover: Vec<u8>, carried: Option<Vec<u8>>) -> Vec<u8> {
+        if let Some(carried) = carried
+            && handover.pop_if(|last| *last == CLOSE).is_some()
+        {
+            handover.extend_from_slice(DRIVES);
+            handover.extend_from_slice(&carried);
+            handover.push(CLOSE);
+        }
+        handover
     }
 
     /// Answers the request `handle` with 200, then hands the root owner the

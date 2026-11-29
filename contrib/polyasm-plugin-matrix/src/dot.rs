@@ -51,3 +51,33 @@ impl_dot![
     { i32 => __dot_i32 },
     { i64 => __dot_i64 },
 ];
+
+/// The dot products of one slice and each row of a strided matrix.
+pub trait Dots: Sized {
+    /// Writes into each element of `out` the dot product of `a` and the row
+    /// of `b` at its place, row `t` starting `t · stride` elements into `b`,
+    /// over the rows whose `a.len()` elements lie in `b`: the bits of
+    /// [`Dot::dot`] of each row.
+    fn dots(a: &[Self], b: &[Self], stride: usize, out: &mut [Self]);
+}
+
+macro_rules! impl_dots {
+    [ $( { $ty:ty => $f:ident } ),* $(,)? ] => {
+        $(
+            #[cfg(not(bootstrap))]
+            impl Dots for $ty {
+                #[inline(always)]
+                fn dots(a: &[$ty], b: &[$ty], stride: usize, out: &mut [$ty]) {
+                    intrinsics::$f(a, b, stride, out)
+                }
+            }
+        )*
+    };
+}
+
+impl_dots![
+    { f32 => __dots_f32_exact },
+    { f64 => __dots_f64_exact },
+    { i32 => __dots_i32 },
+    { i64 => __dots_i64 },
+];

@@ -41,6 +41,6 @@ mod intrinsics;
 mod sum;
 
 pub use self::axpy::Axpy;
-pub use self::dot::Dot;
+pub use self::dot::{Dot, Dots};
 pub use self::intrinsics::{Name, Shape};
 pub use self::sum::Sum;

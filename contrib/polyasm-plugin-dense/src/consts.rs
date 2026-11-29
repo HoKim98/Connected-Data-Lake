@@ -8,6 +8,11 @@ pub const NAMESPACE: &str = "dense";
 /// Axes one operand names at most.
 pub const RANK: usize = 6;
 
+/// The elements of one chunk of the whole fold of words over one block: each
+/// chunk read in the width of its sum and summed through the sum of the
+/// matrix set, the chunk sums added in order.
+pub const FOLDED: usize = 1024;
+
 /// The smallest finite bfloat16 (`torch.finfo(torch.bfloat16).min`), the
 /// additive mask of a masked position.
 pub const MASKED: f64 = -3.3895313892515355e38;
@@ -352,6 +357,10 @@ pub enum Layer {
     /// The scaled dot-product attention whose softmax spans one learned
     /// sink logit a head beside the keys.
     AttentionSinks,
+    /// The attention of [`Self::AttentionSinks`] with one sink logit a row
+    /// of each head: the query heads of a key and value head grouped as its
+    /// rows.
+    AttentionSinksRows,
     /// The batch normalization of `torch.nn.BatchNorm2d` in evaluation: the
     /// running statistics of each channel, its gain and its shift.
     BatchNorm,

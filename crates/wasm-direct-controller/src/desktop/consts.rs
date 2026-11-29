@@ -110,8 +110,25 @@ pub(super) const JSON: &str = "application/json";
 /// The field of the head of one part that names the length of its body.
 pub(super) const LENGTH: &str = "Content-Length:";
 
+/// The class and the family of the TCP table of the listeners of the
+/// machine: `TCP_TABLE_OWNER_PID_LISTENER` (3) of `AF_INET` (2).
+#[cfg(windows)]
+pub(super) const LISTENERS: (i32, u32) = (3, 2);
+
+/// The `u32` of one row of the TCP table of the listeners
+/// (`MIB_TCPROW_OWNER_PID`: state, local address, local port, remote
+/// address, remote port, process), the word of its local port, and the
+/// word its rows start at, behind the count.
+#[cfg(windows)]
+pub(super) const LISTENER_ROW: (usize, usize, usize) = (6, 2, 1);
+
 /// The address of the loopback interface a capture pipeline connects to.
 pub(super) const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
+
+/// The answer of GetExtendedTcpTable for a table larger than its buffer
+/// (`ERROR_INSUFFICIENT_BUFFER` of the winerror.h of the Windows SDK).
+#[cfg(windows)]
+pub(super) const MORE: u32 = 122;
 
 /// The bytes one picture of a capture pipeline takes at most: four bytes a
 /// pixel of a screen of 7680 × 4320, past every JPEG of such a screen.

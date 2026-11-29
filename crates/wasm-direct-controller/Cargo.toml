@@ -28,6 +28,9 @@ account = ["http", "dep:ring", "dep:wasm-direct-dns", "dep:wasm-direct-tls"]
 # 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 desktop = ["http", "dep:wasm-direct-x11", "wasm-direct-core/builtins-process", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]
+# 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는
+# 것을 포함한다."
+engine = ["resident"]
 # 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도
 # 하다." and "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
@@ -48,6 +51,9 @@ mount = ["http", "dep:wasm-direct-fs-driver", "dep:wasm-direct-fs-websocket", "d
 # 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다." and "즉, 각 task 는
 # VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도 하다."
 relay = ["account", "dep:wasm-direct-dns", "dep:wasm-direct-tls", "wasm-direct-core/builtins-socket", "wasm-direct-core/builtins-time"]
+# 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는
+# 것을 포함한다."
+resident = ["update", "wasm-direct-core/dylib-native"]
 # 교시: "(3) Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
 # 얻는다." and "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
 # 서브시스템이기도 하다."

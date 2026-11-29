@@ -7,7 +7,7 @@ use alloc::{vec, vec::Vec};
 
 use wasm_direct_core::math::{
     math::{Elementary, Tolerance},
-    matrix::{Axpy, Dot},
+    matrix::{Axpy, Dots},
 };
 
 use crate::{
@@ -35,8 +35,10 @@ pub fn argmax(values: &[f32]) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
-/// The keys and values of one token: `HEADS` heads of `WIDTH` elements.
+/// The keys and values of one token: `HEADS` heads of `WIDTH` elements, laid
+/// out in order, so the tokens of a cache are one run of their elements.
 #[derive(Copy, Clone, Debug)]
+#[repr(C)]
 pub struct Token<const HEADS: usize, const WIDTH: usize> {
     /// The key of each head.
     pub key: [[f32; WIDTH]; HEADS],
@@ -83,33 +85,43 @@ impl<const HEADS: usize, const WIDTH: usize> Cache<HEADS, WIDTH> {
         (self.tokens.len() < self.scores.len()).then(|| self.tokens.push(token))
     }
 
-    /// Answers the attention of each query head over the cached tokens:
-    /// query head `q` reads key and value head `q · HEADS / QUERIES`, its
-    /// scores `scale · (q · k)` through the dot product of the matrix set,
-    /// their softmax through the math set and the sum of the values each
-    /// weight scales through the scaled sums of the matrix set.
+    /// Writes into `output` the attention of each query head over the cached
+    /// tokens: query head `q` reads key and value head `q · HEADS / QUERIES`,
+    /// its scores `scale · (q · k)` through the dot products of many rows of
+    /// the matrix set, their softmax through the math set and the sum of the
+    /// values each weight scales through the scaled sums of many rows of the
+    /// matrix set, the values read in place from the tokens as one run, the
+    /// rows written in the caller's frame, no array answered by value.
     pub fn attend<const QUERIES: usize>(
         &mut self,
         query: &[[f32; WIDTH]; QUERIES],
         scale: f32,
-    ) -> Option<[[f32; WIDTH]; QUERIES]> {
+        output: &mut [[f32; WIDTH]; QUERIES],
+    ) -> Option<()> {
         let count = self.tokens.len();
         let scores = self.scores.get_mut(..count)?;
         let weights = self.weights.get_mut(..count)?;
-        let mut output = [[F32_ZERO; WIDTH]; QUERIES];
-        for (index, (head, row)) in query.iter().zip(&mut output).enumerate() {
+        output.iter_mut().for_each(|row| row.fill(F32_ZERO));
+        // SAFETY: a token holds binary32 arrays alone in C order, so the
+        // tokens are one run of their elements.
+        let run: &[f32] = unsafe {
+            ::core::slice::from_raw_parts(
+                self.tokens.as_ptr().cast(),
+                count * 2 * HEADS * WIDTH,
+            )
+        };
+        for (index, (head, row)) in query.iter().zip(output).enumerate() {
             let shared = index * HEADS / QUERIES;
-            for (score, token) in scores.iter_mut().zip(&self.tokens) {
-                let key = &token.key[shared];
-                *score =
-                    scale * <f32 as Dot<{ Tolerance::Exact }>>::dot(head, key);
+            let keys = run.get(shared * WIDTH..)?;
+            <f32 as Dots>::dots(head, keys, 2 * HEADS * WIDTH, scores);
+            for score in scores.iter_mut() {
+                *score *= scale;
             }
             <f32 as Elementary<{ Tolerance::Exact }>>::softmax(weights, scores);
-            for (&weight, token) in weights.iter().zip(&self.tokens) {
-                <f32 as Axpy>::axpy(weight, &token.value[shared], row);
-            }
+            let values = run.get((HEADS + shared) * WIDTH..)?;
+            <f32 as Axpy>::axpys(weights, values, 2 * HEADS * WIDTH, row);
         }
-        Some(output)
+        Some(())
     }
 }
 
@@ -197,9 +209,10 @@ pub fn seeded_attention(seed: u32) -> u32 {
     }
     let query =
         [[NN_SCALE * level(offset(seed) + 1); BENCH_EDGE]; HYPERCUBE_RANK];
+    let mut attended = [[F32_ZERO; BENCH_EDGE]; HYPERCUBE_RANK];
     cache
-        .attend(&query, NN_SCALE)
-        .map(|attended| {
+        .attend(&query, NN_SCALE, &mut attended)
+        .map(|()| {
             attended
                 .iter()
                 .flatten()

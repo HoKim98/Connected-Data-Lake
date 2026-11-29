@@ -124,8 +124,7 @@ pub fn matmul<T: Scalar>([m, k, n]: [usize; 3], a: &[T], b: &[T], c: &mut [T]) {
 
 /// Writes `a * scale + b` into `c` element by element.
 pub fn fuse<T: Scalar>(a: &[T], b: &[T], c: &mut [T], scale: T) {
-    c.copy_from_slice(b);
-    <T as Axpy>::axpy(scale, a, c);
+    <T as Axpy>::axpy_to(scale, a, b, c);
 }
 
 /// Answers the dot product of `a` and `b`.
@@ -153,18 +152,26 @@ pub fn reversed<T: Scalar>(a: &[T], edge: usize) -> Option<T> {
 }
 
 /// Answers `values` as signed words of the same bits.
-fn signed<const N: usize>(values: &[u32; N]) -> [i32; N] {
-    values.map(u32::cast_signed)
+fn signed<const N: usize>(values: &[u32; N]) -> &[i32; N] {
+    // SAFETY: a 32-bit word reads as a signed word of the same bits, of the
+    // same size and alignment, so the array reads in place with no copy.
+    unsafe { &*core::ptr::from_ref(values).cast::<[i32; N]>() }
+}
+
+/// Answers `values` as signed words of the same bits, written in place.
+fn signed_mut<const N: usize>(values: &mut [u32; N]) -> &mut [i32; N] {
+    // SAFETY: as for [`signed`], the array held for writing.
+    unsafe { &mut *core::ptr::from_mut(values).cast::<[i32; N]>() }
 }
 
 /// Reduces a permuted rank-four hypercube.
 pub fn hypercube(input: &[u32; BENCH_HYPERCUBE_LEN]) -> Option<u32> {
-    reversed(&signed(input), BENCH_EDGE).map(i32::cast_unsigned)
+    reversed(signed(input), BENCH_EDGE).map(i32::cast_unsigned)
 }
 
 /// Reduces a rank-three cube.
 pub fn cube(input: &[u32; BENCH_CUBE_LEN]) -> Option<u32> {
-    Some(sum(&signed(input)).cast_unsigned())
+    Some(sum(signed(input)).cast_unsigned())
 }
 
 /// Answers the dot product of two square matrices.
@@ -172,7 +179,7 @@ pub fn product(
     left: &[u32; BENCH_LEN],
     right: &[u32; BENCH_LEN],
 ) -> Option<u32> {
-    Some(dot(&signed(left), &signed(right)).cast_unsigned())
+    Some(dot(signed(left), signed(right)).cast_unsigned())
 }
 
 /// Multiplies two square matrices through the product of the matrix set.
@@ -181,9 +188,8 @@ pub fn multiply(
     right: &[u32; BENCH_LEN],
     output: &mut [u32; BENCH_LEN],
 ) -> Option<()> {
-    let mut product = signed(output);
-    matmul([BENCH_EDGE; 3], &signed(left), &signed(right), &mut product);
-    *output = product.map(i32::cast_unsigned);
+    let product = signed_mut(output);
+    matmul([BENCH_EDGE; 3], signed(left), signed(right), product);
     Some(())
 }
 
@@ -194,22 +200,25 @@ pub fn fused(
     output: &mut [u32; BENCH_LEN],
     scale: u32,
 ) -> Option<()> {
-    let mut fused = signed(output);
     fuse(
-        &signed(left),
-        &signed(right),
-        &mut fused,
+        signed(left),
+        signed(right),
+        signed_mut(output),
         scale.cast_signed(),
     );
-    *output = fused.map(i32::cast_unsigned);
     Some(())
 }
 
 /// Sums every element of `output`.
 fn total(output: &[u32]) -> u32 {
-    output
-        .iter()
-        .fold(U32_ZERO, |sum, value| sum.wrapping_add(*value))
+    // SAFETY: a 32-bit word reads as a signed word of the same bits, of the
+    // same size and alignment, so the words read in place.
+    let words: &[i32] = unsafe {
+        core::slice::from_raw_parts(output.as_ptr().cast(), output.len())
+    };
+    // The wrapping sum of words answers one value in any order, so the sum
+    // of the matrix set over its lanes answers the bits of the fold.
+    <i32 as Sum<{ Tolerance::Exact }>>::sum(words).cast_unsigned()
 }
 
 /// The matrix product workload of one seed.

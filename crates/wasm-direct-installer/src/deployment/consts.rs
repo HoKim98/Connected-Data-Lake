@@ -144,6 +144,36 @@ pub(super) const KEPT_TASK: &str =
 /// MSIX package that the installer deploys.
 pub(super) const KIND: &str = "wasm-direct-installer";
 
+/// The task of the desktop user at its least run level that starts the
+/// application of the package through `EXPLORER`.
+pub(super) const LAUNCH: &str = "DataPond-Start";
+
+/// The definition of the task `LAUNCH` in four parts, ahead of the account,
+/// of the program, of its argument and at the end: a hidden task of the
+/// interactive token of the desktop user at its least run level, in UTF-16
+/// behind its byte order mark.
+pub(super) const LAUNCH_DEFINITION: [&str; 4] = [
+    "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task \
+     version=\"1.4\" \
+     xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
+     <Principals><Principal id=\"Controller\"><UserId>",
+    "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>\
+     LeastPrivilege</RunLevel></Principal></Principals><Settings>\
+     <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>\
+     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\
+     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><Enabled>\
+     true</Enabled><Hidden>true</Hidden><ExecutionTimeLimit>PT1M\
+     </ExecutionTimeLimit></Settings><Actions Context=\"Controller\">\
+     <Exec><Command>",
+    "</Command><Arguments>",
+    "</Arguments></Exec></Actions></Task>",
+];
+
+/// The file of the definition of the task `LAUNCH`, unlinked once
+/// `SCHTASKS` registers it.
+pub(super) const LAUNCH_TASK: &str =
+    "C:/Program Files/wasm-direct/Update/DataPond-Start.xml";
+
 /// The header of the place a `307` of the release deployment names.
 pub(super) const LOCATION: &str = "location";
 
@@ -223,6 +253,9 @@ pub(super) const REMOVAL_ID: Guid = Guid(
 /// The rights of `ICACLS` behind an account: the change of the directory and
 /// of everything it comes to hold.
 pub(super) const RIGHTS: &str = ":(OI)(CI)M";
+
+/// The switches of `SCHTASKS` ahead of the name of the task it runs at once.
+pub(super) const RUN: [&str; 2] = ["/Run", "/TN"];
 
 /// The scheme ahead of the path of a package file.
 pub(super) const SCHEME: &str = "file:///";

@@ -153,7 +153,13 @@ fn test_tensor_products() {
     assert_eq!(wide, [3.0, 4.0, 3.0, 4.0]);
     let mut totals = [0.0; 2];
     <Bf16 as Attend<{ Tolerance::Micro }>>::attend_head(
-        attention, 1.0, 1, &[0; 4], &[0; 4], &values, &mut totals,
+        attention,
+        1.0,
+        1,
+        &[0; 4],
+        &[0; 4],
+        &values,
+        &mut totals,
     );
     assert_eq!(totals, [3.0, 4.0]);
     let convolution = Convolution {

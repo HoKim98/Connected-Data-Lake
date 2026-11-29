@@ -58,13 +58,15 @@ cfg_select! {
         };
     }
     windows => {
+        use alloc::vec;
         use core::{ptr, slice};
 
-        use wasm_direct_core::primitive::ShortPrimitive as _;
+        use wasm_direct_core::{error::bail, primitive::ShortPrimitive as _};
 
         use crate::os::windows::{
             CF_UNICODETEXT, CloseClipboard, CoTaskMemFree, EmptyClipboard,
             Event, FOLDERID_DESKTOP, GMEM_MOVEABLE, GetClipboardData,
+            GetExtendedTcpTable,
             GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
             INPUT_KEYBOARD, INPUT_MOUSE, Input, KEYEVENTF_EXTENDEDKEY,
             KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KeyInput, MOUSEEVENTF_WHEEL,
@@ -73,8 +75,8 @@ cfg_select! {
         };
 
         use self::consts::{
-            BUTTON, BUTTONS, EXTENDED, HOME_ENV, HOME_ID, KEY, PLAIN, POINTER,
-            SEPARATOR, WHEEL_DOWN, WHEEL_UP,
+            BUTTON, BUTTONS, EXTENDED, HOME_ENV, HOME_ID, KEY, LISTENER_ROW,
+            LISTENERS, MORE, PLAIN, POINTER, SEPARATOR, WHEEL_DOWN, WHEEL_UP,
         };
     }
     _ => {}
@@ -1899,9 +1901,15 @@ cfg_select! {
 }
 
 /// The loopback listener of a capture pipeline on the first free port of
-/// `PORTS`, and that port.
+/// `PORTS`, and that port; on Windows the ports the TCP table of the machine
+/// names as listening are passed over first, since a bind there answers no
+/// `AddrInUse`.
 async fn listen() -> Result<(OwnedFd, u16)> {
-    for port in PORTS {
+    let held = cfg_select! {
+        windows => listening()?,
+        _ => Vec::new(),
+    };
+    for port in PORTS.filter(|port| !held.contains(port)) {
         let address = SocketAddr::V4(SocketAddrV4::new(LOOPBACK, port));
         let listener = match socket::bind_tcp(address).await {
             Ok(listener) => listener,
@@ -1915,6 +1923,44 @@ async fn listen() -> Result<(OwnedFd, u16)> {
         }
     }
     Err(ErrorKind::AddrInUse.into())
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The IPv4 ports of the machine that a TCP listener holds, read from the
+/// TCP table of the kernel through the IP helper.
+#[cfg(windows)]
+fn listening() -> Result<Vec<u16>> {
+    let (class, family) = LISTENERS;
+    let (row, port_at, rows_at) = LISTENER_ROW;
+    let mut size = 0_u32;
+    // SAFETY: a null table of zero bytes asks for its size alone.
+    let sized = unsafe {
+        GetExtendedTcpTable(ptr::null_mut(), &mut size, 0, family, class, 0)
+    };
+    if sized != MORE {
+        bail!(NotFound, "TCP listeners, status {sized}");
+    }
+    let mut table = vec![0_u32; size.div_ceil(4).to_usize()];
+    let words = table.as_mut_ptr().cast();
+    // SAFETY: `table` holds the `size` bytes the call writes, at the
+    // alignment of the words of its rows.
+    let filled =
+        unsafe { GetExtendedTcpTable(words, &mut size, 0, family, class, 0) };
+    if filled != 0 {
+        bail!(NotFound, "TCP listeners, status {filled}");
+    }
+    let count = table.first().copied().unwrap_or_default();
+    let rows = table.get(rows_at..).unwrap_or_default();
+    let rows = rows.chunks_exact(row).take(count.to_usize());
+    // The port stands in the first two bytes of its word in network order.
+    Ok(rows
+        .filter_map(|words| words.get(port_at))
+        .map(|word| {
+            let [high, low, ..] = word.to_ne_bytes();
+            u16::from_be_bytes([high, low])
+        })
+        .collect())
 }
 
 /// Reads the multipart stream of a pipeline on `stream` and hands the owner

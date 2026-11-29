@@ -21,6 +21,18 @@ pub(super) const CONFIG_TUN: u32 = 0x0022_0028;
 /// The state of the media of an interface that carries packets.
 pub(super) const CONNECTED: u32 = 1;
 
+/// The time one request of the device takes at most before its answer:
+/// the driver answers each at once (DataPond-VM), while an open right after
+/// a handover on DataPond-ARM took the effect of its media request and
+/// never answered it (release 529 and 530 swaps, the engine resting in its
+/// completion wait with the media connected and zero lease).
+pub(super) const CONTROL: Duration = Duration::from_secs(5);
+
+/// The status of a call the token of the caller holds no right for
+/// (`ERROR_ACCESS_DENIED`): the MTU of an interface that a limited token
+/// sets (DataPond-ARM, Data Pond at 1500 past its installer).
+pub(super) const DENIED: u32 = 5;
+
 /// The directory of the devices of the driver (`USERMODEDEVICEDIR`).
 pub(super) const DIRECTORY: &str = r"\\.\Global\";
 
@@ -59,6 +71,13 @@ pub(super) const PREFERRED: i32 = 4;
 /// lease of the driver, and the writes of the datagram of the witness at
 /// most while it reaches its socket: 30 seconds of pauses each.
 pub(super) const PROBES: usize = 3_000;
+
+/// The datagrams a socket of this host sends at most toward the device that
+/// a successor takes open while its one read stands submitted: one second of
+/// pauses, since a device bound to the completion port of this process
+/// answers the first within milliseconds, and the open that follows a silent
+/// one restores the network sooner than further probes.
+pub(super) const PROOFS: usize = 100;
 
 /// The request that sets the state of the media of the interface
 /// (`TAP_WIN_IOCTL_SET_MEDIA_STATUS`, `TAP_WIN_CONTROL_CODE (6,

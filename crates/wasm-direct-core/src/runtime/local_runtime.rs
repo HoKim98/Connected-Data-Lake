@@ -580,6 +580,18 @@ where
 
         // SAFETY: The runtime is entered.
         let state = unsafe { self.poll_work(work, blocking) };
+
+        // A work the poll spawns may grow the work tree and move this work.
+        // SAFETY: The work's lifetime is bound to the closure.
+        let work = match &state {
+            WorkState::Pending => work,
+            _ => match self
+                .with_work_tree(|work_tree| unsafe { work_tree.get(id) })
+            {
+                None => return,
+                Some(work) => work,
+            },
+        };
         match state {
             WorkState::Pending => {
                 // Do nothing, just wait

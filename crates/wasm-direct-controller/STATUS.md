@@ -58,8 +58,8 @@
 | B20 | Subsystem feature and runtime selection | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B21 | Empty-feature idle runtime | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B22 | Windows VPN connectivity | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
-| B23 | Connection-preserving DLL handoff | ☐ 부재 | 관계없음 | 관계없음 | - | - |
-| B24 | Connection-preserving resident rollout | ☐ 부재 | 관계없음 | 관계없음 | - | - |
+| B23 | Connection-preserving DLL handoff | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
+| B24 | Connection-preserving resident rollout | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B25 | Release discovery and update polling | ☑ 실행가능 | ☑ 실행가능 | ☑ 실행가능 | - | - |
 | B26 | Windows WinGet installation | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |
 | B27 | Windows package removal | ☑ 실행가능 | 관계없음 | 관계없음 | - | - |

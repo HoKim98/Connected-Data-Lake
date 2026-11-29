@@ -1,6 +1,7 @@
 #![feature(adt_const_params)]
 
 use ::core::{array::from_fn, str::FromStr};
+use ::polyasm_plugin_dense::consts::FOLDED;
 use ::polyasm_plugin_dense::{
     Broadcasts, Copies, Fills, Folds, Integral, Maps, Name, Normalizes,
     Operand, Products, Puts, Selects, Takes, Zips,
@@ -11,6 +12,8 @@ use ::polyasm_plugin_dense::{
 };
 #[cfg(feature = "alloc")]
 use ::polyasm_plugin_dense::{Cats, Layers, Layout, consts::Pooling};
+use ::polyasm_plugin_math::Tolerance;
+use ::polyasm_plugin_matrix::Sum;
 use ::polyasm_plugin_vector::{F32x16, Fused, Map, Name as VectorName};
 
 /// The operand at `address` over `extents` with `strides`.
@@ -189,6 +192,30 @@ fn test_fold() {
     }
 }
 
+/// The sum of the chunk road over the words `x`: each word in the width of
+/// its sum through `wide`, in chunks of `FOLDED` on the bound of a line, each
+/// chunk summed through the sum of the matrix set, the sums added in order.
+fn chunked<W: Copy, T: Copy + Default + ::core::ops::Add<Output = T>>(
+    x: &[W],
+    wide: impl Fn(W) -> T,
+) -> T
+where
+    T: Sum<{ Tolerance::Exact }>,
+{
+    #[repr(C, align(64))]
+    struct Line<T>([T; FOLDED]);
+    let mut held = Line([T::default(); FOLDED]);
+    let mut sum = T::default();
+    for words in x.chunks(FOLDED) {
+        let part = &mut held.0[..words.len()];
+        for (to, &word) in part.iter_mut().zip(words) {
+            *to = wide(word);
+        }
+        sum = sum + <T as Sum<{ Tolerance::Exact }>>::sum(part);
+    }
+    sum
+}
+
 /// The sums of a rank-four hypercube of edge `edge` at `x`, read with its
 /// axes reversed, at the width `WIDTH` into one element of `encoding`: on the
 /// whole road (every axis folded) and on the element road (the same view
@@ -222,8 +249,9 @@ fn wholes<const WIDTH: Width, T: Copy + Default>(
 /// The sum of every element of a hypercube read with its axes reversed, over
 /// binary32 and 32-bit words at the single width and binary64 and 64-bit
 /// words at the double width, from full-range bits and from bits of sizes
-/// whose sums stay finite: the whole road and the element road answer the
-/// same bits, a not-a-number for a not-a-number.
+/// whose sums stay finite: the floats answer the bits of the sum of the
+/// matrix set over their block, the words the bits of the element road, a
+/// not-a-number for a not-a-number.
 #[test]
 fn test_fold_whole() {
     // Bits from one linear congruence: subnormals, zeros of both signs,
@@ -265,20 +293,65 @@ fn test_fold_whole() {
                 })
                 .collect();
             for encoding in [Code::F32, Code::I32] {
-                let [whole, element] =
+                let [whole, _] =
                     wholes::<{ Width::Single }, u32>(&singles, encoding, edge);
+                // SAFETY: the words are the bits of as many binary32 values,
+                // read in place so the sum sees the bounds the fold sees.
+                let floats: &[f32] = unsafe {
+                    ::core::slice::from_raw_parts(
+                        singles.as_ptr().cast(),
+                        singles.len(),
+                    )
+                };
+                let element = match encoding {
+                    Code::F32 => {
+                        <f32 as Sum<{ Tolerance::Exact }>>::sum(floats)
+                            .to_bits()
+                    }
+                    // The sum written into a word as the encoding writes
+                    // it: rounded to the nearest whole, ties to even,
+                    // wrapped to the width.
+                    _ => f64::from(chunked(&singles, |bits| {
+                        bits.cast_signed() as f32
+                    }))
+                    .round_ties_even() as i64 as u32,
+                };
                 let missing = matches!(encoding, Code::F32)
                     && f32::from_bits(whole).is_nan()
                     && f32::from_bits(element).is_nan();
-                assert!(missing || whole == element, "{edge} {bounded}");
+                assert!(
+                    missing || whole == element,
+                    "{edge} {bounded} {encoding:?} {whole:x} {element:x}"
+                );
             }
             for encoding in [Code::F64, Code::I64] {
-                let [whole, element] =
+                let [whole, _] =
                     wholes::<{ Width::Double }, u64>(&doubles, encoding, edge);
+                // SAFETY: the words are the bits of as many binary64 values,
+                // read in place so the sum sees the bounds the fold sees.
+                let floats: &[f64] = unsafe {
+                    ::core::slice::from_raw_parts(
+                        doubles.as_ptr().cast(),
+                        doubles.len(),
+                    )
+                };
+                let element = match encoding {
+                    Code::F64 => {
+                        <f64 as Sum<{ Tolerance::Exact }>>::sum(floats)
+                            .to_bits()
+                    }
+                    // The sum written into a word as the encoding writes it.
+                    _ => chunked(&doubles, |bits| bits.cast_signed() as f64)
+                        .round_ties_even() as i64
+                        as u64,
+                };
                 let missing = matches!(encoding, Code::F64)
                     && f64::from_bits(whole).is_nan()
                     && f64::from_bits(element).is_nan();
-                assert!(missing || whole == element, "{edge} {bounded}");
+                assert!(
+                    missing || whole == element,
+                    "{edge} {bounded} {encoding:?} {whole:x} {element:x}"
+                );
             }
         }
     }
@@ -1826,6 +1899,22 @@ fn test_layer_roads() {
             );
         }
         assert_eq!(outs[0], outs[1], "{positions} {end}");
+        // One sink a row of each head, each row the sink of its head: the
+        // bits of the sink a head.
+        let rows: Vec<u16> =
+            (0..4 * positions).map(|at| sink_halves[at / positions]).collect();
+        let sinks = operand(at(&rows), Code::Bf16, &[4, positions], &[p, 1]);
+        let mut out = vec![0_u16; positions * 4 * 8];
+        let to = out.as_mut_ptr().expose_provenance();
+        let y =
+            operand(to, Code::Bf16, &[1, positions, 4, 8], &[32 * p, 32, 8, 1]);
+        assert_eq!(
+            Layers::attention_sinks_rows(
+                y, query, key, value, mask, 0.35, sinks
+            ),
+            Status::Done
+        );
+        assert_eq!(out, outs[0], "rows {positions} {end}");
     }
     let sinks: Vec<u16> = (0..4).map(|at| value(at, 5)).collect();
     for positions in [1_usize, 5] {

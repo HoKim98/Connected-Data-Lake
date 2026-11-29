@@ -25,6 +25,7 @@ use wasm_direct_core::{
             Width,
         },
     },
+    math::{math::Tolerance, matrix::Sum},
     result::Result,
 };
 
@@ -1863,14 +1864,17 @@ fn attend<const WIDTH: usize>(
         query,
     } = unsafe { &mut *row.state(build) };
     let mut sum = 0.0;
+    let mut output = [[0.0; WIDTH]; ATTENTION_QUERIES];
     for _ in 0..times {
         let kept = cache.len().min(if prefill { 0 } else { tokens - 1 });
         cache.truncate(kept)?;
         for (index, &token) in all.iter().enumerate().skip(kept) {
             cache.push(token)?;
             if prefill || index + 1 == tokens {
-                let output = cache.attend(query, NN_SCALE)?;
-                sum += output.iter().flatten().sum::<f32>();
+                cache.attend(query, NN_SCALE, &mut output)?;
+                sum += <f32 as Sum<{ Tolerance::Exact }>>::sum(
+                    output.as_flattened(),
+                );
             }
         }
     }

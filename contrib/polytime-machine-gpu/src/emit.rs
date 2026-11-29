@@ -746,7 +746,7 @@ impl Emitter for GpuMachine {
                 | matrix::Name::SumF64WithinMicro
                 | matrix::Name::SumF64WithinMilli,
             )) => self.sum(Type::F64, operands),
-            Some(Spelled::Tensor(_)) | None => {
+            Some(Spelled::Matrix(_) | Spelled::Tensor(_)) | None => {
                 let Extension { namespace, name } = extension;
                 bail!(
                     Unsupported,

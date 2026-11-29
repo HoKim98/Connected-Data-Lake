@@ -280,7 +280,7 @@ macro_rules! check {
 }
 
 check! {
-    others: I8x16Shuffle, I8x16Swizzle, V128Bitselect, F32x16Fma, F64x8Fma,
+    others: I8x16Shuffle, I8x16Swizzle, F32x16FoldPairs8, F32x16FoldPairs4, F32x16FoldPairs2, F32x16FoldPairs1, V128Bitselect, F32x16Fma, F64x8Fma,
         F32x16DotBf16x32Add,
         F32x16DotBf16x32WordsAdd,
         F32x16DotBf16x32WordsLowAdd,
@@ -1352,4 +1352,39 @@ fn test_vector_bf16_slices() {
     assert_eq!("f32x16_round_bf16".parse(), Ok(Name::F32x16RoundBf16));
     assert_eq!("f32x16_load_bf16".parse(), Ok(Name::F32x16LoadBf16));
     assert_eq!("f32x16_store_bf16".parse(), Ok(Name::F32x16StoreBf16));
+}
+
+/// The four fold steps over sixteen vectors answer in each lane the halving
+/// of one vector, its pairs eight, four, two and one lanes apart in turn.
+#[test]
+fn test_vector_fold_pairs() {
+    let rows: [[f32; 16]; 16] = array::from_fn(|r| {
+        array::from_fn(|k| (r * 31 + k * 7) as f32 * 0.37 - 11.0)
+    });
+    let halved = rows.map(|mut lanes| {
+        let mut half = 8;
+        while half > 0 {
+            for k in 0..half {
+                lanes[k] += lanes[k + half];
+            }
+            half /= 2;
+        }
+        lanes[0]
+    });
+    let step8: [[f32; 16]; 8] = array::from_fn(|p| {
+        Zip::<{ Name::F32x16FoldPairs8 }>::zip(rows[2 * p], rows[2 * p + 1])
+    });
+    let step4: [[f32; 16]; 4] = array::from_fn(|p| {
+        Zip::<{ Name::F32x16FoldPairs4 }>::zip(step8[2 * p], step8[2 * p + 1])
+    });
+    let step2: [[f32; 16]; 2] = array::from_fn(|p| {
+        Zip::<{ Name::F32x16FoldPairs2 }>::zip(step4[2 * p], step4[2 * p + 1])
+    });
+    let all = Zip::<{ Name::F32x16FoldPairs1 }>::zip(step2[0], step2[1]);
+    let mut seen: Vec<u32> = all.iter().map(|x| x.to_bits()).collect();
+    let mut want: Vec<u32> = halved.iter().map(|x| x.to_bits()).collect();
+    seen.sort_unstable();
+    want.sort_unstable();
+    assert_eq!(seen, want);
+    assert_eq!("f32x16_fold_pairs8".parse(), Ok(Name::F32x16FoldPairs8));
 }

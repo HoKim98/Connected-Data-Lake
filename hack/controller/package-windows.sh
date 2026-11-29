@@ -102,9 +102,23 @@ mapped_file() {
 # The resident reads its settings file and runs on the defaults while that
 # file stands absent, so the package carries zero configuration template.
 mapped_file "$CDL_SOURCE/manifest.json" manifest.json
-for CDL_KIND in wasm-direct-controller winfsp; do
+# 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+# 하는 것을 포함한다." The engine library of the resident joins the package
+# where the source manifest names its row, beside the resident as the row of
+# the controller; a source without that row packages as it stands. The
+# resident row, where the source names it, packages as the controller in
+# place of the whole executable, whose row stays the release a rollout
+# starts from the temporary directory.
+CDL_RESIDENT_ENTRY=
+for CDL_KIND in wasm-direct-controller-resident wasm-direct-controller \
+    wasm-direct-controller-engine winfsp; do
     CDL_ENTRY=$(grep -F "\"kind\":\"$CDL_KIND\"" "$CDL_SOURCE/manifest.json" \
         | grep -F '"platform":"windows"' | grep -F "\"arch\":\"$CDL_ARCH\"" || :)
+    case "$CDL_KIND:$CDL_ENTRY" in
+        wasm-direct-controller-engine:|wasm-direct-controller-resident:) continue ;;
+        wasm-direct-controller-resident:*) CDL_RESIDENT_ENTRY=$CDL_ENTRY ;;
+        wasm-direct-controller:*) [ -z "$CDL_RESIDENT_ENTRY" ] || continue ;;
+    esac
     case "$CDL_ENTRY" in
         ''|*'
 '*) fail "Expected one Windows release per kind: $CDL_KIND" ;;
@@ -122,13 +136,14 @@ for CDL_KIND in wasm-direct-controller winfsp; do
     [ "${#CDL_SHA256}" = 64 ] || fail "Invalid artifact SHA-256: $CDL_KIND"
     case "$CDL_FORMAT" in
         binary) CDL_EXTENSION=.exe ;;
+        library) CDL_EXTENSION=.dll ;;
         msi) CDL_EXTENSION=.msi ;;
         *) fail "Invalid artifact format: $CDL_FORMAT" ;;
     esac
     printf '%s  %s\n' "$CDL_SHA256" "$CDL_SOURCE/$CDL_FILENAME" \
         | sha256sum --check --status \
         || fail "Artifact SHA-256 differs: $CDL_KIND"
-    mapped_file "$CDL_SOURCE/$CDL_FILENAME" "$CDL_KIND$CDL_EXTENSION"
+    mapped_file "$CDL_SOURCE/$CDL_FILENAME" "${CDL_KIND%-resident}$CDL_EXTENSION"
 done
 mapped_file "$CDL_DIRECTORY/../../LICENSE" LICENSE
 CDL_CRT=$(CDPATH= cd -- "$CDL_CRT" && pwd -P)

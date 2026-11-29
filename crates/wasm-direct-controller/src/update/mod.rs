@@ -11,6 +11,7 @@ use core::{
     future,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -23,7 +24,7 @@ use wasm_direct_core::{
         Arg, ArgAction, ArgMatches, Command, Id, parser::ValueSource,
         value_parser,
     },
-    digest::{SHA256, digest},
+    digest::{Context, SHA256},
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
     fs::{self, File, FileOptions, FileType},
@@ -49,18 +50,23 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use crate::args::Args;
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use crate::http::Http;
+#[cfg(all(feature = "engine", target_os = "windows"))]
+use crate::resident::Resident;
 
 #[cfg(all(feature = "tray", target_os = "windows"))]
 use self::consts::ASSETS;
+#[cfg(all(feature = "engine", target_os = "windows"))]
+use self::consts::{HANDLE_FLAGS, LIBRARY, LOADED_FLAGS, RESIDENT, WHOLE};
 #[cfg(unix)]
 use self::consts::EXECUTABLE_MODE;
 #[cfg(not(target_os = "linux"))]
 use self::consts::NAME;
 use self::consts::{
-    ARCH, CLOSED, CONTROLLER, DIRECTORY, DIRECTORY_ENV, DIRECTORY_ID, END, ENV,
+    ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
+    DIRECTORY_ID, END, ENV,
     GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, OK, PERIOD,
-    PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RUNNING, SCHEME,
-    SETTINGS_ID, STOP, TEMPORARY_REDIRECT,
+    PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RETRY, RUNNING,
+    SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use self::consts::{
@@ -81,6 +87,8 @@ use self::consts::{
 };
 #[cfg(target_os = "macos")]
 use self::consts::{CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED};
+#[cfg(all(feature = "vpn", target_os = "windows"))]
+use {crate::os::windows::GetCurrentProcessId, self::consts::PROCESS};
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind of
 /// its program, the platform and the architecture it runs on, the SHA-256 of
@@ -115,6 +123,11 @@ struct Row {
 // 아니라 wasm-direct-core task spawn + pipe2 로 io_uring 이나 NVMe 와 같이
 // 해당 작업담당자 task 를 전용으로 만들어 작업을 비동기 제출+대기하는 식으로
 // 작업 큐를 구성해 처리해야 한다."
+/// Whether the stop at `/v1/stop` hands this controller over to its
+/// successor, which holds the update owner from ending that successor
+/// while it takes the device and the pairs of this one.
+static HANDING: AtomicBool = AtomicBool::new(false);
+
 /// The update owner of the controller: it names its own release by the
 /// SHA-256 of the executable it runs, reads the manifest of the releases at
 /// `get.mobilex.kr` once at its start and then once in each period, and
@@ -141,13 +154,23 @@ pub struct Update {
     #[cfg(target_os = "linux")]
     notify: bool,
     #[cfg(target_os = "windows")]
-    handing: Option<Pin<Box<dyn future::Future<Output = Result<()>>>>>,
+    handing: Option<Pin<Box<dyn future::Future<Output = Result<Vec<u8>>>>>>,
+    /// The handover of the VPN owner of the controller before this one, as
+    /// the answer of its stop carried it, for the VPN owner of this one.
+    #[cfg(target_os = "windows")]
+    handover: Option<Vec<u8>>,
     period: Duration,
     predecessor: Option<OwnedFd>,
     queue: TypedPipe2<Option<()>>,
 }
 
 impl Update {
+    /// Marks the handover of this controller to its successor begun, or
+    /// ended short of its answer under `false`.
+    pub fn handing(handing: bool) {
+        HANDING.store(handing, Ordering::Release);
+    }
+
     /// Adds the switch `--update` of the subsystem, its period
     /// `--update-period` of at least one second and its temporary directory
     /// `--update-directory`, each also taken from its environment value
@@ -218,6 +241,8 @@ impl Update {
             directory,
             #[cfg(target_os = "windows")]
             handing: None,
+            #[cfg(target_os = "windows")]
+            handover: None,
             log,
             #[cfg(target_os = "linux")]
             notify: switches.get_one::<String>(NOTIFY_ID).is_some(),
@@ -253,11 +278,76 @@ impl Update {
     /// one warning line while this controller keeps serving.
     #[cfg(target_os = "windows")]
     pub async fn succeed(mut self) -> Self {
+        self.succeeded().await;
+        self
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Takes the handover of the VPN owner of the controller before this one
+    /// that `succeed` read from the answer of its stop, when it carried one.
+    #[cfg(target_os = "windows")]
+    pub fn handover(&mut self) -> Option<Vec<u8>> {
+        self.handover.take()
+    }
+
+    /// The work of `succeed`.
+    #[cfg(target_os = "windows")]
+    async fn succeeded(&mut self) {
         if let Some(predecessor) = self.predecessor.take() {
-            let mut handed = Box::pin(Self::hand_over(predecessor));
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            // An answer that carries the handover of the VPN owner returns at
+            // once, so the VPN owner of this controller carries the network
+            // on while the controller before ends; `run` waits for that end
+            // (`handing`) and then deploys.
+            let stopped = pin!(Self::asked(predecessor));
+            let bound = pin!(time::sleep(END));
+            let predecessor = match select(stopped, bound).await {
+                Either::Left((Ok((handover, client)), _)) => {
+                    if !handover.is_empty() {
+                        self.handover = Some(handover);
+                        self.handing = Some(Box::pin(Self::ended(client)));
+                        return;
+                    }
+                    client
+                }
+                Either::Left((Err(error), _)) => {
+                    let line = format!(
+                        "failed to stop the controller before this one: \
+                         {error}"
+                    );
+                    let _ = self.log.send(line).await;
+                    return;
+                }
+                // A controller that answers no stop ends through `close`, and
+                // the deployment of the package of this release follows, so
+                // the machine comes to the package of this release past it.
+                Either::Right(_) => {
+                    let line = "the controller before this one answered no \
+                                stop within its bound";
+                    let _ = self.log.send(String::from(line)).await;
+                    let line = match self.close().await {
+                        Ok(0) => self.deployed().await,
+                        Ok(status) => Some(format!(
+                            "the end of the controller before this one ends \
+                             in {status}"
+                        )),
+                        Err(error) => Some(format!(
+                            "failed to end the controller before this one: \
+                             {error}"
+                        )),
+                    };
+                    if let Some(line) = line {
+                        let _ = self.log.send(line).await;
+                    }
+                    return;
+                }
+            };
+            let mut handed = Box::pin(Self::ended(predecessor));
             let ended = pin!(time::sleep(END));
             let line = match select(handed.as_mut(), ended).await {
-                Either::Left((Ok(()), _)) => self.deployed().await,
+                Either::Left((Ok(_), _)) => self.deployed().await,
                 Either::Left((Err(error), _)) => Some(format!(
                     "failed to stop the controller before this one: {error}"
                 )),
@@ -283,7 +373,6 @@ impl Update {
                 let _ = self.log.send(line).await;
             }
         }
-        self
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
@@ -299,7 +388,7 @@ impl Update {
     /// from its temporary directory.
     #[cfg(target_os = "windows")]
     async fn close(&self) -> Result<i32> {
-        let path = Self::executable()?;
+        let path = Self::image()?;
         let mut image = path.as_bytes().rsplit(|byte| *byte == SEPARATOR);
         let image = core::str::from_utf8(image.next().unwrap_or_default())?;
         let [force, filter] = ENDING;
@@ -349,7 +438,7 @@ impl Update {
     /// stop; a packaged controller starts none and answers 0.
     #[cfg(target_os = "windows")]
     async fn deploy(&self) -> Result<i32> {
-        let executable = Self::executable()?;
+        let executable = Self::image()?;
         if executable.as_bytes().ends_with(PACKAGED.as_bytes()) {
             return Ok(0);
         }
@@ -534,7 +623,7 @@ impl Update {
                 Either::Right((stopped, _)) => return stopped.map(drop),
             };
             match handed {
-                Ok(()) => {
+                Ok(_) => {
                     self.console().await;
                     cfg_select! {
                         target_os = "linux" => {
@@ -581,12 +670,79 @@ impl Update {
         cfg_select! {
             target_os = "windows" => {
                 if let Some(handing) = self.handing.take() {
-                    let line = match select(handing, stopped.as_mut()).await {
-                        Either::Left((Ok(()), _)) => self.deployed().await,
-                        Either::Left((Err(error), _)) => Some(format!(
-                            "failed to stop the controller before this one: \
-                             {error}"
-                        )),
+                    // A controller that stands `END` past the answer of its
+                    // stop ends through `close` (DataPond-ARM: the release
+                    // before stood 20 min past it, its workspace owner past
+                    // its stop, beside the package that took over).
+                    let bound = pin!(time::sleep(END));
+                    let handed = select(handing, bound);
+                    let line = match select(handed, stopped.as_mut()).await {
+                        // An engine takes over in the process of the
+                        // resident, and the package stays as it stands.
+                        // The end of the connection of a controller comes
+                        // ahead of the end of its process, so one that stands
+                        // `END` past it ends through `close` as well
+                        // (DataPond-ARM, the Temp 8256 of 538: still, its
+                        // connection ended, 10 min beside the package). The
+                        // package alone does so: a release of the temporary
+                        // directory starts the package that follows it
+                        // within `END` (DataPond-VM, 21 s past the
+                        // deployment), whose image its `close` names too,
+                        // and the installer ends a package before it.
+                        Either::Left((Either::Left((Ok(_), _)), _)) => cfg_select! {
+                            feature = "engine" => {{
+                                let ended = pin!(time::sleep(END));
+                                match select(ended, stopped.as_mut()).await {
+                                    Either::Left((ended, _)) => {
+                                        ended?;
+                                        match self.close().await {
+                                            Ok(_) => None,
+                                            Err(error) => Some(format!(
+                                                "failed to end the \
+                                                 controller before this \
+                                                 one: {error}"
+                                            )),
+                                        }
+                                    }
+                                    Either::Right((stopped, _)) => {
+                                        return stopped.map(drop);
+                                    }
+                                }
+                            }}
+                            _ => self.deployed().await,
+                        },
+                        Either::Left((Either::Left((Err(error), _)), _)) => {
+                            Some(format!(
+                                "failed to stop the controller before this \
+                                 one: {error}"
+                            ))
+                        }
+                        // The end through `close` deploys as the end of the
+                        // handover does, so the machine comes to the package
+                        // of this release past it (DataPond-ARM, 536 at
+                        // 12:28:12Z: the task stood unstarted since 10:07Z).
+                        Either::Left((Either::Right(_), _)) => {
+                            match self.close().await {
+                                Ok(0) => {
+                                    let line = cfg_select! {
+                                        feature = "engine" => None,
+                                        _ => self.deployed().await,
+                                    };
+                                    line.or(Some(String::from(
+                                        "the controller before this one \
+                                         ended past its stop",
+                                    )))
+                                }
+                                Ok(status) => Some(format!(
+                                    "the end of the controller before this \
+                                     one ends in {status}"
+                                )),
+                                Err(error) => Some(format!(
+                                    "failed to end the controller before \
+                                     this one: {error}"
+                                )),
+                            }
+                        }
                         Either::Right((stopped, _)) => {
                             return stopped.map(drop);
                         }
@@ -612,20 +768,24 @@ impl Update {
                     Either::Right((stopped, _)) => break stopped,
                 }
             };
-            match release {
-                Ok(Some(path)) => ::wasm_direct_core::tracing::info!(
-                    "The release that follows the controller starts from \
-                     {path:?}"
-                ),
-                Ok(None) => {}
+            let period = match release {
+                Ok(Some(path)) => {
+                    ::wasm_direct_core::tracing::info!(
+                        "The release that follows the controller starts \
+                         from {path:?}"
+                    );
+                    self.period
+                }
+                Ok(None) => self.period,
                 Err(error) => {
                     let line = format!(
                         "failed to take the release that follows the controller: {error}"
                     );
                     let _ = self.log.send(line).await;
+                    RETRY.min(self.period)
                 }
-            }
-            let waited = pin!(time::sleep(self.period));
+            };
+            let waited = pin!(time::sleep(period));
             let ended = pin!(Self::end(successor.0));
             match select(select(waited, ended), stopped.as_mut()).await {
                 Either::Left((Either::Left((waited, _)), _)) => waited?,
@@ -848,6 +1008,11 @@ impl Update {
     ) -> Result<Option<PathBuf>> {
         if let Some(id) = successor.0 {
             let status = process::status(id).await?;
+            // A successor that took up its handover runs on to its end,
+            // which ends this controller.
+            if status == RUNNING && HANDING.load(Ordering::Acquire) {
+                return Ok(None);
+            }
             if status == RUNNING {
                 process::terminate(id).await?;
                 process::release(id).await?;
@@ -867,14 +1032,69 @@ impl Update {
         }
         let resolver = Resolver::open().await?;
         let trust = Trust::open().await?;
-        let Some(row) = Self::follower(&resolver, &trust, own).await? else {
-            return Ok(None);
-        };
+        cfg_select! {
+            all(feature = "engine", target_os = "windows") => {
+                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
+                // 연결이 끊기지 않게 하는 것을 포함한다."
+                // A resident row apart from the resident of this process
+                // rolls the process as any release, through the whole
+                // executable and the package; otherwise the engine that
+                // follows enters this process on a thread of its own and
+                // takes the handover of this engine there.
+                let path = Self::module_path(core::ptr::null_mut())?;
+                let resident = Self::hex(&fs::read(&path).await?).await;
+                let moved =
+                    Self::follower(&resolver, &trust, &resident, RESIDENT);
+                if moved.await?.is_some() {
+                    let whole = Self::follower(&resolver, &trust, "", WHOLE);
+                    let Some(row) = whole.await? else {
+                        return Ok(None);
+                    };
+                    return self.roll(&resolver, &trust, row, WHOLE, successor).await;
+                }
+                let Some(row) = Self::follower(&resolver, &trust, own, KIND).await?
+                else {
+                    return Ok(None);
+                };
+                if row.sha256 == successor.1 {
+                    return Ok(None);
+                }
+                let name = format!("{KIND}-{}{LIBRARY}", row.sha256);
+                let path = self.download(&resolver, &trust, &row, &name);
+                let path = path.await?;
+                Resident::start(path.clone())?;
+                successor.1 = row.sha256;
+                Ok(Some(path))
+            }
+            _ => {
+                let Some(row) = Self::follower(&resolver, &trust, own, KIND).await?
+                else {
+                    return Ok(None);
+                };
+                self.roll(&resolver, &trust, row, KIND, successor).await
+            }
+        }
+    }
+
+    /// Writes the release of `row` of the kind `kind` into the temporary
+    /// directory and starts it through the eDMA process start of
+    /// wasm-direct-core with the arguments of this controller, the
+    /// temporary directory as its working directory and its standard
+    /// streams closed, and answers its path; a row whose SHA-256 the release
+    /// that `successor` names already carries answers `None`.
+    async fn roll(
+        &self,
+        resolver: &Resolver,
+        trust: &Trust,
+        row: Row,
+        kind: &str,
+        successor: &mut (Option<u64>, String),
+    ) -> Result<Option<PathBuf>> {
         if row.sha256 == successor.1 {
             return Ok(None);
         }
-        let name = format!("{KIND}-{}", row.sha256);
-        let path = self.download(&resolver, &trust, &row, &name).await?;
+        let name = format!("{kind}-{}", row.sha256);
+        let path = self.download(resolver, trust, &row, &name).await?;
         let arguments = self.arguments.iter().map(String::as_str);
         let arguments: Vec<_> = arguments.collect();
         let directory = &self.directory;
@@ -885,23 +1105,55 @@ impl Update {
 
     /// Hands the stop at `/v1/stop` to the controller before this one over
     /// the connection `predecessor` that `precede` made to it, and closes
-    /// that connection; a status other than 200 answers a fault. On Windows
-    /// a 200 reads that connection to its end first, which comes once that
+    /// that connection, and answers the body of its answer, the handover of
+    /// its VPN owner where it carries one; a status other than 200 answers a
+    /// fault. On Windows the stop names the id of the process of this
+    /// controller, where that VPN owner copies the handles it hands, and a
+    /// 200 reads that connection to its end first, which comes once that
     /// controller ended its owners and shut its last connections down.
-    async fn hand_over(predecessor: OwnedFd) -> Result<()> {
+    async fn hand_over(predecessor: OwnedFd) -> Result<Vec<u8>> {
+        let (body, predecessor) = Self::asked(predecessor).await?;
+        Self::ended(predecessor).await.map(|_| body)
+    }
+
+    /// The ask of `hand_over`: the request and its answer, the body of a
+    /// 200 beside the connection; a status other than 200 closes the
+    /// connection and answers a fault.
+    async fn asked(predecessor: OwnedFd) -> Result<(Vec<u8>, HttpClient)> {
         let mut predecessor = HttpClient::from_fd(predecessor);
-        let request = predecessor.post(STOP).send().await?;
-        let status = request.response().await?.status();
+        let stop = cfg_select! {
+            all(feature = "vpn", target_os = "windows") => {{
+                // SAFETY: the call reads nothing and answers the id of this
+                // process.
+                let process = unsafe { GetCurrentProcessId() };
+                format!("{STOP}{PROCESS}{process}")
+            }}
+            _ => String::from(STOP),
+        };
+        let request = predecessor.post(&stop).send().await?;
+        let response = request.response().await?;
+        let status = response.status();
+        if status != OK {
+            predecessor.close().await?;
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let body = response.body().await?;
+        Ok((body, predecessor))
+    }
+
+    /// The end of `hand_over`: on Windows the read of the connection
+    /// `predecessor` to its end, which comes once that controller ended its
+    /// owners and shut its last connections down, then its close.
+    async fn ended(predecessor: HttpClient) -> Result<Vec<u8>> {
         cfg_select! {
             target_os = "windows" => {
                 let (fd, mut end) = (predecessor.as_raw_fd(), Vec::<u8>::new());
                 // The read on first progress of wasm-direct-http
                 // (`lib.rs:798`): zero bytes at the end of the connection, an
                 // end that raises zero errors.
-                while status == OK
-                    && socket::recv(fd, &mut end, PAGE, true)
-                        .await
-                        .is_ok_and(|read| read > u64::MIN)
+                while socket::recv(fd, &mut end, PAGE, true)
+                    .await
+                    .is_ok_and(|read| read > u64::MIN)
                 {
                     end.clear();
                 }
@@ -909,10 +1161,7 @@ impl Update {
             _ => {}
         }
         predecessor.close().await?;
-        if status != OK {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(())
+        Ok(Vec::new())
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
@@ -1079,7 +1328,7 @@ impl Update {
     #[cfg(all(feature = "tray", target_os = "windows"))]
     fn assets(mut arguments: Vec<String>) -> Result<Vec<String>> {
         let assets = format!("{LONG}{ASSETS}");
-        let executable = Self::executable()?;
+        let executable = Self::image()?;
         let path = executable.as_bytes();
         let directory = path.strip_suffix(PACKAGED.as_bytes());
         if let (false, Some(directory)) =
@@ -1117,13 +1366,14 @@ impl Update {
     }
 
     /// Reads the manifest of the releases at `get.mobilex.kr` over one TLS
-    /// connection and answers the row of the controller for the platform and
+    /// connection and answers the row of the kind `kind` for the platform and
     /// the architecture of the machine whose SHA-256 differs from `own`, or
     /// `None` when that row names `own` or stands absent.
     async fn follower(
         resolver: &Resolver,
         trust: &Trust,
         own: &str,
+        kind: &str,
     ) -> Result<Option<Row>> {
         let decoder = ResponseDecoder::new();
         let response = Self::fetch(resolver, trust, HOST, MANIFEST, decoder);
@@ -1131,7 +1381,7 @@ impl Update {
         let rows: Vec<Row> = response.body.parse_json_bytes().await?;
         let mut rows = rows.into_iter();
         let row = rows.find(|row| {
-            (&*row.kind, &*row.platform, &*row.arch) == (KIND, PLATFORM, ARCH)
+            (&*row.kind, &*row.platform, &*row.arch) == (kind, PLATFORM, ARCH)
         });
         Ok(row.filter(|row| row.sha256 != own))
     }
@@ -1179,7 +1429,8 @@ impl Update {
         let url = url.ok_or(ErrorKind::InvalidInput)?;
         let (host, path) = url.split_at(url.find('/').unwrap_or(url.len()));
         let response = Self::follow(resolver, trust, host, path).await?;
-        if response.status != OK || Self::hex(&response.body) != row.sha256 {
+        if response.status != OK || Self::hex(&response.body).await != row.sha256
+        {
             return Err(ErrorKind::InvalidData.into());
         }
         let path = self.directory.join(name);
@@ -1225,8 +1476,16 @@ impl Update {
     }
 
     /// The SHA-256 of `bytes` in lowercase hex.
-    fn hex(bytes: &[u8]) -> String {
-        let sum = digest(&SHA256, bytes);
+    async fn hex(bytes: &[u8]) -> String {
+        // The digest yields after each part, so a release of megabytes on a
+        // slow machine (DataPond-ARM: 8.9 s for 5.5 MB, the reach lost 8 s
+        // at its take of 526) holds the other works of the controller apart.
+        let mut sum = Context::new(&SHA256);
+        for part in bytes.chunks(DIGEST_PART) {
+            sum.update(part);
+            ::wasm_direct_core::future::yield_now().await;
+        }
+        let sum = sum.finish();
         let sum = sum.as_ref().iter();
         sum.map(|byte| format!("{byte:02x}")).collect()
     }
@@ -1235,7 +1494,7 @@ impl Update {
     /// read whole through one eDMA work.
     async fn own() -> Result<String> {
         let bytes = fs::read(&Self::executable()?).await?;
-        Ok(Self::hex(&bytes))
+        Ok(Self::hex(&bytes).await)
     }
 
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
@@ -1249,13 +1508,21 @@ impl Update {
     async fn clear(&self, own: &str) -> Result<()> {
         let entries = builtins::fs_stream::listdir(&self.directory).await?;
         let entries: Vec<_> = entries.try_collect().await?;
-        let (prefix, current) = (format!("{KIND}-"), format!("{KIND}-{own}"));
+        let current = cfg_select! {
+            all(feature = "engine", target_os = "windows") => {
+                format!("{KIND}-{own}{LIBRARY}")
+            }
+            _ => format!("{KIND}-{own}"),
+        };
+        let prefix = format!("{KIND}-");
         let releases = entries
             .iter()
             .filter(|entry| matches!(entry.ty(), FileType::File))
             .filter_map(|entry| entry.name().ok()?.to_str().ok())
             .filter(|name| name.len() == current.len() && *name != current)
             .filter(|name| name.starts_with(&prefix));
+        #[cfg(all(feature = "engine", target_os = "windows"))]
+        let releases = releases.filter(|name| !Self::loaded(name));
         for name in releases {
             let path = self.directory.join(name);
             if let Err(error) = builtins::fs::unlink(&path).await {
@@ -1270,7 +1537,7 @@ impl Update {
     /// The path of the executable of the controller: the link of procfs on
     /// Linux, the path dyld keeps on macOS and the path the loader keeps on
     /// Windows, each through its os item.
-    fn executable() -> Result<PathBuf> {
+    pub(crate) fn executable() -> Result<PathBuf> {
         cfg_select! {
             target_os = "linux" => PathBuf::try_from(EXECUTABLE),
             target_os = "macos" => {
@@ -1289,24 +1556,83 @@ impl Update {
                 PathBuf::try_from(name.to_str()?)
             }
             windows => {
-                let mut name = [0; NAME];
-                let length = unsafe {
-                    crate::os::windows::GetModuleFileNameW(
-                        core::ptr::null_mut(),
-                        name.as_mut_ptr(),
-                        u32::try_from(NAME).unwrap_or(u32::MAX),
-                    )
+                // An engine names the library it runs from by an address
+                // inside it, and every other build its executable.
+                let module = cfg_select! {
+                    feature = "engine" => {{
+                        let mut module = core::ptr::null_mut();
+                        let inside = Self::executable as *const u16;
+                        let found = unsafe {
+                            crate::os::windows::GetModuleHandleExW(
+                                HANDLE_FLAGS,
+                                inside,
+                                &mut module,
+                            )
+                        };
+                        if found == 0 {
+                            return Err(ErrorKind::NotFound.into());
+                        }
+                        module
+                    }}
+                    _ => core::ptr::null_mut(),
                 };
-                let length = usize::try_from(length).unwrap_or(NAME);
-                let name = name.get(..length).unwrap_or_default();
-                if name.is_empty() || name.len() == NAME {
-                    return Err(ErrorKind::InvalidFilename.into());
-                }
-                let name = char::decode_utf16(name.iter().copied());
-                let name: Option<String> = name.map(|unit| unit.ok()).collect();
-                PathBuf::try_from(name.ok_or(ErrorKind::InvalidFilename)?)
+                Self::module_path(module)
             }
         }
+    }
+
+    /// Whether the library of the file name `name` stays loaded in this
+    /// process, an engine an earlier release entered that the resident keeps
+    /// for the life of the process and the loader keeps from removal.
+    #[cfg(all(feature = "engine", target_os = "windows"))]
+    fn loaded(name: &str) -> bool {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut module = core::ptr::null_mut();
+        let named = unsafe {
+            crate::os::windows::GetModuleHandleExW(
+                LOADED_FLAGS,
+                name.as_ptr(),
+                &mut module,
+            )
+        };
+        named != 0
+    }
+
+    /// The path of the executable of this process: the image the loader
+    /// started, the resident beside an engine, where `executable` names the
+    /// library of an engine; `close`, `deploy` and `assets` read it, so an
+    /// engine ends the controllers apart from its resident and takes its
+    /// resident in the package for packaged (DataPond-ARM, 527: an engine
+    /// read as unpackaged started the update task, whose installer ended the
+    /// resident).
+    #[cfg(target_os = "windows")]
+    fn image() -> Result<PathBuf> {
+        cfg_select! {
+            feature = "engine" => Self::module_path(core::ptr::null_mut()),
+            _ => Self::executable(),
+        }
+    }
+
+    /// The path the loader keeps for the module `module` of this process,
+    /// its executable for null, with `\` between its parts.
+    #[cfg(target_os = "windows")]
+    fn module_path(module: *mut core::ffi::c_void) -> Result<PathBuf> {
+        let mut name = [0; NAME];
+        let length = unsafe {
+            crate::os::windows::GetModuleFileNameW(
+                module,
+                name.as_mut_ptr(),
+                u32::try_from(NAME).unwrap_or(u32::MAX),
+            )
+        };
+        let length = usize::try_from(length).unwrap_or(NAME);
+        let name = name.get(..length).unwrap_or_default();
+        if name.is_empty() || name.len() == NAME {
+            return Err(ErrorKind::InvalidFilename.into());
+        }
+        let name = char::decode_utf16(name.iter().copied());
+        let name: Option<String> = name.map(|unit| unit.ok()).collect();
+        PathBuf::try_from(name.ok_or(ErrorKind::InvalidFilename)?)
     }
 }
 
@@ -1406,7 +1732,7 @@ mod cases {
             assert_eq!(own.len(), 64);
             let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let row = Update::follower(&resolver, &trust, &own).await;
+            let row = Update::follower(&resolver, &trust, &own, KIND).await;
             let row = row.unwrap().unwrap();
             assert_eq!((&*row.platform, &*row.arch), (PLATFORM, ARCH));
             let lower = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
@@ -1430,7 +1756,7 @@ mod cases {
             assert_eq!(&*first, &*path);
             println!("RELEASE {path:?}");
             let bytes = fs::read(&path).await.unwrap();
-            assert_eq!(Update::hex(&bytes), row.sha256);
+            assert_eq!(Update::hex(&bytes).await, row.sha256);
             cfg_select! {
                 unix => {
                     let metadata = builtins::fs::statx(&path).await.unwrap();
@@ -1444,7 +1770,8 @@ mod cases {
             update.queue.tx.close().await.unwrap();
             log.rx.close().await.unwrap();
             log.tx.close().await.unwrap();
-            let row = Update::follower(&resolver, &trust, &row.sha256).await;
+            let row =
+                Update::follower(&resolver, &trust, &row.sha256, KIND).await;
             assert!(row.unwrap().is_none());
         })
     }
@@ -1512,7 +1839,7 @@ mod cases {
             let own = Update::own().await.unwrap();
             let resolver = Resolver::open().await.unwrap();
             let trust = Trust::open().await.unwrap();
-            let row = Update::follower(&resolver, &trust, &own).await;
+            let row = Update::follower(&resolver, &trust, &own, KIND).await;
             let row = row.unwrap().unwrap();
             let command = Update::switch(Command::new("controller"));
             let switches =

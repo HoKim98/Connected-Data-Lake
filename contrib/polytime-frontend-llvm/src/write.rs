@@ -465,12 +465,13 @@ impl Writer<'_> {
         use vector::Name::{
             Bf16x64SiluGated, Bf16x64SiluRaise, F32x16Bitselect,
             F32x16DotBf16E2m1Add, F32x16DotBf16x32Add,
-            F32x16DotBf16x32WordsAdd, F32x16Exp, F32x16LoadBf16,
-            F32x16LoadPartial, F32x16NarrowBf16, F32x16NarrowBf16Pairs,
-            F32x16RoundBf16, F32x16StoreBf16, F32x16StorePartial,
-            F32x16WidenBf16, F32x16WidenE4m3, F64x8LoadPartial,
-            F64x8StorePartial, I8x64EqMask, I8x64NeMask, I32x16Evens,
-            I32x16LoadPartial, I32x16Odds, I32x16StorePartial,
+            F32x16DotBf16x32WordsAdd, F32x16Exp, F32x16FoldPairs1,
+            F32x16FoldPairs2, F32x16FoldPairs4, F32x16FoldPairs8,
+            F32x16LoadBf16, F32x16LoadPartial, F32x16NarrowBf16,
+            F32x16NarrowBf16Pairs, F32x16RoundBf16, F32x16StoreBf16,
+            F32x16StorePartial, F32x16WidenBf16, F32x16WidenE4m3,
+            F64x8LoadPartial, F64x8StorePartial, I8x64EqMask, I8x64NeMask,
+            I32x16Evens, I32x16LoadPartial, I32x16Odds, I32x16StorePartial,
             I64x8LoadPartial, I64x8StorePartial, U16x32WidenE2m1, U32x16Gather,
         };
         let (p, results) = (&record.parameters[..], &record.results[..]);
@@ -487,6 +488,10 @@ impl Writer<'_> {
             F32x16LoadBf16 | F32x16StoreBf16 => {
                 return self.brained(p, results);
             }
+            F32x16FoldPairs8 => return self.folded(8, p, results),
+            F32x16FoldPairs4 => return self.folded(4, p, results),
+            F32x16FoldPairs2 => return self.folded(2, p, results),
+            F32x16FoldPairs1 => return self.folded(1, p, results),
             I32x16Evens => return self.deinterleaved(0, p, results),
             I32x16Odds => return self.deinterleaved(1, p, results),
             F32x16DotBf16x32Add => return self.dotted(p, results),
@@ -1413,6 +1418,72 @@ impl Writer<'_> {
         let bits = self.temp(&format!("or {v} {size}, {sign}"));
         let answer = self.temp(&format!("bitcast {v} {bits} to <16 x float>"));
         if answered {
+            return self.lanes(&answer, results);
+        }
+        let to = self.wide(p[0]);
+        let to = self.inside(&to, "64", &bytes);
+        self.line(&format!(
+            "store <16 x float> {answer}, ptr {to}, align 1, !tbaa !5"
+        ));
+        self.end("ret void");
+        true
+    }
+
+    /// Writes the body of the `f32x16_fold_pairs` of `half` of the vector
+    /// set over the lanes of two vectors of sixteen binary32 lanes answering
+    /// the lanes, or over the address of the vector it answers and of both
+    /// vectors, as the Rust ABI of PolyASM passes them, as two
+    /// `shufflevector` of LLVM taking in each block of twice `half` lanes the
+    /// low and the high `half` lanes of the block of `a` and then of `b`, and
+    /// one `fadd` of the two, the bits its body answers, and answers whether
+    /// `p` and `results` hold one of these forms.
+    fn folded(
+        &mut self,
+        half: usize,
+        p: &[Register],
+        results: &[Type],
+    ) -> bool {
+        let singles = |it: &[Register]| it.iter().all(|it| it.ty == Type::F32);
+        let lanes = p.len() == 32
+            && singles(p)
+            && results.len() == 16
+            && results.iter().all(|&ty| ty == Type::F32);
+        if !lanes && !(results.is_empty() && p.len() == 3) {
+            return false;
+        }
+        let bytes = self.field(offset_of!(Native, bytes), "i64");
+        let [a, b] = [0, 1].map(|k| match lanes {
+            true => self.gathered("float", &p[16 * k..16 * k + 16]),
+            false => {
+                let at = self.wide(p[k + 1]);
+                let from = self.read(&at, "64", &bytes);
+                self.temp(&format!(
+                    "load <16 x float>, ptr {from}, align 1, !tbaa !5"
+                ))
+            }
+        });
+        let order = |high: usize| {
+            (0..16)
+                .map(|k| {
+                    let (block, at) =
+                        (k / (2 * half) * (2 * half), k % (2 * half));
+                    let lane = match at < half {
+                        true => block + at,
+                        false => 16 + block + at - half,
+                    };
+                    format!("i32 {}", lane + high)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let [low, high] = [0, half].map(|high| {
+            let order = order(high);
+            self.temp(&format!(
+                "shufflevector <16 x float> {a}, <16 x float> {b}, <16 x i32> <{order}>"
+            ))
+        });
+        let answer = self.temp(&format!("fadd <16 x float> {low}, {high}"));
+        if lanes {
             return self.lanes(&answer, results);
         }
         let to = self.wide(p[0]);

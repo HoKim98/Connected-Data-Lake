@@ -22,6 +22,9 @@ pub struct Inspect {
     /// The tree depth the print reaches.
     #[arg(long, default_value_t = 6)]
     pub depth: usize,
+    /// The elements of each array the print reaches.
+    #[arg(long, default_value_t = SHOWN_ELEMENTS)]
+    pub elements: usize,
 }
 
 /// One CBOR data item; a byte string keeps its place and size.
@@ -174,8 +177,9 @@ fn half(bits: u16) -> f64 {
     }
 }
 
-/// Reports `item` under `path` and its children to `depth`.
-fn show(item: &Item, path: &str, depth: usize, limit: usize) {
+/// Reports `item` under `path` and its children to `depth`, the first
+/// `elements` of each array.
+fn show(item: &Item, path: &str, depth: usize, limit: usize, elements: usize) {
     if depth > limit {
         return;
     }
@@ -192,13 +196,14 @@ fn show(item: &Item, path: &str, depth: usize, limit: usize) {
                     &format!("{path}/{}", key.text()),
                     depth + 1,
                     limit,
+                    elements,
                 );
             }
         }
         Item::Array(items) => {
-            for (index, child) in items.iter().take(SHOWN_ELEMENTS).enumerate()
-            {
-                show(child, &format!("{path}/{index}"), depth + 1, limit);
+            for (index, child) in items.iter().take(elements).enumerate() {
+                let at = format!("{path}/{index}");
+                show(child, &at, depth + 1, limit, elements);
             }
         }
         _ => {}
@@ -259,7 +264,7 @@ pub fn inspect(arguments: &Inspect) -> Outcome<()> {
             parsed = reader.at,
             "the EDF member",
         );
-        show(&item, "root", 0, arguments.depth);
+        show(&item, "root", 0, arguments.depth, arguments.elements);
     }
     Ok(())
 }

@@ -2,7 +2,14 @@
 
 mod consts;
 
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    format,
+    rc::Rc,
+    string::String,
+    vec,
+    vec::Vec,
+};
 use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
@@ -527,9 +534,16 @@ impl Workspace {
     async fn serve(&self, mut account: Option<User>) -> Result<()> {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
-        let trust = Trust::open().await?;
+        let trust = Rc::new(Trust::open().await?);
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // The last document answered, which a stop answers the held pages
+        // with at their generation, so each page asks the engine that follows
+        // again in place of a fault (DataPond-VM, 528: a held page answered
+        // 504 at the swap of its engine).
+        let mut last: Option<Document> = None;
         let mut notices = (Vec::new(), 0_u64, 0_u64, None, BTreeMap::new());
         // 교시: "대시보드어디갔냐고" The dashboards the settings file keeps
         // stand from the start on.
@@ -544,8 +558,14 @@ impl Workspace {
         // The read of the queue stays across the turns the volumes take, so
         // a message the read already took is never dropped with it.
         let mut next = pin!(self.queue.rx.next());
+        let mut later = VecDeque::new();
         loop {
-            let message = match select(next.as_mut(), volumes.next()).await {
+            // A message the read took while a document stood in reading goes
+            // first, in its order.
+            let taken = later.pop_front();
+            let message = match taken {
+                Some(message) => message,
+                None => match select(next.as_mut(), volumes.next()).await {
                 Either::Left((message, _)) => {
                     next.set(self.queue.rx.next());
                     message?
@@ -560,6 +580,7 @@ impl Workspace {
                     }
                     continue;
                 }
+                },
             };
             let (answer, notice) = match message {
                 Message::Account(user) => {
@@ -597,7 +618,7 @@ impl Workspace {
                 Message::Request(_, answer) => (Some(answer), false),
                 Message::Stop => {
                     for answer in held {
-                        answer.send(Err(ErrorKind::Interrupted.into())).await?;
+                        answer.send(Self::stopped(&last, generation)).await?;
                     }
                     return Ok(());
                 }
@@ -609,26 +630,80 @@ impl Workspace {
                     mem::take(&mut held)
                 }
             };
-            for answer in answers {
-                let user = account.as_ref();
-                let document = Self::document(&trust, user).await;
-                let view = document.map(|document| View {
-                    document,
-                    generation,
-                });
-                answer.send(view).await?;
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            // One document answers every request at hand, and its read stands
+            // beside the read of the queue, so a stop that arrives meanwhile
+            // ends the owner at once (a build of 517 and the vpn3a build on
+            // DataPond-VM stood past their stop behind requests read one by
+            // one); every other message waits in `later`.
+            if !answers.is_empty() {
+                let mut document = pin!(Self::document(&trust, account.as_ref()));
+                let document = loop {
+                    match select(document.as_mut(), next.as_mut()).await {
+                        Either::Left((document, _)) => break document,
+                        Either::Right((message, _)) => {
+                            next.set(self.queue.rx.next());
+                            match message? {
+                                Message::Stop => {
+                                    for answer in answers.into_iter().chain(held) {
+                                        let stopped =
+                                            Self::stopped(&last, generation);
+                                        answer.send(stopped).await?;
+                                    }
+                                    return Ok(());
+                                }
+                                message => later.push_back(message),
+                            }
+                        }
+                    }
+                };
+                for answer in answers {
+                    let view = match &document {
+                        Ok(document) => Ok(View {
+                            document: document.clone(),
+                            generation,
+                        }),
+                        Err(error) => Err(error.kind().clone().into()),
+                    };
+                    answer.send(view).await?;
+                }
+                if let Ok(document) = document {
+                    last = Some(document);
+                }
             }
-            if notice
-                && let Some(user) = &account
-                && let Err(error) =
-                    Self::notice(&trust, user, key, &self.log).await
-            {
-                let line = format!(
-                    "failed to hand the notice of the workspace of {key}: \
-                     {error}"
-                );
-                let _ = self.log.send(line).await;
+            // The notice runs as a task of its own, so the owner answers its
+            // pipe while the other controllers take it (each within `WAIT`):
+            // a handover held every page and the stop of the owner for up to
+            // 4 s on a notice that timed out (DataPond-VM and DataPond-ARM,
+            // 527 and 528).
+            if notice && let Some(user) = &account {
+                let (trust, user) = (Rc::clone(&trust), user.clone());
+                let (key, log) = (key.clone(), self.log.detach());
+                drop(spawn_local(async move {
+                    let noticed = Self::notice(&trust, &user, &key, &log);
+                    if let Err(error) = noticed.await {
+                        let line = format!(
+                            "failed to hand the notice of the workspace of \
+                             {key}: {error}"
+                        );
+                        let _ = log.send(line).await;
+                    }
+                }));
             }
+        }
+    }
+
+    /// The answer of a page held at the stop of the owner: the last document
+    /// at `generation`, so the page asks again where the engine that follows
+    /// answers, else `Interrupted` before the first document.
+    fn stopped(last: &Option<Document>, generation: i64) -> Result<View> {
+        match last {
+            Some(document) => Ok(View {
+                document: document.clone(),
+                generation,
+            }),
+            None => Err(ErrorKind::Interrupted.into()),
         }
     }
 

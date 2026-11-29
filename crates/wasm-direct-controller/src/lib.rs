@@ -1,6 +1,7 @@
 //! Data Pond, the controller of one machine on wasm-direct-core eDMA: one
 //! owner task per subsystem, each behind its feature and its Clap switch.
 #![no_std]
+#![cfg_attr(feature = "engine", feature(type_alias_impl_trait))]
 
 extern crate alloc;
 
@@ -15,6 +16,9 @@ pub mod args;
 // 없다."
 #[cfg(feature = "desktop")]
 pub mod desktop;
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+pub mod engine;
 // 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는
 // 서브시스템이기도 하다." and "파일시스템 탭의 루트 디렉토리 화면도 일반
 // 디렉토리처럼 구성해야 한다."
@@ -73,6 +77,10 @@ pub mod peer;
 // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에 등록된다."
 #[cfg(feature = "relay")]
 pub mod relay;
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+#[cfg(all(feature = "resident", windows))]
+pub mod resident;
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
 // 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
 // 대기만 하는 상태가 된다."

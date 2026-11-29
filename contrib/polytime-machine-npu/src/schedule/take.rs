@@ -19,21 +19,36 @@
 //! The take descriptors of each group of 32 indices and each outer point
 //! spread over the engines of the fused PEs in turn, and so do the lookup
 //! descriptors of each group.
+//!
+//! A table whose scale table would pass half the text takes the offsets of
+//! the vector unit in place of the lookups, for one outer point of a Gather:
+//! the low 32 bits of each index move into the slices, Lshift by the binary
+//! logarithm of the row bytes where they span a power of two, the FXP Mul by
+//! the row bytes elsewhere, turns each into the byte offset of its row, the
+//! offsets move into a block of the
+//! text, and the take descriptors read them there, as the Scatter of the
+//! Compact row reads the destinations of its vector unit.
 
 use ::alloc::{vec, vec::Vec};
 
 use crate::consts::RANK;
 use crate::{
-    arch::rngd::tuc::Mode,
+    arch::rngd::{
+        tuc::{Form, Mode},
+        vector::{self, Lane, Main, Unit, UnitOp},
+    },
     consts::{
-        CELLS_DMA, DESCRIPTOR_BYTES, DESCRIPTOR_ENTRIES, ENTRIES, TAKE_EXTENT,
-        TAKE_INDICES, TAKE_OUTER, TAKE_PITCH, TAKE_SHIFT, TAKE_TAGS,
+        CELLS_DMA, DESCRIPTOR_BYTES, DESCRIPTOR_ENTRIES, ENTRIES, SCAN_BASE,
+        SLICE_STRIDE, SLICES_PE, TAKE_EXTENT, TAKE_INDICES, TAKE_OUTER,
+        TAKE_PITCH, TAKE_SHIFT, TAKE_TAGS, TEXT_BYTES, VECTOR_CHUNK,
+        VECTOR_STREAM_FIRST,
     },
 };
 
 use super::{
     Code, Role, Schedule,
     product::{Place, Walk, group},
+    row::map,
     vector::fragment,
 };
 
@@ -54,6 +69,7 @@ pub(crate) struct Take {
     across: u64,
     down: u64,
     scatter: bool,
+    shift: Option<(Unit, u32)>,
 }
 
 impl Take {
@@ -101,8 +117,23 @@ impl Take {
         let outer = extents[..axis].iter().product::<u64>();
         let extent = extents[axis];
         let across = extent.checked_mul(row)?;
+        // a scale table past half the text gives way to the offsets of the
+        // vector unit: one outer point of a Gather or a Scatter, Lshift by
+        // the logarithm of rows of a power of two bytes, the FXP Mul by the
+        // row bytes of every other row; the takes of a Scatter move the data
+        // rows into the table rows those offsets name
+        let wide = extent * TAKE_PITCH > TEXT_BYTES / 2;
+        let shift = (wide
+            && outer == 1
+            && step == index_width
+            && row <= u64::from(u32::MAX))
+        .then(|| match row.is_power_of_two() {
+            true => (Unit::Lshift, row.trailing_zeros()),
+            false => (Unit::FxpMul, row as u32),
+        });
         let reach = across <= i32::MAX as u64
-            && extent <= TAKE_EXTENT
+            && (extent <= TAKE_EXTENT || shift.is_some())
+            && (!wide || shift.is_some())
             && count <= TAKE_INDICES
             && outer <= TAKE_OUTER
             && row / self::fragment(row) <= u64::from(u16::MAX);
@@ -137,6 +168,7 @@ impl Take {
             across,
             down: count.checked_mul(row)?,
             scatter,
+            shift,
         };
         let elements = [table, data].map(|it| self::dense(memory, it, width));
         Some((take, [width, elements[0]?, elements[1]?]))
@@ -160,6 +192,7 @@ impl Take {
             across: extent * row,
             down: count * row,
             scatter: false,
+            shift: None,
         }
     }
 
@@ -253,8 +286,94 @@ impl Schedule<'_> {
     /// words past it.
     pub(super) fn take(&mut self, words: usize, take: &Take) {
         let data = Place::Word(words + 2, 0);
+        if let Some(shift) = take.shift {
+            self.shifted(words, take, shift);
+            return;
+        }
         let sides = [words, words + 1].map(|word| Place::Word(word, 0));
         self.taken(words, sides, data, take);
+    }
+
+    /// Writes the steps of `take` whose row offsets the vector unit forms,
+    /// each index shifted left by `shift` on Lshift or times `shift` on the
+    /// FXP Mul, as `unit` names: the dense indices move whole into the
+    /// slices, `width` a slice in whole rows and the rest in the row past
+    /// them, in fragments of their runs (a word of the slice SRAM moved alone
+    /// clobbers its neighbour), `unit` turns each 32-bit word into the byte
+    /// offset of its row (the high word of a 64-bit index stays zero), the
+    /// low words move into a block of the text, and the takes of
+    /// [`Self::placed`] read them there; the table, the indices and the data
+    /// in invocation word `words` and the two past it.
+    fn shifted(
+        &mut self,
+        words: usize,
+        take: &Take,
+        (unit, shift): (Unit, u32),
+    ) {
+        let (n, each) = (take.count, take.index);
+        let rows = n.div_ceil(8).min(SLICES_PE);
+        let width = n.div_ceil(rows).next_multiple_of(8);
+        let run = width * each;
+        let bytes = run.max(32 * VECTOR_CHUNK);
+        let [ids, offsets] = [SCAN_BASE, SCAN_BASE + bytes];
+        self.prelude();
+        let (full, rest) = (n / width, n % width);
+        let index = Place::Word(words + 1, 0);
+        let mut walks = Vec::new();
+        if full > 0 {
+            let f = fragment(run);
+            walks.push(Walk {
+                from: index,
+                to: Place::Slice(ids),
+                axes: vec![
+                    (1, f, f),
+                    (run / f, f, f),
+                    (full, run, SLICE_STRIDE),
+                ],
+            });
+        }
+        if rest > 0 {
+            let tail = rest * each;
+            let f = fragment(tail);
+            walks.push(Walk {
+                from: index.offset(full * run),
+                to: Place::Slice(ids + full * SLICE_STRIDE),
+                axes: vec![(1, f, f), (tail / f, f, f)],
+            });
+        }
+        let tags = walks.len() as u8;
+        for (tag, walk) in walks.into_iter().enumerate() {
+            let walks = [Some(walk), None, None, None];
+            self.walks(words, walks.into_iter(), tag as u8);
+        }
+        self.settle(0..tags);
+        // the shift amount an integer of the scalar word, as the choose op
+        // of the Compact row writes its mask
+        let left = UnitOp {
+            unit,
+            mode: vector::scalar(unit.code(), VECTOR_STREAM_FIRST),
+            scalars: [shift, 0, 0],
+        };
+        // one flit eight words of 32 bits
+        let lanes = (run / 32) as u32;
+        let int = Lane::I32;
+        let moved = map((int, ids), lanes, None, vec![left], (int, offsets));
+        self.main(&Main::lane(&moved), Form::Vector, &[]);
+        let block = self.block(&vec![0; (4 * rows * width) as usize]);
+        // the low word of each index, written into the text a word apart
+        let back = Walk {
+            from: Place::Slice(offsets),
+            to: Place::Block(block),
+            axes: vec![
+                (1, 4, 4),
+                (width, each, 4),
+                (rows, SLICE_STRIDE, 4 * width),
+            ],
+        };
+        self.walks(words, [Some(back), None, None, None].into_iter(), 0);
+        self.wait(0);
+        let sides = [Place::Word(words, 0), Place::Block(block)];
+        self.placed(words, sides, Place::Word(words + 2, 0), take);
     }
 
     /// Writes the four steps of `take`, its table and its indices at the

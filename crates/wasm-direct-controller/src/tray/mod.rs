@@ -37,6 +37,11 @@ use crate::os::windows::{
     WindowClass, notice,
 };
 
+#[cfg(feature = "engine")]
+use crate::os::windows::GetModuleHandleExW;
+
+#[cfg(feature = "engine")]
+use self::consts::HANDLE_FLAGS;
 use self::consts::{
     ABOUT, ABOUT_TEXT, ASSETS_ID, BACKSLASH, CLOSED, CONSOLE, ENV, EXPLORER,
     ICON, ID, MENU, NAME, NAME_UNITS, OPEN, PNG, QUEUE, REPLIES, SIZES, STOP,
@@ -279,12 +284,26 @@ impl Tray {
             }
         };
         let name = wide(NAME);
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+        // 않게 하는 것을 포함한다."
+        // An engine registers the class of its window under its own library,
+        // so the engine that follows in the process registers a class of its
+        // own whose procedure is its own `notice`.
+        let instance = cfg_select! {
+            feature = "engine" => {{
+                let mut module = null_mut();
+                let inside = notice as *const u16;
+                unsafe { GetModuleHandleExW(HANDLE_FLAGS, inside, &mut module) };
+                module
+            }}
+            _ => null_mut(),
+        };
         let class = WindowClass {
             style: 0,
             procedure: Some(notice),
             class_extra: 0,
             window_extra: 0,
-            instance: null_mut(),
+            instance,
             icon: null_mut(),
             cursor: null_mut(),
             background: null_mut(),
@@ -304,7 +323,7 @@ impl Tray {
                 0,
                 null_mut(),
                 null_mut(),
-                null_mut(),
+                instance,
                 null_mut(),
             )
         };
@@ -324,7 +343,7 @@ impl Tray {
         };
         unsafe {
             DestroyWindow(window);
-            UnregisterClassW(name.as_ptr(), null_mut());
+            UnregisterClassW(name.as_ptr(), instance);
             DestroyIcon(icon);
         }
         let ended = ends.send(served).await;

@@ -47,9 +47,15 @@ type Driver = cfg_select! {
     _ => Asked,
 };
 
-/// The console `Mount`, the root of the volume, the /dev/fuse descriptor
-/// and the state of a drive handed to the release that follows.
-type Handover = (Drive, String, RawFd, Vec<u8>);
+/// A drive handed to the release that follows: on Linux the console
+/// `Mount`, the root of the volume, the /dev/fuse descriptor and the state of
+/// the drive, and on Windows the console `Mount` and the root of the volume,
+/// which the release that follows mounts again at the letter of the drive
+/// once the drive here ended.
+type Handover = cfg_select! {
+    windows => { (Drive, String) }
+    _ => { (Drive, String, RawFd, Vec<u8>) }
+};
 
 /// The next frame of the mount driver: its payload and the count of the bytes
 /// the socket still holds behind it, or `None` at the end of the mount.
@@ -396,13 +402,27 @@ impl Mount {
                 }
                 Order::Hand(answer) => {
                     let mut live = 0;
+                    #[cfg(windows)]
+                    let mut handed = Vec::new();
+                    #[cfg(not(windows))]
+                    let handed = Vec::new();
                     for (stop, drive) in mounts.values() {
-                        if drive.is_some() {
+                        if let Some(drive) = drive {
                             stop.send(Ok(())).await?;
                             live += 1;
+                            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속
+                            // 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                            // A drive of Windows ends at its stop, and the
+                            // release that follows mounts it again.
+                            cfg_select! {
+                                windows => handed.push(drive.clone()),
+                                _ => {
+                                    let _ = drive;
+                                }
+                            }
                         }
                     }
-                    hand = Some((answer, Vec::new(), live));
+                    hand = Some((answer, handed, live));
                 }
                 #[cfg(target_os = "linux")]
                 Order::Handed(id, device, state) => {
@@ -2567,6 +2587,7 @@ cfg_select! {
             error::{Error, bail},
             pipe::TypedRx,
             runtime,
+            serde::BytesDeserialize,
             thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
         };
         use wasm_direct_fs_driver::{link::Link, winfsp::WinFsp};
@@ -2609,7 +2630,76 @@ cfg_select! {
             ends: TypedTx<Result<()>>,
         }
 
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+        // 않게 하는 것을 포함한다."
+        /// The drives the stop of a handover carries beside the pairs of the
+        /// VPN owner, none from a controller of an earlier release.
+        #[derive(Deserialize)]
+        struct Carried {
+            #[serde(default)]
+            drives: Vec<Handover>,
+        }
+
+        /// The hand of the drives for the stop of a handover, through a
+        /// detached sending end of the queue of the owner.
+        pub struct Handing(TypedTx<Option<Order>, RawFd>);
+
+        impl Handing {
+            /// A detached copy of this handing, one for each request of the
+            /// stop.
+            pub fn detach(&self) -> Self {
+                Self(self.0.detach())
+            }
+
+            /// Hands the owner `Hand` and answers in JSON the console
+            /// `Mount` and the root of the volume of each live drive once
+            /// every one of them ended, so its letter stands free for the
+            /// release that follows.
+            pub async fn hand(&self) -> Result<Vec<u8>> {
+                let handed = Mount::ask(&self.0, Order::Hand).await?;
+                handed.to_json_bytes().await
+            }
+        }
+
         impl Mount {
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            /// The hand of the drives of the owner for the stop of a
+            /// handover.
+            pub fn handing(&self) -> Handing {
+                Handing(self.queue.tx.detach())
+            }
+
+            /// Mounts again each drive that the stop answer `handover` of the
+            /// controller before this one carries, at its letter, through
+            /// the queue of the owner, which `run` serves meanwhile; a drive
+            /// that fails hands one line to the log owner.
+            pub fn resume(
+                &self,
+                handover: Vec<u8>,
+            ) -> impl Future<Output = Result<()>> + use<> {
+                let queue = self.queue.tx.detach();
+                let log = self.log.detach();
+                async move {
+                    let carried: Carried = handover.parse_json_bytes().await?;
+                    for (drive, root) in carried.drives {
+                        let again = Self::again(
+                            &queue,
+                            drive.peer,
+                            drive.resource,
+                            Some(root),
+                            Some(drive.target),
+                        );
+                        if let Err(error) = again.await {
+                            let line =
+                                format!("failed to mount again: {error}");
+                            let _ = log.send(line).await;
+                        }
+                    }
+                    Ok(())
+                }
+            }
+
             // 교시: "Windows 에서는 D: 와 같이 드라이브로" and "이 UUID 는
             // 마운트 시의 디렉토리명 등 충돌이 발생하지 않아야 하는 모든 곳에
             // 사용하되, 별칭이나 human-readable UI/UX 등 표현법과는
@@ -2636,6 +2726,23 @@ cfg_select! {
                     resource,
                     root,
                 } = handle.query()?;
+                Self::again(queue, peer, resource, root, None).await
+            }
+
+            // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+            // 끊기지 않게 하는 것을 포함한다."
+            /// The work of `start` for the resource `resource` of the peer
+            /// `peer` at the mount point `root`, at the drive letter
+            /// `letter` when given and the first free one otherwise, so a
+            /// drive the controller before this one handed over takes its
+            /// letter again.
+            async fn again(
+                queue: &TypedTx<Option<Order>, RawFd>,
+                peer: Option<String>,
+                resource: String,
+                root: Option<String>,
+                letter: Option<String>,
+            ) -> Result<Drive> {
                 let drives = Self::list(queue).await?;
                 if let Some((drive, _)) =
                     drives.iter().find(|(drive, _)| drive.resource == resource)
@@ -2668,7 +2775,10 @@ cfg_select! {
                 };
                 let root = String::from(point.trim_end_matches(SEPARATORS));
                 let address = Self::address(peer.as_deref())?;
-                let target = Self::letter(&drives).await?;
+                let target = match letter {
+                    Some(letter) => letter,
+                    None => Self::letter(&drives).await?,
+                };
                 let drive = Drive {
                     id: resource.clone(),
                     path: String::new(),

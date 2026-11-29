@@ -1685,6 +1685,14 @@ lane! {
     // minimum.
     // Expected: each running minimum: bits equal on values apart from NaN.
     ScanSmallestReverseF32Exact = scan_smallest_reverse_f32_exact: scan_reverse (f32) f32::minimum;
+    // RNGD: each function within a tolerance below is the exact function it
+    // names under a bound on its rounding; polytime-machine-npu runs the
+    // Milli forms of the gated, norm, scan, rows sum, rows mean and rows
+    // softmax functions and the Micro form of rows softmax on the card road
+    // the comment of that exact function names, the fold order of the card
+    // inside the bound, and every other form on the exact body.
+    // Expected: each value within one part in a thousand of the exact
+    // function for Milli, one part in a million for Micro.
     GatedSiluF32WithinMilli = gated_silu_f32_within_milli:
         within (g: &[f32], u: &[f32], y: &mut [f32]) __gated_silu_f32_exact;
     GatedGeluF32WithinMilli = gated_gelu_f32_within_milli:

@@ -10,6 +10,16 @@ pub(crate) const BLOCK: usize = 128;
 /// The chains of runs of a dot product or a sum, each over every other run.
 pub(crate) const CHAINS: usize = 2;
 
+/// The vectors below which a dot product or a sum of a type of more than two
+/// lanes runs as two chains of a pair of vectors a step, ahead of the wide
+/// path: the dot rows of a hundred binary32 elements trailed BLAS on the wide
+/// path.
+pub(crate) const PAIRED: usize = 8;
+
+/// The vectors of one span of `y` the rows of `axpys` add into, each held
+/// in a register from the first row to the last.
+pub(crate) const AXPYS: usize = 4;
+
 /// The bytes of a slice from which on a dot product or a sum sums the
 /// elements before the first vector of its slice on the bound of a vector
 /// one by one, so every run reads whole vectors of the slice, and the two

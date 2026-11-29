@@ -1,6 +1,8 @@
 //! The lanes of two vectors narrowed into one.
 
-use crate::{F32x16, I8x16, I16x8, I32x4, Name, U8x16, U16x8, U16x32, intrinsics};
+use crate::{
+    F32x16, I8x16, I16x8, I32x4, Name, U8x16, U16x8, U16x32, intrinsics,
+};
 
 /// The lanes of two vectors narrowed into one.
 pub trait Narrow<const NAME: Name> {

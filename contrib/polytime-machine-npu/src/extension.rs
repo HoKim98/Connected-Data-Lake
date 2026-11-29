@@ -594,6 +594,9 @@ impl Function {
                 dense::Name::Layer(dense::consts::Layer::CacheUpdate) => {
                     call.dense_cache(<Operand as Layers>::cache_update)
                 }
+                dense::Name::Layer(dense::consts::Layer::Embedding) => {
+                    call.dense_embedding(<Operand as Layers>::embedding)
+                }
                 dense::Name::Layer(dense::consts::Layer::GatedClamped) => {
                     call.dense_clamped(<Operand as Layers>::gated_clamped)
                 }
@@ -605,6 +608,9 @@ impl Function {
                 }
                 dense::Name::Layer(dense::consts::Layer::RmsNormWide) => {
                     call.dense_norm(<Operand as Layers>::rms_norm_wide)
+                }
+                dense::Name::Layer(dense::consts::Layer::RmsNormalized) => {
+                    call.dense_normalized(<Operand as Layers>::rms_normalized)
                 }
                 dense::Name::Layer(dense::consts::Layer::RotaryCosSin) => {
                     call.dense_rotary(<Operand as Layers>::rotary_cos_sin)
@@ -756,11 +762,13 @@ impl Function {
                         dense::consts::Layer::Attention
                             | dense::consts::Layer::AttentionBiased
                             | dense::consts::Layer::CacheUpdate
+                            | dense::consts::Layer::Embedding
                             | dense::consts::Layer::ExpertLinear
                             | dense::consts::Layer::GatedClamped
                             | dense::consts::Layer::GatedSilu
                             | dense::consts::Layer::RmsNorm
                             | dense::consts::Layer::RmsNormWide
+                            | dense::consts::Layer::RmsNormalized
                             | dense::consts::Layer::RotaryCosSin
                             | dense::consts::Layer::RotaryEmbedding(_)
                     )
@@ -860,6 +868,9 @@ type DenseSelect = fn(Operand, Operand, Operand, Operand) -> Status;
 /// A take of the dense set: the output, the table, the axis and the index.
 type DenseTake = fn(Operand, Operand, usize, Operand) -> Status;
 
+/// The signature of the dense embedding layer.
+type DenseEmbedding = fn(Operand, Operand, Operand) -> Status;
+
 /// A put of the dense set: the table, the axis, the index and the source.
 type DensePut = fn(Operand, usize, Operand, Operand) -> Status;
 
@@ -889,6 +900,9 @@ type DenseClamped = fn(Operand, Operand, Operand, f64, f64) -> Status;
 /// weight operands and the epsilon.
 type DenseNorm = fn(Operand, Operand, Operand, f64) -> Status;
 
+/// An RMS normalization of the dense set without a weight: the output and
+/// the input operands and the epsilon.
+type DenseNormalized = fn(Operand, Operand, f64) -> Status;
 /// The rotary embedding of the dense set over its tables: the output, the
 /// input, the cosine and the sine operands.
 type DenseRotary = fn(Operand, Operand, Operand, Operand) -> Status;
@@ -1497,6 +1511,17 @@ impl Call<'_> {
         Ok(())
     }
 
+    /// Answers the status `f` answers over the dense output of parameter 0,
+    /// the dense table of parameter 1 and the dense ids of parameter 2.
+    fn dense_embedding(&mut self, f: DenseEmbedding) -> Result<()> {
+        let y = self.operand(0)?;
+        let table = self.operand(1)?;
+        let ids = self.operand(2)?;
+        let status = f(y, table, ids);
+        self.status(status);
+        Ok(())
+    }
+
     /// Answers the status `f` answers over the dense table of parameter 0,
     /// the axis of parameter 1 and the dense index and source of parameters
     /// 2 and 3.
@@ -1581,6 +1606,16 @@ impl Call<'_> {
         let x = self.operand(1)?;
         let weight = self.operand(2)?;
         let status = f(y, x, weight, self.value(3)?);
+        self.status(status);
+        Ok(())
+    }
+
+    /// Answers the status `f` answers over the dense output of parameter 0,
+    /// the dense input of parameter 1 and the epsilon of parameter 2.
+    fn dense_normalized(&mut self, f: DenseNormalized) -> Result<()> {
+        let y = self.operand(0)?;
+        let x = self.operand(1)?;
+        let status = f(y, x, self.value(2)?);
         self.status(status);
         Ok(())
     }

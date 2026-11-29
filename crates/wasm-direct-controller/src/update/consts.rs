@@ -59,6 +59,10 @@ pub(super) const CONTROLLERS: &str = cfg_select! {
     target_os = "windows" => "IMAGENAME eq wasm-direct-controller*",
 };
 
+/// The bytes the SHA-256 of a release takes between two yields of the
+/// controller: 64 KiB.
+pub(super) const DIGEST_PART: usize = 64 << 10;
+
 /// The temporary directory the release that follows lands in where its
 /// environment value stands absent.
 pub(super) const DIRECTORY: &str = cfg_select! {
@@ -120,6 +124,13 @@ pub(super) const GET: &str = "GET";
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 pub(super) const HAND: u32 = 2_000;
 
+/// The flags of `GetModuleHandleExW` that name the engine library by an
+/// address inside it and leave its count of loads as it stands:
+/// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS` (4) and
+/// `GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT` (2).
+#[cfg(all(feature = "engine", target_os = "windows"))]
+pub(super) const HANDLE_FLAGS: u32 = 4 | 2;
+
 /// The host that publishes the releases of the controller.
 pub(super) const HOST: &str = "get.mobilex.kr";
 
@@ -143,8 +154,36 @@ pub(super) const KILL: &str = "/bin/kill";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) const KILLED: &str = "-KILL";
 
-/// The kind of the rows of the controller in the manifest.
-pub(super) const KIND: &str = "wasm-direct-controller";
+/// The kind of the rows of the controller in the manifest, the engine
+/// library of the resident for an engine of Windows.
+pub(super) const KIND: &str = cfg_select! {
+    all(feature = "engine", target_os = "windows") => {
+        "wasm-direct-controller-engine"
+    }
+    _ => "wasm-direct-controller",
+};
+
+/// The extension of the engine library a release of an engine is written
+/// under, which the loader of Windows asks for on a name without one.
+#[cfg(all(feature = "engine", target_os = "windows"))]
+pub(super) const LIBRARY: &str = ".dll";
+
+/// The flag of `GetModuleHandleExW` that names a library loaded in this
+/// process by its file name and leaves its count of loads as it stands:
+/// `GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT` (2); an engine the
+/// resident keeps loaded stays out of the clearing of older releases.
+#[cfg(all(feature = "engine", target_os = "windows"))]
+pub(super) const LOADED_FLAGS: u32 = 2;
+
+/// The kind of the row of the resident of Windows, the executable that
+/// enters the engine library in the package.
+#[cfg(all(feature = "engine", target_os = "windows"))]
+pub(super) const RESIDENT: &str = "wasm-direct-controller-resident";
+
+/// The kind of the row of the whole executable of the controller, which a
+/// rollout starts from its temporary directory.
+#[cfg(all(feature = "engine", target_os = "windows"))]
+pub(super) const WHOLE: &str = "wasm-direct-controller";
 
 /// The interface of launchd that starts the release of the controller
 /// inside the gui domain of the console user (launchctl(1)).
@@ -309,6 +348,12 @@ pub(super) const RUN: [&str; 3] = ["/Run", "/TN", "DataPond-Update"];
 #[cfg(target_os = "linux")]
 pub(super) const RUNNER: &str = "/usr/bin/systemd-run";
 
+/// The wait of the update owner before it reads the manifest again after a
+/// read that failed, the network of a controller that just started among
+/// its causes (DataPond-ARM, 19:29:34Z: unexpected end of file), in place of
+/// a whole period: 60 s.
+pub(super) const RETRY: Duration = Duration::from_secs(60);
+
 /// The status `builtins::process::status` of wasm-direct-core answers while
 /// its process runs.
 pub(super) const RUNNING: i32 = -1;
@@ -351,6 +396,20 @@ pub(super) const STAT: &str = "stat";
 
 /// The path of the stop of the controller on its local HTTP owner.
 pub(super) const STOP: &str = "/v1/stop";
+
+/// The query of the stop that names the id of the process of the successor,
+/// where the VPN owner of the controller before copies the handles it hands,
+/// and, from an engine alone, that the successor takes a device left open in
+/// its process: a successor in a process of its own asks none, since the
+/// engine 533c of release 535 moves its device into a successor that asks
+/// one and that successor takes zero completions of its reads (DataPond-VM,
+/// 11:46:54Z), while without the ask it closes the device and the successor
+/// opens it anew.
+#[cfg(all(feature = "vpn", target_os = "windows"))]
+pub(super) const PROCESS: &str = cfg_select! {
+    feature = "engine" => "?kept=true&process=",
+    _ => "?process=",
+};
 
 /// The Unix socket of the takeover daemon of the package
 /// (`deploy/controller/macos/takeover.plist`), at whose connection launchd

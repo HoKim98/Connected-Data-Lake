@@ -52,8 +52,10 @@ pub(crate) const AHEAD: usize = 8;
 pub(crate) const RESIDENT: ::core::ops::Range<usize> = 8 << 20..24 << 20;
 
 /// The bytes of `a` of a product of one column from which each step of
-/// four rows fetches the pair of the four rows past them.
-pub(crate) const STRIDED: usize = 256 << 10;
+/// four rows fetches the pair of the four rows past them: below them `a`
+/// stays in the second level cache over the repeats, and the fetches only
+/// take load slots.
+pub(crate) const STRIDED: usize = 4 << 20;
 
 /// The bytes past each vector of a row of `b` a one-row product reads one
 /// row a step at which it fetches the line through the fetch of the memory

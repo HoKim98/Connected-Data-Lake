@@ -278,6 +278,30 @@ macro_rules! vector {
             self::zip(a, b, $op)
         }
     };
+    (@foldpairs ($v:ty) $name:ident $op:expr) => {
+        /// Answers each block of twice `half` lanes, `half` the operation
+        /// names, as the sums of the lane pairs `half` apart in the block of
+        /// `a` at its place and then those of `b`: one step of the halving of
+        /// the lanes of many vectors together, each lane summed as the halves
+        /// of its own vector sum it.
+        // RNGD: the transpose engine of the vector route interleaves the
+        // blocks of the two runs and the FMA AddF of the vector unit sums the
+        // pairs; one vector costs less on the host than one card call, so the
+        // machine keeps this body.
+        // Expected: bits equal to this body.
+        #[::core::polyasm::extension(vector, $name)]
+        pub extern "polyasm" fn ${concat(__, $name)}(a: $v, b: $v) -> $v {
+            let half: usize = $op;
+            array::from_fn(|k| {
+                let (block, at) = (k / (2 * half) * (2 * half), k % (2 * half));
+                let (from, lane) = match at < half {
+                    true => (&a, block + at),
+                    false => (&b, block + at - half),
+                };
+                from[lane] + from[lane + half]
+            })
+        }
+    };
     (@fused ($v:ty) $name:ident $op:expr) => {
         /// Answers in each lane the operation over the lanes of `a`, `b`
         /// and `c`.
@@ -1120,6 +1144,10 @@ macro_rules! functions {
     F32x16DotBf16x32WordsLowAdd = f32x16_dot_bf16x32_words_low_add: dotlow(U32x16 => F32x16);
     F32x16DotBf16E2m1Add = f32x16_dot_bf16_e2m1_add: dotcodes(U16x32 => F32x16);
     F32x16Sub = f32x16_sub: zip(F32x16) |a, b| a - b;
+    F32x16FoldPairs8 = f32x16_fold_pairs8: foldpairs(F32x16) 8;
+    F32x16FoldPairs4 = f32x16_fold_pairs4: foldpairs(F32x16) 4;
+    F32x16FoldPairs2 = f32x16_fold_pairs2: foldpairs(F32x16) 2;
+    F32x16FoldPairs1 = f32x16_fold_pairs1: foldpairs(F32x16) 1;
     F32x16Div = f32x16_div: zip(F32x16) |a, b| a / b;
     F32x16Abs = f32x16_abs: map(F32x16) f32::abs;
     F32x16Exp = f32x16_exp: apply(F32x16 => F32x16) self::exp_lanes;

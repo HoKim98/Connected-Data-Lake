@@ -165,12 +165,17 @@ impl crate::builtins::pipe::Pipe for super::LocalIocp {
             System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT},
         };
 
-        // Create a pipe pair
+        // Create a pipe pair; the address of the counter names this image,
+        // since each library that links the crate counts on its own
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let name = alloc::format!("\\\\.\\pipe\\wasm-direct-{}-{id}", unsafe {
-            windows_sys::Win32::System::Threading::GetCurrentProcessId()
-        });
+        let image = core::ptr::addr_of!(NEXT_ID).addr();
+        let name = alloc::format!(
+            "\\\\.\\pipe\\wasm-direct-{}-{image:x}-{id}",
+            unsafe {
+                windows_sys::Win32::System::Threading::GetCurrentProcessId()
+            }
+        );
         let name: alloc::vec::Vec<u16> =
             name.encode_utf16().chain(Some(0)).collect();
         let size = size.max(65_536).cast_unsigned();

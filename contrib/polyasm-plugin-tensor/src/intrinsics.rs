@@ -607,16 +607,16 @@ pub extern "polyasm" fn __attend_bf16_exact(
     } = attention;
     for slot in 0..queries * query_heads {
         let place = slot * head;
-        let mut totals = [0.0; HEAD_LIMIT];
-        self::__attend_head_bf16_exact(
-            attention,
-            scale,
-            slot,
-            q,
-            k,
-            v,
-            &mut totals,
-        );
+        // The first `head` sums written zero alone, so a narrow head fills
+        // its own sums and leaves the rest of the frame unwritten.
+        let mut held = [const { MaybeUninit::<f32>::uninit() }; HEAD_LIMIT];
+        for sum in &mut held[..head] {
+            sum.write(0.0);
+        }
+        // SAFETY: the loop above wrote the first `head` sums.
+        let totals =
+            unsafe { &mut *(ptr::from_mut(&mut held[..head]) as *mut [f32]) };
+        self::__attend_head_bf16_exact(attention, scale, slot, q, k, v, totals);
         for column in 0..head {
             out[place + column] =
                 <lane::Bf16 as lane::Encoding>::narrow(totals[column]);
@@ -1738,11 +1738,9 @@ fn block<
         // partial load of the vector set, the whole runs too: a copy of `L`
         // lanes out of linear memory reads them apart, one or a few at a
         // time.
-        // The last vector of a part reads whole while a whole vector stays
-        // inside `b`; its lanes past the part add into cells left unwritten.
         let ys: [[T; L]; N] = array::from_fn(|v| unsafe {
             let start = line + v * L;
-            match PART && v + 1 == N && start + L > b.len() {
+            match PART && v + 1 == N {
                 true => part(b.get_unchecked(start..start + lanes)),
                 false => part(b.get_unchecked(start..start + L)),
             }
@@ -1820,20 +1818,42 @@ fn columns<T: Copy + Default, const L: usize>(
     sums: (&impl Fn(&[T]) -> [T; L], &impl Fn([T; L], [T; L]) -> [T; L]),
 ) {
     let far = size_of_val(a) >= crate::consts::STRIDED;
+    // eight lanes and fewer keep the one body of a lead the column decides
+    // at run time; sixteen lanes take the peeled body off the fetch road
+    // alone, from twice the column, and off the vector bound alone, the
+    // plain body else with its lead a constant zero
+    let bytes = shape.depth * size_of::<T>();
+    let lead = b.as_ptr().align_offset(size_of::<[T; L]>());
+    let peeled = match L <= 8 {
+        true => true,
+        false => !far && bytes >= 2 * crate::consts::PEELED && lead != 0,
+    };
     for row in (0..shape.rows / 4 * 4).step_by(4) {
         let at = (a, b, &mut *c);
-        match far {
-            true => self::column::<T, L, true>(shape, row, at, step, sums),
-            false => self::column::<T, L, false>(shape, row, at, step, sums),
+        match (far, peeled) {
+            (true, true) => {
+                self::column::<T, L, true, true>(shape, row, at, step, sums)
+            }
+            (true, false) => {
+                self::column::<T, L, true, false>(shape, row, at, step, sums)
+            }
+            (false, true) => {
+                self::column::<T, L, false, true>(shape, row, at, step, sums)
+            }
+            (false, false) => {
+                self::column::<T, L, false, false>(shape, row, at, step, sums)
+            }
         }
     }
 }
 
 /// Writes the cells of four rows of the one column of `c` from `row`, where
-/// `b` holds that column on consecutive elements: each cell, over a column of
+/// `b` holds that column on consecutive elements: each cell, where `PEEL`
+/// holds (the choice of [`self::columns`] for a column of
 /// [`crate::consts::PEELED`] bytes or more of a type of eight lanes or fewer,
-/// the elements of its row of `a` and of `b` before the first vector of `b` on
-/// its bound as one vector of the first chain through `part`, then the sum
+/// or of twice that of sixteen lanes where `FETCH` stays off), the elements
+/// of its row of `a` and of `b` before the first vector of `b` on its bound
+/// as one vector of the first chain through `part`, then the sum
 /// of the vectors of its row of `a` and of `b` through `step` in two chains
 /// of `L` lanes, a pair of vectors a step, each step fetching the pair of the
 /// four
@@ -1847,7 +1867,12 @@ fn columns<T: Copy + Default, const L: usize>(
 /// vector with its lanes swapped inside each run of the lanes of one row, so
 /// the first lane of each run holds the cell of its row.
 #[inline(always)]
-fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
+fn column<
+    T: Copy + Default,
+    const L: usize,
+    const FETCH: bool,
+    const PEEL: bool,
+>(
     Shape {
         depth,
         strides: [at, _, to],
@@ -1861,8 +1886,8 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
         &impl Fn([T; L], [T; L]) -> [T; L],
     ),
 ) {
-    let peeled = L <= 8 && depth * size_of::<T>() >= crate::consts::PEELED;
-    let lead = match peeled {
+    let peeled = L > 8 || depth * size_of::<T>() >= crate::consts::PEELED;
+    let lead = match PEEL && peeled {
         true => b.as_ptr().align_offset(size_of::<[T; L]>()).min(depth),
         false => 0,
     };
@@ -1882,8 +1907,14 @@ fn column<T: Copy + Default, const L: usize, const FETCH: bool>(
         });
         let (top, bottom) = sums.split_at_mut(2);
         if FETCH {
+            // sixteen lanes the first line of each pair alone, the line past
+            // it to the adjacent fetch of the cache
+            let lines = match L >= 16 {
+                true => 1,
+                false => 2,
+            };
             for g in 4..8 {
-                for v in 0..2 {
+                for v in 0..lines {
                     let next = (row + g) * at + k + v * L;
                     <u8 as memory::Memory>::fetch(
                         a.as_ptr().wrapping_add(next).cast(),
@@ -2341,12 +2372,18 @@ fn single<T: Copy + Default, const L: usize>(
 }
 
 /// Writes the one row of `c` of `N` vectors, its last of `lanes` lanes, as
-/// one run of one chain through [`self::chained`]: `N` whole vectors where the
-/// last one is whole, else the `M` whole vectors and then the last one apart,
-/// each of one chain, so the loop over the whole vectors reads no part and
-/// each cell sums its rows of `b` in order as one run sums them.
+/// runs of one chain through [`self::chained`]: the `N` whole vectors where
+/// the last one is whole, else the `M` whole vectors, in runs of two vectors
+/// and one run of one where a vector remains, then the last one apart, so
+/// each loop holds its sums in registers, reads no part, and each cell sums
+/// its rows of `b` in order as one run sums them.
 #[inline(always)]
-fn one_run<T: Copy + Default, const L: usize, const M: usize, const N: usize>(
+fn one_run<
+    T: Copy + Default,
+    const L: usize,
+    const M: usize,
+    const N: usize,
+>(
     shape: Shape,
     lanes: usize,
     (a, b, c): (&[T], &[T], &mut [T]),
@@ -2356,14 +2393,24 @@ fn one_run<T: Copy + Default, const L: usize, const M: usize, const N: usize>(
         (&impl Fn(&[T]) -> [T; L], &impl Fn(&mut [T], [T; L])),
     ),
 ) {
-    if lanes == L {
-        let at = (a, b, c);
-        return self::chained::<T, L, N, 1, false>(shape, (0, L), at, step, sums);
+    let whole = match lanes == L {
+        true => N,
+        false => M,
+    };
+    // The whole vectors in runs of two, each run its own loop over the rows
+    // of `b`, so its two sums stay in registers.
+    for v in (0..whole / 2 * 2).step_by(2) {
+        let at = (a, b, &mut *c);
+        self::chained::<T, L, 2, 1, false>(shape, (v * L, L), at, step, sums);
     }
-    let at = (a, b, &mut *c);
-    self::chained::<T, L, M, 1, false>(shape, (0, L), at, step, sums);
-    let run = (M * L, lanes);
-    self::chained::<T, L, 1, 1, true>(shape, run, (a, b, c), step, sums);
+    if whole % 2 == 1 {
+        let (run, at) = (((whole - 1) * L, L), (a, b, &mut *c));
+        self::chained::<T, L, 1, 1, false>(shape, run, at, step, sums);
+    }
+    if lanes != L {
+        let run = (M * L, lanes);
+        self::chained::<T, L, 1, 1, true>(shape, run, (a, b, c), step, sums);
+    }
 }
 
 /// Writes the cells of the one row of `c` over the run of `N` vectors from

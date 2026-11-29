@@ -213,13 +213,16 @@ struct Top {
 /// or the root mean square, the FP32 bits of epsilon, the gain read as 1
 /// plus the stored gain, the row byte stride of the gain and of the shift
 /// where they stand (0 for one row every row shares), the residual, and the
-/// slices of the group that holds one row.
+/// slices of the group that holds one row; `once` where the gain rides the
+/// product before its one commit, a call whose rows pass the register file
+/// left to its body.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Norm {
     lane: Lane,
     layer: bool,
     epsilon: u32,
     offset: bool,
+    once: bool,
     gain: Option<u64>,
     shift: Option<u64>,
     residual: bool,
@@ -683,6 +686,7 @@ impl Call {
                     layer,
                     epsilon: (f64::from_bits(attribute(1)) as f32).to_bits(),
                     offset: attribute(2) == 1,
+                    once: attribute(2) == 2,
                     gain: None,
                     shift: None,
                     residual: false,
@@ -884,6 +888,13 @@ impl Call {
         norm.residual = strides[2].is_some();
         norm.columns = self::columns(rows, width)?;
         let segment = width / norm.columns;
+        // the gain and the shift the register file holds, as the text of
+        // Self::normalize counts them; past it the gain follows the commit
+        let held = [norm.gain, norm.shift].iter().flatten().count() as u64;
+        let wide = VECTOR_FILE_RUNS + held * (segment / 8) > VECTOR_PAIR_ROWS;
+        if norm.once && wide {
+            return None;
+        }
         let pad = segment.next_multiple_of(8 * VECTOR_CHUNK);
         let fits = REGIONS + 7 * 4 * pad <= VECTOR_SRAM;
         if !fits {
@@ -3454,6 +3465,121 @@ impl Call {
                             &[&table, &index, &y],
                             &[word(2)?, 0, 0],
                         );
+                        Self::carried(Row::Gather, &plan, memory)
+                    }
+                    // the root mean square normalizations of a decoder over
+                    // the last axis as the Normalize row of the lane form,
+                    // the weight its gain where the layer holds one:
+                    // binary32 operands, or BF16 ones with a gain where the
+                    // layer narrows before the gain, each one dense run
+                    dense::Name::Layer(
+                        layer @ (dense::consts::Layer::RmsNorm
+                        | dense::consts::Layer::RmsNormWide
+                        | dense::consts::Layer::RmsNormalized),
+                    ) => {
+                        let y = operand(0, Role::Write)?;
+                        let x = operand(1, Role::Read)?;
+                        let (weight, epsilon) = match layer {
+                            dense::consts::Layer::RmsNorm
+                            | dense::consts::Layer::RmsNormWide => {
+                                (Some(operand(2, Role::Read)?), word(3)?)
+                            }
+                            _ => (None, word(2)?),
+                        };
+                        let rank = usize::try_from(x[2])
+                            .ok()
+                            .filter(|&rank| (1..=RANK).contains(&rank))?;
+                        let columns = x[2 + rank];
+                        let input = self::record(memory, &x)?;
+                        let output = self::record(memory, &y)?;
+                        // BF16 operands for the layer with its gain alone:
+                        // Mul1 by the gain the register file holds before the
+                        // one commit, the gain by FMA past the commit of the
+                        // product on rows too wide for the file
+                        // BF16 RmsNormWide asks the gain before the one
+                        // commit, the rows the register file holds alone
+                        let (code, once) = match (input.lane, layer) {
+                            (Lane::F32, _) => (Code::F32, 0),
+                            (Lane::Bf16, dense::consts::Layer::RmsNorm) => {
+                                (Code::Bf16, 0)
+                            }
+                            (Lane::Bf16, dense::consts::Layer::RmsNormWide) => {
+                                (Code::Bf16, 2)
+                            }
+                            _ => return None,
+                        };
+                        let reach = output.lane == input.lane
+                            && columns > 0
+                            && output.count == input.count;
+                        if !reach {
+                            return None;
+                        }
+                        let absent = [0; OPERAND_WORDS];
+                        let gain = match weight {
+                            Some(weight) => {
+                                let gain = self::record(memory, &weight)?;
+                                let lined = gain.lane == input.lane
+                                    && gain.count == columns;
+                                if !lined {
+                                    return None;
+                                }
+                                let (at, read) = (gain.at, Role::Read);
+                                self::dense(at, code, &[columns], read)
+                            }
+                            None => absent,
+                        };
+                        let block = [input.count / columns, columns];
+                        let (read, write) = (Role::Read, Role::Write);
+                        let x = self::dense(input.at, code, &block, read);
+                        let at = output.at;
+                        let y = self::dense(at, code, &block, write);
+                        let plan = self::plan(
+                            &[&x, &gain, &absent, &absent, &y],
+                            &[0, epsilon, once],
+                        );
+                        Self::carried(Row::Normalize, &plan, memory)
+                    }
+                    // the embedding of a decoder as the Gather row of its
+                    // table at axis 0, one row a id, as the official
+                    // embedding Mains compose
+                    dense::Name::Layer(dense::consts::Layer::Embedding) => {
+                        let y = operand(0, Role::Write)?;
+                        let table = operand(1, Role::Read)?;
+                        let index = operand(2, Role::Read)?;
+                        // one id, the step of a decode: the one row of the
+                        // table it names as one strided copy on the transfer
+                        // engines, a table of any rows
+                        let ids = (0..usize::try_from(index[2]).ok()?)
+                            .map(|axis| index[3 + axis])
+                            .product::<u64>();
+                        let (rows, columns) = (table[3], table[4]);
+                        // the bytes of one id, I64 or I32
+                        let integral = [Code::I64, Code::I32]
+                            .map(Code::word)
+                            .contains(&index[1]);
+                        let lined = table[2] == 2
+                            && table[3 + RANK] == columns
+                            && table[3 + RANK + 1] == 1
+                            && integral;
+                        if ids == 1 && lined {
+                            let at = usize::try_from(index[0]).ok()?;
+                            let each = usize::try_from(width(index[1])?).ok()?;
+                            let mut id = [0; 8];
+                            let bytes = memory.get(at..at + each)?;
+                            id[..each].copy_from_slice(bytes);
+                            let id = u64::from_le_bytes(id);
+                            let id = Some(id).filter(|&id| id < rows)?;
+                            let bytes = columns * width(table[1])?;
+                            let source = table[0] + id * bytes;
+                            let read = Role::Read.word();
+                            let line = [(columns, 1)];
+                            let x = record(source, table[1], &line, read);
+                            let write = Role::Write.word();
+                            let y = record(y[0], y[1], &[(columns, 1)], write);
+                            return Self::copy(memory, &x, &y);
+                        }
+                        let plan =
+                            self::plan(&[&table, &index, &y], &[0, 0, 0]);
                         Self::carried(Row::Gather, &plan, memory)
                     }
                     dense::Name::Put => {

@@ -190,6 +190,13 @@ pub(super) const REACHED: u8 = 1;
 /// its local HTTP owner (`REMOTE`, `src/consts.rs:47`).
 pub(super) const REMOTE: &str = "/remote/";
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The opens of the device again at most after an address that timed out:
+/// DataPond-ARM left a request of its device unanswered right after the
+/// handovers of releases 529 and 530, and a device opened again answers.
+pub(super) const REOPENS: u32 = 3;
+
 /// The route of the rendezvous of the network on the local HTTP owner.
 pub(super) const ROUTE: &str = "^/v1/vpn$";
 
@@ -222,6 +229,36 @@ pub(super) const TCP: u8 = 6;
 /// 3.1).
 pub(super) const VERSION: u8 = 4;
 
+/// The UDP port of the datagram that wakes the read the interface holds at
+/// a handover, toward the neighbour address of this machine in the network
+/// (the discard service, RFC 863), so the close of the interface ends at
+/// once: the adapter of DataPond-ARM held its close 18 to 20 s, up to the
+/// next packet of the network past the cancel of its read.
+#[cfg(target_os = "windows")]
+pub(super) const WAKE: u16 = 9;
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The time the owner waits at a handover for the read the wake completes,
+/// so no completion of that read reaches the completion port of a
+/// successor in this process that adopts the device: a read dropped at the
+/// wake reached the port of the successor, whose runtime wrote into the
+/// entry of the engine before (DataPond-VM 9224, RtlRbRemoveNode at
+/// 12:37:35Z) while the engine before waited for it at its drop (3476 under
+/// page heap).
+#[cfg(target_os = "windows")]
+pub(super) const WOKEN: Duration = Duration::from_millis(500);
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The wakes the owner sends at a handover, one each `WOKEN`, until the read
+/// of the interface completes: the adapter of DataPond-ARM completes that
+/// read at a packet alone.
+#[cfg(target_os = "windows")]
+pub(super) const WAKES: u32 = 10;
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
 /// The bytes of one word of the lengths of an IPv4 or TCP header (RFC 791
 /// clause 3.1).
 pub(super) const WORD: usize = 4;
@@ -281,14 +318,6 @@ cfg_select! {
         /// answers `WSAEWOULDBLOCK` at once while it holds no room for it,
         /// through `NONBLOCK`.
         pub(super) const DONTWAIT: i32 = 0;
-
-        /// The access of the process of the successor that copies a handle
-        /// into it (`PROCESS_DUP_HANDLE` of the winnt.h of the Windows SDK).
-        pub(super) const DUP_HANDLE: u32 = 0x0040;
-
-        /// The option of DuplicateHandle that gives the copy the access of
-        /// its source (`DUPLICATE_SAME_ACCESS` of the winnt.h).
-        pub(super) const SAME_ACCESS: u32 = 0x0002;
 
         /// The first two bytes of a `sockaddr_in` of Windows: `AF_INET` as
         /// its `ADDRESS_FAMILY` (the ws2def.h of the Windows SDK).

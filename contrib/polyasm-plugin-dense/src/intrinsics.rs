@@ -140,6 +140,9 @@ macro_rules! dense {
                         Ok(Self::Layer(Layer::AttentionScores))
                     }
                     "attention_sinks" => Ok(Self::Layer(Layer::AttentionSinks)),
+                    "attention_sinks_rows" => {
+                        Ok(Self::Layer(Layer::AttentionSinksRows))
+                    }
                     "batch_norm" => Ok(Self::Layer(Layer::BatchNorm)),
                     "cache_update" => Ok(Self::Layer(Layer::CacheUpdate)),
                     "conv" => Ok(Self::Layer(Layer::Conv)),
@@ -364,8 +367,11 @@ macro_rules! dense {
         /// the encoding of `y`, then times `weight`.
         #[cfg(not(bootstrap))]
         #[cfg(feature = "alloc")]
-        // RNGD: the Normalize row of [`__rms_normalized`], its BF16 commit and
-        // the product Main's Mul1 by the gain (EXEC 0x2b), as the official
+        // RNGD: the Normalize row of [`__rms_normalized`] over binary32 or
+        // BF16 input, gain and output alike, the product Main's Mul1 by the
+        // gain held in the register file (EXEC 0x2b) before its one commit,
+        // the gain by FMA past the commit of the product on rows too wide for
+        // the register file, as the official
         // RMS norm Mains compose; every other form on the bodies of the
         // functions it calls.
         // Expected: within the rounding of the reduce unit's fold order.
@@ -383,10 +389,13 @@ macro_rules! dense {
         /// `weight` in binary32, then narrowed into the encoding of `y`.
         #[cfg(not(bootstrap))]
         #[cfg(feature = "alloc")]
-        // RNGD: the Normalize row of [`__rms_normalized`], the product Main's
-        // Mul1 by the gain in FP32 (EXEC 0x2b, the MID fields) and the BF16
-        // commit, as the official RMS norm Mains compose; every other form on
-        // the bodies of the functions it calls.
+        // RNGD: the Normalize row of [`__rms_normalized`] over binary32 or
+        // BF16 input, gain and output alike, the product Main's Mul1 by the
+        // gain in FP32 (EXEC 0x2b, the MID fields) before its one commit, as
+        // the official RMS norm Mains compose; BF16 rows too wide for the
+        // register file on the bodies of the functions it calls, since the
+        // card commits their product before the gain, and every other form
+        // there too.
         // Expected: within the rounding of the reduce unit's fold order.
         #[::core::polyasm::extension(dense, rms_norm_wide)]
         pub extern "polyasm" fn __rms_norm_wide(
@@ -940,7 +949,32 @@ macro_rules! dense {
             scale: f64,
             sinks: Operand,
         ) -> Status {
-            attention_sinks_entry(y, query, key, value, mask, scale, sinks)
+            attention_sinks_entry::<false>(
+                y, query, key, value, mask, scale, sinks,
+            )
+        }
+
+        /// [`attention_sinks_entry`] with one sink logit a row of each head
+        /// in `sinks`, `[heads, positions]` read in place.
+        #[cfg(not(bootstrap))]
+        #[cfg(feature = "alloc")]
+        // RNGD: the rows of [`__attention_sinks`], the DMA_W copy of the
+        // sink column read a row; every other form on the bodies of the
+        // functions it calls.
+        // Expected: within the tolerance of the official softmax Mains.
+        #[::core::polyasm::extension(dense, attention_sinks_rows)]
+        pub extern "polyasm" fn __attention_sinks_rows(
+            y: Operand,
+            query: Operand,
+            key: Operand,
+            value: Operand,
+            mask: Operand,
+            scale: f64,
+            sinks: Operand,
+        ) -> Status {
+            attention_sinks_entry::<true>(
+                y, query, key, value, mask, scale, sinks,
+            )
         }
 
         /// [`embedding_entry`]: the row of `weight` each id of `ids` names
@@ -949,8 +983,12 @@ macro_rules! dense {
         #[cfg(feature = "alloc")]
         // RNGD: the transfer engines: the Gather row of the table, one DMA_W
         // fragment the row an id names (mode 1 at the ids), as the official
-        // embedding Mains compose; every other form on the bodies of the
-        // functions it calls.
+        // embedding Mains compose; past the reach of the scale table, the
+        // ids moved whole into the slices, the vector unit's Lshift of every
+        // id by the log of the row bytes where they span a power of two, its
+        // FXP Mul by the row bytes elsewhere, the low words back into the text
+        // and the Gather row of those offsets; every other form on the
+        // bodies of the functions it calls.
         // Expected: bits equal.
         #[::core::polyasm::extension(dense, embedding)]
         pub extern "polyasm" fn __embedding(
@@ -9157,7 +9195,7 @@ fn attention_biased_entry(
 /// key columns of the weights and [`__attend_values`].
 #[cfg(not(bootstrap))]
 #[cfg(feature = "alloc")]
-fn attention_sinks_entry(
+fn attention_sinks_entry<const ROWS: bool>(
     y: Operand,
     query: Operand,
     key: Operand,
@@ -9170,9 +9208,13 @@ fn attention_sinks_entry(
     let end = key.extents[key.rank - 2];
     let mut masked = Tensor::empty(y.encoding, &scores_shape(y, end));
     step!(__attention_scores(masked.out(), query, key, mask, scale));
-    let sinks = sinks
-        .view(&[1, heads, 1, 1])
-        .expand(&[1, heads, positions, 1]);
+    // one sink a head over its rows, or one a row of each head
+    let sinks = match ROWS {
+        true => sinks.view(&[1, heads, positions, 1]),
+        false => sinks
+            .view(&[1, heads, 1, 1])
+            .expand(&[1, heads, positions, 1]),
+    };
     // The weights of the scores in place over them: each row read before
     // its weights land in it, the place of the sink never written.
     let weights = masked.out();
@@ -11904,9 +11946,11 @@ unsafe fn map_unary_body<const OP: Unary, const WIDTH: Width>(
 /// extent one, and answers its status word: the sum, the mean, the sum of
 /// squares, the maximum, the minimum and their first places of binary32 or
 /// BF16 rows along their elements over the innermost axis alone on the row
-/// road ([`folded`]), the sum of every element of binary32 or 32-bit words at
-/// the single width and of binary64 or 64-bit words at the double width on
-/// the whole road ([`summed`]), every other fold on the element road
+/// road ([`folded`]), the sum of every element of binary32 at the single
+/// width and of binary64 at the double width whose view covers one block on
+/// the block road ([`blocked`]), the sum of every element of binary32 or 32-bit
+/// words at the single width and of binary64 or 64-bit words at the double
+/// width on the whole road ([`summed`]), every other fold on the element road
 /// ([`reduce_body`]), each sum in the order and precision the roads keep.
 #[cfg(not(bootstrap))]
 #[inline(always)]
@@ -11939,13 +11983,27 @@ fn fold_entry<const OP: Fold, const WIDTH: Width>(
         && x.rank == y.rank
         && axes == (1 << x.rank) - 1
         && (0..x.rank).all(|axis| x.extents[axis] > 0 && y.extents[axis] == 1);
-    let road: Option<Folded> = match (served, whole, WIDTH, x.encoding) {
-        (true, _, _, Code::F32) => Some(folded::<OP, Single>),
-        (true, _, _, Code::Bf16) => Some(folded::<OP, Brain>),
-        (_, true, Width::Single, Code::F32) => Some(summed::<f32>),
-        (_, true, Width::Single, Code::I32) => Some(summed::<i32>),
-        (_, true, Width::Double, Code::F64) => Some(summed::<f64>),
-        (_, true, Width::Double, Code::I64) => Some(summed::<i64>),
+    // One element keeps the whole road with no call of the block check.
+    let many = whole && x.extents[..x.rank].iter().any(|&extent| extent > 1);
+    let road: Option<Folded> = match (served, whole, many, WIDTH, x.encoding) {
+        (_, _, true, Width::Single, Code::F32) if self::dense(&x, 4) => {
+            Some(blocked::<f32>)
+        }
+        (_, _, true, Width::Double, Code::F64) if self::dense(&x, 8) => {
+            Some(blocked::<f64>)
+        }
+        (_, _, true, Width::Single, Code::I32) if self::dense(&x, 4) => {
+            Some(chunked::<i32>)
+        }
+        (_, _, true, Width::Double, Code::I64) if self::dense(&x, 8) => {
+            Some(chunked::<i64>)
+        }
+        (true, _, _, _, Code::F32) => Some(folded::<OP, Single>),
+        (true, _, _, _, Code::Bf16) => Some(folded::<OP, Brain>),
+        (_, true, _, Width::Single, Code::F32) => Some(summed::<f32>),
+        (_, true, _, Width::Single, Code::I32) => Some(summed::<i32>),
+        (_, true, _, Width::Double, Code::F64) => Some(summed::<f64>),
+        (_, true, _, Width::Double, Code::I64) => Some(summed::<i64>),
         _ => None,
     };
     // SAFETY: every operand names memory its caller holds for its role.
@@ -12084,11 +12142,20 @@ unsafe fn summed<X: Summand>(x: &Operand, y: &Operand) -> Status {
     let mut sum = X::ZERO;
     loop {
         let first = x.offset(&index[..x.rank]);
-        match step {
-            1 => {
+        match (step, X::SIZE) {
+            (1, _) => {
                 for i in 0..width {
                     // SAFETY: the caller holds every element of X.
                     sum = sum + unsafe { X::term(base, first + i as isize) };
+                }
+            }
+            // A strided row of eight-byte elements: their gather keeps pace
+            // with the ordered sum.
+            (_, 8) => {
+                for i in 0..width {
+                    // SAFETY: the caller holds every element of X.
+                    sum = sum
+                        + unsafe { X::term(base, first + i as isize * step) };
                 }
             }
             // A strided row read word by word into the ordered sum, so no
@@ -12104,6 +12171,115 @@ unsafe fn summed<X: Summand>(x: &Operand, y: &Operand) -> Status {
         if !advance(&mut index[..last], &x.extents[..last]) {
             break;
         }
+    }
+    // SAFETY: the caller holds Y for writing.
+    match unsafe { encode(y, 0, X::wide(sum)) } {
+        true => Status::Done,
+        false => Status::Unanswered,
+    }
+}
+
+/// Whether the view of `x` covers one block of memory from its base on the
+/// bound of its elements of `size` bytes, each element once: its axes of
+/// extent above one in ascending stride, each stride the count of the
+/// elements of the axes before it, over more than one element, since one
+/// element sums faster on the whole road than through the call of the sum.
+fn dense(x: &Operand, size: usize) -> bool {
+    // One element leaves at once, ahead of the sort of the axes.
+    if x.extents[..x.rank].iter().all(|&extent| extent <= 1) {
+        return false;
+    }
+    let mut axes = [(0_isize, 1_usize); RANK];
+    for (axis, to) in axes.iter_mut().enumerate().take(x.rank) {
+        *to = (x.strides[axis], x.extents[axis]);
+    }
+    let axes = &mut axes[..x.rank];
+    // The span of the axes of extent above one in the order given, each
+    // stride the count of the elements of the axes before it, or nothing.
+    fn covered<'a>(
+        axes: impl Iterator<Item = &'a (isize, usize)>,
+    ) -> Option<usize> {
+        let mut span = 1_usize;
+        for &(stride, extent) in axes.filter(|&&(_, extent)| extent > 1) {
+            if stride != span as isize {
+                return None;
+            }
+            span *= extent;
+        }
+        Some(span)
+    }
+    // The axes in the order of their strides as they stand, innermost first
+    // or last, and the sort only past both.
+    let span = covered(axes.iter())
+        .or_else(|| covered(axes.iter().rev()))
+        .or_else(|| {
+            axes.sort_unstable();
+            covered(axes.iter())
+        });
+    span.is_some_and(|span| span > 1)
+        && (x.base() as usize).is_multiple_of(size)
+}
+
+/// The block road of [`__fold`]: the sum of every element of `x` whose view
+/// covers one block of memory, each element once, through the sum of the
+/// matrix set over that block in the order of its addresses, so a permuted
+/// view sums as fast as its block.
+#[cfg(not(bootstrap))]
+#[inline(always)]
+unsafe fn blocked<
+    T: matrix::Sum<{ ::polyasm_plugin_math::Tolerance::Exact }> + Into<f64>,
+>(
+    x: &Operand,
+    y: &Operand,
+) -> Status {
+    let count = x.extents[..x.rank].iter().product();
+    // SAFETY: the caller holds every element of X, one block from its base
+    // on the bound of its elements.
+    let block = unsafe { slice::from_raw_parts(x.base().cast::<T>(), count) };
+    // SAFETY: the caller holds Y for writing.
+    match unsafe { encode(y, 0, T::sum(block).into()) } {
+        true => Status::Done,
+        false => Status::Unanswered,
+    }
+}
+
+/// The elements of one chunk of [`chunked`], each read in the width of its
+/// sum, on the bound of a line, so the sum of the matrix set over it takes
+/// one order wherever the frame stands.
+#[repr(C, align(64))]
+struct Chunk<T>([::core::mem::MaybeUninit<T>; crate::consts::FOLDED]);
+
+/// The chunk road of [`__fold`]: the sum of every element of the words of
+/// `x` whose view covers one block of memory, each element read in the width
+/// of its sum as [`Summand::term`] reads it, in chunks of
+/// [`crate::consts::FOLDED`] elements in address order, each chunk summed
+/// through the sum of the matrix set and the chunk sums added in order.
+#[cfg(not(bootstrap))]
+#[inline(always)]
+unsafe fn chunked<X: Summand>(x: &Operand, y: &Operand) -> Status
+where
+    X::Sum: matrix::Sum<{ ::polyasm_plugin_math::Tolerance::Exact }>,
+{
+    let count: usize = x.extents[..x.rank].iter().product();
+    let base = x.base();
+    // The chunk left unwritten, so a small block writes only its elements.
+    let mut held = Chunk(
+        [const { ::core::mem::MaybeUninit::uninit() }; crate::consts::FOLDED],
+    );
+    let mut sum = X::ZERO;
+    for start in (0..count).step_by(crate::consts::FOLDED) {
+        let part = &mut held.0[..crate::consts::FOLDED.min(count - start)];
+        for (i, to) in part.iter_mut().enumerate() {
+            // SAFETY: the caller holds every element of X, one block from
+            // its base.
+            to.write(unsafe { X::term(base, (start + i) as isize) });
+        }
+        // SAFETY: the loop above wrote every element of the part.
+        let part = unsafe { &*(ptr::from_ref(part) as *const [X::Sum]) };
+        sum = sum
+            + <X::Sum as matrix::Sum<
+                { ::polyasm_plugin_math::Tolerance::Exact },
+            >>::sum(part);
     }
     // SAFETY: the caller holds Y for writing.
     match unsafe { encode(y, 0, X::wide(sum)) } {

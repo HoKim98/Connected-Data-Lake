@@ -608,8 +608,8 @@ impl Grant {
                 length: image.len() as u64,
             });
         }
-        // a text the card holds runs its moves and its runs on one cluster
-        // as one linked chain in one submission
+        // a text the card holds runs its moves to the card and its runs on
+        // one cluster as one linked chain in one submission
         let chained = sent
             && peer.is_none()
             && !paired
@@ -699,7 +699,11 @@ impl Grant {
         if chained {
             let frames = runs.iter().map(|words| frame(words));
             let frames = frames.collect::<Result<Vec<_>>>()?;
-            status = card.chain(&writes, &frames, &back)?;
+            // a chain of the move to the card, the runs and the move back
+            // answers wrong decode tokens, while a chain of any two of them
+            // answers the official ones: the move back takes its own round
+            // trip
+            status = card.chain(&writes, &frames, &[])?;
         }
         // paired runs go two at a time, the second on the second cluster
         let unchained = if chained { &runs[..0] } else { &runs[..] };
@@ -728,9 +732,7 @@ impl Grant {
                 "the Run of record {record} ({function:?}) answers {status}"
             )
         }
-        if !chained {
-            card.transfer(Operation::CardToNode, &back)?;
-        }
+        card.transfer(Operation::CardToNode, &back)?;
         let spans = written.clone().map(|&(_, at, length)| (at, length));
         self.mirror.settle(spans);
         for &(_, at, length) in written {

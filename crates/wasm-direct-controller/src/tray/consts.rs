@@ -28,6 +28,13 @@ pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_TRAY";
 /// in the browser of the desktop.
 pub(super) const EXPLORER: &str = "explorer.exe";
 
+/// The flags of `GetModuleHandleExW` that name the engine library by an
+/// address inside it and leave its count of loads as it stands:
+/// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS` (4) and
+/// `GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT` (2).
+#[cfg(feature = "engine")]
+pub(super) const HANDLE_FLAGS: u32 = 4 | 2;
+
 /// The icon of the notification area beside the executable in its package,
 /// one file for each size in `SIZES`, its size between this and `PNG`.
 pub(super) const ICON: &str = "\\Assets\\Logo44.targetsize-";

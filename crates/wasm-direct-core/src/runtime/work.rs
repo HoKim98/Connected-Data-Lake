@@ -129,6 +129,10 @@ impl Work {
         let handle =
             unsafe { Pin::new_unchecked(self.handle.as_mut_unchecked()) };
 
+        // Read the spawned state ahead, since a work the poll spawns may grow
+        // the work tree and move this work.
+        let spawned = self.is_spawned();
+
         // Poll once
         let poll = if !blocking {
             handle.poll(cx)
@@ -137,7 +141,7 @@ impl Work {
         };
 
         // Handle state
-        if poll.is_ready() || self.is_spawned() && super::abi::will_abort() {
+        if poll.is_ready() || spawned && super::abi::will_abort() {
             WorkState::Ready
         } else if super::abi::will_wake() {
             WorkState::Yield

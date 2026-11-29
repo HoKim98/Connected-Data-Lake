@@ -969,12 +969,22 @@ async function bridge(url,method,body) {
     bridgeBoards ??= fetch("/assets/dashboard-templates.json").then(response=>response.json())
       .then(templates=>({state:{revision:0,default:"overview",menu:[],pages:[{...templates[0],id:"overview"}]},templates}));
     const boards=await bridgeBoards;
-    const kept=await bridgeFetch(url).then(response=>response.ok?response.json():undefined,()=>undefined);
+    // A read that reaches no controller (a fault of the connection or an
+    // answer other than 404, the handover of an update among them) stands
+    // apart from a controller that holds none, so the state the controller
+    // keeps never takes the template of this page in place of its own (the
+    // menu of DataPond-ARM read empty during the roll onto 539).
+    let reached=true;
+    const kept=await bridgeFetch(url).then(response=>{
+      if(!response.ok && response.status!==404)reached=false;
+      return response.ok?response.json():undefined;
+    },()=>{reached=false;return undefined;});
+    if(!reached && method!=="GET")throw new Error("Saving the dashboards failed (the controller stands unreached).");
     if(Array.isArray(kept?.pages) && Array.isArray(kept?.menu) && kept.revision>=boards.state.revision)boards.state=kept;
     // An edit (PATCH) or a whole state (PUT) goes to the controller as the
     // state it keeps; a controller that holds none, a fresh install among
     // them, takes the one this page holds, so its next read answers it.
-    const state=method==="PATCH"?bridgeBoardsEdit(boards.state,body):method==="PUT"?body:!Array.isArray(kept?.pages)?boards.state:undefined;
+    const state=method==="PATCH"?bridgeBoardsEdit(boards.state,body):method==="PUT"?body:reached && !Array.isArray(kept?.pages)?boards.state:undefined;
     if(state) {
       const response=await bridgeFetch(url,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(state)});
       if(!response.ok && method!=="GET")throw new Error(`Saving the dashboards failed (${response.status}).`);

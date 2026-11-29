@@ -553,8 +553,21 @@ macro_rules! math {
                 to: &mut [$ty],
                 from: &[$ty],
             ) {
-                let peak = from
+                // The largest element through sixteen lanes of maxima, the
+                // loop over them unrolled whole, then the lanes and the
+                // elements past the last run: the maximum of IEEE 754
+                // answers one value in any order, and the sign of a zero
+                // peak leaves each `exp(x − peak)` as it is.
+                let (runs, rest) = from.as_chunks::<16>();
+                let mut lanes = [$ty::NEG_INFINITY; 16];
+                for run in runs {
+                    for (lane, &x) in lanes.iter_mut().zip(run) {
+                        *lane = lane.max(x);
+                    }
+                }
+                let peak = lanes
                     .iter()
+                    .chain(rest)
                     .fold($ty::NEG_INFINITY, |peak, &x| peak.max(x));
                 let count = to.len().min(from.len());
                 let sum = <$ty as self::Raised>::raised(
