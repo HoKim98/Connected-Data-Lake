@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec::Vec};
 use core::{
     mem,
     pin::{Pin, pin},
@@ -546,7 +546,7 @@ impl Mount {
     where
         A: AsyncFnMut(
             &mut Controller,
-            &[u8],
+            &Rc<Vec<u8>>,
             u64,
             &mut Vec<u8>,
             &TypedTx<Option<Order>, RawFd>,
@@ -600,7 +600,7 @@ impl Mount {
     where
         A: AsyncFnMut(
             &mut Controller,
-            &[u8],
+            &Rc<Vec<u8>>,
             u64,
             &mut Vec<u8>,
             &TypedTx<Option<Order>, RawFd>,
@@ -628,6 +628,7 @@ impl Mount {
                 let event = async move {
                     match select(reading, stop).await {
                         Either::Left((Ok(Some((bytes, left))), _)) => {
+                            let bytes = Rc::new(bytes);
                             written.clear();
                             let answered =
                                 answer(held, &bytes, left, written, queue);
@@ -720,7 +721,7 @@ impl Mount {
     where
         A: AsyncFnMut(
             &mut Controller,
-            &[u8],
+            &Rc<Vec<u8>>,
             u64,
             &mut Vec<u8>,
             &TypedTx<Option<Order>, RawFd>,
@@ -755,6 +756,7 @@ impl Mount {
                 let answering = move |selected: Either<Frame, _>| async move {
                     match selected {
                         Either::Left(Ok(Some((bytes, left)))) => {
+                            let bytes = Rc::new(bytes);
                             written.clear();
                             let answered =
                                 answer(held, &bytes, left, written, queue);
@@ -1901,7 +1903,7 @@ cfg_select! {
                 };
                 let fd = handle.as_raw_fd();
                 let answer = async |_: &mut Controller,
-                                    message: &[u8],
+                                    message: &Rc<Vec<u8>>,
                                     left: u64,
                                     completion: &mut Vec<u8>,
                                     _: &TypedTx<Option<Order>, RawFd>| {
@@ -2315,7 +2317,7 @@ cfg_select! {
                 let sent = pool.send(far).await;
                 let (asks, answers, ended) = (asks.tx, answers.rx, ends.rx);
                 let answer = async |controller: &mut Controller,
-                                    message: &[u8],
+                                    message: &Rc<Vec<u8>>,
                                     left: u64,
                                     completion: &mut Vec<u8>,
                                     queue: &TypedTx<Option<Order>, RawFd>| {
@@ -2372,7 +2374,7 @@ cfg_select! {
                             Some((message, mut completion)) => {
                                 let answered = Self::answer(
                                     &mut controller,
-                                    &message,
+                                    &Rc::new(message),
                                     0,
                                     &mut completion,
                                     &queue,
@@ -2418,7 +2420,7 @@ cfg_select! {
             /// `Controller::splice`, its bytes left to the splice of the send.
             async fn answer(
                 controller: &mut Controller,
-                message: &[u8],
+                message: &Rc<Vec<u8>>,
                 _: u64,
                 completion: &mut Vec<u8>,
                 queue: &TypedTx<Option<Order>, RawFd>,
@@ -2433,10 +2435,11 @@ cfg_select! {
                 };
                 if FileCommand::decode(message)?.length() < SPLICE {
                     let answered =
-                        controller.answer(message, completion, &reach);
+                        controller.answer_shared(message, completion, &reach);
                     return answered.await.map(|()| Lead(None));
                 }
-                let spliced = controller.splice(message, completion, &reach);
+                let spliced =
+                    controller.splice_shared(message, completion, &reach);
                 spliced.await.map(Lead)
             }
 
@@ -3039,7 +3042,7 @@ cfg_select! {
             /// own runtime serves.
             async fn answer(
                 controller: &mut Controller,
-                message: &[u8],
+                message: &Rc<Vec<u8>>,
                 _: u64,
                 completion: &mut Vec<u8>,
                 queue: &TypedTx<Option<Order>, RawFd>,
@@ -3115,7 +3118,7 @@ cfg_select! {
             /// of the mount cell, so every path goes as it stands.
             async fn answer(
                 controller: &mut Controller,
-                message: &[u8],
+                message: &Rc<Vec<u8>>,
                 _: u64,
                 completion: &mut Vec<u8>,
                 _: &TypedTx<Option<Order>, RawFd>,

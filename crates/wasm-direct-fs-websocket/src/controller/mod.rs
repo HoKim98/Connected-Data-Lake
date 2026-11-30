@@ -3,7 +3,7 @@
 
 mod consts;
 
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{borrow::Cow, rc::Rc, string::String, vec::Vec};
 use core::str;
 
 use wasm_direct_core::{
@@ -65,6 +65,7 @@ pub struct Controller {
     depth: usize,
     fault: Option<Error>,
     held: Option<(NvmeCommandOpcode, String, File)>,
+    share: Option<Rc<Vec<u8>>>,
     span: (u64, u64),
     splice: Option<Option<(RawFd, i64, u64)>>,
     writeback: Option<LocalJoinHandle<Result<()>>>,
@@ -127,6 +128,53 @@ impl Controller {
         Ok(())
     }
 
+    /// Answers the command of `message` as `answer` does, the bytes a write
+    /// of it spawns staying a range of `message` itself, with zero copy.
+    pub async fn answer_shared<R>(
+        &mut self,
+        message: &Rc<Vec<u8>>,
+        completion: &mut Vec<u8>,
+        reach: &R,
+    ) -> Result<()>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        self.share = Some(Rc::clone(message));
+        let answered = self.answer(message, completion, reach).await;
+        self.share = None;
+        answered
+    }
+
+    /// Answers the command of `message` as `splice` does, the bytes a write
+    /// of it spawns staying a range of `message` itself, with zero copy.
+    pub async fn splice_shared<R>(
+        &mut self,
+        message: &Rc<Vec<u8>>,
+        completion: &mut Vec<u8>,
+        reach: &R,
+    ) -> Result<Option<(RawFd, i64, u64)>>
+    where
+        R: AsyncFn(PathBuf) -> Result<PathBuf>,
+    {
+        self.share = Some(Rc::clone(message));
+        let spliced = self.splice(message, completion, reach).await;
+        self.share = None;
+        spliced
+    }
+
+    /// Answers the bytes `data` of the command at hand as the message it
+    /// stands in with their range, or as a copy of them with their whole
+    /// range where no message is shared.
+    fn share(&self, data: &[u8]) -> (Rc<Vec<u8>>, usize, usize) {
+        match self.share.as_ref() {
+            Some(message) => {
+                let from = data.as_ptr() as usize - message.as_ptr() as usize;
+                (Rc::clone(message), from, from + data.len())
+            }
+            None => (Rc::new(data.to_vec()), 0, data.len()),
+        }
+    }
+
     /// Closes the file of the last read or write, at the end of the mount
     /// that sent it.
     pub async fn close(mut self) -> Result<()> {
@@ -171,12 +219,13 @@ impl Controller {
         (opcode, path, fd, write): (NvmeCommandOpcode, String, RawFd, Write),
     ) -> Result<()> {
         let (offset, bytes) = (command.offset().to_signed(), command.data());
-        let (bytes, (start, end)) = (bytes.to_vec(), Self::range(command));
-        let count = bytes.len();
+        let ((bytes, from, to), (start, end)) =
+            (self.share(bytes), Self::range(command));
+        let count = to - from;
         let joined = spawn_local(async move {
-            let length = bytes.len().to_u64();
+            let length = count.to_u64();
             let moved = async {
-                let source = bytes.as_slice();
+                let source = &bytes[from..to];
                 let moved =
                     builtins::pipe::pwrite(source, fd, offset, length, false)
                         .await?;
@@ -418,10 +467,11 @@ impl Controller {
             self.held = Some((opcode, path, file));
             return read;
         }
-        let (fd, bytes) = (file.as_raw_fd(), command.data().to_vec());
-        let count = bytes.len();
+        let (fd, (bytes, from, to)) =
+            (file.as_raw_fd(), self.share(command.data()));
+        let count = to - from;
         let write = spawn_local(async move {
-            let written = file.write_to(offset, bytes.as_slice()).await;
+            let written = file.write_to(offset, &bytes[from..to]).await;
             (file, written.map(drop))
         });
         (self.depth, self.span) = (1, Self::range(command));
