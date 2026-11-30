@@ -1232,8 +1232,8 @@ mod cases {
     /// another generation, sent after it, takes the workspace at once, and a
     /// change answers the held one with the next generation; a request held
     /// again whose client ends takes `ConnectionReset`, the owner serving on;
-    /// the stop answers a request held again with `Interrupted` and ends the
-    /// owner.
+    /// the stop answers a request held again with the last document at its
+    /// generation and ends the owner.
     #[test]
     fn held_until_a_change() {
         let builder = RuntimeBuilder::try_default().unwrap();
@@ -1286,7 +1286,7 @@ mod cases {
             let stopped = held.rx.next().await.unwrap();
             assert!(matches!(
                 stopped,
-                Err(error) if *error.kind() == ErrorKind::Interrupted,
+                Ok(view) if view.generation == moved.generation,
             ));
             owner.await.unwrap();
             client.close().await.unwrap();

@@ -2,7 +2,7 @@
 //! executable, which the engine library of Windows exports to the resident
 //! that loads it.
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 
 use core::{pin::pin, time::Duration};
 #[cfg(feature = "account")]
@@ -418,7 +418,7 @@ async fn controller(
                             let carried = handover.clone();
                         }
                         _ => {
-                            let handover = None;
+                            let handover: Option<Vec<u8>> = None;
                         }
                     }
                     // 교시: "이후, 해당 컨트롤러는 콘솔의 릴레이 서버에
