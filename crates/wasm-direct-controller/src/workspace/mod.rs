@@ -11,6 +11,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{
+    cell::{Cell, RefCell},
     mem,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
@@ -19,8 +20,8 @@ use core::{
 use serde::{Deserialize, Serialize};
 use wasm_direct_capacity::volume::Volume;
 use wasm_direct_console::{
-    controller::Controller, document::Document, snapshot_ref::SnapshotRef,
-    user::User,
+    controller::Controller, document::Document, sample::Sample,
+    snapshot_ref::SnapshotRef, user::User,
 };
 use wasm_direct_core::{
     builtins::{clock, pipe, socket, time},
@@ -535,6 +536,12 @@ impl Workspace {
         let identity = Identity::read().await?;
         let key = &identity.info().id;
         let trust = Rc::new(Trust::open().await?);
+        // The address of the relay, resolved once and kept until a list of
+        // the relay fails.
+        let relay = Rc::new(Cell::new(None));
+        // The newest telemetry of each controller of the account, which a
+        // document takes while it asks the controller for the next one.
+        let kept = Rc::new(RefCell::new(BTreeMap::new()));
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -638,7 +645,7 @@ impl Workspace {
             // DataPond-VM stood past their stop behind requests read one by
             // one); every other message waits in `later`.
             if !answers.is_empty() {
-                let mut document = pin!(Self::document(&trust, account.as_ref()));
+                let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref()));
                 let document = loop {
                     match select(document.as_mut(), next.as_mut()).await {
                         Either::Left((document, _)) => break document,
@@ -780,27 +787,43 @@ impl Workspace {
     /// stands, so a silent one holds no page of the account, and a list the
     /// relay answers no sooner than `WAIT` answers `TimedOut`.
     async fn document(
-        trust: &Trust,
+        trust: &Rc<Trust>,
+        relay: &Cell<Option<SocketAddr>>,
+        kept: &Rc<RefCell<BTreeMap<String, Option<Sample>>>>,
         account: Option<&User>,
     ) -> Result<Document> {
         let mut controllers = BTreeMap::new();
         let Some(user) = account else {
             return Ok(Document { controllers });
         };
-        let addresses = Resolver::open().await?.resolve(RELAY).await?;
-        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
-        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        let address = match relay.get() {
+            Some(address) => address,
+            None => {
+                let addresses = Resolver::open().await?.resolve(RELAY).await?;
+                let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+                SocketAddr::V4(SocketAddrV4::new(*address, PORT))
+            }
+        };
         let token = Relay::token(user);
         let listed = Self::get(address, trust, &token, LIST);
         let slept = time::sleep(WAIT);
         let keys = match select(pin!(listed), pin!(slept)).await {
-            Either::Left((keys, _)) => keys?,
-            Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
+            Either::Left((Ok(keys), _)) => keys,
+            Either::Left((Err(error), _)) => {
+                relay.set(None);
+                return Err(error);
+            }
+            Either::Right(_) => {
+                relay.set(None);
+                return Err(ErrorKind::TimedOut.into());
+            }
         };
+        relay.set(Some(address));
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let now = clock::wall_clock_now().await?.as_millisecond();
         let records = keys.iter().map(|key| {
-            let record = Self::controller(address, trust, &token, key, now);
+            let record =
+                Self::controller(address, trust, kept, &token, key, now);
             async move {
                 let slept = time::sleep(WAIT);
                 match select(pin!(record), pin!(slept)).await {
@@ -820,24 +843,57 @@ impl Workspace {
     /// The record of the controller of `key`, seen at `now`: its identity
     /// and its telemetry through the relay, or `None` when it answers no
     /// identity; a telemetry it answers in another form stands as `None`.
+    /// Both asks run at once, so a record takes one answer of the relay; the
+    /// telemetry runs in a task of its own into `kept`, and a record whose
+    /// controller answered a telemetry before takes that one, so the slowest
+    /// telemetry of the account bounds only the first document.
     async fn controller(
         address: SocketAddr,
-        trust: &Trust,
+        trust: &Rc<Trust>,
+        kept: &Rc<RefCell<BTreeMap<String, Option<Sample>>>>,
         token: &str,
         key: &str,
         now: i64,
     ) -> Result<Option<Controller>> {
         let path = format!("{REMOTE}{key}{INFO}");
-        let info = Self::get(address, trust, token, &path).await?;
+        let info = Self::get(address, trust, token, &path);
+        let telemetry = {
+            let trust = Rc::clone(trust);
+            let kept = Rc::clone(kept);
+            let token = String::from(token);
+            let key = String::from(key);
+            spawn_local(async move {
+                let path = format!("{REMOTE}{key}{TELEMETRY}");
+                let telemetry = Self::get(address, &trust, &token, &path);
+                let slept = time::sleep(WAIT);
+                let telemetry = match select(pin!(telemetry), pin!(slept)).await
+                {
+                    Either::Left((telemetry, _)) => telemetry,
+                    Either::Right(_) => return None,
+                };
+                let telemetry = match telemetry {
+                    Ok(telemetry) if telemetry.status == OK => telemetry
+                        .body
+                        .as_slice()
+                        .parse_json_bytes::<Sample>()
+                        .await
+                        .ok(),
+                    Ok(_) => None,
+                    Err(_) => return None,
+                };
+                kept.borrow_mut().insert(key, telemetry.clone());
+                telemetry
+            })
+        };
+        let info = info.await?;
         if info.status != OK {
             return Ok(None);
         }
         let info = info.body.as_slice().parse_json_bytes().await?;
-        let path = format!("{REMOTE}{key}{TELEMETRY}");
-        let telemetry = Self::get(address, trust, token, &path).await?;
-        let telemetry = match telemetry.status {
-            OK => telemetry.body.as_slice().parse_json_bytes().await.ok(),
-            _ => None,
+        let before = kept.borrow().get(key).cloned();
+        let telemetry = match before {
+            Some(telemetry) => telemetry,
+            None => telemetry.await,
         };
         let snapshot = SnapshotRef {
             revision: u64::MIN,
@@ -942,8 +998,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{format, string::String};
-    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use alloc::{collections::BTreeMap, format, rc::Rc, string::String};
+    use core::{
+        cell::{Cell, RefCell},
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+    };
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
@@ -994,8 +1053,10 @@ mod cases {
             let identity = Identity::read().await.unwrap();
             let key = identity.info().id.clone();
             let body = identity.info().to_json_bytes().await.unwrap();
-            let trust = Trust::open().await.unwrap();
-            let none = Workspace::document(&trust, None).await;
+            let trust = Rc::new(Trust::open().await.unwrap());
+            let relay = Cell::new(None);
+            let kept = Rc::new(RefCell::new(BTreeMap::new()));
+            let none = Workspace::document(&trust, &relay, &kept, None).await;
             assert!(none.unwrap().controllers.is_empty());
             let mut run = 0_u64.to_ne_bytes();
             builtins::clock::fill_random(&mut run).await.unwrap();
@@ -1040,7 +1101,8 @@ mod cases {
                 }
                 server.close().await
             };
-            let document = Workspace::document(&trust, Some(&user));
+            let document =
+                Workspace::document(&trust, &relay, &kept, Some(&user));
             let relayed = Relay::session(wss, local, document);
             let (served, document) = join(serving, relayed).await;
             served.unwrap();
@@ -1067,7 +1129,7 @@ mod cases {
         runtime.block_on(async {
             let identity = Identity::read().await.unwrap();
             let key = identity.info().id.clone();
-            let trust = Trust::open().await.unwrap();
+            let trust = Rc::new(Trust::open().await.unwrap());
             let mut run = 0_u64.to_ne_bytes();
             builtins::clock::fill_random(&mut run).await.unwrap();
             let run = u64::from_ne_bytes(run);
@@ -1085,7 +1147,10 @@ mod cases {
                 .unwrap();
             let wss = Relay::connect(&trust, &key, &user).await.unwrap();
             let start = builtins::clock::wall_clock_now().await.unwrap();
-            let document = Workspace::document(&trust, Some(&user));
+            let relay = Cell::new(None);
+            let kept = Rc::new(RefCell::new(BTreeMap::new()));
+            let document =
+                Workspace::document(&trust, &relay, &kept, Some(&user));
             let document = Relay::session(wss, SILENT, document).await;
             let end = builtins::clock::wall_clock_now().await.unwrap();
             assert!(document.unwrap().unwrap().controllers.is_empty());
