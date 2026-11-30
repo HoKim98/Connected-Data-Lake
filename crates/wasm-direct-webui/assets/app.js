@@ -1,6 +1,4 @@
 import { AccountWorkspace } from "/assets/accounts.js";
-import { Topology } from "/assets/topology.js";
-import { RoutingTable } from "/assets/routing.js";
 import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, ResourceTable, DownloadStream } from "/assets/filesystem.js";
 import { DashboardStudio } from "/assets/dashboard.js";
 import { ModecWorkspace } from "/assets/modec.js";
@@ -39,12 +37,16 @@ const accounts = new AccountWorkspace({claims, escape, icon, linkOrigin:()=>conf
   // 교시: "token 관리는 Ops 의 영역" "해당 URL 은 릴레이에 등록된 컨트롤러 하나의 UUID 에 대응하며"
   if(relayMachine && url.startsWith(route.base+"/"))return fetchRequest(url,method,body,120000,undefined,route);
 }});
-const routing = new RoutingTable({escape,icon,dialog,notice,render:()=>{if(view==="routing")render();},
+const routingOptions=()=>({escape,icon,dialog,notice,render:()=>{if(view==="routing")render();},
   // 교시: "인지가능한 모든 리소스를 등록해야 하므로, 클러스터 등록이나 파일시스템 등록, 설정 가져오기, 새로고침 따위를 사용자가 직접 하는 경우가 없어야 한다."
   interfaces:()=>(snapshot(localId)?.graph?.vertices || []).filter(item=>item.kind==="net_interface" && item.if_index).map(item=>({interfaceId:item.id,interfaceIndex:item.if_index,interfaceName:item.name})),
   // 교시: "모든 백엔드 기능 또한 로컬 컨트롤러가 맡으며, 콘솔은 stateless frontend 일 뿐이다."
   owner:()=>JSON.stringify([backendBase,localId,accountOwner(tokens)]),
   request:(method,body)=>controllerSessionRequest()("/v1/routing",method,body)});
+// The routing and topology modules load on first use; the first screen needs neither.
+let routingTable,Topology;
+const routingLoad=()=>routingTable?Promise.resolve(routingTable):import("/assets/routing.js").then(module=>routingTable ??= new module.RoutingTable(routingOptions()));
+const routing={view:()=>{if(!routingTable){routingLoad().then(()=>{if(view==="routing")render();}).catch(error=>notice(error.message,true));return "";}return routingTable.view();},load:async()=>(await routingLoad()).load(),action:async(name,id)=>(await routingLoad()).action(name,id)};
 let routingTimer, refreshRouting;
 // 교시: "숨겨진 탭의 갱신과 기존 로그인 세션을 유지한다."
 const accountSessions=editor.active?null:new BroadcastChannel("cdl-account-sessions");
@@ -1762,6 +1764,7 @@ function topologyView() {
     `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
 }
 function graph() {
+  if(!Topology){if(main.querySelector("#topology,[data-dashboard-graph]"))import("/assets/topology.js").then(module=>{Topology=module.Topology;graph();}).catch(error=>notice(error.message,true));return;}
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   const previous=topologyGraphs;topologyGraphs=[];topologyGraph=undefined;
   const scope=selected;
