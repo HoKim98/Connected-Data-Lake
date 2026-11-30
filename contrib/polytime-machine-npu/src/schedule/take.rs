@@ -53,7 +53,7 @@ use super::{
 };
 
 /// One take: the bytes of each index, the bytes from one index to the next
-/// and their count, the extent of the take axis and the bytes of one row
+/// and their count, the rows of the scale table and the bytes of one row
 /// along it, the outer points and the bytes from one outer point to the next
 /// in the table and in the data operand, the direction, the guest address of
 /// the table, the indices and the data in invocation words 0, 1 and 2 past
@@ -141,6 +141,9 @@ impl Take {
             return None;
         }
         let mut seen = vec![false; extent as usize];
+        // the scale table holds the rows up to the largest index alone, a
+        // table of any rows whose indices stand below the scale reach
+        let mut scale = 0;
         for k in 0..count {
             let at = usize::try_from(index[0] + k * step).ok()?;
             let bytes = memory.get(at..at + index_width as usize)?;
@@ -157,12 +160,16 @@ impl Take {
                 return None;
             }
             seen[place] = true;
+            scale = scale.max(place as u64 + 1);
+        }
+        if shift.is_none() && scale > TAKE_EXTENT {
+            return None;
         }
         let take = Self {
             index: index_width,
             step,
             count,
-            extent,
+            extent: scale,
             row,
             outer,
             across,

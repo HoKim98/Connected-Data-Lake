@@ -7750,6 +7750,9 @@ fn gated_clamped_entry(
         return unsafe { road(&y, &gate, &up, [alpha, limit]) };
     }
     let tensor = || Tensor::empty(y.encoding, y.sizes());
+    // 교시 (machine-npu 검증 w50b = w49j 의 GPT-OSS 판): 공식 expert Gated 행은 EXEC 0x2b 로 이어지는 Main 들 안에서 넓게 두고
+    // 마지막에 한 번 BF16 으로 반올림한다; scaled·sigmoid·glu·shifted 를 F32 로 둔다 (clamp 는 BF16 그대로 정확).
+    let wide = || Tensor::empty(Code::F32, y.sizes());
     let mut clamped_gate = tensor();
     step!(Maps::<{ Unary::Clamp }, { Width::Single }>::map(
         clamped_gate.out(),
@@ -7764,7 +7767,7 @@ fn gated_clamped_entry(
         -limit,
         limit,
     ));
-    let mut scaled = tensor();
+    let mut scaled = wide();
     step!(Zips::<{ Binary::Mul }, { Width::Single }>::zip(
         scaled.out(),
         clamped_gate.view(),
@@ -7772,14 +7775,14 @@ fn gated_clamped_entry(
         alpha,
         1.0,
     ));
-    let mut sigmoid = tensor();
+    let mut sigmoid = wide();
     step!(Maps::<{ Unary::Sigmoid }, { Width::Single }>::map(
         sigmoid.out(),
         scaled.view(),
         0.0,
         0.0,
     ));
-    let mut glu = tensor();
+    let mut glu = wide();
     step!(Zips::<{ Binary::Mul }, { Width::Single }>::zip(
         glu.out(),
         clamped_gate.view(),
@@ -7787,7 +7790,7 @@ fn gated_clamped_entry(
         0.0,
         1.0,
     ));
-    let mut shifted = tensor();
+    let mut shifted = wide();
     step!(Zips::<{ Binary::Add }, { Width::Single }>::zip(
         shifted.out(),
         clamped_up.view(),
