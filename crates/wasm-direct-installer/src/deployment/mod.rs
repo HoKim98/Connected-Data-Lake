@@ -48,10 +48,9 @@ use self::consts::{
     APPLICATION, APPS, ARCH, BODY, CLOSED, COMPLETED, COMPLETION_IDS,
     CONTROLLER, CREATE, DEFINITION, DELETE, ENDING, EXPLORER, EXTENSION,
     FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS, ICACLS, KEPT,
-    KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LAUNCH,
-    LAUNCH_DEFINITION, LAUNCH_TASK, LOCATION,
+    KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
     MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
-    OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, RUN, SCHEME,
+    OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, SCHEME,
     SCHTASKS, STAGED, START, STEP_DEPLOY, STEP_DRIVERS, STEP_HOME, STEP_KEEP,
     STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK, TASKKILL, TASKS,
     TEMPORARY_REDIRECT, URI, URI_ID, WORKING,
@@ -324,7 +323,7 @@ impl Deployment {
         if !registered {
             return Ok(());
         }
-        Self::start(package.full_name(), user).await
+        Self::start(package.full_name()).await
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -364,18 +363,18 @@ impl Deployment {
         // (DataPond-ARM kept the installer of 11-26 through every later
         // update, each of which answered `ResourceBusy` ahead of `renew`).
         let started = if registered {
-            let started = Self::start(package.full_name(), user).await;
+            let started = Self::start(package.full_name()).await;
             if started.is_ok() {
                 let driver = Driver::open(package.full_name());
-                let (warmed, tuned) = match driver {
-                    Ok(driver) => (driver.warm().await, driver.mtu().await),
-                    Err(error) => (Err(error), Ok(())),
+                let warmed = match driver {
+                    Ok(driver) => match driver.rules().await {
+                        Ok(()) => driver.warm().await,
+                        Err(error) => Err(error),
+                    },
+                    Err(error) => Err(error),
                 };
                 if let Err(error) = warmed {
                     warn!("failed to read the runtime of the package: {error}");
-                }
-                if let Err(error) = tuned {
-                    warn!("failed to give the network its MTU: {error}");
                 }
             }
             started
@@ -501,12 +500,6 @@ impl Deployment {
         let [delete, force, name] = DELETE;
         for (task, _, _) in TASKS {
             Self::schtasks(&[delete, force, name, task]).await?;
-        }
-        // The task `LAUNCH` stands once a start of this or an earlier
-        // installer ran.
-        if let Err(error) = Self::schtasks(&[delete, force, name, LAUNCH]).await
-        {
-            warn!("failed to remove the task {LAUNCH}: {error}");
         }
         let kept = PathBuf::try_new(KEPT_PROGRAM)?;
         builtins::fs::rename(&kept, &PathBuf::try_new(KEPT_REMOVED)?).await?;
@@ -745,35 +738,26 @@ impl Deployment {
     // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
     // 컨트롤러가 설치되어야 한다." and "물론 난 정식 설치법만 따를 것이다."
     /// Starts the application of the package `full_name` through the shell
-    /// in the hidden task `LAUNCH` of the interactive token of the account
-    /// `user` at its least run level, registered and run through
-    /// `schtasks`: the shell runs it at the integrity of the desktop user
-    /// with the parameters of its manifest. The shell the elevated installer
-    /// starts itself handed the application to the desktop 22 s and 56 s
-    /// after the deployment (the audit of the take of release 523 in
-    /// DataPond-VM), and the same shell of that task within seconds.
-    async fn start(full_name: &str, user: &str) -> Result<()> {
+    /// started by the eDMA process start of wasm-direct-core: the shell runs
+    /// it at the integrity of the desktop user with the parameters of its
+    /// manifest, and its handle leaves once the shell ends, which hands the
+    /// application to the desktop and answers a status of its own; the wait
+    /// takes `START` at most, as each other program the installer starts
+    /// (`close`), since a release of the handle of the shell still running
+    /// answered `ResourceBusy` (the WinGet install of release 515 in
+    /// DataPond-VM, the application started all the same).
+    async fn start(full_name: &str) -> Result<()> {
         let (Some((name, _)), Some((_, publisher))) =
             (full_name.split_once('_'), full_name.rsplit_once('_'))
         else {
             bail!(InvalidData, "a package named {full_name}");
         };
         let target = format!("{APPS}{name}_{publisher}!{APPLICATION}");
-        let [head, command, argument, end] = LAUNCH_DEFINITION;
-        let text = [head, user, command, EXPLORER, argument, &target, end];
-        let text = text.concat();
-        let definition = text.encode_utf16().flat_map(u16::to_le_bytes);
-        let definition: Vec<u8> = definition.collect();
-        let path = PathBuf::try_new(LAUNCH_TASK)?;
-        Self::write(&path, &definition).await?;
-        let [create, force, name, xml] = CREATE;
-        let file = LAUNCH_TASK.replace('/', "\\");
-        let registered =
-            Self::schtasks(&[create, force, name, LAUNCH, xml, &file]).await;
-        builtins::fs::unlink(&path).await?;
-        registered?;
-        let [run, task] = RUN;
-        Self::schtasks(&[run, task, LAUNCH]).await
+        let id = process::spawn(EXPLORER, &[&target], WORKING, CLOSED, CLOSED)
+            .await?;
+        let waited = process::wait(id, START).await;
+        process::release(id).await?;
+        waited.map(drop)
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이

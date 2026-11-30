@@ -28,8 +28,8 @@ use crate::os::windows::{
 
 use self::consts::{
     ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DELETE, DOTS, DRIVER,
-    ENDPOINT, GSTREAMER, INSTALLED, MTU, NETSH, PATH, PNPUTIL, REPLIES,
-    RUNNING, TAPCTL, THREADS, WAIT, WAITS, WINFSP, WORKING,
+    ENDPOINT, GSTREAMER, INSTALLED, NETSH, PATH, PNPUTIL, REPLIES, RUNNING,
+    TAPCTL, THREADS, WAIT, WAITS, WINFSP, WORKING,
 };
 
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
@@ -82,9 +82,7 @@ impl Driver {
         Self::run(PNPUTIL, &[add, &driver, install]).await?;
         // 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로
         // 간주하여, 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
-        Self::code(NETSH, &DELETE).await?;
-        Self::run(NETSH, &ALLOW).await?;
-        Self::run(NETSH, &ENDPOINT).await?;
+        self.rules().await?;
         let alias = ADAPTER.encode_utf16().chain([0]).collect::<Vec<_>>();
         let mut luid = 0;
         // SAFETY: `alias` holds the name with its NUL and `luid` names the
@@ -92,7 +90,7 @@ impl Driver {
         if unsafe { ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) }
             == 0
         {
-            return self.mtu().await;
+            return Ok(());
         }
         let mut copies = Vec::with_capacity(COPIES.len());
         for name in COPIES {
@@ -110,17 +108,16 @@ impl Driver {
         for copy in copies {
             builtins::fs::unlink(&copy).await?;
         }
-        created?;
-        self.mtu().await
+        created
     }
 
-    // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능
-    // VPN 을 뚫어 사용하라고 했다."
-    /// Gives the interface of the network of the account the MTU of the VPN
-    /// owner through netsh, ending with success; the installer, elevated,
-    /// sets what the limited token of the resident leaves unchanged.
-    pub async fn mtu(&self) -> Result<()> {
-        Self::run(NETSH, &MTU).await
+    /// Replaces the inbound rules under the name of the network and of the
+    /// endpoint of the VPN owner: delete, then allow, so an update of a
+    /// machine installed before the rules existed repairs it.
+    pub async fn rules(&self) -> Result<()> {
+        Self::code(NETSH, &DELETE).await?;
+        Self::run(NETSH, &ALLOW).await?;
+        Self::run(NETSH, &ENDPOINT).await
     }
 
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지

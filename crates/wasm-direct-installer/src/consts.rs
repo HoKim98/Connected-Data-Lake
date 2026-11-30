@@ -35,9 +35,11 @@ pub(crate) const TEMPORARY_ENV: &str = "TEMP";
 
 /// The head of the name of each release a controller wrote in the temporary
 /// directory, before the SHA-256 of its executable.
+#[cfg(windows)]
 pub(crate) const RELEASE: &str = "wasm-direct-controller-";
 
 /// The hexadecimal digits of a SHA-256 in the name of a release.
+#[cfg(windows)]
 pub(crate) const DIGITS: usize = 64;
 
 /// The stage of an install ahead of its deployment, which the log names at
