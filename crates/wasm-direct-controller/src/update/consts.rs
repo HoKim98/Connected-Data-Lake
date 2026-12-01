@@ -455,3 +455,11 @@ pub(super) const TRUE: &str = "/usr/bin/true";
 /// The status of `PKILL` that matched zero processes (pkill(1)).
 #[cfg(target_os = "macos")]
 pub(super) const UNMATCHED: i32 = 1;
+
+/// The status of a held request that ended with no new release.
+pub(super) const NO_CONTENT: u16 = 204;
+
+/// The path of the request that the front of the releases holds until a new
+/// release stands in its manifest: a front that does not know it answers
+/// another status, and the owner then waits a whole period.
+pub(super) const WATCH: &str = "/downloads/release-wait";

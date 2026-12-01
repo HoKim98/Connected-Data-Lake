@@ -64,9 +64,9 @@ use self::consts::NAME;
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
     DIRECTORY_ID, END, ENV,
-    GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, OK, PERIOD,
+    GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, NO_CONTENT, OK, PERIOD,
     PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RETRY, RUNNING,
-    SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT,
+    SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use self::consts::{
@@ -785,7 +785,7 @@ impl Update {
                     RETRY.min(self.period)
                 }
             };
-            let waited = pin!(time::sleep(period));
+            let waited = pin!(Self::watch(period));
             let ended = pin!(Self::end(successor.0));
             match select(select(waited, ended), stopped.as_mut()).await {
                 Either::Left((Either::Left((waited, _)), _)) => waited?,
@@ -1363,6 +1363,28 @@ impl Update {
             body: &[],
         };
         Response::fetch_into(address, trust, request, decoder).await
+    }
+
+    // 교시(master 2026-12-01 20:42 KST): "끝나지도 않았는데 배포 주기 참 길다?"
+    /// Waits for a new release: one held request to the front of the
+    /// releases that answers `OK` when a release stands new in its manifest
+    /// and `NO_CONTENT` when it held its time; either answer ends the wait,
+    /// so the owner reads the manifest again, and a front that answers
+    /// otherwise or a fault makes the wait the whole `period`, so a front
+    /// without the request costs zero wake beyond the period.
+    async fn watch(period: Duration) -> Result<()> {
+        let resolver = Resolver::open().await?;
+        let trust = Trust::open().await?;
+        let decoder = ResponseDecoder::new();
+        let held = Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await;
+        match held {
+            Ok(response)
+                if response.status == OK || response.status == NO_CONTENT =>
+            {
+                Ok(())
+            }
+            _ => time::sleep(period).await.map(drop),
+        }
     }
 
     /// Reads the manifest of the releases at `get.mobilex.kr` over one TLS

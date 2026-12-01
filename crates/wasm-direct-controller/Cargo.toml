@@ -80,7 +80,7 @@ ring = { workspace = true, optional = true }
 serde ={ workspace = true, features = ["alloc", "derive"] }
 wasm-direct-capacity = { workspace = true, optional = true }
 wasm-direct-console = { workspace = true }
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-pipe", "clap-derive", "macros", "runtime", "serde-json"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-pipe", "builtins-time", "clap-derive", "macros", "runtime", "serde-json"] }
 wasm-direct-dns = { workspace = true, optional = true }
 wasm-direct-fs = { workspace = true, optional = true }
 wasm-direct-fs-driver = { workspace = true, optional = true }
