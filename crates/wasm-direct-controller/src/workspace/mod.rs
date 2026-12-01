@@ -869,7 +869,8 @@ impl Workspace {
         let slept = time::sleep(WAIT);
         // A failed list leaves one line in the log with its kind, so the next
         // measurement shows why the workspace answered 504 (569); a list
-        // that timed out keeps the address, and only an error drops it.
+        // that timed out or failed drops the address so the next read finds
+    // the relay again (570: keeping it left every machine at 504).
         let keys = match select(pin!(listed), pin!(slept)).await {
             Either::Left((Ok(keys), _)) => keys,
             Either::Left((Err(error), _)) => {
@@ -884,6 +885,7 @@ impl Workspace {
                 let line =
                     format!("the relay LIST of {address} timed out past WAIT");
                 let _ = log.send(line).await;
+                relay.set(None);
                 return Err(ErrorKind::TimedOut.into());
             }
         };
