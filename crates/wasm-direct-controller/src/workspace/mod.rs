@@ -631,7 +631,6 @@ impl Workspace {
                 }
             };
             let mut refresh = false;
-            let mut cold = false;
             let answers = match answer {
                 Some(answer) => match &last {
                     // A page asked again takes the last document at once and
@@ -643,17 +642,8 @@ impl Workspace {
                         refresh = true;
                         Vec::new()
                     }
-                    // The first page with no document yet takes an empty workspace
-                    // at once; the read below moves the generation when it finds
-                    // controllers, which answers the pages held since.
-                    None if account.is_some() => {
-                        let controllers = BTreeMap::new();
-                        let document = Document { controllers };
-                        answer.send(Ok(View { document, generation })).await?;
-                        refresh = true;
-                        cold = true;
-                        Vec::new()
-                    }
+                    // The first page with no document yet waits for the read below,
+                    // each ask bounded by `WAIT`, so no first answer is empty.
                     None => vec![answer],
                 },
                 None => {
@@ -698,16 +688,6 @@ impl Workspace {
                         Err(error) => Err(error.kind().clone().into()),
                     };
                     answer.send(view).await?;
-                }
-                if cold
-                    && let Ok(found) = &document
-                    && !found.controllers.is_empty()
-                {
-                    generation = generation.wrapping_add(1);
-                    for answer in mem::take(&mut held) {
-                        let document = found.clone();
-                        answer.send(Ok(View { document, generation })).await?;
-                    }
                 }
                 if let Ok(document) = document {
                     last = Some(document);
