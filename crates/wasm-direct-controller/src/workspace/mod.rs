@@ -586,6 +586,31 @@ impl Workspace {
         // a message the read already took is never dropped with it.
         let mut next = pin!(self.queue.rx.next());
         let mut later = VecDeque::new();
+        // The first document is read once at the start when the account is
+        // at hand, before any page asks, so the first page takes it at once
+        // as a page asked again does (567: the first GET took 1 to 2.9 s, the
+        // second 2 to 54 ms); its read stands beside the read of the queue as
+        // the read below does, a stop meanwhile ends the owner, every other
+        // message waits in `later`, and a failed read leaves the first page
+        // to wait for the read below as before.
+        if account.is_some() {
+            let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref()));
+            let document = loop {
+                match select(document.as_mut(), next.as_mut()).await {
+                    Either::Left((document, _)) => break document,
+                    Either::Right((message, _)) => {
+                        next.set(self.queue.rx.next());
+                        match message? {
+                            Message::Stop => return Ok(()),
+                            message => later.push_back(message),
+                        }
+                    }
+                }
+            };
+            if let Ok(document) = document {
+                last = Some(document);
+            }
+        }
         loop {
             // A message the read took while a document stood in reading goes
             // first, in its order.
