@@ -594,7 +594,7 @@ impl Workspace {
         // message waits in `later`, and a failed read leaves the first page
         // to wait for the read below as before.
         if account.is_some() {
-            let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref()));
+            let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref(), &self.log));
             let document = loop {
                 match select(document.as_mut(), next.as_mut()).await {
                     Either::Left((document, _)) => break document,
@@ -704,7 +704,7 @@ impl Workspace {
             // DataPond-VM stood past their stop behind requests read one by
             // one); every other message waits in `later`.
             if refresh || !answers.is_empty() {
-                let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref()));
+                let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref(), &self.log));
                 let document = loop {
                     match select(document.as_mut(), next.as_mut()).await {
                         Either::Left((document, _)) => break document,
@@ -850,6 +850,7 @@ impl Workspace {
         relay: &Cell<Option<SocketAddr>>,
         kept: &Rc<RefCell<BTreeMap<String, Option<Sample>>>>,
         account: Option<&User>,
+        log: &TypedTx<String, RawFd>,
     ) -> Result<Document> {
         let mut controllers = BTreeMap::new();
         let Some(user) = account else {
@@ -866,17 +867,33 @@ impl Workspace {
         let token = Relay::token(user);
         let listed = Self::get(address, trust, &token, LIST);
         let slept = time::sleep(WAIT);
+        // A failed list leaves one line in the log with its kind, so the next
+        // measurement shows why the workspace answered 504 (569); a list
+        // that timed out keeps the address, and only an error drops it.
         let keys = match select(pin!(listed), pin!(slept)).await {
             Either::Left((Ok(keys), _)) => keys,
             Either::Left((Err(error), _)) => {
+                let line = format!(
+                    "the relay LIST of {address} failed with an error: {error}"
+                );
+                let _ = log.send(line).await;
                 relay.set(None);
                 return Err(error);
             }
             Either::Right(_) => {
-                relay.set(None);
+                let line =
+                    format!("the relay LIST of {address} timed out past WAIT");
+                let _ = log.send(line).await;
                 return Err(ErrorKind::TimedOut.into());
             }
         };
+        if keys.status != 200 {
+            let line = format!(
+                "the relay LIST of {address} answered the status {}",
+                keys.status
+            );
+            let _ = log.send(line).await;
+        }
         relay.set(Some(address));
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let now = clock::wall_clock_now().await?.as_millisecond();
