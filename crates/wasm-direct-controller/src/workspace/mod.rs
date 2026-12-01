@@ -539,6 +539,26 @@ impl Workspace {
         // The address of the relay, resolved once and kept until a list of
         // the relay fails.
         let relay = Rc::new(Cell::new(None));
+        // The address is looked up once at the start as a task of its own, so
+        // the first document finds it kept and skips the lookup (566: the
+        // first GET took 1 to 3.7 s); a failed lookup leaves the document to
+        // look it up as before.
+        {
+            let relay = Rc::clone(&relay);
+            drop(spawn_local(async move {
+                let Ok(resolver) = Resolver::open().await else {
+                    return;
+                };
+                if let Ok(addresses) = resolver.resolve(RELAY).await
+                    && let Some(address) = addresses.first()
+                    && relay.get().is_none()
+                {
+                    relay.set(Some(SocketAddr::V4(SocketAddrV4::new(
+                        *address, PORT,
+                    ))));
+                }
+            }));
+        }
         // The newest telemetry of each controller of the account, which a
         // document takes while it asks the controller for the next one.
         let kept = Rc::new(RefCell::new(BTreeMap::new()));
