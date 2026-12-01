@@ -630,8 +630,32 @@ impl Workspace {
                     return Ok(());
                 }
             };
+            let mut refresh = false;
+            let mut cold = false;
             let answers = match answer {
-                Some(answer) => vec![answer],
+                Some(answer) => match &last {
+                    // A page asked again takes the last document at once and
+                    // the read below renews it for the next page, so the first
+                    // paint never waits on a silent controller (WAIT).
+                    Some(document) => {
+                        let view = View { document: document.clone(), generation };
+                        answer.send(Ok(view)).await?;
+                        refresh = true;
+                        Vec::new()
+                    }
+                    // The first page with no document yet takes an empty workspace
+                    // at once; the read below moves the generation when it finds
+                    // controllers, which answers the pages held since.
+                    None if account.is_some() => {
+                        let controllers = BTreeMap::new();
+                        let document = Document { controllers };
+                        answer.send(Ok(View { document, generation })).await?;
+                        refresh = true;
+                        cold = true;
+                        Vec::new()
+                    }
+                    None => vec![answer],
+                },
                 None => {
                     generation = generation.wrapping_add(1);
                     mem::take(&mut held)
@@ -644,7 +668,7 @@ impl Workspace {
             // ends the owner at once (a build of 517 and the vpn3a build on
             // DataPond-VM stood past their stop behind requests read one by
             // one); every other message waits in `later`.
-            if !answers.is_empty() {
+            if refresh || !answers.is_empty() {
                 let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref()));
                 let document = loop {
                     match select(document.as_mut(), next.as_mut()).await {
@@ -674,6 +698,16 @@ impl Workspace {
                         Err(error) => Err(error.kind().clone().into()),
                     };
                     answer.send(view).await?;
+                }
+                if cold
+                    && let Ok(found) = &document
+                    && !found.controllers.is_empty()
+                {
+                    generation = generation.wrapping_add(1);
+                    for answer in mem::take(&mut held) {
+                        let document = found.clone();
+                        answer.send(Ok(View { document, generation })).await?;
+                    }
                 }
                 if let Ok(document) = document {
                     last = Some(document);
