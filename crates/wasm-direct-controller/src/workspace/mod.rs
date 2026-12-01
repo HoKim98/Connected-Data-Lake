@@ -869,7 +869,7 @@ impl Workspace {
                 let telemetry = match select(pin!(telemetry), pin!(slept)).await
                 {
                     Either::Left((telemetry, _)) => telemetry,
-                    Either::Right(_) => return None,
+                    Either::Right(_) => Err(ErrorKind::TimedOut.into()),
                 };
                 let telemetry = match telemetry {
                     Ok(telemetry) if telemetry.status == OK => telemetry
@@ -879,7 +879,7 @@ impl Workspace {
                         .await
                         .ok(),
                     Ok(_) => None,
-                    Err(_) => return None,
+                    Err(_) => None,
                 };
                 kept.borrow_mut().insert(key, telemetry.clone());
                 telemetry
