@@ -50,9 +50,11 @@ use self::consts::{
     FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE,
     KEY, KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
     OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
-    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, ROUTE, SEGMENT, SENDER, SOURCE,
-    SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
+    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, REOPENS, ROUTE, SEGMENT,
+    SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
 };
+#[cfg(target_os = "windows")]
+use self::consts::{WAKE, WAKES, WOKEN};
 
 cfg_select! {
     target_os = "linux" => {
@@ -69,7 +71,9 @@ cfg_select! {
         use wasm_direct_core::primitive::ShortPrimitive as _;
         use wasm_direct_tun::tap::Tun;
 
-        use crate::os::windows::{ioctlsocket, sendto};
+        use crate::os::windows::{
+            CloseHandle, GetCurrentProcessId, ioctlsocket, sendto,
+        };
 
         use self::consts::NONBLOCK;
     }
@@ -101,8 +105,81 @@ struct Pair {
     highest: u64,
     key: LessSafeKey,
     preshared: bool,
+    /// The agreed bytes of `key`, which a handover hands the successor.
+    #[cfg(windows)]
+    secret: [u8; KEY],
     sent: u64,
     window: u64,
+}
+
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// One pair as a controller hands it to its successor at a handover: the
+/// address of the peer, its endpoints, the agreed key bytes, the counter of
+/// the next datagram this machine seals and the window of the counters it
+/// opened.
+#[derive(Clone, Deserialize, Serialize)]
+struct Handed {
+    address: Ipv4Addr,
+    endpoint: Option<SocketAddrV4>,
+    endpoints: Vec<SocketAddrV4>,
+    highest: u64,
+    preshared: bool,
+    secret: [u8; KEY],
+    sent: u64,
+    window: u64,
+}
+
+/// A handover the serve took: the id of the process of the successor,
+/// whether it takes a device left open in its process, the sending end of
+/// the pipe of its answer and the pairs to hand.
+type Handing3 = (u32, bool, TypedTx<Result<Vec<u8>>, RawFd>, Vec<Handed>);
+
+/// The handover of the VPN owner as the stop at `/v1/stop` asks it.
+pub struct Handing(TypedTx<Message, RawFd>);
+
+impl Handing {
+    /// A detached copy of this handing, one for each request of the stop.
+    pub fn detach(&self) -> Self {
+        Self(self.0.detach())
+    }
+
+    /// Hands the owner `Hand` and answers the `Handover` it writes in JSON
+    /// on a pipe of its own once it closed its interface and its endpoint,
+    /// which ends the owner; `kept` names a successor that takes a device
+    /// left open in its process.
+    pub async fn hand(&self, process: u32, kept: bool) -> Result<Vec<u8>> {
+        let pipe = pipe::pipe2(ANSWER).await?;
+        let hand = Message::Hand(process, kept, pipe.tx.detach());
+        let sent = self.0.send(hand).await;
+        let answer = match sent {
+            Ok(()) => pipe.rx.next().await.and_then(|answer| answer),
+            Err(error) => Err(error),
+        };
+        let closed = pipe.rx.close().await.and(pipe.tx.close().await);
+        closed.and(answer)
+    }
+}
+
+/// The handover of the VPN owner to the successor of its controller: each
+/// pair with its keys, its counters and its window. A controller of an
+/// earlier release also copies the handles of its interface and endpoint
+/// into the successor and names them here; the successor closes those
+/// copies, so the device it opens itself stands free once that controller
+/// ends. An engine whose successor follows in its own process leaves its
+/// device open and names its very handle under `kept`, so the media stays
+/// connected and the address stands through the handover; the successor
+/// takes it once it carries packets both ways, and opens the device again
+/// otherwise.
+#[derive(Deserialize, Serialize)]
+pub struct Handover {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<RawFd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<RawFd>,
+    #[serde(default)]
+    kept: bool,
+    pairs: Vec<Handed>,
 }
 
 impl Pair {
@@ -148,14 +225,60 @@ impl Pair {
             context.finish()
         })
         .map_err(|_| ErrorKind::InvalidData)?;
-        let key = UnboundKey::new(&CHACHA20_POLY1305, digest.as_ref())
+        let secret = <[u8; KEY]>::try_from(digest.as_ref())
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        Self::keyed(secret, endpoints, preshared.is_some())
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// The record of this pair with the peer at `address` that this
+    /// controller hands its successor: the key bytes, both counters and the
+    /// window, so the successor seals and opens on where this one stopped.
+    #[cfg(windows)]
+    fn hand(&self, address: Ipv4Addr) -> Handed {
+        Handed {
+            address,
+            endpoint: self.endpoint,
+            endpoints: self.endpoints.clone(),
+            highest: self.highest,
+            preshared: self.preshared,
+            secret: self.secret,
+            sent: self.sent,
+            window: self.window,
+        }
+    }
+
+    /// The pair of the record `handed`, at the counters and the window it
+    /// names, beside the address of its peer.
+    fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
+        let mut pair =
+            Self::keyed(handed.secret, handed.endpoints, handed.preshared)?;
+        pair.endpoint = handed.endpoint;
+        pair.highest = handed.highest;
+        pair.sent = handed.sent;
+        pair.window = handed.window;
+        Ok((handed.address, pair))
+    }
+
+    /// The pair of the agreed key bytes `secret` at `endpoints`, at its first
+    /// counters: the form `new` ends in, and the one the successor of this
+    /// controller takes each pair this one hands it in.
+    fn keyed(
+        secret: [u8; KEY],
+        endpoints: Vec<SocketAddrV4>,
+        preshared: bool,
+    ) -> Result<Self> {
+        let key = UnboundKey::new(&CHACHA20_POLY1305, &secret)
             .map_err(|_| ErrorKind::InvalidInput)?;
         Ok(Self {
             endpoint: None,
             endpoints,
             highest: u64::MIN,
             key: LessSafeKey::new(key),
-            preshared: preshared.is_some(),
+            preshared,
+            #[cfg(windows)]
+            secret,
             sent: u64::MIN,
             window: u64::MIN,
         })
@@ -249,6 +372,12 @@ enum Message {
     /// The options the operator chose, if any, beside the sending end of the
     /// pipe that takes the state of the network in JSON.
     State(Option<VpnOptions>, TypedTx<Result<Vec<u8>>, RawFd>),
+    /// The handover to the successor of this controller, the id of whose
+    /// process the stop at `/v1/stop` names, and whether it takes a device
+    /// left open in its process, beside the sending end of the pipe that
+    /// takes the `Handover` of this owner in JSON; the owner then ends at
+    /// once with its interface and endpoint left open.
+    Hand(u32, bool, TypedTx<Result<Vec<u8>>, RawFd>),
     /// The stop of the root owner, which ends the owner.
     Stop,
 }
@@ -341,11 +470,20 @@ pub struct Vpn {
     accounts: TypedPipe2<User>,
     address: Ipv4Addr,
     endpoint: OwnedFd,
+    /// The pairs the controller before this one handed, which the serve
+    /// takes at its start.
+    handed: Vec<Handed>,
+    /// The packets the proof of a kept device read beside its probes, which
+    /// the serve carries on at its start.
+    held: Vec<Vec<u8>>,
     log: TypedTx<String, RawFd>,
     options: VpnOptions,
     port: u16,
     queue: TypedPipe2<Message>,
     settings: PathBuf,
+    /// The certificate authorities of the machine, read ahead of the
+    /// handover.
+    trust: Trust,
     tun: Tun,
 }
 
@@ -367,23 +505,112 @@ impl Vpn {
     /// answers that fault; a fault of the serve hands one line to the log
     /// owner through `log`. The options of the operator stand in `options`,
     /// the defaults when absent, and each choice of the operator lands in
-    /// the settings file `settings`.
+    /// the settings file `settings`. The certificate authorities of the
+    /// machine stand in `trust`, which the caller reads ahead of the stop of
+    /// the controller before this one, and their fault answers here.
     pub async fn open(
         switches: &ArgMatches,
         log: TypedTx<String, RawFd>,
         settings: PathBuf,
         options: Option<VpnOptions>,
+        handover: Option<Vec<u8>>,
+        trust: Result<Trust>,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
+        let trust = trust?;
         let host = Host::read().await?;
         let address = Self::address(host.id());
-        ::wasm_direct_core::tracing::warn!("vpn: before Tun::open");
-        let tun = Tun::open(NAME).await?;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+        // 않게 하는 것을 포함한다."
+        // A handover carries the pairs of the controller before this one,
+        // which closed its interface and its endpoint ahead of its answer:
+        // this one opens both as at any start and carries those pairs on
+        // with their keys and counters. A copy of the device itself stopped
+        // the reads of the interface in its successor (DataPond-VM: zero
+        // packets of Windows entered the device after the handover).
+        let handover = match handover {
+            Some(bytes) => Some(bytes.parse_json_bytes::<Handover>().await?),
+            None => None,
+        };
+        cfg_select! {
+            windows => {
+                // An engine before this one in this process leaves its device
+                // open under `kept`: this one binds it to its own completion
+                // port, names the outcome in one log line and keeps it once
+                // it carries packets both ways; a device that fails either
+                // closes, and this one opens the device again.
+                let kept = handover.as_ref().filter(|handover| handover.kept);
+                let kept = kept.and_then(|handover| handover.device);
+                let copies = handover.iter().filter(|_| kept.is_none());
+                let copies = copies.flat_map(|handover| {
+                    [handover.device, handover.endpoint].into_iter().flatten()
+                });
+                for copy in copies {
+                    let copy = core::ptr::without_provenance_mut(
+                        copy.cast_unsigned().to_usize(),
+                    );
+                    // SAFETY: `copy` names a handle the controller before
+                    // this one made in this process for this owner alone.
+                    unsafe { CloseHandle(copy) };
+                }
+                let adopted = match kept {
+                    Some(device) => Self::adopt(device, address, &log).await?,
+                    None => None,
+                };
+            }
+            _ => {
+                let adopted = None::<(Tun, Vec<Vec<u8>>)>;
+            }
+        }
+        let handed = handover.is_some();
+        let kept = adopted.is_some();
+        let clock = ::wasm_direct_core::builtins::clock::wall_clock_now;
+        let began = clock().await?.as_millisecond();
+        let (mut tun, held) = match adopted {
+            Some(adopted) => adopted,
+            None => (Self::device(handed).await?, Vec::new()),
+        };
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+        // 않게 하는 것을 포함한다."
+        // An address that timed out opens the device again, at most
+        // `REOPENS` times, each with one log line; a kept device carries its
+        // address as it stood.
+        let mut opens = u32::MIN;
+        while !kept {
+            match tun.address(address, PREFIX).await {
+                Ok(()) => {
+                    let took = clock().await?.as_millisecond() - began;
+                    let line = format!(
+                        "the network of the account stands at {address} in \
+                         {took} ms, {opens} opens again"
+                    );
+                    let _ = log.send(line).await;
+                    break;
+                }
+                Err(error)
+                    if *error.kind() == ErrorKind::TimedOut
+                        && opens < REOPENS =>
+                {
+                    let line = format!(
+                        "the network of the account opens its device again: \
+                         {error}"
+                    );
+                    let _ = log.send(line).await;
+                    tun.close().await?;
+                    tun = Self::device(true).await?;
+                    opens += 1;
+                }
+                Err(error) => return tun.close().await.and(Err(error)),
+            }
+        }
         let opened = async {
-            tun.address(address, PREFIX).await?;
-            let (endpoint, port) = Self::bind().await?;
+            let (endpoint, port) = if handed {
+                Self::rebind().await?
+            } else {
+                Self::bind().await?
+            };
             cfg_select! {
                 windows => {
                     let mut on = 1;
@@ -417,6 +644,8 @@ impl Vpn {
                 accounts,
                 address,
                 endpoint,
+                handed: handover.map(|handover| handover.pairs).unwrap_or_default(),
+                held,
                 log,
                 options: options.unwrap_or(VpnOptions {
                     keepalive: KEEPALIVE,
@@ -426,6 +655,7 @@ impl Vpn {
                 port,
                 queue,
                 settings,
+                trust,
                 tun,
             })),
             Err(error) => tun.close().await.and(Err(error)),
@@ -456,6 +686,52 @@ impl Vpn {
                 }
             }
             binds += 1;
+            time::sleep(BUSY).await?;
+        }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// Binds the endpoint at `PORT` for a handover, again after `BUSY` while
+    /// the controller before this one still holds it, at most `BUSY_BINDS`
+    /// times, since its peers send to that port; a controller of an earlier
+    /// release frees it at its end alone.
+    async fn rebind() -> Result<(OwnedFd, u16)> {
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT));
+        let mut binds = u32::MIN;
+        loop {
+            match socket::bind_udp(any).await {
+                Ok(endpoint) => return Ok((endpoint, PORT)),
+                Err(error)
+                    if *error.kind() != ErrorKind::AddrInUse
+                        || binds >= BUSY_BINDS =>
+                {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+            binds += 1;
+            time::sleep(BUSY).await?;
+        }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// Opens the device of the interface, for a handover again after `BUSY`
+    /// while the controller before this one still holds it, at most
+    /// `BUSY_BINDS` times: the device admits one open, and a controller of
+    /// an earlier release closes it at its end alone.
+    async fn device(handed: bool) -> Result<Tun> {
+        let mut opens = u32::MIN;
+        loop {
+            match Tun::open(NAME).await {
+                Ok(tun) => return Ok(tun),
+                Err(error) if !handed || opens >= BUSY_BINDS => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+            opens += 1;
             time::sleep(BUSY).await?;
         }
     }
@@ -507,12 +783,103 @@ impl Vpn {
         Some(SocketAddr::V4(SocketAddrV4::new(address, PEERS)))
     }
 
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+    // 하는 것을 포함한다."
+    /// The handover of the owner for the stop at `/v1/stop`, through a
+    /// detached sending end of its pipe.
+    pub fn handing(&self) -> Handing {
+        Handing(self.queue.tx.detach())
+    }
+
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
     /// The stop of the owner for the root owner: it hands the owner `Stop`
     /// through a detached sending end of its pipe, which ends `run`.
     pub fn stop(&self) -> impl Future<Output = Result<()>> + use<> {
         let queue = self.queue.tx.detach();
         async move { queue.send(Message::Stop).await }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Hands the interface one datagram toward the neighbour address of
+    /// `address` in the network at `WAKE` through an eDMA socket of UDP, so
+    /// the read the interface holds completes and its close at a handover
+    /// ends at once; a fault leaves one warning line, the close then waiting
+    /// for the next packet of the network.
+    #[cfg(target_os = "windows")]
+    async fn wake(address: Ipv4Addr) {
+        let neighbour = Ipv4Addr::from_bits(address.to_bits() ^ 1);
+        let to = SocketAddr::V4(SocketAddrV4::new(neighbour, WAKE));
+        let woken = async {
+            let socket = socket::connect_udp(to).await?;
+            let sent = socket::send_exact(Vec::from([0]), socket.as_raw_fd());
+            let sent = sent.await;
+            socket.close().await.and(sent)
+        };
+        if let Err(error) = woken.await {
+            ::wasm_direct_core::tracing::warn!(
+                "failed to wake the interface at its handover: {error}"
+            );
+        }
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Takes the device `device` that the engine before this one in this
+    /// process left open, binds it to the completion port of this engine and
+    /// answers it once it carries packets both ways for `address`, each
+    /// outcome one line to the log owner through `log`; a device that fails
+    /// either closes, so the device stands free for the open that follows,
+    /// and answers `None`; a device it takes comes with the packets its proof
+    /// read beside the probes, which the serve carries on first.
+    #[cfg(target_os = "windows")]
+    async fn adopt(
+        device: RawFd,
+        address: Ipv4Addr,
+        log: &TypedTx<String, RawFd>,
+    ) -> Result<Option<(Tun, Vec<Vec<u8>>)>> {
+        let tun = match Tun::adopt(NAME, device).await {
+            Ok(tun) => tun,
+            Err(error) => {
+                let line = format!(
+                    "the network of the account opens its device again: the \
+                     device of the engine before: {error}"
+                );
+                let _ = log.send(line).await;
+                let device = core::ptr::without_provenance_mut(
+                    device.cast_unsigned().to_usize(),
+                );
+                // SAFETY: `device` names the handle the engine before this
+                // one left open in this process for this owner alone.
+                unsafe { CloseHandle(device) };
+                return Ok(None);
+            }
+        };
+        let clock = ::wasm_direct_core::builtins::clock::wall_clock_now;
+        let began = clock().await?.as_millisecond();
+        let proven = tun.proven(address, PREFIX).await;
+        let took = clock().await?.as_millisecond() - began;
+        match proven {
+            Ok(held) => {
+                let count = held.len();
+                let line = format!(
+                    "the network of the account takes the device of the \
+                     engine before, proven in {took} ms, {count} packets \
+                     carried on"
+                );
+                let _ = log.send(line).await;
+                Ok(Some((tun, held)))
+            }
+            Err(error) => {
+                let line = format!(
+                    "the network of the account opens its device again: the \
+                     device of the engine before, unproven in {took} ms: \
+                     {error}"
+                );
+                let _ = log.send(line).await;
+                tun.close().await.map(|()| None)
+            }
+        }
     }
 
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
@@ -536,29 +903,127 @@ impl Vpn {
         let tx = self.queue.tx.detach();
         let followed = spawn_local(Self::follow(accounts, tx));
         let outcome = self.serve(account, changed.as_ref()).await;
-        if outcome.is_err() {
-            root.send(outcome).await?;
-            let rx = &self.queue.rx;
-            while let Ok(
-                Message::Account(_)
-                | Message::Pairs(_)
-                | Message::Request(..)
-                | Message::State(..),
-            ) = rx.next().await
-            {}
-        }
+        let (outcome, handing) = match outcome {
+            Ok(handing) => (Ok(()), handing),
+            Err(error) => (Err(error), None),
+        };
         let Self {
             accounts,
+            address,
             endpoint,
             queue,
             tun,
             ..
         } = self;
-        let closed = accounts.tx.close().await;
+        #[cfg(not(target_os = "windows"))]
+        let _ = address;
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // A handover wakes the read the interface holds, closes the
+        // interface and the endpoint, and answers with the pairs after them,
+        // so the successor opens the device, which admits one open, once it
+        // stands closed: an engine that follows in the same process opened
+        // the device while the one before still held it and took no packet
+        // past that close (DataPond-ARM, 528); the wake ends the close at
+        // once, where the adapter of DataPond-ARM held it up to the next
+        // packet of the network.
+        let (closed, open) = match handing {
+            Some((successor, takes, answer, pairs)) => {
+                // A successor in this process takes the device open, so the
+                // media stays connected and the address stands through the
+                // handover: the read of the device ended with the serve, whose
+                // drop reaped its cancel, so Windows binds the device to the
+                // completion port of the successor. A successor in another
+                // process opens the device anew: a copy moved into it took no
+                // completion of its reads (DataPond-VM, 535 at 11:46:54Z). The
+                // endpoint closes always, and the successor binds it again.
+                cfg_select! {
+                    windows => {
+                        // SAFETY: the call reads nothing.
+                        let kept = takes
+                            && successor == unsafe { GetCurrentProcessId() };
+                        // A kept device takes no wake: the serve woke its
+                        // read ahead of its drop, and a further datagram
+                        // would wait in the device for the successor.
+                        if !kept {
+                            Self::wake(address).await;
+                        }
+                        let (closed, device) = if kept {
+                            (Ok(()), Some(tun.into_raw()))
+                        } else {
+                            (tun.close().await, None)
+                        };
+                    }
+                    _ => {
+                        let _ = (successor, takes);
+                        let kept = false;
+                        let (closed, device) = (tun.close().await, None);
+                    }
+                }
+                let closed = closed.and(endpoint.close().await);
+                let handover = match &closed {
+                    Ok(()) => {
+                        let handover = Handover {
+                            device,
+                            endpoint: None,
+                            kept,
+                            pairs,
+                        };
+                        handover.to_json_bytes().await
+                    }
+                    Err(error) => Err(error.kind().clone().into()),
+                };
+                let handed = handover.is_ok();
+                // A device taken out for a successor that takes no handover
+                // closes here, since the device admits one open and the
+                // successor opens it again.
+                cfg_select! {
+                    windows => {
+                        if !handed && let Some(device) = device {
+                            let device = core::ptr::without_provenance_mut(
+                                device.cast_unsigned().to_usize(),
+                            );
+                            // SAFETY: `device` names the handle `into_raw`
+                            // left open in this process for this owner alone.
+                            unsafe { CloseHandle(device) };
+                        }
+                    }
+                    _ => {}
+                }
+                answer.send(handover).await?;
+                // The stop of the root owner follows the answer of the stop at
+                // `/v1/stop`, so it lands on an open pipe.
+                if handed {
+                    let rx = &queue.rx;
+                    while !matches!(rx.next().await, Ok(Message::Stop) | Err(_))
+                    {}
+                }
+                (closed, None)
+            }
+            None => (Ok(()), Some((tun, endpoint))),
+        };
+        if outcome.is_err() {
+            root.send(outcome).await?;
+            let rx = &queue.rx;
+            while let Ok(
+                Message::Account(_)
+                | Message::Pairs(_)
+                | Message::Request(..)
+                | Message::State(..)
+                | Message::Hand(..),
+            ) = rx.next().await
+            {}
+        }
+        let closed = closed.and(accounts.tx.close().await);
         let closed = closed.and(followed.await);
         let closed = closed.and(accounts.rx.close().await);
-        let closed = closed.and(tun.close().await);
-        let closed = closed.and(endpoint.close().await);
+        let closed = match open {
+            Some((tun, endpoint)) => {
+                let closed = closed.and(tun.close().await);
+                closed.and(endpoint.close().await)
+            }
+            None => closed,
+        };
         let closed = closed.and(queue.rx.close().await);
         closed.and(queue.tx.close().await)
     }
@@ -599,15 +1064,10 @@ impl Vpn {
         &self,
         mut account: Option<User>,
         changed: Option<&impl AsyncFn() -> Result<()>>,
-    ) -> Result<()> {
-        let _ = self.log.send("trace85 trust open begin".into()).await;
-        let trust = Trust::open().await?;
-        let _ = self.log.send("trace85 trust open done".into()).await;
+    ) -> Result<Option<Handing3>> {
+        let trust = &self.trust;
         let mut options = self.options.clone();
-        let _ = self.log.send("trace85 tun mtu begin".into()).await;
-        let mtu_result = self.tun.mtu(options.mtu).await;
-        let _ = self.log.send("trace85 tun mtu done".into()).await;
-        if let Err(error) = mtu_result {
+        if let Err(error) = self.tun.mtu(options.mtu).await {
             let mtu = options.mtu;
             let line =
                 format!("failed to give the network {mtu} bytes: {error}");
@@ -618,6 +1078,10 @@ impl Vpn {
             keepalive.set(Self::keepalive(options.keepalive).fuse());
         }
         let (mut peers, mut public) = (BTreeMap::new(), None);
+        for handed in self.handed.iter().cloned() {
+            let (address, pair) = Pair::take(handed)?;
+            peers.insert(address, pair);
+        }
         let (mut asking, mut early) = (None, None);
         let mut others = Vec::new();
         let mut sealed = Vec::new();
@@ -628,7 +1092,31 @@ impl Vpn {
         let mut asked = pin!(Fuse::terminated());
         if let Some(user) = &account {
             let user = user.clone();
-            found.set(Self::public(&trust, user, self.address).fuse());
+            found.set(Self::public(trust, user, self.address).fuse());
+        }
+        // The packets the proof of a kept device read leave toward their
+        // peers ahead of the first read, as a packet of the read does, so
+        // the take loses none of them.
+        for packet in &self.held {
+            let mut packet = packet.clone();
+            Self::clamp(&mut packet, options.mtu);
+            let wanted = self.leave(&mut peers, &packet, &mut sealed);
+            if let Some(destination) = wanted
+                && let Some(user) = &account
+                && asked.is_terminated()
+            {
+                asking = Some(destination);
+                let ask = Self::rendezvous(
+                    trust,
+                    user.clone(),
+                    self.address,
+                    public,
+                    self.port,
+                    destination,
+                    options.preshared.contains(&destination),
+                );
+                asked.set(ask.fuse());
+            }
         }
         loop {
             let sources = select(read.as_mut(), received.as_mut());
@@ -669,7 +1157,7 @@ impl Vpn {
                     {
                         asking = Some(destination);
                         let ask = Self::rendezvous(
-                            &trust,
+                            trust,
                             user.clone(),
                             self.address,
                             public,
@@ -704,7 +1192,7 @@ impl Vpn {
                     match message? {
                         Message::Account(user) => {
                             let ask = Self::public(
-                                &trust,
+                                trust,
                                 user.clone(),
                                 self.address,
                             );
@@ -789,6 +1277,70 @@ impl Vpn {
                         // still stands in the interface; it leaves toward
                         // its peer within `DRAIN`, so that peer connects to
                         // the successor of this controller at once.
+                        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
+                        // 일체 연결이 끊기지 않게 하는 것을 포함한다."
+                        // The successor seals and opens on each pair where
+                        // this owner stopped, on the very interface and
+                        // endpoint, so each peer keeps its session.
+                        // The reads of the interface and the endpoint end
+                        // with the serve, ahead of the copies, so their
+                        // cancellations reach the port of this controller.
+                        Message::Hand(process, takes, answer) => {
+                            // The wake completes the read the interface holds
+                            // ahead of its drop, whose cancel the adapter of
+                            // DataPond-ARM completes at the next packet alone.
+                            // The owner awaits that read `WOKEN` at most and
+                            // carries its packet on, so the device passes to
+                            // a successor in this process with zero reads in
+                            // flight; a read still in flight then leaves the
+                            // device to close here.
+                            let takes = cfg_select! {
+                                target_os = "windows" => {{
+                                    // The adapter of DataPond-ARM completes
+                                    // the read at a packet alone, so a wake
+                                    // goes again each `WOKEN` up to `WAKES`
+                                    // times: a read dropped there held the
+                                    // drop of its runtime for good (the Temp
+                                    // 8256 of 538 in `LocalIocp::drop`).
+                                    let mut woken = None;
+                                    for _ in 0..WAKES {
+                                        Self::wake(self.address).await;
+                                        let bound = pin!(time::sleep(WOKEN));
+                                        if let Either::Left((read, _)) =
+                                            select(read.as_mut(), bound).await
+                                        {
+                                            woken = Some(read);
+                                            break;
+                                        }
+                                    }
+                                    match woken {
+                                        Some(Ok(mut packet)) => {
+                                            Self::clamp(
+                                                &mut packet,
+                                                options.mtu,
+                                            );
+                                            self.leave(
+                                                &mut peers,
+                                                &packet,
+                                                &mut sealed,
+                                            );
+                                            takes
+                                        }
+                                        Some(Err(_)) => takes,
+                                        None => false,
+                                    }
+                                }}
+                                _ => takes,
+                            };
+                            let pairs = cfg_select! {
+                                windows => peers
+                                    .iter()
+                                    .map(|(address, pair)| pair.hand(*address))
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            return Ok(Some((process, takes, answer, pairs)));
+                        }
                         Message::Stop => {
                             let mut drained = pin!(time::sleep(DRAIN));
                             loop {
@@ -800,7 +1352,7 @@ impl Vpn {
                                 {
                                     Either::Left((Ok(packet), _)) => packet,
                                     Either::Left((Err(_), _))
-                                    | Either::Right(_) => return Ok(()),
+                                    | Either::Right(_) => return Ok(None),
                                 };
                                 Self::clamp(&mut packet, options.mtu);
                                 self.leave(&mut peers, &packet, &mut sealed);
@@ -885,7 +1437,7 @@ impl Vpn {
             {
                 asking = Some(destination);
                 let ask = Self::rendezvous(
-                    &trust,
+                    trust,
                     user.clone(),
                     self.address,
                     public,
@@ -1908,7 +2460,10 @@ mod cases {
             let settings = settings.unwrap();
             let switches = switches.unwrap();
             let tx = log.tx.detach();
-            let absent = Vpn::open(&switches, tx, settings.clone(), None).await;
+            let trust = Trust::open().await;
+            let absent =
+                Vpn::open(&switches, tx, settings.clone(), None, None, trust)
+                    .await;
             assert!(absent.unwrap().is_none());
             let given = ["controller", "--vpn"];
             let switches = command.try_get_matches_from(given).unwrap();
@@ -1920,7 +2475,9 @@ mod cases {
                 Err(error) => Err(*error.kind()),
             };
             let tx = log.tx.detach();
-            let vpn = Vpn::open(&switches, tx, settings, None).await.unwrap();
+            let trust = Trust::open().await;
+            let vpn = Vpn::open(&switches, tx, settings, None, None, trust);
+            let vpn = vpn.await.unwrap();
             let vpn = vpn.unwrap();
             let port = vpn.port;
             let fd = vpn.endpoint.as_raw_fd();
