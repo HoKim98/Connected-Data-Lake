@@ -918,9 +918,16 @@ impl Fuse {
                 let mode = Self::u32_at(body, mode)?;
                 let name = body.get(name..).unwrap_or_default();
                 let path = self.child(head.nodeid, Self::name(name)?)?;
-                self.ask(opcode, &path, Self::owner(head), mode, &[])
+                let data = self
+                    .ask(opcode, &path, Self::owner(head), mode, &[])
                     .await?;
-                self.entry(head, path, reply).await?;
+                if head.opcode == MKNOD {
+                    self.entry(head, path, reply).await?;
+                } else {
+                    let (record, _) = Record::decode(data)?;
+                    let stat = (record.metadata(), record.owner());
+                    self.entry_of(head, path, stat, reply);
+                }
                 if head.opcode == CREATE {
                     reply.resize(reply.len() + OPEN_OUT, 0);
                 }
@@ -1087,10 +1094,22 @@ impl Fuse {
         reply: &mut Vec<u8>,
     ) -> Result<()> {
         let stat = self.stat(&path).await?;
+        self.entry_of(head, path, stat, reply);
+        Ok(())
+    }
+
+    /// Appends the entry of `path` for the request of `head` from the record
+    /// the command that made it answered, with zero further round trip.
+    fn entry_of(
+        &mut self,
+        head: Request,
+        path: String,
+        stat: (FileMetadata, u64),
+        reply: &mut Vec<u8>,
+    ) {
         let nodeid = self.node(path);
         Self::put64(reply, &[nodeid, 0, VALID, VALID, 0]);
         Self::attr(reply, head, nodeid, stat);
-        Ok(())
     }
 
     // 교시: "그 어떤 거부, 대기, 금지, 미지원, 권한부족 따위가 코드 수준에서

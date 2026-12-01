@@ -363,12 +363,20 @@ impl Controller {
         let offset = command.offset().to_signed();
         match command.opcode() {
             Command::CREATE => {
-                Self::create(path, command.offset(), command.length()).await
+                Self::create(path, command.offset(), command.length()).await?;
+                let metadata = Self::stat(path).await?;
+                let owner = Self::owner(path)?;
+                Record::new(metadata, owner, NAME)?.encode(data);
+                Ok(())
             }
             Command::DIRECTORY => {
                 builtins::fs::mkdir(path, DIR_MODE, PARENTS).await?;
                 Self::own_directory(path, command.offset(), command.length())
-                    .await
+                    .await?;
+                let metadata = Self::stat(path).await?;
+                let owner = Self::owner(path)?;
+                Record::new(metadata, owner, NAME)?.encode(data);
+                Ok(())
             }
             Command::FLUSH => {
                 let options = FileOptions::default().write_only().no_follow();
