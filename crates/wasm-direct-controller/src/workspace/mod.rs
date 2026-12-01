@@ -907,7 +907,10 @@ impl Workspace {
         let before = kept.borrow().get(key).cloned();
         let telemetry = match before {
             Some(telemetry) => telemetry,
-            None => telemetry.await,
+            None => {
+                spawn_local(async move { telemetry.await });
+                None
+            }
         };
         let snapshot = SnapshotRef {
             revision: u64::MIN,
