@@ -214,6 +214,10 @@ pub(super) const SEGMENT: usize = 20;
 /// before it holds `PORT` through its handover.
 pub(super) const SPARE: u16 = 51_821;
 
+/// The count of punches a pair sends without an answer before the pair leaves
+/// and its peer is asked for a record again.
+pub(super) const STALE: u64 = 8;
+
 // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
 /// The route of the options and the pairs of the network on the local HTTP
 /// owner: `GET` answers them and `POST` chooses the options.

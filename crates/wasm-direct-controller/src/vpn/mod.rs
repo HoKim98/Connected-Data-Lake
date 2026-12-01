@@ -51,7 +51,7 @@ use self::consts::{
     KEY, KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
     OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
     PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, REOPENS, ROUTE, SEGMENT,
-    SENDER, SOURCE, SPARE, STATE, SYN, TCP, VERSION, WORD,
+    SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
@@ -1371,6 +1371,17 @@ impl Vpn {
                 Event::Pair(agreed) => {
                     asking = None;
                     let held = early.take();
+                    // A fault leaves the peer out of `others`; the keys of
+                    // the account are read again so the peer is asked anew.
+                    if agreed.is_err()
+                        && let Some(user) = &account
+                        && found.is_terminated()
+                    {
+                        found.set(
+                            Self::public(&trust, user.clone(), self.address)
+                                .fuse(),
+                        );
+                    }
                     if let Ok((address, mut pair)) = agreed {
                         self.signal(&mut pair, PUNCH, None, &mut sealed);
                         peers.insert(address, *pair);
@@ -1391,6 +1402,22 @@ impl Vpn {
                 // of each address translation between them open.
                 Event::Keepalive(at) => {
                     at?;
+                    // A pair whose peer never answered a punch carries no
+                    // traffic; it leaves, and the keys of the account are
+                    // read again so the peer gets its record requested anew.
+                    let before = peers.len();
+                    peers.retain(|_, pair| {
+                        pair.endpoint.is_some() || pair.sent < STALE
+                    });
+                    if let Some(user) = &account
+                        && found.is_terminated()
+                        && (peers.len() != before || others.is_empty())
+                    {
+                        found.set(
+                            Self::public(&trust, user.clone(), self.address)
+                                .fuse(),
+                        );
+                    }
                     for pair in peers.values_mut() {
                         self.signal(pair, PUNCH, None, &mut sealed);
                     }
