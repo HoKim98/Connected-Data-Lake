@@ -26,7 +26,7 @@ export async function probeController(origin, machine = "", authorization = "", 
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 async function probeLocal(origins) {
-  const probes=origins.map(origin=>probeController(origin)
+  const probes=origins.map(origin=>probeController(origin,"","","",AbortSignal.timeout(1000))
     .then(found=>({found}),error=>({error})));
   const failures=[];
   for(const probe of probes) {
