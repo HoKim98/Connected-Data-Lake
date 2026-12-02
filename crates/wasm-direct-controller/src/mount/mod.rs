@@ -938,7 +938,9 @@ impl Mount {
         tail: &[u8],
     ) -> Result<()> {
         let length = count.saturating_add(tail.len().to_u64());
-        let mut head = Vec::from([FINAL_BINARY]);
+        let room = HEAD.to_usize_or_max() + size_of::<u64>();
+        let mut head = Vec::with_capacity(room);
+        head.push(FINAL_BINARY);
         match u16::try_from(length) {
             Ok(short) => {
                 head.push(LENGTH_16);
@@ -985,7 +987,9 @@ impl Mount {
         let length = count.saturating_add(lead.len().to_u64());
         let last = count.min(1);
         let count = count.saturating_sub(last);
-        let mut head = Vec::from([FINAL_BINARY]);
+        let room = HEAD.to_usize_or_max() + size_of::<u64>() + lead.len();
+        let mut head = Vec::with_capacity(room);
+        head.push(FINAL_BINARY);
         match u16::try_from(length) {
             Ok(short) if short < u16::from(LENGTH_16) => {
                 head.push(short.to_be_bytes()[1]);
@@ -2470,7 +2474,8 @@ cfg_select! {
                         placed.truncate(placed.rfind(SLASH).unwrap_or(0));
                         continue;
                     }
-                    placed = format!("{placed}{SLASH}{name}");
+                    placed.push(SLASH);
+                    placed.push_str(name);
                     let drive =
                         drives.iter().find(|(drive, _)| drive.target == placed);
                     if let Some((_, root)) = drive {
