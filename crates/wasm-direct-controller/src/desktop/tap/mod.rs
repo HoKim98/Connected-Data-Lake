@@ -48,12 +48,9 @@ type Destroy = unsafe extern "C" fn(u32) -> i32;
 /// The bytes of one stereo frame of 32-bit floats.
 const FRAME: usize = 8;
 
-/// The state the IOProc reads: the socket the PCM goes into, the bytes of
-/// one call interleaved, and the bytes the socket took none of yet, whole
-/// frames from the position of the stream on.
+/// The IOProc's socket and the queued PCM bytes it has yet to send.
 struct Client {
     fd: RawFd,
-    frames: Vec<u8>,
     pending: Vec<u8>,
 }
 
@@ -238,7 +235,6 @@ impl Tap {
         }
         let client = Client {
             fd,
-            frames: Vec::with_capacity(FRAMES),
             pending: Vec::with_capacity(FRAMES),
         };
         self.client = Box::into_raw(Box::new(client));
@@ -345,58 +341,69 @@ unsafe extern "C" fn deliver(
     // SAFETY: `count` buffers stand from `buffers` on.
     let buffers =
         unsafe { slice::from_raw_parts(list.buffers.as_ptr(), count) };
-    let Client {
-        fd,
-        frames,
-        pending,
-    } = client;
-    let bytes: &[u8] = match buffers {
+    let Client { fd, pending } = client;
+    let room = (FRAMES - pending.len()) / FRAME;
+    match buffers {
         [one] => {
-            let size = usize::try_from(one.size).unwrap_or_default();
-            // SAFETY: the buffer holds `size` bytes through the call.
-            unsafe { slice::from_raw_parts(one.data.cast::<u8>(), size) }
+            let size = usize::try_from(one.size).unwrap_or_default() / FRAME;
+            let size = size.min(room) * FRAME;
+            if size != 0 {
+                // SAFETY: the buffer holds `size` bytes through the call.
+                let bytes = unsafe {
+                    slice::from_raw_parts(one.data.cast::<u8>(), size)
+                };
+                if pending.is_empty() {
+                    // Keep the unsent tail ahead of the next callback's PCM.
+                    let sent = send_pcm(*fd, bytes);
+                    pending.extend_from_slice(&bytes[sent..]);
+                    return 0;
+                }
+                pending.extend_from_slice(bytes);
+            }
         }
         [left, right] => {
             let size = left.size.min(right.size);
             let count = usize::try_from(size).unwrap_or_default() / 4;
-            let count = count.min(FRAMES / FRAME);
-            // SAFETY: each buffer holds `count` samples of 4 bytes through
-            // the call.
-            let (left, right) = unsafe {
-                (
-                    slice::from_raw_parts(left.data.cast::<[u8; 4]>(), count),
-                    slice::from_raw_parts(right.data.cast::<[u8; 4]>(), count),
-                )
-            };
-            frames.clear();
-            for (left, right) in left.iter().zip(right) {
-                frames.extend_from_slice(left);
-                frames.extend_from_slice(right);
+            let count = count.min(room);
+            if count != 0 {
+                // SAFETY: each buffer holds `count` samples of 4 bytes
+                // through the call.
+                let (left, right) = unsafe {
+                    (
+                        slice::from_raw_parts(
+                            left.data.cast::<[u8; 4]>(),
+                            count,
+                        ),
+                        slice::from_raw_parts(
+                            right.data.cast::<[u8; 4]>(),
+                            count,
+                        ),
+                    )
+                };
+                for (left, right) in left.iter().zip(right) {
+                    pending.extend_from_slice(left);
+                    pending.extend_from_slice(right);
+                }
             }
-            frames.as_slice()
         }
         _ => return 0,
-    };
-    let room = (FRAMES - pending.len().min(FRAMES)) / FRAME * FRAME;
-    let whole = bytes.len() / FRAME * FRAME;
-    pending.extend_from_slice(&bytes[..whole.min(room)]);
+    }
     if !pending.is_empty() {
-        // SAFETY: `pending` holds its bytes through the call.
-        let sent = unsafe {
-            sendto(
-                *fd,
-                pending.as_ptr(),
-                pending.len(),
-                DONTWAIT,
-                ptr::null(),
-                0,
-            )
-        };
-        if let Ok(sent) = usize::try_from(sent) {
-            pending.drain(..sent.min(pending.len()));
+        let sent = send_pcm(*fd, pending);
+        if sent != 0 {
+            pending.drain(..sent);
         }
     }
     0
+}
+
+/// Sends PCM without waiting and returns the number of bytes accepted.
+fn send_pcm(fd: RawFd, bytes: &[u8]) -> usize {
+    // SAFETY: `bytes` holds its data through the call, and `fd` is connected.
+    let sent = unsafe {
+        sendto(fd, bytes.as_ptr(), bytes.len(), DONTWAIT, ptr::null(), 0)
+    };
+    usize::try_from(sent).unwrap_or_default().min(bytes.len())
 }
 
 /// The address of the symbol `name` among the images of the process, or
