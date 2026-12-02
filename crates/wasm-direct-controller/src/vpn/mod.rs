@@ -1691,13 +1691,17 @@ impl Vpn {
         named: Option<SocketAddrV4>,
         sealed: &mut Vec<u8>,
     ) {
-        let mut endpoints = pair.endpoints.clone();
-        if let Some(endpoint) = pair.endpoint
-            && !endpoints.contains(&endpoint)
-        {
-            endpoints.push(endpoint);
-        }
-        for endpoint in endpoints {
+        // The endpoints stand in place, each read by its index, so the seal
+        // of each punch borrows the pair with no copy of its endpoints.
+        let extra = pair
+            .endpoint
+            .filter(|endpoint| !pair.endpoints.contains(endpoint));
+        let count = pair.endpoints.len() + usize::from(extra.is_some());
+        for index in 0..count {
+            let Some(endpoint) = pair.endpoints.get(index).copied().or(extra)
+            else {
+                continue;
+            };
             let at = named.unwrap_or(endpoint);
             let [first, second, third, fourth] = at.ip().octets();
             let [high, low] = at.port().to_be_bytes();
