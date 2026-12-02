@@ -438,10 +438,17 @@ impl Desktop {
                     }
                 }
                 Order::Hushed => release(&mut sound).await,
-                Order::Frame(frame) => {
+                Order::Frame(mut frame) => {
+                    let last = viewers.len().saturating_sub(1);
                     let mut kept = Vec::with_capacity(viewers.len());
-                    for (id, viewer) in viewers.drain(..) {
-                        if viewer.send(frame.clone()).await.is_ok() {
+                    for (at, (id, viewer)) in viewers.drain(..).enumerate() {
+                        // The last viewer takes the picture itself, so one
+                        // viewer, the usual case, costs no copy of it.
+                        let picture = match at == last {
+                            true => core::mem::take(&mut frame),
+                            false => frame.clone(),
+                        };
+                        if viewer.send(picture).await.is_ok() {
                             kept.push((id, viewer));
                         }
                     }
@@ -1137,15 +1144,21 @@ cfg_select! {
             let display = Some(display.as_str());
             let display = Display::discover(display, authority.as_deref());
             let display = display.await?.ok_or(ErrorKind::NotFound)?;
+            use core::fmt::Write as _;
+
             let mut uris = String::new();
             for path in paths {
                 uris.push_str(URI_FILE);
                 for byte in path.bytes() {
+                    // Each escape writes into `uris` in place, with no string
+                    // of its own.
                     match byte.is_ascii_alphanumeric()
                         || URI_KEEP.contains(&byte)
                     {
                         true => uris.push(char::from(byte)),
-                        false => uris.push_str(&format!("%{byte:02X}")),
+                        false => {
+                            let _ = write!(uris, "%{byte:02X}");
+                        }
                     }
                 }
                 uris.push_str(URI_END);
