@@ -262,7 +262,7 @@ impl Notifier {
             .iter()
             .filter(|entry| matches!(entry.ty(), FileType::Directory))
             .filter_map(|entry| entry.name().ok()?.to_str().ok()?.parse().ok());
-        for user in users.collect::<Vec<u32>>() {
+        for user in users {
             if let Some(session) = Self::user(user, log).await {
                 return Some(session);
             }
@@ -348,14 +348,12 @@ impl Notifier {
         if !call.expects_reply() {
             return Ok(());
         }
-        let interface = String::from(call.interface());
-        let member = String::from(call.member());
         let properties: &[(&str, &str, &str)] = match call.path() {
             ITEM => &ITEM_PROPERTIES,
             MENU => &MENU_PROPERTIES,
             _ => &[],
         };
-        let reply = match (interface.as_str(), member.as_str()) {
+        let reply = match (call.interface(), call.member()) {
             (PROPERTIES, GET) => {
                 let Ok(name) = call.read_string().and(call.read_string())
                 else {
