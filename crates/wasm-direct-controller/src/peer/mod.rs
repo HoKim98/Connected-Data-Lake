@@ -56,25 +56,27 @@ impl Peer {
                 HttpMethod::POST => Some(handle.body().await?),
                 _ => None,
             };
-            let path = handle.path().strip_prefix(PREFIX);
-            let (key, route) =
-                path.and_then(|path| path.split_once(SLASH)).unzip();
-            let address = key.and_then(peer).ok_or(ErrorKind::NotFound)?;
-            let route = route.unwrap_or_default();
-            let query = handle.query_str();
-            let query_len =
-                query.map_or(0, |query| QUERY.len_utf8() + query.len());
-            let mut forwarded = String::with_capacity(
-                SLASH.len_utf8() + route.len() + query_len,
-            );
-            forwarded.push(SLASH);
-            forwarded.push_str(route);
-            if let Some(query) = query {
+            let path = handle
+                .path()
+                .strip_prefix(PREFIX)
+                .ok_or(ErrorKind::NotFound)?;
+            let slash = path.find(SLASH).ok_or(ErrorKind::NotFound)?;
+            let (key, route) = path.split_at(slash);
+            let address = peer(key).ok_or(ErrorKind::NotFound)?;
+            let mut forwarded;
+            let route = if let Some(query) = handle.query_str() {
+                forwarded = String::with_capacity(
+                    route.len() + QUERY.len_utf8() + query.len(),
+                );
+                forwarded.push_str(route);
                 forwarded.push(QUERY);
                 forwarded.push_str(query);
-            }
+                forwarded.as_str()
+            } else {
+                route
+            };
             let slept = time::sleep(WAIT);
-            let asked = Self::get(address, forwarded, body);
+            let asked = Self::get(address, route, body);
             match select(pin!(asked), pin!(slept)).await {
                 Either::Left((body, _)) => body,
                 Either::Right(_) => Err(ErrorKind::TimedOut.into()),
@@ -91,14 +93,14 @@ impl Peer {
     /// body of its 200.
     async fn get(
         address: SocketAddr,
-        route: String,
+        route: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Vec<u8>> {
         let mut client = HttpClient::connect(address).await?;
         let asked = async {
             let request = match body {
-                Some(body) => client.post(&route).body(body).await?,
-                None => client.get(&route).send().await?,
+                Some(body) => client.post(route).body(body).await?,
+                None => client.get(route).send().await?,
             };
             let response = request.response().await?;
             match response.status() {

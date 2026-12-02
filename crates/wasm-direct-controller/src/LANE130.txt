@@ -1,0 +1,13 @@
+차선 130 | 2026-12-03 01:43:20 KST
+
+(a) 소스 수정 4건 (이 파일 기준 상대 경로)
+relay/mod.rs:605,919 — 세션별 송신 버퍼를 재사용해 DATA, CLOSE, CREDIT 패킷마다 새 Vec를 할당하던 경로를 줄였습니다.
+relay/mod.rs:844,848 — 스트림 수신 루프 밖에서 파일 디스크립터, 청크 크기, 응답 파이프 송신단을 한 번만 준비합니다.
+workspace/mod.rs:358,405,580 — 알림 큐를 VecDeque로 바꾸고 상한에 도달하면 가장 오래된 항목을 먼저 꺼내 요소 이동과 용량 확장을 줄였습니다.
+workspace/mod.rs:415,423 — 목록 JSON의 머리, 항목, 구분자, 꼬리 크기를 합해 출력 버퍼를 한 번에 확보합니다.
+
+(b) 마지막 cargo check
+PATH=/home/user/.cargo/bin:/usr/local/cargo/bin:$PATH CARGO_TARGET_DIR=/tmp/target130 cargo check --offline -p wasm-direct-controller
+종료 코드 0. os error 30 발생 여부 없음.
+변경 모듈 포함 확인 (--features workspace,share)도 종료 코드 0. os error 30 발생 여부 없음.
+첫 기능 확인에서 E0507이 나온 share/mod.rs의 응답 본문 이동 수정 1건을 되돌린 뒤 두 검사를 통과했습니다.

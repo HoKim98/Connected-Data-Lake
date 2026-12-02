@@ -304,8 +304,7 @@ impl Account {
                         || stood.sub != account.sub
                         || stood.key != account.key
                 });
-                let follows = follows.then(|| account.clone());
-                if follows.is_some() {
+                if follows {
                     settings.mint = None;
                 }
                 // 교시: "두 관계는 다대다 관계이자 독립이다."
@@ -330,22 +329,22 @@ impl Account {
                 }
                 settings.mint = Some(Self::random().await?);
                 match account.key {
-                    Some(_) => None,
+                    Some(_) => false,
                     None => {
                         account.key = Some(Self::random().await?);
-                        Some(account.clone())
+                        true
                     }
                 }
             }
             Change::Go(go) => {
                 settings.go = Some(go);
-                None
+                false
             }
             Change::Provider(provider) => {
                 let providers = &mut settings.providers;
                 providers.retain(|stood| stood.issuer != provider.issuer);
                 providers.push(provider);
-                None
+                false
             }
         };
         // 교시: "JSON 설정 파일은 4KiB 를 초과할 수 없다."
@@ -358,8 +357,11 @@ impl Account {
             saved = settings.save(&self.path).await;
         }
         saved?;
-        if let (Some(follower), Some(account)) = (&self.follower, follows) {
-            follower.send(account).await?;
+        if follows
+            && let Some(follower) = &self.follower
+            && let Some(account) = &settings.account
+        {
+            follower.send(account.clone()).await?;
         }
         Ok(settings)
     }
@@ -542,9 +544,8 @@ impl Account {
         handle: HttpHandle,
         queue: TypedTx<Option<Request>, RawFd>,
     ) -> Result<HttpResponse> {
-        let asked = handle.path().rsplit('/').next().unwrap_or_default();
-        let asked = String::from(asked);
         let body = async {
+            let asked = handle.path().rsplit('/').next().unwrap_or_default();
             let Settings { account, mint, .. } = Self::ask(queue, None).await?;
             let split = asked.split_at_checked(MINT_BYTES + MINT_BYTES);
             let (nonce, proof) = split.unwrap_or_default();
@@ -557,8 +558,9 @@ impl Account {
             let key = account.key.take().ok_or(ErrorKind::NotFound)?;
             account.key = Some(Self::seal(&mint, proof, key).await?);
             account.to_json_bytes().await
-        };
-        Self::json(handle, body.await).await
+        }
+        .await;
+        Self::json(handle, body).await
     }
 
     /// Seals `key` by ChaCha20-Poly1305 under `sealing` of `mint` and

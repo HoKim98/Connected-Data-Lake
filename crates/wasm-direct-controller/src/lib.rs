@@ -61,7 +61,10 @@ pub mod notifier;
 // 에서 근거 주석과 함께 정의되어야 한다. os mod 는 일반 mod 가 아니고 "os
 // mod" 라는 별도의 원칙을 가진다."
 #[cfg(any(
-    all(feature = "desktop", any(target_os = "macos", windows)),
+    all(
+        feature = "desktop",
+        any(target_os = "linux", target_os = "macos", windows)
+    ),
     all(feature = "tray", any(target_os = "macos", windows)),
     feature = "update",
     feature = "vpn"

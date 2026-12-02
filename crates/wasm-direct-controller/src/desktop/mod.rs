@@ -431,11 +431,17 @@ impl Desktop {
                         end(&mut sound).await;
                     }
                 }
-                Order::Sound(packet) => {
-                    for (id, viewer) in &viewers {
-                        if hearing.contains(id) {
-                            let _ = viewer.send(packet.clone()).await;
-                        }
+                Order::Sound(mut packet) => {
+                    let mut listeners = viewers
+                        .iter()
+                        .filter(|(id, _)| hearing.contains(id))
+                        .peekable();
+                    while let Some((_, viewer)) = listeners.next() {
+                        let sound = match listeners.peek() {
+                            Some(_) => packet.clone(),
+                            None => core::mem::take(&mut packet),
+                        };
+                        let _ = viewer.send(sound).await;
                     }
                 }
                 Order::Hushed => release(&mut sound).await,
@@ -1987,8 +1993,9 @@ async fn read(
     ended: fn() -> Order,
 ) -> Result<()> {
     let mut bytes = Vec::new();
+    let mut bounds = None;
     let read = loop {
-        match picture(&bytes) {
+        match picture(&bytes, &mut bounds) {
             Ok(Some((start, end))) => {
                 let frame = Vec::from(&bytes[start..end]);
                 bytes.drain(..end);
@@ -2017,11 +2024,23 @@ fn sound(mut packet: Vec<u8>) -> Order {
     Order::Sound(packet)
 }
 
-/// The range of the first whole picture of the multipart stream `bytes`
-/// and the end of its part, `None` while the part stands incomplete, or
-/// `InvalidData` for a head past `HEAD_LIMIT`, without its length or with a
-/// length past `PICTURE_LIMIT`.
-fn picture(bytes: &[u8]) -> Result<Option<(usize, usize)>> {
+/// The range of the first whole picture of the multipart stream `bytes`.
+/// Keeps the parsed `bounds` while waiting for the rest of its payload.
+fn picture(
+    bytes: &[u8],
+    bounds: &mut Option<(usize, usize)>,
+) -> Result<Option<(usize, usize)>> {
+    if bounds.is_none() {
+        *bounds = picture_bounds(bytes)?;
+    }
+    if bounds.is_some_and(|(_, end)| bytes.len() >= end) {
+        return Ok(bounds.take());
+    }
+    Ok(None)
+}
+
+/// Reads the first part's bounds once its head is complete.
+fn picture_bounds(bytes: &[u8]) -> Result<Option<(usize, usize)>> {
     let Some(head) = bytes.windows(HEAD.len()).position(|end| end == HEAD)
     else {
         if bytes.len() > HEAD_LIMIT {
@@ -2038,7 +2057,7 @@ fn picture(bytes: &[u8]) -> Result<Option<(usize, usize)>> {
         .filter(|length| *length <= PICTURE_LIMIT)
         .ok_or(ErrorKind::InvalidData)?;
     let end = start.checked_add(length).ok_or(ErrorKind::InvalidData)?;
-    Ok((bytes.len() >= end).then_some((start, end)))
+    Ok(Some((start, end)))
 }
 
 /// Ends the capture pipeline of `capture` once, through the process work
@@ -2371,18 +2390,22 @@ mod cases {
         });
         let part = b"--frame\r\nContent-Type: image/jpeg\r\n\
             Content-Length: 3\r\n\r\nabc\r\n--frame";
-        assert_eq!(picture(&part[..20]).unwrap(), None);
-        assert_eq!(picture(&part[..58]).unwrap(), None);
-        assert_eq!(picture(part).unwrap(), Some((56, 59)));
+        let mut bounds = None;
+        assert_eq!(picture(&part[..20], &mut bounds).unwrap(), None);
+        assert_eq!(bounds, None);
+        assert_eq!(picture(&part[..58], &mut bounds).unwrap(), None);
+        assert_eq!(bounds, Some((56, 59)));
+        assert_eq!(picture(part, &mut bounds).unwrap(), Some((56, 59)));
+        assert_eq!(bounds, None);
         assert_eq!(&part[56..59], b"abc");
         let bare = b"--frame\r\nContent-Type: image/jpeg\r\n\r\nabc";
-        let fault = picture(bare).unwrap_err();
+        let fault = picture(bare, &mut bounds).unwrap_err();
         assert_eq!(*fault.kind(), ErrorKind::InvalidData);
         let long = [b'a'; 5000];
-        let fault = picture(&long).unwrap_err();
+        let fault = picture(&long, &mut bounds).unwrap_err();
         assert_eq!(*fault.kind(), ErrorKind::InvalidData);
         let past = format!("Content-Length: {}\r\n\r\n", PICTURE_LIMIT + 1);
-        let fault = picture(past.as_bytes()).unwrap_err();
+        let fault = picture(past.as_bytes(), &mut bounds).unwrap_err();
         assert_eq!(*fault.kind(), ErrorKind::InvalidData);
     }
 

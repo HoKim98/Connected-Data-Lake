@@ -56,6 +56,10 @@ enum Kind<'a> {
     Console(&'a User),
 }
 
+/// A successful chunk send returns its buffer, and a stream finish returns
+/// `None`.
+type Answer = Result<Option<Vec<u8>>>;
+
 /// A message to the relay owner.
 enum Message {
     /// A new account of a sign-in, from the task that follows the pipe of
@@ -63,14 +67,14 @@ enum Message {
     Account(User),
     /// The bytes of the local answer of a stream, beside the sending end of
     /// the pipe that takes the outcome of their packet.
-    Answer(u64, Vec<u8>, TypedTx<Result<()>, RawFd>),
+    Answer(u64, Vec<u8>, TypedTx<Answer, RawFd>),
     /// The end of the receiving half of the session: the closing frame of
     /// the relay or the fault of its read.
     End(Result<()>),
     /// The end of the local answer of a stream, beside the sending end of
     /// the pipe that takes the outcome once the stream left the table, so
     /// its descriptor closes after the last chunk of the relay reached it.
-    Finish(u64, TypedTx<Result<()>, RawFd>),
+    Finish(u64, TypedTx<Answer, RawFd>),
     /// A packet of the relay: its kind, the identifier of its stream and its
     /// payload.
     Packet(Vec<u8>),
@@ -86,7 +90,7 @@ enum Message {
 
 /// The answer chunk of a stream that waits for its credit.
 struct Pending {
-    answer: TypedTx<Result<()>, RawFd>,
+    answer: TypedTx<Answer, RawFd>,
     bytes: Vec<u8>,
 }
 
@@ -619,8 +623,9 @@ impl Relay {
                             continue;
                         }
                         stream.credits -= ONE;
-                        let bytes = packet(&mut outgoing, DATA, id, &bytes);
-                        let sent = sender.send(bytes).await;
+                        let payload = packet(&mut outgoing, DATA, id, &bytes);
+                        let sent =
+                            sender.send(payload).await.map(|()| Some(bytes));
                         answer.send(sent).await?;
                     }
                     Message::End(received) => {
@@ -632,7 +637,7 @@ impl Relay {
                             let close = packet(&mut outgoing, CLOSE, id, &[]);
                             sender.send(close).await?;
                         }
-                        answer.send(Ok(())).await?;
+                        answer.send(Ok(None)).await?;
                     }
                     Message::Packet(bytes) => {
                         let Some((&kind, rest)) = bytes.split_first() else {
@@ -726,9 +731,13 @@ impl Relay {
                                     stream.credits += ONE;
                                     continue;
                                 };
-                                let bytes =
+                                let payload =
                                     packet(&mut outgoing, DATA, id, &bytes);
-                                answer.send(sender.send(bytes).await).await?;
+                                let sent = sender
+                                    .send(payload)
+                                    .await
+                                    .map(|()| Some(bytes));
+                                answer.send(sent).await?;
                             }
                             _ => {}
                         }
@@ -781,7 +790,7 @@ impl Relay {
                 Message::End(outcome) => received = Some(outcome),
                 Message::Finish(_, answer) => {
                     tasks -= ONE;
-                    answer.send(Ok(())).await?;
+                    answer.send(Ok(None)).await?;
                 }
                 Message::Packet(_) | Message::Ping(_) | Message::Retry => {}
                 Message::Stop => *stopped = true,
@@ -838,7 +847,7 @@ impl Relay {
     async fn answer(
         id: u64,
         fd: OwnedFd,
-        pipe: TypedPipe2<Result<()>>,
+        pipe: TypedPipe2<Answer>,
         tx: TypedTx<Message, RawFd>,
     ) -> Result<()> {
         let raw = fd.as_raw_fd();
@@ -847,8 +856,9 @@ impl Relay {
             let sent = async {
                 let answer = pipe.tx.detach();
                 let mut decoder = Some(ResponseDecoder::new());
+                let mut bytes = Vec::new();
                 loop {
-                    let mut bytes = Vec::new();
+                    bytes.clear();
                     let read = socket::recv(raw, &mut bytes, count, true);
                     if read.await? == u64::MIN {
                         return Ok(());
@@ -863,7 +873,11 @@ impl Relay {
                         }
                     };
                     tx.send(Message::Answer(id, bytes, answer)).await?;
-                    pipe.rx.next().await??;
+                    bytes = pipe
+                        .rx
+                        .next()
+                        .await??
+                        .ok_or(ErrorKind::InvalidData)?;
                     if whole {
                         return Ok(());
                     }
@@ -872,7 +886,7 @@ impl Relay {
             let sent = sent.await;
             let finished = async {
                 tx.send(Message::Finish(id, pipe.tx.detach())).await?;
-                pipe.rx.next().await?
+                pipe.rx.next().await?.map(drop)
             };
             let finished = finished.await;
             pipe.rx.close().await?;
