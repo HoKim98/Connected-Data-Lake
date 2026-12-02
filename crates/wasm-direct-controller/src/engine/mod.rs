@@ -415,7 +415,8 @@ async fn controller(
                             // The drives the handover carries beside the
                             // pairs of the VPN owner, for the mount owner.
                             #[cfg(feature = "mount")]
-                            let carried = handover.clone();
+                            let carried =
+                                mount.as_ref().and(handover.as_ref()).cloned();
                         }
                         _ => {
                             let handover: Option<Vec<u8>> = None;
