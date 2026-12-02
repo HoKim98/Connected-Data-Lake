@@ -193,10 +193,10 @@ cfg_select! {
         /// its interface and its metric.
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
-        struct Route {
+        struct Route<'a> {
             id: String,
             interface_index: u32,
-            interface_name: String,
+            interface_name: &'a str,
             metric: u32,
             next_hop: String,
             prefix: String,
@@ -205,8 +205,8 @@ cfg_select! {
         /// The routing table of the machine in the JSON form the console
         /// reads.
         #[derive(Serialize)]
-        struct Table {
-            routes: Vec<Route>,
+        struct Table<'a> {
+            routes: Vec<Route<'a>>,
         }
 
         impl Telemetry {
@@ -215,19 +215,24 @@ cfg_select! {
             /// interface through sysfs once per interface.
             async fn routes() -> Result<Vec<u8>> {
                 let text = Self::kernel(ROUTES).await?;
-                let mut indexes: BTreeMap<String, u32> = BTreeMap::new();
+                let mut indexes: BTreeMap<&str, u32> = BTreeMap::new();
                 let mut routes = Vec::new();
                 let address = |hex: &str| {
                     let value = u32::from_str_radix(hex, HEX).ok()?;
                     Some(Ipv4Addr::from(value.to_ne_bytes()))
                 };
-                // One buffer of the fields serves every line.
-                let mut fields: Vec<&str> = Vec::new();
                 for line in text.lines().skip(1) {
-                    fields.clear();
-                    fields.extend(line.split_whitespace());
-                    let [name, destination, gateway, _, _, _, metric, mask, ..] =
-                        fields.as_slice()
+                    let mut fields = line.split_whitespace();
+                    let [
+                        Some(name),
+                        Some(destination),
+                        Some(gateway),
+                        _,
+                        _,
+                        _,
+                        Some(metric),
+                        Some(mask),
+                    ] = core::array::from_fn(|_| fields.next())
                     else {
                         continue;
                     };
@@ -237,18 +242,18 @@ cfg_select! {
                         continue;
                     };
                     let bits = mask.to_bits().leading_ones();
-                    let index = match indexes.get(*name) {
+                    let index = match indexes.get(name) {
                         Some(index) => *index,
                         None => {
                             let index = Self::index(name).await.unwrap_or(0);
-                            indexes.insert(String::from(*name), index);
+                            indexes.insert(name, index);
                             index
                         }
                     };
                     routes.push(Route {
                         id: format!("{name}:{destination}/{bits}:{gateway}"),
                         interface_index: index,
-                        interface_name: String::from(*name),
+                        interface_name: name,
                         metric: metric.parse().unwrap_or(0),
                         next_hop: gateway.to_string(),
                         prefix: format!("{destination}/{bits}"),

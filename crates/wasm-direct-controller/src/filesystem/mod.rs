@@ -173,7 +173,7 @@ impl Filesystem {
                 Op::Delete => Self::remove(path).await?,
                 Op::Extract => {
                     let to = reach(to.ok_or(ErrorKind::InvalidInput)?).await?;
-                    Self::extract(path, to.clone()).await?;
+                    Self::extract(path, &to).await?;
                     Self::own(&to).await;
                 }
                 Op::Put => {
@@ -434,13 +434,13 @@ impl Filesystem {
     /// `DECOMPRESSORS` into the file of its name without that tail, each
     /// started by the process work of wasm-direct-core; an archiver or a
     /// decompressor that fails answers `InvalidData`.
-    async fn extract(path: PathBuf, to: PathBuf) -> Result<()> {
-        let (archive, folder): (&str, &str) = (&path, &to);
+    async fn extract(path: PathBuf, to: &PathBuf) -> Result<()> {
+        let (archive, folder): (&str, &str) = (&path, to);
         let lower = archive.to_ascii_lowercase();
         if lower.ends_with(TAR) {
             return Self::untar(path, to).await;
         }
-        builtins::fs::mkdir(&to, DIR_MODE, false).await?;
+        builtins::fs::mkdir(to, DIR_MODE, false).await?;
         let single = DECOMPRESSORS.iter().find_map(|(tail, program)| {
             let stem = lower.strip_suffix(tail)?;
             let name = path.file_name()?;
@@ -494,11 +494,11 @@ impl Filesystem {
     /// and each directory of a header whose name stays inside `to`; a link,
     /// a device or any other kind leaves, and a name that climbs out of `to`
     /// or names a drive answers `InvalidData`.
-    async fn untar(path: PathBuf, to: PathBuf) -> Result<()> {
+    async fn untar(path: PathBuf, to: &PathBuf) -> Result<()> {
         let options = FileOptions::default().read_only();
         let archive = File::open(&path, options).await?;
         let extracted = async {
-            builtins::fs::mkdir(&to, DIR_MODE, false).await?;
+            builtins::fs::mkdir(to, DIR_MODE, false).await?;
             let size = archive.metadata.size;
             let mut at = 0_u64;
             while at.saturating_add(BLOCK) <= size {
