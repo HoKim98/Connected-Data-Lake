@@ -201,7 +201,7 @@ impl Share {
             body: &body,
         };
         let response = Response::fetch(address, trust, request).await?;
-        Ok(response.body)
+        Ok(response.body.clone())
     }
 
     /// Answers the request `handle` with the answer of the link service in
