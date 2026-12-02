@@ -11,7 +11,7 @@ use wasm_direct_core::{
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{ErrorKind, bail},
     fs::{DIR_MODE, File, FileOptions, FileType},
-    futures::TryStreamExt,
+    futures::{StreamExt, TryStreamExt, stream},
     path::PathBuf,
     result::Result,
     serde::BytesSerialize,
@@ -26,7 +26,7 @@ use self::consts::{
     DECOMPRESSORS, DIRECTORY, DOTS, ENV, EXPORT, EXPORT_ARCHIVE, FILE,
     FILE_OLD, FOREIGN, HEX, ID, JSON, KIND, MAGIC, NAME, OCTAL, OPEN, PACK,
     PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE, SIZE,
-    SLASH, TAR, TEMPORARY, USTAR, WORKING,
+    SLASH, STATS, TAR, TEMPORARY, USTAR, WORKING,
 };
 
 /// The query of a request: the directory it lists or the file it opens.
@@ -612,36 +612,42 @@ impl Filesystem {
         let path = reach(path).await?;
         let entries = builtins::fs_stream::listdir(&path).await?;
         let entries: Vec<_> = entries.try_collect().await?;
-        let mut listing = Vec::with_capacity(entries.len());
-        for entry in &entries {
+        let rows = entries.iter().filter_map(|entry| {
             let name = entry.name().unwrap_or_default().to_string_lossy();
-            if DOTS.contains(&&*name) {
-                continue;
-            }
+            (!DOTS.contains(&&*name)).then_some((entry, name))
+        });
+        // The `statx` work of each entry stands apart from the others, so up
+        // to `STATS` of them stand in flight at once, in the order of the
+        // directory.
+        let (path, reach) = (&path, &reach);
+        let rows = rows.map(|(entry, name)| async move {
+            let joined = path.join(&name);
             let directory = match entry.ty() {
                 FileType::Directory => true,
                 FileType::File => false,
-                _ => match reach(path.join(&name)).await {
+                _ => match reach(joined.clone()).await {
                     Ok(target) => Self::kind(&target)
                         .await
                         .is_ok_and(|kind| matches!(kind, FileType::Directory)),
                     Err(_) => false,
                 },
             };
-            let metadata = builtins::fs::statx(&path.join(&name)).await.ok();
+            let metadata = builtins::fs::statx(&joined).await.ok();
             let modified = metadata.and_then(|metadata| {
                 let mtime = time::Duration::from(metadata.mtime);
                 mtime.as_millis().try_into().ok()
             });
             let size = metadata.map(|metadata| metadata.size);
             let name = name.into_owned();
-            listing.push(Entry {
+            Entry {
                 directory,
                 modified,
                 name,
                 size,
-            });
-        }
+            }
+        });
+        let listing: Vec<Entry> =
+            stream::iter(rows).buffered(STATS).collect().await;
         listing.to_json_bytes().await
     }
 }

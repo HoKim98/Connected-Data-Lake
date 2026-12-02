@@ -133,6 +133,11 @@ pub(super) const ROUTE: &str = "^/v1/files$";
 /// The size of the data of a header, in octal digits.
 pub(super) const SIZE: Range<usize> = 124..136;
 
+/// The `statx` works of the entries of one listing in flight at once, so a
+/// listing of many entries waits for a few rounds of the kernel and not for
+/// one round each, with the works of one request bounded.
+pub(super) const STATS: usize = 64;
+
 /// The separator of the parts of the name of an entry.
 pub(super) const SLASH: char = '/';
 
