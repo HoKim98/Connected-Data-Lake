@@ -7,7 +7,7 @@ use alloc::{format, string::String, vec::Vec};
 use wasm_direct_core::{
     builtins::{self, pipe},
     fs::{DIR_MODE, File, FileOptions, FileType},
-    futures::TryStreamExt,
+    futures::{TryStreamExt, future::join},
     path::Path,
     pipe::{TypedRx, TypedTx},
     primitive::{U64Primitive, UnsignedPrimitive},
@@ -86,8 +86,10 @@ impl Log {
             Result::Ok(())
         };
         let appended = appended.await;
-        let closed = appended.and(self.rx.close().await);
-        closed.and(self.file.close().await)
+        // The pipe and the file close independently, so their eDMA works run
+        // at once rather than one after another.
+        let (rx, file) = join(self.rx.close(), self.file.close()).await;
+        appended.and(rx).and(file)
     }
 
     /// Appends `line` after its wall clock instant through one eDMA write
