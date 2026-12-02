@@ -222,19 +222,29 @@ impl MenuBar {
     /// asks the status of each and releases each that ended, with zero
     /// waits.
     async fn console(openers: &mut Vec<u64>) -> Result<()> {
-        let mut running = Vec::with_capacity(openers.len() + 1);
-        for opener in openers.drain(..) {
+        let mut kept = 0;
+        for index in 0..openers.len() {
+            let opener = openers[index];
             let status = process::status(opener).await;
             let ended = status.is_ok_and(|status| status != RUNNING);
             if !ended || process::release(opener).await.is_err() {
-                running.push(opener);
+                openers[kept] = opener;
+                kept += 1;
             }
         }
+        openers.truncate(kept);
         let opener =
             process::spawn(OPENER, &[CONSOLE], WORKING, CLOSED, CLOSED);
-        running.push(opener.await?);
-        *openers = running;
-        Ok(())
+        match opener.await {
+            Ok(opener) => {
+                openers.push(opener);
+                Ok(())
+            }
+            Err(error) => {
+                openers.clear();
+                Err(error)
+            }
+        }
     }
 }
 
