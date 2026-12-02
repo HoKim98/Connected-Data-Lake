@@ -615,7 +615,15 @@ impl Account {
 
     /// Answers `bytes` in lowercase hex.
     fn hexed(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        use core::fmt::Write as _;
+
+        // Each byte writes into one string of its final length, with no
+        // string of its own.
+        let mut hexed = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            let _ = write!(hexed, "{byte:02x}");
+        }
+        hexed
     }
 
     /// Answers the bytes of the hex digits `text`, `None` for an odd count
