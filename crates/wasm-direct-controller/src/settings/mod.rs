@@ -192,9 +192,10 @@ impl Settings {
 
     /// Reads the settings of the settings file `file`, up to 4 KiB.
     async fn read(file: &File) -> Result<Self> {
-        let mut bytes = Vec::with_capacity(LIMIT);
+        let mut bytes = Vec::new();
+        let count = file.metadata.size.min(LIMIT.to_u64());
         let offset = 0;
-        file.read_buf(&mut bytes, offset, LIMIT.to_u64()).await?;
+        file.read_buf(&mut bytes, offset, count).await?;
         bytes.parse_json_bytes().await
     }
 }
