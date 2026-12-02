@@ -614,6 +614,7 @@ impl Mount {
         let served = {
             let (_frames, sender) = socket.split();
             let (mut completion, mut sending) = (Vec::new(), Vec::new());
+            let mut head = Vec::new();
             let mut splice = None;
             let served = loop {
                 // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은
@@ -621,7 +622,7 @@ impl Mount {
                 // 거의 동일하게 최대한 낼 수 있어야 하며"
                 // The answer of each command leaves first, ahead of the read
                 // of the next one, and its work runs alone in its order.
-                let mut next = pin!(Self::frame(fd, O::WHOLE));
+                let mut next = pin!(Self::frame(fd, O::WHOLE, &mut head));
                 let (written, stop) = (&mut completion, stopped.as_mut());
                 let (held, answer) = (&mut controller, &mut *answer);
                 let reading = next.as_mut();
@@ -736,6 +737,7 @@ impl Mount {
         let served = {
             let (_frames, sender) = socket.split();
             let (mut completion, mut sending) = (Vec::new(), Vec::new());
+            let mut head = Vec::new();
             let mut splice = None;
             let served = loop {
                 // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은
@@ -743,7 +745,7 @@ impl Mount {
                 // 거의 동일하게 최대한 낼 수 있어야 하며"
                 // The answer of each command leaves beside the read of the
                 // next one, and the work of that one runs in its order.
-                let mut next = pin!(Self::frame(fd, O::WHOLE));
+                let mut next = pin!(Self::frame(fd, O::WHOLE, &mut head));
                 let (written, stop) = (&mut completion, stopped.as_mut());
                 let (held, answer) = (&mut controller, &mut *answer);
                 let reading = next.as_mut();
@@ -854,9 +856,9 @@ impl Mount {
     /// its command entry and the count of the bytes the socket still holds
     /// behind it; the closing frame and the end of the connection answer
     /// `None`, and a frame of another kind answers `ConnectionAborted`.
-    async fn frame(fd: RawFd, whole: usize) -> Frame {
-        let mut head = Vec::new();
-        match socket::recv(fd, &mut head, HEAD, false).await? {
+    async fn frame(fd: RawFd, whole: usize, head: &mut Vec<u8>) -> Frame {
+        head.clear();
+        match socket::recv(fd, head, HEAD, false).await? {
             0 => return Ok(None),
             read if read != HEAD => {
                 ::wasm_direct_core::error::bail!(
@@ -2479,7 +2481,8 @@ cfg_select! {
                     let drive =
                         drives.iter().find(|(drive, _)| drive.target == placed);
                     if let Some((_, root)) = drive {
-                        placed = String::from(root.trim_end_matches(SLASH));
+                        placed.clear();
+                        placed.push_str(root.trim_end_matches(SLASH));
                         crossed = true;
                     }
                 }
@@ -2525,12 +2528,18 @@ cfg_select! {
                 if drives.is_empty() || !path.starts_with(SLASH) {
                     return Ok(path);
                 }
-                let mut names: Vec<_> =
-                    path.rsplit(SLASH).map(String::from).collect();
+                use alloc::borrow::Cow;
+
+                let mut names = path.split(SLASH);
+                let mut pending = Vec::new();
                 let mut walked = String::new();
                 let mut links = 0;
                 let mut crossed = false;
-                while let Some(name) = names.pop() {
+                while let Some(name) = pending
+                    .pop()
+                    .map(Cow::Owned)
+                    .or_else(|| names.next().map(Cow::Borrowed))
+                {
                     if name.is_empty() || name == CURRENT {
                         continue;
                     }
@@ -2538,9 +2547,12 @@ cfg_select! {
                         walked.truncate(walked.rfind(SLASH).unwrap_or(0));
                         continue;
                     }
-                    let next = format!("{walked}{SLASH}{name}");
-                    let drive =
-                        drives.iter().find(|(drive, _)| drive.target == next);
+                    let parent = walked.len();
+                    walked.push(SLASH);
+                    walked.push_str(&name);
+                    let drive = drives
+                        .iter()
+                        .find(|(drive, _)| drive.target == walked);
                     if let Some((drive, root)) = drive {
                         if let Some(peer) = &drive.peer {
                             bail!(
@@ -2548,24 +2560,25 @@ cfg_select! {
                                 "path {path:?}: drive of {peer}"
                             );
                         }
-                        walked = String::from(root.trim_end_matches(SLASH));
+                        walked.clear();
+                        walked.push_str(root.trim_end_matches(SLASH));
                         crossed = true;
                         continue;
                     }
-                    let link = PathBuf::try_from(next.as_str())?;
+                    let link = PathBuf::try_from(walked.as_str())?;
                     match builtins::fs::read_link(&link).await {
                         Ok(link) if links < LINKS => {
                             links += 1;
                             if link.starts_with(SLASH) {
                                 walked.clear();
+                            } else {
+                                walked.truncate(parent);
                             }
-                            names.extend(link.rsplit(SLASH).map(String::from));
+                            pending.extend(link.rsplit(SLASH).map(String::from));
                         }
                         Err(error)
                             if *error.kind() == ErrorKind::InvalidInput =>
-                        {
-                            walked = next;
-                        }
+                        {}
                         _ if !crossed => return Ok(path),
                         Ok(_) => {
                             bail!(InvalidInput, "path {path:?}: {LINKS} links")

@@ -82,7 +82,7 @@ cfg_select! {
     _ => {}
 }
 
-use alloc::{collections::VecDeque, format, string::String, vec::Vec};
+use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
 use core::{
     future,
     net::{SocketAddr, SocketAddrV4},
@@ -216,6 +216,12 @@ pub struct Desktop {
     log: TypedTx<String, RawFd>,
 }
 
+struct DesktopSettings {
+    display: Option<String>,
+    authority: Option<String>,
+    home: Option<String>,
+}
+
 impl Desktop {
     /// Adds the switch `--desktop` of the subsystem, also taken from its
     /// environment value `WASM_DIRECT_CONTROLLER_DESKTOP`, the X display of
@@ -266,24 +272,24 @@ impl Desktop {
     /// end of its pipe.
     pub fn register(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
-        let display = self.display.clone();
-        let authority = self.authority.clone();
-        let home = self.home.clone();
-        let (shown, authorized) = (display.clone(), authority.clone());
+        let settings = Arc::new(DesktopSettings {
+            display: self.display.clone(),
+            authority: self.authority.clone(),
+            home: self.home.clone(),
+        });
+        let dropping = Arc::clone(&settings);
         http.register(ROUTE, move || {
-            let display = display.clone();
-            let authority = authority.clone();
-            let home = home.clone();
+            let settings = Arc::clone(&settings);
             Some(move |handle| {
-                let (display, authority) = (display.clone(), authority.clone());
-                Self::serve(handle, queue, display, authority, home.clone())
+                let settings = Arc::clone(&settings);
+                async move { Self::serve(handle, queue, &settings).await }
             })
         });
         http.register(DROP, move || {
-            let (display, authority) = (shown.clone(), authorized.clone());
+            let settings = Arc::clone(&dropping);
             Some(move |handle| {
-                let (display, authority) = (display.clone(), authority.clone());
-                Self::offer(handle, display, authority)
+                let settings = Arc::clone(&settings);
+                async move { Self::offer(handle, &settings).await }
             })
         })
     }
@@ -296,14 +302,13 @@ impl Desktop {
     /// status.
     async fn offer(
         mut handle: HttpHandle,
-        display: Option<String>,
-        authority: Option<String>,
+        settings: &DesktopSettings,
     ) -> Result<HttpResponse> {
         let body = async {
             let Dropping { paths, x, y } =
                 handle.body().await?.parse_json_bytes().await?;
             let (display, authority) =
-                (display.as_deref(), authority.as_deref());
+                (settings.display.as_deref(), settings.authority.as_deref());
             drop_files(display, authority, &paths, x, y).await?;
             let count = paths.len();
             Dropped {
@@ -629,11 +634,9 @@ impl Desktop {
     async fn serve(
         handle: HttpHandle,
         queue: TypedTx<Option<Order>, RawFd>,
-        display: Option<String>,
-        authority: Option<String>,
-        home: Option<String>,
+        settings: &DesktopSettings,
     ) -> Result<HttpResponse> {
-        let folder = folder(home.as_deref()).await;
+        let folder = folder(settings.home.as_deref()).await;
         let fd = handle.as_raw_fd();
         keep(fd, &SENDING)?;
         let mut socket = handle.upgrade_ws().await?;
@@ -715,8 +718,12 @@ impl Desktop {
                 }
             });
             let messages = messages.filter_map(future::ready);
-            let pressed =
-                press(messages, display.as_deref(), authority.as_deref(), &say);
+            let pressed = press(
+                messages,
+                settings.display.as_deref(),
+                settings.authority.as_deref(),
+                &say,
+            );
             match select(pin!(shown), pin!(pressed)).await {
                 Either::Left((shown, _)) => shown,
                 Either::Right((pressed, _)) => pressed,
