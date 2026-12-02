@@ -53,15 +53,33 @@ impl Import {
         let Some(matches) = switches.subcommand_matches(ID) else {
             return Ok(None);
         };
-        let take = |id| {
-            let value = matches.get_one::<String>(id);
-            value.cloned().unwrap_or_default()
-        };
-        Ok(Some(Self {
+        Self::from_args(|id| {
+            matches.get_one::<String>(id).cloned().unwrap_or_default()
+        })
+        .map(Some)
+    }
+
+    /// Moves the import arguments out of the selected subcommand.
+    pub(crate) fn take(switches: &mut ArgMatches) -> Result<Option<Self>> {
+        if switches.subcommand_name() != Some(ID) {
+            return Ok(None);
+        }
+        switches
+            .remove_subcommand()
+            .map(|(_, mut matches)| {
+                Self::from_args(|id| {
+                    matches.remove_one::<String>(id).unwrap_or_default()
+                })
+            })
+            .transpose()
+    }
+
+    fn from_args(mut take: impl FnMut(&str) -> String) -> Result<Self> {
+        Ok(Self {
             name: take(NAME_ID),
             root: take(ROOT_ID),
             source: PathBuf::try_from(take(SOURCE_ID))?,
-        }))
+        })
     }
 
     /// Writes the contents of the source as the file of the name, and

@@ -167,9 +167,11 @@ pub async fn run() -> Result<()> {
     // 파일명을 그대로 사용하게 한다."
     // The one-shot import ends the process ahead of the settings and the
     // log of a running controller.
+    #[cfg(feature = "import")]
+    let mut switches = switches;
     cfg_select! {
         feature = "import" => {
-            if let Some(import) = Import::open(&switches)? {
+            if let Some(import) = Import::take(&mut switches)? {
                 return import.run().await;
             }
         }
