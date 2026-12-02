@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, sync::Arc};
 
 use serde::Serialize;
 use wasm_direct_console::controller_info::ControllerInfo;
@@ -45,7 +45,7 @@ struct Answer<'a> {
 /// architecture.
 #[derive(Clone)]
 pub struct Identity {
-    info: ControllerInfo,
+    info: Arc<ControllerInfo>,
 }
 
 impl Identity {
@@ -64,7 +64,9 @@ impl Identity {
             name: String::from(host.name()),
             platform: PLATFORM,
         };
-        Ok(Self { info })
+        Ok(Self {
+            info: Arc::new(info),
+        })
     }
 
     /// The console `ControllerInfo` of this controller: `id`, its key in the
