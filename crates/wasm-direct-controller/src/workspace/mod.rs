@@ -719,6 +719,20 @@ impl Workspace {
                                     }
                                     return Ok(());
                                 }
+                                // A page asked again while the read stands takes
+                                // the last document at once as above, so the second
+                                // and third GET never wait on the read (WAIT).
+                                Message::Request(after, answer)
+                                    if after != Some(generation) =>
+                                {
+                                    match &last {
+                                        Some(document) => {
+                                            let view = View { document: document.clone(), generation };
+                                            answer.send(Ok(view)).await?;
+                                        }
+                                        None => later.push_back(Message::Request(after, answer)),
+                                    }
+                                }
                                 message => later.push_back(message),
                             }
                         }
