@@ -6,9 +6,8 @@ mod consts;
 use alloc::boxed::Box;
 use alloc::{format, string::String, vec, vec::Vec};
 #[cfg(target_os = "windows")]
-use core::pin::Pin;
+use core::{future, pin::Pin};
 use core::{
-    future,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
     sync::atomic::{AtomicBool, Ordering},
@@ -786,10 +785,8 @@ impl Update {
                 }
             };
             let waited = pin!(Self::watch(period));
-            let ended = pin!(Self::end(successor.0));
-            match select(select(waited, ended), stopped.as_mut()).await {
-                Either::Left((Either::Left((waited, _)), _)) => waited?,
-                Either::Left((Either::Right((ended, _)), _)) => ended?,
+            match select(waited, stopped.as_mut()).await {
+                Either::Left((waited, _)) => waited?,
                 Either::Right((stopped, _)) => break stopped,
             }
         };
@@ -965,19 +962,6 @@ impl Update {
             return Err(ErrorKind::InvalidData.into());
         }
         Ok(())
-    }
-
-    // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
-    // 극도로 높은 경우 외엔 예외는 없다."
-    /// Stays pending beside the release that follows the controller, which
-    /// `id` names: on Linux, macOS and Windows alike one process wait holds
-    /// the thread that asks it for its whole limit, the thread of the local
-    /// HTTP owner that answers the stop the release that follows hands over,
-    /// so the status read of each period in `release` takes the handle of a
-    /// release that ended.
-    async fn end(id: Option<u64>) -> Result<()> {
-        let _ = id;
-        future::pending().await
     }
 
     // 교시: "모든 I/O 와 프로세스 관리는 eDMA 를 통해서만 가능하며, OS 의존성이
@@ -1423,10 +1407,10 @@ impl Update {
         if response.status == TEMPORARY_REDIRECT {
             let mut headers = response.headers.iter();
             let place = headers.find(|(name, _)| name == LOCATION);
-            let (_, place) = place.ok_or(ErrorKind::InvalidData)?.clone();
+            let (_, place) = place.ok_or(ErrorKind::InvalidData)?;
             let url = place.strip_prefix(SCHEME);
             let path = url.and_then(|url| url.strip_prefix(host));
-            let path = path.unwrap_or(&place);
+            let path = path.unwrap_or(place);
             let moved = Self::fetch(resolver, trust, host, path, decoder());
             response = moved.await?;
         }
@@ -1508,8 +1492,14 @@ impl Update {
             ::wasm_direct_core::future::yield_now().await;
         }
         let sum = sum.finish();
-        let sum = sum.as_ref().iter();
-        sum.map(|byte| format!("{byte:02x}")).collect()
+        let sum = sum.as_ref();
+        let digits = b"0123456789abcdef";
+        let mut hex = String::with_capacity(sum.len() * 2);
+        for &byte in sum {
+            hex.push(char::from(digits[usize::from(byte >> 4)]));
+            hex.push(char::from(digits[usize::from(byte & 0x0f)]));
+        }
+        hex
     }
 
     /// The SHA-256 in lowercase hex of the executable of the controller,
