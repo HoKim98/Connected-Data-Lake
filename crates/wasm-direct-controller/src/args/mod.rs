@@ -39,8 +39,8 @@ impl Args {
     pub fn parse(
         extend: impl FnOnce(Command) -> Command,
     ) -> Result<(Self, ArgMatches)> {
-        let command = extend(Self::command());
-        let given = command.clone().get_matches();
+        let mut command = extend(Self::command());
+        let given = command.get_matches_mut();
         let mut matches = Self::service(command, given);
         Ok((Self::of(&mut matches)?, matches))
     }
