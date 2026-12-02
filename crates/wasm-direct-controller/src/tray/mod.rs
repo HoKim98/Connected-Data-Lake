@@ -6,6 +6,7 @@ use alloc::{format, string::String, vec::Vec};
 use core::{
     convert::identity,
     ffi::c_void,
+    mem,
     pin::pin,
     ptr::{self, null, null_mut},
 };
@@ -136,7 +137,7 @@ impl Tray {
     /// owner. Each arrival and removal of a device goes to `drives`, when
     /// given.
     pub async fn run(
-        self,
+        mut self,
         root: TypedTx<Result<()>, RawFd>,
         drives: Option<impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
@@ -151,7 +152,7 @@ impl Tray {
     /// waits for its stop; each change of the devices the worker hands on
     /// the way goes to `drives`, when given.
     async fn serve(
-        &self,
+        &mut self,
         root: TypedTx<Result<()>, RawFd>,
         drives: Option<&impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
@@ -161,8 +162,8 @@ impl Tray {
         let owned = Owned {
             root,
             log: self.log.detach(),
-            system: self.system.clone(),
-            assets: self.assets.clone(),
+            system: mem::take(&mut self.system),
+            assets: self.assets.take(),
             windows: windows.tx,
             ends: ends.tx,
             changes: changes.tx,
