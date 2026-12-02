@@ -389,6 +389,7 @@ impl Desktop {
             _ => {}
         }
         let mut viewers = Vec::new();
+        let mut kept = Vec::new();
         let mut capture = None;
         let mut hearing = Vec::new();
         let mut sound = None;
@@ -440,7 +441,7 @@ impl Desktop {
                 Order::Hushed => release(&mut sound).await,
                 Order::Frame(mut frame) => {
                     let last = viewers.len().saturating_sub(1);
-                    let mut kept = Vec::with_capacity(viewers.len());
+                    kept.reserve(viewers.len());
                     for (at, (id, viewer)) in viewers.drain(..).enumerate() {
                         // The last viewer takes the picture itself, so one
                         // viewer, the usual case, costs no copy of it.
@@ -452,7 +453,7 @@ impl Desktop {
                             kept.push((id, viewer));
                         }
                     }
-                    viewers = kept;
+                    core::mem::swap(&mut viewers, &mut kept);
                 }
                 Order::Ended => {
                     let asked = matches!(capture, Some((_, true)));

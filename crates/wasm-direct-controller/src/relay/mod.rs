@@ -602,6 +602,7 @@ impl Relay {
     ) -> Result<Option<User>> {
         let mut streams = BTreeMap::<u64, Stream>::new();
         let mut verified = BTreeMap::<String, i64>::new();
+        let mut outgoing = Vec::new();
         let mut tasks = usize::MIN;
         let carried: Result<(Option<User>, Option<Result<()>>)> = async {
             loop {
@@ -618,7 +619,8 @@ impl Relay {
                             continue;
                         }
                         stream.credits -= ONE;
-                        let sent = sender.send(&packet(DATA, id, &bytes)).await;
+                        let bytes = packet(&mut outgoing, DATA, id, &bytes);
+                        let sent = sender.send(bytes).await;
                         answer.send(sent).await?;
                     }
                     Message::End(received) => {
@@ -627,7 +629,8 @@ impl Relay {
                     Message::Finish(id, answer) => {
                         tasks -= ONE;
                         if streams.remove(&id).is_some() {
-                            sender.send(&packet(CLOSE, id, &[])).await?;
+                            let close = packet(&mut outgoing, CLOSE, id, &[]);
+                            sender.send(close).await?;
                         }
                         answer.send(Ok(())).await?;
                     }
@@ -664,8 +667,9 @@ impl Relay {
                                     Result::Ok(fd)
                                 };
                                 let Ok(fd) = opened.await else {
-                                    let close = packet(CLOSE, id, &[]);
-                                    sender.send(&close).await?;
+                                    let close =
+                                        packet(&mut outgoing, CLOSE, id, &[]);
+                                    sender.send(close).await?;
                                     continue;
                                 };
                                 // The pipe of the answer stands ahead of the
@@ -673,8 +677,9 @@ impl Relay {
                                 // ends with `Finish`.
                                 let Ok(pipe) = pipe::pipe2(ANSWER).await else {
                                     fd.close().await?;
-                                    let close = packet(CLOSE, id, &[]);
-                                    sender.send(&close).await?;
+                                    let close =
+                                        packet(&mut outgoing, CLOSE, id, &[]);
+                                    sender.send(close).await?;
                                     continue;
                                 };
                                 let stream = Stream {
@@ -695,9 +700,10 @@ impl Relay {
                                     {
                                         stream.fd = None;
                                     }
-                                    sender
-                                        .send(&packet(CREDIT, id, &[]))
-                                        .await?;
+                                    let credit = packet(
+                                        &mut outgoing, CREDIT, id, &[],
+                                    );
+                                    sender.send(credit).await?;
                                 }
                             }
                             CLOSE => {
@@ -720,8 +726,9 @@ impl Relay {
                                     stream.credits += ONE;
                                     continue;
                                 };
-                                let bytes = packet(DATA, id, &bytes);
-                                answer.send(sender.send(&bytes).await).await?;
+                                let bytes =
+                                    packet(&mut outgoing, DATA, id, &bytes);
+                                answer.send(sender.send(bytes).await).await?;
                             }
                             _ => {}
                         }
@@ -834,14 +841,15 @@ impl Relay {
         pipe: TypedPipe2<Result<()>>,
         tx: TypedTx<Message, RawFd>,
     ) -> Result<()> {
+        let raw = fd.as_raw_fd();
+        let count = CHUNK.to_u64();
         let answered = async {
             let sent = async {
+                let answer = pipe.tx.detach();
                 let mut decoder = Some(ResponseDecoder::new());
                 loop {
                     let mut bytes = Vec::new();
-                    let count = CHUNK.to_u64();
-                    let read =
-                        socket::recv(fd.as_raw_fd(), &mut bytes, count, true);
+                    let read = socket::recv(raw, &mut bytes, count, true);
                     if read.await? == u64::MIN {
                         return Ok(());
                     }
@@ -854,7 +862,6 @@ impl Relay {
                             false
                         }
                     };
-                    let answer = pipe.tx.detach();
                     tx.send(Message::Answer(id, bytes, answer)).await?;
                     pipe.rx.next().await??;
                     if whole {
@@ -908,9 +915,19 @@ fn gated(head: &[u8]) -> bool {
     })
 }
 
-/// The packet of the relay tunnel of `kind` for stream `id` with `payload`.
-fn packet(kind: u8, id: u64, payload: &[u8]) -> Vec<u8> {
-    [&[kind][..], &id.to_le_bytes(), payload].concat()
+/// Writes the packet of the relay tunnel into the session's send buffer.
+fn packet<'a>(
+    bytes: &'a mut Vec<u8>,
+    kind: u8,
+    id: u64,
+    payload: &[u8],
+) -> &'a [u8] {
+    bytes.clear();
+    bytes.reserve(HEADER + payload.len());
+    bytes.push(kind);
+    bytes.extend_from_slice(&id.to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
 }
 
 #[cfg(test)]

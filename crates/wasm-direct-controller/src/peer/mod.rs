@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{net::SocketAddr, pin::pin};
 
 use wasm_direct_core::{
@@ -60,13 +60,21 @@ impl Peer {
             let (key, route) =
                 path.and_then(|path| path.split_once(SLASH)).unzip();
             let address = key.and_then(peer).ok_or(ErrorKind::NotFound)?;
-            let mut route = format!("{SLASH}{}", route.unwrap_or_default());
-            if let Some(query) = handle.query_str() {
-                route.push(QUERY);
-                route.push_str(query);
+            let route = route.unwrap_or_default();
+            let query = handle.query_str();
+            let query_len =
+                query.map_or(0, |query| QUERY.len_utf8() + query.len());
+            let mut forwarded = String::with_capacity(
+                SLASH.len_utf8() + route.len() + query_len,
+            );
+            forwarded.push(SLASH);
+            forwarded.push_str(route);
+            if let Some(query) = query {
+                forwarded.push(QUERY);
+                forwarded.push_str(query);
             }
             let slept = time::sleep(WAIT);
-            let asked = Self::get(address, route, body);
+            let asked = Self::get(address, forwarded, body);
             match select(pin!(asked), pin!(slept)).await {
                 Either::Left((body, _)) => body,
                 Either::Right(_) => Err(ErrorKind::TimedOut.into()),

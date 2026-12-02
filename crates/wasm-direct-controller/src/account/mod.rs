@@ -742,19 +742,19 @@ impl Account {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
-        let bare = format!("{BEARER}{issuer}{SUBJECT}{sub}");
-        let gate = format!("{bare}{GATE}");
+        let gate = format!("{BEARER}{issuer}{SUBJECT}{sub}{GATE}");
+        let bare = &gate[..gate.len() - GATE.len()];
         let nonce = Self::random().await?;
         let mint = Key::new(HMAC_SHA256, mint.as_bytes());
         let proof = Self::hexed(sign(&mint, nonce.as_bytes()).as_ref());
         let path = format!("{REMOTE}{controller}{MINTED}{nonce}{proof}");
         let trust = Trust::open().await?;
-        for token in [gate, bare] {
+        for token in [gate.as_str(), bare] {
             let request = HttpRequest {
                 method: GET,
                 host: RELAY,
                 path: &path,
-                headers: &[(AUTHORIZATION, &token)],
+                headers: &[(AUTHORIZATION, token)],
                 body: &[],
             };
             let response = Response::fetch(address, &trust, request).await?;

@@ -355,7 +355,7 @@ impl Workspace {
     fn noticed(
         order: Notice,
         (notices, total, read, boards, records): &mut (
-            Vec<Vec<u8>>,
+            VecDeque<Vec<u8>>,
             u64,
             u64,
             Option<Vec<u8>>,
@@ -401,10 +401,10 @@ impl Workspace {
                     saved.extend_from_slice(inner);
                 }
                 saved.push(b'}');
-                notices.push(saved.clone());
-                if notices.len() > NOTICE_LIMIT {
-                    notices.remove(0);
+                if notices.len() == NOTICE_LIMIT {
+                    notices.pop_front();
                 }
+                notices.push_back(saved.clone());
                 Ok(saved)
             }
             Notice::Read(sequence) => {
@@ -412,18 +412,23 @@ impl Workspace {
                 Ok(format!("{{\"readThrough\":{read}}}").into_bytes())
             }
             Notice::List => {
-                let mut page = b"{\"entries\":[".to_vec();
+                let head = b"{\"entries\":[";
+                let unread = total.saturating_sub(*read);
+                let tail = format!(
+                    "],\"total\":{total},\"readThrough\":{read},\
+                     \"unread\":{unread},\"previousPage\":null}}"
+                );
+                let entries = notices.iter().map(Vec::len).sum::<usize>();
+                let commas = notices.len().saturating_sub(1);
+                let capacity = head.len() + entries + commas + tail.len();
+                let mut page = Vec::with_capacity(capacity);
+                page.extend_from_slice(head);
                 for (at, entry) in notices.iter().rev().enumerate() {
                     if at > 0 {
                         page.push(b',');
                     }
                     page.extend_from_slice(entry);
                 }
-                let unread = total.saturating_sub(*read);
-                let tail = format!(
-                    "],\"total\":{total},\"readThrough\":{read},\
-                     \"unread\":{unread},\"previousPage\":null}}"
-                );
                 page.extend_from_slice(tail.as_bytes());
                 Ok(page)
             }
@@ -571,7 +576,8 @@ impl Workspace {
         // again in place of a fault (DataPond-VM, 528: a held page answered
         // 504 at the swap of its engine).
         let mut last: Option<Document> = None;
-        let mut notices = (Vec::new(), 0_u64, 0_u64, None, BTreeMap::new());
+        let mut notices =
+            (VecDeque::new(), 0_u64, 0_u64, None, BTreeMap::new());
         // 교시: "대시보드어디갔냐고" The dashboards the settings file keeps
         // stand from the start on.
         if let Some(boards) = Settings::load(&self.settings).await?.dashboards {
