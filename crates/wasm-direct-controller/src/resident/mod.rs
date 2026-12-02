@@ -80,12 +80,16 @@ impl Resident {
 
     /// The engine library `ENGINE` beside the executable.
     fn packaged() -> Result<PathBuf> {
-        // The loader names the executable with `\` between its parts.
-        let program = Update::executable()?.replace('\\', "/");
-        let Some((directory, _)) = program.rsplit_once('/') else {
-            return Err(ErrorKind::InvalidFilename.into());
-        };
-        Ok(PathBuf::try_new(directory)?.join(ENGINE))
+        match Update::executable()?.rsplit_once(['\\', '/']) {
+            Some((directory, _)) if directory.contains('\\') => {
+                Ok(PathBuf::try_new(&directory.replace('\\', "/"))?
+                    .join(ENGINE))
+            }
+            Some((directory, _)) => {
+                Ok(PathBuf::try_new(directory)?.join(ENGINE))
+            }
+            None => Err(ErrorKind::InvalidFilename.into()),
+        }
     }
 
     /// Whether this image started the engine that follows it.
