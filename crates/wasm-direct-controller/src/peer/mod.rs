@@ -62,7 +62,8 @@ impl Peer {
             let address = key.and_then(peer).ok_or(ErrorKind::NotFound)?;
             let mut route = format!("{SLASH}{}", route.unwrap_or_default());
             if let Some(query) = handle.query_str() {
-                route = format!("{route}{QUERY}{query}");
+                route.push(QUERY);
+                route.push_str(query);
             }
             let slept = time::sleep(WAIT);
             let asked = Self::get(address, route, body);
