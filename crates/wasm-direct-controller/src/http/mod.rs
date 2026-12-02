@@ -267,6 +267,8 @@ impl Http {
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
         let mut listening = Some(server);
+        // Keep a lone connection inline until a second needs the map.
+        let mut lone = None;
         let mut live = BTreeMap::new();
         let mut stopped = false;
         let mut ending = false;
@@ -295,7 +297,14 @@ impl Http {
                             let _ = log.send(line).await;
                         }
                     });
-                    live.insert(id, fd);
+                    if let Some((previous_id, previous_fd)) = lone.take() {
+                        live.insert(previous_id, previous_fd);
+                    }
+                    if live.is_empty() {
+                        lone = Some((id, fd));
+                    } else {
+                        live.insert(id, fd);
+                    }
                 }
                 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
                 // 끊기지 않게 하는 것을 포함한다."
@@ -323,7 +332,13 @@ impl Http {
                 (Either::Right(order), _) => {
                     match order? {
                         Some(id) => {
-                            if let Some(fd) = live.remove(&id) {
+                            let fd = match &lone {
+                                Some((key, _)) if *key == id => {
+                                    lone.take().map(|(_, fd)| fd)
+                                }
+                                _ => live.remove(&id),
+                            };
+                            if let Some(fd) = fd {
                                 fd.close().await?;
                             }
                         }
@@ -335,7 +350,8 @@ impl Http {
                         }
                         None => {
                             ending = true;
-                            for fd in live.values() {
+                            let lone = lone.iter().map(|(_, fd)| fd);
+                            for fd in lone.chain(live.values()) {
                                 let shut = socket::shutdown(fd.as_raw_fd());
                                 if let Err(error) = shut.await {
                                     let line = format!(
@@ -347,7 +363,7 @@ impl Http {
                             }
                         }
                     }
-                    if ending && live.is_empty() {
+                    if ending && lone.is_none() && live.is_empty() {
                         break Ok(());
                     }
                     ordered.set(queue.rx.next());
