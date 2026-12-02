@@ -4,6 +4,12 @@
 use core::ffi::c_char;
 #[cfg(any(feature = "desktop", feature = "tray"))]
 use core::ffi::c_void;
+#[cfg(feature = "tray")]
+use core::{
+    ffi::CStr,
+    ptr,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에
@@ -131,7 +137,47 @@ unsafe extern "C" {
 
     /// Answers the selector named `name` (sel_registerName of
     /// objc/runtime.h).
+    #[cfg(not(feature = "tray"))]
     pub(crate) unsafe fn sel_registerName(name: *const c_char) -> *mut c_void;
+
+    #[cfg(feature = "tray")]
+    #[link_name = "sel_registerName"]
+    unsafe fn register_selector(name: *const c_char) -> *mut c_void;
+}
+
+/// Reuses the process-wide selectors requested in the menu bar event loop.
+#[cfg(feature = "tray")]
+#[allow(non_snake_case, reason = "matches the Objective-C runtime name")]
+pub(crate) unsafe extern "C" fn sel_registerName(
+    name: *const c_char,
+) -> *mut c_void {
+    static NEXT_EVENT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static EVENT_TYPE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static EVENT_DATA: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static SEND_EVENT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+    if name.is_null() {
+        return unsafe { register_selector(name) };
+    }
+    // The runtime requires a NUL-terminated name and interns each selector
+    // for the lifetime of the process. Simultaneous misses return the same SEL.
+    let cache = match unsafe { CStr::from_ptr(name) }.to_bytes() {
+        b"nextEventMatchingMask:untilDate:inMode:dequeue:" => &NEXT_EVENT,
+        b"type" => &EVENT_TYPE,
+        b"data1" => &EVENT_DATA,
+        b"sendEvent:" => &SEND_EVENT,
+        _ => return unsafe { register_selector(name) },
+    };
+
+    let selector = cache.load(Ordering::Acquire);
+    if !selector.is_null() {
+        return selector;
+    }
+    let selector = unsafe { register_selector(name) };
+    if !selector.is_null() {
+        cache.store(selector, Ordering::Release);
+    }
+    selector
 }
 
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
