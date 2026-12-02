@@ -7,7 +7,7 @@ use core::pin::pin;
 use wasm_direct_core::{
     builtins::pipe,
     fd::RawFd,
-    futures::future::{Either, select},
+    futures::future::{Either, join3, select},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
     signal::SignalFd,
@@ -59,9 +59,15 @@ impl Signal {
                 Either::Right((stopped, _)) => stopped.map(drop),
             }
         };
-        let closed = self.signals.close().await;
-        let closed = closed.and(self.queue.rx.close().await);
-        stopped.and(closed).and(self.queue.tx.close().await)
+        // The three descriptors close independently, so their eDMA works run
+        // at once rather than one after another.
+        let (signals, rx, tx) = join3(
+            self.signals.close(),
+            self.queue.rx.close(),
+            self.queue.tx.close(),
+        )
+        .await;
+        stopped.and(signals).and(rx).and(tx)
     }
 }
 
