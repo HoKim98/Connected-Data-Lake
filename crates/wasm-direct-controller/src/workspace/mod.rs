@@ -7,6 +7,7 @@ use alloc::{
     format,
     rc::Rc,
     string::String,
+    sync::Arc,
     vec,
     vec::Vec,
 };
@@ -121,11 +122,27 @@ struct Query {
 
 /// The workspace as a page shows it: the console `Document` and its
 /// generation.
-#[derive(Serialize)]
 struct View {
-    #[serde(flatten)]
-    document: Document,
+    document: Arc<Document>,
     generation: i64,
+}
+
+impl View {
+    async fn json(&self) -> Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            #[serde(flatten)]
+            document: &'a Document,
+            generation: i64,
+        }
+
+        Body {
+            document: &self.document,
+            generation: self.generation,
+        }
+        .to_json_bytes()
+        .await
+    }
 }
 
 // 교시: "DGX Spark 37 등을 포함해 모든 타입과 아키텍처의 운영체계가 모두 하나의
@@ -575,7 +592,7 @@ impl Workspace {
         // with at their generation, so each page asks the engine that follows
         // again in place of a fault (DataPond-VM, 528: a held page answered
         // 504 at the swap of its engine).
-        let mut last: Option<Document> = None;
+        let mut last: Option<Arc<Document>> = None;
         let mut notices =
             (VecDeque::new(), 0_u64, 0_u64, None, BTreeMap::new());
         // 교시: "대시보드어디갔냐고" The dashboards the settings file keeps
@@ -783,7 +800,7 @@ impl Workspace {
     /// The answer of a page held at the stop of the owner: the last document
     /// at `generation`, so the page asks again where the engine that follows
     /// answers, else `Interrupted` before the first document.
-    fn stopped(last: &Option<Document>, generation: i64) -> Result<View> {
+    fn stopped(last: &Option<Arc<Document>>, generation: i64) -> Result<View> {
         match last {
             Some(document) => Ok(View {
                 document: document.clone(),
@@ -871,10 +888,10 @@ impl Workspace {
         kept: &Rc<RefCell<BTreeMap<String, Option<Sample>>>>,
         account: Option<&User>,
         log: &TypedTx<String, RawFd>,
-    ) -> Result<Document> {
+    ) -> Result<Arc<Document>> {
         let mut controllers = BTreeMap::new();
         let Some(user) = account else {
-            return Ok(Document { controllers });
+            return Ok(Arc::new(Document { controllers }));
         };
         let address = match relay.get() {
             Some(address) => address,
@@ -935,7 +952,7 @@ impl Workspace {
                 controllers.insert(record.info.id.clone(), record);
             }
         }
-        Ok(Document { controllers })
+        Ok(Arc::new(Document { controllers }))
     }
 
     /// The record of the controller of `key`, seen at `now`: its identity
@@ -1046,7 +1063,7 @@ impl Workspace {
                     let Query { after } = handle.query()?;
                     let client = handle.as_raw_fd();
                     let view = Self::request(requests, after, client).await?;
-                    view.to_json_bytes().await.map(Some)
+                    view.json().await.map(Some)
                 }
             }
         };

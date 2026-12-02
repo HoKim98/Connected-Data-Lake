@@ -1830,8 +1830,10 @@ impl Vpn {
         port: u16,
     ) -> Result<Vec<SocketAddrV4>> {
         let public = public.unwrap_or(Ipv4Addr::UNSPECIFIED);
-        let mut endpoints = Vec::from([SocketAddrV4::new(public, port)]);
-        for address in Self::interfaces().await? {
+        let interfaces = Self::interfaces().await?;
+        let mut endpoints = Vec::with_capacity(interfaces.len() + 1);
+        endpoints.push(SocketAddrV4::new(public, port));
+        for address in interfaces {
             let endpoint = SocketAddrV4::new(address, port);
             let inside =
                 address.to_bits() & !(u32::MAX >> PREFIX) == NETWORK.to_bits();
@@ -1879,12 +1881,19 @@ impl Vpn {
     ) -> Result<(Ipv4Addr, Vec<Ipv4Addr>)> {
         let keys = Relay::fetch(trust, &user, GET, KEYS, &[]).await?;
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
-        let at = |key: &String| Self::id(key).map(Self::address);
-        let key = keys.iter().find(|key| at(key) == Some(address));
+        let mut key = None;
+        let mut others = Vec::new();
+        for candidate in &keys {
+            let Some(other) = Self::id(candidate).map(Self::address) else {
+                continue;
+            };
+            if other == address {
+                key.get_or_insert(candidate);
+            } else {
+                others.push(other);
+            }
+        }
         let key = key.ok_or(ErrorKind::NotFound)?;
-        let others =
-            keys.iter().filter_map(at).filter(|other| *other != address);
-        let others = others.collect();
         let path = format!("{REMOTE}{key}{PATH}");
         let answer = Relay::fetch(trust, &user, GET, &path, &[]);
         let public = answer.await?.body.as_slice().parse_json_bytes().await?;

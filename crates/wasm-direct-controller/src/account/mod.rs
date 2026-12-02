@@ -525,10 +525,11 @@ impl Account {
         queue: TypedTx<Option<Request>, RawFd>,
     ) -> Result<HttpResponse> {
         let body = async {
-            let links = Self::ask(queue, None).await?.links;
-            let links =
-                links.into_iter().map(|link| User { key: None, ..link });
-            links.collect::<Vec<_>>().to_json_bytes().await
+            let mut links = Self::ask(queue, None).await?.links;
+            for link in &mut links {
+                link.key = None;
+            }
+            links.to_json_bytes().await
         };
         Self::json(handle, body.await).await
     }
@@ -575,19 +576,21 @@ impl Account {
         sealing
             .seal_in_place_append_tag(once, Aad::empty(), &mut sealed)
             .map_err(|_| ErrorKind::InvalidInput)?;
-        Ok(Self::hexed(&[&nonce[..], &sealed].concat()))
+        Ok(Self::hexed(&[&nonce, &sealed]))
     }
 
     /// Opens `sealed`, the nonce, the sealed key and its tag `seal` made for
     /// `proof` under `mint`, and answers the key when it opens as 64
     /// lowercase hex digits, else `None`.
-    fn unseal(mint: &Key, proof: &str, sealed: &[u8]) -> Option<String> {
-        let (once, sealed) = sealed.split_at_checked(NONCE_LEN)?;
+    fn unseal(mint: &Key, proof: &str, mut sealed: Vec<u8>) -> Option<String> {
+        let (once, ciphertext) = sealed.split_at_mut_checked(NONCE_LEN)?;
         let once = Nonce::try_assume_unique_for_key(once).ok()?;
-        let mut sealed = sealed.to_vec();
         let sealing = Self::sealing(mint, proof).ok()?;
-        let key = sealing.open_in_place(once, Aad::empty(), &mut sealed);
-        let key = String::from(str::from_utf8(key.ok()?).ok()?);
+        let key = sealing.open_in_place(once, Aad::empty(), ciphertext).ok()?;
+        let length = key.len();
+        sealed.copy_within(NONCE_LEN..NONCE_LEN + length, 0);
+        sealed.truncate(length);
+        let key = String::from_utf8(sealed).ok()?;
         Self::hex(&key).then_some(key)
     }
 
@@ -612,17 +615,18 @@ impl Account {
     async fn random() -> Result<String> {
         let mut bytes = [0; MINT_BYTES];
         clock::fill_random(&mut bytes).await?;
-        Ok(Self::hexed(&bytes))
+        Ok(Self::hexed(&[&bytes]))
     }
 
-    /// Answers `bytes` in lowercase hex.
-    fn hexed(bytes: &[u8]) -> String {
+    /// Answers the byte slices in order in lowercase hex.
+    fn hexed(parts: &[&[u8]]) -> String {
         use core::fmt::Write as _;
 
         // Each byte writes into one string of its final length, with no
         // string of its own.
-        let mut hexed = String::with_capacity(bytes.len() * 2);
-        for byte in bytes {
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
+        let mut hexed = String::with_capacity(length * 2);
+        for byte in parts.iter().flat_map(|part| part.iter()) {
             let _ = write!(hexed, "{byte:02x}");
         }
         hexed
@@ -748,7 +752,7 @@ impl Account {
         let bare = &gate[..gate.len() - GATE.len()];
         let nonce = Self::random().await?;
         let mint = Key::new(HMAC_SHA256, mint.as_bytes());
-        let proof = Self::hexed(sign(&mint, nonce.as_bytes()).as_ref());
+        let proof = Self::hexed(&[sign(&mint, nonce.as_bytes()).as_ref()]);
         let path = format!("{REMOTE}{controller}{MINTED}{nonce}{proof}");
         let trust = Trust::open().await?;
         for token in [gate.as_str(), bare] {
@@ -766,7 +770,7 @@ impl Account {
             let mut account: User = response.body.parse_json_bytes().await?;
             let sealed = account.key.as_deref().and_then(Self::bytes);
             let key =
-                sealed.and_then(|sealed| Self::unseal(&mint, &proof, &sealed));
+                sealed.and_then(|sealed| Self::unseal(&mint, &proof, sealed));
             if account.issuer == *issuer && account.sub == *sub && key.is_some()
             {
                 account.key = key;

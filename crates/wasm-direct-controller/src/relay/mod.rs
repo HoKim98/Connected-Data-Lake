@@ -415,7 +415,7 @@ impl Relay {
     /// while the account lacks its key.
     pub fn token(user: &User) -> String {
         match &user.key {
-            Some(key) => format!("{BEARER}{key}"),
+            Some(key) => [BEARER, key.as_str()].concat(),
             None => format!("{BEARER}{}{SUBJECT}{}", user.issuer, user.sub),
         }
     }
@@ -426,7 +426,7 @@ impl Relay {
     /// console names at the relay without a local controller
     /// (`controllerHeaders`, `crates/wasm-direct-webui/assets/discovery.js`).
     pub fn console(user: &User) -> String {
-        format!("{BEARER}{}", user.sub)
+        [BEARER, user.sub.as_str()].concat()
     }
 
     /// The token of the gate of the account of `user`: its issuer and its
@@ -473,7 +473,7 @@ impl Relay {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
-        let path = format!("{PATH}{key}");
+        let path = [PATH, key].concat();
         let headers = [(AUTHORIZATION, token)];
         Wss::connect(address, trust, RELAY, &path, &headers).await
     }
@@ -634,8 +634,7 @@ impl Relay {
                     Message::Finish(id, answer) => {
                         tasks -= ONE;
                         if streams.remove(&id).is_some() {
-                            let close = packet(&mut outgoing, CLOSE, id, &[]);
-                            sender.send(close).await?;
+                            sender.send(&packet_header(CLOSE, id)).await?;
                         }
                         answer.send(Ok(None)).await?;
                     }
@@ -672,9 +671,8 @@ impl Relay {
                                     Result::Ok(fd)
                                 };
                                 let Ok(fd) = opened.await else {
-                                    let close =
-                                        packet(&mut outgoing, CLOSE, id, &[]);
-                                    sender.send(close).await?;
+                                    let close = packet_header(CLOSE, id);
+                                    sender.send(&close).await?;
                                     continue;
                                 };
                                 // The pipe of the answer stands ahead of the
@@ -682,9 +680,8 @@ impl Relay {
                                 // ends with `Finish`.
                                 let Ok(pipe) = pipe::pipe2(ANSWER).await else {
                                     fd.close().await?;
-                                    let close =
-                                        packet(&mut outgoing, CLOSE, id, &[]);
-                                    sender.send(close).await?;
+                                    let close = packet_header(CLOSE, id);
+                                    sender.send(&close).await?;
                                     continue;
                                 };
                                 let stream = Stream {
@@ -705,10 +702,8 @@ impl Relay {
                                     {
                                         stream.fd = None;
                                     }
-                                    let credit = packet(
-                                        &mut outgoing, CREDIT, id, &[],
-                                    );
-                                    sender.send(credit).await?;
+                                    let credit = packet_header(CREDIT, id);
+                                    sender.send(&credit).await?;
                                 }
                             }
                             CLOSE => {
@@ -929,6 +924,13 @@ fn gated(head: &[u8]) -> bool {
     })
 }
 
+/// Encodes the kind and stream identifier of a relay packet.
+fn packet_header(kind: u8, id: u64) -> [u8; HEADER] {
+    let mut header = [kind; HEADER];
+    header[1..].copy_from_slice(&id.to_le_bytes());
+    header
+}
+
 /// Writes the packet of the relay tunnel into the session's send buffer.
 fn packet<'a>(
     bytes: &'a mut Vec<u8>,
@@ -938,8 +940,7 @@ fn packet<'a>(
 ) -> &'a [u8] {
     bytes.clear();
     bytes.reserve(HEADER + payload.len());
-    bytes.push(kind);
-    bytes.extend_from_slice(&id.to_le_bytes());
+    bytes.extend_from_slice(&packet_header(kind, id));
     bytes.extend_from_slice(payload);
     bytes
 }
