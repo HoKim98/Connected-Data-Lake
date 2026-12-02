@@ -82,7 +82,7 @@ cfg_select! {
     _ => {}
 }
 
-use alloc::{collections::VecDeque, format, string::String, sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, format, rc::Rc, string::String, vec::Vec};
 use core::{
     future,
     net::{SocketAddr, SocketAddrV4},
@@ -119,6 +119,14 @@ use self::consts::{
     WORKING,
 };
 
+const CLIPBOARD_READY_JSON: &[u8] = br#"{"type":"clipboard-ready"}"#;
+const CLIPBOARD_SET_JSON: &[u8] = br#"{"type":"clipboard-set"}"#;
+const CLIPBOARD_GET_ERROR_JSON: &[u8] =
+    br#"{"type":"clipboard-error","operation":"get"}"#;
+const CLIPBOARD_SET_ERROR_JSON: &[u8] =
+    br#"{"type":"clipboard-error","operation":"set"}"#;
+const SOUND_READY_JSON: &[u8] = br#"{"type":"sound-ready"}"#;
+
 /// An order of the remote desktop owner.
 enum Order {
     /// A viewer joins: the descriptor of its frame receiver names it, and the
@@ -150,17 +158,9 @@ enum Order {
 enum Answer<'a> {
     /// The text of the clipboard of this machine.
     Clipboard { text: &'a str },
-    /// The operation of the clipboard that failed.
-    ClipboardError { operation: Operation },
-    /// The clipboard of this machine takes the messages of the viewer.
-    ClipboardReady,
-    /// The clipboard of this machine holds the text the viewer set.
-    ClipboardSet,
     /// The folder of the desktop of the user of the screen, where the files
     /// the viewer drops go.
     Folder { path: &'a str },
-    /// The sound of the screen takes the messages `HEAR` of the viewer.
-    SoundReady,
 }
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
@@ -180,16 +180,6 @@ struct Dropping {
 struct Dropped {
     accepted: bool,
     count: usize,
-}
-
-/// An operation of the clipboard a viewer asks for.
-#[derive(Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Operation {
-    /// The read of its text.
-    Get,
-    /// The set of its text.
-    Set,
 }
 
 // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격 데스크톱도
@@ -272,23 +262,23 @@ impl Desktop {
     /// end of its pipe.
     pub fn register(&self, http: &mut Http) {
         let queue = self.queue.tx.detach();
-        let settings = Arc::new(DesktopSettings {
+        let settings = Rc::new(DesktopSettings {
             display: self.display.clone(),
             authority: self.authority.clone(),
             home: self.home.clone(),
         });
-        let dropping = Arc::clone(&settings);
+        let dropping = Rc::clone(&settings);
         http.register(ROUTE, move || {
-            let settings = Arc::clone(&settings);
+            let settings = Rc::clone(&settings);
             Some(move |handle| {
-                let settings = Arc::clone(&settings);
+                let settings = Rc::clone(&settings);
                 async move { Self::serve(handle, queue, &settings).await }
             })
         });
         http.register(DROP, move || {
-            let settings = Arc::clone(&dropping);
+            let settings = Rc::clone(&dropping);
             Some(move |handle| {
-                let settings = Arc::clone(&settings);
+                let settings = Rc::clone(&settings);
                 async move { Self::offer(handle, &settings).await }
             })
         })
@@ -652,7 +642,7 @@ impl Desktop {
                 let mut sent = pin!(Fuse::terminated());
                 let mut newest: Option<Vec<u8>> = None;
                 let mut sounds: VecDeque<Vec<u8>> = VecDeque::new();
-                let ready = Answer::ClipboardReady.to_json_bytes().await?;
+                let ready = Vec::from(CLIPBOARD_READY_JSON);
                 let mut answers = VecDeque::from([ready]);
                 if let Some(path) = folder.as_deref() {
                     let folder =
@@ -660,8 +650,7 @@ impl Desktop {
                     answers.push_back(folder);
                 }
                 if audible() {
-                    let sound = Answer::SoundReady.to_json_bytes().await?;
-                    answers.push_back(sound);
+                    answers.push_back(Vec::from(SOUND_READY_JSON));
                 }
                 loop {
                     if sent.is_terminated() {
@@ -921,24 +910,17 @@ async fn clip(
                 Answer::Clipboard { text: &text }.to_json_bytes().await?
             }
             Ok(None) => return Ok(()),
-            Err(_) => {
-                let operation = Operation::Get;
-                Answer::ClipboardError { operation }.to_json_bytes().await?
-            }
+            Err(_) => Vec::from(CLIPBOARD_GET_ERROR_JSON),
         },
         Some((_, text)) => {
             let set = match str::from_utf8(text) {
                 Ok(text) => board.set(text).await,
                 Err(_) => Err(ErrorKind::InvalidData.into()),
             };
-            let answer = match set {
-                Ok(()) => Answer::ClipboardSet,
-                Err(_) => {
-                    let operation = Operation::Set;
-                    Answer::ClipboardError { operation }
-                }
-            };
-            answer.to_json_bytes().await?
+            Vec::from(match set {
+                Ok(()) => CLIPBOARD_SET_JSON,
+                Err(_) => CLIPBOARD_SET_ERROR_JSON,
+            })
         }
         None => return Ok(()),
     };
@@ -970,17 +952,21 @@ cfg_select! {
                 let Some(session) = text(sessions.join(&name)).await else {
                     continue;
                 };
-                let lines = session.lines();
-                let shown = lines.clone().any(|line| line == ACTIVE)
-                    && lines.clone().any(|line| line.starts_with(DISPLAY_SET));
-                if shown {
-                    let field = |head| {
-                        let mut lines = lines.clone();
-                        let found =
-                            lines.find_map(|line| line.strip_prefix(head));
-                        found.map(String::from)
-                    };
-                    return field(USER_SET).zip(field(UID_SET));
+                let (mut active, mut shown) = (false, false);
+                let (mut user, mut uid) = (None, None);
+                for line in session.lines() {
+                    active |= line == ACTIVE;
+                    shown |= line.starts_with(DISPLAY_SET);
+                    user = user.or_else(|| line.strip_prefix(USER_SET));
+                    uid = uid.or_else(|| line.strip_prefix(UID_SET));
+                    if active && shown && user.is_some() && uid.is_some() {
+                        break;
+                    }
+                }
+                if active && shown {
+                    return user.zip(uid).map(|(user, uid)| {
+                        (String::from(user), String::from(uid))
+                    });
                 }
             }
             None
@@ -1828,6 +1814,7 @@ cfg_select! {
             let processes = processes
                 .iter()
                 .filter_map(|process| process.name().ok()?.to_str().ok());
+            let mut line = Vec::new();
             for process in processes
                 .filter(|process| process.bytes().all(|b| b.is_ascii_digit()))
             {
@@ -1838,7 +1825,7 @@ cfg_select! {
                 let Ok(file) = File::open(&path, options).await else {
                     continue;
                 };
-                let mut line = Vec::new();
+                line.clear();
                 let fd = file.as_raw_fd();
                 let read = pipe::pread(fd, 0, &mut line, PAGE, false).await;
                 file.close().await?;

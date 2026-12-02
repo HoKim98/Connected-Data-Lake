@@ -250,13 +250,15 @@ cfg_select! {
                             index
                         }
                     };
+                    let prefix = format!("{destination}/{bits}");
+                    let next_hop = gateway.to_string();
                     routes.push(Route {
-                        id: format!("{name}:{destination}/{bits}:{gateway}"),
+                        id: format!("{name}:{prefix}:{next_hop}"),
                         interface_index: index,
                         interface_name: name,
                         metric: metric.parse().unwrap_or(0),
-                        next_hop: gateway.to_string(),
-                        prefix: format!("{destination}/{bits}"),
+                        next_hop,
+                        prefix,
                     });
                 }
                 Table { routes }.to_json_bytes().await
@@ -380,13 +382,15 @@ cfg_select! {
                     let gateway = address(gateway);
                     let bits = mask.to_bits().leading_ones();
                     let name = aliases.get(index).cloned().unwrap_or_default();
+                    let prefix = format!("{destination}/{bits}");
+                    let next_hop = gateway.to_string();
                     routes.push(Route {
-                        id: format!("{index}:{destination}/{bits}:{gateway}"),
+                        id: format!("{index}:{prefix}:{next_hop}"),
                         interface_index: *index,
                         interface_name: name,
                         metric: *metric,
-                        next_hop: gateway.to_string(),
-                        prefix: format!("{destination}/{bits}"),
+                        next_hop,
+                        prefix,
                     });
                 }
                 Table { routes }.to_json_bytes().await
@@ -582,13 +586,15 @@ cfg_select! {
                             unsafe { CStr::from_ptr(named) }.to_string_lossy(),
                         )
                     };
+                    let prefix = format!("{destination}/{bits}");
+                    let next_hop = gateway.to_string();
                     routes.push(Route {
-                        id: format!("{index}:{destination}/{bits}:{gateway}"),
+                        id: format!("{index}:{prefix}:{next_hop}"),
                         interface_index: u32::from(index),
                         interface_name: name,
                         metric: hops,
-                        next_hop: gateway.to_string(),
-                        prefix: format!("{destination}/{bits}"),
+                        next_hop,
+                        prefix,
                     });
                 }
                 Table { routes }.to_json_bytes().await

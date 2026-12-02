@@ -1290,10 +1290,9 @@ cfg_select! {
                 {
                     return Ok(drive);
                 }
-                let point = match (&peer, root) {
+                let point = match (peer.as_ref(), root) {
                     (Some(_), Some(root)) => root,
                     (Some(_), None) => {
-                        let peer = peer.clone();
                         return Self::attach(resource, *queue, None, peer)
                             .await;
                     }

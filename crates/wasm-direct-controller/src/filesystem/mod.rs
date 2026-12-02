@@ -501,8 +501,10 @@ impl Filesystem {
             builtins::fs::mkdir(to, DIR_MODE, false).await?;
             let size = archive.metadata.size;
             let mut at = 0_u64;
+            let mut header = Vec::new();
             while at.saturating_add(BLOCK) <= size {
-                let header = Self::read_at(&archive, at, BLOCK).await?;
+                header.clear();
+                Self::read_at_into(&archive, at, BLOCK, &mut header).await?;
                 if header.iter().all(|byte| *byte == 0) {
                     break;
                 }
@@ -558,14 +560,25 @@ impl Filesystem {
     /// through eDMA reads, fewer at its end.
     async fn read_at(file: &File, offset: u64, count: u64) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
+        Self::read_at_into(file, offset, count, &mut bytes).await?;
+        Ok(bytes)
+    }
+
+    /// Fills an empty buffer, which may already have capacity from a read.
+    async fn read_at_into(
+        file: &File,
+        offset: u64,
+        count: u64,
+        bytes: &mut Vec<u8>,
+    ) -> Result<()> {
         while (bytes.len() as u64) < count {
             let read = bytes.len() as u64;
             let at = (offset + read) as i64;
-            if file.read_buf(&mut bytes, at, count - read).await? == 0 {
+            if file.read_buf(bytes, at, count - read).await? == 0 {
                 break;
             }
         }
-        Ok(bytes)
+        Ok(())
     }
 
     /// Removes `path` with zero link followed: an unlink first, which takes
