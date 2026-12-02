@@ -7,7 +7,11 @@ use alloc::{string::String, vec::Vec};
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins, error::ErrorKind, result::Result, serde::BytesSerialize,
+    builtins,
+    error::{Error, ErrorKind},
+    futures::future::join,
+    result::Result,
+    serde::BytesSerialize,
 };
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
@@ -99,8 +103,21 @@ impl Telemetry {
     where
         S: AsyncFn() -> Result<u32>,
     {
-        let capacity = Capacity::read().await?;
-        let volumes = Volume::list().await?;
+        // The reads of the capacity, the volumes and the empty disks wait
+        // beside the short interval of the use, since none of them needs
+        // another; their faults come in the order of the reads.
+        let reads = async {
+            let capacity = Capacity::read().await?;
+            let volumes = Volume::list().await?;
+            let empty = cfg_select! {
+                target_os = "linux" => disk::Disk::list().await?,
+                _ => (),
+            };
+            Ok::<_, Error>((capacity, volumes, empty))
+        };
+        let (reads, usage) = join(reads, Usage::read()).await;
+        let (capacity, volumes, empty) = reads?;
+        let usage = usage?;
         let disks = volumes.iter().map(|volume| Disk {
             available_bytes: volume.available(),
             id: volume.uuid(),
@@ -110,7 +127,6 @@ impl Telemetry {
         });
         let disks = cfg_select! {
             target_os = "linux" => {{
-                let empty = disk::Disk::list().await?;
                 let empty = empty.into_iter().map(|empty| Disk {
                     available_bytes: empty.bytes(),
                     id: empty.uuid(),
@@ -120,11 +136,14 @@ impl Telemetry {
                 });
                 disks.chain(empty).collect()
             }}
-            _ => disks.collect(),
+            _ => {{
+                let () = empty;
+                disks.collect()
+            }}
         };
         // 교시: "남은일같은소리하네복구다끝냈냐고" The use of the cores, the
-        // memory and the network over one short interval of this request.
-        let usage = Usage::read().await?;
+        // memory and the network over one short interval of this request,
+        // read above beside the other reads.
         let networks =
             usage
                 .networks()
@@ -202,8 +221,11 @@ cfg_select! {
                     let value = u32::from_str_radix(hex, HEX).ok()?;
                     Some(Ipv4Addr::from(value.to_ne_bytes()))
                 };
+                // One buffer of the fields serves every line.
+                let mut fields: Vec<&str> = Vec::new();
                 for line in text.lines().skip(1) {
-                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    fields.clear();
+                    fields.extend(line.split_whitespace());
                     let [name, destination, gateway, _, _, _, metric, mask, ..] =
                         fields.as_slice()
                     else {
