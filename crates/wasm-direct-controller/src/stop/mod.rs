@@ -148,6 +148,7 @@ impl Stop {
         if let Some(carried) = carried
             && handover.pop_if(|last| *last == CLOSE).is_some()
         {
+            handover.reserve(DRIVES.len() + carried.len() + 1);
             handover.extend_from_slice(DRIVES);
             handover.extend_from_slice(&carried);
             handover.push(CLOSE);
