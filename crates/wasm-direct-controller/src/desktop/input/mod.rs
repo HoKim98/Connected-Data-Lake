@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{format, vec, vec::Vec};
+use alloc::{format, vec::Vec};
 
 use wasm_direct_core::{
     builtins::socket,
@@ -144,27 +144,33 @@ async fn setup(fd: RawFd, cookie: &[u8]) -> Result<(u8, u32)> {
     } else {
         AUTHORIZATION
     };
-    let mut request = Vec::from(SETUP_OPENING);
+    let header = SETUP_OPENING.len() + size_of::<[u16; 3]>();
+    let mut buffer = Vec::with_capacity(
+        header
+            + name.len().next_multiple_of(UNIT)
+            + cookie.len().next_multiple_of(UNIT),
+    );
+    buffer.extend(SETUP_OPENING);
     for field in [name, cookie] {
         let length = u16::try_from(field.len());
         let length = length.map_err(|_| ErrorKind::InvalidData)?;
-        request.extend(length.to_le_bytes());
+        buffer.extend(length.to_le_bytes());
     }
-    request.extend([0; 2]);
+    buffer.extend([0; 2]);
     for field in [name, cookie] {
-        request.extend(field);
-        request.resize(request.len().next_multiple_of(UNIT), 0);
+        buffer.extend_from_slice(field);
+        buffer.resize(buffer.len().next_multiple_of(UNIT), 0);
     }
-    socket::send_exact(&request[..], fd).await?;
+    socket::send_exact(&buffer[..], fd).await?;
     let mut head = [0; SETUP];
     socket::recv_buf_exact(fd, &mut head).await?;
     let [status, _, _, _, _, _, low, high] = head;
-    let mut data = vec![0; usize::from(u16::from_le_bytes([low, high])) * UNIT];
-    socket::recv_buf_exact(fd, &mut data).await?;
+    buffer.resize(usize::from(u16::from_le_bytes([low, high])) * UNIT, 0);
+    socket::recv_buf_exact(fd, &mut buffer).await?;
     if status != SUCCESS {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let root = root(&data).ok_or(ErrorKind::InvalidData)?;
+    let root = root(&buffer).ok_or(ErrorKind::InvalidData)?;
     socket::send_exact(&QUERY[..], fd).await?;
     let mut reply = [0; REPLY];
     socket::recv_buf_exact(fd, &mut reply).await?;
