@@ -6,6 +6,7 @@ mod consts;
 use wasm_direct_core::{
     builtins::pipe,
     fd::RawFd,
+    futures::future::join,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -49,11 +50,10 @@ impl Root {
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
-    /// Closes both ends of the pipe through one eDMA work each, so the root
-    /// owner ends with zero descriptors of its own left to a drop.
+    /// Closes both ends of the pipe concurrently through one eDMA work each.
     pub async fn close(self) -> Result<()> {
-        let closed = self.queue.rx.close().await;
-        closed.and(self.queue.tx.close().await)
+        let (rx, tx) = join(self.queue.rx.close(), self.queue.tx.close()).await;
+        rx.and(tx)
     }
 }
 
