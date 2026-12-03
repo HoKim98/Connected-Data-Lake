@@ -1174,7 +1174,11 @@ mod cases {
             let trust = Rc::new(Trust::open().await.unwrap());
             let relay = Cell::new(None);
             let kept = Rc::new(RefCell::new(BTreeMap::new()));
-            let none = Workspace::document(&trust, &relay, &kept, None).await;
+            let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
+            let detached = log.tx.detach();
+            let none =
+                Workspace::document(&trust, &relay, &kept, None, &detached)
+                    .await;
             assert!(none.unwrap().controllers.is_empty());
             let mut run = 0_u64.to_ne_bytes();
             builtins::clock::fill_random(&mut run).await.unwrap();
@@ -1219,8 +1223,13 @@ mod cases {
                 }
                 server.close().await
             };
-            let document =
-                Workspace::document(&trust, &relay, &kept, Some(&user));
+            let document = Workspace::document(
+                &trust,
+                &relay,
+                &kept,
+                Some(&user),
+                &detached,
+            );
             let relayed = Relay::session(wss, local, document);
             let (served, document) = join(serving, relayed).await;
             served.unwrap();
@@ -1231,6 +1240,8 @@ mod cases {
             assert_eq!(record.last_seen, record.snapshot.captured_at);
             assert!(!record.stopped);
             assert!(record.telemetry.is_none());
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 
@@ -1267,14 +1278,23 @@ mod cases {
             let start = builtins::clock::wall_clock_now().await.unwrap();
             let relay = Cell::new(None);
             let kept = Rc::new(RefCell::new(BTreeMap::new()));
-            let document =
-                Workspace::document(&trust, &relay, &kept, Some(&user));
+            let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
+            let detached = log.tx.detach();
+            let document = Workspace::document(
+                &trust,
+                &relay,
+                &kept,
+                Some(&user),
+                &detached,
+            );
             let document = Relay::session(wss, SILENT, document).await;
             let end = builtins::clock::wall_clock_now().await.unwrap();
             assert!(document.unwrap().unwrap().controllers.is_empty());
             let spent = end.as_millisecond() - start.as_millisecond();
             assert!(u128::try_from(spent).unwrap() < 2 * WAIT.as_millis());
             silent.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 
