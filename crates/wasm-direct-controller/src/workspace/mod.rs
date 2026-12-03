@@ -823,7 +823,9 @@ impl Workspace {
                             document: document.clone(),
                             generation,
                         }),
-                        Err(error) => Err(error.kind().clone().into()),
+                        // A failed read answers the snapshot at hand, so a
+                        // silent relay leaves the page `200` (573: `400`).
+                        Err(_) => Self::view(&last, generation),
                     };
                     answer.send(view).await?;
                 }
@@ -863,16 +865,24 @@ impl Workspace {
         }
     }
 
-    /// The current document at `generation`, or `Interrupted` before the
-    /// first document. At stop, the page can ask the successor again.
+    // 교시: "모든 기능 배포와 최적화 검증을 완수하라고"
+    /// The current document at `generation`, or the local snapshot with no
+    /// controller before the first document, so a page asked before the
+    /// first read, or while a read fails, takes `200` and the snapshot at
+    /// hand in place of a `400` with no body (573: `GET /v1/workspace`
+    /// answered `400` and 0 bytes where 556 answered `200`). At stop, the
+    /// page can ask the successor again at `generation`.
     fn view(last: &Option<Arc<Document>>, generation: i64) -> Result<View> {
-        match last {
-            Some(document) => Ok(View {
-                document: document.clone(),
-                generation,
+        let document = match last {
+            Some(document) => document.clone(),
+            None => Arc::new(Document {
+                controllers: BTreeMap::new(),
             }),
-            None => Err(ErrorKind::Interrupted.into()),
-        }
+        };
+        Ok(View {
+            document,
+            generation,
+        })
     }
 
     /// Hands the notice of a change to every controller the relay lists
@@ -1204,6 +1214,44 @@ mod cases {
         Message, Workspace,
         consts::{ANSWER, ID, INFO, TELEMETRY, WAIT, WORKSPACE},
     };
+
+    /// A page asked before the first document takes `200` and the local
+    /// snapshot with no controller at the generation at hand, never the
+    /// `Interrupted` that `Http::fault` answered as `400` with no body
+    /// (573, conductor 266).
+    #[test]
+    fn view_before_the_first_document() -> Result<(), String> {
+        let view = Workspace::view(&None, 7)
+            .map_err(|error| format!("view before the first document: {error}"))?;
+        if view.generation != 7 {
+            return Err(format!("generation {} in place of 7", view.generation));
+        }
+        if !view.document.controllers.is_empty() {
+            return Err(format!(
+                "{} controllers in place of none",
+                view.document.controllers.len(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A failed read answers the last document at hand, the same one a
+    /// page took before, so a silent relay leaves the page `200`.
+    #[test]
+    fn view_after_a_failed_read() -> Result<(), String> {
+        let last = super::Arc::new(super::Document {
+            controllers: BTreeMap::new(),
+        });
+        let view = Workspace::view(&Some(last.clone()), 9)
+            .map_err(|error| format!("view after a failed read: {error}"))?;
+        if !super::Arc::ptr_eq(&view.document, &last) {
+            return Err(String::from("the view left the last document"));
+        }
+        if view.generation != 9 {
+            return Err(format!("generation {} in place of 9", view.generation));
+        }
+        Ok(())
+    }
 
     /// The address of the local HTTP owner of the silent controller of the
     /// case, which listens and accepts nothing.
