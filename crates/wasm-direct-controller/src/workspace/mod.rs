@@ -8,7 +8,6 @@ use alloc::{
     rc::Rc,
     string::String,
     sync::Arc,
-    vec,
     vec::Vec,
 };
 use core::{
@@ -765,9 +764,16 @@ impl Workspace {
                         refresh = true;
                         Vec::new()
                     }
-                    // The first page with no document yet waits for the read below,
-                    // each ask bounded by `WAIT`, so no first answer is empty.
-                    None => vec![answer],
+                    // The first page with no document yet takes the local
+                    // snapshot at once and the read below goes on, so the
+                    // first GET never waits on the relay (1 s target); the
+                    // first full document moves the generation for it.
+                    None => {
+                        let (view, again) = Self::at_hand(&last, generation);
+                        answer.send(view).await?;
+                        refresh = again;
+                        Vec::new()
+                    }
                 },
                 None if refresh => Vec::new(),
                 None => {
@@ -809,7 +815,10 @@ impl Workspace {
                                             let view = View { document: document.clone(), generation };
                                             answer.send(Ok(view)).await?;
                                         }
-                                        None => later.push_back(Message::Request(after, answer)),
+                                        None => {
+                                            let (view, _) = Self::at_hand(&last, generation);
+                                            answer.send(view).await?;
+                                        }
                                     }
                                 }
                                 message => later.push_back(message),
@@ -830,6 +839,18 @@ impl Workspace {
                     answer.send(view).await?;
                 }
                 if let Ok(document) = document {
+                    // The first full document of a controller with no
+                    // account moves the generation, so a page that took the
+                    // empty snapshot at hand receives it; an empty first
+                    // document leaves the generation as it stands.
+                    let first = last.is_none() && !document.controllers.is_empty();
+                    if first {
+                        generation = generation.wrapping_add(1);
+                        for answer in held.drain(..) {
+                            let view = View { document: document.clone(), generation };
+                            answer.send(Ok(view)).await?;
+                        }
+                    }
                     if local_only {
                         local_only = false;
                         if refresh {
@@ -883,6 +904,14 @@ impl Workspace {
             document,
             generation,
         })
+    }
+
+    // 교시: "1초 최적화 검증까지 하는 것이 목표인데?"
+    /// The answer at hand for a page asked before the first document: the
+    /// snapshot of [`Self::view`] at once, with `true` to keep the read
+    /// going, so the first `GET /v1/workspace` never waits on the relay.
+    fn at_hand(last: &Option<Arc<Document>>, generation: i64) -> (Result<View>, bool) {
+        (Self::view(last, generation), true)
     }
 
     /// Hands the notice of a change to every controller the relay lists
@@ -1225,6 +1254,28 @@ mod cases {
             .map_err(|error| format!("view before the first document: {error}"))?;
         if view.generation != 7 {
             return Err(format!("generation {} in place of 7", view.generation));
+        }
+        if !view.document.controllers.is_empty() {
+            return Err(format!(
+                "{} controllers in place of none",
+                view.document.controllers.len(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// With no account (`last` is `None`), the first page asked before the
+    /// read ends takes `Ok` with the snapshot at once and the read goes on,
+    /// so the first GET never waits on the relay (1 s target, conductor 273).
+    #[test]
+    fn first_answer_without_an_account() -> Result<(), String> {
+        let (view, again) = Workspace::at_hand(&None, 3);
+        let view = view.map_err(|error| format!("first answer: {error}"))?;
+        if !again {
+            return Err(String::from("the read stopped at the first answer"));
+        }
+        if view.generation != 3 {
+            return Err(format!("generation {} in place of 3", view.generation));
         }
         if !view.document.controllers.is_empty() {
             return Err(format!(
