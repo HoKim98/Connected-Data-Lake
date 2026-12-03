@@ -623,14 +623,27 @@ impl Workspace {
         // a message the read already took is never dropped with it.
         let mut next = pin!(self.queue.rx.next());
         let mut later = VecDeque::new();
-        // The first document is read once at the start when the account is
-        // at hand, before any page asks, so the first page takes it at once
-        // as a page asked again does (567: the first GET took 1 to 2.9 s, the
-        // second 2 to 54 ms); its read stands beside the read of the queue as
-        // the read below does, a stop meanwhile ends the owner, every other
-        // message waits in `later`, and a failed read leaves the first page
-        // to wait for the read below as before.
+        // A signed-in controller can answer with its own identity before
+        // the relay lists its peers. The full document moves the generation
+        // so a page watching the local snapshot receives the peers.
+        let mut local_only = account.is_some();
         if account.is_some() {
+            let info = identity.info().clone();
+            last = Some(Arc::new(Document {
+                controllers: BTreeMap::from([(
+                    key.clone(),
+                    Controller {
+                        info,
+                        last_seen: generation,
+                        snapshot: SnapshotRef {
+                            revision: u64::MIN,
+                            captured_at: generation,
+                        },
+                        stopped: false,
+                        telemetry: None,
+                    },
+                )]),
+            }));
             let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref(), &self.log));
             let document = loop {
                 match select(document.as_mut(), next.as_mut()).await {
@@ -638,13 +651,37 @@ impl Workspace {
                     Either::Right((message, _)) => {
                         next.set(self.queue.rx.next());
                         match message? {
-                            Message::Stop => return Ok(()),
+                            Message::Request(after, answer) if later.is_empty() => {
+                                if after == Some(generation) {
+                                    held.push(answer);
+                                } else {
+                                    answer.send(Self::view(&last, generation)).await?;
+                                }
+                            }
+                            Message::Leave(fd) if later.is_empty() => {
+                                if let Some(at) = held.iter().position(|answer| answer.as_raw_fd() == fd) {
+                                    let reset = Err(ErrorKind::ConnectionReset.into());
+                                    held.swap_remove(at).send(reset).await?;
+                                }
+                            }
+                            Message::Stop => {
+                                for answer in held {
+                                    answer.send(Self::view(&last, generation)).await?;
+                                }
+                                return Ok(());
+                            }
                             message => later.push_back(message),
                         }
                     }
                 }
             };
             if let Ok(document) = document {
+                local_only = false;
+                generation = generation.wrapping_add(1);
+                for answer in held.drain(..) {
+                    let view = View { document: document.clone(), generation };
+                    answer.send(Ok(view)).await?;
+                }
                 last = Some(document);
             }
         }
@@ -671,6 +708,7 @@ impl Workspace {
                 }
                 },
             };
+            let mut refresh = false;
             let (answer, notice) = match message {
                 Message::Account(user) => {
                     account = Some(user);
@@ -702,17 +740,20 @@ impl Workspace {
                     if after == Some(generation) =>
                 {
                     held.push(answer);
-                    continue;
+                    if !local_only {
+                        continue;
+                    }
+                    refresh = true;
+                    (None, false)
                 }
                 Message::Request(_, answer) => (Some(answer), false),
                 Message::Stop => {
                     for answer in held {
-                        answer.send(Self::stopped(&last, generation)).await?;
+                        answer.send(Self::view(&last, generation)).await?;
                     }
                     return Ok(());
                 }
             };
-            let mut refresh = false;
             let answers = match answer {
                 Some(answer) => match &last {
                     // A page asked again takes the last document at once and
@@ -728,6 +769,7 @@ impl Workspace {
                     // each ask bounded by `WAIT`, so no first answer is empty.
                     None => vec![answer],
                 },
+                None if refresh => Vec::new(),
                 None => {
                     generation = generation.wrapping_add(1);
                     mem::take(&mut held)
@@ -751,7 +793,7 @@ impl Workspace {
                                 Message::Stop => {
                                     for answer in answers.into_iter().chain(held) {
                                         let stopped =
-                                            Self::stopped(&last, generation);
+                                            Self::view(&last, generation);
                                         answer.send(stopped).await?;
                                     }
                                     return Ok(());
@@ -786,6 +828,16 @@ impl Workspace {
                     answer.send(view).await?;
                 }
                 if let Ok(document) = document {
+                    if local_only {
+                        local_only = false;
+                        if refresh {
+                            generation = generation.wrapping_add(1);
+                            for answer in held.drain(..) {
+                                let view = View { document: document.clone(), generation };
+                                answer.send(Ok(view)).await?;
+                            }
+                        }
+                    }
                     last = Some(document);
                 }
             }
@@ -811,10 +863,9 @@ impl Workspace {
         }
     }
 
-    /// The answer of a page held at the stop of the owner: the last document
-    /// at `generation`, so the page asks again where the engine that follows
-    /// answers, else `Interrupted` before the first document.
-    fn stopped(last: &Option<Arc<Document>>, generation: i64) -> Result<View> {
+    /// The current document at `generation`, or `Interrupted` before the
+    /// first document. At stop, the page can ask the successor again.
+    fn view(last: &Option<Arc<Document>>, generation: i64) -> Result<View> {
         match last {
             Some(document) => Ok(View {
                 document: document.clone(),
