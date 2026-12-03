@@ -63,6 +63,10 @@ pub(super) const ID: &str = "http";
 /// The status of a request that no route takes.
 pub(super) const NOT_FOUND: u16 = 404;
 
+/// The status of a request whose method the route does not accept.
+#[cfg(feature = "vpn")]
+pub(super) const METHOD_NOT_ALLOWED: u16 = 405;
+
 /// The status of an answer of a route.
 pub(super) const OK: u16 = 200;
 

@@ -248,6 +248,27 @@ impl Account {
         })
     }
 
+    /// Shares the registered account with the other controllers of its VPN.
+    #[cfg(feature = "vpn")]
+    pub(crate) fn register_peer(&self, http: &mut Http) {
+        let queue = self.queue.tx.detach();
+        http.register(ROUTE, move || {
+            Some(move |handle: HttpHandle| async move {
+                if *handle.method() != HttpMethod::GET {
+                    return Http::get_only(handle).await;
+                }
+                let body = async {
+                    let mut account = Self::ask(queue, None).await?.account;
+                    if let Some(account) = &mut account {
+                        account.key = None;
+                    }
+                    account.to_json_bytes().await
+                };
+                Self::json(handle, body.await).await
+            })
+        })
+    }
+
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
     /// The stop of the owner for the root owner: it hands the owner `None`
     /// through a detached sending end of its pipe, which ends `run`.

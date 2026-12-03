@@ -20,6 +20,8 @@ use wasm_direct_http::{
     HttpRoutePattern, HttpServer, StaticHttpRouter,
 };
 
+#[cfg(feature = "vpn")]
+use self::consts::METHOD_NOT_ALLOWED;
 use self::consts::{
     ABSENT, ADDRESS, ALLOW_HEADERS, ALLOW_METHODS, ALLOW_ORIGIN,
     ALLOW_PRIVATE_NETWORK, ANY, BACKLOG, CLOSE, CONNECTION, CONSOLE, ENV,
@@ -171,6 +173,14 @@ impl Http {
     /// lacks.
     async fn absent(handle: HttpHandle) -> Result<HttpResponse> {
         Self::start(handle, NOT_FOUND).await?.send().await
+    }
+
+    /// Answers a route that accepts only GET.
+    #[cfg(feature = "vpn")]
+    pub(crate) async fn get_only(handle: HttpHandle) -> Result<HttpResponse> {
+        let mut response = Self::start(handle, METHOD_NOT_ALLOWED).await?;
+        response.append_header("allow", "GET");
+        response.send().await
     }
 
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고"

@@ -226,4 +226,116 @@ mod cases {
             assert_ne!(lacking, 200);
         });
     }
+
+    #[cfg(feature = "vpn")]
+    #[test]
+    fn account_and_workspace_are_read_only_on_the_peer_listener() {
+        use wasm_direct_console::user::User;
+        use wasm_direct_core::{
+            clap::Command, path::PathBuf, serde::BytesDeserialize,
+        };
+
+        use crate::{
+            account::Account, settings::Settings, workspace::Workspace,
+        };
+
+        const LISTENER: SocketAddr = SocketAddr::new(LOOPBACK, 17_389);
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let log: TypedPipe2<String> = pipe::pipe2(4).await.unwrap();
+            let root: TypedPipe2<Result<()>> = pipe::pipe2(3).await.unwrap();
+            let path = PathBuf::try_from(".peer-account-case.json").unwrap();
+            let mut settings = Settings::load(&path).await.unwrap();
+            settings.account = Some(User {
+                email: None,
+                issuer: String::from("https://example.com"),
+                key: Some(String::from("local-only")),
+                name: None,
+                sub: String::from("peer-case"),
+                username: None,
+            });
+            settings.save(&path).await.unwrap();
+            let switches =
+                Workspace::switch(Account::switch(Command::new("peer-case")))
+                    .get_matches_from([
+                        "peer-case",
+                        "--account",
+                        "--workspace",
+                    ]);
+            let account = Account::open(path.clone(), &switches, None)
+                .await
+                .unwrap()
+                .unwrap();
+            let workspace =
+                Workspace::open(&switches, None, log.tx.detach(), path.clone())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let mut http =
+                Http::listen(LISTENER, log.tx.detach()).await.unwrap();
+            account.register_peer(&mut http);
+            workspace.register_peer(&mut http);
+            let (account_stop, workspace_stop, http_stop) =
+                (account.stop(), workspace.stop(), http.stop());
+            let asked = async move {
+                let mut client = HttpClient::connect(LISTENER).await.unwrap();
+                let response = client.get("/v1/account").send().await.unwrap();
+                let response = response.response().await.unwrap();
+                assert_eq!(response.status(), 200);
+                let body = response.body().await.unwrap();
+                let user: User =
+                    body.as_slice().parse_json_bytes().await.unwrap();
+                assert_eq!(user.sub, "peer-case");
+                assert!(user.key.is_none());
+                client.close().await.unwrap();
+                let mut client = HttpClient::connect(LISTENER).await.unwrap();
+                let response = client.get("/v1/workspace").send().await.unwrap();
+                let response = response.response().await.unwrap();
+                assert_eq!(response.status(), 200);
+                response.body().await.unwrap();
+                client.close().await.unwrap();
+                for route in ["/v1/account", "/v1/workspace"] {
+                    let mut client =
+                        HttpClient::connect(LISTENER).await.unwrap();
+                    let response =
+                        client.post(route).body(Vec::new()).await.unwrap();
+                    let response = response.response().await.unwrap();
+                    assert_eq!(response.status(), 405);
+                    client.close().await.unwrap();
+                }
+                http_stop.send(None).await.unwrap();
+                http_stop.send(None).await.unwrap();
+                account_stop.await.unwrap();
+                workspace_stop.await.unwrap();
+            };
+            let owners = join(
+                http.run(root.tx.detach()),
+                join(
+                    account.run(root.tx.detach()),
+                    workspace.run(None, root.tx.detach()),
+                ),
+            );
+            let ((served, (account, workspace)), ()) =
+                join(owners, spawn_local(asked)).await;
+            served.unwrap();
+            account.unwrap();
+            workspace.unwrap();
+            assert_eq!(
+                Settings::load(&path)
+                    .await
+                    .unwrap()
+                    .account
+                    .unwrap()
+                    .key
+                    .as_deref(),
+                Some("local-only"),
+            );
+            wasm_direct_core::builtins::fs::unlink(&path).await.unwrap();
+            root.rx.close().await.unwrap();
+            root.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
+        });
+    }
 }

@@ -21,7 +21,6 @@ use crate::mount::Mount;
 use crate::notifier::Notifier;
 #[cfg(all(
     feature = "vpn",
-    any(feature = "desktop", feature = "filesystem"),
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
 use crate::peer::Peer;
@@ -466,15 +465,15 @@ async fn controller(
                     // 없다면 원격 데스크톱도 없다." and "로컬이든 원격이든
                     // 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
                     // The HTTP owner of this machine in the network of the
-                    // account serves its remote desktop and its files to the
-                    // controllers of the other machines, and the local HTTP
+                    // account serves its enabled peer routes to other
+                    // controllers, and the local HTTP
                     // owner reaches theirs through it; a machine whose
                     // interface takes no listener keeps every other
                     // subsystem.
-                    let peers = cfg_select! {
+                    #[allow(unused_mut)]
+                    let mut peers = cfg_select! {
                         all(
                             feature = "vpn",
-                            any(feature = "desktop", feature = "filesystem"),
                             any(
                                 target_os = "linux",
                                 target_os = "macos",
@@ -611,6 +610,10 @@ async fn controller(
                             if let Some(http) = &mut http {
                                 account.register(http);
                             }
+                            #[cfg(feature = "vpn")]
+                            if let Some(peers) = &mut peers {
+                                account.register_peer(peers);
+                            }
                             let stop = account.stop();
                             (stop, spawn_local(account.run(root.sender())))
                         }),
@@ -711,6 +714,10 @@ async fn controller(
                         feature = "workspace" => workspace.map(|workspace| {
                             if let Some(http) = &mut http {
                                 workspace.register(http);
+                            }
+                            #[cfg(feature = "vpn")]
+                            if let Some(peers) = &mut peers {
+                                workspace.register_peer(peers);
                             }
                             let stop = workspace.stop();
                             let account = settings.account.clone();

@@ -242,6 +242,20 @@ impl Workspace {
         })
     }
 
+    /// Shares the workspace snapshot with the other controllers of its VPN.
+    #[cfg(feature = "vpn")]
+    pub(crate) fn register_peer(&self, http: &mut Http) {
+        let requests = self.queue.tx.detach();
+        http.register(ROUTE, move || {
+            Some(move |handle: HttpHandle| async move {
+                if *handle.method() != HttpMethod::GET {
+                    return Http::get_only(handle).await;
+                }
+                Self::send(handle, requests).await
+            })
+        })
+    }
+
     // 교시: "남은일같은소리하네복구다끝냈냐고"
     /// Answers the record of the `key` of the query in JSON: `PUT` keeps the
     /// JSON object of its body and answers it, and any other method answers
