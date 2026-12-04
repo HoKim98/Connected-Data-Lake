@@ -200,8 +200,12 @@ if ($physical) {
     }
     "console`t$session`t1920x1080"
 }
-$tcp = Get-NetTCPConnection -LocalPort 17832 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-$process = if ($tcp) { Get-Process -Id $tcp.OwningProcess -ErrorAction SilentlyContinue }
+$owner = & netstat.exe -ano -p tcp | ForEach-Object {
+    if ($_ -match '^\s*TCP\s+127\.0\.0\.1:17832\s+0\.0\.0\.0:0\s+\S+\s+(\d+)\s*$') {
+        [int]$Matches[1]
+    }
+} | Select-Object -First 1
+$process = if ($owner) { Get-Process -Id $owner -ErrorAction SilentlyContinue }
 $hash = if ($process -and $process.Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $process.Path).Hash.ToLowerInvariant() }
 "identity`t$($process.Id)`t$hash"
 $base = if ($physical) { $root } else { $env:TEMP }
@@ -268,7 +272,7 @@ WINDOWS
 
 physical_probe() {
     task=ConductorOptimize$$
-    prefix="\$ErrorActionPreference='Stop'; \$root=Join-Path \$env:USERPROFILE 'Desktop\Agents\conductor-optimize-$$';"
+    prefix="\$ErrorActionPreference='Stop'; \$ProgressPreference='SilentlyContinue'; \$root=Join-Path \$env:USERPROFILE 'Desktop\Agents\conductor-optimize-$$';"
     action=$(printf '%s\n' "$prefix & ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path \$root 'runner.ps1'))))" | encode)
     cleanup() {
         cleanup_cmd=$(printf '%s\n' "$prefix Stop-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '$task' -Confirm:\$false -ErrorAction SilentlyContinue; if (Test-Path \$root) { Remove-Item -LiteralPath \$root -Recurse -Force }; if ((Test-Path \$root) -or (Get-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue)) { exit 1 }" | encode)
@@ -278,7 +282,7 @@ physical_probe() {
         fi
     }
     trap 'status=$?; cleanup || status=1; rm -rf -- "$work"; exit "$status"' EXIT
-    setup=$(printf '%s\n' "$prefix New-Item -ItemType Directory \$root | Out-Null; foreach (\$name in @('probe.ps1','runner.ps1')) { [IO.File]::WriteAllBytes((Join-Path \$root \$name), [Convert]::FromBase64String([Console]::ReadLine())) }; \$a=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $action'; \$p=New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive; Register-ScheduledTask -TaskName '$task' -Action \$a -Principal \$p | Out-Null; Start-ScheduledTask -TaskName '$task'" | encode)
+    setup=$(printf '%s\n' "$prefix New-Item -ItemType Directory \$root | Out-Null; foreach (\$name in @('probe.ps1','runner.ps1')) { [IO.File]::WriteAllBytes((Join-Path \$root \$name), [Convert]::FromBase64String([Console]::ReadLine())) }; \$a=New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory \$root -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $action'; \$p=New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive; Register-ScheduledTask -TaskName '$task' -Action \$a -Principal \$p | Out-Null; Start-ScheduledTask -TaskName '$task'" | encode)
     {
         { printf '\357\273\277$physical = $true\n'; windows_body; } | base64 | tr -d '\n'
         printf '\n'
