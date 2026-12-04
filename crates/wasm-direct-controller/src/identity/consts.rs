@@ -38,3 +38,14 @@ pub(super) const PLATFORM: Platform = cfg_select! {
 
 /// The route of the identity on the local HTTP owner.
 pub(super) const ROUTE: &str = "^/v1/info$";
+
+/// Routing is registered whenever the HTTP controller is available.
+pub(super) const ROUTING: &str = "routing";
+
+/// Console subsystem names provided by each controller switch.
+pub(super) const SUBSYSTEMS: [(&str, &[&str]); 4] = [
+    ("workspace", &["inventory", "modec"]),
+    ("filesystem", &["filesystem"]),
+    ("desktop", &["desktop"]),
+    ("vpn", &["vpn"]),
+];

@@ -2,11 +2,13 @@
 
 mod consts;
 
-use alloc::{format, string::String, sync::Arc};
+use alloc::{format, string::String, sync::Arc, vec};
 
 use serde::Serialize;
 use wasm_direct_console::controller_info::ControllerInfo;
-use wasm_direct_core::{result::Result, serde::BytesSerialize};
+use wasm_direct_core::{
+    clap::ArgMatches, result::Result, serde::BytesSerialize,
+};
 use wasm_direct_host::host::Host;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
@@ -14,20 +16,21 @@ use crate::http::Http;
 
 use self::consts::{
     ARCH, CAPABILITIES, CONTENT_TYPE, CONTROLLER, DASH, DASHES, JSON, PLATFORM,
-    ROUTE,
+    ROUTE, ROUTING, SUBSYSTEMS,
 };
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." and "항상 내가
 // console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
 /// The answer of `GET /v1/info` as the console of console.mobilex.kr reads
-/// it: `controller` marks a controller and `controllerId` names it, beside
-/// the console `ControllerInfo` of the controller.
+/// it: `controller` marks a controller, `controllerId` names it and
+/// `subsystems` selects its console views.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Answer<'a> {
     controller: bool,
     controller_id: &'a str,
     capabilities: &'static [&'static str],
+    subsystems: &'a [&'static str],
     #[serde(flatten)]
     info: &'a ControllerInfo,
 }
@@ -78,19 +81,40 @@ impl Identity {
     }
 
     /// Registers the identity at `GET /v1/info` of the local HTTP owner.
-    pub fn register(self, http: &mut Http) {
+    pub fn register(self, http: &mut Http, switches: &ArgMatches) {
+        let subsystems = Self::subsystems(switches);
         http.register(ROUTE, move || {
             let identity = self.clone();
-            Some(move |handle| identity.clone().send(handle))
+            let subsystems = subsystems.clone();
+            Some(move |handle| {
+                identity.clone().send(handle, subsystems.clone())
+            })
         })
     }
 
+    fn subsystems(switches: &ArgMatches) -> Arc<[&'static str]> {
+        let mut subsystems = vec![ROUTING];
+        for (switch, names) in SUBSYSTEMS {
+            if switches.try_get_one::<bool>(switch).ok().flatten()
+                == Some(&true)
+            {
+                subsystems.extend_from_slice(names);
+            }
+        }
+        subsystems.into()
+    }
+
     /// Answers the request `handle` with the identity in JSON.
-    async fn send(self, handle: HttpHandle) -> Result<HttpResponse> {
+    async fn send(
+        self,
+        handle: HttpHandle,
+        subsystems: Arc<[&'static str]>,
+    ) -> Result<HttpResponse> {
         let answer = Answer {
             controller: CONTROLLER,
             controller_id: &self.info.id,
             capabilities: &CAPABILITIES,
+            subsystems: &subsystems,
             info: &self.info,
         };
         let body = answer.to_json_bytes().await?;
@@ -108,6 +132,7 @@ mod cases {
     use wasm_direct_console::controller_info::ControllerInfo;
     use wasm_direct_core::{
         RuntimeBuilder,
+        clap::{Arg, ArgAction, Command},
         default::TryDefault,
         fd::AsRawFd,
         futures::future::join,
@@ -168,6 +193,16 @@ mod cases {
         runtime.block_on(async {
             let identity = Identity::read().await.unwrap();
             let info = identity.info().clone();
+            let switches = Command::new("controller")
+                .arg(
+                    Arg::new("workspace").long("workspace").action(ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("desktop").long("desktop").action(ArgAction::SetTrue),
+                )
+                .try_get_matches_from(["controller", "--workspace"])
+                .unwrap();
+            let subsystems = Identity::subsystems(&switches);
             let router = StaticHttpRouter::<()>::default();
             let mut server = HttpServer::bind_with_router(address, 8, router)
                 .await
@@ -175,7 +210,10 @@ mod cases {
             let route = HttpRoutePattern::from_static(ROUTE);
             server.register((), route, move || {
                 let identity = identity.clone();
-                Some(move |handle| identity.clone().send(handle))
+                let subsystems = subsystems.clone();
+                Some(move |handle| {
+                    identity.clone().send(handle, subsystems.clone())
+                })
             });
             let server = async move {
                 let fd = server.accept().await?.unwrap();
@@ -188,7 +226,7 @@ mod cases {
             let (status, kind, served) = answer.unwrap();
             assert_eq!((status, kind.as_str()), (200, "application/json"));
             let head = format!(
-                r#"{{"controller":true,"controllerId":"{}","capabilities":["telemetry"],"#,
+                r#"{{"controller":true,"controllerId":"{}","capabilities":["telemetry"],"subsystems":["routing","inventory","modec"],"#,
                 info.id,
             );
             let whole = info.to_json_bytes().await.unwrap();

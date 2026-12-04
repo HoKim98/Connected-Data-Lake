@@ -321,7 +321,7 @@ async fn controller(
                     };
                     let mut http = Http::bind(&switches, tx.detach()).await?;
                     if let Some(http) = &mut http {
-                        Identity::read().await?.register(http);
+                        Identity::read().await?.register(http, &switches);
                         Stop::register(http, root.sender());
                         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고,
                         // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
