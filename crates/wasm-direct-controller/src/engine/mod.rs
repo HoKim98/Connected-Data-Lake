@@ -713,7 +713,20 @@ async fn controller(
                     let workspaced = cfg_select! {
                         feature = "workspace" => workspace.map(|workspace| {
                             if let Some(http) = &mut http {
-                                workspace.register(http);
+                                cfg_select! {
+                                    feature = "desktop" => match &desktop {
+                                        Some(desktop) => workspace
+                                            .register(http, desktop.sessions()),
+                                        None => workspace.register(
+                                            http,
+                                            Telemetry::without_desktop(),
+                                        ),
+                                    },
+                                    _ => workspace.register(
+                                        http,
+                                        Telemetry::without_desktop(),
+                                    ),
+                                }
                             }
                             #[cfg(feature = "vpn")]
                             if let Some(peers) = &mut peers {

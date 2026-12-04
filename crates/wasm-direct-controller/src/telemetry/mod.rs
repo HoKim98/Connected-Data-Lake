@@ -7,10 +7,7 @@ use alloc::{string::String, vec::Vec};
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins,
-    error::{Error, ErrorKind},
-    futures::future::join,
-    result::Result,
+    builtins, error::ErrorKind, futures::future::join, result::Result,
     serde::BytesSerialize,
 };
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
@@ -97,8 +94,8 @@ impl Telemetry {
         response.body(body).await
     }
 
-    /// Reads the sample of this instant in JSON, its remote desktop sessions
-    /// answered by `sessions`.
+    /// Reads the sample of this instant in JSON. An unavailable desktop
+    /// session count leaves the machine telemetry available.
     async fn sample<S>(sessions: S) -> Result<Vec<u8>>
     where
         S: AsyncFn() -> Result<u32>,
@@ -106,44 +103,10 @@ impl Telemetry {
         // The reads of the capacity, the volumes and the empty disks wait
         // beside the short interval of the use, since none of them needs
         // another; their faults come in the order of the reads.
-        let reads = async {
-            let capacity = Capacity::read().await?;
-            let volumes = Volume::list().await?;
-            let empty = cfg_select! {
-                target_os = "linux" => disk::Disk::list().await?,
-                _ => (),
-            };
-            Ok::<_, Error>((capacity, volumes, empty))
-        };
-        let (reads, usage) = join(reads, Usage::read()).await;
-        let (capacity, volumes, empty) = reads?;
+        let (inventory, usage) = join(Self::inventory(), Usage::read()).await;
+        let (capacity, disks) = inventory?;
         let usage = usage?;
-        let disks = volumes.iter().map(|volume| Disk {
-            available_bytes: volume.available(),
-            id: volume.uuid(),
-            mount_point: String::from(volume.mount_point()),
-            name: String::from(volume.name()),
-            total_bytes: volume.total(),
-        });
-        let disks = cfg_select! {
-            target_os = "linux" => {{
-                let empty = empty.into_iter().map(|empty| Disk {
-                    available_bytes: empty.bytes(),
-                    id: empty.uuid(),
-                    mount_point: String::new(),
-                    name: String::from(empty.name()),
-                    total_bytes: empty.bytes(),
-                });
-                disks.chain(empty).collect()
-            }}
-            _ => {{
-                let () = empty;
-                disks.collect()
-            }}
-        };
-        // 교시: "남은일같은소리하네복구다끝냈냐고" The use of the cores, the
-        // memory and the network over one short interval of this request,
-        // read above beside the other reads.
+        // The use of the cores, memory and network over the sample interval.
         let networks =
             usage
                 .networks()
@@ -163,13 +126,68 @@ impl Telemetry {
             available_memory_bytes: usage.available_memory(),
             cpu_count: capacity.cores(),
             cpu_percent: usage.cpu_percent(),
-            desktop_sessions: sessions().await?,
+            desktop_sessions: sessions().await.unwrap_or(SESSIONS),
             disks,
             networks: networks.collect(),
             sampled_at: now.as_millisecond(),
             total_memory_bytes: capacity.memory(),
         };
         sample.to_json_bytes().await
+    }
+
+    /// Reads the local inventory needed by the first workspace render.
+    /// Usage rates come from the independent telemetry request. A session
+    /// count failure still leaves the local disk inventory available.
+    #[cfg(feature = "workspace")]
+    pub(crate) async fn workspace_sample<S>(
+        sessions: S,
+        sampled_at: i64,
+    ) -> Result<Sample>
+    where
+        S: AsyncFn() -> Result<u32>,
+    {
+        let (inventory, sessions) = join(Self::inventory(), sessions()).await;
+        let (capacity, disks) = inventory?;
+        Ok(Sample {
+            available_memory_bytes: None,
+            cpu_count: capacity.cores(),
+            cpu_percent: None,
+            desktop_sessions: sessions.unwrap_or(SESSIONS),
+            disks,
+            networks: Vec::new(),
+            sampled_at,
+            total_memory_bytes: capacity.memory(),
+        })
+    }
+
+    async fn inventory() -> Result<(Capacity, Vec<Disk>)> {
+        let capacity = Capacity::read();
+        let volumes = Volume::list();
+        let (capacity, volumes) = join(capacity, volumes).await;
+        let capacity = capacity?;
+        let volumes = volumes?;
+        let disks = volumes.iter().map(|volume| Disk {
+            available_bytes: volume.available(),
+            id: volume.uuid(),
+            mount_point: String::from(volume.mount_point()),
+            name: String::from(volume.name()),
+            total_bytes: volume.total(),
+        });
+        let disks = cfg_select! {
+            target_os = "linux" => {{
+                let empty =
+                    disk::Disk::list().await?.into_iter().map(|empty| Disk {
+                        available_bytes: empty.bytes(),
+                        id: empty.uuid(),
+                        mount_point: String::new(),
+                        name: String::from(empty.name()),
+                        total_bytes: empty.bytes(),
+                    });
+                disks.chain(empty).collect()
+            }}
+            _ => disks.collect(),
+        };
+        Ok((capacity, disks))
     }
 }
 
@@ -620,8 +638,9 @@ mod cases {
     use wasm_direct_capacity::{capacity::Capacity, volume::Volume};
     use wasm_direct_console::sample::Sample;
     use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, fd::AsRawFd,
-        futures::future::join, result::Result, serde::BytesDeserialize,
+        RuntimeBuilder, builtins, default::TryDefault, error::ErrorKind,
+        fd::AsRawFd, futures::future::join, result::Result,
+        serde::BytesDeserialize,
     };
     use wasm_direct_http::{
         HeaderMap, HttpClient, HttpRoutePattern, HttpServer, StaticHttpRouter,
@@ -649,6 +668,24 @@ mod cases {
         let answer = (response.status(), kind, response.body().await?);
         client.close().await?;
         Ok(answer)
+    }
+
+    #[test]
+    fn telemetry_survives_unavailable_desktop_sessions() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let bytes =
+                Telemetry::sample(async || Err(ErrorKind::Interrupted.into()))
+                    .await
+                    .unwrap();
+            let sample: Sample = bytes.parse_json_bytes().await.unwrap();
+
+            assert_eq!(sample.desktop_sessions, SESSIONS);
+            assert!(sample.cpu_count > 0);
+            assert!(sample.total_memory_bytes > 0);
+            assert!(!sample.disks.is_empty());
+        });
     }
 
     /// The telemetry answers `GET /v1/telemetry` in JSON, the form the

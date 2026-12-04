@@ -49,6 +49,7 @@ use crate::{
     identity::Identity,
     relay::Relay,
     settings::{Dashboards, Settings},
+    telemetry::Telemetry,
 };
 
 use self::consts::{
@@ -127,6 +128,40 @@ struct View {
 }
 
 impl View {
+    async fn include_local<S>(&mut self, identity: &Identity, sessions: S)
+    where
+        S: AsyncFn() -> Result<u32>,
+    {
+        let info = identity.info();
+        if self
+            .document
+            .controllers
+            .get(&info.id)
+            .is_some_and(|controller| controller.telemetry.is_some())
+        {
+            return;
+        }
+        let seen = clock::wall_clock_now()
+            .await
+            .map(|now| now.as_millisecond())
+            .unwrap_or(self.generation);
+        let telemetry = Telemetry::workspace_sample(sessions, seen).await.ok();
+        let controller = Arc::make_mut(&mut self.document)
+            .controllers
+            .entry(info.id.clone())
+            .or_insert_with(|| Controller {
+                info: info.clone(),
+                last_seen: seen,
+                snapshot: SnapshotRef {
+                    revision: u64::MIN,
+                    captured_at: seen,
+                },
+                stopped: false,
+                telemetry: None,
+            });
+        controller.telemetry = telemetry;
+    }
+
     async fn json(&self) -> Result<Vec<u8>> {
         #[derive(Serialize)]
         struct Body<'a> {
@@ -174,6 +209,7 @@ impl View {
 pub struct Workspace {
     accounts: TypedPipe2<User>,
     follower: Option<TypedTx<User, RawFd>>,
+    identity: Identity,
     log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Message>,
     settings: PathBuf,
@@ -202,11 +238,13 @@ impl Workspace {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
+        let identity = Identity::read().await?;
         let accounts = pipe::pipe2(QUEUE).await?;
         let queue = pipe::pipe2(QUEUE).await?;
         Ok(Some(Self {
             accounts,
             follower,
+            identity,
             log,
             queue,
             settings,
@@ -221,11 +259,23 @@ impl Workspace {
 
     /// Registers the workspace at `/v1/workspace` of the local HTTP owner,
     /// each request handed to this owner through a detached sending end of
-    /// its pipe.
-    pub fn register(&self, http: &mut Http) {
+    /// its pipe. The local answer fills in the machine's own inventory
+    /// before the relay supplies its telemetry.
+    pub fn register<S>(&self, http: &mut Http, sessions: S)
+    where
+        S: AsyncFn() -> Result<u32> + Copy + 'static,
+    {
         let requests = self.queue.tx.detach();
+        let identity = self.identity.clone();
         http.register(ROUTE, move || {
-            Some(move |handle| Self::send(handle, requests))
+            let identity = identity.clone();
+            Some(move |handle| {
+                let identity = identity.clone();
+                Self::send(handle, requests, async move |mut view| {
+                    view.include_local(&identity, sessions).await;
+                    view
+                })
+            })
         });
         let orders = self.queue.tx.detach();
         http.register(NOTICES, move || {
@@ -250,7 +300,7 @@ impl Workspace {
                 if *handle.method() != HttpMethod::GET {
                     return Http::get_only(handle).await;
                 }
-                Self::send(handle, requests).await
+                Self::send(handle, requests, async |view| view).await
             })
         })
     }
@@ -568,7 +618,7 @@ impl Workspace {
     /// account at hand at once through the pipe of the request, and the stop
     /// answers every held request with `Interrupted` and ends it.
     async fn serve(&self, mut account: Option<User>) -> Result<()> {
-        let identity = Identity::read().await?;
+        let identity = &self.identity;
         let key = &identity.info().id;
         let trust = Rc::new(Trust::open().await?);
         // The address of the relay, resolved once and kept until a list of
@@ -1153,10 +1203,14 @@ impl Workspace {
     /// `GET` answers the workspace and its generation in JSON once that
     /// generation differs from the one of its query; a fault answers the
     /// status of its error.
-    async fn send(
+    async fn send<F>(
         handle: HttpHandle,
         requests: TypedTx<Message, RawFd>,
-    ) -> Result<HttpResponse> {
+        decorate: F,
+    ) -> Result<HttpResponse>
+    where
+        F: AsyncFnOnce(View) -> View,
+    {
         let body = async {
             match *handle.method() {
                 HttpMethod::POST => {
@@ -1167,7 +1221,7 @@ impl Workspace {
                     let Query { after } = handle.query()?;
                     let client = handle.as_raw_fd();
                     let view = Self::request(requests, after, client).await?;
-                    view.json().await.map(Some)
+                    decorate(view).await.json().await.map(Some)
                 }
             }
         };
@@ -1220,7 +1274,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{collections::BTreeMap, format, rc::Rc, string::String};
+    use alloc::{
+        collections::BTreeMap, format, rc::Rc, string::String, sync::Arc,
+    };
     use core::{
         cell::{Cell, RefCell},
         net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -1243,6 +1299,46 @@ mod cases {
         Message, Workspace,
         consts::{ANSWER, ID, INFO, TELEMETRY, WAIT, WORKSPACE},
     };
+
+    #[test]
+    fn local_workspace_includes_an_unlinked_machine() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let identity = Identity::read().await.unwrap();
+            let mut view = Workspace::view(&None, 3).unwrap();
+            let account = view.document.clone();
+
+            view.include_local(&identity, async || Ok(2)).await;
+
+            let info = identity.info();
+            let own = &view.document.controllers[&info.id];
+            assert_eq!(own.info.id, info.id);
+            assert_eq!(view.generation, 3);
+            assert!(account.controllers.is_empty());
+            let sample = own.telemetry.as_ref().unwrap();
+            assert_eq!(sample.desktop_sessions, 2);
+            assert!(sample.cpu_count > 0);
+            assert!(sample.cpu_percent.is_none());
+
+            let row = Arc::make_mut(&mut view.document)
+                .controllers
+                .get_mut(&info.id)
+                .unwrap();
+            row.telemetry = None;
+            row.snapshot.revision = 17;
+            view
+                .include_local(&identity, async || {
+                    Err(ErrorKind::Interrupted.into())
+                })
+                .await;
+            let row = &view.document.controllers[&info.id];
+            assert_eq!(row.snapshot.revision, 17);
+            let sample = row.telemetry.as_ref().unwrap();
+            assert_eq!(sample.desktop_sessions, 0);
+            assert!(sample.cpu_count > 0);
+        });
+    }
 
     /// A page asked before the first document takes `200` and the local
     /// snapshot with no controller at the generation at hand, never the
