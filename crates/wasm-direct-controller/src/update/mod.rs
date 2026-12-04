@@ -17,6 +17,8 @@ use core::{
 use serde::Deserialize;
 #[cfg(unix)]
 use wasm_direct_core::error::Error;
+#[cfg(any(target_os = "linux", test))]
+use wasm_direct_core::fs;
 use wasm_direct_core::{
     builtins::{self, pipe, process, socket, time},
     clap::{
@@ -26,12 +28,12 @@ use wasm_direct_core::{
     digest::{Context, SHA256},
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
-    fs::{self, File, FileOptions, FileType},
+    fs::{File, FileOptions, FileType},
     futures::{
         TryStreamExt,
         future::{Either, join, select},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     pipe::{TypedPipe2, TypedTx},
     primitive::U64Primitive,
     result::Result,
@@ -1052,7 +1054,7 @@ impl Update {
                 // follows enters this process on a thread of its own and
                 // takes the handover of this engine there.
                 let path = Self::module_path(core::ptr::null_mut())?;
-                let resident = Self::hex(&fs::read(&path).await?).await;
+                let resident = Self::file_hex(&path).await?;
                 if Self::row(&rows, &resident, RESIDENT).is_some() {
                     let Some(row) = Self::row(&rows, "", WHOLE).cloned() else {
                         return Ok(None);
@@ -1549,6 +1551,10 @@ impl Update {
             sum.update(part);
             ::wasm_direct_core::future::yield_now().await;
         }
+        Self::finish_hex(sum)
+    }
+
+    fn finish_hex(sum: Context) -> String {
         let sum = sum.finish();
         let sum = sum.as_ref();
         let digits = b"0123456789abcdef";
@@ -1560,11 +1566,34 @@ impl Update {
         hex
     }
 
-    /// The SHA-256 in lowercase hex of the executable of the controller,
-    /// read whole through one eDMA work.
+    /// Hashes the file through bounded eDMA reads, with one reusable buffer.
+    async fn file_hex(path: &Path) -> Result<String> {
+        let file = File::open(path, FileOptions::default().read_only()).await?;
+        let result = async {
+            let mut sum = Context::new(&SHA256);
+            let mut bytes = Vec::with_capacity(DIGEST_PART);
+            let mut at = 0i64;
+            loop {
+                let read =
+                    file.read_buf(&mut bytes, at, DIGEST_PART.to_u64()).await?;
+                if read == 0 {
+                    return Ok(Self::finish_hex(sum));
+                }
+                sum.update(&bytes);
+                bytes.clear();
+                let read =
+                    i64::try_from(read).map_err(|_| ErrorKind::FileTooLarge)?;
+                at = at.checked_add(read).ok_or(ErrorKind::FileTooLarge)?;
+            }
+        }
+        .await;
+        file.close().await?;
+        result
+    }
+
+    /// The SHA-256 in lowercase hex of the executable of the controller.
     async fn own() -> Result<String> {
-        let bytes = fs::read(&Self::executable()?).await?;
-        Ok(Self::hex(&bytes).await)
+        Self::file_hex(&Self::executable()?).await
     }
 
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
