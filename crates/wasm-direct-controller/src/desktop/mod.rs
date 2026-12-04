@@ -793,7 +793,10 @@ impl Desktop {
                     frame,
                     move || Order::Ended(serial),
                     Some(match codec {
-                        Codec::Avc => core::time::Duration::from_secs(2),
+                        Codec::Avc if encoder.contains(&"x264enc") => {
+                            consts::X264_START
+                        }
+                        Codec::Avc => consts::AVC_START,
                         Codec::Vp8 => START,
                     }),
                 )

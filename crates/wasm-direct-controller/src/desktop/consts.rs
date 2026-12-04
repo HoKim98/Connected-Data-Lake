@@ -392,6 +392,13 @@ pub(super) const RELAY_SENDING: [(i32, i32, i32); 2] = cfg_select! {
 /// at host load 71 (DataPond-VM, fault desktop 547).
 pub(super) const START: Duration = Duration::from_secs(30);
 
+/// The time an accelerated AVC pipeline has to deliver its first frame.
+pub(super) const AVC_START: Duration = Duration::from_secs(2);
+
+/// The software encoder can take several seconds to deliver its first frame
+/// when the capture, color conversion, and encoding share emulated CPUs.
+pub(super) const X264_START: Duration = Duration::from_secs(12);
+
 /// The bytes of the status line that tell the upgrade of wasm-direct-http
 /// from any other answer, `HTTP/1.1 101`.
 pub(super) const STATUS: usize = 12;
