@@ -17,7 +17,9 @@ pub(super) const ROUTING: &str = "^/v1/routing$";
 pub(super) const USAGE_MAX_AGE: i64 = 500;
 
 /// Maximum time a previously collected usage sample can serve during refresh.
-pub(super) const USAGE_STALE_LIMIT: i64 = 2_000;
+/// The console polls every 15 seconds. Allow for scheduling delays so it
+/// can display the previous rates while a new sample is collected.
+pub(super) const USAGE_STALE_LIMIT: i64 = 20_000;
 
 cfg_select! {
     target_os = "linux" => {

@@ -3,12 +3,16 @@
 mod consts;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins, error::ErrorKind, future::spawn_local, futures::future::join, result::Result,
+    builtins,
+    error::ErrorKind,
+    future::spawn_local,
+    futures::future::{FutureExt, LocalBoxFuture, Shared, join},
+    result::Result,
     serde::BytesSerialize,
 };
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
@@ -16,7 +20,8 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use crate::http::Http;
 
 use self::consts::{
-    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE, USAGE_STALE_LIMIT,
+    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE,
+    USAGE_STALE_LIMIT,
 };
 
 cfg_select! {
@@ -26,47 +31,63 @@ cfg_select! {
     _ => {}
 }
 
+type UsageSample = (i64, Rc<Usage>);
+type UsageRefresh = Shared<LocalBoxFuture<'static, Option<UsageSample>>>;
+
 /// The latest usage sample for one HTTP owner.
 #[derive(Default)]
 struct UsageCache {
-    latest: RefCell<Option<(i64, Rc<Usage>)>>,
-    refreshing: Cell<bool>,
+    latest: RefCell<Option<UsageSample>>,
+    refreshing: RefCell<Option<UsageRefresh>>,
 }
 
 impl UsageCache {
-    async fn read(self: &Rc<Self>) -> Result<(i64, Rc<Usage>)> {
+    async fn read(self: &Rc<Self>) -> Result<UsageSample> {
         let now = builtins::clock::wall_clock_now().await?.as_millisecond();
-        if let Some(sample) = self.latest.borrow().clone()
-            && let Some(age) = now.checked_sub(sample.0)
-            && (0..USAGE_STALE_LIMIT).contains(&age)
-        {
-            if age >= USAGE_MAX_AGE {
-                self.refresh_in_background();
+        let latest = self.latest.borrow().clone();
+        if let Some(sample) = latest {
+            if let Some(age) = now.checked_sub(sample.0)
+                && (0..USAGE_STALE_LIMIT).contains(&age)
+            {
+                if age >= USAGE_MAX_AGE {
+                    drop(self.refresh());
+                }
+                return Ok(sample);
             }
-            return Ok(sample);
+            // An expired sample needs fresh rates. Join the collector so a
+            // delayed poll does not replace a complete sample with memory.
+            if let Some(sample) = self.refresh().await {
+                return Ok(sample);
+            }
+        } else {
+            // Keep the first request responsive while collecting rates.
+            drop(self.refresh());
         }
-        // Rates require two counter reads. Answer with memory while the first
-        // rate sample runs, and let simultaneous requests share that sample.
-        self.refresh_in_background();
         Ok((now, Rc::new(Usage::memory_snapshot().await?)))
     }
 
-    fn refresh_in_background(self: &Rc<Self>) {
-        if self.refreshing.replace(true) {
-            return;
+    fn refresh(self: &Rc<Self>) -> UsageRefresh {
+        if let Some(refresh) = self.refreshing.borrow().as_ref() {
+            return refresh.clone();
         }
+        let refresh =
+            async { Self::collect().await.ok() }.boxed_local().shared();
+        self.refreshing.replace(Some(refresh.clone()));
         let cache = Rc::clone(self);
+        let pending = refresh.clone();
         drop(spawn_local(async move {
-            let _ = cache.refresh().await;
-            cache.refreshing.set(false);
+            if let Some(sample) = pending.await {
+                cache.latest.replace(Some(sample));
+            }
+            cache.refreshing.take();
         }));
+        refresh
     }
 
-    async fn refresh(&self) -> Result<(i64, Rc<Usage>)> {
+    async fn collect() -> Result<UsageSample> {
         let usage = Rc::new(Usage::read().await?);
         let sampled_at =
             builtins::clock::wall_clock_now().await?.as_millisecond();
-        self.latest.replace(Some((sampled_at, Rc::clone(&usage))));
         Ok((sampled_at, usage))
     }
 }
