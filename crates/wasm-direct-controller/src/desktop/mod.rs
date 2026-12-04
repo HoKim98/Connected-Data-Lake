@@ -1,6 +1,7 @@
 //! The remote desktop of the controller.
 
 mod consts;
+mod monitor;
 
 cfg_select! {
     target_os = "linux" => {
@@ -119,6 +120,7 @@ use self::consts::{
     START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT,
     WORKING,
 };
+use self::monitor::Monitor;
 
 #[derive(Clone, Copy)]
 enum Codec {
@@ -138,13 +140,13 @@ const SOUND_READY_JSON: &[u8] = br#"{"type":"sound-ready"}"#;
 enum Order {
     /// A viewer joins: the descriptor of its frame receiver names it, and the
     /// owner takes the sending end of its frame pipe.
-    Join(RawFd, TypedTx<Vec<u8>>),
+    Join(RawFd, TypedTx<Vec<u8>>, Option<Monitor>),
     /// The viewer the descriptor names leaves.
     Leave(RawFd),
     /// One encoded frame of the screen, with its video message header.
-    Frame(Vec<u8>),
+    Frame(u64, Vec<u8>),
     /// The capture pipeline ended its stream.
-    Ended,
+    Ended(u64),
     /// The viewer the descriptor names turns the sound of the screen on, or
     /// off.
     Hear(RawFd, bool),
@@ -219,6 +221,44 @@ struct DesktopSettings {
     home: Option<String>,
 }
 
+struct Feed {
+    serial: u64,
+    monitor: Option<Monitor>,
+    viewers: Vec<(RawFd, TypedTx<Vec<u8>>)>,
+    capture: Option<(u64, bool)>,
+}
+
+#[derive(Serialize)]
+struct Monitors {
+    monitors: Vec<Monitor>,
+}
+
+const MONITORS: &str = "^/v1/desktop/monitors$";
+const MONITOR: &str = "^/v1/desktop/monitors/[0-9]+$";
+
+impl DesktopSettings {
+    async fn monitors(&self) -> Result<Vec<Monitor>> {
+        monitor::list(self.display.as_deref(), self.authority.as_deref()).await
+    }
+
+    async fn selected(&self, path: &str) -> Result<Monitor> {
+        let id = path
+            .rsplit('/')
+            .next()
+            .and_then(|id| id.parse::<u32>().ok())
+            .ok_or(ErrorKind::NotFound)?;
+        self.monitors()
+            .await?
+            .into_iter()
+            .find(|monitor| monitor.id() == id)
+            .ok_or_else(|| ErrorKind::NotFound.into())
+    }
+}
+
+fn sessions(feeds: &[Feed]) -> usize {
+    feeds.iter().map(|feed| feed.viewers.len()).sum()
+}
+
 impl Desktop {
     /// Adds the switch `--desktop` of the subsystem, also taken from its
     /// environment value `WASM_DIRECT_CONTROLLER_DESKTOP`, the X display of
@@ -275,11 +315,46 @@ impl Desktop {
             home: self.home.clone(),
         });
         let dropping = Rc::clone(&settings);
-        http.register(ROUTE, move || {
+        for (route, selected) in [(ROUTE, false), (MONITOR, true)] {
+            let settings = Rc::clone(&settings);
+            http.register(route, move || {
+                let settings = Rc::clone(&settings);
+                Some(move |handle: HttpHandle| {
+                    let settings = Rc::clone(&settings);
+                    async move {
+                        let monitor = if selected {
+                            match settings.selected(handle.path()).await {
+                                Ok(monitor) => Some(monitor),
+                                Err(error) => {
+                                    return Http::fault(handle, error).await;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        Self::serve(handle, queue, &settings, monitor).await
+                    }
+                })
+            });
+        }
+        http.register(MONITORS, move || {
             let settings = Rc::clone(&settings);
             Some(move |handle| {
                 let settings = Rc::clone(&settings);
-                async move { Self::serve(handle, queue, &settings).await }
+                async move {
+                    let body = async {
+                        let monitors = settings.monitors().await?;
+                        Monitors { monitors }.to_json_bytes().await
+                    };
+                    match body.await {
+                        Ok(body) => {
+                            let mut response = Http::ok(handle).await?;
+                            response.append_header(CONTENT_TYPE, JSON);
+                            response.body(body).await
+                        }
+                        Err(error) => Http::fault(handle, error).await,
+                    }
+                }
             })
         });
         http.register(DROP, move || {
@@ -334,7 +409,10 @@ impl Desktop {
     pub fn reach(http: &mut Http, peer: fn(&str) -> Option<SocketAddr>) {
         http.register(VIEW, move || {
             Some(move |handle| Self::view(handle, peer))
-        })
+        });
+        http.register("^/v1/desktop/[0-9a-f-]+/monitors/[0-9]+$", move || {
+            Some(move |handle| Self::view(handle, peer))
+        });
     }
 
     // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트
@@ -390,9 +468,9 @@ impl Desktop {
             }
             _ => {}
         }
-        let mut viewers = Vec::new();
+        let mut feeds = Vec::<Feed>::new();
         let mut kept = Vec::new();
-        let mut capture = None;
+        let mut serial = 0_u64;
         let mut hearing = Vec::new();
         let mut sound = None;
         let served = loop {
@@ -401,19 +479,36 @@ impl Desktop {
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             };
-            let before = viewers.len();
+            let before = sessions(&feeds);
             match order {
-                Order::Join(id, viewer) => {
-                    viewers.push((id, viewer));
-                    if capture.is_none() {
-                        capture = self.begin(&mut viewers).await;
+                Order::Join(id, viewer, monitor) => {
+                    if let Some(feed) =
+                        feeds.iter_mut().find(|feed| feed.monitor == monitor)
+                    {
+                        feed.viewers.push((id, viewer));
+                    } else {
+                        serial = serial.wrapping_add(1);
+                        let mut feed = Feed {
+                            serial,
+                            monitor,
+                            viewers: alloc::vec![(id, viewer)],
+                            capture: None,
+                        };
+                        self.begin(&mut feed).await;
+                        if feed.capture.is_some() {
+                            feeds.push(feed);
+                        }
                     }
                 }
                 Order::Leave(id) => {
-                    viewers.retain(|(viewer, _)| *viewer != id);
                     hearing.retain(|viewer| *viewer != id);
-                    if viewers.is_empty() {
-                        end(&mut capture).await;
+                    if let Some(feed) = feeds.iter_mut().find(|feed| {
+                        feed.viewers.iter().any(|(viewer, _)| *viewer == id)
+                    }) {
+                        feed.viewers.retain(|(viewer, _)| *viewer != id);
+                        if feed.viewers.is_empty() {
+                            end(&mut feed.capture).await;
+                        }
                     }
                     if hearing.is_empty() {
                         end(&mut sound).await;
@@ -434,8 +529,9 @@ impl Desktop {
                     }
                 }
                 Order::Sound(mut packet) => {
-                    let mut listeners = viewers
+                    let mut listeners = feeds
                         .iter()
+                        .flat_map(|feed| &feed.viewers)
                         .filter(|(id, _)| hearing.contains(id))
                         .peekable();
                     while let Some((_, viewer)) = listeners.next() {
@@ -447,7 +543,13 @@ impl Desktop {
                     }
                 }
                 Order::Hushed => release(&mut sound).await,
-                Order::Frame(mut frame) => {
+                Order::Frame(serial, mut frame) => {
+                    let Some(feed) =
+                        feeds.iter_mut().find(|feed| feed.serial == serial)
+                    else {
+                        continue;
+                    };
+                    let viewers = &mut feed.viewers;
                     let last = viewers.len().saturating_sub(1);
                     kept.reserve(viewers.len());
                     for (at, (id, viewer)) in viewers.drain(..).enumerate() {
@@ -461,22 +563,33 @@ impl Desktop {
                             kept.push((id, viewer));
                         }
                     }
-                    core::mem::swap(&mut viewers, &mut kept);
+                    core::mem::swap(viewers, &mut kept);
+                    if viewers.is_empty() {
+                        end(&mut feed.capture).await;
+                    }
                 }
-                Order::Ended => {
-                    let asked = matches!(capture, Some((_, true)));
-                    release(&mut capture).await;
-                    if asked && !viewers.is_empty() {
-                        capture = self.begin(&mut viewers).await;
-                    } else {
-                        leave(&mut viewers).await;
+                Order::Ended(serial) => {
+                    if let Some(index) =
+                        feeds.iter().position(|feed| feed.serial == serial)
+                    {
+                        let mut feed = feeds.swap_remove(index);
+                        let asked = matches!(feed.capture, Some((_, true)));
+                        release(&mut feed.capture).await;
+                        if asked && !feed.viewers.is_empty() {
+                            self.begin(&mut feed).await;
+                            if feed.capture.is_some() {
+                                feeds.push(feed);
+                            }
+                        } else {
+                            leave(&mut feed.viewers).await;
+                        }
                     }
                 }
                 Order::Count(answer) => {
-                    count(answer, &viewers, &self.log).await;
+                    count(answer, before, &self.log).await;
                 }
             }
-            if viewers.len() != before
+            if sessions(&feeds) != before
                 && let Some(changed) = &changed
                 && let Err(error) = changed().await
             {
@@ -486,17 +599,32 @@ impl Desktop {
                 let _ = self.log.send(line).await;
             }
         };
-        leave(&mut viewers).await;
-        end(&mut capture).await;
+        for feed in &mut feeds {
+            leave(&mut feed.viewers).await;
+            end(&mut feed.capture).await;
+        }
         end(&mut sound).await;
-        while capture.is_some() || sound.is_some() {
+        while !feeds.is_empty() || sound.is_some() {
             match self.queue.rx.next().await {
-                Ok(Some(Order::Ended)) => release(&mut capture).await,
+                Ok(Some(Order::Ended(serial))) => {
+                    if let Some(index) =
+                        feeds.iter().position(|feed| feed.serial == serial)
+                    {
+                        release(&mut feeds.swap_remove(index).capture).await;
+                    }
+                }
                 Ok(Some(Order::Hushed)) => release(&mut sound).await,
                 Ok(Some(Order::Count(answer))) => {
-                    count(answer, &viewers, &self.log).await;
+                    count(answer, 0, &self.log).await;
                 }
-                _ => {}
+                Ok(_) => {}
+                Err(_) => {
+                    for feed in &mut feeds {
+                        release(&mut feed.capture).await;
+                    }
+                    release(&mut sound).await;
+                    break;
+                }
             }
         }
         let closed = self.queue.rx.close().await;
@@ -505,23 +633,23 @@ impl Desktop {
 
     /// Starts the capture pipeline for `viewers`, who leave when it fails to
     /// start.
-    async fn begin(
-        &self,
-        viewers: &mut Vec<(RawFd, TypedTx<Vec<u8>>)>,
-    ) -> Option<(u64, bool)> {
-        match self.start().await {
-            Ok(process) => Some((process, false)),
+    async fn begin(&self, feed: &mut Feed) {
+        match self.start(feed.serial, feed.monitor.as_ref()).await {
+            Ok(process) => feed.capture = Some((process, false)),
             Err(error) => {
                 let line = format!("failed to start the capture: {error}");
                 let _ = self.log.send(line).await;
-                leave(viewers).await;
-                None
+                leave(&mut feed.viewers).await;
             }
         }
     }
 
     /// Picks the first encoder that produces a complete access unit.
-    async fn start(&self) -> Result<u64> {
+    async fn start(
+        &self,
+        serial: u64,
+        monitor: Option<&Monitor>,
+    ) -> Result<u64> {
         let head =
             head(self.display.as_deref(), self.authority.as_deref()).await?;
         let codecs = AVC_ENCODERS
@@ -563,20 +691,23 @@ impl Desktop {
             VP8_ENCODE,
             &[][..],
         )]);
+        let source_options = monitor.map(Monitor::source).unwrap_or_default();
         let mut result = Err(ErrorKind::Unsupported.into());
         for (source, codec, conversion, input, encoder, parser) in codecs {
             let elements = source
                 .iter()
-                .chain(conversion)
-                .chain(input)
-                .chain(encoder)
-                .chain(parser)
-                .chain(VIDEO_MUX)
-                .chain(&SINK)
-                .copied();
+                .copied()
+                .chain(source_options.iter().map(String::as_str))
+                .chain(conversion.iter().copied())
+                .chain(input.iter().copied())
+                .chain(encoder.iter().copied())
+                .chain(parser.iter().copied())
+                .chain(VIDEO_MUX.iter().copied())
+                .chain(SINK);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
-                let order = video(codec, sequence, payload);
+                let order =
+                    Order::Frame(serial, video(codec, sequence, payload));
                 sequence = sequence.wrapping_add(1);
                 order
             };
@@ -585,7 +716,7 @@ impl Desktop {
                     &head,
                     elements,
                     frame,
-                    || Order::Ended,
+                    move || Order::Ended(serial),
                     Some(match codec {
                         Codec::Avc => core::time::Duration::from_secs(2),
                         Codec::Vp8 => START,
@@ -628,12 +759,12 @@ impl Desktop {
     /// the elements `elements`, its sink connected to a loopback listener of
     /// the owner, whose reading task hands the owner each part as `part`
     /// and then `ended`, as `start` tells.
-    async fn launch(
+    async fn launch<'a>(
         &self,
         head: &[String],
-        elements: impl Iterator<Item = &'static str>,
+        elements: impl Iterator<Item = &'a str>,
         part: impl FnMut(&[u8]) -> Order + 'static,
-        ended: fn() -> Order,
+        ended: impl FnOnce() -> Order + 'static,
         video_timeout: Option<core::time::Duration>,
     ) -> Result<u64> {
         let (listener, port) = listen().await?;
@@ -660,10 +791,16 @@ impl Desktop {
             Ok((stream, bytes))
         };
         let accepted = {
-            let deadline = time::sleep(video_timeout.unwrap_or(START));
-            match select(pin!(ready), pin!(deadline)).await {
+            // An unavailable encoder exits before connecting its sink.
+            // Continue to the next encoder as soon as that exit is known.
+            let timeout_ms =
+                u32::try_from(video_timeout.unwrap_or(START).as_millis())
+                    .unwrap_or(u32::MAX);
+            let stopped = process::wait(process, timeout_ms);
+            match select(pin!(ready), pin!(stopped)).await {
                 Either::Left((result, _)) => result,
-                Either::Right(_) => Err(ErrorKind::TimedOut.into()),
+                Either::Right((Ok(_), _)) => Err(ErrorKind::Unsupported.into()),
+                Either::Right((Err(error), _)) => Err(error),
             }
         };
         drop(listener);
@@ -703,6 +840,7 @@ impl Desktop {
         handle: HttpHandle,
         queue: TypedTx<Option<Order>, RawFd>,
         settings: &DesktopSettings,
+        monitor: Option<Monitor>,
     ) -> Result<HttpResponse> {
         let folder = folder(settings.home.as_deref()).await;
         let fd = handle.as_raw_fd();
@@ -711,7 +849,9 @@ impl Desktop {
         let Pipe2 { rx, tx } = pipe::pipe2(FRAMES).await?;
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
-        queue.send(Some(Order::Join(id, tx))).await?;
+        queue
+            .send(Some(Order::Join(id, tx, monitor.clone())))
+            .await?;
         let served = {
             let (frames, sender) = socket.split();
             let shown = async {
@@ -790,6 +930,7 @@ impl Desktop {
                 settings.display.as_deref(),
                 settings.authority.as_deref(),
                 &say,
+                monitor.as_ref(),
             );
             match select(pin!(shown), pin!(pressed)).await {
                 Either::Left((shown, _)) => shown,
@@ -836,10 +977,20 @@ impl Desktop {
         handle: HttpHandle,
         peer: fn(&str) -> Option<SocketAddr>,
     ) -> Result<HttpResponse> {
-        let remote = match handle.path().rsplit('/').next().and_then(peer) {
+        let mut path =
+            handle.path().trim_start_matches("/v1/desktop/").split('/');
+        let address = path.next().and_then(peer);
+        let monitor = match path.nth(1).map(str::parse::<u32>).transpose() {
+            Ok(monitor) => monitor,
+            Err(_) => {
+                return Http::fault(handle, ErrorKind::NotFound.into()).await;
+            }
+        };
+        let remote = match address {
             Some(address) => {
                 let slept = time::sleep(WAIT);
-                match select(pin!(upgrade(address)), pin!(slept)).await {
+                match select(pin!(upgrade(address, monitor)), pin!(slept)).await
+                {
                     Either::Left((upgraded, _)) => upgraded,
                     Either::Right(_) => Err(ErrorKind::TimedOut.into()),
                 }
@@ -886,7 +1037,7 @@ impl Desktop {
 /// answers `InvalidData`, a status line outside `HTTP/1.1 101` as soon as
 /// its first `STATUS` bytes arrive, and every failure after the connect
 /// answers after the connection closes.
-async fn upgrade(address: SocketAddr) -> Result<OwnedFd> {
+async fn upgrade(address: SocketAddr, monitor: Option<u32>) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
     if let Err(error) = keep(fd, &KEEPALIVE) {
@@ -895,7 +1046,14 @@ async fn upgrade(address: SocketAddr) -> Result<OwnedFd> {
     let mut upgraded = [0; UPGRADED.len()];
     let (status, rest) = upgraded.split_at_mut(STATUS);
     let upgrade = async {
-        socket::send_exact(HANDSHAKE, fd).await?;
+        let handshake = monitor.map(|id| {
+            let mut request =
+                format!("GET /v1/desktop/monitors/{id}").into_bytes();
+            request.extend_from_slice(&HANDSHAKE[b"GET /v1/desktop".len()..]);
+            request
+        });
+        socket::send_exact(handshake.as_deref().unwrap_or(HANDSHAKE), fd)
+            .await?;
         socket::recv_buf_exact(fd, status).await?;
         if *status == UPGRADED[..STATUS] {
             socket::recv_buf_exact(fd, rest).await
@@ -1184,6 +1342,7 @@ cfg_select! {
             display: Option<&str>,
             authority: Option<&str>,
             answers: &TypedTx<Vec<u8>>,
+            monitor: Option<&Monitor>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
             let Some(mut message) = messages.next().await else {
@@ -1201,7 +1360,7 @@ cfg_select! {
                     Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
                         clip(&mut board, &message, answers).await
                     }
-                    _ => input.apply(&message).await,
+                    _ => input.apply(&message, monitor).await,
                 };
                 if applied.is_err() {
                     break applied;
@@ -1341,6 +1500,7 @@ cfg_select! {
             _: Option<&str>,
             _: Option<&str>,
             answers: &TypedTx<Vec<u8>>,
+            monitor: Option<&Monitor>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
             let mut board = Board;
@@ -1349,7 +1509,7 @@ cfg_select! {
                     Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
                         clip(&mut board, &message, answers).await?
                     }
-                    _ => inject(&message)?,
+                    _ => inject(&message, monitor)?,
                 }
             }
             Ok(())
@@ -1459,13 +1619,16 @@ cfg_select! {
         /// `PLAIN` and `EXTENDED` and a message of another kind or length
         /// answer `InvalidData`, and an input the system holds back, such as
         /// one toward a window of a higher integrity, `PermissionDenied`.
-        fn inject(message: &[u8]) -> Result<()> {
+        fn inject(message: &[u8], monitor: Option<&Monitor>) -> Result<()> {
             let input = match *message {
                 [POINTER, x_high, x_low, y_high, y_low] => {
-                    let x = u16::from_be_bytes([x_high, x_low]);
-                    let y = u16::from_be_bytes([y_high, y_low]);
+                    let (x, y) = Monitor::position(
+                        monitor,
+                        [x_high, x_low],
+                        [y_high, y_low],
+                    );
                     // SAFETY: SetCursorPos takes two integers alone.
-                    let moved = unsafe { SetCursorPos(x.into(), y.into()) };
+                    let moved = unsafe { SetCursorPos(x, y) };
                     return if moved == 0 {
                         Err(ErrorKind::PermissionDenied.into())
                     } else {
@@ -1547,6 +1710,7 @@ cfg_select! {
             _: Option<&str>,
             _: Option<&str>,
             answers: &TypedTx<Vec<u8>>,
+            monitor: Option<&Monitor>,
         ) -> Result<()> {
             let mut messages = pin!(messages);
             let point = Point { x: 0.0, y: 0.0 };
@@ -1561,7 +1725,7 @@ cfg_select! {
                     Some(&(CLIPBOARD_GET | CLIPBOARD_SET)) => {
                         clip(&mut board, &message, answers).await?
                     }
-                    _ => hand.post(&message)?,
+                    _ => hand.post(&message, monitor)?,
                 }
             }
             Ok(())
@@ -1775,15 +1939,22 @@ cfg_select! {
             /// button past `WHEEL_DOWN`, a key code outside `KEYS` and a
             /// message of another kind or length answer `InvalidData`, and
             /// an event Quartz finds no room for `OutOfMemory`.
-            fn post(&mut self, message: &[u8]) -> Result<()> {
+            fn post(
+                &mut self,
+                message: &[u8],
+                monitor: Option<&Monitor>,
+            ) -> Result<()> {
                 let source = ptr::null();
                 // SAFETY: each make takes plain values and answers an event
                 // of its own or null.
                 let event = unsafe {
                     match *message {
                         [POINTER, x_high, x_low, y_high, y_low] => {
-                            let x = u16::from_be_bytes([x_high, x_low]);
-                            let y = u16::from_be_bytes([y_high, y_low]);
+                            let (x, y) = Monitor::position(
+                                monitor,
+                                [x_high, x_low],
+                                [y_high, y_low],
+                            );
                             self.point = Point {
                                 x: x.into(),
                                 y: y.into(),
@@ -2091,7 +2262,7 @@ async fn read(
     mut bytes: Vec<u8>,
     queue: TypedTx<Option<Order>, RawFd>,
     mut part: impl FnMut(&[u8]) -> Order,
-    ended: fn() -> Order,
+    ended: impl FnOnce() -> Order,
 ) -> Result<()> {
     let mut bounds = None;
     let read = loop {
@@ -2128,7 +2299,7 @@ async fn read_part(
 
 /// Wraps one access unit. The sequence lets viewers detect a replaced delta
 /// frame and resume decoding at the next keyframe.
-fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Order {
+fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Vec<u8> {
     let key = match codec {
         Codec::Vp8 => payload[0] & 1 == 0,
         Codec::Avc => payload
@@ -2139,7 +2310,7 @@ fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Order {
     frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);
     frame.extend_from_slice(&sequence.to_le_bytes());
     frame.extend_from_slice(payload);
-    Order::Frame(frame)
+    frame
 }
 
 /// Wraps one Opus packet with the sound message tag.
@@ -2213,10 +2384,10 @@ async fn release(capture: &mut Option<(u64, bool)>) {
 /// desktop sessions the owner serves; a fault leaves one line on `log`.
 async fn count(
     answer: TypedTx<u32, RawFd>,
-    viewers: &[(RawFd, TypedTx<Vec<u8>>)],
+    viewers: usize,
     log: &TypedTx<String, RawFd>,
 ) {
-    let sessions = u32::try_from(viewers.len()).unwrap_or(u32::MAX);
+    let sessions = u32::try_from(viewers).unwrap_or(u32::MAX);
     if let Err(error) = answer.send(sessions).await {
         let line = format!("failed to answer the sessions: {error}");
         let _ = log.send(line).await;
@@ -2459,7 +2630,7 @@ mod cases {
                 let reader = open().await?;
                 let mut viewers = Vec::new();
                 for _ in 0..2 {
-                    let Some(Order::Join(id, viewer)) =
+                    let Some(Order::Join(id, viewer, None)) =
                         desktop.queue.rx.next().await?
                     else {
                         return Err(ErrorKind::InvalidData.into());
@@ -2549,16 +2720,10 @@ mod cases {
         assert_eq!(bounds, Some((start, end)));
         assert_eq!(picture(part, &mut bounds).unwrap(), Some((start, end)));
         assert_eq!(bounds, None);
-        let Order::Frame(frame) =
-            video(Codec::Vp8, 0x1234_5678, &part[start..end])
-        else {
-            panic!("expected a video message");
-        };
+        let frame = video(Codec::Vp8, 0x1234_5678, &part[start..end]);
         assert_eq!(frame, b"\x01\x01\x00\x78\x56\x34\x12abc");
         let idr = b"\x00\x00\x00\x01\x67\x42\x00\x2a\x00\x00\x01\x65abc";
-        let Order::Frame(frame) = video(Codec::Avc, 0, idr) else {
-            panic!("expected a video message");
-        };
+        let frame = video(Codec::Avc, 0, idr);
         assert_eq!(&frame[..7], b"\x01\x02\x01\x00\x00\x00\x00");
         let bare = b"--frame\r\nContent-Type: video/x-vp8\r\n\r\nabc";
         let fault = picture(bare, &mut bounds).unwrap_err();

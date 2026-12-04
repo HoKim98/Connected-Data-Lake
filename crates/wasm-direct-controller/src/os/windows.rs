@@ -3,6 +3,54 @@
 #[cfg(any(feature = "desktop", feature = "tray", feature = "update", feature = "vpn"))]
 use core::ffi::c_void;
 
+// The GStreamer D3D11 source counts displays in DXGI output order. The
+// DXGI factory and User32 expose that ordering and virtual desktop bounds.
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct DisplayRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct DisplayInfo {
+    pub size: u32,
+    pub area: DisplayRect,
+    pub work: DisplayRect,
+    pub flags: u32,
+}
+
+#[cfg(feature = "desktop")]
+#[repr(C)]
+pub(crate) struct DxgiOutput {
+    pub name: [u16; 32],
+    pub area: DisplayRect,
+    pub attached: i32,
+    pub rotation: i32,
+    pub monitor: *mut c_void,
+}
+
+#[cfg(feature = "desktop")]
+#[link(name = "dxgi")]
+unsafe extern "system" {
+    pub(crate) fn CreateDXGIFactory1(
+        interface: *const c_void,
+        factory: *mut *mut c_void,
+    ) -> i32;
+}
+
+#[cfg(feature = "desktop")]
+#[link(name = "user32")]
+unsafe extern "system" {
+    pub(crate) fn GetMonitorInfoW(
+        monitor: *mut c_void,
+        info: *mut DisplayInfo,
+    ) -> i32;
+}
+
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에
 // 하드코딩해선 안 된다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,

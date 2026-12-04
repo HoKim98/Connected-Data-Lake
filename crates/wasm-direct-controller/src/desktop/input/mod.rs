@@ -19,6 +19,7 @@ use self::consts::{
     POINTER, QUERY, REPLY, REQUEST, SETUP, SETUP_OPENING, SOCKET, SUCCESS,
     UNIT, VENDOR, VENDOR_FORMATS, VENDOR_LENGTH,
 };
+use super::monitor::Monitor;
 
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각
 // 가능하게 한다."
@@ -67,7 +68,28 @@ impl Input {
     /// motion of the pointer to its position on the root window, the press
     /// or the release of a button, or the press or the release of a key; any
     /// other message answers `InvalidData`.
-    pub async fn apply(&self, message: &[u8]) -> Result<()> {
+    pub async fn apply(
+        &self,
+        message: &[u8],
+        monitor: Option<&Monitor>,
+    ) -> Result<()> {
+        let mut position = [0; 5];
+        let message = match (monitor, message) {
+            (Some(monitor), &[POINTER, x_high, x_low, y_high, y_low]) => {
+                let (x, y) = Monitor::position(
+                    Some(monitor),
+                    [x_high, x_low],
+                    [y_high, y_low],
+                );
+                let x = i16::try_from(x).map_err(|_| ErrorKind::InvalidData)?;
+                let y = i16::try_from(y).map_err(|_| ErrorKind::InvalidData)?;
+                position[0] = POINTER;
+                position[1..3].copy_from_slice(&x.to_be_bytes());
+                position[3..5].copy_from_slice(&y.to_be_bytes());
+                &position
+            }
+            _ => message,
+        };
         let request = request(self.opcode, self.root, message)?;
         socket::send_exact(&request[..], self.socket.as_raw_fd()).await
     }
