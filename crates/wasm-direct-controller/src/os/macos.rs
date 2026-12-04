@@ -1,7 +1,7 @@
 //! The external items of macOS that the controller must use.
 
-// Quartz supplies desktop coordinates and backing pixel sizes for the
-// display IDs selected by the same AppKit screen list as avfvideosrc.
+// Quartz supplies desktop coordinates for the display IDs selected by
+// the same AppKit screen list as avfvideosrc.
 #[cfg(feature = "desktop")]
 #[repr(C)]
 pub(crate) struct DisplayBounds {
@@ -15,8 +15,6 @@ pub(crate) struct DisplayBounds {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     pub(crate) fn CGDisplayBounds(display: u32) -> DisplayBounds;
-    pub(crate) fn CGDisplayPixelsWide(display: u32) -> usize;
-    pub(crate) fn CGDisplayPixelsHigh(display: u32) -> usize;
     pub(crate) fn CGMainDisplayID() -> u32;
 }
 

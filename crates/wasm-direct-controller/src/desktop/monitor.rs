@@ -236,9 +236,9 @@ fn native() -> Result<Vec<Monitor>> {
 #[cfg(target_os = "macos")]
 fn native() -> Result<Vec<Monitor>> {
     use crate::os::macos::{
-        CGDisplayBounds, CGDisplayPixelsHigh, CGDisplayPixelsWide,
-        CGMainDisplayID, objc_autoreleasePoolPop, objc_autoreleasePoolPush,
-        objc_getClass, objc_msgSend, sel_registerName,
+        CGDisplayBounds, CGMainDisplayID, objc_autoreleasePoolPop,
+        objc_autoreleasePoolPush, objc_getClass, objc_msgSend,
+        sel_registerName,
     };
     use core::{
         ffi::{CStr, c_void},
@@ -278,6 +278,8 @@ fn native() -> Result<Vec<Monitor>> {
         >(send);
         let number =
             transmute::<_, unsafe extern "C" fn(Object, Object) -> u32>(send);
+        let scale =
+            transmute::<_, unsafe extern "C" fn(Object, Object) -> f64>(send);
         let screens =
             object(objc_getClass(c"NSScreen".as_ptr()), selector(c"screens"));
         let screen_number = key(
@@ -296,7 +298,11 @@ fn native() -> Result<Vec<Monitor>> {
                     screen_number,
                 );
                 (!display.is_null()).then(|| {
-                    (i as u32, number(display, selector(c"unsignedIntValue")))
+                    (
+                        i as u32,
+                        number(display, selector(c"unsignedIntValue")),
+                        scale(screen, selector(c"backingScaleFactor")),
+                    )
                 })
             })
             .collect();
@@ -306,7 +312,7 @@ fn native() -> Result<Vec<Monitor>> {
     let primary = unsafe { CGMainDisplayID() };
     Ok(monitors
         .into_iter()
-        .map(|(id, display)| {
+        .map(|(id, display, scale)| {
             let bounds = unsafe { CGDisplayBounds(display) };
             Monitor {
                 id,
@@ -316,8 +322,8 @@ fn native() -> Result<Vec<Monitor>> {
                 y: bounds.y as i32,
                 width: bounds.width as u32,
                 height: bounds.height as u32,
-                capture_width: unsafe { CGDisplayPixelsWide(display) } as u32,
-                capture_height: unsafe { CGDisplayPixelsHigh(display) } as u32,
+                capture_width: (bounds.width * scale) as u32,
+                capture_height: (bounds.height * scale) as u32,
             }
         })
         .collect())
