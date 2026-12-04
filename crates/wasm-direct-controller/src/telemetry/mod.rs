@@ -3,12 +3,12 @@
 mod consts;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins, error::ErrorKind, futures::future::join, result::Result,
+    builtins, error::ErrorKind, future::spawn_local, futures::future::join, result::Result,
     serde::BytesSerialize,
 };
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
@@ -16,7 +16,7 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use crate::http::Http;
 
 use self::consts::{
-    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE,
+    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE, USAGE_STALE_LIMIT,
 };
 
 cfg_select! {
@@ -30,23 +30,56 @@ cfg_select! {
 #[derive(Default)]
 struct UsageCache {
     latest: RefCell<Option<(i64, Rc<Usage>)>>,
+    refreshing: Cell<bool>,
 }
 
 impl UsageCache {
-    async fn read(&self) -> Result<(i64, Rc<Usage>)> {
+    async fn read(self: &Rc<Self>) -> Result<(i64, Rc<Usage>)> {
         let now = builtins::clock::wall_clock_now().await?.as_millisecond();
-        if let Some((sampled_at, usage)) = self.latest.borrow().as_ref()
-            && now
-                .checked_sub(*sampled_at)
-                .is_some_and(|age| (0..USAGE_MAX_AGE).contains(&age))
+        if let Some(sample) = self.latest.borrow().clone()
+            && let Some(age) = now.checked_sub(sample.0)
+            && (0..USAGE_STALE_LIMIT).contains(&age)
         {
-            return Ok((*sampled_at, Rc::clone(usage)));
+            if age >= USAGE_MAX_AGE && !self.refreshing.replace(true) {
+                let cache = Rc::clone(self);
+                drop(spawn_local(async move {
+                    let _ = cache.refresh().await;
+                    cache.refreshing.set(false);
+                }));
+            }
+            return Ok(sample);
         }
+        self.refresh().await
+    }
+
+    async fn refresh(&self) -> Result<(i64, Rc<Usage>)> {
         let usage = Rc::new(Usage::read().await?);
         let sampled_at =
             builtins::clock::wall_clock_now().await?.as_millisecond();
         self.latest.replace(Some((sampled_at, Rc::clone(&usage))));
         Ok((sampled_at, usage))
+    }
+}
+
+/// The latest successful disk inventory for one HTTP listener.
+#[derive(Default)]
+pub(crate) struct InventoryCache {
+    latest: RefCell<Option<(i64, Rc<(Capacity, Vec<Disk>)>)>>,
+}
+
+impl InventoryCache {
+    async fn read(&self) -> Result<Rc<(Capacity, Vec<Disk>)>> {
+        let now = builtins::clock::wall_clock_now().await?.as_millisecond();
+        if let Some((sampled_at, inventory)) = self.latest.borrow().as_ref()
+            && now
+                .checked_sub(*sampled_at)
+                .is_some_and(|age| (0..USAGE_MAX_AGE).contains(&age))
+        {
+            return Ok(Rc::clone(inventory));
+        }
+        let inventory = Rc::new(Telemetry::inventory().await?);
+        self.latest.replace(Some((now, Rc::clone(&inventory))));
+        Ok(inventory)
     }
 }
 
@@ -63,8 +96,8 @@ impl UsageCache {
 /// disks after them, each at an empty mount point with every byte free, read
 /// through `wasm-direct-capacity`, beside the remote desktop sessions and the
 /// wall clock millisecond of the usage sample. A recent usage sample can
-/// serve several requests. Inventory and session counts stay live, with no
-/// task or timer for background sampling.
+/// serve several requests. The disk inventory refreshes on demand and the
+/// desktop session count comes from the session owner for each request.
 pub struct Telemetry;
 
 impl Telemetry {
@@ -76,9 +109,18 @@ impl Telemetry {
         S: AsyncFn() -> Result<u32> + Copy + 'static,
     {
         let cache = Rc::new(UsageCache::default());
+        let inventory = Rc::new(InventoryCache::default());
         http.register(ROUTE, move || {
             let cache = Rc::clone(&cache);
-            Some(move |handle| Self::send(handle, sessions, Rc::clone(&cache)))
+            let inventory = Rc::clone(&inventory);
+            Some(move |handle| {
+                Self::send(
+                    handle,
+                    sessions,
+                    Rc::clone(&cache),
+                    Rc::clone(&inventory),
+                )
+            })
         });
         http.register(ROUTING, || Some(Self::routing))
     }
@@ -114,11 +156,12 @@ impl Telemetry {
         handle: HttpHandle,
         sessions: S,
         cache: Rc<UsageCache>,
+        inventory: Rc<InventoryCache>,
     ) -> Result<HttpResponse>
     where
         S: AsyncFn() -> Result<u32>,
     {
-        let body = match Self::sample(sessions, &cache).await {
+        let body = match Self::sample(sessions, &cache, &inventory).await {
             Ok(body) => body,
             Err(error) => return Http::fault(handle, error).await,
         };
@@ -129,15 +172,20 @@ impl Telemetry {
 
     /// Reads the sample of this instant in JSON. An unavailable desktop
     /// session count leaves the machine telemetry available.
-    async fn sample<S>(sessions: S, cache: &UsageCache) -> Result<Vec<u8>>
+    async fn sample<S>(
+        sessions: S,
+        cache: &Rc<UsageCache>,
+        inventory: &InventoryCache,
+    ) -> Result<Vec<u8>>
     where
         S: AsyncFn() -> Result<u32>,
     {
         // The inventory and session count can be read during the usage
         // sample interval. A session-count error leaves the other data live.
         let ((inventory, usage), sessions) =
-            join(join(Self::inventory(), cache.read()), sessions()).await;
-        let (capacity, disks) = inventory?;
+            join(join(inventory.read(), cache.read()), sessions()).await;
+        let inventory = inventory?;
+        let (capacity, disks) = &*inventory;
         let (sampled_at, usage) = usage?;
         // The use of the cores, memory and network over the sample interval.
         let networks =
@@ -159,7 +207,7 @@ impl Telemetry {
             cpu_count: capacity.cores(),
             cpu_percent: usage.cpu_percent(),
             desktop_sessions: sessions.unwrap_or(SESSIONS),
-            disks,
+            disks: disks.clone(),
             networks: networks.collect(),
             sampled_at,
             total_memory_bytes: capacity.memory(),
@@ -174,18 +222,20 @@ impl Telemetry {
     pub(crate) async fn workspace_sample<S>(
         sessions: S,
         sampled_at: i64,
+        cache: &InventoryCache,
     ) -> Result<Sample>
     where
         S: AsyncFn() -> Result<u32>,
     {
-        let (inventory, sessions) = join(Self::inventory(), sessions()).await;
-        let (capacity, disks) = inventory?;
+        let (inventory, sessions) = join(cache.read(), sessions()).await;
+        let inventory = inventory?;
+        let (capacity, disks) = &*inventory;
         Ok(Sample {
             available_memory_bytes: None,
             cpu_count: capacity.cores(),
             cpu_percent: None,
             desktop_sessions: sessions.unwrap_or(SESSIONS),
-            disks,
+            disks: disks.clone(),
             networks: Vec::new(),
             sampled_at,
             total_memory_bytes: capacity.memory(),
@@ -195,6 +245,10 @@ impl Telemetry {
     async fn inventory() -> Result<(Capacity, Vec<Disk>)> {
         let capacity = Capacity::read();
         let volumes = Volume::list();
+        #[cfg(target_os = "linux")]
+        let ((capacity, volumes), empty) =
+            join(join(capacity, volumes), disk::Disk::list()).await;
+        #[cfg(not(target_os = "linux"))]
         let (capacity, volumes) = join(capacity, volumes).await;
         let capacity = capacity?;
         let volumes = volumes?;
@@ -207,14 +261,13 @@ impl Telemetry {
         });
         let disks = cfg_select! {
             target_os = "linux" => {{
-                let empty =
-                    disk::Disk::list().await?.into_iter().map(|empty| Disk {
-                        available_bytes: empty.bytes(),
-                        id: empty.uuid(),
-                        mount_point: String::new(),
-                        name: String::from(empty.name()),
-                        total_bytes: empty.bytes(),
-                    });
+                let empty = empty?.into_iter().map(|empty| Disk {
+                    available_bytes: empty.bytes(),
+                    id: empty.uuid(),
+                    mount_point: String::new(),
+                    name: String::from(empty.name()),
+                    total_bytes: empty.bytes(),
+                });
                 disks.chain(empty).collect()
             }}
             _ => disks.collect(),
@@ -679,7 +732,7 @@ mod cases {
     };
 
     use super::{
-        Telemetry, UsageCache,
+        InventoryCache, Telemetry, UsageCache,
         consts::{ROUTE, SESSIONS},
     };
 
@@ -707,10 +760,11 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let cache = UsageCache::default();
+            let cache = Rc::new(UsageCache::default());
             let bytes = Telemetry::sample(
                 async || Err(ErrorKind::Interrupted.into()),
                 &cache,
+                &InventoryCache::default(),
             )
             .await
             .unwrap();
@@ -745,10 +799,12 @@ mod cases {
             let route = HttpRoutePattern::from_static(ROUTE);
             let sessions = async || Ok(2);
             let cache = Rc::new(UsageCache::default());
+            let inventory = Rc::new(InventoryCache::default());
             server.register((), route, move || {
                 let cache = Rc::clone(&cache);
+                let inventory = Rc::clone(&inventory);
                 Some(move |handle| {
-                    Telemetry::send(handle, sessions, Rc::clone(&cache))
+                    Telemetry::send(handle, sessions, Rc::clone(&cache), Rc::clone(&inventory))
                 })
             });
             let server = async move {

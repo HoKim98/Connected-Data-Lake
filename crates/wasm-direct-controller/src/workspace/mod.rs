@@ -49,7 +49,7 @@ use crate::{
     identity::Identity,
     relay::Relay,
     settings::{Dashboards, Settings},
-    telemetry::Telemetry,
+    telemetry::{InventoryCache, Telemetry},
 };
 
 use self::consts::{
@@ -128,8 +128,12 @@ struct View {
 }
 
 impl View {
-    async fn include_local<S>(&mut self, identity: &Identity, sessions: S)
-    where
+    async fn include_local<S>(
+        &mut self,
+        identity: &Identity,
+        sessions: S,
+        cache: &InventoryCache,
+    ) where
         S: AsyncFn() -> Result<u32>,
     {
         let info = identity.info();
@@ -145,7 +149,9 @@ impl View {
             .await
             .map(|now| now.as_millisecond())
             .unwrap_or(self.generation);
-        let telemetry = Telemetry::workspace_sample(sessions, seen).await.ok();
+        let telemetry = Telemetry::workspace_sample(sessions, seen, cache)
+            .await
+            .ok();
         let controller = Arc::make_mut(&mut self.document)
             .controllers
             .entry(info.id.clone())
@@ -267,12 +273,15 @@ impl Workspace {
     {
         let requests = self.queue.tx.detach();
         let identity = self.identity.clone();
+        let cache = Rc::new(InventoryCache::default());
         http.register(ROUTE, move || {
             let identity = identity.clone();
+            let cache = Rc::clone(&cache);
             Some(move |handle| {
                 let identity = identity.clone();
+                let cache = Rc::clone(&cache);
                 Self::send(handle, requests, async move |mut view| {
-                    view.include_local(&identity, sessions).await;
+                    view.include_local(&identity, sessions, &cache).await;
                     view
                 })
             })
@@ -628,7 +637,7 @@ impl Workspace {
         // the first document finds it kept and skips the lookup (566: the
         // first GET took 1 to 3.7 s); a failed lookup leaves the document to
         // look it up as before.
-        {
+        if account.is_some() {
             let relay = Rc::clone(&relay);
             drop(spawn_local(async move {
                 let Ok(resolver) = Resolver::open().await else {
@@ -668,6 +677,7 @@ impl Workspace {
         // A change of the volumes of this machine moves the generation and
         // hands the notice as a change of the drives does.
         let mut volumes = pin!(Volume::changes());
+        let mut watching_volumes = true;
         // The read of the queue stays across the turns the volumes take, so
         // a message the read already took is never dropped with it.
         let mut next = pin!(self.queue.rx.next());
@@ -740,21 +750,27 @@ impl Workspace {
             let taken = later.pop_front();
             let message = match taken {
                 Some(message) => message,
-                None => match select(next.as_mut(), volumes.next()).await {
-                Either::Left((message, _)) => {
+                None if !watching_volumes => {
+                    let message = next.as_mut().await?;
                     next.set(self.queue.rx.next());
-                    message?
+                    message
                 }
-                Either::Right((Some(Ok(())), _)) => Message::Drives,
-                Either::Right((changed, _)) => {
-                    if let Some(Err(error)) = changed {
-                        let line = format!(
-                            "failed to watch the volumes of {key}: {error}"
-                        );
-                        let _ = self.log.send(line).await;
+                None => match select(next.as_mut(), volumes.next()).await {
+                    Either::Left((message, _)) => {
+                        next.set(self.queue.rx.next());
+                        message?
                     }
-                    continue;
-                }
+                    Either::Right((Some(Ok(())), _)) => Message::Drives,
+                    Either::Right((changed, _)) => {
+                        watching_volumes = changed.is_some();
+                        if let Some(Err(error)) = changed {
+                            let line = format!(
+                                "failed to watch the volumes of {key}: {error}"
+                            );
+                            let _ = self.log.send(line).await;
+                        }
+                        continue;
+                    }
                 },
             };
             let mut refresh = false;
@@ -1296,7 +1312,7 @@ mod cases {
     use crate::{http::Http, identity::Identity, relay::Relay};
 
     use super::{
-        Message, Workspace,
+        InventoryCache, Message, Workspace,
         consts::{ANSWER, ID, INFO, TELEMETRY, WAIT, WORKSPACE},
     };
 
@@ -1308,8 +1324,9 @@ mod cases {
             let identity = Identity::read().await.unwrap();
             let mut view = Workspace::view(&None, 3).unwrap();
             let account = view.document.clone();
+            let cache = InventoryCache::default();
 
-            view.include_local(&identity, async || Ok(2)).await;
+            view.include_local(&identity, async || Ok(2), &cache).await;
 
             let info = identity.info();
             let own = &view.document.controllers[&info.id];
@@ -1327,11 +1344,12 @@ mod cases {
                 .unwrap();
             row.telemetry = None;
             row.snapshot.revision = 17;
-            view
-                .include_local(&identity, async || {
-                    Err(ErrorKind::Interrupted.into())
-                })
-                .await;
+            view.include_local(
+                &identity,
+                async || Err(ErrorKind::Interrupted.into()),
+                &cache,
+            )
+            .await;
             let row = &view.document.controllers[&info.id];
             assert_eq!(row.snapshot.revision, 17);
             let sample = row.telemetry.as_ref().unwrap();

@@ -16,6 +16,9 @@ pub(super) const ROUTING: &str = "^/v1/routing$";
 /// The maximum age in milliseconds for reuse of a usage sample.
 pub(super) const USAGE_MAX_AGE: i64 = 500;
 
+/// Maximum time a previously collected usage sample can serve during refresh.
+pub(super) const USAGE_STALE_LIMIT: i64 = 2_000;
+
 cfg_select! {
     target_os = "linux" => {
         /// The radix of the addresses of `/proc/net/route`.
