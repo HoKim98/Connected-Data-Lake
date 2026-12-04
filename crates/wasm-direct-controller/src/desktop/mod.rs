@@ -749,7 +749,7 @@ impl Desktop {
             });
             let output = cfg_select! {
                 windows => {
-                    if codec == Codec::Avc {
+                    if matches!(codec, Codec::Avc) {
                         consts::AVC_OUTPUT
                     } else {
                         &[]
