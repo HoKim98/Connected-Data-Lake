@@ -167,9 +167,22 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
             "bitrate=12000",
         ],
         &[
+            "nvh264enc",
+            "preset=p1",
+            "tune=ultra-low-latency",
+            "zerolatency=true",
+            "bframes=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+        &[
+            "video/x-raw,format=NV12",
+            "!",
             "x264enc",
             "tune=zerolatency",
             "speed-preset=ultrafast",
+            "sliced-threads=true",
+            "vbv-buf-capacity=33",
             "bframes=0",
             "key-int-max=8",
             "bitrate=12000",
@@ -280,6 +293,9 @@ pub(super) const KEEPALIVE: [(i32, i32, i32); 4] = cfg_select! {
     windows => [(0xFFFF, 0x8, 1), (6, 3, 2), (6, 17, 1), (6, 16, 3)],
 };
 
+/// `TCP_NODELAY` lets small WebSocket messages leave immediately.
+pub(super) const NO_DELAY: (i32, i32, i32) = (6, 1, 1);
+
 /// The sink of a capture pipeline: the loopback listener of the owner, its
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
@@ -289,15 +305,15 @@ pub(super) const SINK_PORT: &str = "port=";
 
 // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
 // 반응하고"
-/// The level, the option and the value of the send buffer of the connection
-/// of a viewer (`SO_SNDBUF`, 256 KiB, a few pictures): a send pends once the
+/// Send each WebSocket message immediately and limit the viewer's send
+/// buffer (`SO_SNDBUF`, 256 KiB, a few pictures): a send pends once the
 /// network falls behind, so the newest picture takes the place of the unsent
 /// one, where the 4 MiB wasm-direct-core gives each socket held pictures of
 /// seconds before (DataPond-VM at release 522: 20 pictures each second
 /// through the network of the account, its round trip 0.3-1.5 s).
-pub(super) const SENDING: [(i32, i32, i32); 1] = cfg_select! {
-    target_os = "linux" => [(1, 7, 262_144)],
-    _ => [(0xFFFF, 0x1001, 262_144)],
+pub(super) const SENDING: [(i32, i32, i32); 2] = cfg_select! {
+    target_os = "linux" => [(1, 7, 262_144), NO_DELAY],
+    _ => [(0xFFFF, 0x1001, 262_144), NO_DELAY],
 };
 
 /// The time a capture pipeline takes at most to connect to its listener: the
