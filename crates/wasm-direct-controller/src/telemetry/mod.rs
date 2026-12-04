@@ -45,15 +45,10 @@ impl UsageCache {
             }
             return Ok(sample);
         }
-        cfg_select! {
-            windows => {
-                // Windows network counters update about once per second.
-                // Report available memory while the first rate sample runs.
-                self.refresh_in_background();
-                Ok((now, Rc::new(Usage::snapshot())))
-            }
-            _ => self.refresh().await,
-        }
+        // Rates require two counter reads. Answer with memory while the first
+        // rate sample runs, and let simultaneous requests share that sample.
+        self.refresh_in_background();
+        Ok((now, Rc::new(Usage::memory_snapshot().await?)))
     }
 
     fn refresh_in_background(self: &Rc<Self>) {

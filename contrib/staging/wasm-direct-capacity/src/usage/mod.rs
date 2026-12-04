@@ -23,6 +23,25 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Reads immediately available memory while a rate sample is pending.
+    pub async fn memory_snapshot() -> Result<Self> {
+        cfg_select! {
+            target_os = "linux" => {
+                let memory = Self::kernel(consts::MEMORY).await?;
+                Ok(Self {
+                    available_memory: Self::available(&memory),
+                    ..Self::default()
+                })
+            }
+            target_os = "macos" => Ok(Self {
+                available_memory: Self::memory(),
+                ..Self::default()
+            }),
+            windows => Ok(Self::snapshot()),
+            _ => Ok(Self::default()),
+        }
+    }
+
     /// The bytes of the memory the machine holds available.
     pub const fn available_memory(&self) -> Option<u64> {
         self.available_memory
@@ -397,17 +416,20 @@ cfg_select! {
                     (Some(ticks), Some(after)) => Self::busy(ticks, after),
                     _ => None,
                 };
-                let (mut level, mut memory) = (0_u32, 0_u64);
-                let leveled = Self::kernel(LEVEL, &mut level);
-                let sized = Self::kernel(MEMORY, &mut memory);
-                let available_memory = (leveled == 0 && sized == 0)
-                    .then(|| memory / PERCENT * u64::from(level));
                 Ok(Self {
-                    available_memory,
+                    available_memory: Self::memory(),
                     cpu_percent,
                     links,
                     networks,
                 })
+            }
+
+            fn memory() -> Option<u64> {
+                let (mut level, mut memory) = (0_u32, 0_u64);
+                let leveled = Self::kernel(LEVEL, &mut level);
+                let sized = Self::kernel(MEMORY, &mut memory);
+                (leveled == 0 && sized == 0)
+                    .then(|| memory / PERCENT * u64::from(level))
             }
 
             /// The name, the received and the transmitted bytes of each link
