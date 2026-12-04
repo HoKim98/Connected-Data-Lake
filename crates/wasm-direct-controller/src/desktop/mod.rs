@@ -866,10 +866,23 @@ impl Desktop {
             Ok((stream, bytes))
         };
         let accepted = {
-            let deadline = time::sleep(video_timeout.unwrap_or(START));
+            let timeout = video_timeout.unwrap_or(START);
+            let deadline = async {
+                #[cfg(windows)]
+                if video_timeout.is_some() {
+                    // An unavailable Windows encoder exits without opening the
+                    // capture socket. Try the next encoder as soon as it exits.
+                    return match process::wait(process, timeout).await {
+                        Ok(_) => ErrorKind::BrokenPipe.into(),
+                        Err(error) => error,
+                    };
+                }
+                time::sleep(timeout).await;
+                ErrorKind::TimedOut.into()
+            };
             match select(pin!(ready), pin!(deadline)).await {
                 Either::Left((result, _)) => result,
-                Either::Right(_) => Err(ErrorKind::TimedOut.into()),
+                Either::Right((error, _)) => Err(error),
             }
         };
         drop(listener);
