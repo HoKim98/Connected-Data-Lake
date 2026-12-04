@@ -115,8 +115,8 @@ use self::consts::{
     AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY,
     CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE,
     DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD,
-    HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, NO_DELAY,
-    PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, RELAY_SENDING, ROUTE,
+    HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK,
+    PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
     SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
     SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW,
     VP8_ENCODE, WAIT, WORKING,
@@ -645,7 +645,6 @@ impl Desktop {
     ) -> Result<u64> {
         let head =
             head(self.display.as_deref(), self.authority.as_deref()).await?;
-        #[cfg(not(windows))]
         let avc = consts::AVC_ENCODERS.iter().map(|encoder| {
             (
                 SOURCE.as_slice(),
@@ -657,26 +656,16 @@ impl Desktop {
             )
         });
         #[cfg(windows)]
-        let avc = consts::WINDOWS_ENCODERS.iter().flat_map(|&(gpu, raw)| {
-            [
-                (
-                    SOURCE.as_slice(),
-                    Codec::Avc,
-                    consts::D3D11_VIDEO,
-                    &[][..],
-                    gpu,
-                    AVC_PARSE,
-                ),
-                (
-                    SOURCE.as_slice(),
-                    Codec::Avc,
-                    RAW_VIDEO,
-                    AVC_INPUT,
-                    raw,
-                    AVC_PARSE,
-                ),
-            ]
-        });
+        let avc = [(
+            SOURCE.as_slice(),
+            Codec::Avc,
+            consts::D3D11_VIDEO,
+            &[][..],
+            consts::D3D11_ENCODE,
+            AVC_PARSE,
+        )]
+        .into_iter()
+        .chain(avc);
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let avc = avc.chain([(
             SOURCE.as_slice(),
@@ -740,21 +729,6 @@ impl Desktop {
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
-            let (output, deadline) = cfg_select! {
-                windows => {
-                    if matches!(
-                        encoder.first().copied(),
-                        Some("nvd3d11h264enc" | "nvh264enc")
-                    ) {
-                        (&[][..], consts::NVENC_DEADLINE)
-                    } else if matches!(codec, Codec::Avc) {
-                        (consts::AVC_OUTPUT, &[][..])
-                    } else {
-                        (&[][..], &[][..])
-                    }
-                }
-                _ => (&[][..], &[][..]),
-            };
             let elements = source
                 .iter()
                 .copied()
@@ -764,10 +738,8 @@ impl Desktop {
                 .chain(input.iter().copied())
                 .chain(encoder.iter().copied())
                 .chain(parser.iter().copied())
-                .chain(output.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                .chain(SINK)
-                .chain(deadline.iter().copied());
+                .chain(SINK);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =
@@ -946,9 +918,8 @@ impl Desktop {
                         }
                     }
                     let arrived = select(next.as_mut(), answer.as_mut());
-                    match select(sent.as_mut(), arrived).await {
-                        Either::Left((Ok(()), _)) => {}
-                        Either::Right((Either::Left((Ok(frame), _)), _)) => {
+                    match select(arrived, sent.as_mut()).await {
+                        Either::Left((Either::Left((Ok(frame), _)), _)) => {
                             next.set(rx.next().fuse());
                             if frame.first() == Some(&SOUND) {
                                 if sounds.len() == SOUNDS {
@@ -959,17 +930,18 @@ impl Desktop {
                                 newest = Some(frame);
                             }
                         }
-                        Either::Right((Either::Left((Err(error), _)), _))
+                        Either::Left((Either::Left((Err(error), _)), _))
                             if *error.kind() == ErrorKind::ConnectionReset =>
                         {
                             break Ok(());
                         }
-                        Either::Right((Either::Left((Err(error), _)), _))
-                        | Either::Left((Err(error), _)) => break Err(error),
-                        Either::Right((Either::Right((text, _)), _)) => {
+                        Either::Left((Either::Left((Err(error), _)), _))
+                        | Either::Right((Err(error), _)) => break Err(error),
+                        Either::Left((Either::Right((text, _)), _)) => {
                             answer.set(said.next().fuse());
                             answers.push_back(text?);
                         }
+                        Either::Right((Ok(()), _)) => {}
                     }
                 }
             };
@@ -994,9 +966,9 @@ impl Desktop {
                 &say,
                 monitor.as_ref(),
             );
-            match select(pin!(pressed), pin!(shown)).await {
-                Either::Left((pressed, _)) => pressed,
-                Either::Right((shown, _)) => shown,
+            match select(pin!(shown), pin!(pressed)).await {
+                Either::Left((shown, _)) => shown,
+                Either::Right((pressed, _)) => pressed,
             }
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -1076,9 +1048,6 @@ impl Desktop {
             Err(error) => return Http::fault(handle, error).await,
         };
         let fd = handle.as_raw_fd();
-        if let Err(error) = keep(fd, &RELAY_SENDING) {
-            return remote.close().await.and(Err(error));
-        }
         let mut socket = match handle.upgrade_ws().await {
             Ok(socket) => socket,
             Err(error) => return remote.close().await.and(Err(error)),
@@ -1121,9 +1090,7 @@ async fn upgrade(
 ) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
-    if let Err(error) =
-        keep(fd, &KEEPALIVE).and_then(|()| keep(fd, &[NO_DELAY]))
-    {
+    if let Err(error) = keep(fd, &KEEPALIVE) {
         return remote.close().await.and(Err(error));
     }
     let mut upgraded = [0; UPGRADED.len()];
@@ -2394,15 +2361,9 @@ async fn read_part(
 fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Vec<u8> {
     let key = match codec {
         Codec::Vp8 => payload[0] & 1 == 0,
-        // h264parse emits one Annex B access unit per frame. Its first
-        // picture slice determines whether subsequent slices are IDR, so
-        // classifying a delta frame need not scan its compressed pixels.
         Codec::Avc => payload
             .windows(4)
-            .filter(|nal| nal[..3] == [0, 0, 1])
-            .map(|nal| nal[3] & 0x1f)
-            .find(|kind| (1..=5).contains(kind))
-            == Some(5),
+            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5),
     };
     let mut frame = Vec::with_capacity(7 + payload.len());
     frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);

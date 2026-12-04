@@ -71,7 +71,7 @@ pub(super) const RAW_VIDEO: &[&str] = &[
     "!",
 ];
 
-/// Keep the latest captured frame on the GPU for the D3D11 encoder.
+/// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
 #[cfg(windows)]
 pub(super) const D3D11_VIDEO: &[&str] = &[
     "!",
@@ -90,64 +90,14 @@ pub(super) const D3D11_VIDEO: &[&str] = &[
 ];
 
 #[cfg(windows)]
-const fn nvenc(element: &str) -> [&str; 7] {
-    [
-        element,
-        "preset=p1",
-        "tune=ultra-low-latency",
-        "zerolatency=true",
-        "bframes=0",
-        // The viewer also resets on decoder backpressure, even without a gap.
-        // Match the other Windows encoders' IDR interval so it recovers quickly.
-        "gop-size=8",
-        "bitrate=12000",
-    ]
-}
-
-#[cfg(windows)]
-const QSV_ENCODE: &[&str] = &[
-    "qsvh264enc",
-    "rate-control=cbr",
-    "b-frames=0",
-    "gop-size=8",
-    "bitrate=12000",
-];
-
-#[cfg(windows)]
-const AMF_ENCODE: &[&str] = &[
-    "amfh264enc",
-    "usage=ultra-low-latency",
-    "rate-control=cbr",
-    "b-frames=0",
-    "gop-size=8",
-    "bitrate=12000",
-];
-
-#[cfg(windows)]
-const MF_ENCODE: &[&str] = &[
-    "mfh264enc",
-    "low-latency=true",
+pub(super) const D3D11_ENCODE: &[&str] = &[
+    "nvd3d11h264enc",
+    "preset=p1",
+    "tune=ultra-low-latency",
+    "zerolatency=true",
     "bframes=0",
     "gop-size=8",
     "bitrate=12000",
-];
-
-#[cfg(windows)]
-pub(super) const WINDOWS_ENCODERS: &[(&[&str], &[&str])] = &[
-    (&nvenc("nvd3d11h264enc"), &nvenc("nvh264enc")),
-    (QSV_ENCODE, QSV_ENCODE),
-    (AMF_ENCODE, AMF_ENCODE),
-    (MF_ENCODE, MF_ENCODE),
-];
-
-/// Bound the queue by access units and preserve their reference chain.
-#[cfg(windows)]
-pub(super) const AVC_OUTPUT: &[&str] = &[
-    "!",
-    "queue",
-    "max-size-buffers=1",
-    "max-size-bytes=0",
-    "max-size-time=0",
 ];
 
 pub(super) const VP8_ENCODE: &[&str] = &[
@@ -176,8 +126,30 @@ pub(super) const AVC_PARSE: &[&str] = &[
     "video/x-h264,stream-format=byte-stream,alignment=au",
 ];
 
-#[cfg(not(windows))]
 pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
+    windows => &[
+        &[
+            "mfh264enc",
+            "low-latency=true",
+            "bframes=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+        &[
+            "nvh264enc",
+            "zerolatency=true",
+            "bframes=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+        &[
+            "qsvh264enc",
+            "rate-control=cbr",
+            "b-frames=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+    ],
     target_os = "macos" => &[&[
         "vtenc_h264_hw",
         "realtime=true",
@@ -356,29 +328,16 @@ pub(super) const NO_DELAY: (i32, i32, i32) = (6, 1, 1);
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
 
-/// Do not add the sink's default 20 ms processing allowance to live NVENC.
-#[cfg(windows)]
-pub(super) const NVENC_DEADLINE: &[&str] = &["processing-deadline=0"];
-
 /// The prefix of the port argument of the sink of a capture pipeline.
 pub(super) const SINK_PORT: &str = "port=";
 
 // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
 // 반응하고"
-/// The nominal byte budget for one video frame at 12 Mbit/s and 60 fps.
-const FRAME_BYTES: i32 = 12_000_000 / 8 / 60;
-
 /// Send each WebSocket message immediately and limit the viewer's send
 /// buffer so that the newest picture can replace one waiting to be sent.
 pub(super) const SENDING: [(i32, i32, i32); 2] = cfg_select! {
     target_os = "linux" => [(1, 7, 262_144), NO_DELAY],
     _ => [(0xFFFF, 0x1001, 262_144), NO_DELAY],
-};
-
-/// Limit the WebSocket send buffer at the forwarding controller as well.
-pub(super) const RELAY_SENDING: [(i32, i32, i32); 2] = cfg_select! {
-    target_os = "linux" => [(1, 7, FRAME_BYTES), NO_DELAY],
-    _ => [(0xFFFF, 0x1001, FRAME_BYTES), NO_DELAY],
 };
 
 /// The time a capture pipeline takes at most to connect to its listener: the
