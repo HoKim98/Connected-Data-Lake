@@ -872,7 +872,9 @@ impl Desktop {
                 if video_timeout.is_some() {
                     // An unavailable Windows encoder exits without opening the
                     // capture socket. Try the next encoder as soon as it exits.
-                    return match process::wait(process, timeout).await {
+                    let timeout_ms =
+                        u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+                    return match process::wait(process, timeout_ms).await {
                         Ok(_) => ErrorKind::BrokenPipe.into(),
                         Err(error) => error,
                     };
