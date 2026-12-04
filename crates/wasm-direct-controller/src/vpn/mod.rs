@@ -56,6 +56,10 @@ use self::consts::{
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
 
+#[cfg(windows)]
+#[path = "os/windows.rs"]
+mod windows_socket;
+
 cfg_select! {
     target_os = "linux" => {
         use wasm_direct_tun::tun::Tun;
@@ -177,6 +181,8 @@ pub struct Handover {
     device: Option<RawFd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     endpoint: Option<RawFd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    port: Option<u16>,
     #[serde(default)]
     kept: bool,
     pairs: Vec<Handed>,
@@ -607,7 +613,12 @@ impl Vpn {
         }
         let opened = async {
             let (endpoint, port) = if handed {
-                Self::rebind().await?
+                let port = handover
+                    .as_ref()
+                    .and_then(|state| state.port)
+                    .filter(|port| *port != 0)
+                    .unwrap_or(PORT);
+                Self::rebind(port).await?
             } else {
                 Self::bind().await?
             };
@@ -668,40 +679,65 @@ impl Vpn {
     /// holds `PORT`, and while both stand held binds again after `BUSY`, at
     /// most `BUSY_BINDS` times, so a controller that starts beside another
     /// successor of the same controller takes the port the first of them
-    /// frees at its handover; answers the endpoint and its port.
+    /// frees at its handover. If Windows excludes a preferred port and
+    /// neither is available, use a port assigned by the OS.
     async fn bind() -> Result<(OwnedFd, u16)> {
         let mut binds = u32::MIN;
         loop {
+            let mut reserved = false;
             for port in [PORT, SPARE] {
                 let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
                 match socket::bind_udp(any).await {
                     Ok(endpoint) => return Ok((endpoint, port)),
+                    Err(error) if Self::reserved_port(error.kind()) => {
+                        reserved = true;
+                    }
                     Err(error) if *error.kind() != ErrorKind::AddrInUse => {
                         return Err(error);
                     }
-                    Err(error) if port == SPARE && binds >= BUSY_BINDS => {
+                    Err(error)
+                        if port == SPARE
+                            && !reserved
+                            && binds >= BUSY_BINDS =>
+                    {
                         return Err(error);
                     }
                     Err(_) => {}
                 }
+            }
+            #[cfg(windows)]
+            if reserved {
+                let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+                let socket = socket::bind_udp(any).await?;
+                return match windows_socket::port(socket.as_raw_fd()) {
+                    Ok(port) => Ok((socket, port)),
+                    Err(error) => socket.close().await.and(Err(error)),
+                };
             }
             binds += 1;
             time::sleep(BUSY).await?;
         }
     }
 
+    /// Winsock returns WSAEACCES when the OS excludes a UDP port.
+    fn reserved_port(error: &ErrorKind) -> bool {
+        cfg!(windows) && *error == ErrorKind::PermissionDenied
+    }
+
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
     // 하는 것을 포함한다."
-    /// Binds the endpoint at `PORT` for a handover, again after `BUSY` while
-    /// the controller before this one still holds it, at most `BUSY_BINDS`
-    /// times, since its peers send to that port; a controller of an earlier
-    /// release frees it at its end alone.
-    async fn rebind() -> Result<(OwnedFd, u16)> {
-        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT));
+    /// Reopens the port advertised to peers before handover, waiting while
+    /// the previous controller holds it. If Windows now excludes that port,
+    /// select a new one for the next rendezvous.
+    async fn rebind(port: u16) -> Result<(OwnedFd, u16)> {
+        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
         let mut binds = u32::MIN;
         loop {
             match socket::bind_udp(any).await {
-                Ok(endpoint) => return Ok((endpoint, PORT)),
+                Ok(endpoint) => return Ok((endpoint, port)),
+                Err(error) if Self::reserved_port(error.kind()) => {
+                    return Self::bind().await;
+                }
                 Err(error)
                     if *error.kind() != ErrorKind::AddrInUse
                         || binds >= BUSY_BINDS =>
@@ -911,6 +947,7 @@ impl Vpn {
             accounts,
             address,
             endpoint,
+            port,
             queue,
             tun,
             ..
@@ -966,6 +1003,7 @@ impl Vpn {
                         let handover = Handover {
                             device,
                             endpoint: None,
+                            port: (port != PORT).then_some(port),
                             kept,
                             pairs,
                         };
@@ -2245,7 +2283,7 @@ mod cases {
     use crate::{http::Http, identity::Identity, relay::Relay};
 
     use super::{
-        Pair, Peer, Vpn,
+        Handover, Pair, Peer, Vpn,
         consts::{
             FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PREFIX, PUNCH,
             REACHED, REMOTE, ROUTE,
@@ -2298,6 +2336,24 @@ mod cases {
     /// The bytes of an IPv4 header without options (RFC 791) and of a UDP
     /// header (RFC 768).
     const HEADERS: [usize; 2] = [20, 8];
+
+    #[test]
+    fn handover_preserves_the_advertised_port() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let old = br#"{"kept":false,"pairs":[]}"#;
+            let mut handover: Handover =
+                old.as_slice().parse_json_bytes().await.unwrap();
+            assert_eq!(handover.port, None);
+            handover.port = Some(50_745);
+            let bytes = handover.to_json_bytes().await.unwrap();
+            let restored: Handover = bytes.parse_json_bytes().await.unwrap();
+            assert_eq!(restored.port, handover.port);
+        });
+    }
 
     /// The IPv4 datagram of UDP from `from` to `to` carrying `payload`, its
     /// header checksum computed (RFC 791 clause 3.1) and its UDP checksum
