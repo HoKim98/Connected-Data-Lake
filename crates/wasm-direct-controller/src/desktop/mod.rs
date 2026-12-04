@@ -111,11 +111,11 @@ use wasm_direct_http::{HttpHandle, HttpResponse, WebSocketFrame};
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, AVC_ENCODERS, AVC_INPUT, AVC_PARSE,
-    BACKLOG, BINARY, CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING,
-    CONTENT_TYPE, DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES,
-    HANDSHAKE, HEAD, HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH,
-    LOOPBACK, NO_DELAY, PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
+    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY,
+    CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE,
+    DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD,
+    HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, NO_DELAY,
+    PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, RELAY_SENDING, ROUTE,
     SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
     SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW,
     VP8_ENCODE, WAIT, WORKING,
@@ -659,7 +659,8 @@ impl Desktop {
     ) -> Result<u64> {
         let head =
             head(self.display.as_deref(), self.authority.as_deref()).await?;
-        let avc = AVC_ENCODERS.iter().map(|encoder| {
+        #[cfg(not(windows))]
+        let avc = consts::AVC_ENCODERS.iter().map(|encoder| {
             (
                 SOURCE.as_slice(),
                 Codec::Avc,
@@ -668,6 +669,27 @@ impl Desktop {
                 *encoder,
                 AVC_PARSE,
             )
+        });
+        #[cfg(windows)]
+        let avc = consts::WINDOWS_ENCODERS.iter().flat_map(|&(gpu, raw)| {
+            [
+                (
+                    SOURCE.as_slice(),
+                    Codec::Avc,
+                    consts::D3D11_VIDEO,
+                    &[][..],
+                    gpu,
+                    AVC_PARSE,
+                ),
+                (
+                    SOURCE.as_slice(),
+                    Codec::Avc,
+                    RAW_VIDEO,
+                    AVC_INPUT,
+                    raw,
+                    AVC_PARSE,
+                ),
+            ]
         });
         #[cfg(any(target_os = "linux", windows))]
         let avc = avc.chain([(
@@ -679,24 +701,14 @@ impl Desktop {
             AVC_PARSE,
         )]);
         #[cfg(windows)]
-        let avc = avc.chain([
-            (
-                consts::WGC_SOURCE,
-                Codec::Avc,
-                consts::X264_VIDEO,
-                &[][..],
-                consts::X264_ENCODE,
-                AVC_PARSE,
-            ),
-            (
-                SOURCE.as_slice(),
-                Codec::Avc,
-                RAW_VIDEO,
-                AVC_INPUT,
-                consts::MF_ENCODE,
-                AVC_PARSE,
-            ),
-        ]);
+        let avc = avc.chain([(
+            consts::WGC_SOURCE,
+            Codec::Avc,
+            consts::X264_VIDEO,
+            &[][..],
+            consts::X264_ENCODE,
+            AVC_PARSE,
+        )]);
         let codecs = avc.chain([(
             SOURCE.as_slice(),
             Codec::Vp8,
@@ -706,27 +718,14 @@ impl Desktop {
             &[][..],
         )]);
         #[cfg(windows)]
-        let codecs = consts::D3D11_ENCODERS
-            .iter()
-            .map(|encoder| {
-                (
-                    SOURCE.as_slice(),
-                    Codec::Avc,
-                    consts::D3D11_VIDEO,
-                    &[][..],
-                    *encoder,
-                    AVC_PARSE,
-                )
-            })
-            .chain(codecs)
-            .chain([(
-                consts::WGC_SOURCE,
-                Codec::Vp8,
-                RAW_VIDEO,
-                &[][..],
-                VP8_ENCODE,
-                &[][..],
-            )]);
+        let codecs = codecs.chain([(
+            consts::WGC_SOURCE,
+            Codec::Vp8,
+            RAW_VIDEO,
+            &[][..],
+            VP8_ENCODE,
+            &[][..],
+        )]);
         let source_options = monitor.map(Monitor::source).unwrap_or_default();
         let resolution = monitor.and_then(Monitor::resolution);
         let mut result = Err(ErrorKind::Unsupported.into());
@@ -748,6 +747,16 @@ impl Desktop {
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
+            let output = cfg_select! {
+                windows => {
+                    if codec == Codec::Avc {
+                        consts::AVC_OUTPUT
+                    } else {
+                        &[]
+                    }
+                }
+                _ => &[],
+            };
             let elements = source
                 .iter()
                 .copied()
@@ -757,6 +766,7 @@ impl Desktop {
                 .chain(input.iter().copied())
                 .chain(encoder.iter().copied())
                 .chain(parser.iter().copied())
+                .chain(output.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
                 .chain(SINK);
             let mut sequence = 0_u32;
@@ -895,7 +905,11 @@ impl Desktop {
         let fd = handle.as_raw_fd();
         keep(fd, &SENDING)?;
         let mut socket = handle.upgrade_ws().await?;
-        let Pipe2 { rx, tx } = pipe::pipe2(FRAMES).await?;
+        let capacity = cfg_select! {
+            windows => consts::WINDOWS_FRAMES,
+            _ => FRAMES,
+        };
+        let Pipe2 { rx, tx } = pipe::pipe2(capacity).await?;
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
         queue
@@ -1063,7 +1077,7 @@ impl Desktop {
             Err(error) => return Http::fault(handle, error).await,
         };
         let fd = handle.as_raw_fd();
-        if let Err(error) = keep(fd, &[NO_DELAY]) {
+        if let Err(error) = keep(fd, &RELAY_SENDING) {
             return remote.close().await.and(Err(error));
         }
         let mut socket = match handle.upgrade_ws().await {

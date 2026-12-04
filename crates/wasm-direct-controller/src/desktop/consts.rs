@@ -89,19 +89,21 @@ pub(super) const D3D11_VIDEO: &[&str] = &[
 ];
 
 #[cfg(windows)]
-const D3D11_NVENC: &[&str] = &[
-    "nvd3d11h264enc",
-    "preset=p1",
-    "tune=ultra-low-latency",
-    "rc-mode=cbr",
-    "rc-lookahead=0",
-    "vbv-buffer-size=400",
-    "zerolatency=true",
-    "bframes=0",
-    // A viewer joining or recovering from a gap still needs a periodic IDR.
-    "gop-size=30",
-    "bitrate=12000",
-];
+const fn nvenc(element: &str) -> [&str; 10] {
+    [
+        element,
+        "preset=p1",
+        "tune=ultra-low-latency",
+        "rc-mode=cbr",
+        "rc-lookahead=0",
+        "vbv-buffer-size=200",
+        "zerolatency=true",
+        "bframes=0",
+        // Give a new viewer or a decoder recovering from a gap a periodic IDR.
+        "gop-size=60",
+        "bitrate=12000",
+    ]
+}
 
 #[cfg(windows)]
 const QSV_ENCODE: &[&str] = &[
@@ -123,7 +125,7 @@ const AMF_ENCODE: &[&str] = &[
 ];
 
 #[cfg(windows)]
-pub(super) const MF_ENCODE: &[&str] = &[
+const MF_ENCODE: &[&str] = &[
     "mfh264enc",
     "low-latency=true",
     "bframes=0",
@@ -132,8 +134,22 @@ pub(super) const MF_ENCODE: &[&str] = &[
 ];
 
 #[cfg(windows)]
-pub(super) const D3D11_ENCODERS: &[&[&str]] =
-    &[D3D11_NVENC, QSV_ENCODE, AMF_ENCODE, MF_ENCODE];
+pub(super) const WINDOWS_ENCODERS: &[(&[&str], &[&str])] = &[
+    (&nvenc("nvd3d11h264enc"), &nvenc("nvh264enc")),
+    (QSV_ENCODE, QSV_ENCODE),
+    (AMF_ENCODE, AMF_ENCODE),
+    (MF_ENCODE, MF_ENCODE),
+];
+
+/// Bound the queue by access units and preserve their reference chain.
+#[cfg(windows)]
+pub(super) const AVC_OUTPUT: &[&str] = &[
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+];
 
 pub(super) const VP8_ENCODE: &[&str] = &[
     "video/x-raw,format=I420",
@@ -161,21 +177,8 @@ pub(super) const AVC_PARSE: &[&str] = &[
     "video/x-h264,stream-format=byte-stream,alignment=au",
 ];
 
+#[cfg(not(windows))]
 pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
-    windows => &[
-        &[
-            "nvh264enc",
-            "preset=p1",
-            "tune=ultra-low-latency",
-            "rc-mode=cbr",
-            "rc-lookahead=0",
-            "zerolatency=true",
-            "bframes=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
-        QSV_ENCODE,
-    ],
     target_os = "macos" => &[&[
         "vtenc_h264_hw",
         "realtime=true",
@@ -212,7 +215,10 @@ pub(super) const X264_VIDEO: &[&str] = &[
     "video/x-raw,framerate=60/1",
     "!",
     "videoconvert",
-    cfg_select! { target_os = "linux" => "n-threads=3", _ => "n-threads=2" },
+    cfg_select! {
+        target_os = "linux" => "n-threads=3",
+        _ => "n-threads=2",
+    },
     "!",
 ];
 
@@ -232,7 +238,10 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "tune=zerolatency",
     "speed-preset=ultrafast",
     "sliced-threads=true",
-    cfg_select! { target_os = "linux" => "threads=1", _ => "threads=2" },
+    cfg_select! {
+        target_os = "linux" => "threads=1",
+        _ => "threads=2",
+    },
     "vbv-buf-capacity=33",
     "bframes=0",
     "key-int-max=8",
@@ -247,6 +256,9 @@ pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_DESKTOP";
 
 /// The frames a viewer holds in its pipe at most.
 pub(super) const FRAMES: i32 = 4;
+
+#[cfg(windows)]
+pub(super) const WINDOWS_FRAMES: i32 = 1;
 
 /// The opening handshake of the remote desktop of another machine: the
 /// sample key of RFC 6455 clause 1.3, as `HANDSHAKE` of the link of
@@ -353,15 +365,21 @@ pub(super) const SINK_PORT: &str = "port=";
 
 // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
 // 반응하고"
+/// The nominal byte budget for one video frame at 12 Mbit/s and 60 fps.
+const FRAME_BYTES: i32 = 12_000_000 / 8 / 60;
+
 /// Send each WebSocket message immediately and limit the viewer's send
-/// buffer (`SO_SNDBUF`, 256 KiB, a few pictures): a send pends once the
-/// network falls behind, so the newest picture takes the place of the unsent
-/// one, where the 4 MiB wasm-direct-core gives each socket held pictures of
-/// seconds before (DataPond-VM at release 522: 20 pictures each second
-/// through the network of the account, its round trip 0.3-1.5 s).
+/// buffer so that the newest picture can replace one waiting to be sent.
 pub(super) const SENDING: [(i32, i32, i32); 2] = cfg_select! {
     target_os = "linux" => [(1, 7, 262_144), NO_DELAY],
+    windows => [(0xFFFF, 0x1001, FRAME_BYTES), NO_DELAY],
     _ => [(0xFFFF, 0x1001, 262_144), NO_DELAY],
+};
+
+/// Limit the WebSocket send buffer at the forwarding controller as well.
+pub(super) const RELAY_SENDING: [(i32, i32, i32); 2] = cfg_select! {
+    target_os = "linux" => [(1, 7, FRAME_BYTES), NO_DELAY],
+    _ => [(0xFFFF, 0x1001, FRAME_BYTES), NO_DELAY],
 };
 
 /// The time a capture pipeline takes at most to connect to its listener: the
@@ -631,9 +649,13 @@ cfg_select! {
         pub(super) const SOURCE: [&str; 2] =
             ["d3d11screencapturesrc", "show-cursor=true"];
 
-        /// Windows Graphics Capture also works on displays without DXGI duplication.
-        pub(super) const WGC_SOURCE: &[&str] =
-            &["d3d11screencapturesrc", "capture-api=wgc", "show-cursor=true"];
+        /// Windows Graphics Capture also works on displays without DXGI
+        /// duplication.
+        pub(super) const WGC_SOURCE: &[&str] = &[
+            "d3d11screencapturesrc",
+            "capture-api=wgc",
+            "show-cursor=true",
+        ];
     }
 }
 
