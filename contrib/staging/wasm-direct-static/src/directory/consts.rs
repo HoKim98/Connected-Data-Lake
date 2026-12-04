@@ -1,5 +1,16 @@
 //! The names of the answers of a static directory.
 
+pub(super) const ACCEPT_ENCODING: &str = "accept-encoding";
+pub(super) const CONTENT_ENCODING: &str = "content-encoding";
+pub(super) const DEFLATE: &str = "deflate";
+pub(super) const VARY: &str = "vary";
+pub(super) const COMPRESSIBLE_TYPES: [&str; 3] =
+    ["text/css;", "text/html;", "text/javascript;"];
+
+/// Bound the memory and compression work per request.
+pub(super) const COMPRESSIBLE: core::ops::RangeInclusive<u64> =
+    1_024..=1_048_576;
+
 /// The bytes of one answer buffer of wasm-direct-http (its `CHUNK_SIZE`,
 /// consts.rs:8): a file of up to this size answers through the buffered
 /// answer, and a larger one splices, more than one TCP segment of the widest

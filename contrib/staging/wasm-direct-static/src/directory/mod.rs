@@ -3,6 +3,7 @@
 
 mod consts;
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use wasm_direct_core::{
     fs::{File, FileOptions},
     path::PathBuf,
@@ -12,7 +13,11 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::media_type::MediaType;
 
-use self::consts::{BUFFER, CONTENT_TYPE, DOT_SEGMENTS, NUL, SEPARATORS};
+use self::consts::{
+    ACCEPT_ENCODING, BUFFER, COMPRESSIBLE, COMPRESSIBLE_TYPES,
+    CONTENT_ENCODING, CONTENT_TYPE, DEFLATE, DOT_SEGMENTS, NUL, SEPARATORS,
+    VARY,
+};
 
 // 교시: "Web 배포 시 static 및 public 에 해당하는 리소스는 별도의 빈 SCRATCH
 // 컨테이너 이미지에 단순 ADD/COPY 로 모두 담아 Pod 에서 image volume 형태로
@@ -50,6 +55,24 @@ impl Directory {
         handle: HttpHandle,
         path: &str,
     ) -> Result<HttpResponse> {
+        self.send_file(handle, path, false).await
+    }
+
+    /// Negotiates deflate for bounded HTML, JavaScript and CSS assets.
+    pub async fn send_asset(
+        &self,
+        handle: HttpHandle,
+        path: &str,
+    ) -> Result<HttpResponse> {
+        self.send_file(handle, path, true).await
+    }
+
+    async fn send_file(
+        &self,
+        handle: HttpHandle,
+        path: &str,
+        asset: bool,
+    ) -> Result<HttpResponse> {
         let inside = !path.contains(NUL)
             && path
                 .split(SEPARATORS)
@@ -61,12 +84,30 @@ impl Directory {
         } else {
             None
         };
+        let kind = MediaType::of(path);
+        let vary = asset
+            && COMPRESSIBLE_TYPES
+                .iter()
+                .any(|prefix| kind.starts_with(prefix))
+            && file.as_ref().is_some_and(|file| {
+                file.metadata.is_file()
+                    && COMPRESSIBLE.contains(&file.metadata.size)
+            });
+        let compress = vary
+            && handle
+                .get_header_first(ACCEPT_ENCODING)
+                .is_some_and(accepts_deflate);
         match file {
             Some(file)
-                if file.metadata.is_file() && file.metadata.size > BUFFER =>
+                if !compress
+                    && file.metadata.is_file()
+                    && file.metadata.size > BUFFER =>
             {
                 let mut response = handle.ok().await?;
-                response.append_header(CONTENT_TYPE, &MediaType::of(path));
+                response.append_header(CONTENT_TYPE, &kind);
+                if vary {
+                    response.append_header(VARY, ACCEPT_ENCODING);
+                }
                 response.set_content_length(file.metadata.size);
                 response.copy_from_file(file).await
             }
@@ -81,10 +122,20 @@ impl Directory {
                     );
                 }
                 match bytes {
-                    Some(Ok(bytes)) => {
+                    Some(Ok(mut bytes)) => {
                         let mut response = handle.ok().await?;
-                        let kind = MediaType::of(path);
                         response.append_header(CONTENT_TYPE, &kind);
+                        if vary {
+                            response.append_header(VARY, ACCEPT_ENCODING);
+                        }
+                        if compress {
+                            let encoded = compress_to_vec_zlib(&bytes, 1);
+                            if encoded.len() < bytes.len() {
+                                response
+                                    .append_header(CONTENT_ENCODING, DEFLATE);
+                                bytes = encoded;
+                            }
+                        }
                         response.body(bytes).await
                     }
                     Some(Err(error)) => Ok(handle.handle_error(error).await),
@@ -94,6 +145,26 @@ impl Directory {
             None => handle.not_found().await?.send().await,
         }
     }
+}
+
+fn accepts_deflate(header: &str) -> bool {
+    header.split(',').any(|item| {
+        let mut parts = item.split(';');
+        parts
+            .next()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(DEFLATE))
+            && parts.all(|parameter| {
+                parameter
+                    .trim()
+                    .split_once('=')
+                    .is_some_and(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("q")
+                            && value.trim().parse::<f32>().is_ok_and(
+                                |quality| quality > 0.0 && quality <= 1.0,
+                            )
+                    })
+            })
+    })
 }
 
 #[cfg(test)]
@@ -114,7 +185,19 @@ mod cases {
         StaticHttpRouter,
     };
 
-    use super::Directory;
+    use super::{Directory, accepts_deflate};
+
+    #[test]
+    fn negotiates_explicit_deflate() {
+        for header in ["gzip, deflate, br", " DEFLaTE ; Q = 0.5 "] {
+            assert!(accepts_deflate(header));
+        }
+        for header in
+            ["", "gzip, br", "deflate;q=0", "deflate;q=2", "deflate;q=x"]
+        {
+            assert!(!accepts_deflate(header));
+        }
+    }
 
     /// The status, the media type and the body of each answer.
     type Answers = Vec<(u16, Option<String>, Vec<u8>)>;

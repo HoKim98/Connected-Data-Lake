@@ -89,7 +89,13 @@ impl Site {
             },
             path => String::from(path),
         };
-        self.directory.send(handle, &path).await
+        if path.starts_with("/assets/")
+            || (!self.views.is_empty() && path == self.index)
+        {
+            self.directory.send_asset(handle, &path).await
+        } else {
+            self.directory.send(handle, &path).await
+        }
     }
 
     // 교시: "로컬 컨트롤러가 없으면 설치하라는 안내를 하게 하라. 브라우저에선
@@ -134,8 +140,8 @@ mod cases {
         path::PathBuf, result::Result,
     };
     use wasm_direct_http::{
-        HttpClient, HttpHandle, HttpResponse, HttpRoutePattern, HttpServer,
-        StaticHttpRouter,
+        HeaderMap, HttpClient, HttpHandle, HttpResponse, HttpRoutePattern,
+        HttpServer, StaticHttpRouter,
     };
 
     use super::Site;
@@ -161,14 +167,25 @@ mod cases {
         ),
     ];
 
+    const SCRIPT_ASSET: &str = "/assets/app.js";
+    const DOCUMENT_ASSET: &str = "/assets/index.html";
+    const STYLESHEET_ASSET: &str = "/assets/style.css";
+
+    struct Asset {
+        status: u16,
+        kind: String,
+        vary: String,
+        encoding: String,
+        body: Vec<u8>,
+    }
+
     /// Answers each request with the site of the console deployment, or with
     /// the site of the release deployment under the query `releases`.
     async fn answer(handle: HttpHandle) -> Result<HttpResponse> {
-        let (document, installation) = if handle.query_str() == Some("releases")
-        {
-            (String::new(), String::from("/src/lib.rs"))
-        } else {
-            (String::from("/Cargo.toml"), String::new())
+        let (document, installation) = match handle.query_str() {
+            Some("releases") => (String::new(), String::from("/src/lib.rs")),
+            Some("console") => (String::from(DOCUMENT_ASSET), String::new()),
+            _ => (String::from("/Cargo.toml"), String::new()),
         };
         let assets = Assets {
             document,
@@ -182,7 +199,9 @@ mod cases {
     }
 
     /// Requests each path of `PATHS` over one connection to `address`.
-    async fn fetch(address: SocketAddr) -> Result<Vec<(u16, Vec<u8>)>> {
+    async fn fetch(
+        address: SocketAddr,
+    ) -> Result<(Vec<(u16, Vec<u8>)>, Vec<Asset>)> {
         let mut client = HttpClient::connect(address).await?;
         let mut answers = Vec::new();
         for path in PATHS {
@@ -190,8 +209,30 @@ mod cases {
             let status = response.status();
             answers.push((status, response.body().await?));
         }
+        let mut assets = Vec::new();
+        for path in ["/?console", SCRIPT_ASSET, STYLESHEET_ASSET] {
+            for accept in ["gzip, deflate, br", "gzip, deflate;q=0"] {
+                let mut request = client.get(path);
+                request.header("accept-encoding", accept)?;
+                let response = request.send().await?.response().await?;
+                let headers = response.headers();
+                assets.push(Asset {
+                    status: response.status(),
+                    kind: String::from(
+                        headers.get_str("content-type").unwrap_or_default(),
+                    ),
+                    vary: String::from(
+                        headers.get_str("vary").unwrap_or_default(),
+                    ),
+                    encoding: String::from(
+                        headers.get_str("content-encoding").unwrap_or_default(),
+                    ),
+                    body: response.body().await?,
+                });
+            }
+        }
         client.close().await?;
-        Ok(answers)
+        Ok((answers, assets))
     }
 
     #[test]
@@ -215,7 +256,7 @@ mod cases {
             };
             let (server, answers) = join(server, fetch(address)).await;
             server.unwrap();
-            let answers = answers.unwrap();
+            let (answers, assets) = answers.unwrap();
             let manifest = manifest.unwrap();
             let token = PATHS[4].trim_start_matches("/?join=");
             let script = SCRIPT.replace(TOKEN, token);
@@ -228,6 +269,24 @@ mod cases {
                 (200, manifest),
             ];
             assert_eq!(answers, expected);
+            for (pair, (path, kind)) in assets.chunks_exact(2).zip([
+                (DOCUMENT_ASSET, "text/html; charset=utf-8"),
+                (SCRIPT_ASSET, "text/javascript; charset=utf-8"),
+                (STYLESHEET_ASSET, "text/css; charset=utf-8"),
+            ]) {
+                for asset in pair {
+                    assert_eq!(asset.status, 200);
+                    assert_eq!(asset.kind, kind);
+                    assert_eq!(asset.vary, "accept-encoding");
+                }
+                let compressed = &pair[0];
+                let original = &pair[1];
+                assert_eq!(compressed.encoding, "deflate");
+                assert!(compressed.body.len() < original.body.len() / 2);
+                assert!(original.encoding.is_empty());
+                let file = root.join(path.trim_start_matches('/'));
+                assert_eq!(original.body, fs::read(&file).await.unwrap());
+            }
         });
     }
 }
