@@ -29,7 +29,7 @@ use wasm_direct_core::{
     fs::{self, File, FileOptions, FileType},
     futures::{
         TryStreamExt,
-        future::{Either, select},
+        future::{Either, join, select},
     },
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
@@ -102,7 +102,7 @@ struct Session {
     uid: u32,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Row {
     arch: String,
@@ -474,8 +474,7 @@ impl Update {
         let version = version.unwrap_or(ROLLING);
         let like = like.into_iter().flat_map(str::split_ascii_whitespace);
         let mut names = id.into_iter().chain(like);
-        let resolver = Resolver::open().await?;
-        let trust = Trust::open().await?;
+        let (resolver, trust) = Self::network().await?;
         let response =
             Self::follow(&resolver, &trust, HOST, INSTALLERS).await?;
         if response.status != OK {
@@ -647,19 +646,29 @@ impl Update {
                 // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
                 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
                 // 연결이 끊기지 않게 하는 것을 포함한다."
-                let ended = pin!(time::sleep(END));
-                match select(ended, stopped.as_mut()).await {
-                    Either::Left((ended, _)) => {
-                        ended?;
-                        if let Err(error) = self.close().await {
-                            let line = format!(
-                                "failed to end the controllers apart from \
-                                 this one: {error}"
-                            );
-                            let _ = self.log.send(line).await;
+                let needs_grace = cfg_select! {
+                    target_os = "linux" => !Self::parents()
+                        .await
+                        .is_ok_and(|parents| parents.is_empty()),
+                    _ => true,
+                };
+                if needs_grace {
+                    let ended = pin!(time::sleep(END));
+                    match select(ended, stopped.as_mut()).await {
+                        Either::Left((ended, _)) => {
+                            ended?;
+                            if let Err(error) = self.close().await {
+                                let line = format!(
+                                    "failed to end the controllers apart from \
+                                     this one: {error}"
+                                );
+                                let _ = self.log.send(line).await;
+                            }
+                        }
+                        Either::Right((stopped, _)) => {
+                            return stopped.map(drop);
                         }
                     }
-                    Either::Right((stopped, _)) => return stopped.map(drop),
                 }
             }
             _ => {}
@@ -887,7 +896,31 @@ impl Update {
     /// run past `NOTIFIED` ends it first.
     #[cfg(target_os = "linux")]
     async fn close(&self) -> Result<()> {
-        let (mut ancestor, mut parents) = (String::from(PROCESS), vec![KILLED]);
+        let held = Self::parents().await?;
+        if held.is_empty() {
+            return Ok(());
+        }
+        let mut parents = vec![KILLED];
+        parents.extend(held.iter().map(String::as_str));
+        let (line, directory) = (parents, &self.directory);
+        let id = process::spawn(KILL, &line, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, NOTIFIED).await;
+        if waited.is_err() {
+            process::terminate(id).await?;
+        }
+        process::release(id).await?;
+        if waited? != 0 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+
+    /// Finds the controller ancestor processes to which the grace period
+    /// applies.
+    #[cfg(target_os = "linux")]
+    async fn parents() -> Result<Vec<String>> {
+        let mut ancestor = String::from(PROCESS);
         let mut held = Vec::new();
         loop {
             let path = PathBuf::try_from(&*format!("{ancestor}/{STAT}"))?;
@@ -918,22 +951,7 @@ impl Update {
             }
             held.push(String::from(parent));
         }
-        if held.is_empty() {
-            return Ok(());
-        }
-        parents.extend(held.iter().map(String::as_str));
-        let (line, directory) = (parents, &self.directory);
-        let id = process::spawn(KILL, &line, directory, CLOSED, CLOSED);
-        let id = id.await?;
-        let waited = process::wait(id, NOTIFIED).await;
-        if waited.is_err() {
-            process::terminate(id).await?;
-        }
-        process::release(id).await?;
-        if waited? != 0 {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        Ok(())
+        Ok(held)
     }
 
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
@@ -1014,8 +1032,8 @@ impl Update {
             );
             let _ = self.log.send(line).await;
         }
-        let resolver = Resolver::open().await?;
-        let trust = Trust::open().await?;
+        let (resolver, trust) = Self::network().await?;
+        let rows = Self::manifest(&resolver, &trust).await?;
         cfg_select! {
             all(feature = "engine", target_os = "windows") => {
                 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
@@ -1027,32 +1045,29 @@ impl Update {
                 // takes the handover of this engine there.
                 let path = Self::module_path(core::ptr::null_mut())?;
                 let resident = Self::hex(&fs::read(&path).await?).await;
-                let moved =
-                    Self::follower(&resolver, &trust, &resident, RESIDENT);
-                if moved.await?.is_some() {
-                    let whole = Self::follower(&resolver, &trust, "", WHOLE);
-                    let Some(row) = whole.await? else {
+                if Self::row(&rows, &resident, RESIDENT).is_some() {
+                    let Some(row) = Self::row(&rows, "", WHOLE).cloned() else {
                         return Ok(None);
                     };
-                    return self.roll(&resolver, &trust, row, WHOLE, successor).await;
+                    return self
+                        .roll(&resolver, &trust, row, WHOLE, successor)
+                        .await;
                 }
-                let Some(row) = Self::follower(&resolver, &trust, own, KIND).await?
-                else {
+                let Some(row) = Self::row(&rows, own, KIND) else {
                     return Ok(None);
                 };
                 if row.sha256 == successor.1 {
                     return Ok(None);
                 }
                 let name = format!("{KIND}-{}{LIBRARY}", row.sha256);
-                let path = self.download(&resolver, &trust, &row, &name);
+                let path = self.download(&resolver, &trust, row, &name);
                 let path = path.await?;
                 Resident::start(path.clone())?;
-                successor.1 = row.sha256;
+                successor.1.clone_from(&row.sha256);
                 Ok(Some(path))
             }
             _ => {
-                let Some(row) = Self::follower(&resolver, &trust, own, KIND).await?
-                else {
+                let Some(row) = Self::row(&rows, own, KIND).cloned() else {
                     return Ok(None);
                 };
                 self.roll(&resolver, &trust, row, KIND, successor).await
@@ -1357,11 +1372,12 @@ impl Update {
     /// otherwise or a fault makes the wait the whole `period`, so a front
     /// without the request costs zero wake beyond the period.
     async fn watch(period: Duration) -> Result<()> {
-        let resolver = Resolver::open().await?;
-        let trust = Trust::open().await?;
-        let decoder = ResponseDecoder::new();
-        let held = Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await;
-        match held {
+        let held = async {
+            let (resolver, trust) = Self::network().await?;
+            let decoder = ResponseDecoder::new();
+            Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await
+        };
+        match held.await {
             Ok(response)
                 if response.status == OK || response.status == NO_CONTENT =>
             {
@@ -1371,25 +1387,41 @@ impl Update {
         }
     }
 
+    async fn network() -> Result<(Resolver, Trust)> {
+        let (resolver, trust) = join(Resolver::open(), Trust::open()).await;
+        Ok((resolver?, trust?))
+    }
+
     /// Reads the manifest of the releases at `get.mobilex.kr` over one TLS
     /// connection and answers the row of the kind `kind` for the platform and
     /// the architecture of the machine whose SHA-256 differs from `own`, or
     /// `None` when that row names `own` or stands absent.
+    #[cfg(test)]
     async fn follower(
         resolver: &Resolver,
         trust: &Trust,
         own: &str,
         kind: &str,
     ) -> Result<Option<Row>> {
+        let rows = Self::manifest(resolver, trust).await?;
+        Ok(Self::row(&rows, own, kind).cloned())
+    }
+
+    async fn manifest(resolver: &Resolver, trust: &Trust) -> Result<Vec<Row>> {
         let decoder = ResponseDecoder::new();
-        let response = Self::fetch(resolver, trust, HOST, MANIFEST, decoder);
-        let response = response.await?;
-        let rows: Vec<Row> = response.body.parse_json_bytes().await?;
-        let mut rows = rows.into_iter();
-        let row = rows.find(|row| {
+        let response =
+            Self::fetch(resolver, trust, HOST, MANIFEST, decoder).await?;
+        if response.status != OK {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        response.body.parse_json_bytes().await
+    }
+
+    fn row<'a>(rows: &'a [Row], own: &str, kind: &str) -> Option<&'a Row> {
+        let row = rows.iter().find(|row| {
             (&*row.kind, &*row.platform, &*row.arch) == (kind, PLATFORM, ARCH)
         });
-        Ok(row.filter(|row| row.sha256 != own))
+        row.filter(|row| row.sha256 != own)
     }
 
     /// Reads `path` of `host` over one TLS connection, following the `307`
@@ -1519,7 +1551,6 @@ impl Update {
     /// leaves at the first period after that controller ended.
     async fn clear(&self, own: &str) -> Result<()> {
         let entries = builtins::fs_stream::listdir(&self.directory).await?;
-        let entries: Vec<_> = entries.try_collect().await?;
         let current = cfg_select! {
             all(feature = "engine", target_os = "windows") => {
                 format!("{KIND}-{own}{LIBRARY}")
@@ -1527,16 +1558,31 @@ impl Update {
             _ => format!("{KIND}-{own}"),
         };
         let prefix = format!("{KIND}-");
-        let releases = entries
-            .iter()
-            .filter(|entry| matches!(entry.ty(), FileType::File))
-            .filter_map(|entry| entry.name().ok()?.to_str().ok())
-            .filter(|name| name.len() == current.len() && *name != current)
-            .filter(|name| name.starts_with(&prefix));
-        #[cfg(all(feature = "engine", target_os = "windows"))]
-        let releases = releases.filter(|name| !Self::loaded(name));
+        let mut entries = pin!(entries);
+        let mut releases = Vec::new();
+        while let Some(entry) = entries.try_next().await? {
+            if !matches!(entry.ty(), FileType::File) {
+                continue;
+            }
+            let Some(name) =
+                entry.name().ok().and_then(|name| name.to_str().ok())
+            else {
+                continue;
+            };
+            if name.len() != current.len()
+                || name == current
+                || !name.starts_with(&prefix)
+            {
+                continue;
+            }
+            #[cfg(all(feature = "engine", target_os = "windows"))]
+            if Self::loaded(name) {
+                continue;
+            }
+            releases.push(String::from(name));
+        }
         for name in releases {
-            let path = self.directory.join(name);
+            let path = self.directory.join(&name);
             if let Err(error) = builtins::fs::unlink(&path).await {
                 let line =
                     format!("failed to remove the release {name}: {error}");
