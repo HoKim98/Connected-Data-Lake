@@ -1,6 +1,7 @@
 //! The filesystem subsystem of the controller.
 
 mod consts;
+mod encoding;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{ops::Range, str, time};
@@ -11,7 +12,7 @@ use wasm_direct_core::{
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{ErrorKind, bail},
     fs::{DIR_MODE, File, FileOptions, FileType},
-    futures::{StreamExt, TryStreamExt, stream},
+    futures::TryStreamExt,
     path::PathBuf,
     result::Result,
     serde::BytesSerialize,
@@ -418,9 +419,16 @@ impl Filesystem {
             Ok(body) => body,
             Err(error) => return Http::fault(handle, error).await,
         };
+        let deflated = encoding::deflate(&handle, &body);
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
-        response.body(body).await
+        response.append_header("vary", "accept-encoding");
+        if let Some(deflated) = deflated {
+            response.append_header("content-encoding", "deflate");
+            response.body(deflated).await
+        } else {
+            response.body(body).await
+        }
     }
 
     // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이 가능해야
@@ -624,18 +632,20 @@ impl Filesystem {
         let Query { path } = handle.query()?;
         let path = reach(path).await?;
         let entries = builtins::fs_stream::listdir(&path).await?;
-        let entries: Vec<_> = entries.try_collect().await?;
-        let rows = entries.iter().filter_map(|entry| {
-            let name = entry.name().unwrap_or_default().to_string_lossy();
-            (!DOTS.contains(&&*name)).then_some((entry, name))
-        });
         // The `statx` work of each entry stands apart from the others, so up
         // to `STATS` of them stand in flight at once, in the order of the
         // directory.
         let (path, reach) = (&path, &reach);
-        let rows = rows.map(|(entry, name)| async move {
+        let rows = entries.try_filter_map(|entry| async move {
+            let name = entry.name().unwrap_or_default().to_string_lossy();
+            if DOTS.contains(&&*name) {
+                return Ok(None);
+            }
+            Ok(Some((entry.ty(), name.into_owned())))
+        });
+        let rows = rows.map_ok(|(kind, name)| async move {
             let joined = path.join(&name);
-            let directory = match entry.ty() {
+            let directory = match kind {
                 FileType::Directory => true,
                 FileType::File => false,
                 _ => match reach(joined.clone()).await {
@@ -651,16 +661,14 @@ impl Filesystem {
                 mtime.as_millis().try_into().ok()
             });
             let size = metadata.map(|metadata| metadata.size);
-            let name = name.into_owned();
-            Entry {
+            Ok(Entry {
                 directory,
                 modified,
                 name,
                 size,
-            }
+            })
         });
-        let listing: Vec<Entry> =
-            stream::iter(rows).buffered(STATS).collect().await;
+        let listing: Vec<Entry> = rows.try_buffered(STATS).try_collect().await?;
         listing.to_json_bytes().await
     }
 }

@@ -34,7 +34,7 @@ engine = ["resident"]
 # 교시: "즉, 각 task 는 VPN, 파일시스템 등 각각의 전문분야를 가지는 서브시스템이기도
 # 하다." and "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
-filesystem = ["http", "wasm-direct-core/builtins-process", "wasm-direct-http/serde-urlencoded"]
+filesystem = ["http", "dep:miniz_oxide", "wasm-direct-core/builtins-process", "wasm-direct-http/serde-urlencoded"]
 # 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 # 프로토콜 상에서 통신하는 것을 원칙으로 한다."
 http = ["dep:wasm-direct-capacity", "dep:wasm-direct-host", "dep:wasm-direct-http"]
@@ -76,6 +76,7 @@ vpn = ["workspace", "dep:ring", "dep:wasm-direct-tun", "wasm-direct-core/ring"]
 workspace = ["relay", "wasm-direct-http/serde-urlencoded"]
 
 [dependencies]
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"], optional = true }
 ring = { workspace = true, optional = true }
 serde ={ workspace = true, features = ["alloc", "derive"] }
 wasm-direct-capacity = { workspace = true, optional = true }
