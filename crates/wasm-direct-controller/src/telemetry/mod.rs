@@ -40,16 +40,31 @@ impl UsageCache {
             && let Some(age) = now.checked_sub(sample.0)
             && (0..USAGE_STALE_LIMIT).contains(&age)
         {
-            if age >= USAGE_MAX_AGE && !self.refreshing.replace(true) {
-                let cache = Rc::clone(self);
-                drop(spawn_local(async move {
-                    let _ = cache.refresh().await;
-                    cache.refreshing.set(false);
-                }));
+            if age >= USAGE_MAX_AGE {
+                self.refresh_in_background();
             }
             return Ok(sample);
         }
-        self.refresh().await
+        cfg_select! {
+            windows => {
+                // Windows network counters update about once per second.
+                // Report available memory while the first rate sample runs.
+                self.refresh_in_background();
+                Ok((now, Rc::new(Usage::snapshot())))
+            }
+            _ => self.refresh().await,
+        }
+    }
+
+    fn refresh_in_background(self: &Rc<Self>) {
+        if self.refreshing.replace(true) {
+            return;
+        }
+        let cache = Rc::clone(self);
+        drop(spawn_local(async move {
+            let _ = cache.refresh().await;
+            cache.refreshing.set(false);
+        }));
     }
 
     async fn refresh(&self) -> Result<(i64, Rc<Usage>)> {

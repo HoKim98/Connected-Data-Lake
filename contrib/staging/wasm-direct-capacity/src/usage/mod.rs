@@ -209,6 +209,14 @@ cfg_select! {
         };
 
         impl Usage {
+            /// Reads the memory available before an interval sample exists.
+            pub fn snapshot() -> Self {
+                Self {
+                    available_memory: Self::memory(),
+                    ..Self::default()
+                }
+            }
+
             /// Reads the use over `INTERVAL`: the times of the cores through
             /// GetSystemTimes and the octets of each hardware interface
             /// through GetIfTable2 at its start and at its end, and the
@@ -236,21 +244,24 @@ cfg_select! {
                     },
                 );
                 let networks = networks.collect();
-                let mut status = STATUS;
-                // SAFETY: `status` holds the 64 bytes of a `MEMORYSTATUSEX`
-                // with its size in its first field.
-                let stated = unsafe { GlobalMemoryStatusEx(&mut status) };
-                let available_memory = (stated != 0).then(|| status[AVAILABLE]);
                 let cpu_percent = match (times, times_after) {
                     (Some(times), Some(after)) => Self::busy(times, after),
                     _ => None,
                 };
                 Ok(Self {
-                    available_memory,
+                    available_memory: Self::memory(),
                     cpu_percent,
                     links,
                     networks,
                 })
+            }
+
+            fn memory() -> Option<u64> {
+                let mut status = STATUS;
+                // SAFETY: `status` holds the 64 bytes of a `MEMORYSTATUSEX`
+                // with its size in its first field.
+                let stated = unsafe { GlobalMemoryStatusEx(&mut status) };
+                (stated != 0).then(|| status[AVAILABLE])
             }
 
             /// The alias, the received and the transmitted octets of each
