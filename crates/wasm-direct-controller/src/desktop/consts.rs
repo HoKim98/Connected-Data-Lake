@@ -178,21 +178,37 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
             "gop-size=8",
             "bitrate=12000",
         ],
-        &[
-            "video/x-raw,format=NV12",
-            "!",
-            "x264enc",
-            "tune=zerolatency",
-            "speed-preset=ultrafast",
-            "sliced-threads=true",
-            "vbv-buf-capacity=33",
-            "bframes=0",
-            "key-int-max=8",
-            "bitrate=12000",
-        ],
     ],
     _ => &[],
 };
+
+/// Convert on the source thread while the software encoder consumes the
+/// previous frame on the queue's thread.
+#[cfg(target_os = "linux")]
+pub(super) const X264_VIDEO: &[&str] =
+    &["!", "video/x-raw,framerate=60/1", "!", "videoconvert", "!"];
+
+/// Keep only the newest frame waiting for the software encoder.
+#[cfg(target_os = "linux")]
+pub(super) const X264_ENCODE: &[&str] = &[
+    "capsfilter",
+    "caps=video/x-raw,format=NV12",
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
+    "!",
+    "x264enc",
+    "tune=zerolatency",
+    "speed-preset=ultrafast",
+    "sliced-threads=true",
+    "vbv-buf-capacity=33",
+    "bframes=0",
+    "key-int-max=8",
+    "bitrate=12000",
+];
 
 pub(super) const VIDEO_MUX: &[&str] =
     &["!", "multipartmux", "boundary=frame", "!"];

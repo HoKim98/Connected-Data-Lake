@@ -659,26 +659,33 @@ impl Desktop {
     ) -> Result<u64> {
         let head =
             head(self.display.as_deref(), self.authority.as_deref()).await?;
-        let codecs = AVC_ENCODERS
-            .iter()
-            .map(|encoder| {
-                (
-                    SOURCE.as_slice(),
-                    Codec::Avc,
-                    RAW_VIDEO,
-                    AVC_INPUT,
-                    *encoder,
-                    AVC_PARSE,
-                )
-            })
-            .chain([(
+        let avc = AVC_ENCODERS.iter().map(|encoder| {
+            (
                 SOURCE.as_slice(),
-                Codec::Vp8,
+                Codec::Avc,
                 RAW_VIDEO,
-                &[][..],
-                VP8_ENCODE,
-                &[][..],
-            )]);
+                AVC_INPUT,
+                *encoder,
+                AVC_PARSE,
+            )
+        });
+        #[cfg(target_os = "linux")]
+        let avc = avc.chain([(
+            SOURCE.as_slice(),
+            Codec::Avc,
+            consts::X264_VIDEO,
+            &[][..],
+            consts::X264_ENCODE,
+            AVC_PARSE,
+        )]);
+        let codecs = avc.chain([(
+            SOURCE.as_slice(),
+            Codec::Vp8,
+            RAW_VIDEO,
+            &[][..],
+            VP8_ENCODE,
+            &[][..],
+        )]);
         #[cfg(windows)]
         let codecs = [(
             SOURCE.as_slice(),
