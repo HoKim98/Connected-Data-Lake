@@ -12,7 +12,7 @@ use wasm_direct_core::{
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{ErrorKind, bail},
     fs::{DIR_MODE, File, FileOptions, FileType},
-    futures::{TryStreamExt, future::join_all},
+    futures::{StreamExt, TryStreamExt},
     path::PathBuf,
     result::Result,
     serde::BytesSerialize,
@@ -632,44 +632,62 @@ impl Filesystem {
         let Query { path } = handle.query()?;
         let path = reach(path).await?;
         let entries = builtins::fs_stream::listdir(&path).await?;
-        // The `statx` work of each entry stands apart from the others, so up
-        // to `STATS` of them stand in flight at once, in the order of the
-        // directory.
+        // Refill each completed metadata slot immediately. Number the rows
+        // ahead of the reads so slow entries keep their directory position.
         let (path, reach) = (&path, &reach);
-        let mut groups = pin!(entries.try_chunks(STATS));
-        let mut listing = Vec::new();
-        while let Some(group) = groups.try_next().await.map_err(|error| error.1)? {
-            let rows = group.iter().filter_map(|entry| {
-                let name = entry.name().unwrap_or_default().to_string_lossy();
-                (!DOTS.contains(&&*name)).then_some((entry.ty(), name))
-            });
-            let rows = rows.map(|(kind, name)| async move {
+        let rows = entries.try_filter_map(|entry| async move {
+            let name = entry.name().unwrap_or_default().to_string_lossy();
+            Ok((!DOTS.contains(&&*name))
+                .then(|| (entry.ty(), name.into_owned())))
+        });
+        let rows = rows.enumerate().map(|(index, row)| {
+            row.map(|(kind, name)| async move {
                 let joined = path.join(&name);
+                let metadata = builtins::fs::statx(&joined).await.ok();
                 let directory = match kind {
                     FileType::Directory => true,
                     FileType::File => false,
                     _ => match reach(joined.clone()).await {
-                        Ok(target) => Self::kind(&target)
-                            .await
-                            .is_ok_and(|kind| matches!(kind, FileType::Directory)),
+                        // On Unix, statx already follows the final link. On
+                        // Windows, kind opens the reparse target separately.
+                        Ok(target) if cfg!(unix) && target == joined => {
+                            metadata.as_ref().is_some_and(|value| {
+                                matches!(value.ty(), FileType::Directory)
+                            })
+                        }
+                        Ok(target) => {
+                            Self::kind(&target).await.is_ok_and(|kind| {
+                                matches!(kind, FileType::Directory)
+                            })
+                        }
                         Err(_) => false,
                     },
                 };
-                let metadata = builtins::fs::statx(&joined).await.ok();
                 let modified = metadata.and_then(|metadata| {
                     let mtime = time::Duration::from(metadata.mtime);
                     mtime.as_millis().try_into().ok()
-            });
-            let size = metadata.map(|metadata| metadata.size);
-            Entry {
-                directory,
-                modified,
-                name: name.into_owned(),
-                size,
+                });
+                let size = metadata.map(|metadata| metadata.size);
+                Ok((
+                    index,
+                    Entry {
+                        directory,
+                        modified,
+                        name,
+                        size,
+                    },
+                ))
+            })
+        });
+        let mut rows = pin!(rows.try_buffer_unordered(STATS));
+        let mut ordered = Vec::new();
+        while let Some((index, entry)) = rows.try_next().await? {
+            if ordered.len() <= index {
+                ordered.resize_with(index + 1, || None);
             }
-            });
-            listing.extend(join_all(rows).await);
+            ordered[index] = Some(entry);
         }
+        let listing: Vec<_> = ordered.into_iter().flatten().collect();
         listing.to_json_bytes().await
     }
 }
