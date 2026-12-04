@@ -71,22 +71,26 @@ impl Site {
     // 당연하겠지만 별도의 컨테이너 이미지 volume mount 로 제공한다."
     /// Answers `handle` through `Directory::send` of wasm-direct-static with
     /// the page or the installation script at `/`, with the page at each path
-    /// whose first segment names a view, and with the file of the request
-    /// path everywhere else.
+    /// whose first segment names a view or at `/join` on the console, and
+    /// with the file of the request path everywhere else.
     pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
         let view = handle.path().split(SEPARATOR).nth(1);
         let path = match handle.path() {
             _ if view.is_some_and(|view| self.views.contains(&view)) => {
                 self.index.clone()
             }
-            INDEX => match Self::join(&handle) {
-                Some(script) => {
-                    let mut response = handle.ok().await?;
-                    response.append_header(CONTENT_TYPE, TEXT);
-                    return response.body(script.into_bytes()).await;
+            path if path == INDEX
+                || (path == "/join" && !self.views.is_empty()) =>
+            {
+                match Self::join(&handle) {
+                    Some(script) => {
+                        let mut response = handle.ok().await?;
+                        response.append_header(CONTENT_TYPE, TEXT);
+                        return response.body(script.into_bytes()).await;
+                    }
+                    None => self.index.clone(),
                 }
-                None => self.index.clone(),
-            },
+            }
             path => String::from(path),
         };
         if path.starts_with("/assets/")
@@ -151,7 +155,7 @@ mod cases {
     /// absent name, the installation script of the releases, then a direct
     /// invitation of a CLI client and one whose issuer holds quotes and
     /// semicolons.
-    const PATHS: [&str; 6] = [
+    const PATHS: [&str; 7] = [
         "/",
         "/src/lib.rs",
         "/absent",
@@ -165,6 +169,7 @@ mod cases {
             "/?join=eyJjb250cm9sbGVyIjoiNWQ2ZDQzMGYiLCJpc3N1ZXIiOiJodHRwczovL2",
             "EnO3NoOyciLCJtaW50IjoiYmQwYyIsInN1YiI6IjA1OWE3MzU3In0",
         ),
+        "/join",
     ];
 
     const SCRIPT_ASSET: &str = "/assets/app.js";
@@ -266,6 +271,7 @@ mod cases {
                 (404, Vec::new()),
                 (200, lib),
                 (200, script.into_bytes()),
+                (200, manifest.clone()),
                 (200, manifest),
             ];
             assert_eq!(answers, expected);
