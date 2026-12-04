@@ -10,8 +10,8 @@ CDL_SOURCE=
 CDL_OUTPUT=
 CDL_READOBJ=llvm-readobj
 CDL_PACKAGED='|'
-CDL_REQUIRED_PLUGINS='gstcoreelements.dll gstd3d11.dll gstmultipart.dll gsttcp.dll gstvideoconvertscale.dll gstvpx.dll'
-CDL_OPTIONAL_PLUGINS='gstvideoparsersbad.dll gstmediafoundation.dll gstnvcodec.dll gstqsv.dll gstwasapi2.dll gstaudioconvert.dll gstaudioresample.dll gstopus.dll'
+CDL_REQUIRED_PLUGINS='gstcoreelements.dll gstd3d11.dll gstmultipart.dll gsttcp.dll gstvideoconvertscale.dll gstvpx.dll gstvideoparsersbad.dll gstx264.dll'
+CDL_OPTIONAL_PLUGINS='gstmediafoundation.dll gstnvcodec.dll gstqsv.dll gstamfcodec.dll gstwasapi2.dll gstaudioconvert.dll gstaudioresample.dll gstopus.dll'
 case "${1:-}" in
     --required-plugins) printf '%s\n' "$CDL_REQUIRED_PLUGINS"; exit 0 ;;
     --plugins) printf '%s %s\n' "$CDL_REQUIRED_PLUGINS" "$CDL_OPTIONAL_PLUGINS"; exit 0 ;;
