@@ -194,7 +194,7 @@ function navigate(next=view, target=next==="dashboards"?dashboardId:selected, re
   window.scrollTo(0,0);
   return restoreRoute();
 }
-async function restoreRoute({telemetry}={}) {
+async function restoreRoute({telemetry,initialLocal=false}={}) {
   const sequence=++routeRequest,previous=view;
   closeFileMenu();
   fileDrag=undefined;clearFileDrop();
@@ -209,10 +209,10 @@ async function restoreRoute({telemetry}={}) {
   // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
   // The first layout read owns initial entry. Background updates retain the
   // current layout and its navigation until the new response arrives.
-  if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view)) {
+  if(!initialLocal && user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view)) {
     await loadingDashboards;if(sequence!==routeRequest)return;
   }
-  render();
+  render(initialLocal);
   if(!user)return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   if(view==="files" && subsystem("filesystem"))DownloadStream.prepare().catch(error=>console.warn("Download connection",error));
@@ -388,13 +388,13 @@ const record = id => doc.controllers?.[id];
 function deviceRecord(id) {
   const registered=record(id);
   if(!online(id))return;
-  if(id!==localId || !local)return registered?{...registered,snapshot:snapshot(id)}:undefined;
+  if(id!==localId || !nativeController())return registered?{...registered,snapshot:snapshot(id)}:undefined;
   const account=accountOwner(tokens);
   const direct=project("localDevice",[backendBase,localId,localInfo,local,localTelemetry,user?.sub,account],()=>{
-    const resources=Object.values(local.resources || {}),node=resources.find(resource=>resource.kind==="node" && resource.details?.platform===localInfo.platform);
+    const resources=Object.values(local?.resources || {}),node=resources.find(resource=>resource.kind==="node" && resource.details?.platform===localInfo.platform);
     // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
     const sample=localTelemetry?.origin===backendBase && localTelemetry.controller===id && localTelemetry.owner===user?.sub && localTelemetry.account===account?localTelemetry.sample:undefined;
-    return {info:{...localInfo,id:localId,name:node?.name || "This PC",machine:node?.machine || ""},snapshot:snapshot(id),lastSeen:sample?.sampledAt || 0,
+    return {info:{...localInfo,id:localId,name:node?.name || localInfo.name || "This PC",machine:node?.machine || localInfo.machine || ""},snapshot:snapshot(id),lastSeen:sample?.sampledAt || 0,
       telemetry:sample || {cpuCount:node?.details?.cpuCount,totalMemoryBytes:node?.details?.memoryBytes,disks:resources.filter(resource=>resource.details?.mountPoint).map(resource=>({...resource.details,name:resource.name}))}};
   });
   return registered?{...registered,info:{...registered.info,...direct.info},snapshot:direct.snapshot,lastSeen:direct.lastSeen || registered.lastSeen,
@@ -810,6 +810,9 @@ function bridgeSignedIn() {
   if(!signed?.sub || !issuer)return undefined;
   return {sub:signed.sub,issuer,email:signed.email ?? null,name:signed.name ?? null,username:signed.username ?? signed.preferred_username ?? null};
 }
+function devicePrincipal(id,info) {
+  return {sub:id,issuer:"local",email:null,name:info.name,username:info.name};
+}
 // 교시: "대시보드어디갔냐고" An edit of the dashboards applies the fields the
 // action names alone, the way the original controller applies it
 // (contrib-trash/wasm-direct-controller/src/workspace/dashboards.rs), on a
@@ -920,14 +923,15 @@ async function bridge(url,method,body) {
     return bridgeRead("/v1/desktop/drop","POST",{paths,x:body.x,y:body.y});
   }
   if(path==="/v1/workspace") {
+    const origin=backendBase,source=localId,identity=localInfo;
     const [document,user]=await Promise.all([bridgeRead("/v1/workspace"),bridgeRead("/v1/account").catch(()=>undefined)]);
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
     // workspace of the relay, so the page takes it from its own identity and
     // telemetry.
-    if(localId && !document.controllers?.[localId]) {
-      const [info,telemetry]=await Promise.all([bridgeRead("/v1/info"),bridgeRead("/v1/telemetry").catch(()=>undefined)]);
-      document.controllers={...document.controllers,[localId]:{info,lastSeen:Date.now(),stopped:false,telemetry,snapshot:null}};
+    if(source && identity && source===localId && origin===backendBase && !document.controllers?.[source]) {
+      const telemetry=await queryLocalTelemetry().catch(()=>undefined);
+      document.controllers={...document.controllers,[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}};
     }
     // The original reads lastSeen and sampledAt in seconds; today's API writes milliseconds.
     for(const row of Object.values(document.controllers || {})) {
@@ -953,8 +957,8 @@ async function bridge(url,method,body) {
     // A page without a sign-in beside a controller without an account (a
     // fresh install) takes this machine itself as its user, so the
     // dashboard of this machine shows in place of the installation.
-    const info=document.controllers?.[localId]?.info;
-    const local=info?{sub:localId,issuer:"local",email:null,name:info.name,username:info.name}:undefined;
+    const info=document.controllers?.[source]?.info;
+    const local=info?devicePrincipal(source,info):undefined;
     return {document,user:user ?? bridgeSignedIn() ?? local,profile:{}};
   }
   // The controller keeps the notices from release 484 on; an earlier one
@@ -1491,6 +1495,11 @@ async function detect(credentials) {
     indicator.lastElementChild.textContent=relayMachine?"Remote device":"This device";
     performance.measure(relayMachine?"relay-controller-selected":"local-controller-selected",{start:started,end:performance.now()});
     ready();
+    if(attempt.local && config.accounts && (previous!==localId || replaced || document.body.hidden)) {
+      user ??= bridgeSignedIn() ?? devicePrincipal(localId,localInfo);
+      indicator.className="connection connected";
+      render(true);
+    }
     // 교시: "릴레이 접근이 먼저 성공해 원격 컨트롤러에 접속했더라도 로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
     if(replaced && user) {
       const origin=backendBase;
@@ -1686,7 +1695,7 @@ const identitySource=()=>tokens?.provider?.issuer || (config.accounts?controller
 const accountName=()=>user?.name || user?.username || (nativeController()?controllerName(localId):"");
 
 function overview() {
-  if(!dashboards.loaded)return dashboards.failed();
+  if(!dashboards.loaded)return heading(views[view],"")+dashboards.failed();
   const page=dashboards.page(view==="dashboards"?dashboardId:dashboards.state.default);
   if(!page)return dashboardId?heading("Dashboard missing","Choose one of the saved dashboards.",dashboards.button("library","Open dashboards")):dashboards.library();
   const list=resources(), hosts=devices(), metric=aggregate(hosts), disks=metric.disks.sort((a,b)=>a.availableBytes/a.totalBytes-b.availableBytes/b.totalBytes);
@@ -2876,10 +2885,10 @@ function profileView() {
     <form id="profile-form"><label>Display name<input name="displayName" maxlength="128" value="${escape(profile.displayName)}" placeholder="${escape(user.name || user.username)}"></label><label>Default resource grouping<select name="groupBy"><option value="category" ${!profile.groupBy || profile.groupBy === "category" ? "selected" : ""}>Category</option><option value="group" ${profile.groupBy === "group" ? "selected" : ""}>Group</option><option value="machine" ${profile.groupBy === "machine" ? "selected" : ""}>Device</option></select></label><div class="actions"><button class="button primary" type="submit">Save settings</button></div></form></div></div></section>`;
 }
 
-function render() {
+function render(initialLocal=false) {
   const previous=rendering;rendering={};
   // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."
-  try {renderPage();if(drawerUpdate&&!$("#detail-panel").hidden)drawerUpdate();}finally{rendering=previous;}
+  try {renderPage(initialLocal===true);if(drawerUpdate&&!$("#detail-panel").hidden)drawerUpdate();}finally{rendering=previous;}
 }
 function patchMarkup(target,html) {
   const template=document.createElement("template");template.innerHTML=html;
@@ -2908,9 +2917,9 @@ function patchMarkup(target,html) {
   };
   patch(target,template.content);
 }
-function renderPage() {
+function renderPage(initialLocal) {
   // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
-  if(selected && !online(selected)){selected="";writeRoute(routeURL(view,""),true);}
+  if(!initialLocal && selected && !online(selected)){selected="";writeRoute(routeURL(view,""),true);}
   // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   // Discovery retains the requested directory until the connected controller
   // supplies the current resource state.
@@ -2921,7 +2930,7 @@ function renderPage() {
   if(!fileSelection && !$("#detail-panel").hidden && [...$("#detail-body").querySelectorAll('[data-control-target],[data-action="stop-controller"]')].some(element=>{const target=element.dataset.controlTarget ?? element.dataset.id;return !!target&&!online(target);}))closeDrawer();
   if(!enabledView(view)){view="controllers";selected="";writeRoute(routeURL(view,""),true);}
   if(dashboards.dragging || fileDrag || main.querySelector('.drop-target') || topologyGraphs.some(graph=>graph.drag))return;
-  if(user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
+  if(!initialLocal && user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   document.body.hidden=false;
   const directoryHTML=user && view==="files" && fileLocation?filesView():undefined;
@@ -3581,7 +3590,8 @@ async function start() {
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
       if(subsystem("inventory"))loadingDashboards ??= dashboards.load().catch(error=>notice(error.message,true)).finally(()=>{
         loadingDashboards=undefined;
-        if(user && !["overview","dashboards"].includes(view))dashboards.sidebar("");
+        if(user && ["overview","dashboards"].includes(view))render(!!loadingWorkspace);
+        else if(user)dashboards.sidebar("");
       });
       const telemetry=localInfo.capabilities?.includes("telemetry")?queryLocalTelemetry().catch(error=>notice(error.message,true)):Promise.resolve();
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
@@ -3599,8 +3609,9 @@ async function start() {
         // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
         if(!sample || origin!==backendBase || source!==localId || current.user.sub!==user?.sub || identity!==accountOwner(tokens))return false;
         localTelemetry={origin,controller:source,owner:current.user.sub,account:identity,sample};
+        if(["overview","dashboards","controllers","desktop"].includes(view))render();
         return true;
-      }).finally(()=>{if(samplingLocal===sample)samplingLocal=undefined;});
+      }).catch(()=>false).finally(()=>{if(samplingLocal===sample)samplingLocal=undefined;});
       Object.assign(sample,{origin,id:source,owner:user?.sub,account:identity});
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
       startupTelemetry=sample;
@@ -3609,12 +3620,7 @@ async function start() {
         if(!tokens && status?.cloudLinked)relayAccount=`${localId}/${user.sub}`;
         return connect({detection,status:localStatus,opened,telemetry:sample,workspace:Promise.resolve(current)});
       }).catch(error=>{notice(error.message,true);activity("");});
-      if(["overview","dashboards"].includes(view))await Promise.all([loadingDashboards,sample,workspace]);
-      else {
-        workspace.then(()=>render()).catch(error=>notice(error.message,true));
-        if(["controllers","desktop"].includes(view))await sample;
-        else {sample.catch(error=>notice(error.message,true));await account;}
-      }
+      if(!["overview","dashboards","controllers","desktop"].includes(view))await account;
     }else await loadWorkspace();
   }
   if(user && subsystem("inventory") && !dashboards.loaded) {
@@ -3625,7 +3631,7 @@ async function start() {
     });
   }
   if(user && !connection)connect({detection,status:localStatus,opened}).catch(error=>{notice(error.message,true);activity("");});
-  try {await restoreRoute({telemetry:startupTelemetry});}finally {open();}
+  try {await restoreRoute({telemetry:startupTelemetry,initialLocal:!!startupTelemetry && !!loadingWorkspace});}finally {open();}
   if(user&&!startupNotifications)refreshNotifications().catch(()=>{});
   clearInterval(fileSyncTimer);fileSyncTimer=setInterval(refreshFiles,2000);
   // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다."

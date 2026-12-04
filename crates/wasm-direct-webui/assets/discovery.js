@@ -25,16 +25,11 @@ export async function probeController(origin, machine = "", authorization = "", 
 }
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
-async function probeLocal(origins) {
-  const probes=origins.map(origin=>probeController(origin,"","","",AbortSignal.timeout(1000))
-    .then(found=>({found}),error=>({error})));
-  const failures=[];
-  for(const probe of probes) {
-    const {found,error}=await probe;
-    if(found)return found;
-    failures.push(error);
-  }
-  throw new AggregateError(failures,"Connecting to the controller.");
+function probeLocal(origins) {
+  const probes=origins.map(origin=>probeController(origin,"","","",AbortSignal.timeout(1000)));
+  return Promise.any(probes).catch(error=>{
+    throw new AggregateError(error.errors,"Connecting to the controller.");
+  });
 }
 
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
