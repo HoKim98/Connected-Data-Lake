@@ -1,5 +1,5 @@
 id	probe	endpoint_or_stages	metric	http_status	rule	feature	target
-API-01	resident	cpu_pct	partial	-	observe	루프백 HTTP 바인딩 `127.0.0.1:17832`	초기 바인드 시간과 유휴 CPU 최소화
+API-01	resident	pid,0s,60s	cpu_pct	-	observe	루프백 HTTP 바인딩 `127.0.0.1:17832`	초기 바인드 시간과 유휴 CPU 최소화
 API-02	options	local/v1/account	total_ms	204	observe	CORS와 OPTIONS 사전 요청	사전 요청 처리 지연과 중복 요청 최소화
 API-03	get	local/v1/opt377-unregistered	total_ms	404	observe	미등록 경로 및 오류 응답	오류 응답 p95와 오류 로그 볼륨 최소화
 API-04	get	local/v1/info	total_ms	200	partial:100	GET `/v1/info` 장치 ID·이름·OS·기능	로컬 정보 API 전체 응답 100 ms 이하, 재시작 전후 식별자 일치
@@ -23,7 +23,7 @@ ACC-14	scenario	request,response,verified	elapsed_ms	-	fixture	브라우저의 �
 ACC-15	scenario	request,response,verified	elapsed_ms	-	fixture	초대 URL의 브라우저·CLI 분기와 미설치 안내	탐색 후 안내까지 지연 감소
 ACC-16	scenario	request,response,verified	elapsed_ms	-	fixture	리소스·파일 링크 만들기와 수신 경로 복원	링크 생성·복귀 시간 감소
 ACC-17	scenario	request,response,verified	elapsed_ms	-	fixture	프로필 화면과 사용자 입력 저장 UI	저장 요청과 다시 그리기 비용 감소
-NET-01	get	local/v1/vpn	total_ms	200	observe	GET `/v1/vpn` 릴레이에서 본 외부 IP 조회	외부 주소 확인 왕복 최소화
+NET-01	scenario	authenticated_relay_request,external_ipv4,verified	elapsed_ms	-	fixture	GET `/v1/vpn` 릴레이에서 본 외부 IP 조회	외부 주소 확인 왕복 최소화
 NET-02	scenario	connect,ready,verified	elapsed_ms	-	fixture	POST `/v1/vpn` 피어 엔드포인트 교환·합류	첫 연결까지 왕복 및 지연 감소
 NET-03	get	local/v1/vpn/pairs	total_ms	200	observe	GET `/v1/vpn/pairs` 연결 쌍 수	상태 갱신 지연 감소
 NET-04	get	local/v1/vpn/state	total_ms	200	observe	GET `/v1/vpn/state` 네트워크 설정과 현재 상태	조회 p95와 직렬화량 감소
@@ -49,15 +49,15 @@ WS-08	get	local/v1/dashboards	total_ms	200	observe	GET·PUT `/v1/dashboards` 대
 WS-09	scenario	request,response,verified	elapsed_ms	-	fixture	GET·PUT `/v1/records?key=…` JSON 레코드 저장·조회	키 단위 갱신 비용 감소
 WS-10	scenario	request,response,verified	elapsed_ms	-	fixture	콘솔 영속 레코드의 장치 별칭·파일 메타데이터	변경된 레코드만 쓰고 화면 갱신 최소화
 FS-01	home	local/v1/files	total_ms	200	max:100	GET `/v1/files?path=…` 시스템 디렉터리 조회	홈 목록 전체 응답 100 ms 이하
-FS-02	scenario	request,response,verified	elapsed_ms	-	fixture	GET `/v1/files/content?path=…` 원본 내려받기와 대형 파일 스트림	첫 바이트 지연 감소, 큰 파일 메모리 일정 유지
-FS-03	scenario	request,response,verified	elapsed_ms	-	fixture	GET `/v1/files/part` 오프셋 부분 읽기	부분 읽기 첫 반응 100 ms 목표
+FS-02	file	local/v1/files/content	ttfb_ms	200	observe	GET `/v1/files/content?path=…` 원본 내려받기와 대형 파일 스트림	첫 바이트 지연 감소, 큰 파일 메모리 일정 유지
+FS-03	part	local/v1/files/part	ttfb_ms	200	max:100	GET `/v1/files/part` 오프셋 부분 읽기	부분 읽기 첫 반응 100 ms 목표
 FS-04	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=mkdir` 폴더 생성	클릭 피드백 100 ms 이내, 불필요한 목록 재조회 감소
 FS-05	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=move` 이름 변경·이동	이동 요청과 후속 목록 갱신 지연 감소
 FS-06	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=delete` 파일·디렉터리 삭제	항목 수 대비 처리 비용과 화면 반응 시간 감소
 FS-07	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=write` 전체 파일 쓰기	쓰기 왕복 수 감소
 FS-08	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=put` 오프셋 분할 쓰기	파일 크기 대비 고정 메모리와 처리량 개선
 FS-09	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/v1/files/change?op=extract` 압축 해제	해제 첫 피드백 100 ms 이내, 결과 디스크 쓰기 감소
-FS-10	scenario	request,response,verified	elapsed_ms	-	fixture	GET `/v1/files/export/{name}` 원본 파일 내보내기	첫 바이트 및 전송 오버헤드 감소
+FS-10	export	local/v1/files/export/sample.bin	ttfb_ms	200	observe	GET `/v1/files/export/{name}` 원본 파일 내보내기	첫 바이트 및 전송 오버헤드 감소
 FS-11	scenario	request,response,verified	elapsed_ms	-	fixture	GET `/v1/files/export/archive/{name}` TAR+gzip 내보내기	압축 시작 지연·임시 공간·정리 시간 감소
 MNT-01	scenario	connect,ready,verified	elapsed_ms	-	fixture	GET WebSocket `/v1/mount` FS-over-WebSocket	지연·대역폭·복사 횟수 개선
 MNT-02	get	local/v1/mounts	total_ms	200	observe	GET `/v1/mounts` 연결 목록 및 리소스 필터	목록 p95와 폴링 부하 감소
@@ -199,9 +199,9 @@ PERF-01	scenario	action,first_frame,verified	elapsed_ms	-	fixture	1920×1080 콘
 PERF-02	scenario	request,response,verified	elapsed_ms	-	fixture	콘솔 첫 화면·작업공간 첫 GET	콘솔 화면 및 로컬 연결 각각 1초 이하
 PERF-03	scenario	action,first_frame,verified	elapsed_ms	-	fixture	원격 데스크톱 1920×1080 지속 프레임률	1920×1080에서 60 FPS 이상
 PERF-04	scenario	action,first_frame,verified	elapsed_ms	-	fixture	원격 데스크톱 첫 프레임·입력 왕복·음성 지연	1920×1080에서 입력 응답 50 ms 이하
-PERF-05	resident	peak_rss_kib	partial	-		로컬·피어 API 지연과 유휴 자원	API p95와 피크 메모리 감소, 유휴 CPU 0에 근접
+PERF-05	resident	pid,0s,60s	peak_rss_kib	-	observe	로컬·피어 API 지연과 유휴 자원	API p95와 피크 메모리 감소, 유휴 CPU 0에 근접
 PERF-06	scenario	request,response,verified	elapsed_ms	-	fixture	파일·FS-over-WebSocket·NVMe 데이터 경로 처리량	플랫폼별 대역폭 상한 접근, 추가 복사와 p95 지연 감소
-PERF-07	resident	peak_rss_kib	partial	-		환경별 릴리스 크기·시작 RSS·로그 상한	공급 기능 유지, 배포 크기·RSS 감소, 로그 파일당 64 KiB
+PERF-07	resident	pid,0s,60s	peak_rss_kib	-	observe	환경별 릴리스 크기·시작 RSS·로그 상한	공급 기능 유지, 배포 크기·RSS 감소, 로그 파일당 64 KiB
 PERF-08	stages	release_published,release_seen,handoff_start,service_ready,verified	elapsed_ms	-	fixture	무중단 업데이트 중 실사용 연속성	연결·마운트 중단 0건 목표, 업데이트 복구 시간 감소
 API-08	scenario	request,response,verified	elapsed_ms	-	fixture	연결 수락 중 연결 취소·리셋 복구	단발 오류 이후 정상 요청 실패 0건
 ACC-18	scenario	request,response,verified	elapsed_ms	-	fixture	주 계정 전환 및 연결 계정 보존·복원	계정 전환 후 가시성 복구 지연 감소

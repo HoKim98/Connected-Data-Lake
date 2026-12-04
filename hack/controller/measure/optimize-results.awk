@@ -17,11 +17,14 @@ FILENAME == ARGV[1] {
         if ($2 == 60) cpu_end = $3
         if ($4 > peak) peak = $4
         if ($2 == sample_count) sample_count++
+    } else if ($1 == "stage") {
+        key = $2 SUBSEP $3
+        if (key in event) repeated[$2] = 1
+        event[key] = $4 + 0
     } else if ($1 == "http") {
         id = $2
         samples[id]++
-        status_code[id] = $4
-        curl_exit[id] = $3
+        response[id SUBSEP $4 SUBSEP $3] = 1
         if ($3 == 0) {
             key = id SUBSEP $4
             valid[key]++
@@ -36,6 +39,29 @@ FILENAME == ARGV[1] {
 }
 
 FNR == 1 { next }
+
+function elapsed_stages(id, stages,   count, part, i, key, first, last, finish) {
+    if (id in repeated) return -1
+    count = split(stages, part, ",")
+    for (i = 1; i <= count; i++) {
+        key = id SUBSEP part[i]
+        if (!(key in event) || (i > 1 && event[key] < last)) return -1
+        last = event[key]
+        if (i == 1) first = last
+        if (i == count - 1) finish = last
+    }
+    return finish - first
+}
+
+function http_failure(id, expected,   key, part, cause) {
+    for (key in response) {
+        split(key, part, SUBSEP)
+        if (part[1] == id && (part[2] != expected || part[3] != 0)) {
+            cause = cause ",HTTP:" part[2] "/curl:" part[3]
+        }
+    }
+    return cause
+}
 
 {
     id = $1
@@ -59,13 +85,21 @@ FNR == 1 { next }
             verdict = "observed"
             reason = "partial_goal"
         }
-    } else if (mode !~ /^(scenario|stages)$/) {
+    } else if (mode == "scenario" || mode == "stages") {
+        elapsed_time = elapsed_stages(id, $3)
+        if (identity == sha && elapsed_time >= 0) {
+            value = elapsed_time
+            verdict = "observed"
+            reason = "baseline_required"
+            if (mode == "stages") reason = "stages:" $3
+        }
+    } else {
         reason = "controller_release_unverified"
         if (identity == sha || $3 !~ /^local\//) {
             reason = "fixture_required:" $3
             if (samples[id] != 5 || valid[key] != 5) {
                 verdict = "fail"
-                reason = sprintf("http_valid:%d/5,last_http:%s,last_curl:%s", valid[key], status_code[id], curl_exit[id])
+                reason = sprintf("http_valid:%d/5%s", valid[key], http_failure(id, $5))
             } else {
                 if (metric == "total_ms") value = elapsed[key] * 1000
                 if (metric == "ttfb_ms") value = first_byte[key] * 1000

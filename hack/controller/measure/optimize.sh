@@ -1,6 +1,10 @@
 #!/bin/sh
 # Usage: optimize.sh ubuntu|ubuntu-arm64|macos|windows|windows-arm64|desktop-h-preview
 # VM_HOST selects the host running vm.sh. MANIFEST overrides the public manifest.
+# MEASURE_IDS limits a rerun to comma-separated feature IDs.
+# STAGE_SAMPLES supplies events recorded on the same device and executable:
+# each line is device, SHA-256, feature ID, stage, monotonic milliseconds (TSV).
+# The fixture writes the verified stage after checking the scenario outcome.
 # Results go to stdout. Remote errors and the physical console check go to stderr.
 set -eu
 export LC_ALL=C
@@ -41,6 +45,16 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' HUP INT TERM
+if [ -n "${MEASURE_IDS-}" ]; then
+    awk -F '\t' -v ids="$MEASURE_IDS" '
+        BEGIN { n = split(ids, list, ","); for (i = 1; i <= n; i++) wanted[list[i]] = 1 }
+        NR == 1 || $1 in wanted { print; delete wanted[$1] }
+        END { if (length(wanted)) exit 1 }
+    ' "$table" > "$work/features"
+    table="$work/features"
+fi
+resident=0
+if awk -F '\t' '$2 == "resident" { found=1 } END { exit !found }' "$table"; then resident=1; fi
 if [ -n "${MANIFEST-}" ]; then
     cp "$MANIFEST" "$work/manifest"
 else
@@ -59,7 +73,7 @@ IFS="$tab" read -r version sha blob < "$work/release"
 
 awk -F '\t' -v OFS='\t' -v release="$release" -v console="$console" \
     -v installer="$release/downloads/$installer" -v blob="$blob" '
-    $2 ~ /^(get|options|home|download|blob)$/ {
+    $2 ~ /^(get|options|home|download|blob|file|part|export)$/ {
         if ($3=="installer") $3=installer
         else if ($3=="controller_blob") $3=blob
         else {
@@ -73,7 +87,7 @@ awk -F '\t' -v OFS='\t' -v release="$release" -v console="$console" \
 
 unix_probe() {
     {
-        printf 'expected=%s\n' "$sha"
+        printf 'expected=%s\nsample_resident=%s\n' "$sha" "$resident"
         cat <<'UNIX'
 export LC_ALL=C
 tab=$(printf '\t')
@@ -96,6 +110,11 @@ if [ "$pid" -gt 0 ]; then
     fi
 fi
 printf 'identity\t%s\t%s\n' "$pid" "${hash%% *}"
+fixture=$(mktemp -d) || exit
+trap 'rm -rf "$fixture"' EXIT
+dd if=/dev/zero of="$fixture/sample.bin" bs=1048576 count=1 2>/dev/null || exit
+printf 'conductor' | dd of="$fixture/sample.bin" bs=1 seek=4096 conv=notrunc 2>/dev/null || exit
+dd if="$fixture/sample.bin" of="$fixture/part.bin" bs=4096 skip=1 count=1 2>/dev/null || exit
 snapshot() {
     if [ "$os" = Linux ]; then
         awk -v tick="$1" -v hz="$hz" -v page="$page_kib" '{
@@ -116,15 +135,26 @@ while IFS="$tab" read -r id mode url; do
         i=$((i + 1))
         set -- "$url"
         deadline=12
+        body=/dev/null
+        expected_body=
         case "$mode" in
             options) set -- -X OPTIONS -H 'Origin: https://console.mobilex.kr' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' "$@" ;;
             home) set -- --get --data-urlencode "path=$HOME" "$@" ;;
             download) deadline=45; set -- --location "$@" ;;
             blob) deadline=45 ;;
+            file) body="$fixture/reply"; expected_body="$fixture/sample.bin"
+                set -- --get --data-urlencode "path=$fixture/sample.bin" "$@" ;;
+            part) body="$fixture/reply"; expected_body="$fixture/part.bin"
+                set -- --get --data-urlencode "path=$fixture/sample.bin" --data-urlencode offset=4096 --data-urlencode length=4096 "$@" ;;
+            export) body="$fixture/reply"; expected_body="$fixture/sample.bin"
+                set -- --get --data-urlencode "path=$fixture/" "$@" ;;
         esac
         status=0
-        values=$(curl --silent --show-error --connect-timeout 6 --max-time "$deadline" --output /dev/null \
+        values=$(curl --silent --show-error --connect-timeout 6 --max-time "$deadline" --output "$body" \
             --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' "$@") || status=$?
+        if [ "$status" -eq 0 ] && [ -n "$expected_body" ] && ! cmp -s "$expected_body" "$body"; then
+            status=body_mismatch
+        fi
         printf 'http\t%s\t%s\t%s\n' "$id" "$status" "$values"
     done
 done <<'HTTP'
@@ -132,7 +162,7 @@ UNIX
         cat "$work/http"
         printf 'HTTP\n'
         cat <<'RESIDENT'
-if [ "${hash%% *}" = "$expected" ] && [ "$started" = "$(ps -p "$pid" -o lstart=)" ]; then
+if [ "$sample_resident" -eq 1 ] && [ "${hash%% *}" = "$expected" ] && [ "$started" = "$(ps -p "$pid" -o lstart=)" ]; then
     if [ "$os" = Linux ]; then
         hz=$(getconf CLK_TCK)
         page_kib=$(($(getconf PAGESIZE) / 1024))
@@ -156,7 +186,7 @@ RESIDENT
 }
 
 windows_body() {
-    printf "\$expected = '%s'\n" "$sha"
+    printf "\$expected = '%s'\n\$sampleResident = %s\n" "$sha" "$resident"
     cat <<'WINDOWS'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -174,27 +204,54 @@ $tcp = Get-NetTCPConnection -LocalPort 17832 -State Listen -ErrorAction Silently
 $process = if ($tcp) { Get-Process -Id $tcp.OwningProcess -ErrorAction SilentlyContinue }
 $hash = if ($process -and $process.Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $process.Path).Hash.ToLowerInvariant() }
 "identity`t$($process.Id)`t$hash"
+$base = if ($physical) { $root } else { $env:TEMP }
+$fixture = Join-Path $base ([guid]::NewGuid().ToString('n'))
+$sample = Join-Path $fixture 'sample.bin'
+$part = Join-Path $fixture 'part.bin'
+$reply = Join-Path $fixture 'reply.bin'
+[IO.Directory]::CreateDirectory($fixture) | Out-Null
+$sampleBytes = New-Object byte[] 1048576
+$partBytes = New-Object byte[] 4096
+[Text.Encoding]::ASCII.GetBytes('conductor').CopyTo($partBytes, 0)
+$partBytes.CopyTo($sampleBytes, 4096)
+[IO.File]::WriteAllBytes($sample, $sampleBytes)
+[IO.File]::WriteAllBytes($part, $partBytes)
+$sampleHash = (Get-FileHash -LiteralPath $sample).Hash
+$partHash = (Get-FileHash -LiteralPath $part).Hash
+try {
 $requests = @'
 WINDOWS
     cat "$work/http"
     cat <<'WINDOWS'
 '@
-foreach ($line in ($requests -split '\r?\n')) {
+foreach ($line in ($requests -split '\r?\n' | Where-Object { $_ })) {
     $id, $mode, $url = $line -split "`t"
     $arguments = @($url)
     $deadline = 12
+    $body = 'NUL'
+    $expectedBody = ''
     switch ($mode) {
         'options' { $arguments += @('-X', 'OPTIONS', '-H', 'Origin: https://console.mobilex.kr', '-H', 'Access-Control-Request-Method: POST', '-H', 'Access-Control-Request-Headers: content-type') }
         'home' { $arguments += @('--get', '--data-urlencode', "path=$env:USERPROFILE") }
         'download' { $deadline = 45; $arguments += '--location' }
         'blob' { $deadline = 45 }
+        'file' { $body = $reply; $expectedBody = $sampleHash; $arguments += @('--get', '--data-urlencode', "path=$sample") }
+        'part' { $body = $reply; $expectedBody = $partHash; $arguments += @('--get', '--data-urlencode', "path=$sample", '--data-urlencode', 'offset=4096', '--data-urlencode', 'length=4096') }
+        'export' { $body = $reply; $expectedBody = $sampleHash; $arguments += @('--get', '--data-urlencode', "path=$fixture/") }
     }
     foreach ($run in 1..5) {
-        $values = & curl.exe --silent --connect-timeout 6 --max-time $deadline --output NUL --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' @arguments
-        "http`t$id`t$LASTEXITCODE`t$values"
+        $values = & curl.exe --silent --connect-timeout 6 --max-time $deadline --output $body --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' @arguments
+        $status = $LASTEXITCODE
+        if ($status -eq 0 -and $expectedBody -and (Get-FileHash -LiteralPath $reply).Hash -ne $expectedBody) {
+            $status = 'body_mismatch'
+        }
+        "http`t$id`t$status`t$values"
     }
 }
-if ($process -and $hash -eq $expected) {
+} finally {
+    Remove-Item -LiteralPath $fixture -Recurse -Force
+}
+if ($sampleResident -and $process -and $hash -eq $expected) {
     $started = [Diagnostics.Stopwatch]::StartNew()
     "process_start`t$($process.StartTime.Ticks)"
     for ($tick = 0; $tick -le 60; $tick++) {
@@ -212,7 +269,7 @@ WINDOWS
 physical_probe() {
     task=ConductorOptimize$$
     prefix="\$ErrorActionPreference='Stop'; \$root=Join-Path \$env:USERPROFILE 'Desktop\Agents\conductor-optimize-$$';"
-    action=$(printf '%s\n' "$prefix & (Join-Path \$root 'runner.ps1')" | encode)
+    action=$(printf '%s\n' "$prefix & ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path \$root 'runner.ps1'))))" | encode)
     cleanup() {
         cleanup_cmd=$(printf '%s\n' "$prefix Stop-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '$task' -Confirm:\$false -ErrorAction SilentlyContinue; if (Test-Path \$root) { Remove-Item -LiteralPath \$root -Recurse -Force }; if ((Test-Path \$root) -or (Get-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue)) { exit 1 }" | encode)
         if ! guest "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $cleanup_cmd"; then
@@ -229,7 +286,8 @@ physical_probe() {
             printf '\357\273\277%s\n' "$prefix"
             cat <<'WINDOWS'
 try {
-    & (Join-Path $root 'probe.ps1') | Out-File (Join-Path $root 'samples.txt') -Encoding ascii
+    & ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'probe.ps1')))) |
+        Out-File (Join-Path $root 'samples.txt') -Encoding ascii
 } catch {
     $_ | Out-String | Out-File (Join-Path $root 'error.txt') -Encoding ascii
 } finally {
@@ -269,6 +327,14 @@ case "$device" in
 esac
 
 tr -d '\r' < "$work/raw" > "$work/samples"
+if [ -n "${STAGE_SAMPLES-}" ]; then
+    awk -F '\t' -v OFS='\t' -v device="$device" -v sha="$sha" '
+        NF == 5 && $1 == device && $2 == sha && $5 ~ /^[0-9]+$/ {
+            print "stage",$3,$4,$5
+        }
+    ' "$STAGE_SAMPLES" >> "$work/samples"
+fi
+if [ -n "${RAW_OUT-}" ]; then cp "$work/samples" "$RAW_OUT"; fi
 awk -f "$here/optimize-results.awk" -v device="$device" -v version="$version" -v sha="$sha" \
     -v transport="$status" "$work/samples" "$table"
 exit "$status"
