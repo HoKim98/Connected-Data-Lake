@@ -142,8 +142,8 @@ WEB-05	get	release/downloads/	total_ms	200	observe	GET `/downloads/` 설치 카�
 WEB-06	download	installer	throughput_mbps	200	min:20	GET `/downloads/{name}` 공개 이름·307 blob 리다이렉트 및 릴리스 메타데이터	공개 설치 파일 전체 전송 20 Mbit/s 이상
 WEB-07	blob	controller_blob	ttfb_ms	200	observe	GET `/downloads/blobs/{sha256}.blob` 해시 주소 내려받기	큰 파일 처리량과 TTFB 개선
 WEB-08	get	release/winget/information	total_ms	200	observe	GET `/winget/information` 출처 메타데이터	정보 조회 지연 감소
-WEB-09	scenario	request,response,verified	elapsed_ms	-	fixture	POST `/winget/manifestSearch` WinGet 검색	검색 처리 p95 감소
-WEB-10	scenario	request,response,verified	elapsed_ms	-	fixture	GET `/winget/packageManifests/{identifier}` WinGet 매니페스트	매니페스트 p95 감소
+WEB-09	winget_search	release/winget/manifestSearch	total_ms	200	observe	POST `/winget/manifestSearch` WinGet 검색	검색 처리 p95 감소
+WEB-10	winget_manifest	release/winget/packageManifests/HoKim.DataPond	total_ms	200	observe	GET `/winget/packageManifests/{identifier}` WinGet 매니페스트	매니페스트 p95 감소
 WEB-11	scenario	request,response,verified	elapsed_ms	-	fixture	`/api/config`·`/api/auth/session`·`/api/auth/token` 설정·인증 호환 경로	초기 네트워크 왕복과 중복 갱신 감소
 WEB-12	scenario	request,response,verified	elapsed_ms	-	fixture	`/api/workspace`·`/api/controllers/…`·`/v1/catalog/controllers/{id}/status` 조회 어댑터	작업공간과 중복 상태 읽기 감소
 WEB-13	scenario	request,response,verified	elapsed_ms	-	fixture	`/api/dashboards`·`/api/notifications`·`/api/notifications/pages/{page}`·`/api/notifications/read`·`/api/profile` 호환 호출	세션당 전송·대시보드 전체 상태 쓰기 감소

@@ -73,7 +73,7 @@ IFS="$tab" read -r version sha blob < "$work/release"
 
 awk -F '\t' -v OFS='\t' -v release="$release" -v console="$console" \
     -v installer="$release/downloads/$installer" -v blob="$blob" '
-    $2 ~ /^(get|options|home|download|blob|file|part|export)$/ {
+    $2 ~ /^(get|options|home|download|blob|file|part|export|winget_search|winget_manifest)$/ {
         if ($3=="installer") $3=installer
         else if ($3=="controller_blob") $3=blob
         else {
@@ -115,6 +115,7 @@ trap 'rm -rf "$fixture"' EXIT
 dd if=/dev/zero of="$fixture/sample.bin" bs=1048576 count=1 2>/dev/null || exit
 printf 'conductor' | dd of="$fixture/sample.bin" bs=1 seek=4096 conv=notrunc 2>/dev/null || exit
 dd if="$fixture/sample.bin" of="$fixture/part.bin" bs=4096 skip=1 count=1 2>/dev/null || exit
+printf '%s' '{"Filters":[{"PackageMatchField":"PackageIdentifier","RequestMatch":{"KeyWord":"HoKim.DataPond","MatchType":"Exact"}}]}' > "$fixture/search.json"
 snapshot() {
     if [ "$os" = Linux ]; then
         awk -v tick="$1" -v hz="$hz" -v page="$page_kib" '{
@@ -148,6 +149,9 @@ while IFS="$tab" read -r id mode url; do
                 set -- --get --data-urlencode "path=$fixture/sample.bin" --data-urlencode offset=4096 --data-urlencode length=4096 "$@" ;;
             export) body="$fixture/reply"; expected_body="$fixture/sample.bin"
                 set -- --get --data-urlencode "path=$fixture/" "$@" ;;
+            winget_search) body="$fixture/reply"
+                set -- -H 'Content-Type: application/json' --data-binary "@$fixture/search.json" "$@" ;;
+            winget_manifest) body="$fixture/reply" ;;
         esac
         status=0
         values=$(curl --silent --show-error --connect-timeout 6 --max-time "$deadline" --output "$body" \
@@ -155,6 +159,12 @@ while IFS="$tab" read -r id mode url; do
         if [ "$status" -eq 0 ] && [ -n "$expected_body" ] && ! cmp -s "$expected_body" "$body"; then
             status=body_mismatch
         fi
+        case "$mode:${values%%"$tab"*}" in
+            winget_*:200)
+                if ! grep -Eq '"PackageIdentifier"[[:space:]]*:[[:space:]]*"HoKim[.]DataPond"' "$body"; then
+                    status=body_mismatch
+                fi ;;
+        esac
         printf 'http\t%s\t%s\t%s\n' "$id" "$status" "$values"
     done
 done <<'HTTP'
@@ -213,6 +223,7 @@ $fixture = Join-Path $base ([guid]::NewGuid().ToString('n'))
 $sample = Join-Path $fixture 'sample.bin'
 $part = Join-Path $fixture 'part.bin'
 $reply = Join-Path $fixture 'reply.bin'
+$search = Join-Path $fixture 'search.json'
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 $sampleBytes = New-Object byte[] 1048576
 $partBytes = New-Object byte[] 4096
@@ -223,6 +234,7 @@ $partBytes.CopyTo($sampleBytes, 4096)
 $sampleHash = (Get-FileHash -LiteralPath $sample).Hash
 $partHash = (Get-FileHash -LiteralPath $part).Hash
 try {
+[IO.File]::WriteAllText($search, '{"Filters":[{"PackageMatchField":"PackageIdentifier","RequestMatch":{"KeyWord":"HoKim.DataPond","MatchType":"Exact"}}]}')
 $requests = @'
 WINDOWS
     cat "$work/http"
@@ -242,12 +254,19 @@ foreach ($line in ($requests -split '\r?\n' | Where-Object { $_ })) {
         'file' { $body = $reply; $expectedBody = $sampleHash; $arguments += @('--get', '--data-urlencode', "path=$sample") }
         'part' { $body = $reply; $expectedBody = $partHash; $arguments += @('--get', '--data-urlencode', "path=$sample", '--data-urlencode', 'offset=4096', '--data-urlencode', 'length=4096') }
         'export' { $body = $reply; $expectedBody = $sampleHash; $arguments += @('--get', '--data-urlencode', "path=$fixture/") }
+        'winget_search' { $body = $reply; $arguments += @('-H', 'Content-Type: application/json', '--data-binary', "@$search") }
+        'winget_manifest' { $body = $reply }
     }
     foreach ($run in 1..5) {
         $values = & curl.exe --silent --connect-timeout 6 --max-time $deadline --output $body --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' @arguments
         $status = $LASTEXITCODE
         if ($status -eq 0 -and $expectedBody -and (Get-FileHash -LiteralPath $reply).Hash -ne $expectedBody) {
             $status = 'body_mismatch'
+        }
+        if ($status -eq 0 -and $mode -like 'winget_*' -and $values -like "200`t*") {
+            if ((Get-Content -LiteralPath $reply -Raw) -notmatch '"PackageIdentifier"\s*:\s*"HoKim[.]DataPond"') {
+                $status = 'body_mismatch'
+            }
         }
         "http`t$id`t$status`t$values"
     }
