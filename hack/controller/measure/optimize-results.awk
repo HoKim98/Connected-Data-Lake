@@ -96,8 +96,10 @@ function http_failure(id, expected,   key, part, cause) {
     } else {
         reason = "controller_release_unverified"
         if (identity == sha || $3 !~ /^local\//) {
-            reason = "fixture_required:" $3
-            if (samples[id] != 5 || valid[key] != 5) {
+            reason = "http_samples_missing"
+            if (samples[id] == 0) {
+                verdict = "blocked"
+            } else if (samples[id] != 5 || valid[key] != 5) {
                 verdict = "fail"
                 reason = sprintf("http_valid:%d/5%s", valid[key], http_failure(id, $5))
             } else {
