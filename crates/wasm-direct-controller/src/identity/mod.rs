@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{format, string::String, sync::Arc, vec};
+use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
 
 use serde::Serialize;
 use wasm_direct_console::controller_info::ControllerInfo;
@@ -81,18 +81,32 @@ impl Identity {
     }
 
     /// Registers the identity at `GET /v1/info` of the local HTTP owner.
-    pub fn register(self, http: &mut Http, switches: &ArgMatches) {
+    pub async fn register(
+        self,
+        http: &mut Http,
+        switches: &ArgMatches,
+    ) -> Result<()> {
         let subsystems = Self::subsystems(switches);
+        let body = self.json(&subsystems).await?;
         http.register(ROUTE, move || {
-            let identity = self.clone();
-            let subsystems = subsystems.clone();
-            Some(move |handle| {
-                identity.clone().send(handle, subsystems.clone())
-            })
-        })
+            let body = Arc::clone(&body);
+            Some(move |handle| Self::send(handle, Arc::clone(&body)))
+        });
+        Ok(())
     }
 
-    fn subsystems(switches: &ArgMatches) -> Arc<[&'static str]> {
+    async fn json(&self, subsystems: &[&'static str]) -> Result<Arc<Vec<u8>>> {
+        let answer = Answer {
+            controller: CONTROLLER,
+            controller_id: &self.info.id,
+            capabilities: &CAPABILITIES,
+            subsystems,
+            info: &self.info,
+        };
+        Ok(Arc::new(answer.to_json_bytes().await?))
+    }
+
+    fn subsystems(switches: &ArgMatches) -> Vec<&'static str> {
         let mut subsystems = vec![ROUTING];
         for (switch, names) in SUBSYSTEMS {
             if switches.try_get_one::<bool>(switch).ok().flatten()
@@ -101,32 +115,23 @@ impl Identity {
                 subsystems.extend_from_slice(names);
             }
         }
-        subsystems.into()
+        subsystems
     }
 
     /// Answers the request `handle` with the identity in JSON.
     async fn send(
-        self,
         handle: HttpHandle,
-        subsystems: Arc<[&'static str]>,
+        body: Arc<Vec<u8>>,
     ) -> Result<HttpResponse> {
-        let answer = Answer {
-            controller: CONTROLLER,
-            controller_id: &self.info.id,
-            capabilities: &CAPABILITIES,
-            subsystems: &subsystems,
-            info: &self.info,
-        };
-        let body = answer.to_json_bytes().await?;
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
-        response.body(body).await
+        response.body(body.as_slice()).await
     }
 }
 
 #[cfg(test)]
 mod cases {
-    use alloc::{format, string::String, vec, vec::Vec};
+    use alloc::{format, string::String, sync::Arc, vec, vec::Vec};
     use core::net::SocketAddr;
 
     use wasm_direct_console::controller_info::ControllerInfo;
@@ -203,17 +208,15 @@ mod cases {
                 .try_get_matches_from(["controller", "--workspace"])
                 .unwrap();
             let subsystems = Identity::subsystems(&switches);
+            let body = identity.json(&subsystems).await.unwrap();
             let router = StaticHttpRouter::<()>::default();
             let mut server = HttpServer::bind_with_router(address, 8, router)
                 .await
                 .unwrap();
             let route = HttpRoutePattern::from_static(ROUTE);
             server.register((), route, move || {
-                let identity = identity.clone();
-                let subsystems = subsystems.clone();
-                Some(move |handle| {
-                    identity.clone().send(handle, subsystems.clone())
-                })
+                let body = Arc::clone(&body);
+                Some(move |handle| Identity::send(handle, Arc::clone(&body)))
             });
             let server = async move {
                 let fd = server.accept().await?.unwrap();

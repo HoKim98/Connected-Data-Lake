@@ -176,8 +176,10 @@ pub async fn run() -> Result<()> {
         }
         _ => {}
     }
-    let root = Root::new().await?;
-    let settings = Settings::load(&args.settings).await?;
+    let (root, settings) =
+        join(Root::new(), Settings::load(&args.settings)).await;
+    let root = root?;
+    let settings = settings?;
     let (log, tx) = Log::open(&args.logs, settings.log_files).await?;
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
     // 트레이 아이콘을 가져야 한다."
@@ -321,7 +323,10 @@ async fn controller(
                     };
                     let mut http = Http::bind(&switches, tx.detach()).await?;
                     if let Some(http) = &mut http {
-                        Identity::read().await?.register(http, &switches);
+                        Identity::read()
+                            .await?
+                            .register(http, &switches)
+                            .await?;
                         Stop::register(http, root.sender());
                         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고,
                         // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
