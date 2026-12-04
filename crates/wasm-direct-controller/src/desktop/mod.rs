@@ -669,7 +669,7 @@ impl Desktop {
                 AVC_PARSE,
             )
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         let avc = avc.chain([(
             SOURCE.as_slice(),
             Codec::Avc,
@@ -678,6 +678,25 @@ impl Desktop {
             consts::X264_ENCODE,
             AVC_PARSE,
         )]);
+        #[cfg(windows)]
+        let avc = avc.chain([
+            (
+                consts::WGC_SOURCE,
+                Codec::Avc,
+                consts::X264_VIDEO,
+                &[][..],
+                consts::X264_ENCODE,
+                AVC_PARSE,
+            ),
+            (
+                SOURCE.as_slice(),
+                Codec::Avc,
+                RAW_VIDEO,
+                AVC_INPUT,
+                consts::MF_ENCODE,
+                AVC_PARSE,
+            ),
+        ]);
         let codecs = avc.chain([(
             SOURCE.as_slice(),
             Codec::Vp8,
@@ -687,24 +706,27 @@ impl Desktop {
             &[][..],
         )]);
         #[cfg(windows)]
-        let codecs = [(
-            SOURCE.as_slice(),
-            Codec::Avc,
-            consts::D3D11_VIDEO,
-            &[][..],
-            consts::D3D11_ENCODE,
-            AVC_PARSE,
-        )]
-        .into_iter()
-        .chain(codecs)
-        .chain([(
-            consts::WGC_SOURCE,
-            Codec::Vp8,
-            RAW_VIDEO,
-            &[][..],
-            VP8_ENCODE,
-            &[][..],
-        )]);
+        let codecs = consts::D3D11_ENCODERS
+            .iter()
+            .map(|encoder| {
+                (
+                    SOURCE.as_slice(),
+                    Codec::Avc,
+                    consts::D3D11_VIDEO,
+                    &[][..],
+                    *encoder,
+                    AVC_PARSE,
+                )
+            })
+            .chain(codecs)
+            .chain([(
+                consts::WGC_SOURCE,
+                Codec::Vp8,
+                RAW_VIDEO,
+                &[][..],
+                VP8_ENCODE,
+                &[][..],
+            )]);
         let source_options = monitor.map(Monitor::source).unwrap_or_default();
         let resolution = monitor.and_then(Monitor::resolution);
         let mut result = Err(ErrorKind::Unsupported.into());

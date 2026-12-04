@@ -75,17 +75,12 @@ pub(super) const RAW_VIDEO: &[&str] = &[
     "!",
 ];
 
-/// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
+/// Keep captured frames on the GPU. Let the encoder take each frame directly
+/// from the converter to avoid the extra thread handoff before encoding.
 #[cfg(windows)]
 pub(super) const D3D11_VIDEO: &[&str] = &[
     "!",
     "video/x-raw(memory:D3D11Memory),framerate=60/1",
-    "!",
-    "queue",
-    "max-size-buffers=1",
-    "max-size-bytes=0",
-    "max-size-time=0",
-    "leaky=downstream",
     "!",
     "d3d11convert",
     "!",
@@ -94,15 +89,51 @@ pub(super) const D3D11_VIDEO: &[&str] = &[
 ];
 
 #[cfg(windows)]
-pub(super) const D3D11_ENCODE: &[&str] = &[
+const D3D11_NVENC: &[&str] = &[
     "nvd3d11h264enc",
     "preset=p1",
     "tune=ultra-low-latency",
+    "rc-mode=cbr",
+    "rc-lookahead=0",
+    "vbv-buffer-size=400",
     "zerolatency=true",
+    "bframes=0",
+    // A viewer joining or recovering from a gap still needs a periodic IDR.
+    "gop-size=30",
+    "bitrate=12000",
+];
+
+#[cfg(windows)]
+const QSV_ENCODE: &[&str] = &[
+    "qsvh264enc",
+    "rate-control=cbr",
+    "b-frames=0",
+    "gop-size=8",
+    "bitrate=12000",
+];
+
+#[cfg(windows)]
+const AMF_ENCODE: &[&str] = &[
+    "amfh264enc",
+    "usage=ultra-low-latency",
+    "rate-control=cbr",
+    "b-frames=0",
+    "gop-size=8",
+    "bitrate=12000",
+];
+
+#[cfg(windows)]
+pub(super) const MF_ENCODE: &[&str] = &[
+    "mfh264enc",
+    "low-latency=true",
     "bframes=0",
     "gop-size=8",
     "bitrate=12000",
 ];
+
+#[cfg(windows)]
+pub(super) const D3D11_ENCODERS: &[&[&str]] =
+    &[D3D11_NVENC, QSV_ENCODE, AMF_ENCODE, MF_ENCODE];
 
 pub(super) const VP8_ENCODE: &[&str] = &[
     "video/x-raw,format=I420",
@@ -133,26 +164,17 @@ pub(super) const AVC_PARSE: &[&str] = &[
 pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
     windows => &[
         &[
-            "mfh264enc",
-            "low-latency=true",
-            "bframes=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
-        &[
             "nvh264enc",
+            "preset=p1",
+            "tune=ultra-low-latency",
+            "rc-mode=cbr",
+            "rc-lookahead=0",
             "zerolatency=true",
             "bframes=0",
             "gop-size=8",
             "bitrate=12000",
         ],
-        &[
-            "qsvh264enc",
-            "rate-control=cbr",
-            "b-frames=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
+        QSV_ENCODE,
     ],
     target_os = "macos" => &[&[
         "vtenc_h264_hw",
@@ -184,15 +206,21 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
 
 /// Convert on the source thread while the software encoder consumes the
 /// previous frame on the queue's thread.
-#[cfg(target_os = "linux")]
-pub(super) const X264_VIDEO: &[&str] =
-    &["!", "video/x-raw,framerate=60/1", "!", "videoconvert", "!"];
+#[cfg(any(target_os = "linux", windows))]
+pub(super) const X264_VIDEO: &[&str] = &[
+    "!",
+    "video/x-raw,framerate=60/1",
+    "!",
+    "videoconvert",
+    "n-threads=2",
+    "!",
+];
 
 /// Keep only the newest frame waiting for the software encoder.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub(super) const X264_ENCODE: &[&str] = &[
     "capsfilter",
-    "caps=video/x-raw,format=NV12",
+    "caps=video/x-raw,format=I420",
     "!",
     "queue",
     "max-size-buffers=1",
@@ -204,6 +232,7 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "tune=zerolatency",
     "speed-preset=ultrafast",
     "sliced-threads=true",
+    "threads=2",
     "vbv-buf-capacity=33",
     "bframes=0",
     "key-int-max=8",
