@@ -747,24 +747,20 @@ impl Desktop {
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
-            let output = cfg_select! {
+            let (output, deadline) = cfg_select! {
                 windows => {
-                    if matches!(codec, Codec::Avc) {
-                        consts::AVC_OUTPUT
+                    if matches!(
+                        encoder.first().copied(),
+                        Some("nvd3d11h264enc" | "nvh264enc")
+                    ) {
+                        (&[][..], consts::NVENC_DEADLINE)
+                    } else if matches!(codec, Codec::Avc) {
+                        (consts::AVC_OUTPUT, &[][..])
                     } else {
-                        &[]
+                        (&[][..], &[][..])
                     }
                 }
-                _ => &[],
-            };
-            let pacing = cfg_select! {
-                windows => match encoder.first().copied() {
-                    Some("nvd3d11h264enc" | "nvh264enc") => {
-                        consts::NVENC_PACING
-                    }
-                    _ => &[],
-                },
-                _ => &[],
+                _ => (&[][..], &[][..]),
             };
             let elements = source
                 .iter()
@@ -776,9 +772,9 @@ impl Desktop {
                 .chain(encoder.iter().copied())
                 .chain(parser.iter().copied())
                 .chain(output.iter().copied())
-                .chain(pacing.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                .chain(SINK);
+                .chain(SINK)
+                .chain(deadline.iter().copied());
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =
@@ -918,11 +914,7 @@ impl Desktop {
         let fd = handle.as_raw_fd();
         keep(fd, &SENDING)?;
         let mut socket = handle.upgrade_ws().await?;
-        let capacity = cfg_select! {
-            windows => consts::WINDOWS_FRAMES,
-            _ => FRAMES,
-        };
-        let Pipe2 { rx, tx } = pipe::pipe2(capacity).await?;
+        let Pipe2 { rx, tx } = pipe::pipe2(FRAMES).await?;
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
         queue
@@ -2408,9 +2400,15 @@ async fn read_part(
 fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Vec<u8> {
     let key = match codec {
         Codec::Vp8 => payload[0] & 1 == 0,
+        // h264parse emits one Annex B access unit per frame. Its first
+        // picture slice determines whether subsequent slices are IDR, so
+        // classifying a delta frame need not scan its compressed pixels.
         Codec::Avc => payload
             .windows(4)
-            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5),
+            .filter(|nal| nal[..3] == [0, 0, 1])
+            .map(|nal| nal[3] & 0x1f)
+            .find(|kind| (1..=5).contains(kind))
+            == Some(5),
     };
     let mut frame = Vec::with_capacity(7 + payload.len());
     frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);
@@ -2831,6 +2829,9 @@ mod cases {
         let idr = b"\x00\x00\x00\x01\x67\x42\x00\x2a\x00\x00\x01\x65abc";
         let frame = video(Codec::Avc, 0, idr);
         assert_eq!(&frame[..7], b"\x01\x02\x01\x00\x00\x00\x00");
+        let delta = b"\x00\x00\x01\x09\xf0\x00\x00\x00\x01\x41abc";
+        let frame = video(Codec::Avc, 1, delta);
+        assert_eq!(&frame[..7], b"\x01\x02\x00\x01\x00\x00\x00");
         let bare = b"--frame\r\nContent-Type: video/x-vp8\r\n\r\nabc";
         let fault = picture(bare, &mut bounds).unwrap_err();
         assert_eq!(*fault.kind(), ErrorKind::InvalidData);

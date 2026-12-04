@@ -75,12 +75,17 @@ pub(super) const RAW_VIDEO: &[&str] = &[
     "!",
 ];
 
-/// Keep captured frames on the GPU. Let the encoder take each frame directly
-/// from the converter to avoid the extra thread handoff before encoding.
+/// Keep the latest captured frame on the GPU for the D3D11 encoder.
 #[cfg(windows)]
 pub(super) const D3D11_VIDEO: &[&str] = &[
     "!",
     "video/x-raw(memory:D3D11Memory),framerate=60/1",
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
     "!",
     "d3d11convert",
     "!",
@@ -89,18 +94,16 @@ pub(super) const D3D11_VIDEO: &[&str] = &[
 ];
 
 #[cfg(windows)]
-const fn nvenc(element: &str) -> [&str; 10] {
+const fn nvenc(element: &str) -> [&str; 7] {
     [
         element,
         "preset=p1",
         "tune=ultra-low-latency",
-        "rc-mode=cbr",
-        "rc-lookahead=0",
-        "vbv-buffer-size=200",
         "zerolatency=true",
         "bframes=0",
-        // Give a new viewer or a decoder recovering from a gap a periodic IDR.
-        "gop-size=60",
+        // The viewer also resets on decoder backpressure, even without a gap.
+        // Match the other Windows encoders' IDR interval so it recovers quickly.
+        "gop-size=8",
         "bitrate=12000",
     ]
 }
@@ -150,11 +153,6 @@ pub(super) const AVC_OUTPUT: &[&str] = &[
     "max-size-bytes=0",
     "max-size-time=0",
 ];
-
-/// Leave 12 ms for capture and encoding before the pipeline clock paces NVENC.
-#[cfg(windows)]
-pub(super) const NVENC_PACING: &[&str] =
-    &["!", "identity", "sync=true", "ts-offset=12000000"];
 
 pub(super) const VP8_ENCODE: &[&str] = &[
     "video/x-raw,format=I420",
@@ -262,9 +260,6 @@ pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_DESKTOP";
 /// The frames a viewer holds in its pipe at most.
 pub(super) const FRAMES: i32 = 4;
 
-#[cfg(windows)]
-pub(super) const WINDOWS_FRAMES: i32 = 1;
-
 /// The opening handshake of the remote desktop of another machine: the
 /// sample key of RFC 6455 clause 1.3, as `HANDSHAKE` of the link of
 /// wasm-direct-fs-driver sends it for a mount.
@@ -365,6 +360,10 @@ pub(super) const NO_DELAY: (i32, i32, i32) = (6, 1, 1);
 /// port appended.
 pub(super) const SINK: [&str; 2] = ["tcpclientsink", "host=127.0.0.1"];
 
+/// Do not add the sink's default 20 ms processing allowance to live NVENC.
+#[cfg(windows)]
+pub(super) const NVENC_DEADLINE: &[&str] = &["processing-deadline=0"];
+
 /// The prefix of the port argument of the sink of a capture pipeline.
 pub(super) const SINK_PORT: &str = "port=";
 
@@ -377,7 +376,6 @@ const FRAME_BYTES: i32 = 12_000_000 / 8 / 60;
 /// buffer so that the newest picture can replace one waiting to be sent.
 pub(super) const SENDING: [(i32, i32, i32); 2] = cfg_select! {
     target_os = "linux" => [(1, 7, 262_144), NO_DELAY],
-    windows => [(0xFFFF, 0x1001, FRAME_BYTES), NO_DELAY],
     _ => [(0xFFFF, 0x1001, 262_144), NO_DELAY],
 };
 
