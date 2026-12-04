@@ -2618,11 +2618,17 @@ function desktopCapability(id,refresh=false) {
   if(!refresh && desktopCapabilities.has(id) && desktopCapabilityRevisions.get(id)===revision)return Promise.resolve(desktopCapabilities.get(id));
   if(desktopCapabilityQueries.has(id))return desktopCapabilityQueries.get(id);
   const prefix=id===localId?"":`/v1/peers/${encodeURIComponent(id)}`;
-  const query=bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
+  const info=id===localId?localInfo:bridgeRead(`${prefix}/v1/info`).catch(error=>{
+    if(error.status===404 || error.status===500)return undefined;
+    throw error;
+  });
+  const query=Promise.all([info,bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
     if(error.status===404 || id!==localId && error.status===500)return {};
     throw error;
-  }).then(({monitors})=>{
-    const value={enabled:true,encoders:[{codec:"h264",name:"auto"}],monitorRoutes:Array.isArray(monitors),monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
+  })]).then(([info,{monitors}])=>{
+    const monitorRoutes=Array.isArray(monitors);
+    const codec=info?.capabilities?.includes("desktop-h264") || monitorRoutes?"h264":"jpeg";
+    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
     if(desktopCapabilityQueries.get(id)===query){
       const visible=subsystem("desktop");
       desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);

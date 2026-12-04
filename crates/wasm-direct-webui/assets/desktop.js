@@ -84,26 +84,14 @@ export class DesktopSession {
     this.lastPing=now;this.send({type:'ping',time:Date.now()});
   }
   openBridge(generation,failed){
-    if(!('VideoDecoder' in window)){
+    const legacy=this.captureOptions.codec==='jpeg';
+    if(!legacy&&!('VideoDecoder' in window)){
       failed(Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false}));
       return;
     }
     const ws=this.socket=new WebSocket(this.bridge(this.controller,this.captureOptions));ws.binaryType='arraybuffer';this.clipboardBridge=false;this.soundBridge=false;this.folder=undefined;
     this.bridgeSequence=undefined;this.bridgeTime=0;this.videoConfig=null;this.waitingKey=true;
-    this.video=new VideoDecoder({
-      output:frame=>{
-        if(generation!==this.generation||this.closed){frame.close();return;}
-        const first=!this.ready;
-        this.ready ??= {options:{codec:this.videoConfig.codec==='vp8'?'vp8':'h264',fps:60},capabilities:{},encoder:'auto'};
-        this.ready.options.width=frame.displayWidth;this.ready.options.height=frame.displayHeight;
-        try{
-          this.display(frame);
-          if(first&&this.clipboardBridge)this.startClipboard();
-          if(this.sample&&performance.now()-this.sample.time>=1000)this.statistics();
-        }catch(error){failed(error);}
-      },
-      error:failed,
-    });
+    let decodingJpeg=false;
     ws.onmessage=async event=>{
       if(generation!==this.generation)return;
       try{
@@ -119,12 +107,35 @@ export class DesktopSession {
         if(bytes[0]===SOUND&&this.audio?.state==='configured'){
           this.audio.decode(new EncodedAudioChunk({type:'key',timestamp:this.soundTime+=10000,data:bytes.subarray(1)}));
         }else if(bytes[0]===1&&bytes.length>7){
+          if(!this.video){
+            if(!('VideoDecoder' in window))throw Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false});
+            this.video=new VideoDecoder({
+              output:frame=>{try{this.displayBridge(frame,this.videoConfig?.codec==='vp8'?'vp8':'h264',generation);}catch(error){failed(error);}},
+              error:failed,
+            });
+          }
           this.bridgeVideo(bytes);
+        }else if(legacy&&bytes[0]===0xff&&bytes[1]===0xd8){
+          if(decodingJpeg)return;
+          decodingJpeg=true;this.bytes+=bytes.length;
+          try{
+            const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+            this.displayBridge(bitmap,'jpeg',generation);
+          }finally{decodingJpeg=false;}
         }
       }catch(error){failed(error);}
     };
     ws.onerror=()=>failed(Error('desktop-transport-error'));ws.onclose=()=>failed(Error('desktop-transport-closed'));
     this.bind(this.canvas);this.onState({state:this.hasFrame?'reconnecting':'connecting',displayed:this.hasFrame});
+  }
+  displayBridge(frame,codec,generation){
+    if(generation!==this.generation||this.closed){frame.close();return;}
+    const first=!this.ready;
+    this.ready ??= {options:{codec,fps:60},capabilities:{},encoder:'auto'};
+    this.ready.options.width=frame.displayWidth ?? frame.width;this.ready.options.height=frame.displayHeight ?? frame.height;
+    this.display(frame);
+    if(first&&this.clipboardBridge)this.startClipboard();
+    if(this.sample&&performance.now()-this.sample.time>=1000)this.statistics();
   }
   bridgeVideo(bytes){
     const received=performance.now(),codec=bytes[1],key=bytes[2]===1;
