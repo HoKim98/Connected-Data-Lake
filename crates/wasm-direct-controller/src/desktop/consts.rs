@@ -151,6 +151,11 @@ pub(super) const AVC_OUTPUT: &[&str] = &[
     "max-size-time=0",
 ];
 
+/// Leave 12 ms for capture and encoding before the pipeline clock paces NVENC.
+#[cfg(windows)]
+pub(super) const NVENC_PACING: &[&str] =
+    &["!", "identity", "sync=true", "ts-offset=12000000"];
+
 pub(super) const VP8_ENCODE: &[&str] = &[
     "video/x-raw,format=I420",
     "!",

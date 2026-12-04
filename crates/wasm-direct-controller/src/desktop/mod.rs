@@ -757,6 +757,15 @@ impl Desktop {
                 }
                 _ => &[],
             };
+            let pacing = cfg_select! {
+                windows => match encoder.first().copied() {
+                    Some("nvd3d11h264enc" | "nvh264enc") => {
+                        consts::NVENC_PACING
+                    }
+                    _ => &[],
+                },
+                _ => &[],
+            };
             let elements = source
                 .iter()
                 .copied()
@@ -767,6 +776,7 @@ impl Desktop {
                 .chain(encoder.iter().copied())
                 .chain(parser.iter().copied())
                 .chain(output.iter().copied())
+                .chain(pacing.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
                 .chain(SINK);
             let mut sequence = 0_u32;
