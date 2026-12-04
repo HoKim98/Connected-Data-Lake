@@ -115,10 +115,10 @@ use self::consts::{
     BACKLOG, BINARY, CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING,
     CONTENT_TYPE, DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES,
     HANDSHAKE, HEAD, HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH,
-    LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE, SENDING,
-    SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE, SOUNDS, SOURCE,
-    START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT,
-    WORKING,
+    LOOPBACK, NO_DELAY, PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
+    SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
+    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW,
+    VP8_ENCODE, WAIT, WORKING,
 };
 use self::monitor::{Monitor, Resolution};
 
@@ -904,8 +904,9 @@ impl Desktop {
                         }
                     }
                     let arrived = select(next.as_mut(), answer.as_mut());
-                    match select(arrived, sent.as_mut()).await {
-                        Either::Left((Either::Left((Ok(frame), _)), _)) => {
+                    match select(sent.as_mut(), arrived).await {
+                        Either::Left((Ok(()), _)) => {}
+                        Either::Right((Either::Left((Ok(frame), _)), _)) => {
                             next.set(rx.next().fuse());
                             if frame.first() == Some(&SOUND) {
                                 if sounds.len() == SOUNDS {
@@ -916,18 +917,17 @@ impl Desktop {
                                 newest = Some(frame);
                             }
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
+                        Either::Right((Either::Left((Err(error), _)), _))
                             if *error.kind() == ErrorKind::ConnectionReset =>
                         {
                             break Ok(());
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
-                        | Either::Right((Err(error), _)) => break Err(error),
-                        Either::Left((Either::Right((text, _)), _)) => {
+                        Either::Right((Either::Left((Err(error), _)), _))
+                        | Either::Left((Err(error), _)) => break Err(error),
+                        Either::Right((Either::Right((text, _)), _)) => {
                             answer.set(said.next().fuse());
                             answers.push_back(text?);
                         }
-                        Either::Right((Ok(()), _)) => {}
                     }
                 }
             };
@@ -952,9 +952,9 @@ impl Desktop {
                 &say,
                 monitor.as_ref(),
             );
-            match select(pin!(shown), pin!(pressed)).await {
-                Either::Left((shown, _)) => shown,
-                Either::Right((pressed, _)) => pressed,
+            match select(pin!(pressed), pin!(shown)).await {
+                Either::Left((pressed, _)) => pressed,
+                Either::Right((shown, _)) => shown,
             }
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -1034,6 +1034,9 @@ impl Desktop {
             Err(error) => return Http::fault(handle, error).await,
         };
         let fd = handle.as_raw_fd();
+        if let Err(error) = keep(fd, &[NO_DELAY]) {
+            return remote.close().await.and(Err(error));
+        }
         let mut socket = match handle.upgrade_ws().await {
             Ok(socket) => socket,
             Err(error) => return remote.close().await.and(Err(error)),
@@ -1076,7 +1079,9 @@ async fn upgrade(
 ) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
-    if let Err(error) = keep(fd, &KEEPALIVE) {
+    if let Err(error) =
+        keep(fd, &KEEPALIVE).and_then(|()| keep(fd, &[NO_DELAY]))
+    {
         return remote.close().await.and(Err(error));
     }
     let mut upgraded = [0; UPGRADED.len()];
