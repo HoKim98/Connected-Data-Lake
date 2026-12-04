@@ -88,7 +88,7 @@ export class DesktopSession {
       failed(Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false}));
       return;
     }
-    const ws=this.socket=new WebSocket(this.bridge(this.controller));ws.binaryType='arraybuffer';this.clipboardBridge=false;this.soundBridge=false;this.folder=undefined;
+    const ws=this.socket=new WebSocket(this.bridge(this.controller,this.captureOptions));ws.binaryType='arraybuffer';this.clipboardBridge=false;this.soundBridge=false;this.folder=undefined;
     this.bridgeSequence=undefined;this.bridgeTime=0;this.videoConfig=null;this.waitingKey=true;
     this.video=new VideoDecoder({
       output:frame=>{
@@ -172,8 +172,8 @@ export class DesktopSession {
       const text=new TextEncoder().encode(value.type==='clipboard-set'?value.text:''),record=new Uint8Array(text.length+1);
       record[0]=value.type==='clipboard-set'?CLIPBOARD_SET:CLIPBOARD_GET;record.set(text,1);this.socket.send(record);return;
     }
-    const word=value=>{const number=Math.max(0,Math.min(65535,Math.round(value)));return [number>>8,number&255];};
-    const records=value.type==='pointer'?[[POINTER,...word(value.x*this.canvas.width),...word(value.y*this.canvas.height)]]
+    const word=(ratio,size)=>{const number=Math.floor(Math.max(0,Math.min(65535,size-1,ratio*size)));return [number>>8,number&255];};
+    const records=value.type==='pointer'&&this.displayed?[[POINTER,...word(value.x,this.canvas.width),...word(value.y,this.canvas.height)]]
       :value.type==='button'&&BUTTONS[value.button]?[[BUTTON,BUTTONS[value.button],value.down?1:0]]
       :value.type==='key'&&CODES[value.code]?[[KEY,CODES[value.code],value.down?1:0]]
       :value.type==='scroll'&&value.y?[[BUTTON,value.y<0?WHEEL_UP:WHEEL_DOWN,1],[BUTTON,value.y<0?WHEEL_UP:WHEEL_DOWN,0]]:[];
@@ -333,6 +333,7 @@ export class DesktopSession {
     canvas.addEventListener('blur',()=>{this.release();this.unlockPointer();},options);window.addEventListener('blur',()=>{this.release();this.unlockPointer();},options);document.addEventListener('visibilitychange',()=>{if(document.hidden){this.release();this.unlockPointer();}},options);
   }
   coordinates(event){
+    if(this.bridge&&!this.displayed)return null;
     const r=this.canvas.getBoundingClientRect(),scale=Math.min(r.width/this.canvas.width,r.height/this.canvas.height);
     const width=this.canvas.width*scale,height=this.canvas.height*scale;
     if(!width||!height)return null;

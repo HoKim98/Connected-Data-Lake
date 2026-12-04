@@ -120,7 +120,7 @@ use self::consts::{
     START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT,
     WORKING,
 };
-use self::monitor::Monitor;
+use self::monitor::{Monitor, Resolution};
 
 #[derive(Clone, Copy)]
 enum Codec {
@@ -236,21 +236,28 @@ struct Monitors {
 const MONITORS: &str = "^/v1/desktop/monitors$";
 const MONITOR: &str = "^/v1/desktop/monitors/[0-9]+$";
 
+fn resolution(handle: &HttpHandle) -> Result<Option<Resolution>> {
+    handle.query_str().map(Resolution::from_query).transpose()
+}
+
 impl DesktopSettings {
     async fn monitors(&self) -> Result<Vec<Monitor>> {
         monitor::list(self.display.as_deref(), self.authority.as_deref()).await
     }
 
-    async fn selected(&self, path: &str) -> Result<Monitor> {
-        let id = path
+    async fn selected(&self, handle: &HttpHandle) -> Result<Monitor> {
+        let id = handle
+            .path()
             .rsplit('/')
             .next()
             .and_then(|id| id.parse::<u32>().ok())
             .ok_or(ErrorKind::NotFound)?;
+        let resolution = resolution(handle)?;
         self.monitors()
             .await?
             .into_iter()
             .find(|monitor| monitor.id() == id)
+            .map(|monitor| monitor.with_resolution(resolution))
             .ok_or_else(|| ErrorKind::NotFound.into())
     }
 }
@@ -323,7 +330,7 @@ impl Desktop {
                     let settings = Rc::clone(&settings);
                     async move {
                         let monitor = if selected {
-                            match settings.selected(handle.path()).await {
+                            match settings.selected(&handle).await {
                                 Ok(monitor) => Some(monitor),
                                 Err(error) => {
                                     return Http::fault(handle, error).await;
@@ -692,13 +699,32 @@ impl Desktop {
             &[][..],
         )]);
         let source_options = monitor.map(Monitor::source).unwrap_or_default();
+        let resolution = monitor.and_then(Monitor::resolution);
         let mut result = Err(ErrorKind::Unsupported.into());
         for (source, codec, conversion, input, encoder, parser) in codecs {
+            #[cfg(windows)]
+            let gpu = conversion == consts::D3D11_VIDEO;
+            #[cfg(not(windows))]
+            let gpu = false;
+            let (scaler, caps) = if gpu {
+                ("d3d11scale", "video/x-raw(memory:D3D11Memory)")
+            } else {
+                ("videoscale", "video/x-raw")
+            };
+            let size = resolution.map(|Resolution { width, height }| {
+                format!(
+                    "caps={caps},width={width},height={height},pixel-aspect-ratio=1/1"
+                )
+            });
+            let scale = size.as_deref().into_iter().flat_map(|size| {
+                [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
+            });
             let elements = source
                 .iter()
                 .copied()
                 .chain(source_options.iter().map(String::as_str))
                 .chain(conversion.iter().copied())
+                .chain(scale)
                 .chain(input.iter().copied())
                 .chain(encoder.iter().copied())
                 .chain(parser.iter().copied())
@@ -980,10 +1006,22 @@ impl Desktop {
                 return Http::fault(handle, ErrorKind::NotFound.into()).await;
             }
         };
+        let resolution = if monitor.is_some() {
+            match resolution(&handle) {
+                Ok(resolution) => resolution,
+                Err(error) => return Http::fault(handle, error).await,
+            }
+        } else {
+            None
+        };
         let remote = match address {
             Some(address) => {
                 let slept = time::sleep(WAIT);
-                match select(pin!(upgrade(address, monitor)), pin!(slept)).await
+                match select(
+                    pin!(upgrade(address, monitor, resolution)),
+                    pin!(slept),
+                )
+                .await
                 {
                     Either::Left((upgraded, _)) => upgraded,
                     Either::Right(_) => Err(ErrorKind::TimedOut.into()),
@@ -1031,7 +1069,11 @@ impl Desktop {
 /// answers `InvalidData`, a status line outside `HTTP/1.1 101` as soon as
 /// its first `STATUS` bytes arrive, and every failure after the connect
 /// answers after the connection closes.
-async fn upgrade(address: SocketAddr, monitor: Option<u32>) -> Result<OwnedFd> {
+async fn upgrade(
+    address: SocketAddr,
+    monitor: Option<u32>,
+    resolution: Option<Resolution>,
+) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
     if let Err(error) = keep(fd, &KEEPALIVE) {
@@ -1041,8 +1083,12 @@ async fn upgrade(address: SocketAddr, monitor: Option<u32>) -> Result<OwnedFd> {
     let (status, rest) = upgraded.split_at_mut(STATUS);
     let upgrade = async {
         let handshake = monitor.map(|id| {
-            let mut request =
-                format!("GET /v1/desktop/monitors/{id}").into_bytes();
+            let mut path = format!("GET /v1/desktop/monitors/{id}");
+            if let Some(Resolution { width, height }) = resolution {
+                use core::fmt::Write as _;
+                let _ = write!(path, "?resolution={width}x{height}");
+            }
+            let mut request = path.into_bytes();
             request.extend_from_slice(&HANDSHAKE[b"GET /v1/desktop".len()..]);
             request
         });
@@ -1622,7 +1668,12 @@ cfg_select! {
                         [y_high, y_low],
                     );
                     // SAFETY: SetCursorPos takes two integers alone.
-                    let moved = unsafe { SetCursorPos(x, y) };
+                    let place = || unsafe { SetCursorPos(x, y) };
+                    let moved = if monitor.is_some() {
+                        monitor::physical_coordinates(place)
+                    } else {
+                        place()
+                    };
                     return if moved == 0 {
                         Err(ErrorKind::PermissionDenied.into())
                     } else {

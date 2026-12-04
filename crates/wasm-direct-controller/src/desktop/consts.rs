@@ -117,8 +117,11 @@ pub(super) const VP8_ENCODE: &[&str] = &[
 ];
 
 /// Every AVC access unit is Annex B, with parameter sets on each IDR frame.
-pub(super) const AVC_INPUT: &[&str] =
-    &["video/x-raw,format=(string){NV12,I420}", "!"];
+pub(super) const AVC_INPUT: &[&str] = &[
+    "capsfilter",
+    "caps=video/x-raw,format=(string){NV12,I420}",
+    "!",
+];
 pub(super) const AVC_PARSE: &[&str] = &[
     "!",
     "h264parse",

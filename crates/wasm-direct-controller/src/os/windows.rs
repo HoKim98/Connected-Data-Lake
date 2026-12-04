@@ -49,6 +49,10 @@ unsafe extern "system" {
         monitor: *mut c_void,
         info: *mut DisplayInfo,
     ) -> i32;
+
+    /// Switches the calling thread to physical per-monitor coordinates for
+    /// DXGI display discovery and cursor placement on mixed-DPI desktops.
+    pub(crate) fn SetThreadDpiAwarenessContext(context: isize) -> isize;
 }
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로

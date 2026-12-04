@@ -15,15 +15,60 @@ pub(super) struct Monitor {
     y: i32,
     width: u32,
     height: u32,
-    #[serde(skip)]
+    #[serde(rename = "captureWidth")]
     capture_width: u32,
-    #[serde(skip)]
+    #[serde(rename = "captureHeight")]
     capture_height: u32,
+    #[serde(skip)]
+    resolution: Option<Resolution>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Resolution {
+    pub(super) width: u16,
+    pub(super) height: u16,
+}
+
+impl Resolution {
+    pub(super) fn from_query(query: &str) -> Result<Self> {
+        let axis = |value: &str| {
+            value
+                .parse::<u16>()
+                .ok()
+                .filter(|axis| {
+                    (2..=4096).contains(axis) && axis.is_multiple_of(2)
+                })
+                .ok_or(ErrorKind::InvalidInput)
+        };
+        let (width, height) = query
+            .strip_prefix("resolution=")
+            .and_then(|value| value.split_once('x'))
+            .ok_or(ErrorKind::InvalidInput)?;
+        Ok(Self {
+            width: axis(width)?,
+            height: axis(height)?,
+        })
+    }
 }
 
 impl Monitor {
     pub(super) fn id(&self) -> u32 {
         self.id
+    }
+
+    pub(super) fn with_resolution(
+        mut self,
+        resolution: Option<Resolution>,
+    ) -> Self {
+        self.resolution = resolution.filter(|size| {
+            (u32::from(size.width), u32::from(size.height))
+                != (self.capture_width, self.capture_height)
+        });
+        self
+    }
+
+    pub(super) fn resolution(&self) -> Option<Resolution> {
+        self.resolution
     }
 
     pub(super) fn source(&self) -> Vec<String> {
@@ -55,10 +100,19 @@ impl Monitor {
         let (x, y) = (u16::from_be_bytes(x), u16::from_be_bytes(y));
         match monitor {
             Some(monitor) => (
-                coordinate(x, monitor.capture_width, monitor.width, monitor.x),
+                coordinate(
+                    x,
+                    monitor.resolution.map_or(monitor.capture_width, |size| {
+                        u32::from(size.width)
+                    }),
+                    monitor.width,
+                    monitor.x,
+                ),
                 coordinate(
                     y,
-                    monitor.capture_height,
+                    monitor.resolution.map_or(monitor.capture_height, |size| {
+                        u32::from(size.height)
+                    }),
                     monitor.height,
                     monitor.y,
                 ),
@@ -71,13 +125,16 @@ impl Monitor {
 fn coordinate(pixel: u16, capture: u32, extent: u32, origin: i32) -> i32 {
     let last = capture - 1;
     let pixel = u32::from(pixel).min(last);
-    let offset = u64::from(pixel) * u64::from(extent) / u64::from(capture);
+    // Map the center of an encoded pixel back into the desktop. Downscaled
+    // pixels can cover more than one point in the original display.
+    let offset = (2 * u64::from(pixel) + 1) * u64::from(extent)
+        / (2 * u64::from(capture));
     origin.saturating_add(i32::try_from(offset).unwrap_or(i32::MAX))
 }
 
 #[cfg(test)]
 mod cases {
-    use super::coordinate;
+    use super::{Resolution, coordinate};
 
     #[test]
     fn capture_coordinates_fit_the_selected_monitor() {
@@ -85,6 +142,21 @@ mod cases {
         assert_eq!(coordinate(1920, 1920, 1920, -1920), -1);
         assert_eq!(coordinate(1919, 1920, 960, -960), -1);
         assert_eq!(coordinate(960, 1920, 960, -960), -480);
+        assert_eq!(coordinate(959, 960, 1920, 1920), 3839);
+    }
+
+    #[test]
+    fn stream_resolution_has_even_bounded_axes() {
+        assert_eq!(
+            Resolution::from_query("resolution=1920x1080").unwrap(),
+            Resolution {
+                width: 1920,
+                height: 1080
+            }
+        );
+        assert!(Resolution::from_query("resolution=1921x1080").is_err());
+        assert!(Resolution::from_query("resolution=0x1080").is_err());
+        assert!(Resolution::from_query("resolution=1920x4098").is_err());
     }
 }
 
@@ -117,6 +189,7 @@ pub(super) async fn list(
                     height: u32::from(monitor.height),
                     capture_width: u32::from(monitor.width),
                     capture_height: u32::from(monitor.height),
+                    resolution: None,
                 })
                 .collect::<Vec<_>>()
         }}
@@ -135,7 +208,25 @@ pub(super) async fn list(
 }
 
 #[cfg(windows)]
+pub(super) fn physical_coordinates<T>(operation: impl FnOnce() -> T) -> T {
+    use crate::os::windows::SetThreadDpiAwarenessContext;
+
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+    let previous = unsafe { SetThreadDpiAwarenessContext(-4) };
+    let outcome = operation();
+    if previous != 0 {
+        unsafe { SetThreadDpiAwarenessContext(previous) };
+    }
+    outcome
+}
+
+#[cfg(windows)]
 fn native() -> Result<Vec<Monitor>> {
+    physical_coordinates(dxgi_monitors)
+}
+
+#[cfg(windows)]
+fn dxgi_monitors() -> Result<Vec<Monitor>> {
     use crate::os::windows::{
         CreateDXGIFactory1, DisplayInfo, DisplayRect, DxgiOutput,
         GetMonitorInfoW,
@@ -227,6 +318,7 @@ fn native() -> Result<Vec<Monitor>> {
                 height,
                 capture_width: width,
                 capture_height: height,
+                resolution: None,
             });
         }
     }
@@ -324,6 +416,7 @@ fn native() -> Result<Vec<Monitor>> {
                 height: bounds.height as u32,
                 capture_width: (bounds.width * scale) as u32,
                 capture_height: (bounds.height * scale) as u32,
+                resolution: None,
             }
         })
         .collect())
