@@ -763,7 +763,7 @@ impl Update {
             _ => {}
         }
         let stopped = loop {
-            if let Err(error) = self.clear(&own).await {
+            if successor.0.is_none() && let Err(error) = self.clear(&own).await {
                 let line = format!(
                     "failed to list the releases before this one: {error}"
                 );
@@ -793,7 +793,15 @@ impl Update {
                     RETRY.min(self.period)
                 }
             };
-            let waited = pin!(Self::watch(period));
+            let waited = pin!(async {
+                if successor.0.is_some() {
+                    // Give a started successor its full handover window. A
+                    // fast release notification must not restart it early.
+                    time::sleep(period).await.map(drop)
+                } else {
+                    Self::watch(period).await
+                }
+            });
             match select(waited, stopped.as_mut()).await {
                 Either::Left((waited, _)) => waited?,
                 Either::Right((stopped, _)) => break stopped,
@@ -1372,6 +1380,7 @@ impl Update {
     /// otherwise or a fault makes the wait the whole `period`, so a front
     /// without the request costs zero wake beyond the period.
     async fn watch(period: Duration) -> Result<()> {
+        let started = builtins::clock::wall_clock_now().await?.as_millisecond();
         let held = async {
             let (resolver, trust) = Self::network().await?;
             let decoder = ResponseDecoder::new();
@@ -1381,6 +1390,23 @@ impl Update {
             Ok(response)
                 if response.status == OK || response.status == NO_CONTENT =>
             {
+                // A front that answers immediately can otherwise keep an
+                // idle controller reading the same manifest in a loop.
+                let ended = builtins::clock::wall_clock_now().await?.as_millisecond();
+                let elapsed = Duration::from_millis(
+                    u64::try_from(ended.saturating_sub(started)).unwrap_or(0),
+                );
+                let floor = period.min(Duration::from_secs(1));
+                let minimum = if response.status == NO_CONTENT && elapsed < floor {
+                    period
+                } else {
+                    floor
+                };
+                if let Some(remaining) = minimum.checked_sub(elapsed)
+                    && !remaining.is_zero()
+                {
+                    time::sleep(remaining).await?;
+                }
                 Ok(())
             }
             _ => time::sleep(period).await.map(drop),
