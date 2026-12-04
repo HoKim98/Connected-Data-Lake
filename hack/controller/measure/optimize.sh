@@ -1,0 +1,274 @@
+#!/bin/sh
+# Usage: optimize.sh ubuntu|ubuntu-arm64|macos|windows|windows-arm64|desktop-h-preview
+# VM_HOST selects the host running vm.sh. MANIFEST overrides the public manifest.
+# Results go to stdout. Remote errors and the physical console check go to stderr.
+set -eu
+export LC_ALL=C
+
+device=${1:?Supply a device name}
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+vm_host=${VM_HOST-datax-u2-1-b}
+table="$here/features.tsv"
+release=https://get.mobilex.kr
+console=https://console.mobilex.kr
+minimum=2026.11.590.0
+
+guest() {
+    if [ "$device" = desktop-h-preview ]; then
+        ssh -o BatchMode=yes -o ConnectTimeout=15 "$device" "$1"
+    elif [ -n "$vm_host" ]; then
+        escaped=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
+        ssh -o BatchMode=yes -o ConnectTimeout=15 "$vm_host" \
+            "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh '$device' '$escaped'"
+    else
+        sh "$here/vm.sh" "$device" "$1"
+    fi
+}
+
+encode() {
+    iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n'
+}
+
+case "$device" in
+    ubuntu) platform=linux arch=x86_64 installer=wasm-direct-installer-linux-ubuntu-26.04-amd64.deb ;;
+    ubuntu-arm64) platform=linux arch=aarch64 installer=wasm-direct-installer-linux-ubuntu-26.04-arm64.deb ;;
+    macos) platform=macos arch=x86_64 installer=wasm-direct-installer-macos-x86_64.pkg ;;
+    windows|desktop-h-preview) platform=windows arch=x86_64 installer=wasm-direct-installer-windows-11-x86_64.exe ;;
+    windows-arm64) platform=windows arch=aarch64 installer=wasm-direct-installer-windows-11-aarch64.exe ;;
+    *) printf 'Unknown device: %s\n' "$device" >&2; exit 2 ;;
+esac
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' HUP INT TERM
+if [ -n "${MANIFEST-}" ]; then
+    cp "$MANIFEST" "$work/manifest"
+else
+    curl -fsS --max-time 15 "$release/downloads/manifest.json" -o "$work/manifest"
+fi
+jq -er --arg platform "$platform" --arg arch "$arch" --arg minimum "$minimum" '
+    def version: split(".") | map(tonumber);
+    [.[] | select(.kind == "wasm-direct-controller" and .platform == $platform and .arch == $arch)
+      | select((.version | version) >= ($minimum | version))
+      | select(.sha256 | test("^[a-f0-9]{64}$"))
+      | select(.url == ("https://get.mobilex.kr/downloads/blobs/" + .sha256 + ".blob"))]
+    | sort_by(.version | version) | last | [.version,.sha256,.url] | @tsv
+' "$work/manifest" > "$work/release"
+tab=$(printf '\t')
+IFS="$tab" read -r version sha blob < "$work/release"
+
+awk -F '\t' -v OFS='\t' -v release="$release" -v console="$console" \
+    -v installer="$release/downloads/$installer" -v blob="$blob" '
+    $2 ~ /^(get|options|home|download|blob)$/ {
+        if ($3=="installer") $3=installer
+        else if ($3=="controller_blob") $3=blob
+        else {
+            sub(/^local\//, "http://127.0.0.1:17832/", $3)
+            sub(/^console\//, console "/", $3)
+            sub(/^release\//, release "/", $3)
+        }
+        print $1,$2,$3
+    }
+' "$table" > "$work/http"
+
+unix_probe() {
+    {
+        printf 'expected=%s\n' "$sha"
+        cat <<'UNIX'
+export LC_ALL=C
+tab=$(printf '\t')
+port=17832
+os=$(uname -s)
+listener=$(sudo -n lsof -a -t -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | head -n 1)
+if [ -z "$listener" ] && [ "$os" = Linux ]; then
+    listener=$(sudo -n ss -lntpH "sport = :$port" 2>/dev/null |
+        sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+fi
+pid=${listener:-0}
+started=$(ps -p "$pid" -o lstart= 2>/dev/null)
+hash=
+if [ "$pid" -gt 0 ]; then
+    if [ "$os" = Linux ]; then
+        hash=$(sudo -n sha256sum "/proc/$pid/exe" 2>/dev/null)
+    else
+        path=$(ps -p "$pid" -o comm=)
+        if [ -n "$path" ]; then hash=$(sudo -n shasum -a 256 "$path" 2>/dev/null); fi
+    fi
+fi
+printf 'identity\t%s\t%s\n' "$pid" "${hash%% *}"
+snapshot() {
+    if [ "$os" = Linux ]; then
+        awk -v tick="$1" -v hz="$hz" -v page="$page_kib" '{
+            sub(/^.*\) /, "")
+            if (NF >= 22) printf "resident\t%d\t%.6f\t%d\n",tick,($12+$13)/hz,$22*page
+        }' "/proc/$pid/stat" 2>/dev/null
+        return
+    fi
+    ps -p "$pid" -o time= -o rss= | awk -v tick="$1" 'NF==2 {
+        n=split($1, t, /[:-]/)
+        seconds=t[n]+60*t[n-1]+3600*t[n-2]+86400*t[n-3]
+        printf "resident\t%d\t%.6f\t%d\n",tick,seconds,$2
+    }'
+}
+while IFS="$tab" read -r id mode url; do
+    i=0
+    while [ "$i" -lt 5 ]; do
+        i=$((i + 1))
+        set -- "$url"
+        deadline=12
+        case "$mode" in
+            options) set -- -X OPTIONS -H 'Origin: https://console.mobilex.kr' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' "$@" ;;
+            home) set -- --get --data-urlencode "path=$HOME" "$@" ;;
+            download) deadline=45; set -- --location "$@" ;;
+            blob) deadline=45 ;;
+        esac
+        status=0
+        values=$(curl --silent --show-error --connect-timeout 6 --max-time "$deadline" --output /dev/null \
+            --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' "$@") || status=$?
+        printf 'http\t%s\t%s\t%s\n' "$id" "$status" "$values"
+    done
+done <<'HTTP'
+UNIX
+        cat "$work/http"
+        printf 'HTTP\n'
+        cat <<'RESIDENT'
+if [ "${hash%% *}" = "$expected" ] && [ "$started" = "$(ps -p "$pid" -o lstart=)" ]; then
+    if [ "$os" = Linux ]; then
+        hz=$(getconf CLK_TCK)
+        page_kib=$(($(getconf PAGESIZE) / 1024))
+    fi
+    printf 'process_start\t%s\n' "$(ps -p "$pid" -o lstart=)"
+    (
+        start=$(date +%s)
+        tick=0
+        while [ "$tick" -le 60 ]; do
+            snapshot "$tick"
+            tick=$((tick + 1))
+            delay=$((start + tick - $(date +%s)))
+            if [ "$tick" -le 60 ] && [ "$delay" -gt 0 ]; then sleep "$delay"; fi
+        done
+        after=$(ps -p "$pid" -o lstart=)
+        printf 'process_end\t%s\n' "$after"
+    )
+fi
+RESIDENT
+    } | guest 'sh -s'
+}
+
+windows_body() {
+    printf "\$expected = '%s'\n" "$sha"
+    cat <<'WINDOWS'
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if ($physical) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $active = & query.exe session | Where-Object { $_ -match ('^\s*>?console\s+\S+\s+' + $session + '\s+Active') }
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    if (!$active -or "$($screen.Width)x$($screen.Height)" -ne '1920x1080') {
+        throw "Expected the active 1920x1080 physical console, got session $session ($screen)"
+    }
+    "console`t$session`t1920x1080"
+}
+$tcp = Get-NetTCPConnection -LocalPort 17832 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+$process = if ($tcp) { Get-Process -Id $tcp.OwningProcess -ErrorAction SilentlyContinue }
+$hash = if ($process -and $process.Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $process.Path).Hash.ToLowerInvariant() }
+"identity`t$($process.Id)`t$hash"
+$requests = @'
+WINDOWS
+    cat "$work/http"
+    cat <<'WINDOWS'
+'@
+foreach ($line in ($requests -split '\r?\n')) {
+    $id, $mode, $url = $line -split "`t"
+    $arguments = @($url)
+    $deadline = 12
+    switch ($mode) {
+        'options' { $arguments += @('-X', 'OPTIONS', '-H', 'Origin: https://console.mobilex.kr', '-H', 'Access-Control-Request-Method: POST', '-H', 'Access-Control-Request-Headers: content-type') }
+        'home' { $arguments += @('--get', '--data-urlencode', "path=$env:USERPROFILE") }
+        'download' { $deadline = 45; $arguments += '--location' }
+        'blob' { $deadline = 45 }
+    }
+    foreach ($run in 1..5) {
+        $values = & curl.exe --silent --connect-timeout 6 --max-time $deadline --output NUL --write-out '%{http_code}\t%{time_total}\t%{time_starttransfer}\t%{time_appconnect}\t%{speed_download}' @arguments
+        "http`t$id`t$LASTEXITCODE`t$values"
+    }
+}
+if ($process -and $hash -eq $expected) {
+    $started = [Diagnostics.Stopwatch]::StartNew()
+    "process_start`t$($process.StartTime.Ticks)"
+    for ($tick = 0; $tick -le 60; $tick++) {
+        $process.Refresh()
+        if ($process.HasExited) { return }
+        [string]::Format([cultureinfo]::InvariantCulture, "resident`t{0}`t{1:F6}`t{2}", $tick, $process.CPU, [math]::Floor($process.WorkingSet64 / 1KB))
+        $delay = 1000 * ($tick + 1) - $started.ElapsedMilliseconds
+        if ($delay -gt 0 -and $tick -lt 60) { Start-Sleep -Milliseconds $delay }
+    }
+    "process_end`t$($process.StartTime.Ticks)"
+}
+WINDOWS
+}
+
+physical_probe() {
+    task=ConductorOptimize$$
+    prefix="\$ErrorActionPreference='Stop'; \$root=Join-Path \$env:USERPROFILE 'Desktop\Agents\conductor-optimize-$$';"
+    action=$(printf '%s\n' "$prefix & (Join-Path \$root 'runner.ps1')" | encode)
+    cleanup() {
+        cleanup_cmd=$(printf '%s\n' "$prefix Stop-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '$task' -Confirm:\$false -ErrorAction SilentlyContinue; if (Test-Path \$root) { Remove-Item -LiteralPath \$root -Recurse -Force }; if ((Test-Path \$root) -or (Get-ScheduledTask -TaskName '$task' -ErrorAction SilentlyContinue)) { exit 1 }" | encode)
+        if ! guest "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $cleanup_cmd"; then
+            printf 'Physical cleanup failed for %s\n' "$task" >&2
+            return 1
+        fi
+    }
+    trap 'status=$?; cleanup || status=1; rm -rf -- "$work"; exit "$status"' EXIT
+    setup=$(printf '%s\n' "$prefix New-Item -ItemType Directory \$root | Out-Null; foreach (\$name in @('probe.ps1','runner.ps1')) { [IO.File]::WriteAllBytes((Join-Path \$root \$name), [Convert]::FromBase64String([Console]::ReadLine())) }; \$a=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $action'; \$p=New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive; Register-ScheduledTask -TaskName '$task' -Action \$a -Principal \$p | Out-Null; Start-ScheduledTask -TaskName '$task'" | encode)
+    {
+        { printf '\357\273\277$physical = $true\n'; windows_body; } | base64 | tr -d '\n'
+        printf '\n'
+        {
+            printf '\357\273\277%s\n' "$prefix"
+            cat <<'WINDOWS'
+try {
+    & (Join-Path $root 'probe.ps1') | Out-File (Join-Path $root 'samples.txt') -Encoding ascii
+} catch {
+    $_ | Out-String | Out-File (Join-Path $root 'error.txt') -Encoding ascii
+} finally {
+    New-Item -ItemType File (Join-Path $root 'done') | Out-Null
+}
+WINDOWS
+        } | base64 | tr -d '\n'
+        printf '\n'
+    } | guest "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $setup"
+    read_cmd=$(printf '%s\n' "$prefix if (Test-Path (Join-Path \$root 'done')) { if (Test-Path (Join-Path \$root 'error.txt')) { Get-Content (Join-Path \$root 'error.txt'); exit 1 }; Get-Content (Join-Path \$root 'samples.txt') }" | encode)
+    attempt=0
+    while [ "$attempt" -lt 150 ]; do
+        if ! guest "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $read_cmd" > "$work/physical"; then
+            cat "$work/physical" >&2
+            return 1
+        fi
+        if [ -s "$work/physical" ]; then
+            cat "$work/physical"
+            return
+        fi
+        attempt=$((attempt + 1))
+        sleep 4
+    done
+    printf 'Timed out waiting for physical console task %s\n' "$task" >&2
+    return 1
+}
+
+status=0
+case "$device" in
+    windows|windows-arm64)
+        bootstrap=$(printf "%s\n" '$script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())); & ([ScriptBlock]::Create($script))' | encode)
+        command="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $bootstrap"
+        { windows_body | base64 | tr -d '\n'; printf '\n'; } |
+            guest "$command" > "$work/raw" || status=$? ;;
+    desktop-h-preview) physical_probe > "$work/raw" || status=$? ;;
+    *) unix_probe > "$work/raw" || status=$? ;;
+esac
+
+tr -d '\r' < "$work/raw" > "$work/samples"
+awk -f "$here/optimize-results.awk" -v device="$device" -v version="$version" -v sha="$sha" \
+    -v transport="$status" "$work/samples" "$table"
+exit "$status"
