@@ -62,6 +62,11 @@ use self::consts::{HANDLE_FLAGS, LIBRARY, LOADED_FLAGS, RESIDENT, WHOLE};
 use self::consts::EXECUTABLE_MODE;
 #[cfg(not(target_os = "linux"))]
 use self::consts::NAME;
+#[cfg(target_os = "macos")]
+use self::consts::{
+    APP_EXECUTABLE, APP_INSTALL_TIMEOUT, APP_INSTALLER, APP_PACKAGE,
+    CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED,
+};
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
     DIRECTORY_ID, END, ENV,
@@ -86,8 +91,6 @@ use self::consts::{
     CONTROLLERS, ENDING, OTHER, PACKAGED, PAGE, RUN, SCHTASKS, SEPARATOR,
     STARTED, TASKKILL,
 };
-#[cfg(target_os = "macos")]
-use self::consts::{CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED};
 #[cfg(all(feature = "vpn", target_os = "windows"))]
 use {crate::os::windows::GetCurrentProcessId, self::consts::PROCESS};
 
@@ -112,6 +115,9 @@ struct Row {
     platform: String,
     sha256: String,
     url: String,
+    #[cfg(target_os = "macos")]
+    #[serde(rename = "controllerSha256")]
+    controller_sha256: String,
 }
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -1045,6 +1051,23 @@ impl Update {
         let (resolver, trust) = Self::network().await?;
         let rows = Self::manifest(&resolver, &trust).await?;
         cfg_select! {
+            target_os = "macos" => {
+                let bundled = Self::executable()?.as_bytes()
+                    == APP_EXECUTABLE.as_bytes();
+                if let Some(package) = Self::row(&rows, "", APP_PACKAGE) {
+                    if bundled && package.controller_sha256 == own {
+                        return Ok(None);
+                    }
+                    return self.deploy_app(&resolver, &trust, package).await;
+                }
+                if bundled {
+                    return Ok(None);
+                }
+                let Some(row) = Self::row(&rows, own, KIND).cloned() else {
+                    return Ok(None);
+                };
+                self.roll(&resolver, &trust, row, KIND, successor).await
+            }
             all(feature = "engine", target_os = "windows") => {
                 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체
                 // 연결이 끊기지 않게 하는 것을 포함한다."
@@ -1083,6 +1106,51 @@ impl Update {
                 self.roll(&resolver, &trust, row, KIND, successor).await
             }
         }
+    }
+
+    /// Installs the verified package so Installer replaces the whole app
+    /// and launchd starts the executable at its permanent bundle path.
+    #[cfg(target_os = "macos")]
+    async fn deploy_app(
+        &self,
+        resolver: &Resolver,
+        trust: &Trust,
+        package: &Row,
+    ) -> Result<Option<PathBuf>> {
+        for hash in [&package.sha256, &package.controller_sha256] {
+            if hash.len() != 64
+                || !hash.bytes().all(|byte| {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                })
+            {
+                return Err(ErrorKind::InvalidData.into());
+            }
+        }
+        let file = format!("{APP_PACKAGE}-{}.pkg", package.sha256);
+        let path = self.download(resolver, trust, package, &file).await?;
+        let args = ["-pkg", &**path, "-target", "/"];
+        let spawned = process::spawn(
+            APP_INSTALLER,
+            &args,
+            &self.directory,
+            CLOSED,
+            CLOSED,
+        )
+        .await;
+        let installed: Result<()> = async {
+            let id = spawned?;
+            let status = process::wait(id, APP_INSTALL_TIMEOUT).await;
+            process::release(id).await?;
+            if status? != 0 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        }
+        .await;
+        let removed = builtins::fs::unlink(&path).await;
+        installed?;
+        removed?;
+        Ok(None)
     }
 
     /// Writes the release of `row` of the kind `kind` into the temporary

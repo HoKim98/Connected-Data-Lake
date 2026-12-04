@@ -213,6 +213,17 @@ pub(super) const MAIN: &str = "MAINPID=";
 /// The path of the manifest of the releases on `HOST`.
 pub(super) const MANIFEST: &str = "/downloads/manifest.json";
 
+/// The executable and package manager of the installed macOS bundle.
+#[cfg(target_os = "macos")]
+pub(super) const APP_EXECUTABLE: &str =
+    "/Applications/Data Pond.app/Contents/MacOS/wasm-direct-controller";
+#[cfg(target_os = "macos")]
+pub(super) const APP_PACKAGE: &str = "wasm-direct-controller-bundle";
+#[cfg(target_os = "macos")]
+pub(super) const APP_INSTALLER: &str = "/usr/sbin/installer";
+#[cfg(target_os = "macos")]
+pub(super) const APP_INSTALL_TIMEOUT: u32 = 120_000;
+
 /// The package manager of each format of `INSTALLERS` and its arguments
 /// ahead of the path of the package, the forms of install.sh.
 #[cfg(target_os = "linux")]
