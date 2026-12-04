@@ -478,6 +478,7 @@ impl Desktop {
         let mut feeds = Vec::<Feed>::new();
         let mut kept = Vec::new();
         let mut serial = 0_u64;
+        let mut previous_encoder = None;
         let mut hearing = Vec::new();
         let mut sound = None;
         let served = loop {
@@ -501,7 +502,7 @@ impl Desktop {
                             viewers: alloc::vec![(id, viewer)],
                             capture: None,
                         };
-                        self.begin(&mut feed).await;
+                        self.begin(&mut feed, &mut previous_encoder).await;
                         if feed.capture.is_some() {
                             feeds.push(feed);
                         }
@@ -583,7 +584,7 @@ impl Desktop {
                         let asked = matches!(feed.capture, Some((_, true)));
                         release(&mut feed.capture).await;
                         if asked && !feed.viewers.is_empty() {
-                            self.begin(&mut feed).await;
+                            self.begin(&mut feed, &mut previous_encoder).await;
                             if feed.capture.is_some() {
                                 feeds.push(feed);
                             }
@@ -640,8 +641,8 @@ impl Desktop {
 
     /// Starts the capture pipeline for `viewers`, who leave when it fails to
     /// start.
-    async fn begin(&self, feed: &mut Feed) {
-        match self.start(feed.serial, feed.monitor.as_ref()).await {
+    async fn begin(&self, feed: &mut Feed, previous: &mut Option<usize>) {
+        match self.start(feed.serial, feed.monitor.as_ref(), previous).await {
             Ok(process) => feed.capture = Some((process, false)),
             Err(error) => {
                 let line = format!("failed to start the capture: {error}");
@@ -651,11 +652,13 @@ impl Desktop {
         }
     }
 
-    /// Picks the first encoder that produces a complete access unit.
+    /// Starts with the last working AVC pipeline, then tries the remaining
+    /// pipelines in preference order until one produces a complete access unit.
     async fn start(
         &self,
         serial: u64,
         monitor: Option<&Monitor>,
+        previous: &mut Option<usize>,
     ) -> Result<u64> {
         let head =
             head(self.display.as_deref(), self.authority.as_deref()).await?;
@@ -729,7 +732,14 @@ impl Desktop {
         let source_options = monitor.map(Monitor::source).unwrap_or_default();
         let resolution = monitor.and_then(Monitor::resolution);
         let mut result = Err(ErrorKind::Unsupported.into());
-        for (source, codec, conversion, input, encoder, parser) in codecs {
+        let preferred = previous.take();
+        let candidates = codecs.enumerate();
+        let first = preferred.and_then(|index| candidates.clone().nth(index));
+        let alternatives =
+            candidates.filter(|(index, _)| Some(*index) != preferred);
+        for (index, (source, codec, conversion, input, encoder, parser)) in
+            first.into_iter().chain(alternatives)
+        {
             #[cfg(windows)]
             let gpu = conversion == consts::D3D11_VIDEO;
             #[cfg(not(windows))]
@@ -798,6 +808,7 @@ impl Desktop {
                 )
                 .await;
             if result.is_ok() {
+                *previous = matches!(codec, Codec::Avc).then_some(index);
                 break;
             }
         }
