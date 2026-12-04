@@ -149,7 +149,7 @@ impl View {
             .await
             .map(|now| now.as_millisecond())
             .unwrap_or(self.generation);
-        let telemetry = Telemetry::workspace_sample(sessions, seen, cache)
+        let telemetry = Telemetry::workspace_sample(sessions, seen, self.generation, cache)
             .await
             .ok();
         let controller = Arc::make_mut(&mut self.document)

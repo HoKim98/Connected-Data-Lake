@@ -64,22 +64,33 @@ impl UsageCache {
 /// The latest successful disk inventory for one HTTP listener.
 #[derive(Default)]
 pub(crate) struct InventoryCache {
-    latest: RefCell<Option<(i64, Rc<(Capacity, Vec<Disk>)>)>>,
+    latest: RefCell<Option<Inventory>>,
+}
+
+struct Inventory {
+    generation: Option<i64>,
+    read_at: i64,
+    data: Rc<(Capacity, Vec<Disk>)>,
 }
 
 impl InventoryCache {
-    async fn read(&self) -> Result<Rc<(Capacity, Vec<Disk>)>> {
+    async fn read(&self, generation: Option<i64>) -> Result<Rc<(Capacity, Vec<Disk>)>> {
         let now = builtins::clock::wall_clock_now().await?.as_millisecond();
-        if let Some((sampled_at, inventory)) = self.latest.borrow().as_ref()
+        if let Some(inventory) = self.latest.borrow().as_ref()
+            && inventory.generation == generation
             && now
-                .checked_sub(*sampled_at)
+                .checked_sub(inventory.read_at)
                 .is_some_and(|age| (0..USAGE_MAX_AGE).contains(&age))
         {
-            return Ok(Rc::clone(inventory));
+            return Ok(Rc::clone(&inventory.data));
         }
-        let inventory = Rc::new(Telemetry::inventory().await?);
-        self.latest.replace(Some((now, Rc::clone(&inventory))));
-        Ok(inventory)
+        let data = Rc::new(Telemetry::inventory().await?);
+        self.latest.replace(Some(Inventory {
+            generation,
+            read_at: now,
+            data: Rc::clone(&data),
+        }));
+        Ok(data)
     }
 }
 
@@ -183,7 +194,7 @@ impl Telemetry {
         // The inventory and session count can be read during the usage
         // sample interval. A session-count error leaves the other data live.
         let ((inventory, usage), sessions) =
-            join(join(inventory.read(), cache.read()), sessions()).await;
+            join(join(inventory.read(None), cache.read()), sessions()).await;
         let inventory = inventory?;
         let (capacity, disks) = &*inventory;
         let (sampled_at, usage) = usage?;
@@ -222,12 +233,13 @@ impl Telemetry {
     pub(crate) async fn workspace_sample<S>(
         sessions: S,
         sampled_at: i64,
+        generation: i64,
         cache: &InventoryCache,
     ) -> Result<Sample>
     where
         S: AsyncFn() -> Result<u32>,
     {
-        let (inventory, sessions) = join(cache.read(), sessions()).await;
+        let (inventory, sessions) = join(cache.read(Some(generation)), sessions()).await;
         let inventory = inventory?;
         let (capacity, disks) = &*inventory;
         Ok(Sample {
