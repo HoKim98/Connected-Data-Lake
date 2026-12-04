@@ -212,7 +212,7 @@ pub(super) const X264_VIDEO: &[&str] = &[
     "video/x-raw,framerate=60/1",
     "!",
     "videoconvert",
-    "n-threads=2",
+    cfg_select! { target_os = "linux" => "n-threads=3", _ => "n-threads=2" },
     "!",
 ];
 
@@ -232,7 +232,7 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "tune=zerolatency",
     "speed-preset=ultrafast",
     "sliced-threads=true",
-    "threads=2",
+    cfg_select! { target_os = "linux" => "threads=1", _ => "threads=2" },
     "vbv-buf-capacity=33",
     "bframes=0",
     "key-int-max=8",
