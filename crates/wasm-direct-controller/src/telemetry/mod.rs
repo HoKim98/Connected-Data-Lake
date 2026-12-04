@@ -127,17 +127,18 @@ impl Telemetry {
     /// sessions of its instant.
     pub fn register<S>(http: &mut Http, sessions: S)
     where
-        S: AsyncFn() -> Result<u32> + Copy + 'static,
+        S: AsyncFn() -> Result<u32> + Clone + 'static,
     {
         let cache = Rc::new(UsageCache::default());
         let inventory = Rc::new(InventoryCache::default());
         http.register(ROUTE, move || {
+            let sessions = sessions.clone();
             let cache = Rc::clone(&cache);
             let inventory = Rc::clone(&inventory);
             Some(move |handle| {
                 Self::send(
                     handle,
-                    sessions,
+                    sessions.clone(),
                     Rc::clone(&cache),
                     Rc::clone(&inventory),
                 )

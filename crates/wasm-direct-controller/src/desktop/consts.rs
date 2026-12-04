@@ -2,10 +2,6 @@
 
 use core::{net::Ipv4Addr, ops::Range, time::Duration};
 
-/// The messages the answer pipe of one count of the sessions holds: the owner
-/// answers once.
-pub(super) const ANSWER: i32 = 1;
-
 /// The environment value of the Xauthority file of the input of the
 /// viewers.
 pub(super) const AUTHORITY_ENV: &str = "XAUTHORITY";

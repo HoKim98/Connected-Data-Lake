@@ -269,16 +269,18 @@ impl Workspace {
     /// before the relay supplies its telemetry.
     pub fn register<S>(&self, http: &mut Http, sessions: S)
     where
-        S: AsyncFn() -> Result<u32> + Copy + 'static,
+        S: AsyncFn() -> Result<u32> + Clone + 'static,
     {
         let requests = self.queue.tx.detach();
         let identity = self.identity.clone();
         let cache = Rc::new(InventoryCache::default());
         http.register(ROUTE, move || {
             let identity = identity.clone();
+            let sessions = sessions.clone();
             let cache = Rc::clone(&cache);
             Some(move |handle| {
                 let identity = identity.clone();
+                let sessions = sessions.clone();
                 let cache = Rc::clone(&cache);
                 Self::send(handle, requests, async move |mut view| {
                     view.include_local(&identity, sessions, &cache).await;

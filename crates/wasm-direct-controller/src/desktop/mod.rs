@@ -85,6 +85,7 @@ cfg_select! {
 
 use alloc::{collections::VecDeque, format, rc::Rc, string::String, vec::Vec};
 use core::{
+    cell::Cell,
     future,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
@@ -111,7 +112,7 @@ use wasm_direct_http::{HttpHandle, HttpResponse, WebSocketFrame};
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY,
+    AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY,
     CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE,
     DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD,
     HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, NO_DELAY,
@@ -154,9 +155,6 @@ enum Order {
     Sound(Vec<u8>),
     /// The sound pipeline ended its stream.
     Hushed,
-    /// The owner answers the number of its viewers on the detached sending
-    /// end of the pipe of the asker.
-    Count(TypedTx<u32, RawFd>),
 }
 
 // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
@@ -209,6 +207,7 @@ struct Dropped {
 /// the log of the controller.
 pub struct Desktop {
     queue: TypedPipe2<Option<Order>>,
+    session_count: Rc<Cell<u32>>,
     display: Option<String>,
     authority: Option<String>,
     home: Option<String>,
@@ -304,6 +303,7 @@ impl Desktop {
         };
         Ok(Some(Self {
             queue,
+            session_count: Rc::default(),
             display,
             authority,
             home,
@@ -424,23 +424,11 @@ impl Desktop {
 
     // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트
     // 수 등 수량을 아주 간단히 보여주고"
-    /// The remote desktop sessions of the owner, for the telemetry: each ask
-    /// hands the owner `Count` with the detached sending end of a pipe of its
-    /// own and waits on the eDMA recv of that pipe for its one answer.
-    pub fn sessions(&self) -> impl AsyncFn() -> Result<u32> + Copy + use<> {
-        let queue = self.queue.tx.detach();
-        async move || {
-            let pipe = pipe::pipe2(ANSWER).await?;
-            let answer = pipe.tx.detach();
-            let outcome = async {
-                queue.send(Some(Order::Count(answer))).await?;
-                pipe.rx.next().await
-            };
-            let outcome = outcome.await;
-            pipe.rx.close().await?;
-            pipe.tx.close().await?;
-            outcome
-        }
+    /// Reads the most recent session count without waiting for a capture
+    /// pipeline to produce its first frame.
+    pub fn sessions(&self) -> impl AsyncFn() -> Result<u32> + Clone + use<> {
+        let sessions = Rc::clone(&self.session_count);
+        async move || Ok(sessions.get())
     }
 
     /// The stop of the owner, for the end of the controller.
@@ -487,7 +475,6 @@ impl Desktop {
                 Ok(None) => break Ok(()),
                 Err(error) => break Err(error),
             };
-            let before = sessions(&feeds);
             match order {
                 Order::Join(id, viewer, monitor) => {
                     if let Some(feed) =
@@ -593,11 +580,9 @@ impl Desktop {
                         }
                     }
                 }
-                Order::Count(answer) => {
-                    count(answer, before, &self.log).await;
-                }
             }
-            if sessions(&feeds) != before
+            let sessions = u32::try_from(sessions(&feeds)).unwrap_or(u32::MAX);
+            if self.session_count.replace(sessions) != sessions
                 && let Some(changed) = &changed
                 && let Err(error) = changed().await
             {
@@ -607,6 +592,7 @@ impl Desktop {
                 let _ = self.log.send(line).await;
             }
         };
+        self.session_count.set(0);
         for feed in &mut feeds {
             leave(&mut feed.viewers).await;
             end(&mut feed.capture).await;
@@ -622,9 +608,6 @@ impl Desktop {
                     }
                 }
                 Ok(Some(Order::Hushed)) => release(&mut sound).await,
-                Ok(Some(Order::Count(answer))) => {
-                    count(answer, 0, &self.log).await;
-                }
                 Ok(_) => {}
                 Err(_) => {
                     for feed in &mut feeds {
@@ -2495,20 +2478,6 @@ async fn release(capture: &mut Option<(u64, bool)>) {
     }
 }
 
-/// Answers the asker on `answer` with the number of `viewers`, the remote
-/// desktop sessions the owner serves; a fault leaves one line on `log`.
-async fn count(
-    answer: TypedTx<u32, RawFd>,
-    viewers: usize,
-    log: &TypedTx<String, RawFd>,
-) {
-    let sessions = u32::try_from(viewers).unwrap_or(u32::MAX);
-    if let Err(error) = answer.send(sessions).await {
-        let line = format!("failed to answer the sessions: {error}");
-        let _ = log.send(line).await;
-    }
-}
-
 /// Closes the frame pipe of every viewer of `viewers`, so each viewer
 /// leaves.
 async fn leave(viewers: &mut Vec<(RawFd, TypedTx<Vec<u8>>)>) {
@@ -2730,6 +2699,7 @@ mod cases {
             let log: TypedPipe2<String> = pipe::pipe2(QUEUE).await.unwrap();
             let desktop = Desktop {
                 queue,
+                session_count: Default::default(),
                 display: None,
                 authority: None,
                 home: None,
@@ -2806,6 +2776,7 @@ mod cases {
             let opened = Desktop::open(&on, log.tx.detach()).await;
             let desktop = opened.unwrap().unwrap();
             let sessions = desktop.sessions();
+            assert_eq!(sessions().await.unwrap(), 0);
             let stop = desktop.stop();
             let asked = async {
                 let count = sessions().await;
