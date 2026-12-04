@@ -4,7 +4,7 @@ mod consts;
 mod encoding;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use core::{ops::Range, str, time};
+use core::{ops::Range, pin::pin, str, time};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
@@ -12,7 +12,7 @@ use wasm_direct_core::{
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{ErrorKind, bail},
     fs::{DIR_MODE, File, FileOptions, FileType},
-    futures::TryStreamExt,
+    futures::{TryStreamExt, future::join_all},
     path::PathBuf,
     result::Result,
     serde::BytesSerialize,
@@ -636,39 +636,40 @@ impl Filesystem {
         // to `STATS` of them stand in flight at once, in the order of the
         // directory.
         let (path, reach) = (&path, &reach);
-        let rows = entries.try_filter_map(|entry| async move {
-            let name = entry.name().unwrap_or_default().to_string_lossy();
-            if DOTS.contains(&&*name) {
-                return Ok(None);
-            }
-            Ok(Some((entry.ty(), name.into_owned())))
-        });
-        let rows = rows.map_ok(|(kind, name)| async move {
-            let joined = path.join(&name);
-            let directory = match kind {
-                FileType::Directory => true,
-                FileType::File => false,
-                _ => match reach(joined.clone()).await {
-                    Ok(target) => Self::kind(&target)
-                        .await
-                        .is_ok_and(|kind| matches!(kind, FileType::Directory)),
-                    Err(_) => false,
-                },
-            };
-            let metadata = builtins::fs::statx(&joined).await.ok();
-            let modified = metadata.and_then(|metadata| {
-                let mtime = time::Duration::from(metadata.mtime);
-                mtime.as_millis().try_into().ok()
+        let mut groups = pin!(entries.try_chunks(STATS));
+        let mut listing = Vec::new();
+        while let Some(group) = groups.try_next().await.map_err(|error| error.1)? {
+            let rows = group.iter().filter_map(|entry| {
+                let name = entry.name().unwrap_or_default().to_string_lossy();
+                (!DOTS.contains(&&*name)).then_some((entry.ty(), name))
+            });
+            let rows = rows.map(|(kind, name)| async move {
+                let joined = path.join(&name);
+                let directory = match kind {
+                    FileType::Directory => true,
+                    FileType::File => false,
+                    _ => match reach(joined.clone()).await {
+                        Ok(target) => Self::kind(&target)
+                            .await
+                            .is_ok_and(|kind| matches!(kind, FileType::Directory)),
+                        Err(_) => false,
+                    },
+                };
+                let metadata = builtins::fs::statx(&joined).await.ok();
+                let modified = metadata.and_then(|metadata| {
+                    let mtime = time::Duration::from(metadata.mtime);
+                    mtime.as_millis().try_into().ok()
             });
             let size = metadata.map(|metadata| metadata.size);
-            Ok(Entry {
+            Entry {
                 directory,
                 modified,
-                name,
+                name: name.into_owned(),
                 size,
-            })
-        });
-        let listing: Vec<Entry> = rows.try_buffered(STATS).try_collect().await?;
+            }
+            });
+            listing.extend(join_all(rows).await);
+        }
         listing.to_json_bytes().await
     }
 }
