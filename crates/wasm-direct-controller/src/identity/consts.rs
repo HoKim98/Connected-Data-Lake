@@ -8,6 +8,9 @@ pub(super) const ARCH: Arch = cfg_select! {
     target_arch = "x86_64" => Arch::X86_64,
 };
 
+/// The independent usage sampling route of the HTTP controller.
+pub(super) const CAPABILITIES: [&str; 1] = ["telemetry"];
+
 /// The header that names the media type of an answer (RFC 9110 clause
 /// 8.3).
 pub(super) const CONTENT_TYPE: &str = "content-type";

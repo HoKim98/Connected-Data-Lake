@@ -13,7 +13,8 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 use crate::http::Http;
 
 use self::consts::{
-    ARCH, CONTENT_TYPE, CONTROLLER, DASH, DASHES, JSON, PLATFORM, ROUTE,
+    ARCH, CAPABILITIES, CONTENT_TYPE, CONTROLLER, DASH, DASHES, JSON, PLATFORM,
+    ROUTE,
 };
 
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." and "항상 내가
@@ -26,6 +27,7 @@ use self::consts::{
 struct Answer<'a> {
     controller: bool,
     controller_id: &'a str,
+    capabilities: &'static [&'static str],
     #[serde(flatten)]
     info: &'a ControllerInfo,
 }
@@ -88,6 +90,7 @@ impl Identity {
         let answer = Answer {
             controller: CONTROLLER,
             controller_id: &self.info.id,
+            capabilities: &CAPABILITIES,
             info: &self.info,
         };
         let body = answer.to_json_bytes().await?;
@@ -184,8 +187,10 @@ mod cases {
             server.unwrap();
             let (status, kind, served) = answer.unwrap();
             assert_eq!((status, kind.as_str()), (200, "application/json"));
-            let head =
-                format!(r#"{{"controller":true,"controllerId":"{}","#, info.id);
+            let head = format!(
+                r#"{{"controller":true,"controllerId":"{}","capabilities":["telemetry"],"#,
+                info.id,
+            );
             let whole = info.to_json_bytes().await.unwrap();
             assert_eq!(served, [head.as_bytes(), &whole[1..]].concat());
             let read: ControllerInfo = served.parse_json_bytes().await.unwrap();
