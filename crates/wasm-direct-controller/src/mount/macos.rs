@@ -85,6 +85,9 @@ impl Mount {
             .into_iter()
             .find(|(drive, _)| drive.resource == resource)
         {
+            if drive.state != MountState::MOUNTED {
+                return Err(ErrorKind::ResourceBusy.into());
+            }
             return Ok(drive);
         }
         let (root, address) = match peer.as_deref() {
@@ -116,13 +119,13 @@ impl Mount {
         let mounted = pipe::pipe2(ANSWER).await?;
         let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
         let id = rx.as_raw_fd();
-        let drive = Drive {
+        let mut drive = Drive {
             id: resource.clone(),
             resource,
             peer,
             path: String::new(),
             target: target.clone(),
-            state: MountState::MOUNTED,
+            state: MountState::UNMOUNTED,
         };
         let request = DriveRequest {
             root: root.clone(),
@@ -145,6 +148,8 @@ impl Mount {
         let opened = mounted.rx.next().await;
         let closed = mounted.rx.close().await.and(mounted.tx.close().await);
         closed.and(opened?)?;
+        Self::ask(queue, |answer| Order::Ready(id, answer)).await??;
+        drive.state = MountState::MOUNTED;
         Ok(drive)
     }
 

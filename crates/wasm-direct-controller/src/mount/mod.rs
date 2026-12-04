@@ -9,6 +9,8 @@ use core::{
 };
 
 use wasm_direct_console::mount::Mount as Drive;
+#[cfg(target_os = "macos")]
+use wasm_direct_console::mount_state::MountState;
 use wasm_direct_core::{
     builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
@@ -165,6 +167,9 @@ enum Order {
     /// owner takes the sending end of its stop pipe, and a drive of the
     /// machine names its console `Mount` and the root of its volume.
     Open(RawFd, TypedTx<Result<()>>, Option<(Drive, String)>),
+    /// The macOS FSKit channel has completed its mount handshake.
+    #[cfg(target_os = "macos")]
+    Ready(RawFd, TypedTx<core::result::Result<(), ErrorKind>, RawFd>),
     /// The mount the descriptor names ends.
     Shut(RawFd, Option<ErrorKind>),
     /// A new drive, its target and the receiving end of its stop pipe,
@@ -386,8 +391,25 @@ impl Mount {
             let mut changed = false;
             match order {
                 Order::Open(id, stop, drive) => {
-                    changed = drive.is_some();
+                    changed = cfg_select! {
+                        target_os = "macos" => drive.as_ref().is_some_and(|(drive, _)| {
+                            drive.state == MountState::MOUNTED
+                        }),
+                        _ => drive.is_some(),
+                    };
                     mounts.insert(id, (Some(stop), drive));
+                }
+                #[cfg(target_os = "macos")]
+                Order::Ready(id, answer) => {
+                    let result = match mounts.get_mut(&id) {
+                        Some((Some(_), Some((drive, _)))) => {
+                            drive.state = MountState::MOUNTED;
+                            changed = true;
+                            Ok(())
+                        }
+                        _ => Err(ErrorKind::ConnectionAborted),
+                    };
+                    let _ = answer.send(result).await;
                 }
                 Order::Shut(id, fault) => {
                     if let Some((stop, drive)) = mounts.remove(&id) {
@@ -569,6 +591,10 @@ impl Mount {
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Some(Order::Drive(fuse, target, rx)) => {
                     self.spawn(fuse, target, rx)
+                }
+                #[cfg(target_os = "macos")]
+                Some(Order::Ready(_, answer)) => {
+                    let _ = answer.send(Err(ErrorKind::ConnectionAborted)).await;
                 }
                 Some(Order::List(answer)) => answer.send(Vec::new()).await?,
                 Some(Order::Release(_, answer)) => {
@@ -1134,6 +1160,9 @@ impl Mount {
                 }
                 _ => {
                     let drives = Self::list(&queue).await?.into_iter();
+                    #[cfg(target_os = "macos")]
+                    let drives = drives
+                        .filter(|(drive, _)| drive.state == MountState::MOUNTED);
                     let drives: Vec<_> =
                         drives.map(|(drive, _)| drive).collect();
                     drives.to_json_bytes().await
@@ -1212,7 +1241,7 @@ impl Mount {
     /// pipe for its one answer.
     async fn ask<T>(
         queue: &TypedTx<Option<Order>, RawFd>,
-        order: fn(TypedTx<T, RawFd>) -> Order,
+        order: impl FnOnce(TypedTx<T, RawFd>) -> Order,
     ) -> Result<T>
     where
         T: Send + Unpin,
