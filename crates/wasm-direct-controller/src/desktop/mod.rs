@@ -66,12 +66,12 @@ cfg_select! {
         use crate::os::windows::{
             CF_UNICODETEXT, CloseClipboard, CoTaskMemFree, EmptyClipboard,
             Event, FOLDERID_DESKTOP, GMEM_MOVEABLE, GetClipboardData,
-            GetExtendedTcpTable,
-            GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
-            INPUT_KEYBOARD, INPUT_MOUSE, Input, KEYEVENTF_EXTENDEDKEY,
-            KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KeyInput, MOUSEEVENTF_WHEEL,
-            MouseInput, OpenClipboard, SHGetKnownFolderPath, SendInput,
-            SetClipboardData, SetCursorPos, WHEEL_DELTA, setsockopt,
+            GetExtendedTcpTable, GlobalAlloc, GlobalFree, GlobalLock,
+            GlobalSize, GlobalUnlock, INPUT_KEYBOARD, INPUT_MOUSE, Input,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+            KeyInput, MOUSEEVENTF_WHEEL, MouseInput, OpenClipboard,
+            SHGetKnownFolderPath, SendInput, SetClipboardData, SetCursorPos,
+            WHEEL_DELTA, setsockopt,
         };
 
         use self::consts::{
@@ -110,14 +110,21 @@ use wasm_direct_http::{HttpHandle, HttpResponse, WebSocketFrame};
 use crate::http::Http;
 
 use self::consts::{
-    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, BACKLOG, BINARY, CHUNK, CLIPBOARD_GET,
-    CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE, DESKTOP, DISPLAY_ENV,
-    DISPLAY_ID, DROP, ENCODE, ENV, FRAMES, HANDSHAKE, HEAD, HEAD_LIMIT, HEAR,
-    ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE,
-    QUIET, ROUTE, SCAN, SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE,
-    SOUND_SOURCE, SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIEW, WAIT,
+    ANSWER, AUTHORITY_ENV, AUTHORITY_ID, AVC_ENCODERS, AVC_INPUT, AVC_PARSE,
+    BACKLOG, BINARY, CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING,
+    CONTENT_TYPE, DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES,
+    HANDSHAKE, HEAD, HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH,
+    LOOPBACK, PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE, SENDING,
+    SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE, SOUNDS, SOURCE,
+    START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT,
     WORKING,
 };
+
+#[derive(Clone, Copy)]
+enum Codec {
+    Vp8 = 1,
+    Avc = 2,
+}
 
 const CLIPBOARD_READY_JSON: &[u8] = br#"{"type":"clipboard-ready"}"#;
 const CLIPBOARD_SET_JSON: &[u8] = br#"{"type":"clipboard-set"}"#;
@@ -134,7 +141,7 @@ enum Order {
     Join(RawFd, TypedTx<Vec<u8>>),
     /// The viewer the descriptor names leaves.
     Leave(RawFd),
-    /// One JPEG picture of the screen, read from the capture pipeline.
+    /// One encoded frame of the screen, with its video message header.
     Frame(Vec<u8>),
     /// The capture pipeline ended its stream.
     Ended,
@@ -188,8 +195,8 @@ struct Dropped {
 // 상태에서는 프로세서 사용량이 0에 가까워야 한다."
 /// The remote desktop owner of the controller: the local HTTP owner upgrades
 /// `GET /v1/desktop` to a WebSocket of wasm-direct-http, and each binary
-/// message carries one JPEG picture of the screen. One capture pipeline of
-/// GStreamer, started through the process start of wasm-direct-core while
+/// video message carries one encoded frame of the screen. One capture pipeline
+/// of GStreamer, started through the process start of wasm-direct-core while
 /// one viewer or more stands, hands its pictures as one multipart stream
 /// to a loopback socket of the owner; the owner hands each picture to
 /// every viewer and ends the pipeline with the last viewer, so the
@@ -513,20 +520,83 @@ impl Desktop {
         }
     }
 
-    /// Starts the capture pipeline: a loopback listener on the first free
-    /// port of `PORTS`, the pipeline connecting to it after the head of its
-    /// line (the environment of the X display of the screen on Linux), and
-    /// the reading task of the one connection it accepts, which hands the
-    /// owner each picture and then `Ended`; a pipeline that connects nothing
-    /// within `START`, measured by the sleep of the eDMA runtime, ends with
-    /// `TimedOut`, its listener closed, and its process ends by itself in a
-    /// task of its own within `SCAN`, else at its termination.
+    /// Picks the first encoder that produces a complete access unit.
     async fn start(&self) -> Result<u64> {
-        let head = head(self.display.as_deref(), self.authority.as_deref());
-        let head = head.await?;
-        let elements = SOURCE.iter().chain(&ENCODE).chain(&SINK).copied();
-        self.launch(head, elements, Order::Frame, || Order::Ended)
-            .await
+        let head =
+            head(self.display.as_deref(), self.authority.as_deref()).await?;
+        let codecs = AVC_ENCODERS
+            .iter()
+            .map(|encoder| {
+                (
+                    SOURCE.as_slice(),
+                    Codec::Avc,
+                    RAW_VIDEO,
+                    AVC_INPUT,
+                    *encoder,
+                    AVC_PARSE,
+                )
+            })
+            .chain([(
+                SOURCE.as_slice(),
+                Codec::Vp8,
+                RAW_VIDEO,
+                &[][..],
+                VP8_ENCODE,
+                &[][..],
+            )]);
+        #[cfg(windows)]
+        let codecs = [(
+            SOURCE.as_slice(),
+            Codec::Avc,
+            consts::D3D11_VIDEO,
+            &[][..],
+            consts::D3D11_ENCODE,
+            AVC_PARSE,
+        )]
+        .into_iter()
+        .chain(codecs)
+        .chain([(
+            consts::WGC_SOURCE,
+            Codec::Vp8,
+            RAW_VIDEO,
+            &[][..],
+            VP8_ENCODE,
+            &[][..],
+        )]);
+        let mut result = Err(ErrorKind::Unsupported.into());
+        for (source, codec, conversion, input, encoder, parser) in codecs {
+            let elements = source
+                .iter()
+                .chain(conversion)
+                .chain(input)
+                .chain(encoder)
+                .chain(parser)
+                .chain(VIDEO_MUX)
+                .chain(&SINK)
+                .copied();
+            let mut sequence = 0_u32;
+            let frame = move |payload: &[u8]| {
+                let order = video(codec, sequence, payload);
+                sequence = sequence.wrapping_add(1);
+                order
+            };
+            result = self
+                .launch(
+                    &head,
+                    elements,
+                    frame,
+                    || Order::Ended,
+                    Some(match codec {
+                        Codec::Avc => core::time::Duration::from_secs(2),
+                        Codec::Vp8 => START,
+                    }),
+                )
+                .await;
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
@@ -541,7 +611,8 @@ impl Desktop {
             let head = sound_head().await?;
             let elements = SOUND_SOURCE.iter().chain(&SOUND_ENCODE);
             let elements = elements.chain(&SINK).copied();
-            self.launch(head, elements, sound, || Order::Hushed).await
+            self.launch(&head, elements, sound, || Order::Hushed, None)
+                .await
         };
         match started.await {
             Ok(process) => Some((process, false)),
@@ -559,10 +630,11 @@ impl Desktop {
     /// and then `ended`, as `start` tells.
     async fn launch(
         &self,
-        head: Vec<String>,
+        head: &[String],
         elements: impl Iterator<Item = &'static str>,
-        part: fn(Vec<u8>) -> Order,
+        part: impl FnMut(&[u8]) -> Order + 'static,
         ended: fn() -> Order,
+        video_timeout: Option<core::time::Duration>,
     ) -> Result<u64> {
         let (listener, port) = listen().await?;
         let port = format!("{SINK_PORT}{port}");
@@ -572,32 +644,38 @@ impl Desktop {
             arguments.push(element);
         }
         arguments.push(&port);
-        let process =
-            process::spawn(LAUNCH, &arguments, WORKING, CLOSED, CLOSED).await?;
-        let accepted = socket::accept(listener.as_raw_fd());
-        let slept = time::sleep(START);
-        let accepted = match select(pin!(accepted), pin!(slept)).await {
-            Either::Left((accepted, _)) => accepted,
-            Either::Right(_) => Err(ErrorKind::TimedOut.into()),
+        if video_timeout.is_some() {
+            arguments.extend(["sync=false", "async=false"]);
+        }
+        let process = spawn_pipeline(&arguments).await?;
+        let ready = async {
+            let stream = socket::accept(listener.as_raw_fd()).await?;
+            let mut bytes = Vec::new();
+            if video_timeout.is_some() {
+                let mut bounds = None;
+                read_part(stream.as_raw_fd(), &mut bytes, &mut bounds)
+                    .await?
+                    .ok_or(ErrorKind::InvalidData)?;
+            }
+            Ok((stream, bytes))
         };
-        let stream = match accepted {
-            Ok(stream) => stream,
-            Err(error) => {
-                // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두
-                // 즉각 반응하고"
-                // The pipeline ends by itself once its listener closes, after
-                // the first plugin scan of the machine writes its registry.
-                drop(listener);
-                drop(spawn_local(async move {
-                    let _ = process::wait(process, SCAN).await;
-                    release(&mut Some((process, true))).await;
-                }));
-                return Err(error);
+        let accepted = {
+            let deadline = time::sleep(video_timeout.unwrap_or(START));
+            match select(pin!(ready), pin!(deadline)).await {
+                Either::Left((result, _)) => result,
+                Either::Right(_) => Err(ErrorKind::TimedOut.into()),
             }
         };
         drop(listener);
+        let (stream, bytes) = match accepted {
+            Ok(ready) => ready,
+            Err(error) => {
+                release(&mut Some((process, false))).await;
+                return Err(error);
+            }
+        };
         let queue = self.queue.tx.detach();
-        drop(spawn_local(read(stream, queue, part, ended)));
+        drop(spawn_local(read(stream, bytes, queue, part, ended)));
         Ok(process)
     }
 
@@ -849,12 +927,20 @@ fn keep(fd: RawFd, options: &[(i32, i32, i32)]) -> Result<()> {
         // the call.
         let set = cfg_select! {
             windows => unsafe {
-                let length = i32::try_from(size_of::<i32>()).unwrap_or(i32::MAX);
+                let length =
+                    i32::try_from(size_of::<i32>()).unwrap_or(i32::MAX);
                 let socket = fd.cast_unsigned().to_usize();
-                setsockopt(socket, level, option, (&raw const value).cast(), length)
+                setsockopt(
+                    socket,
+                    level,
+                    option,
+                    (&raw const value).cast(),
+                    length,
+                )
             },
             _ => unsafe {
-                let length = u32::try_from(size_of::<i32>()).unwrap_or(u32::MAX);
+                let length =
+                    u32::try_from(size_of::<i32>()).unwrap_or(u32::MAX);
                 setsockopt(fd, level, option, (&raw const value).cast(), length)
             },
         };
@@ -1018,13 +1104,17 @@ cfg_select! {
         /// as, wherever the shell moved it, else the folder `DESKTOP` in its
         /// profile `home`.
         async fn folder(home: Option<&str>) -> Option<String> {
+            known_folder(&FOLDERID_DESKTOP).or_else(|| {
+                home.map(|home| format!("{home}{SEPARATOR}{DESKTOP}"))
+            })
+        }
+
+        fn known_folder(id: &crate::os::windows::Guid) -> Option<String> {
             let mut path = ptr::null_mut();
             let none = ptr::null_mut();
             // SAFETY: the path lands in `path`, a string of the task
             // allocator with its NUL, freed once below.
-            let found = unsafe {
-                SHGetKnownFolderPath(&FOLDERID_DESKTOP, 0, none, &mut path)
-            };
+            let found = unsafe { SHGetKnownFolderPath(id, 0, none, &mut path) };
             let known = (found == 0 && !path.is_null()).then(|| {
                 // SAFETY: `path` holds UTF-16 units up to its NUL.
                 let units = unsafe {
@@ -1035,9 +1125,7 @@ cfg_select! {
             });
             // SAFETY: the task allocator owns `path`, null or not.
             unsafe { CoTaskMemFree(path.cast()) };
-            known.or_else(|| {
-                home.map(|home| format!("{home}{SEPARATOR}{DESKTOP}"))
-            })
+            known
         }
     }
     _ => {
@@ -1914,6 +2002,24 @@ cfg_select! {
     }
 }
 
+async fn spawn_pipeline(arguments: &[&str]) -> Result<u64> {
+    #[cfg(windows)]
+    if let Some(local) =
+        known_folder(&crate::os::windows::FOLDERID_LOCAL_APP_DATA)
+    {
+        // Windows activates the packaged executable under its own package
+        // identity even if the controller is running from the update directory.
+        let alias =
+            format!(r"{local}\Microsoft\WindowsApps\data-pond-gst-launch.exe");
+        if let Ok(process) =
+            process::spawn(&alias, arguments, WORKING, CLOSED, CLOSED).await
+        {
+            return Ok(process);
+        }
+    }
+    process::spawn(LAUNCH, arguments, WORKING, CLOSED, CLOSED).await
+}
+
 /// The loopback listener of a capture pipeline on the first free port of
 /// `PORTS`, and that port; on Windows the ports the TCP table of the machine
 /// names as listening are passed over first, since a bind there answers no
@@ -1982,28 +2088,22 @@ fn listening() -> Result<Vec<u16>> {
 /// turns out of form.
 async fn read(
     stream: OwnedFd,
+    mut bytes: Vec<u8>,
     queue: TypedTx<Option<Order>, RawFd>,
-    part: fn(Vec<u8>) -> Order,
+    mut part: impl FnMut(&[u8]) -> Order,
     ended: fn() -> Order,
 ) -> Result<()> {
-    let mut bytes = Vec::new();
     let mut bounds = None;
     let read = loop {
-        match picture(&bytes, &mut bounds) {
+        match read_part(stream.as_raw_fd(), &mut bytes, &mut bounds).await {
             Ok(Some((start, end))) => {
-                let frame = Vec::from(&bytes[start..end]);
+                let order = part(&bytes[start..end]);
                 bytes.drain(..end);
-                if let Err(error) = queue.send(Some(part(frame))).await {
+                if let Err(error) = queue.send(Some(order)).await {
                     break Err(error);
                 }
-                continue;
             }
-            Ok(None) => {}
-            Err(error) => break Err(error),
-        }
-        match socket::recv(stream.as_raw_fd(), &mut bytes, CHUNK, false).await {
-            Ok(0) => break Ok(()),
-            Ok(_) => {}
+            Ok(None) => break Ok(()),
             Err(error) => break Err(error),
         }
     };
@@ -2011,10 +2111,42 @@ async fn read(
     read.and(queue.send(Some(ended())).await)
 }
 
-/// The order of one Opus packet `packet` of the sound pipeline, after the
-/// mark `SOUND` of a message of sound to a viewer.
-fn sound(mut packet: Vec<u8>) -> Order {
-    packet.insert(0, SOUND);
+async fn read_part(
+    fd: RawFd,
+    bytes: &mut Vec<u8>,
+    bounds: &mut Option<(usize, usize)>,
+) -> Result<Option<(usize, usize)>> {
+    loop {
+        if let Some(range) = picture(bytes, bounds)? {
+            return Ok(Some(range));
+        }
+        if socket::recv(fd, bytes, CHUNK, true).await? == 0 {
+            return Ok(None);
+        }
+    }
+}
+
+/// Wraps one access unit. The sequence lets viewers detect a replaced delta
+/// frame and resume decoding at the next keyframe.
+fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Order {
+    let key = match codec {
+        Codec::Vp8 => payload[0] & 1 == 0,
+        Codec::Avc => payload
+            .windows(4)
+            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5),
+    };
+    let mut frame = Vec::with_capacity(7 + payload.len());
+    frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);
+    frame.extend_from_slice(&sequence.to_le_bytes());
+    frame.extend_from_slice(payload);
+    Order::Frame(frame)
+}
+
+/// Wraps one Opus packet with the sound message tag.
+fn sound(payload: &[u8]) -> Order {
+    let mut packet = Vec::with_capacity(1 + payload.len());
+    packet.push(SOUND);
+    packet.extend_from_slice(payload);
     Order::Sound(packet)
 }
 
@@ -2042,13 +2174,16 @@ fn picture_bounds(bytes: &[u8]) -> Result<Option<(usize, usize)>> {
         }
         return Ok(None);
     };
+    if head > HEAD_LIMIT {
+        return Err(ErrorKind::InvalidData.into());
+    }
     let start = head + HEAD.len();
     let text = core::str::from_utf8(&bytes[..head])?;
     let length = text
         .split("\r\n")
         .find_map(|field| field.strip_prefix(LENGTH))
         .and_then(|length| length.trim().parse::<usize>().ok())
-        .filter(|length| *length <= PICTURE_LIMIT)
+        .filter(|length| (1..=PICTURE_LIMIT).contains(length))
         .ok_or(ErrorKind::InvalidData)?;
     let end = start.checked_add(length).ok_or(ErrorKind::InvalidData)?;
     Ok(Some((start, end)))
@@ -2120,11 +2255,11 @@ mod cases {
     use crate::http::Http;
 
     use super::{
-        Desktop, Order,
+        Codec, Desktop, Order,
         consts::{
             CLOSING, HANDSHAKE, ID, PICTURE_LIMIT, QUEUE, STATUS, UPGRADED,
         },
-        picture,
+        picture, video,
     };
 
     /// The key of the case whose machine has no address.
@@ -2155,7 +2290,7 @@ mod cases {
     const STILL: SocketAddr = SocketAddr::new(LOOPBACK, 17_336);
 
     /// The HTTP owner of the case of two viewers.
-    const VIEWERS: SocketAddr = SocketAddr::new(LOOPBACK, 17_339);
+    const VIEWERS: SocketAddr = SocketAddr::new(LOOPBACK, 17_359);
 
     /// Asks the route of the key `key` on the local HTTP owner with the
     /// opening handshake and reads the first `length` bytes of its answer,
@@ -2183,17 +2318,34 @@ mod cases {
         Ok(answer)
     }
 
-    /// Reads the binary messages of the viewer `fd`, each of `SIZE` bytes
-    /// under a head of 10 bytes with its 64-bit length, until one carries
-    /// the last picture of the case.
+    /// Skips the viewer's control messages and reads through the final picture.
     async fn last(fd: RawFd) -> Result<()> {
-        let mut head = vec![0; 10];
-        let mut picture = vec![0; SIZE];
-        while picture[0] != PICTURES - 1 {
+        let mut head = [0; 2];
+        let mut extended = [0; 8];
+        let mut payload = vec![0; SIZE];
+        loop {
             socket::recv_buf_exact(fd, &mut head).await?;
-            socket::recv_buf_exact(fd, &mut picture).await?;
+            let length = match head[1] {
+                127 => {
+                    socket::recv_buf_exact(fd, &mut extended).await?;
+                    usize::try_from(u64::from_be_bytes(extended))
+                        .map_err(|_| ErrorKind::InvalidData)?
+                }
+                126 => {
+                    let mut short = [0; 2];
+                    socket::recv_buf_exact(fd, &mut short).await?;
+                    usize::from(u16::from_be_bytes(short))
+                }
+                length => usize::from(length),
+            };
+            if length > SIZE || head[0] == 0x88 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            socket::recv_buf_exact(fd, &mut payload[..length]).await?;
+            if head[0] == 0x82 && length == SIZE && payload[1] == PICTURES - 1 {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 
     /// Opens a viewer of the remote desktop owner of the case at `VIEWERS`
@@ -2317,7 +2469,10 @@ mod cases {
                 let shown = async {
                     for picture in 0..PICTURES {
                         for (_, viewer) in &viewers {
-                            viewer.send(vec![picture; SIZE]).await?;
+                            let mut frame = vec![picture; SIZE];
+                            frame[0] = super::VIDEO;
+                            frame[1] = picture;
+                            viewer.send(frame).await?;
                         }
                     }
                     Result::Ok(())
@@ -2350,12 +2505,9 @@ mod cases {
     }
 
     /// The owner opens only under its switch and answers zero sessions while
-    /// no viewer stands, and the multipart stream of a capture pipeline
-    /// splits into its pictures: an incomplete part waits, a whole part names
-    /// its picture, and a head past its limit or without its length answers
-    /// `InvalidData`.
+    /// no viewer stands.
     #[test]
-    fn the_stream_splits_into_pictures() {
+    fn the_owner_answers_zero_sessions_without_viewers() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
@@ -2382,17 +2534,33 @@ mod cases {
             log.rx.close().await.unwrap();
             log.tx.close().await.unwrap();
         });
-        let part = b"--frame\r\nContent-Type: image/jpeg\r\n\
+    }
+
+    #[test]
+    fn the_stream_splits_into_vp8_frames() {
+        let part = b"--frame\r\nContent-Type: video/x-vp8\r\n\
             Content-Length: 3\r\n\r\nabc\r\n--frame";
+        let start = part.windows(3).position(|bytes| bytes == b"abc").unwrap();
+        let end = start + 3;
         let mut bounds = None;
         assert_eq!(picture(&part[..20], &mut bounds).unwrap(), None);
         assert_eq!(bounds, None);
-        assert_eq!(picture(&part[..58], &mut bounds).unwrap(), None);
-        assert_eq!(bounds, Some((56, 59)));
-        assert_eq!(picture(part, &mut bounds).unwrap(), Some((56, 59)));
+        assert_eq!(picture(&part[..end - 1], &mut bounds).unwrap(), None);
+        assert_eq!(bounds, Some((start, end)));
+        assert_eq!(picture(part, &mut bounds).unwrap(), Some((start, end)));
         assert_eq!(bounds, None);
-        assert_eq!(&part[56..59], b"abc");
-        let bare = b"--frame\r\nContent-Type: image/jpeg\r\n\r\nabc";
+        let Order::Frame(frame) =
+            video(Codec::Vp8, 0x1234_5678, &part[start..end])
+        else {
+            panic!("expected a video message");
+        };
+        assert_eq!(frame, b"\x01\x01\x00\x78\x56\x34\x12abc");
+        let idr = b"\x00\x00\x00\x01\x67\x42\x00\x2a\x00\x00\x01\x65abc";
+        let Order::Frame(frame) = video(Codec::Avc, 0, idr) else {
+            panic!("expected a video message");
+        };
+        assert_eq!(&frame[..7], b"\x01\x02\x01\x00\x00\x00\x00");
+        let bare = b"--frame\r\nContent-Type: video/x-vp8\r\n\r\nabc";
         let fault = picture(bare, &mut bounds).unwrap_err();
         assert_eq!(*fault.kind(), ErrorKind::InvalidData);
         let long = [b'a'; 5000];

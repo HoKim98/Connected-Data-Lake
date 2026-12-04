@@ -772,6 +772,14 @@ cfg_select! {
             data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
         };
 
+        /// The user's Local AppData folder (FOLDERID_LocalAppData).
+        pub(crate) const FOLDERID_LOCAL_APP_DATA: Guid = Guid {
+            data1: 0xF1B3_2785,
+            data2: 0x6FBA,
+            data3: 0x4FCF,
+            data4: [0x9D, 0x55, 0x7B, 0x8E, 0x7F, 0x15, 0x70, 0x91],
+        };
+
         #[link(name = "ole32")]
         unsafe extern "system" {
             /// Frees the memory `memory` of the task allocator

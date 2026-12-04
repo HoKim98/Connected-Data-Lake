@@ -3,7 +3,7 @@
 import {lowLatencyAvc} from '/assets/avc.js';
 const buttonMasks=[1,4,2,8,16];
 const heartbeatMilliseconds=3000;
-// 교시: "기존디자인그대로쓰라고" The screen of today's controller: JPEG frames
+// 교시: "기존디자인그대로쓰라고" The screen of today's controller: AVC or VP8 frames
 // on /v1/desktop/<key>, input as POINTER, BUTTON and KEY records, the key
 // codes of the Linux input subsystem (input-event-codes.h) from 1 on.
 // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로" The clipboard
@@ -84,7 +84,26 @@ export class DesktopSession {
     this.lastPing=now;this.send({type:'ping',time:Date.now()});
   }
   openBridge(generation,failed){
+    if(!('VideoDecoder' in window)){
+      failed(Object.assign(Error('This browser lacks WebCodecs. Open the console in a current desktop browser.'),{retryable:false}));
+      return;
+    }
     const ws=this.socket=new WebSocket(this.bridge(this.controller));ws.binaryType='arraybuffer';this.clipboardBridge=false;this.soundBridge=false;this.folder=undefined;
+    this.bridgeSequence=undefined;this.bridgeTime=0;this.videoConfig=null;this.waitingKey=true;
+    this.video=new VideoDecoder({
+      output:frame=>{
+        if(generation!==this.generation||this.closed){frame.close();return;}
+        const first=!this.ready;
+        this.ready ??= {options:{codec:this.videoConfig.codec==='vp8'?'vp8':'h264',fps:60},capabilities:{},encoder:'auto'};
+        this.ready.options.width=frame.displayWidth;this.ready.options.height=frame.displayHeight;
+        try{
+          this.display(frame);
+          if(first&&this.clipboardBridge)this.startClipboard();
+          if(this.sample&&performance.now()-this.sample.time>=1000)this.statistics();
+        }catch(error){failed(error);}
+      },
+      error:failed,
+    });
     ws.onmessage=async event=>{
       if(generation!==this.generation)return;
       try{
@@ -96,22 +115,45 @@ export class DesktopSession {
           else await this.control(value);
           return;
         }
-        if(new Uint8Array(event.data,0,1)[0]===SOUND){
-          if(this.audio?.state==='configured')this.audio.decode(new EncodedAudioChunk({type:'key',timestamp:this.soundTime+=10000,data:new Uint8Array(event.data,1)}));
-          return;
+        const bytes=new Uint8Array(event.data);
+        if(bytes[0]===SOUND&&this.audio?.state==='configured'){
+          this.audio.decode(new EncodedAudioChunk({type:'key',timestamp:this.soundTime+=10000,data:bytes.subarray(1)}));
+        }else if(bytes[0]===1&&bytes.length>7){
+          this.bridgeVideo(bytes);
         }
-        if(!this.ready&&this.clipboardBridge)setTimeout(()=>this.startClipboard(),0);
-        const bitmap=await createImageBitmap(new Blob([event.data],{type:'image/jpeg'}));
-        if(generation!==this.generation){bitmap.close();return;}
-        // The ready message of the original names the codec and the encoder
-        // of the screen; the bridge carries JPEG pictures.
-        this.ready ??= {options:{codec:'jpeg'},capabilities:{},encoder:'auto'};
-        this.ready.options.width=bitmap.width;this.ready.options.height=bitmap.height;
-        this.display(bitmap);
       }catch(error){failed(error);}
     };
     ws.onerror=()=>failed(Error('desktop-transport-error'));ws.onclose=()=>failed(Error('desktop-transport-closed'));
     this.bind(this.canvas);this.onState({state:this.hasFrame?'reconnecting':'connecting',displayed:this.hasFrame});
+  }
+  bridgeVideo(bytes){
+    const received=performance.now(),codec=bytes[1],key=bytes[2]===1;
+    const sequence=new DataView(bytes.buffer).getUint32(3,true);
+    const gap=this.bridgeSequence!==undefined&&sequence!==((this.bridgeSequence+1)>>>0);
+    this.bridgeSequence=sequence;
+    this.bytes+=bytes.length;
+    if(this.video.state==='configured'&&(gap||this.video.decodeQueueSize>=2)){
+      this.video.reset();this.arrivals.clear();this.waitingKey=true;
+    }
+    if(this.waitingKey&&!key){this.droppedFrames++;return;}
+    const payload=bytes.subarray(7);
+    if(this.video.state==='unconfigured'){
+      const name=codec===1?'vp8':codec===2?avcCodec(payload):undefined;
+      if(!name)return;
+      this.videoConfig={codec:name,optimizeForLatency:true};
+      this.video.configure(this.videoConfig);
+    }
+    this.waitingKey=false;
+    const timestamp=this.bridgeTime+=16667;
+    this.arrivals.set(timestamp,received);
+    this.video.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp,data:key&&codec===2?lowLatencyAvc(payload):payload}));
+  }
+  statistics(){
+    if(!this.displayed)return;
+    const now=performance.now(),previous=this.sample||{time:this.started,frames:0,bytes:0};
+    const seconds=Math.max(.001,(now-previous.time)/1000);
+    this.onState({state:'statistics',latency:this.latency,processingMs:this.processing.length?Math.round([...this.processing].sort((a,b)=>a-b)[Math.floor((this.processing.length-1)*.95)]):undefined,droppedFrames:this.droppedFrames,fps:Math.round((this.frameCount-previous.frames)/seconds),mbps:((this.bytes-previous.bytes)*8/seconds/1e6).toFixed(1)});
+    this.sample={time:now,frames:this.frameCount,bytes:this.bytes};
   }
   // The decoder of the ready message of the original for the sound of the
   // bridge, then HEAR 1 to the controller.
@@ -152,7 +194,7 @@ export class DesktopSession {
         const header=new Uint8Array(19);header.set(new TextEncoder().encode('OpusHead'));header[8]=1;header[9]=2;new DataView(header.buffer).setUint32(12,48000,true);
         this.audio.configure({codec:'opus',sampleRate:48000,numberOfChannels:2,description:header});
       }
-    }else if(value.type==='pong'){this.latency=Math.max(0,Date.now()-value.time);if(!this.displayed)return;const now=performance.now(),previous=this.sample || {time:this.started,frames:0,bytes:0},seconds=Math.max(.001,(now-previous.time)/1000);this.onState({state:'statistics',latency:this.latency,processingMs:this.processing.length?Math.round([...this.processing].sort((a,b)=>a-b)[Math.floor((this.processing.length-1)*.95)]):undefined,droppedFrames:this.droppedFrames,fps:Math.round((this.frameCount-previous.frames)/seconds),mbps:((this.bytes-previous.bytes)*8/seconds/1e6).toFixed(1)});this.sample={time:now,frames:this.frameCount,bytes:this.bytes};
+    }else if(value.type==='pong'){this.latency=Math.max(0,Date.now()-value.time);this.statistics();
     }else if(value.type==='clipboard'){await this.receiveClipboard(value.text,value.version);
     }else if(value.type==='clipboard-files'){await this.receiveClipboardFiles(value.offer,value.version);
     }else if(value.type==='clipboard-set'){this.clipboardAcknowledged(value.version);
@@ -193,7 +235,7 @@ export class DesktopSession {
   async configureVideo(bytes){
     const generation=this.generation,decoder=this.video;
     const codec=this.ready.options.codec;let name=codec==='vp9'?'vp09.00.10.08':codec==='av1'?'av01.0.08M.08':'avc1.42E01E';
-    if(codec==='h264'){for(let i=0;i+7<bytes.length;i++){const n=bytes[i]===0&&bytes[i+1]===0?(bytes[i+2]===1?3:bytes[i+2]===0&&bytes[i+3]===1?4:0):0;if(n&&(bytes[i+n]&31)===7){name='avc1.'+[bytes[i+n+1],bytes[i+n+2],bytes[i+n+3]].map(n=>n.toString(16).padStart(2,'0')).join('');break;}}}
+    if(codec==='h264')name=avcCodec(bytes)||name;
     const config={codec:name,optimizeForLatency:true,hardwareAcceleration:'prefer-hardware',codedWidth:this.ready.options.width,codedHeight:this.ready.options.height};
     let support=await VideoDecoder.isConfigSupported(config);if(!support.supported){config.hardwareAcceleration='no-preference';support=await VideoDecoder.isConfigSupported(config);}if(!support.supported)throw Object.assign(Error('The browser cannot decode the selected codec. Choose another codec.'),{retryable:false});
     if(this.closed||generation!==this.generation||decoder!==this.video)return;this.videoConfig=support.config;decoder.configure(this.videoConfig);this.videoConfigured=true;
@@ -599,5 +641,13 @@ export class DesktopSession {
     const closing=this.closeTransport();
     if(notify)this.onState({state:'ended',displayed:this.hasFrame});
     await closing;
+  }
+}
+
+function avcCodec(bytes){
+  for(let i=2;i+4<bytes.length;i++){
+    if(bytes[i-2]===0&&bytes[i-1]===0&&bytes[i]===1&&(bytes[i+1]&31)===7){
+      return 'avc1.'+Array.from(bytes.subarray(i+2,i+5),byte=>byte.toString(16).padStart(2,'0')).join('');
+    }
   }
 }

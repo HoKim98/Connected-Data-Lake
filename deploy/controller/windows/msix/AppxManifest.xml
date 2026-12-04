@@ -87,6 +87,30 @@
         </uap3:Extension>
       </Extensions>
     </Application>
+    <Application
+      Id="DesktopCapture"
+      Executable="VFS\ProgramFilesX64\gstreamer\1.0\msvc_@RUNTIME_ARCH@\bin\gst-launch-1.0.exe"
+      uap10:RuntimeBehavior="packagedClassicApp"
+      uap10:TrustLevel="mediumIL">
+      <uap:VisualElements
+        DisplayName="Data Pond Desktop Capture"
+        Description="Capture the desktop for Data Pond."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Logo150.png"
+        Square44x44Logo="Assets\Logo44.png"
+        AppListEntry="none" />
+      <Extensions>
+        <uap3:Extension
+          Category="windows.appExecutionAlias"
+          Executable="VFS\ProgramFilesX64\gstreamer\1.0\msvc_@RUNTIME_ARCH@\bin\gst-launch-1.0.exe"
+          uap10:RuntimeBehavior="packagedClassicApp"
+          uap10:TrustLevel="mediumIL">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="data-pond-gst-launch.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
   </Applications>
   <Extensions>
     <!-- 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로 간주하여, 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다." "마이그레이션은 모두 일회성으로 실시하고, 코드를 남기지 않는다. 코드 뿐만 아니라 프로세스, systemd 설정 등에도 이 원칙을 적용한다." Windows adds these inbound rules with each installed package version and removes them with that version. -->

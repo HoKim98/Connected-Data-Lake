@@ -59,21 +59,127 @@ pub(super) const DISPLAY_ID: &str = "desktop-display";
 /// on the local HTTP owner.
 pub(super) const DROP: &str = "^/v1/desktop/drop$";
 
-/// The elements of a capture pipeline after its source: the frame rate of
-/// the capture, one JPEG picture per frame, and one part of a multipart
-/// stream per picture.
-pub(super) const ENCODE: [&str; 10] = [
+/// Captures at 60 fps and replaces a frame waiting to be encoded with the
+/// latest.
+pub(super) const RAW_VIDEO: &[&str] = &[
     "!",
-    "video/x-raw,framerate=30/1",
+    "video/x-raw,framerate=60/1",
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
     "!",
     "videoconvert",
     "!",
-    "jpegenc",
+];
+
+/// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
+#[cfg(windows)]
+pub(super) const D3D11_VIDEO: &[&str] = &[
     "!",
-    "multipartmux",
-    "boundary=frame",
+    "video/x-raw(memory:D3D11Memory),framerate=60/1",
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
+    "!",
+    "d3d11convert",
+    "!",
+    "video/x-raw(memory:D3D11Memory),format=NV12",
     "!",
 ];
+
+#[cfg(windows)]
+pub(super) const D3D11_ENCODE: &[&str] = &[
+    "nvd3d11h264enc",
+    "preset=p1",
+    "tune=ultra-low-latency",
+    "zerolatency=true",
+    "bframes=0",
+    "gop-size=8",
+    "bitrate=12000",
+];
+
+pub(super) const VP8_ENCODE: &[&str] = &[
+    "video/x-raw,format=I420",
+    "!",
+    "vp8enc",
+    "deadline=1",
+    "cpu-used=8",
+    "threads=4",
+    "lag-in-frames=0",
+    "keyframe-max-dist=8",
+    "target-bitrate=12000000",
+];
+
+/// Every AVC access unit is Annex B, with parameter sets on each IDR frame.
+pub(super) const AVC_INPUT: &[&str] =
+    &["video/x-raw,format=(string){NV12,I420}", "!"];
+pub(super) const AVC_PARSE: &[&str] = &[
+    "!",
+    "h264parse",
+    "config-interval=-1",
+    "!",
+    "video/x-h264,stream-format=byte-stream,alignment=au",
+];
+
+pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
+    windows => &[
+        &[
+            "mfh264enc",
+            "low-latency=true",
+            "bframes=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+        &[
+            "nvh264enc",
+            "zerolatency=true",
+            "bframes=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+        &[
+            "qsvh264enc",
+            "rate-control=cbr",
+            "b-frames=0",
+            "gop-size=8",
+            "bitrate=12000",
+        ],
+    ],
+    target_os = "macos" => &[&[
+        "vtenc_h264_hw",
+        "realtime=true",
+        "allow-frame-reordering=false",
+        "max-keyframe-interval=8",
+        "bitrate=12000",
+    ]],
+    target_os = "linux" => &[
+        &["vah264enc", "b-frames=0", "key-int-max=8", "bitrate=12000"],
+        &[
+            "vaapih264enc",
+            "max-bframes=0",
+            "keyframe-period=8",
+            "bitrate=12000",
+        ],
+        &[
+            "x264enc",
+            "tune=zerolatency",
+            "speed-preset=ultrafast",
+            "bframes=0",
+            "key-int-max=8",
+            "bitrate=12000",
+        ],
+    ],
+    _ => &[],
+};
+
+pub(super) const VIDEO_MUX: &[&str] =
+    &["!", "multipartmux", "boundary=frame", "!"];
 
 /// The environment value of the switch of the remote desktop.
 pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_DESKTOP";
@@ -130,8 +236,7 @@ pub(super) const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 #[cfg(windows)]
 pub(super) const MORE: u32 = 122;
 
-/// The bytes one picture of a capture pipeline takes at most: four bytes a
-/// pixel of a screen of 7680 × 4320, past every JPEG of such a screen.
+/// The maximum encoded frame size accepted from the capture pipeline.
 pub(super) const PICTURE_LIMIT: usize = 7_680 * 4_320 * 4;
 
 /// The ports of the loopback listener of a capture pipeline, the first free
@@ -146,12 +251,6 @@ pub(super) const QUIET: &str = "-q";
 
 /// The path of the remote desktop on the local HTTP owner.
 pub(super) const ROUTE: &str = "^/v1/desktop$";
-
-/// The milliseconds a capture pipeline that connected nothing within `START`
-/// takes at most to end by itself: the first plugin scan of GStreamer on a
-/// machine writes its registry at its end, two scans and their ssh within
-/// 65 s under TCG (DataPond-ARM, ground arm 720).
-pub(super) const SCAN: u32 = 90_000;
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
 // 하는 것을 포함한다."
@@ -211,7 +310,7 @@ pub(super) const START: Duration = Duration::from_secs(30);
 pub(super) const STATUS: usize = 12;
 
 /// The first byte of a message of sound to a viewer, one Opus packet of 10 ms
-/// after it (RFC 6716), where each picture opens with the 0xFF of JPEG.
+/// after it (RFC 6716).
 pub(super) const SOUND: u8 = 2;
 
 /// The elements of a sound pipeline after its source: stereo samples of
@@ -252,6 +351,10 @@ pub(super) const UPGRADED: &[u8] = b"HTTP/1.1 101\r\nUpgrade: websocket\r\n\
 /// The path of the remote desktop of the machine of a key on the local HTTP
 /// owner, the key at its end.
 pub(super) const VIEW: &str = "^/v1/desktop/[0-9a-f-]+$";
+
+/// A video access unit. The tag is followed by codec, keyframe flag and
+/// sequence.
+pub(super) const VIDEO: u8 = 1;
 
 /// The time the HTTP owner of another machine takes at most to upgrade a
 /// connection of a viewer.
@@ -463,6 +566,10 @@ cfg_select! {
         /// Direct3D 11.
         pub(super) const SOURCE: [&str; 2] =
             ["d3d11screencapturesrc", "show-cursor=true"];
+
+        /// Windows Graphics Capture also works on displays without DXGI duplication.
+        pub(super) const WGC_SOURCE: &[&str] =
+            &["d3d11screencapturesrc", "capture-api=wgc", "show-cursor=true"];
     }
 }
 

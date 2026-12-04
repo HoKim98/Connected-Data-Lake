@@ -10,7 +10,12 @@ CDL_SOURCE=
 CDL_OUTPUT=
 CDL_READOBJ=llvm-readobj
 CDL_PACKAGED='|'
-CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+CDL_REQUIRED_PLUGINS='gstcoreelements.dll gstd3d11.dll gstmultipart.dll gsttcp.dll gstvideoconvertscale.dll gstvpx.dll'
+CDL_OPTIONAL_PLUGINS='gstvideoparsersbad.dll gstmediafoundation.dll gstnvcodec.dll gstqsv.dll gstwasapi2.dll gstaudioconvert.dll gstaudioresample.dll gstopus.dll'
+case "${1:-}" in
+    --required-plugins) printf '%s\n' "$CDL_REQUIRED_PLUGINS"; exit 0 ;;
+    --plugins) printf '%s %s\n' "$CDL_REQUIRED_PLUGINS" "$CDL_OPTIONAL_PLUGINS"; exit 0 ;;
+esac
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || { printf 'Missing value: %s\n' "$1" >&2; exit 2; }
     case "$1" in
@@ -53,13 +58,14 @@ EOF
 for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
     copy_runtime "bin/$CDL_PROGRAM"
 done
-sed -n '/const WINDOWS_PLUGINS:/,/^];/s/^    "\([^"]*\)",/\1/p' \
-    "$CDL_DIRECTORY/../../crates/wasm-direct-controller/src/desktop/consts.rs" \
-    | while IFS= read -r CDL_PLUGIN; do
-        if [ -f "$CDL_SOURCE/lib/gstreamer-1.0/$CDL_PLUGIN" ]; then
-            copy_runtime "lib/gstreamer-1.0/$CDL_PLUGIN"
-        fi
-    done
+for CDL_PLUGIN in $CDL_REQUIRED_PLUGINS; do
+    copy_runtime "lib/gstreamer-1.0/$CDL_PLUGIN"
+done
+for CDL_PLUGIN in $CDL_OPTIONAL_PLUGINS; do
+    if [ -f "$CDL_SOURCE/lib/gstreamer-1.0/$CDL_PLUGIN" ]; then
+        copy_runtime "lib/gstreamer-1.0/$CDL_PLUGIN"
+    fi
+done
 for CDL_FILE in "$CDL_SOURCE"/libexec/gstreamer-1.0/*.exe; do
     [ -f "$CDL_FILE" ] || continue
     copy_runtime "${CDL_FILE#"$CDL_SOURCE"/}"

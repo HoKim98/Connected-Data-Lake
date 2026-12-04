@@ -170,14 +170,13 @@ for CDL_PROGRAM in gst-launch-1.0.exe gst-inspect-1.0.exe; do
 done
 [ -d "$CDL_RUNTIME/lib/gstreamer-1.0" ] || fail 'The desktop runtime plugin directory is required.'
 [ -d "$CDL_RUNTIME/share/licenses" ] || fail 'The desktop runtime licenses directory is required.'
-# 교시: "불필요한 기능은 전혀 담지 않고" The package holds the plugins of
-# the elements of the capture pipeline alone (d3d11screencapturesrc, the caps
-# filter, videoconvert, jpegenc, multipartmux, tcpclientsink): the first
-# capture of a package scans the plugins it holds into the registry of
-# GStreamer, 1.10 s for these six against 271.02 s for the 271 plugins of
-# the runtime in DataPond-VM, and the capture owner waits 10 s for its
-# pipeline.
-CDL_PLUGINS='gstcoreelements.dll gstd3d11.dll gstjpeg.dll gstmultipart.dll gsttcp.dll gstvideoconvertscale.dll'
+# The capture source, converters, fallback encoder and transport are required.
+# Hardware encoders are included when the runtime ships them for this architecture.
+CDL_REQUIRED_PLUGINS=$(sh "$CDL_DIRECTORY/runtime-windows.sh" --required-plugins)
+CDL_PLUGINS=$(sh "$CDL_DIRECTORY/runtime-windows.sh" --plugins)
+for CDL_PLUGIN in $CDL_REQUIRED_PLUGINS; do
+    [ -s "$CDL_RUNTIME/lib/gstreamer-1.0/$CDL_PLUGIN" ] || fail "Missing desktop runtime plugin: $CDL_PLUGIN"
+done
 find "$CDL_RUNTIME" -type f -print |
     while IFS= read -r CDL_PATH; do
         CDL_RELATIVE=${CDL_PATH#"$CDL_RUNTIME"/}
@@ -229,6 +228,7 @@ sed \
     -e "s|@PUBLISHER_NAME@|$(xml_replacement "$CDL_PUBLISHER_NAME")|g" \
     -e "s|@VERSION@|$(xml_replacement "$CDL_VERSION")|g" \
     -e "s|@ARCHITECTURE@|$CDL_PACKAGE_ARCH|g" \
+    -e "s|@RUNTIME_ARCH@|$CDL_RUNTIME_ARCH|g" \
     "$CDL_ASSETS/AppxManifest.xml" > "$CDL_STAGING/AppxManifest.xml"
 printf '"%s" "%s"\r\n' \
     "$(wslpath -w "$CDL_STAGING/AppxManifest.xml")" AppxManifest.xml \

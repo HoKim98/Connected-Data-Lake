@@ -2707,7 +2707,7 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
     if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
-    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps, Round trip ${state.latency} ms${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
+    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {
