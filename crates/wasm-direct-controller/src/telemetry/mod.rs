@@ -2,7 +2,8 @@
 
 mod consts;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{rc::Rc, string::String, vec::Vec};
+use core::cell::RefCell;
 
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
@@ -14,13 +15,39 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
 use crate::http::Http;
 
-use self::consts::{CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS};
+use self::consts::{
+    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE,
+};
 
 cfg_select! {
     target_os = "linux" => {
         use wasm_direct_capacity::disk;
     }
     _ => {}
+}
+
+/// The latest usage sample for one HTTP owner.
+#[derive(Default)]
+struct UsageCache {
+    latest: RefCell<Option<(i64, Rc<Usage>)>>,
+}
+
+impl UsageCache {
+    async fn read(&self) -> Result<(i64, Rc<Usage>)> {
+        let now = builtins::clock::wall_clock_now().await?.as_millisecond();
+        if let Some((sampled_at, usage)) = self.latest.borrow().as_ref()
+            && now
+                .checked_sub(*sampled_at)
+                .is_some_and(|age| (0..USAGE_MAX_AGE).contains(&age))
+        {
+            return Ok((*sampled_at, Rc::clone(usage)));
+        }
+        let usage = Rc::new(Usage::read().await?);
+        let sampled_at =
+            builtins::clock::wall_clock_now().await?.as_millisecond();
+        self.latest.replace(Some((sampled_at, Rc::clone(&usage))));
+        Ok((sampled_at, usage))
+    }
 }
 
 // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트 수
@@ -34,10 +61,10 @@ cfg_select! {
 /// which the local HTTP owner answers at `GET /v1/telemetry`: the logical
 /// cores, the memory and the volumes of the machine, and on Linux its empty
 /// disks after them, each at an empty mount point with every byte free, read
-/// through `wasm-direct-capacity` at each request, beside the remote desktop
-/// sessions the remote desktop owner answers through its pipe2 queue and the
-/// wall clock millisecond of the read. It holds no task, timer or poll, so the
-/// controller at rest spends zero CPU on it.
+/// through `wasm-direct-capacity`, beside the remote desktop sessions and the
+/// wall clock millisecond of the usage sample. A recent usage sample can
+/// serve several requests. Inventory and session counts stay live, with no
+/// task or timer for background sampling.
 pub struct Telemetry;
 
 impl Telemetry {
@@ -48,8 +75,10 @@ impl Telemetry {
     where
         S: AsyncFn() -> Result<u32> + Copy + 'static,
     {
+        let cache = Rc::new(UsageCache::default());
         http.register(ROUTE, move || {
-            Some(move |handle| Self::send(handle, sessions))
+            let cache = Rc::clone(&cache);
+            Some(move |handle| Self::send(handle, sessions, Rc::clone(&cache)))
         });
         http.register(ROUTING, || Some(Self::routing))
     }
@@ -81,11 +110,15 @@ impl Telemetry {
 
     /// Answers the request `handle` with the sample of this instant in JSON,
     /// or with the status of the error of its read.
-    async fn send<S>(handle: HttpHandle, sessions: S) -> Result<HttpResponse>
+    async fn send<S>(
+        handle: HttpHandle,
+        sessions: S,
+        cache: Rc<UsageCache>,
+    ) -> Result<HttpResponse>
     where
         S: AsyncFn() -> Result<u32>,
     {
-        let body = match Self::sample(sessions).await {
+        let body = match Self::sample(sessions, &cache).await {
             Ok(body) => body,
             Err(error) => return Http::fault(handle, error).await,
         };
@@ -96,16 +129,16 @@ impl Telemetry {
 
     /// Reads the sample of this instant in JSON. An unavailable desktop
     /// session count leaves the machine telemetry available.
-    async fn sample<S>(sessions: S) -> Result<Vec<u8>>
+    async fn sample<S>(sessions: S, cache: &UsageCache) -> Result<Vec<u8>>
     where
         S: AsyncFn() -> Result<u32>,
     {
-        // The reads of the capacity, the volumes and the empty disks wait
-        // beside the short interval of the use, since none of them needs
-        // another; their faults come in the order of the reads.
-        let (inventory, usage) = join(Self::inventory(), Usage::read()).await;
+        // The inventory and session count can be read during the usage
+        // sample interval. A session-count error leaves the other data live.
+        let ((inventory, usage), sessions) =
+            join(join(Self::inventory(), cache.read()), sessions()).await;
         let (capacity, disks) = inventory?;
-        let usage = usage?;
+        let (sampled_at, usage) = usage?;
         // The use of the cores, memory and network over the sample interval.
         let networks =
             usage
@@ -121,15 +154,14 @@ impl Telemetry {
                     received_bytes_per_second: *received,
                     transmitted_bytes_per_second: *sent,
                 });
-        let now = builtins::clock::wall_clock_now().await?;
         let sample = Sample {
             available_memory_bytes: usage.available_memory(),
             cpu_count: capacity.cores(),
             cpu_percent: usage.cpu_percent(),
-            desktop_sessions: sessions().await.unwrap_or(SESSIONS),
+            desktop_sessions: sessions.unwrap_or(SESSIONS),
             disks,
             networks: networks.collect(),
-            sampled_at: now.as_millisecond(),
+            sampled_at,
             total_memory_bytes: capacity.memory(),
         };
         sample.to_json_bytes().await
@@ -632,7 +664,7 @@ cfg_select! {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{string::String, vec::Vec};
+    use alloc::{rc::Rc, string::String, vec::Vec};
     use core::net::SocketAddr;
 
     use wasm_direct_capacity::{capacity::Capacity, volume::Volume};
@@ -647,7 +679,7 @@ mod cases {
     };
 
     use super::{
-        Telemetry,
+        Telemetry, UsageCache,
         consts::{ROUTE, SESSIONS},
     };
 
@@ -675,10 +707,13 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let bytes =
-                Telemetry::sample(async || Err(ErrorKind::Interrupted.into()))
-                    .await
-                    .unwrap();
+            let cache = UsageCache::default();
+            let bytes = Telemetry::sample(
+                async || Err(ErrorKind::Interrupted.into()),
+                &cache,
+            )
+            .await
+            .unwrap();
             let sample: Sample = bytes.parse_json_bytes().await.unwrap();
 
             assert_eq!(sample.desktop_sessions, SESSIONS);
@@ -709,8 +744,12 @@ mod cases {
                 .unwrap();
             let route = HttpRoutePattern::from_static(ROUTE);
             let sessions = async || Ok(2);
+            let cache = Rc::new(UsageCache::default());
             server.register((), route, move || {
-                Some(move |handle| Telemetry::send(handle, sessions))
+                let cache = Rc::clone(&cache);
+                Some(move |handle| {
+                    Telemetry::send(handle, sessions, Rc::clone(&cache))
+                })
             });
             let server = async move {
                 let fd = server.accept().await?.unwrap();

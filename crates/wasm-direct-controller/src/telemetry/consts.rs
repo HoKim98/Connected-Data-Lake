@@ -13,6 +13,9 @@ pub(super) const ROUTE: &str = "^/v1/telemetry$";
 /// The route of the routing table on the local HTTP owner.
 pub(super) const ROUTING: &str = "^/v1/routing$";
 
+/// The maximum age in milliseconds for reuse of a usage sample.
+pub(super) const USAGE_MAX_AGE: i64 = 500;
+
 cfg_select! {
     target_os = "linux" => {
         /// The radix of the addresses of `/proc/net/route`.
