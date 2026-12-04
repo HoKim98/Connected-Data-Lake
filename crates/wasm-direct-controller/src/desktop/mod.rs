@@ -791,16 +791,10 @@ impl Desktop {
             Ok((stream, bytes))
         };
         let accepted = {
-            // An unavailable encoder exits before connecting its sink.
-            // Continue to the next encoder as soon as that exit is known.
-            let timeout_ms =
-                u32::try_from(video_timeout.unwrap_or(START).as_millis())
-                    .unwrap_or(u32::MAX);
-            let stopped = process::wait(process, timeout_ms);
-            match select(pin!(ready), pin!(stopped)).await {
+            let deadline = time::sleep(video_timeout.unwrap_or(START));
+            match select(pin!(ready), pin!(deadline)).await {
                 Either::Left((result, _)) => result,
-                Either::Right((Ok(_), _)) => Err(ErrorKind::Unsupported.into()),
-                Either::Right((Err(error), _)) => Err(error),
+                Either::Right(_) => Err(ErrorKind::TimedOut.into()),
             }
         };
         drop(listener);
