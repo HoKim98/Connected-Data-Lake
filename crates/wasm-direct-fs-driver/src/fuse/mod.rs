@@ -1,6 +1,8 @@
-//! The FUSE drive of a mount on Linux.
+//! The FUSE drive of a mount on Linux and macOS.
 
 mod consts;
+#[cfg(target_os = "macos")]
+mod darwin;
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
@@ -27,10 +29,9 @@ use wasm_direct_fs_websocket::{
     command::Command, completion::Completion, record::Record, space::Space,
 };
 
-use crate::{
-    link::Link,
-    os::linux::{mount, umount2},
-};
+use crate::link::Link;
+#[cfg(target_os = "linux")]
+use crate::os::linux::{mount, umount2};
 
 use self::consts::{
     ACCESS, BACKGROUND, BACKING, BATCH_FORGET, BDI, BLOCK, BLOCK_SIZE, BUFFER,
@@ -59,6 +60,7 @@ struct Request {
 
 /// What wakes the drive in its loop over the requests of the kernel.
 #[derive(Debug)]
+#[cfg(target_os = "linux")]
 enum Event {
     /// The owner hands the drive to the owner that follows.
     Hand,
@@ -98,10 +100,12 @@ enum Event {
 /// kind of wasm-direct-core, so a drive at rest spends zero CPU, and the
 /// unmount ends that read, so the drive ends by itself.
 pub struct Fuse {
+    #[cfg(target_os = "linux")]
     device: OwnedFd,
     link: Link,
     message: Vec<u8>,
     answer: Vec<u8>,
+    #[cfg(target_os = "linux")]
     point: String,
     nodes: BTreeMap<u64, String>,
     ids: BTreeMap<String, u64>,
@@ -109,6 +113,7 @@ pub struct Fuse {
     next: u64,
 }
 
+#[cfg(target_os = "linux")]
 impl AsRawFd for Fuse {
     /// The descriptor of /dev/fuse the drive reads and writes.
     fn as_raw_fd(&self) -> RawFd {
@@ -121,6 +126,7 @@ impl Fuse {
     /// behind `link` at the directory `point` for the user and the group
     /// `owner`; a mount the kernel declines answers its error after the
     /// device and the link close.
+    #[cfg(target_os = "linux")]
     pub async fn mount(
         link: Link,
         root: &str,
@@ -151,6 +157,7 @@ impl Fuse {
     /// and the group `owner`, whose `fusermount3 -u` unmounts it, with its
     /// backing device widened; a mount the kernel declines answers its error
     /// after the device closes.
+    #[cfg(target_os = "linux")]
     async fn attach(point: &str, [user, group]: [u32; 2]) -> Result<OwnedFd> {
         let target = PathBuf::try_from(point)?;
         let device = PathBuf::try_from(DEVICE)?;
@@ -194,6 +201,7 @@ impl Fuse {
     /// component (the kernel names a relative `point` under the working
     /// directory), read through eDMA reads of a page each and written
     /// through one eDMA write each.
+    #[cfg(target_os = "linux")]
     async fn widen(point: &str) -> Result<()> {
         let options = FileOptions::default().read_only();
         let path = PathBuf::try_from(MOUNTINFO)?;
@@ -235,6 +243,7 @@ impl Fuse {
     /// Aborts the session of the drive at `point` and detaches it, so the
     /// read of its `serve` ends at once, also while a process holds a file or
     /// its working directory there.
+    #[cfg(target_os = "linux")]
     pub fn unmount(point: &str) -> Result<()> {
         let target = PathBuf::try_from(point)?;
         let flags = MNT_FORCE | MNT_DETACH;
@@ -252,6 +261,7 @@ impl Fuse {
     /// names, and serves it through `link`; the kernel keeps every request
     /// that came between the two owners in its queue, so each one reaches
     /// this owner.
+    #[cfg(target_os = "linux")]
     pub async fn adopt(
         device: OwnedFd,
         state: &[u8],
@@ -280,6 +290,7 @@ impl Fuse {
 
     /// Answers each request of the kernel until the unmount ends the read of
     /// /dev/fuse, then closes the device and the link.
+    #[cfg(target_os = "linux")]
     pub async fn serve(self) -> Result<()> {
         self.hand(future::pending()).await.map(drop)
     }
@@ -305,6 +316,7 @@ impl Fuse {
     /// work of the drive outlives the hand; then it closes the link and
     /// answers the open device beside the state of its mount point and
     /// nodes, for `adopt` in the owner that follows.
+    #[cfg(target_os = "linux")]
     pub async fn hand(
         mut self,
         hand: impl Future<Output = ()>,
@@ -608,6 +620,7 @@ impl Fuse {
     /// bytes of later requests. The request lands `ROOM` bytes into the
     /// buffer, so a `WRITE` takes the head of its command in front of its
     /// data (`ahead`).
+    #[cfg(target_os = "linux")]
     async fn request(
         fd: RawFd,
         mut request: Vec<u8>,
@@ -620,6 +633,7 @@ impl Fuse {
 
     /// Looks up `lookup`, the name `HAND` under the mount point, so the read
     /// in flight takes a request at once.
+    #[cfg(target_os = "linux")]
     async fn lookup(lookup: PathBuf) -> Result<()> {
         builtins::fs::statx(&lookup).await.map(drop)
     }
@@ -629,6 +643,7 @@ impl Fuse {
     /// a `READ` (`read`: its `unique`, its bytes and its parts) go through
     /// `splice` with the pipe and /dev/fuse of `to`, and the outcome names
     /// whether its reply left through the pipe.
+    #[cfg(target_os = "linux")]
     async fn receive(
         link: &Link,
         mut answer: Vec<u8>,
@@ -660,6 +675,7 @@ impl Fuse {
     /// command answers its status once the answers behind it arrive; the
     /// reply of a request the kernel interrupted and dropped answers ENOENT
     /// and leaves the pipe empty (fuse(4)).
+    #[cfg(target_os = "linux")]
     async fn splice(
         link: &Link,
         answer: &mut Vec<u8>,
@@ -725,6 +741,7 @@ impl Fuse {
     /// entry and path take the room in front of its data, so the data leaves
     /// from `request` itself through `Link::send_in`; a path longer than
     /// that room answers `InvalidInput`.
+    #[cfg(target_os = "linux")]
     async fn ahead(
         link: &Link,
         message: &mut Vec<u8>,
@@ -770,6 +787,7 @@ impl Fuse {
 
     /// Writes `reply` to /dev/fuse at `fd` and hands the buffer back beside
     /// the outcome.
+    #[cfg(target_os = "linux")]
     async fn reply(fd: RawFd, reply: Vec<u8>) -> (Vec<u8>, Result<()>) {
         let wrote = Self::write(fd, &reply).await;
         (reply, wrote)
@@ -789,6 +807,7 @@ impl Fuse {
     /// Writes `reply` to /dev/fuse at `fd`: the answer of a request the
     /// kernel interrupted and dropped answers ENOENT (fuse(4)), and the drive
     /// serves on; any other failure ends it.
+    #[cfg(target_os = "linux")]
     async fn write(fd: RawFd, reply: &[u8]) -> Result<()> {
         let count = reply.len().to_u64();
         match builtins::pipe::write(reply, fd, count, false).await {
@@ -851,15 +870,18 @@ impl Fuse {
         reply: &mut Vec<u8>,
     ) -> Result<i32> {
         match head.opcode {
+            #[cfg(target_os = "linux")]
             INIT => {
-                let flags = Self::u32_at(body, at::INIT_FLAGS)? & INIT_FLAGS;
-                let start = reply.len();
-                Self::put32(
-                    reply,
-                    &[MAJOR, MINOR, READAHEAD, flags, BACKGROUND],
-                );
-                Self::put32(reply, &[MAX_WRITE, 1, MAX_PAGES]);
-                reply.resize(start + INIT_OUT, 0);
+                {
+                    let flags = Self::u32_at(body, at::INIT_FLAGS)? & INIT_FLAGS;
+                    let start = reply.len();
+                    Self::put32(
+                        reply,
+                        &[MAJOR, MINOR, READAHEAD, flags, BACKGROUND],
+                    );
+                    Self::put32(reply, &[MAX_WRITE, 1, MAX_PAGES]);
+                    reply.resize(start + INIT_OUT, 0);
+                }
             }
             LOOKUP => {
                 let path = self.child(head.nodeid, Self::name(body)?)?;
@@ -1147,12 +1169,19 @@ impl Fuse {
             reply,
             &[ino, size, size.div_ceil(BLOCK), secs, secs, secs],
         );
+        #[cfg(target_os = "macos")]
+        Self::put64(reply, &[0]); // No birth time is reported by the link.
         let (user, group, mode) = match (owner.high_half(), owner.low_half()) {
             (u32::MAX, u32::MAX) => (head.uid, head.gid, mode | RIGHTS),
             (user, group) => (user, group, mode),
         };
-        Self::put32(reply, &[nsecs, nsecs, nsecs, mode, 1, user, group]);
-        Self::put32(reply, &[0, BLOCK_SIZE, 0]);
+        Self::put32(reply, &[nsecs, nsecs, nsecs]);
+        #[cfg(target_os = "macos")]
+        Self::put32(reply, &[0]);
+        Self::put32(reply, &[mode, 1, user, group, 0]);
+        #[cfg(target_os = "macos")]
+        Self::put32(reply, &[0]);
+        Self::put32(reply, &[BLOCK_SIZE, 0]);
     }
 
     /// Appends the 32-bit `words` in the order of the machine.
@@ -1270,7 +1299,7 @@ impl Fuse {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod cases {
     use alloc::{format, vec::Vec};
     use core::{net::SocketAddr, pin::pin};

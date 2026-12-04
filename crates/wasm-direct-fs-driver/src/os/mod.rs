@@ -5,6 +5,9 @@ cfg_select! {
     target_os = "linux" => {
         pub(crate) mod linux;
     }
+    target_os = "macos" => {
+        pub(crate) mod macos;
+    }
     windows => {
         pub(crate) mod windows;
     }

@@ -41,9 +41,13 @@ use self::consts::{
 /// The drive the mount owner runs: a mounted `Fuse` on Linux, and on
 /// Windows the ask of a `WinFsp` drive, which the owner opens on a worker
 /// of its own.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 type Driver = cfg_select! {
     target_os = "linux" => wasm_direct_fs_driver::fuse::Fuse,
+    target_os = "macos" => macos::DriveRequest,
     _ => Asked,
 };
 
@@ -166,7 +170,7 @@ enum Order {
     /// A new drive, its target and the receiving end of its stop pipe,
     /// whose `Open` came ahead of its mount; the owner runs it as a work of
     /// its own, so the drive outlives the connection that asked it.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Drive(Driver, String, wasm_direct_core::pipe::TypedRx<Result<()>>),
     /// The console `Mount` and the root of the volume of every live drive,
     /// answered on the pipe.
@@ -192,7 +196,7 @@ enum Order {
     End(TypedTx<Option<()>>),
     /// One fault line of a work of the owner, which the owner hands to the
     /// log owner.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Fault(String),
 }
 
@@ -405,7 +409,7 @@ impl Mount {
                         }
                     }
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Order::Drive(fuse, target, rx) => self.spawn(fuse, target, rx),
                 Order::List(answer) => {
                     let drives =
@@ -482,7 +486,7 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Order::Take(predecessor) => self.take(predecessor).await,
                 Order::End(ended) => end = Some(ended),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Order::Fault(line) => {
                     let _ = self.log.send(line).await;
                 }
@@ -562,7 +566,7 @@ impl Mount {
                         None => live -= 1,
                     }
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Some(Order::Drive(fuse, target, rx)) => {
                     self.spawn(fuse, target, rx)
                 }
@@ -576,7 +580,7 @@ impl Mount {
                 #[cfg(target_os = "linux")]
                 Some(Order::Take(predecessor)) => predecessor.close().await?,
                 Some(Order::End(ended)) => ended.close().await?,
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 Some(Order::Fault(line)) => {
                     let _ = self.log.send(line).await;
                 }
@@ -3331,6 +3335,7 @@ cfg_select! {
             }
         }
     }
+    target_os = "macos" => {}
     _ => {
         use wasm_direct_core::error::bail;
 

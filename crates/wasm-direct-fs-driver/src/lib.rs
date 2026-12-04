@@ -11,7 +11,7 @@ extern crate alloc;
 // 없으면 /run (root) 혹은 /run/user/<uid> (user) 등에서 적절한 하위 디렉토리
 // 구성을 하여 마운트하라."
 cfg_select! {
-    target_os = "linux" => {
+    any(target_os = "linux", target_os = "macos") => {
         pub mod fuse;
     }
     _ => {}
@@ -34,7 +34,7 @@ cfg_select! {
 // src/os/<platform>.rs 에서 근거 주석과 함께 정의되어야 한다. os mod 는 일반
 // mod 가 아니고 "os mod" 라는 별도의 원칙을 가진다."
 cfg_select! {
-    any(target_os = "linux", windows) => {
+    any(target_os = "linux", target_os = "macos", windows) => {
         mod os;
     }
     _ => {}

@@ -62,17 +62,26 @@ pub(super) const EIO: i32 = 5;
 
 /// The errno of the answer to each request beside the commands of a drive
 /// (`ENOSYS`): the kernel then takes the work itself (fuse(4)).
-pub(super) const ENOSYS: i32 = 38;
+pub(super) const ENOSYS: i32 = cfg_select! {
+    target_os = "macos" => 78,
+    _ => 38,
+};
 
 /// The errno of each kind of error of wasm-direct-core that the file works of
 /// a mount answer (the errno table of wasm-direct-core `error.rs`).
 pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
     (ErrorKind::AlreadyExists, 17),
     (ErrorKind::CrossesDevices, 18),
-    (ErrorKind::DirectoryNotEmpty, 39),
+    (ErrorKind::DirectoryNotEmpty, cfg_select! {
+        target_os = "macos" => 66,
+        _ => 39,
+    }),
     (ErrorKind::FileTooLarge, 27),
     (ErrorKind::InvalidData, 22),
-    (ErrorKind::InvalidFilename, 36),
+    (ErrorKind::InvalidFilename, cfg_select! {
+        target_os = "macos" => 63,
+        _ => 36,
+    }),
     (ErrorKind::InvalidInput, 22),
     (ErrorKind::IsADirectory, 21),
     (ErrorKind::NotADirectory, 20),
@@ -80,7 +89,7 @@ pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
     (ErrorKind::PermissionDenied, 13),
     (ErrorKind::ReadOnlyFilesystem, 30),
     (ErrorKind::StorageFull, 28),
-    (ErrorKind::Unsupported, 38),
+    (ErrorKind::Unsupported, ENOSYS),
 ];
 
 /// The bit of `valid` in a `SETATTR` request that names a new group
