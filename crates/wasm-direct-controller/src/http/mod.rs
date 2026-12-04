@@ -25,7 +25,8 @@ use self::consts::METHOD_NOT_ALLOWED;
 use self::consts::{
     ABSENT, ADDRESS, ALLOW_HEADERS, ALLOW_METHODS, ALLOW_ORIGIN,
     ALLOW_PRIVATE_NETWORK, ANY, BACKLOG, CLOSE, CONNECTION, CONSOLE, ENV,
-    EVERY, FORBIDDEN, ID, NOT_FOUND, OK, ORIGIN, QUEUE, TRUE, VARY,
+    EVERY, FORBIDDEN, ID, MAX_AGE, NOT_FOUND, OK, ORIGIN, PREFLIGHT_AGE, QUEUE,
+    TRUE, VARY,
 };
 
 /// The server of the owner and its routes, keyed by their patterns.
@@ -217,7 +218,8 @@ impl Http {
     // 교시: "릴레이: 신원증명 및 다른 컨트롤러를 중계. REST API 및 WS 중계."
     /// Answers the preflight `handle` of the console origin with `204` and
     /// the headers that allow that origin, every method and request header
-    /// and the private network of the local controller, and the preflight
+    /// and the private network of the local controller. The browser can
+    /// reuse this permission for `PREFLIGHT_AGE` seconds. The preflight
     /// of any other origin with `403` and zero such headers; every preflight
     /// names `close` in `connection`, as `ok` does.
     async fn preflight(handle: HttpHandle) -> Result<HttpResponse> {
@@ -228,6 +230,7 @@ impl Http {
                 response.append_header(ALLOW_METHODS, ANY);
                 response.append_header(ALLOW_ORIGIN, CONSOLE);
                 response.append_header(ALLOW_PRIVATE_NETWORK, TRUE);
+                response.append_header(MAX_AGE, PREFLIGHT_AGE);
                 response
             }
             _ => handle.response(FORBIDDEN).await?,
@@ -634,6 +637,7 @@ mod cases {
                 ("access-control-allow-methods", "*"),
                 ("access-control-allow-origin", CONSOLE),
                 ("access-control-allow-private-network", "true"),
+                ("access-control-max-age", "60"),
                 ("connection", "close"),
             ];
             let all = all.map(|(name, value)| (name.into(), value.into()));

@@ -60,6 +60,12 @@ pub(super) const FORBIDDEN: u16 = 403;
 /// The switch of the subsystem, `--http`.
 pub(super) const ID: &str = "http";
 
+/// The header that sets the lifetime of a successful browser preflight.
+pub(super) const MAX_AGE: &str = "access-control-max-age";
+
+/// Reuse the console's preflight for up to one minute.
+pub(super) const PREFLIGHT_AGE: &str = "60";
+
 /// The status of a request that no route takes.
 pub(super) const NOT_FOUND: u16 = 404;
 

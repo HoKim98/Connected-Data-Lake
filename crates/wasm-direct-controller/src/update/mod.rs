@@ -1361,9 +1361,23 @@ impl Update {
         path: &str,
         decoder: ResponseDecoder,
     ) -> Result<Response> {
+        let address = Self::address(resolver, host).await?;
+        Self::fetch_at(address, trust, host, path, decoder).await
+    }
+
+    async fn address(resolver: &Resolver, host: &str) -> Result<SocketAddr> {
         let addresses = resolver.resolve(host).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
-        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+        Ok(SocketAddr::V4(SocketAddrV4::new(*address, PORT)))
+    }
+
+    async fn fetch_at(
+        address: SocketAddr,
+        trust: &Trust,
+        host: &str,
+        path: &str,
+        decoder: ResponseDecoder,
+    ) -> Result<Response> {
         let request = HttpRequest {
             method: GET,
             host,
@@ -1452,17 +1466,17 @@ impl Update {
         row.filter(|row| row.sha256 != own)
     }
 
-    /// Reads `path` of `host` over one TLS connection, following the `307`
-    /// of a release deployment to its blob on the same host; the body of
-    /// each response holds up to `RELEASE` bytes.
+    /// Reads `path` of `host` over TLS. A release deployment's `307`
+    /// opens a second connection to the same address for its blob.
     async fn follow(
         resolver: &Resolver,
         trust: &Trust,
         host: &str,
         path: &str,
     ) -> Result<Response> {
+        let address = Self::address(resolver, host).await?;
         let decoder = || ResponseDecoder::with_body_capacity(RELEASE);
-        let response = Self::fetch(resolver, trust, host, path, decoder());
+        let response = Self::fetch_at(address, trust, host, path, decoder());
         let mut response = response.await?;
         if response.status == TEMPORARY_REDIRECT {
             let mut headers = response.headers.iter();
@@ -1471,7 +1485,7 @@ impl Update {
             let url = place.strip_prefix(SCHEME);
             let path = url.and_then(|url| url.strip_prefix(host));
             let path = path.unwrap_or(place);
-            let moved = Self::fetch(resolver, trust, host, path, decoder());
+            let moved = Self::fetch_at(address, trust, host, path, decoder());
             response = moved.await?;
         }
         Ok(response)
@@ -1827,8 +1841,8 @@ mod cases {
 
     /// The release of the controller: the manifest at `get.mobilex.kr` holds
     /// one row of the controller for the platform and the architecture of
-    /// the machine, its URL under `get.mobilex.kr` naming its kind and its
-    /// SHA-256 of 64 lowercase hex digits, and a controller whose own SHA-256
+    /// the machine, its download URL under `get.mobilex.kr` and its SHA-256
+    /// of 64 lowercase hex digits, and a controller whose own SHA-256
     /// is that of the row finds no release to follow. The release of the row
     /// lands twice in the temporary directory of the process, the second
     /// read in place of the first, under the SHA-256 of the row and, on
@@ -1851,7 +1865,13 @@ mod cases {
             let lower = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
             assert!(row.sha256.len() == 64 && row.sha256.bytes().all(lower));
             let downloads = format!("https://{HOST}/downloads/{KIND}-");
-            assert!(row.url.starts_with(&downloads), "{}", row.url);
+            let blob =
+                format!("https://{HOST}/downloads/blobs/{}.blob", row.sha256);
+            assert!(
+                row.url == blob || row.url.starts_with(&downloads),
+                "{}",
+                row.url
+            );
             assert!(row.url.contains(&*row.sha256), "{}", row.url);
             let command = Update::switch(Command::new("controller"));
             let switches =

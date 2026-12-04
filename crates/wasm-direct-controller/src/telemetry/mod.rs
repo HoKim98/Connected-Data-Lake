@@ -137,13 +137,20 @@ impl Telemetry {
     }
 
     // 교시: "남은일같은소리하네복구다끝냈냐고"
-    /// Answers the request `handle` with the routing table of the machine in
-    /// JSON, or with the status of the error of its read; a change of a
-    /// route answers `Unsupported`, so the table of a machine in real use
-    /// stands as it stands.
+    /// Answers with the machine's routing table in JSON after a read or a
+    /// supported route change.
     async fn routing(handle: HttpHandle) -> Result<HttpResponse> {
+        #[cfg(target_os = "linux")]
+        let mut handle = handle;
         let body = match *handle.method() {
             HttpMethod::GET => Self::routes().await,
+            #[cfg(target_os = "linux")]
+            HttpMethod::POST => async {
+                let body = handle.body().await?;
+                Self::apply_route(&body).await?;
+                Self::routes().await
+            }
+            .await,
             _ => Err(ErrorKind::Unsupported.into()),
         };
         let body = match body {
@@ -290,15 +297,17 @@ impl Telemetry {
 
 cfg_select! {
     target_os = "linux" => {
-        use alloc::{collections::BTreeMap, format, string::ToString};
+        use alloc::{collections::BTreeMap, format, string::ToString, vec};
         use core::net::Ipv4Addr;
 
-        use serde::Serialize;
+        use serde::{Deserialize, Serialize};
         use wasm_direct_core::{
-            builtins::pipe,
+            builtins::{fs_stream, pipe, process},
             fd::AsRawFd,
             fs::{File, FileOptions},
+            futures::TryStreamExt,
             path::PathBuf,
+            serde::BytesDeserialize,
         };
 
         use self::consts::{HEX, INDEX_HEAD, INDEX_TAIL, LIMIT, ROUTES};
@@ -324,12 +333,37 @@ cfg_select! {
             routes: Vec<Route<'a>>,
         }
 
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RouteChange {
+            operation: RouteOperation,
+            id: Option<String>,
+            interface_index: u32,
+            metric: u32,
+            next_hop: Ipv4Addr,
+            prefix: String,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum RouteOperation {
+            Add,
+            Set,
+            Delete,
+        }
+
         impl Telemetry {
             /// The IPv4 routes of `/proc/net/route` in JSON, each address in
             /// the byte order of the machine, and the index of each
             /// interface through sysfs once per interface.
             async fn routes() -> Result<Vec<u8>> {
                 let text = Self::kernel(ROUTES).await?;
+                Table { routes: Self::route_entries(&text).await }
+                    .to_json_bytes()
+                    .await
+            }
+
+            async fn route_entries(text: &str) -> Vec<Route<'_>> {
                 let mut indexes: BTreeMap<&str, u32> = BTreeMap::new();
                 let mut routes = Vec::new();
                 let address = |hex: &str| {
@@ -376,7 +410,92 @@ cfg_select! {
                         prefix,
                     });
                 }
-                Table { routes }.to_json_bytes().await
+                routes
+            }
+
+            async fn apply_route(body: &[u8]) -> Result<()> {
+                let change: RouteChange = body.parse_json_bytes().await?;
+                let (address, length) = change
+                    .prefix
+                    .split_once('/')
+                    .ok_or(ErrorKind::InvalidInput)?;
+                let address: Ipv4Addr = address.parse().map_err(|_| ErrorKind::InvalidInput)?;
+                let length: u32 = length.parse().map_err(|_| ErrorKind::InvalidInput)?;
+                if length > 32 || address.to_bits().trailing_zeros() < 32 - length {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                let prefix = format!("{address}/{length}");
+                let next_hop = change.next_hop.to_string();
+                if matches!(change.operation, RouteOperation::Add) {
+                    let directory = PathBuf::try_new(INDEX_HEAD.trim_end_matches('/'))?;
+                    let links = fs_stream::listdir(&directory).await?;
+                    let links: Vec<_> = links.try_collect().await?;
+                    for link in &links {
+                        let name = link
+                            .name()
+                            .map_err(|_| ErrorKind::InvalidData)?
+                            .to_str()?;
+                        if Self::index(name).await.ok() == Some(change.interface_index) {
+                            return Self::ip_route("add", &prefix, &next_hop, name, change.metric).await;
+                        }
+                    }
+                    return Err(ErrorKind::NotFound.into());
+                }
+
+                let text = Self::kernel(ROUTES).await?;
+                let routes = Self::route_entries(&text).await;
+                let mut matching = routes.iter().filter(|route| {
+                    change.id.as_deref() == Some(route.id.as_str())
+                        && route.interface_index == change.interface_index
+                        && route.prefix == prefix
+                        && route.next_hop == next_hop
+                });
+                let route = matching.next().ok_or(ErrorKind::NotFound)?;
+                if matching.next().is_some() {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                let name = route.interface_name;
+                if matches!(change.operation, RouteOperation::Delete) {
+                    if change.metric != route.metric {
+                        return Err(ErrorKind::NotFound.into());
+                    }
+                    return Self::ip_route("del", &prefix, &next_hop, name, route.metric).await;
+                }
+                if change.metric == route.metric {
+                    return Ok(());
+                }
+                // Keep the current route until its new metric has been installed.
+                Self::ip_route("add", &prefix, &next_hop, name, change.metric).await?;
+                if let Err(error) = Self::ip_route("del", &prefix, &next_hop, name, route.metric).await {
+                    Self::ip_route("del", &prefix, &next_hop, name, change.metric).await?;
+                    return Err(error);
+                }
+                Ok(())
+            }
+
+            async fn ip_route(
+                operation: &str,
+                prefix: &str,
+                next_hop: &str,
+                interface: &str,
+                metric: u32,
+            ) -> Result<()> {
+                let metric = metric.to_string();
+                let mut arguments = vec!["-4", "route", operation, prefix];
+                if next_hop != "0.0.0.0" {
+                    arguments.extend(["via", next_hop]);
+                }
+                arguments.extend(["dev", interface, "metric", &metric]);
+                let process = process::spawn("/usr/sbin/ip", &arguments, "/", "", "").await?;
+                let waited = process::wait(process, 3_000).await;
+                if waited.is_err() {
+                    let _ = process::terminate(process).await;
+                }
+                process::release(process).await?;
+                if waited? != 0 {
+                    return Err(ErrorKind::InvalidInput.into());
+                }
+                Ok(())
             }
 
             /// The index of the interface `name` of sysfs.
