@@ -214,21 +214,21 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
 
 /// Convert on the source thread while the software encoder consumes the
 /// previous frame on the queue's thread.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) const X264_VIDEO: &[&str] = &[
     "!",
     "video/x-raw,framerate=60/1",
     "!",
     "videoconvert",
     cfg_select! {
-        target_os = "linux" => "n-threads=3",
+        any(target_os = "linux", target_os = "macos") => "n-threads=3",
         _ => "n-threads=2",
     },
     "!",
 ];
 
 /// Keep only the newest frame waiting for the software encoder.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) const X264_ENCODE: &[&str] = &[
     "capsfilter",
     "caps=video/x-raw,format=I420",
@@ -244,7 +244,7 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "speed-preset=ultrafast",
     "sliced-threads=true",
     cfg_select! {
-        target_os = "linux" => "threads=1",
+        any(target_os = "linux", target_os = "macos") => "threads=1",
         _ => "threads=2",
     },
     "vbv-buf-capacity=33",

@@ -691,7 +691,7 @@ impl Desktop {
                 ),
             ]
         });
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let avc = avc.chain([(
             SOURCE.as_slice(),
             Codec::Avc,
