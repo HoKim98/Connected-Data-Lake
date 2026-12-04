@@ -56,6 +56,10 @@ pub(super) const TRANSACT: u32 = 0x0009_2150;
 /// 0x800 + 'S', METHOD_BUFFERED, FILE_ANY_ACCESS)`).
 pub(super) const STOP: u32 = 0x0009_214C;
 
+/// Wakes transact without canceling the request buffers already in use
+/// (`FSP_FSCTL_STOP0`).
+pub(super) const STOP0: u32 = 0x0009_21CC;
+
 /// The flags that define a drive as a link to the name of a volume
 /// (`DDD_RAW_TARGET_PATH`).
 pub(super) const DEFINE: u32 = 0x1;
@@ -384,6 +388,9 @@ pub(super) const NANOS: u32 = 100;
 /// The offset of the `VolumeLabelLength` of a `VOLUME_INFO`, a `u16` of
 /// bytes.
 pub(super) const LABEL_LENGTH_AT: usize = 16;
+
+/// The offset of the free byte count after the total in a `VOLUME_INFO`.
+pub(super) const FREE_SIZE_AT: usize = 8;
 
 /// The offset of the `VolumeLabel` of a `VOLUME_INFO`.
 pub(super) const LABEL_AT: usize = 18;

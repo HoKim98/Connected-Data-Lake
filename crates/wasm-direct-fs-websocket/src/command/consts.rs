@@ -51,6 +51,9 @@ pub(super) const RENAME: u8 = 0b110011_01;
 /// host to the controller.
 pub(super) const RESIZE: u8 = 0b110100_01;
 
+/// The opcode that reads space and inode counts for the filesystem of a path.
+pub(super) const STATFS: u8 = 0b111100_00;
+
 /// The opcode of the command that makes a symbolic link, in the custom range
 /// of wasm-direct-core from `CustomCommandBase` on, its path and its target
 /// carried from the host to the controller.

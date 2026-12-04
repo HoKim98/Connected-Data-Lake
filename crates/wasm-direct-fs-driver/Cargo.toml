@@ -21,6 +21,8 @@ workspace = true
 default = []
 
 [dependencies]
+# The filesystem handover uses the runtime's JSON types with Serde derives.
+serde = { workspace = true, features = ["derive"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "builtins-pipe", "builtins-socket", "serde-json"] }
 wasm-direct-fs-websocket = { workspace = true }
 wasm-direct-http = { workspace = true, features = ["runtime"] }

@@ -1,6 +1,12 @@
 //! The external items of Windows that the controller must use.
 
-#[cfg(any(feature = "desktop", feature = "tray", feature = "update", feature = "vpn"))]
+#[cfg(any(
+    feature = "desktop",
+    feature = "mount",
+    feature = "tray",
+    feature = "update",
+    feature = "vpn"
+))]
 use core::ffi::c_void;
 
 // The GStreamer D3D11 source counts displays in DXGI output order. The
@@ -76,7 +82,7 @@ unsafe extern "system" {
 // `tasklist` through the process builtins has no process id to ask for. The
 // Clap parse of the controller keeps zero trace of the name the process
 // started under.
-#[cfg(any(feature = "tray", feature = "update"))]
+#[cfg(any(feature = "mount", feature = "tray", feature = "update"))]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     /// Writes the path of the executable of `module`, the calling process
@@ -87,6 +93,46 @@ unsafe extern "system" {
         name: *mut u16,
         size: u32,
     ) -> u32;
+}
+
+#[cfg(feature = "mount")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Reports the package identity of this process, or the required buffer
+    /// size when queried with a null name.
+    pub(crate) fn GetCurrentPackageFullName(
+        length: *mut u32,
+        name: *mut u16,
+    ) -> i32;
+}
+
+// Explorer reads drive verbs from the Windows registry. The file and
+// device-control works cannot register a verb on a fixed WinFsp volume.
+#[cfg(feature = "mount")]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    /// Removes a per-drive Explorer verb and its command subkey.
+    pub(crate) fn RegDeleteTreeW(key: isize, subkey: *const u16) -> i32;
+
+    pub(crate) fn RegSetKeyValueW(
+        key: isize,
+        subkey: *const u16,
+        name: *const u16,
+        kind: u32,
+        data: *const c_void,
+        bytes: u32,
+    ) -> i32;
+}
+
+#[cfg(feature = "mount")]
+#[link(name = "shell32")]
+unsafe extern "system" {
+    pub(crate) fn SHChangeNotify(
+        event: i32,
+        flags: u32,
+        first: *const c_void,
+        second: *const c_void,
+    );
 }
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게

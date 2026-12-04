@@ -15,7 +15,7 @@ use wasm_direct_core::{
 
 use self::consts::{
     CREATE, DIRECTORY, LINK, MODE, NODE, OWNER, READLINK, RENAME, RESIZE,
-    SYMLINK, TIMES,
+    STATFS, SYMLINK, TIMES,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -89,6 +89,9 @@ impl<'a> Command<'a> {
     /// Answers the kind, the size and the times of the file or the directory
     /// at the path, the NVMe KV Exist.
     pub const STAT: NvmeCommandOpcode = NvmeCommandOpcode::KVExist;
+    /// Answers the filesystem allocation units and inode counts of the path.
+    pub const STATFS: NvmeCommandOpcode =
+        NvmeCommandOpcode::from_bits_retain(STATFS);
     /// Makes a symbolic link at the path to the target of the data, owned by
     /// the user and the group of the halves of the offset.
     pub const SYMLINK: NvmeCommandOpcode =

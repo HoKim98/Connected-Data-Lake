@@ -142,19 +142,27 @@ struct Release {
     resource: String,
 }
 
+enum ReleaseDrive {
+    Resource(String),
+    #[cfg(windows)]
+    Letter(u8),
+}
+
+type ReleaseReply = TypedTx<core::result::Result<bool, ErrorKind>, RawFd>;
+
 /// One order to the mount owner.
 enum Order {
     // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든
     // 언마운트가능한 상태로 하라."
     /// The live drive whose console `Mount` names the resource or the mount
     /// of the string ends, and the pipe takes whether it stood.
-    Release(String, TypedTx<bool, RawFd>),
+    Release(ReleaseDrive, ReleaseReply),
     /// A mount opens: the descriptor of its stop receiver names it, the
     /// owner takes the sending end of its stop pipe, and a drive of the
     /// machine names its console `Mount` and the root of its volume.
     Open(RawFd, TypedTx<Result<()>>, Option<(Drive, String)>),
     /// The mount the descriptor names ends.
-    Shut(RawFd),
+    Shut(RawFd, Option<ErrorKind>),
     /// A new drive, its target and the receiving end of its stop pipe,
     /// whose `Open` came ahead of its mount; the owner runs it as a work of
     /// its own, so the drive outlives the connection that asked it.
@@ -237,7 +245,10 @@ impl Mount {
     /// environment value `WASM_DIRECT_CONTROLLER_MOUNT`, to the Clap command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
-        command.arg(switch)
+        let command = command.arg(switch);
+        #[cfg(windows)]
+        let command = command.arg(Arg::new(EJECT_DRIVE).long(EJECT_DRIVE));
+        command
     }
 
     /// Opens the pipe of the owner when the switch stands in `switches`;
@@ -260,6 +271,13 @@ impl Mount {
     /// sending end `root` of the root owner.
     pub fn register(&self, http: &mut Http, root: TypedTx<Result<()>, RawFd>) {
         self.show(http);
+        #[cfg(windows)]
+        {
+            let queue = self.queue.tx.detach();
+            http.register(EJECT_ROUTE, move || {
+                Some(move |handle| Self::eject_drive(handle, queue))
+            });
+        }
         let queue = self.queue.tx.detach();
         http.register(HAND, move || {
             Some(move |handle| Self::hand(handle, queue, root))
@@ -354,6 +372,7 @@ impl Mount {
         drives: Option<&impl AsyncFn() -> Result<()>>,
     ) -> Result<()> {
         let mut mounts = BTreeMap::new();
+        let mut releasing = BTreeMap::<RawFd, Vec<ReleaseReply>>::new();
         let (mut end, mut hand, mut stopped) = (None, None, false);
         while !stopped || hand.is_some() {
             let Some(order) = self.queue.rx.next().await? else {
@@ -364,15 +383,25 @@ impl Mount {
             match order {
                 Order::Open(id, stop, drive) => {
                     changed = drive.is_some();
-                    mounts.insert(id, (stop, drive));
+                    mounts.insert(id, (Some(stop), drive));
                 }
-                Order::Shut(id) => {
+                Order::Shut(id, fault) => {
                     if let Some((stop, drive)) = mounts.remove(&id) {
-                        stop.close().await?;
+                        let handing = stop.is_some();
+                        if let Some(stop) = stop {
+                            stop.close().await?;
+                        }
                         changed = drive.is_some();
-                        if let (true, Some((_, _, live))) = (changed, &mut hand)
+                        if let (true, true, Some((_, _, live))) =
+                            (handing, changed, &mut hand)
                         {
                             *live -= 1;
+                        }
+                    }
+                    if let Some(waiters) = releasing.remove(&id) {
+                        let result = fault.map_or(Ok(true), Err);
+                        for waiter in waiters {
+                            let _ = waiter.send(result).await;
                         }
                     }
                 }
@@ -383,19 +412,34 @@ impl Mount {
                         mounts.values().filter_map(|(_, drive)| drive.clone());
                     answer.send(drives.collect()).await?;
                 }
-                Order::Release(named, answer) => {
+                Order::Release(selector, answer) => {
                     let found = mounts.iter().find_map(|(id, (_, drive))| {
                         let (drive, _) = drive.as_ref()?;
-                        (drive.resource == named || drive.id == named)
-                            .then_some(*id)
+                        let matches = match &selector {
+                            ReleaseDrive::Resource(name) => {
+                                &drive.resource == name || &drive.id == name
+                            }
+                            #[cfg(windows)]
+                            ReleaseDrive::Letter(letter) => {
+                                drive.target.as_bytes() == [*letter, b':']
+                            }
+                        };
+                        matches.then_some(*id)
                     });
-                    if let Some(id) = found
-                        && let Some((stop, _)) = mounts.remove(&id)
-                    {
-                        stop.close().await?;
-                        changed = true;
+                    if let Some(id) = found {
+                        if let Some(waiters) = releasing.get_mut(&id) {
+                            waiters.push(answer);
+                        } else if hand.is_some() {
+                            answer.send(Err(ErrorKind::ResourceBusy)).await?;
+                        } else if let Some((stop, _)) = mounts.get_mut(&id)
+                            && let Some(stop) = stop.take()
+                        {
+                            releasing.insert(id, alloc::vec![answer]);
+                            stop.close().await?;
+                        }
+                    } else {
+                        answer.send(Ok(false)).await?;
                     }
-                    answer.send(found.is_some()).await?;
                 }
                 Order::Hand(answer) if hand.is_some() => {
                     answer.send(Vec::new()).await?;
@@ -407,7 +451,7 @@ impl Mount {
                     #[cfg(not(windows))]
                     let handed = Vec::new();
                     for (stop, drive) in mounts.values() {
-                        if let Some(drive) = drive {
+                        if let (Some(stop), Some(drive)) = (stop, drive) {
                             stop.send(Ok(())).await?;
                             live += 1;
                             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속
@@ -426,7 +470,7 @@ impl Mount {
                 }
                 #[cfg(target_os = "linux")]
                 Order::Handed(id, device, state) => {
-                    if let Some((stop, Some((drive, root)))) =
+                    if let Some((Some(stop), Some((drive, root)))) =
                         mounts.remove(&id)
                         && let Some((_, handed, live)) = &mut hand
                     {
@@ -461,16 +505,20 @@ impl Mount {
         let (drives, mounts): (Vec<_>, Vec<_>) = mounts
             .into_iter()
             .partition(|(_, (_, drive))| drive.is_some());
-        let drives = drives.into_iter().map(|(_, (stop, _))| stop).collect();
+        let drives = drives
+            .into_iter()
+            .filter_map(|(_, (stop, _))| stop)
+            .collect();
         let mut mounts = mounts
             .into_iter()
-            .map(|(id, (stop, _))| (id, stop))
+            .filter_map(|(id, (stop, _))| stop.map(|stop| (id, stop)))
             .collect();
-        self.end(drives, Some(&mut mounts)).await?;
+        self.end(drives, Some(&mut mounts), &mut releasing).await?;
         if let Some(end) = end {
             end.close().await?;
         }
-        self.end(mounts.into_values().collect(), None).await
+        self.end(mounts.into_values().collect(), None, &mut releasing)
+            .await
     }
 
     /// Closes each of `stops` and serves the orders until each of them, and
@@ -482,8 +530,9 @@ impl Mount {
         &self,
         stops: Vec<TypedTx<Result<()>>>,
         mut mounts: Option<&mut BTreeMap<RawFd, TypedTx<Result<()>>>>,
+        releasing: &mut BTreeMap<RawFd, Vec<ReleaseReply>>,
     ) -> Result<()> {
-        let mut live = stops.len();
+        let mut live = stops.len() + releasing.len();
         for stop in stops {
             stop.close().await?;
         }
@@ -500,7 +549,13 @@ impl Mount {
                         }
                     }
                 }
-                Some(Order::Shut(id)) => {
+                Some(Order::Shut(id, fault)) => {
+                    if let Some(waiters) = releasing.remove(&id) {
+                        let result = fault.map_or(Ok(true), Err);
+                        for waiter in waiters {
+                            let _ = waiter.send(result).await;
+                        }
+                    }
                     match mounts.as_mut().and_then(|mounts| mounts.remove(&id))
                     {
                         Some(stop) => stop.close().await?,
@@ -512,7 +567,9 @@ impl Mount {
                     self.spawn(fuse, target, rx)
                 }
                 Some(Order::List(answer)) => answer.send(Vec::new()).await?,
-                Some(Order::Release(_, answer)) => answer.send(false).await?,
+                Some(Order::Release(_, answer)) => {
+                    answer.send(Ok(false)).await?
+                }
                 Some(Order::Hand(answer)) => answer.send(Vec::new()).await?,
                 #[cfg(target_os = "linux")]
                 Some(Order::Handed(..)) => {}
@@ -563,7 +620,7 @@ impl Mount {
                 true => Self::mount_lead(handle, stop, &queue, answer).await,
                 false => Self::mount(handle, stop, &queue, answer).await,
             };
-            let shut = queue.send(Some(Order::Shut(id))).await;
+            let shut = queue.send(Some(Order::Shut(id, None))).await;
             if !stopped.is_terminated() {
                 let _ = stopped.await; // the stop itself: a closed end
             }
@@ -1066,7 +1123,9 @@ impl Mount {
                 }
                 HttpMethod::DELETE => {
                     let Release { resource } = handle.query()?;
-                    let released = Self::release(&queue, resource).await?;
+                    let released =
+                        Self::release(&queue, ReleaseDrive::Resource(resource))
+                            .await?;
                     released.to_json_bytes().await
                 }
                 _ => {
@@ -1130,13 +1189,13 @@ impl Mount {
     /// the eDMA recv of that pipe for whether it stood.
     async fn release(
         queue: &TypedTx<Option<Order>, RawFd>,
-        resource: String,
+        drive: ReleaseDrive,
     ) -> Result<bool> {
         let pipe = pipe::pipe2(ANSWER).await?;
         let answer = pipe.tx.detach();
         let outcome = async {
-            queue.send(Some(Order::Release(resource, answer))).await?;
-            pipe.rx.next().await
+            queue.send(Some(Order::Release(drive, answer))).await?;
+            pipe.rx.next().await?.map_err(Into::into)
         };
         let outcome = outcome.await;
         pipe.rx.close().await?;
@@ -1348,7 +1407,7 @@ cfg_select! {
                         Order::Drive(fuse, drive.target.clone(), rx)
                     }
                     Err(error) => {
-                        let shut = queue.send(Some(Order::Shut(id))).await;
+                        let shut = queue.send(Some(Order::Shut(id, Some(*error.kind())))).await;
                         let _ = rx.next().await; // the stop itself: a closed end
                         rx.close().await?;
                         return shut.and(Err(error));
@@ -1577,7 +1636,7 @@ cfg_select! {
                     };
                     let order = match handed {
                         true => Order::Handed(id, UNHELD, Vec::new()),
-                        false => Order::Shut(id),
+                        false => Order::Shut(id, ended.as_ref().err().map(|error| *error.kind())),
                     };
                     let shut = match opened {
                         true => queue.send(Some(order)).await,
@@ -2230,7 +2289,8 @@ cfg_select! {
                             let unmounted = unmounted.unwrap_or(Ok(()));
                             let removed = builtins::fs::rmdir(&target).await;
                             let served = closed.and(unmounted).and(removed);
-                            (served, Order::Shut(id))
+                            let fault = served.as_ref().err().map(|error| *error.kind());
+                            (served, Order::Shut(id, fault))
                         }
                     };
                     let shut = queue.send(Some(order)).await;
@@ -2611,10 +2671,173 @@ cfg_select! {
             thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
         };
         use wasm_direct_fs_driver::{link::Link, winfsp::WinFsp};
+        use wasm_direct_http::HttpClient;
+
+        use crate::os::windows::{
+            GetCurrentPackageFullName, GetModuleFileNameW, RegDeleteTreeW,
+            RegSetKeyValueW, SHChangeNotify,
+        };
 
         use self::consts::{
             BACKSLASH, COLON, LETTERS, LOCAL, REPLIES, SEPARATORS, THREADS,
         };
+
+        const EJECT_DRIVE: &str = "eject-drive";
+        const EJECT_ROUTE: &str = "/v1/eject-drive";
+        const EJECT_HEADER: &str = "x-datapond-eject";
+        const HKCU: isize = i32::MIN as isize + 1;
+
+        /// Keeps the Explorer command registered for the life of the drive.
+        struct EjectVerb(Vec<u16>);
+
+        impl EjectVerb {
+            fn changed() {
+                const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+                // SAFETY: this notification takes no item pointers.
+                unsafe {
+                    SHChangeNotify(
+                        SHCNE_ASSOCCHANGED,
+                        0,
+                        core::ptr::null(),
+                        core::ptr::null(),
+                    )
+                };
+            }
+        }
+
+        impl Drop for EjectVerb {
+            fn drop(&mut self) {
+                // SAFETY: the subkey name is backed by a NUL-terminated buffer.
+                unsafe { RegDeleteTreeW(HKCU, self.0.as_ptr()) };
+                Self::changed();
+            }
+        }
+
+        #[derive(Deserialize)]
+        struct EjectDrive {
+            target: String,
+        }
+
+        impl Mount {
+            pub(crate) fn take_eject(switches: &ArgMatches) -> Option<&str> {
+                switches.get_one::<String>(EJECT_DRIVE).map(String::as_str)
+            }
+
+            fn drive_letter(target: &str) -> Result<u8> {
+                let [letter, b':'] = target.trim_end_matches(SEPARATORS).as_bytes() else {
+                    bail!(InvalidInput, "drive letter of {target:?}");
+                };
+                let letter = letter.to_ascii_uppercase();
+                if !LETTERS.contains(&letter) {
+                    bail!(InvalidInput, "drive letter of {target:?}");
+                }
+                Ok(letter)
+            }
+
+            /// Unmounts the selected drive through the active local controller
+            /// without opening a second controller or touching its settings.
+            pub(crate) async fn eject(target: &str) -> Result<()> {
+                let letter = char::from(Self::drive_letter(target)?);
+                let path = format!("{EJECT_ROUTE}?target={letter}%3A");
+                let mut client = HttpClient::connect(LOCAL).await?;
+                let result = async {
+                    let mut request = client.post(&path);
+                    request.header(EJECT_HEADER, "1")?;
+                    let response = request.send().await?.response().await?;
+                    if response.status() != 200 {
+                        bail!(InvalidData, "eject {target:?}: HTTP {}", response.status());
+                    }
+                    Ok(())
+                }.await;
+                client.close().await.and(result)
+            }
+
+            async fn eject_drive(
+                handle: HttpHandle,
+                queue: TypedTx<Option<Order>, RawFd>,
+            ) -> Result<HttpResponse> {
+                let released = async {
+                    if *handle.method() != HttpMethod::POST {
+                        bail!(InvalidInput, "eject requires POST");
+                    }
+                    if handle.get_header_first(EJECT_HEADER) != Some("1")
+                        || handle.get_header_first("origin").is_some()
+                    {
+                        bail!(PermissionDenied, "eject requires the local command");
+                    }
+                    let EjectDrive { target } = handle.query()?;
+                    let selector = ReleaseDrive::Letter(Self::drive_letter(&target)?);
+                    if !Self::release(&queue, selector).await? {
+                        bail!(NotFound, "mounted drive {target:?}");
+                    }
+                    Ok(())
+                }.await;
+                if let Err(error) = released {
+                    return Http::fault(handle, error).await;
+                }
+                Http::ok(handle).await?.send().await
+            }
+
+            fn register_eject_verb(target: &str) -> Result<EjectVerb> {
+                const REG_SZ: u32 = 1;
+                const REG_EXPAND_SZ: u32 = 2;
+                const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+                const VERB: &str = r"Software\Classes\Drive\shell\DataPond.Eject";
+                let letter = char::from(Self::drive_letter(target)?);
+                let key = format!("{VERB}.{letter}");
+                let mut package_length = 0;
+                // SAFETY: a null name queries the required length only.
+                let packaged = unsafe {
+                    GetCurrentPackageFullName(&mut package_length, core::ptr::null_mut())
+                } == ERROR_INSUFFICIENT_BUFFER;
+                let (executable, kind) = if packaged {
+                    // Explorer launches the MSIX execution alias outside the
+                    // package. It stays usable across versioned package paths.
+                    let alias = r"%LOCALAPPDATA%\Microsoft\WindowsApps\wasm-direct-controller.exe";
+                    (String::from(alias), REG_EXPAND_SZ)
+                } else {
+                    let mut name = alloc::vec![0_u16; 32_768];
+                    let capacity = u32::try_from(name.len()).unwrap_or_default();
+                    // SAFETY: the buffer has capacity for the UTF-16 path.
+                    let length = unsafe {
+                        GetModuleFileNameW(core::ptr::null_mut(), name.as_mut_ptr(), capacity)
+                    };
+                    if length == 0 || length >= capacity {
+                        bail!(InvalidFilename, "the Explorer eject command");
+                    }
+                    let name = String::from_utf16(&name[..length as usize])
+                        .map_err(|_| ErrorKind::InvalidFilename)?;
+                    (name, REG_SZ)
+                };
+                let command = format!("\"{executable}\" --{EJECT_DRIVE} %1");
+                let wide = |value: &str| value.encode_utf16().chain([0]).collect::<Vec<_>>();
+                let verb = EjectVerb(wide(&key));
+                let command_key = wide(&format!("{key}\\command"));
+                let write = |key: &[u16], name: &str, value: &str, kind: u32| -> Result<()> {
+                    let name = wide(name);
+                    let value = wide(value);
+                    let bytes = u32::try_from(core::mem::size_of_val(value.as_slice()))
+                        .map_err(|_| ErrorKind::InvalidInput)?;
+                    // SAFETY: each argument points to a NUL-terminated UTF-16
+                    // string and bytes includes the value's terminator.
+                    let status = unsafe {
+                        RegSetKeyValueW(HKCU, key.as_ptr(), name.as_ptr(), kind, value.as_ptr().cast(), bytes)
+                    };
+                    if status != 0 {
+                        bail!(PermissionDenied, "Explorer eject verb, status {status}");
+                    }
+                    Ok(())
+                };
+                // Explorer exposes the filesystem property to callers but
+                // does not evaluate it for a Drive verb's AppliesTo filter.
+                let filter = format!("System.ItemPathDisplay:=\"{letter}:\\\"");
+                write(&verb.0, "AppliesTo", &filter, REG_SZ)?;
+                write(&command_key, "", &command, kind)?;
+                write(&verb.0, "MUIVerb", "꺼내기", REG_SZ)?;
+                EjectVerb::changed();
+                Ok(verb)
+            }
+        }
 
         /// The query of a drive: the UUID of the resource it mounts, and for
         /// a resource of another machine the key of that machine in the
@@ -2875,7 +3098,7 @@ cfg_select! {
             /// the thread of each transact (`WinFsp::transact`), and tells
             /// the asker its outcome; then waits on one read of `rx`, its
             /// stop pipe, beside the outcome of the serve: the stop stops
-            /// the volume through `WinFsp::stop` from this thread, so the
+            /// the volume through `WinFsp::quiesce` from this thread, so the
             /// transact the driver holds ends and the volume owner removes
             /// the drive and closes the volume and its link; then the worker
             /// joins, its end reaches the owner on `queue`, and the read of
@@ -2915,7 +3138,7 @@ cfg_select! {
                     Ok(opened) => opened,
                     Err(error) => {
                         let ended = ends.rx.close().await;
-                        let shut = queue.send(Some(Order::Shut(id))).await;
+                        let shut = queue.send(Some(Order::Shut(id, Some(*error.kind())))).await;
                         let _ = rx.next().await; // the stop itself: a closed end
                         let closed = rx.close().await;
                         let told = mounted.send(Err(error)).await;
@@ -2933,12 +3156,13 @@ cfg_select! {
                             {
                                 Either::Left((served, _)) => served,
                                 Either::Right((_, serving)) => {
-                                    let halted = WinFsp::stop(volume).await;
+                                    let halted = WinFsp::quiesce(volume).await;
                                     halted.and(serving.await)
                                 }
                             };
                         drop(pool);
-                        let shut = queue.send(Some(Order::Shut(id))).await;
+                        let fault = served.as_ref().err().map(|error| *error.kind());
+                        let shut = queue.send(Some(Order::Shut(id, fault))).await;
                         if !stopped.is_terminated() {
                             let _ = stopped.await; // the stop itself: a closed end
                         }
@@ -2980,17 +3204,18 @@ cfg_select! {
                     ends,
                 } = args.signal.next().await?;
                 let opened = async {
+                    let verb = Self::register_eject_verb(&letter)?;
                     let mut volume = WinFsp::open(serial).await?;
                     let linked = match volume.mount(&letter) {
                         Ok(()) => Link::open(address).await,
                         Err(error) => Err(error),
                     };
                     match linked {
-                        Ok(link) => Ok((volume, link)),
+                        Ok(link) => Ok((volume, link, verb)),
                         Err(error) => volume.close().await.and(Err(error)),
                     }
                 };
-                let (volume, link) = match opened.await {
+                let (volume, link, verb) = match opened.await {
                     Ok(opened) => opened,
                     Err(error) => {
                         let sent = volumes.send(Err(error)).await;
@@ -3001,6 +3226,7 @@ cfg_select! {
                 let sent = volumes.send(Ok(volume.volume())).await;
                 let closed = volumes.close().await;
                 let served = volume.serve(link, &root).await;
+                drop(verb);
                 let ended = ends.send(served).await;
                 let shut = ends.close().await;
                 sent.and(closed).and(ended).and(shut)

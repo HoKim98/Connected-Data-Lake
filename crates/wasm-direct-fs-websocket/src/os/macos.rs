@@ -1,6 +1,63 @@
 //! The external items of macOS that `Controller` must use.
 
-use core::ffi::c_char;
+use core::{ffi::c_char, mem::MaybeUninit};
+
+use wasm_direct_core::{error::Error, result::Result};
+
+use crate::space::Space;
+
+// The eDMA entry metadata carries no filesystem space. fstatfs reads the
+// filesystem of the pinned directory in one call.
+pub(crate) fn space(fd: i32) -> Result<Space> {
+    let mut status = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the caller holds fd open and status can hold the whole record.
+    if unsafe { libc::fstatfs(fd, status.as_mut_ptr()) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: fstatfs initialized the record when it returned zero.
+    let status = unsafe { status.assume_init() };
+    let free = volume_used(fd)
+        .and_then(|used| used.checked_div(u64::from(status.f_bsize)))
+        .and_then(|used| status.f_blocks.checked_sub(used))
+        .unwrap_or_else(|| status.f_bfree.min(status.f_blocks));
+    Ok(Space {
+        block_size: status.f_bsize,
+        blocks: status.f_blocks,
+        free,
+        available: status.f_bavail.min(free),
+        files: status.f_files,
+        free_files: status.f_ffree.min(status.f_files),
+    })
+}
+
+/// APFS shares free blocks between volumes. Read the selected volume's used
+/// bytes like macOS df, while fstatfs supplies the available shared space.
+fn volume_used(fd: i32) -> Option<u64> {
+    #[repr(C, packed(4))]
+    struct VolumeUsage {
+        len: u32,
+        used: u64,
+    }
+
+    // SAFETY: all fields of attrlist are integers and zero is valid.
+    let mut attrs: libc::attrlist = unsafe { core::mem::zeroed() };
+    attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    attrs.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_SPACEUSED;
+    let mut usage = VolumeUsage { len: 0, used: 0 };
+    let size = core::mem::size_of::<VolumeUsage>();
+    // SAFETY: fd is held open, and the only returned attribute is one u64
+    // immediately after the buffer's four-byte length field.
+    let result = unsafe {
+        libc::fgetattrlist(
+            fd,
+            (&mut attrs as *mut libc::attrlist).cast(),
+            (&mut usage as *mut VolumeUsage).cast(),
+            size,
+            0,
+        )
+    };
+    (result == 0 && usage.len as usize >= size).then_some(usage.used)
+}
 
 // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
 // 검증해야 하며" and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern

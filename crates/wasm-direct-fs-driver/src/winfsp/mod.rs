@@ -17,7 +17,7 @@ use wasm_direct_core::{
     sys::device::nvme::squeue::NvmeCommandOpcode,
 };
 use wasm_direct_fs_websocket::{
-    command::Command, completion::Completion, record::Record,
+    command::Command, completion::Completion, record::Record, space::Space,
 };
 
 use crate::{
@@ -36,16 +36,17 @@ use self::consts::{
     FILE_DOES_NOT_EXIST, FILE_EXISTS, FILE_INFO, FILE_NAME_AT,
     FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPENED, FILE_OVERWRITE,
     FILE_OVERWRITE_IF, FILE_OVERWRITTEN, FILE_SIZE_AT, FILE_SUPERSEDE,
-    FILE_SUPERSEDED, FLAGS_AT, FLUSH_BUFFERS, GRANTED_AT, INFO_AT, INSTALL,
-    INSTALLS, IO_STATUS_AT, KEEP, KIND_AT, LABEL_AT, LABEL_LENGTH_AT,
-    LENGTH_AT, LISTED, LISTING_AT, MARKER_AT, MAXIMUM_ALLOWED, NAME, NAME_AT,
-    NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT, OPENED_INFO_AT,
-    OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
+    FILE_SUPERSEDED, FLAGS_AT, FLUSH_BUFFERS, FREE_SIZE_AT, GRANTED_AT,
+    INFO_AT, INSTALL, INSTALLS, IO_STATUS_AT, KEEP, KIND_AT, LABEL_AT,
+    LABEL_LENGTH_AT, LENGTH_AT, LISTED, LISTING_AT, MARKER_AT, MAXIMUM_ALLOWED,
+    NAME, NAME_AT, NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT,
+    OPENED_INFO_AT, OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
     QUERY_DIRECTORY, QUERY_INFORMATION, QUERY_VOLUME_INFORMATION, READ, REMOVE,
     RENAME, RENAME_EX, REQUESTS, ROOT, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
     SERIAL_AT, SERVICE, SET_INFORMATION, SIDE, SIZE_AT, SLASH, START, STARTED,
-    STATUS_AT, STOP, SUCCESS, TARGET, TICKS, TIMES_AT, TOKEN_AT, TRANSACT,
-    UNIT, VALUE_AT, VERSION, VOLUME, VOLUME_NAME, WRITE, WRITE_TIME_AT,
+    STATUS_AT, STOP, STOP0, SUCCESS, TARGET, TICKS, TIMES_AT, TOKEN_AT,
+    TRANSACT, UNIT, VALUE_AT, VERSION, VOLUME, VOLUME_NAME, WRITE,
+    WRITE_TIME_AT,
 };
 
 /// One open of a file of a volume: the path of the file at the resource and
@@ -241,6 +242,14 @@ impl WinFsp {
             .map(drop)
     }
 
+    /// Wakes the dispatcher and lets it finish accessing the request buffers.
+    /// Its subsequent close cancels the requests still pending in the driver.
+    pub async fn quiesce(volume: RawFd) -> Result<()> {
+        builtins::fs::device_control(volume, STOP0, &[], &mut [])
+            .await
+            .map(drop)
+    }
+
     /// Removes the drive of the volume, stops its requests
     /// (`FSP_FSCTL_STOP`, one eDMA control work) the way the WinFsp library
     /// stops its dispatcher, then closes the volume, which ends it.
@@ -398,6 +407,15 @@ impl Files {
                 }
             }
             QUERY_VOLUME_INFORMATION => {
+                let root = self.root.clone();
+                let space = Space::decode(
+                    self.ask(Command::STATFS, &root, 0, 0, &[]).await?,
+                )?;
+                let unit = u64::from(space.block_size);
+                let total = space.blocks.saturating_mul(unit);
+                let free = space.free.saturating_mul(unit);
+                Self::put(answer, INFO_AT, &total.to_le_bytes());
+                Self::put(answer, INFO_AT + FREE_SIZE_AT, &free.to_le_bytes());
                 let label: Vec<u8> =
                     NAME.encode_utf16().flat_map(u16::to_le_bytes).collect();
                 let length = Self::short(label.len()).to_le_bytes();

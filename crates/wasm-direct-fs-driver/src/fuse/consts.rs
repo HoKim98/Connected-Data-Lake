@@ -394,9 +394,8 @@ pub(super) const OUT_HEADER: usize = 16;
 /// handle of a directory first, every other field zero.
 pub(super) const OPEN_OUT: usize = 16;
 
-/// The bytes of the answer of `STATFS` (`fuse_kstatfs`) and of its five
-/// counts ahead of the block size.
-pub(super) const STATFS_OUT: [usize; 2] = [80, 40];
+/// The bytes of the answer of `STATFS` (`fuse_kstatfs`).
+pub(super) const STATFS_OUT: usize = 80;
 
 /// The bytes of the head of one entry of a `READDIR` answer (`fuse_dirent`).
 pub(super) const DIRENT: usize = 24;

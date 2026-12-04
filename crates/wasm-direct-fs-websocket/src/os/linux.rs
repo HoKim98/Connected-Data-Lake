@@ -1,6 +1,41 @@
 //! The external items of Linux that `Controller` must use.
 
-use core::ffi::c_char;
+use core::{ffi::c_char, mem::MaybeUninit};
+
+use wasm_direct_core::{
+    error::{Error, bail},
+    result::Result,
+};
+
+use crate::space::Space;
+
+// File metadata from the eDMA filesystem interface describes individual
+// entries. fstatfs reads allocation counts on the already pinned filesystem.
+pub(crate) fn space(fd: i32) -> Result<Space> {
+    let mut status = MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the caller holds fd open and status can hold the whole record.
+    if unsafe { libc::fstatfs(fd, status.as_mut_ptr()) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: fstatfs initialized the record when it returned zero.
+    let status = unsafe { status.assume_init() };
+    let unit = if status.f_frsize > 0 {
+        status.f_frsize
+    } else {
+        status.f_bsize
+    };
+    let Ok(block_size) = u32::try_from(unit) else {
+        bail!(InvalidData, "invalid allocation unit size {unit}");
+    };
+    Ok(Space {
+        block_size,
+        blocks: status.f_blocks,
+        free: status.f_bfree.min(status.f_blocks),
+        available: status.f_bavail.min(status.f_bfree).min(status.f_blocks),
+        files: status.f_files,
+        free_files: status.f_ffree.min(status.f_files),
+    })
+}
 
 // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
 // 검증해야 하며" and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern

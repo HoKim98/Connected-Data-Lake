@@ -155,6 +155,15 @@ unsafe extern "system" {
     /// fileapi.h).
     pub(crate) unsafe fn GetFileAttributesW(name: *const u16) -> u32;
 
+    /// Reads filesystem capacity and free space for a directory. The eDMA
+    /// file metadata describes entries and carries no filesystem space.
+    pub(crate) unsafe fn GetDiskFreeSpaceExW(
+        directory: *const u16,
+        available: *mut u64,
+        total: *mut u64,
+        free: *mut u64,
+    ) -> i32;
+
     /// Answers the error of the last failed call of this thread
     /// (GetLastError of errhandlingapi.h).
     pub(crate) unsafe fn GetLastError() -> u32;

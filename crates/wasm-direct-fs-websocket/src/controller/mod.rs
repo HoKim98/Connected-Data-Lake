@@ -23,7 +23,9 @@ use wasm_direct_core::{
     time::Duration,
 };
 
-use crate::{command::Command, completion::Completion, record::Record};
+use crate::{
+    command::Command, completion::Completion, record::Record, space::Space,
+};
 
 use self::consts::{
     AHEAD, DOTS, NAME, PARENTS, SHUT, SHUT_RECORD, VALUE, WIDTH, WRITEBACK,
@@ -437,6 +439,10 @@ impl Controller {
                 Record::new(metadata, owner, NAME)?.encode(data);
                 Ok(())
             }
+            Command::STATFS => {
+                Self::space(path).await?.encode(data);
+                Ok(())
+            }
             Command::SYMLINK => {
                 let Ok(target) = str::from_utf8(command.data()) else {
                     bail!(InvalidData, "target path outside UTF-8");
@@ -667,6 +673,16 @@ cfg_select! {
         };
 
         impl Controller {
+            async fn space(path: &PathBuf) -> Result<Space> {
+                let fd = Self::open_entry(path, consts::WALK_OPEN).await?;
+                let space = cfg_select! {
+                    target_os = "linux" => crate::os::linux::space(fd.as_raw_fd()),
+                    target_os = "macos" => crate::os::macos::space(fd.as_raw_fd()),
+                };
+                fd.close().await?;
+                space
+            }
+
             /// Makes the file `path` through the exclusive create of the
             /// `open` work of wasm-direct-core (`O_CREAT | O_EXCL`), so an
             /// entry a user put at the path, a symbolic or a hard link,
@@ -1361,7 +1377,7 @@ cfg_select! {
 
         use crate::os::windows::{
             CloseHandle, CreateFileW, CreateHardLinkW, CreateSymbolicLinkW,
-            DeviceIoControl, GetFileAttributesW, GetLastError,
+            DeviceIoControl, GetDiskFreeSpaceExW, GetFileAttributesW, GetLastError,
             SetFileInformationByHandle,
         };
 
@@ -1376,6 +1392,33 @@ cfg_select! {
         };
 
         impl Controller {
+            async fn space(path: &PathBuf) -> Result<Space> {
+                let path = path.replace('\\', "/");
+                let path = alloc::format!("{}/", path.trim_end_matches('/'));
+                let path = PathBuf::try_from(path)?;
+                let work = async |path: PathBuf| {
+                    let name = Self::wide(&path);
+                    let (mut available, mut total, mut free) = (0, 0, 0);
+                    // SAFETY: the path is NUL-terminated and each output lives
+                    // through the call.
+                    if unsafe {
+                        GetDiskFreeSpaceExW(name.as_ptr(), &mut available, &mut total, &mut free)
+                    } == 0 {
+                        return Err(Self::fault(&path));
+                    }
+                    Ok(Space {
+                        block_size: 1,
+                        blocks: total,
+                        free: free.min(total),
+                        available: available.min(free).min(total),
+                        files: 0,
+                        free_files: 0,
+                    })
+                };
+                // The trailing slash includes the directory itself in the pin.
+                Self::beneath(&path, work).await
+            }
+
             /// Whether `path` itself names a directory through
             /// GetFileAttributesW, a link of a directory and a junction among
             /// them, which the `rmdir` work removes, where the `statx` work of

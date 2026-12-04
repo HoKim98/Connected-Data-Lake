@@ -24,7 +24,7 @@ use wasm_direct_core::{
     sys::device::nvme::squeue::NvmeCommandOpcode,
 };
 use wasm_direct_fs_websocket::{
-    command::Command, completion::Completion, record::Record,
+    command::Command, completion::Completion, record::Record, space::Space,
 };
 
 use crate::{
@@ -1019,11 +1019,26 @@ impl Fuse {
                 }
             }
             STATFS => {
-                let [statfs, counts] = STATFS_OUT;
+                let path = self.path(ROOT)?;
+                let space = Space::decode(
+                    self.ask(Command::STATFS, &path, 0, 0, &[]).await?,
+                )?;
                 let start = reply.len();
-                reply.resize(start + counts, 0);
-                Self::put32(reply, &[BLOCK_SIZE, NAME_LENGTH, BLOCK_SIZE]);
-                reply.resize(start + statfs, 0);
+                Self::put64(
+                    reply,
+                    &[
+                        space.blocks,
+                        space.free,
+                        space.available,
+                        space.files,
+                        space.free_files,
+                    ],
+                );
+                Self::put32(
+                    reply,
+                    &[space.block_size, NAME_LENGTH, space.block_size],
+                );
+                reply.resize(start + STATFS_OUT, 0);
             }
             FSYNC => {
                 let path = self.path(head.nodeid)?;
