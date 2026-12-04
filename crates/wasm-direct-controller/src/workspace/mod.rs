@@ -719,6 +719,18 @@ impl Workspace {
                                     answer.send(Self::view(&last, generation)).await?;
                                 }
                             }
+                            // Local reads can run while the first relay view
+                            // loads. Preserve the order of deferred writes.
+                            Message::Notice(
+                                order @ (Notice::List
+                                | Notice::Boards(None)
+                                | Notice::Record(_, None)),
+                                answer,
+                            ) if later.is_empty() => {
+                                answer
+                                    .send(Self::noticed(order, &mut notices))
+                                    .await?;
+                            }
                             Message::Leave(fd) if later.is_empty() => {
                                 if let Some(at) = held.iter().position(|answer| answer.as_raw_fd() == fd) {
                                     let reset = Err(ErrorKind::ConnectionReset.into());
