@@ -68,8 +68,10 @@ pub(super) const RAW_VIDEO: &[&str] = &[
     "leaky=downstream",
     "!",
     "videoconvert",
-    "!",
 ];
+
+/// Convert the Linux ARM64 VP8 input across three worker threads.
+pub(super) const ARM64_VP8_CONVERSION: &str = "n-threads=3";
 
 /// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
 #[cfg(windows)]
@@ -86,7 +88,6 @@ pub(super) const D3D11_VIDEO: &[&str] = &[
     "d3d11convert",
     "!",
     "video/x-raw(memory:D3D11Memory),format=NV12",
-    "!",
 ];
 
 #[cfg(windows)]
@@ -191,7 +192,6 @@ pub(super) const X264_VIDEO: &[&str] = &[
         all(windows, target_arch = "aarch64") => "n-threads=4",
         _ => "n-threads=2",
     },
-    "!",
 ];
 
 /// Keep only the newest frame waiting for the software encoder.

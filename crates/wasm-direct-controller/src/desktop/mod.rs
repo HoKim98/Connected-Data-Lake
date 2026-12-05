@@ -779,11 +779,15 @@ impl Desktop {
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
+            let conversion_threads = (prefer_vp8 && matches!(codec, Codec::Vp8))
+                .then_some(consts::ARM64_VP8_CONVERSION);
             let elements = source
                 .iter()
                 .copied()
                 .chain(source_options.iter().map(String::as_str))
                 .chain(conversion.iter().copied())
+                .chain(conversion_threads)
+                .chain(["!"])
                 .chain(scale)
                 .chain(input.iter().copied())
                 .chain(encoder.iter().copied())
