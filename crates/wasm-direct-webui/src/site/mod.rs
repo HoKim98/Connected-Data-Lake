@@ -1,6 +1,7 @@
 //! The site of a console deployment or a release deployment.
 
-use alloc::string::String;
+use alloc::{format, string::String};
+use core::net::SocketAddr;
 
 use serde::Deserialize;
 use wasm_direct_console::assets::Assets;
@@ -17,22 +18,34 @@ use crate::consts::{
 };
 
 /// Start the console's render-blocking styles and startup modules from the response head.
-const STARTUP_LINKS: &[(&str, &str)] = &[(
-    "link",
-    concat!(
-        "</assets/style.css>; rel=preload; as=style; fetchpriority=high, ",
-        "</assets/fonts.css>; rel=preload; as=style, ",
-        "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
-        "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
-        "</assets/accounts.js>; rel=modulepreload; fetchpriority=high, ",
-        "</assets/app.js>; rel=modulepreload; fetchpriority=high, ",
-        "</assets/presentation.js>; rel=modulepreload, ",
-        "</assets/filesystem.js>; rel=modulepreload, ",
-        "</assets/editor.js>; rel=modulepreload, ",
-        "</assets/dashboard.js>; rel=modulepreload, ",
-        "</assets/modec.js>; rel=modulepreload",
-    ),
-)];
+const STARTUP_LINKS: &str = concat!(
+    "</assets/style.css>; rel=preload; as=style; fetchpriority=high, ",
+    "</assets/fonts.css>; rel=preload; as=style, ",
+    "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
+    "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
+    "</assets/accounts.js>; rel=modulepreload; fetchpriority=high, ",
+    "</assets/app.js>; rel=modulepreload; fetchpriority=high, ",
+    "</assets/presentation.js>; rel=modulepreload, ",
+    "</assets/filesystem.js>; rel=modulepreload, ",
+    "</assets/editor.js>; rel=modulepreload, ",
+    "</assets/dashboard.js>; rel=modulepreload, ",
+    "</assets/modec.js>; rel=modulepreload",
+);
+
+/// Warm the anonymous socket for discovery while the browser loads modules.
+fn startup_links(controller_url: &str) -> String {
+    let origin = controller_url.trim_end_matches('/');
+    let loopback = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+        .and_then(|authority| authority.parse::<SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback());
+    if loopback {
+        format!("<{origin}>; rel=preconnect; crossorigin, {STARTUP_LINKS}")
+    } else {
+        String::from(STARTUP_LINKS)
+    }
+}
 
 // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
 // 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
@@ -91,7 +104,11 @@ impl Site {
     /// the page or the installation script at `/`, with the page at each path
     /// whose first segment names a view or at `/join` on the console, and
     /// with the file of the request path everywhere else.
-    pub async fn send(&self, handle: HttpHandle) -> Result<HttpResponse> {
+    pub async fn send(
+        &self,
+        handle: HttpHandle,
+        controller_url: &str,
+    ) -> Result<HttpResponse> {
         let view = handle.path().split(SEPARATOR).nth(1);
         let path = match handle.path() {
             _ if view.is_some_and(|view| self.views.contains(&view)) => {
@@ -112,8 +129,9 @@ impl Site {
             path => String::from(path),
         };
         if !self.views.is_empty() && path == self.index {
+            let links = startup_links(controller_url);
             self.directory
-                .send_asset_with_headers(handle, &path, STARTUP_LINKS)
+                .send_asset_with_headers(handle, &path, &[("link", &links)])
                 .await
         } else if path.starts_with("/assets/") {
             self.directory.send_asset(handle, &path).await
@@ -168,7 +186,7 @@ mod cases {
         HttpServer, StaticHttpRouter,
     };
 
-    use super::{STARTUP_LINKS, Site};
+    use super::{STARTUP_LINKS, Site, startup_links};
     use crate::consts::{SCRIPT, TOKEN};
 
     /// The request paths of the case: the page of the console, a file, an
@@ -196,6 +214,23 @@ mod cases {
     const DOCUMENT_ASSET: &str = "/assets/index.html";
     const STYLESHEET_ASSET: &str = "/assets/style.css";
 
+    #[test]
+    fn preconnect_hints_only_loopback_origins() {
+        assert!(
+            startup_links("http://[::1]:17832/").starts_with(
+                "<http://[::1]:17832>; rel=preconnect; crossorigin, "
+            )
+        );
+        for controller_url in [
+            "",
+            "http://192.0.2.1:17832",
+            "http://127.0.0.1:17832/path",
+            "http://127.0.0.1:17832\r\n",
+        ] {
+            assert_eq!(startup_links(controller_url), STARTUP_LINKS);
+        }
+    }
+
     struct Asset {
         status: u16,
         kind: String,
@@ -221,7 +256,9 @@ mod cases {
             symbols: String::new(),
             winget: String::new(),
         };
-        Site::new(assets)?.send(handle).await
+        Site::new(assets)?
+            .send(handle, "http://127.0.0.1:17832")
+            .await
     }
 
     /// Requests each path of `PATHS` over one connection to `address`.
@@ -309,7 +346,12 @@ mod cases {
                     assert_eq!(asset.kind, kind);
                     assert_eq!(asset.vary, "accept-encoding");
                     if path == DOCUMENT_ASSET {
-                        assert_eq!(asset.link, STARTUP_LINKS[0].1);
+                        assert_eq!(
+                            asset.link.strip_prefix(
+                                "<http://127.0.0.1:17832>; rel=preconnect; crossorigin, "
+                            ),
+                            Some(STARTUP_LINKS)
+                        );
                     } else {
                         assert!(asset.link.is_empty());
                     }

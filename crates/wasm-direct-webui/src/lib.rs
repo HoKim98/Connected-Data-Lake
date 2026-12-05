@@ -82,6 +82,8 @@ async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
         response.append_header(LOCATION, &location);
         response.send().await
     } else {
-        Site::new(config.assets)?.send(handle).await
+        Site::new(config.assets)?
+            .send(handle, &config.controller_url)
+            .await
     }
 }
