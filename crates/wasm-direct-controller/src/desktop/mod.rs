@@ -234,6 +234,7 @@ struct Monitors {
 
 const MONITORS: &str = "^/v1/desktop/monitors$";
 const MONITOR: &str = "^/v1/desktop/monitors/[0-9]+$";
+const MONITOR_VIEW: &str = "^/v1/desktop/[0-9a-f-]+/monitors/[0-9]+$";
 
 fn resolution(handle: &HttpHandle) -> Result<Option<Resolution>> {
     handle.query_str().map(Resolution::from_query).transpose()
@@ -311,10 +312,31 @@ impl Desktop {
         }))
     }
 
-    /// Registers the remote desktop at `/v1/desktop` of the local HTTP owner
-    /// `http`, each viewer reaching the owner through the detached sending
-    /// end of its pipe.
+    /// Registers capture routes for the HTTP owner on the peer network.
     pub fn register(&self, http: &mut Http) {
+        self.register_routes(http, None, None);
+    }
+
+    // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격
+    // 데스크톱도 없다." and "VPN 홀펀칭 외 목적의 중계란 없다." and "로컬이든
+    // 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
+    /// Registers capture routes for the local HTTP owner. Its own controller
+    /// ID uses local capture, while other IDs require a peer listener.
+    pub fn register_local(
+        &self,
+        http: &mut Http,
+        local_id: &str,
+        peer: Option<fn(&str) -> Option<SocketAddr>>,
+    ) {
+        self.register_routes(http, Some(local_id), peer);
+    }
+
+    fn register_routes(
+        &self,
+        http: &mut Http,
+        local_id: Option<&str>,
+        peer: Option<fn(&str) -> Option<SocketAddr>>,
+    ) {
         let queue = self.queue.tx.detach();
         let settings = Rc::new(DesktopSettings {
             display: self.display.clone(),
@@ -322,13 +344,42 @@ impl Desktop {
             home: self.home.clone(),
         });
         let dropping = Rc::clone(&settings);
-        for (route, selected) in [(ROUTE, false), (MONITOR, true)] {
+        let local_id = local_id.map(Rc::<str>::from);
+        for (route, selected, keyed) in [
+            (ROUTE, false, false),
+            (MONITOR, true, false),
+            (VIEW, false, true),
+            (MONITOR_VIEW, true, true),
+        ] {
+            let identity = if keyed {
+                let Some(id) = &local_id else { continue };
+                Some(Rc::clone(id))
+            } else {
+                None
+            };
             let settings = Rc::clone(&settings);
             http.register(route, move || {
+                let identity = identity.clone();
                 let settings = Rc::clone(&settings);
                 Some(move |handle: HttpHandle| {
+                    let identity = identity.clone();
                     let settings = Rc::clone(&settings);
                     async move {
+                        if let Some(identity) = identity
+                            && handle.path().split('/').nth(3)
+                                != Some(&*identity)
+                        {
+                            return match peer {
+                                Some(peer) => Self::view(handle, peer).await,
+                                None => {
+                                    Http::fault(
+                                        handle,
+                                        ErrorKind::NotFound.into(),
+                                    )
+                                    .await
+                                }
+                            };
+                        }
                         let monitor = if selected {
                             match settings.selected(&handle).await {
                                 Ok(monitor) => Some(monitor),
@@ -373,6 +424,15 @@ impl Desktop {
         })
     }
 
+    /// Registers routes that forward controller IDs to the peer network.
+    pub fn reach(http: &mut Http, peer: fn(&str) -> Option<SocketAddr>) {
+        for route in [VIEW, MONITOR_VIEW] {
+            http.register(route, move || {
+                Some(move |handle| Self::view(handle, peer))
+            });
+        }
+    }
+
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
     /// Answers `POST /v1/desktop/drop` in JSON: the files of its body leave
     /// on the window of the screen at its point, through `drop_files` on
@@ -404,22 +464,6 @@ impl Desktop {
         let mut response = Http::ok(handle).await?;
         response.append_header(CONTENT_TYPE, JSON);
         response.body(body).await
-    }
-
-    // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격
-    // 데스크톱도 없다." and "VPN 홀펀칭 외 목적의 중계란 없다." and "로컬이든
-    // 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를 통해야 한다."
-    /// Registers the remote desktop of the machine of a key at
-    /// `/v1/desktop/<key>` of the local HTTP owner `http`, the HTTP owner of
-    /// that machine standing at `peer` of the key in the network of the
-    /// account.
-    pub fn reach(http: &mut Http, peer: fn(&str) -> Option<SocketAddr>) {
-        http.register(VIEW, move || {
-            Some(move |handle| Self::view(handle, peer))
-        });
-        http.register("^/v1/desktop/[0-9a-f-]+/monitors/[0-9]+$", move || {
-            Some(move |handle| Self::view(handle, peer))
-        });
     }
 
     // 교시: "하단 바 (VPN 연결 수, 원격 데스크톱 세션 숫자, 파일시스템 마운트
@@ -2567,10 +2611,12 @@ mod cases {
     /// Opens a viewer of the remote desktop owner of the case at `VIEWERS`
     /// through the opening handshake, which the owner answers with its
     /// upgrade.
-    async fn open() -> Result<OwnedFd> {
+    async fn open(path: &str) -> Result<OwnedFd> {
         let viewer = socket::connect_tcp(VIEWERS).await?;
         let fd = viewer.as_raw_fd();
-        socket::send_exact(HANDSHAKE, fd).await?;
+        let handshake = core::str::from_utf8(HANDSHAKE)?;
+        let handshake = handshake.replacen("/v1/desktop", path, 1);
+        socket::send_exact(handshake.as_bytes(), fd).await?;
         let mut answer = vec![0; UPGRADED.len()];
         socket::recv_buf_exact(fd, &mut answer).await?;
         assert_eq!(answer, UPGRADED);
@@ -2603,11 +2649,15 @@ mod cases {
                 Http::listen(REMOTE, log.tx.detach()).await.unwrap();
             desktop.register(&mut remote);
             let mut local = Http::listen(LOCAL, log.tx.detach()).await.unwrap();
-            Desktop::reach(&mut local, |key| match key {
-                ABSENT => None,
-                SILENT => Some(STILL),
-                _ => Some(REMOTE),
-            });
+            desktop.register_local(
+                &mut local,
+                "4a20",
+                Some(|key| match key {
+                    ABSENT => None,
+                    SILENT => Some(STILL),
+                    _ => Some(REMOTE),
+                }),
+            );
             let still = socket::bind_tcp(STILL).await.unwrap();
             socket::listen(still.as_raw_fd(), 1).await.unwrap();
             let stops = [remote.stop(), local.stop()];
@@ -2668,12 +2718,12 @@ mod cases {
             };
             let mut http =
                 Http::listen(VIEWERS, log.tx.detach()).await.unwrap();
-            desktop.register(&mut http);
+            desktop.register_local(&mut http, "4a20", None);
             let stop = http.stop();
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             let owner = async {
-                let still = open().await?;
-                let reader = open().await?;
+                let still = open("/v1/desktop").await?;
+                let reader = open("/v1/desktop/4a20").await?;
                 let mut viewers = Vec::new();
                 for _ in 0..2 {
                     let Some(Order::Join(id, viewer, None)) =

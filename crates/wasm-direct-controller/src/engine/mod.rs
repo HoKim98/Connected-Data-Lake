@@ -322,11 +322,15 @@ async fn controller(
                         _ => None::<()>,
                     };
                     let mut http = Http::bind(&switches, tx.detach()).await?;
-                    if let Some(http) = &mut http {
-                        Identity::read()
-                            .await?
-                            .register(http, &switches)
-                            .await?;
+                    let identity = if http.is_some() {
+                        Some(Identity::read().await?)
+                    } else {
+                        None
+                    };
+                    if let (Some(http), Some(identity)) =
+                        (&mut http, &identity)
+                    {
+                        identity.clone().register(http, &switches).await?;
                         Stop::register(http, root.sender());
                         // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고,
                         // 데스크톱 환경에서는 트레이 아이콘을 가져야 한다."
@@ -496,10 +500,6 @@ async fn controller(
                                                 {
                                                     desktop
                                                         .register(&mut peers);
-                                                    Desktop::reach(
-                                                        http,
-                                                        Vpn::peer,
-                                                    );
                                                 }
                                             }
                                             _ => {}
@@ -882,8 +882,25 @@ async fn controller(
                     // 원칙으로 한다."
                     let shown = cfg_select! {
                         feature = "desktop" => desktop.map(|desktop| {
-                            if let Some(http) = &mut http {
-                                desktop.register(http);
+                            if let (Some(http), Some(identity)) =
+                                (&mut http, &identity)
+                            {
+                                let peer = cfg_select! {
+                                    all(
+                                        feature = "vpn",
+                                        any(
+                                            target_os = "linux",
+                                            target_os = "macos",
+                                            target_os = "windows"
+                                        )
+                                    ) => peers.as_ref().map(|_| Vpn::peer as _),
+                                    _ => None,
+                                };
+                                desktop.register_local(
+                                    http,
+                                    &identity.info().id,
+                                    peer,
+                                );
                             }
                             let stop = desktop.stop();
                             (stop, spawn_local(desktop.run(viewers)))
