@@ -718,22 +718,25 @@ impl Account {
             let token =
                 token.map_err(|_| Error::from(ErrorKind::InvalidData))?;
             let invitation: Invitation = token.parse_json_bytes().await?;
-            let account = Self::check(&invitation).await?;
+            let Some(account) = Self::check(&invitation).await? else {
+                return Ok(None);
+            };
             if !consent {
                 let change = Some(Change::Account(account.clone()));
                 Self::ask(queue, change).await?;
             }
             let line = |text: &str| String::from(text);
             let page = |template| Self::fill(template, &account, Self::escape);
-            Ok(match (browser, consent) {
+            Ok(Some(match (browser, consent) {
                 (true, true) => PAGE.replace(BODY, &page(CONSENT)),
                 (true, false) => PAGE.replace(BODY, &page(JOINED_PAGE)),
                 (false, _) => Self::fill(JOINED, &account, line),
-            })
+            }))
         };
-        let body: Result<String> = body.await;
+        let body: Result<Option<String>> = body.await;
         let body = match body {
-            Ok(body) => body,
+            Ok(Some(body)) => body,
+            Ok(None) => return Http::start(handle, 503).await?.send().await,
             Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
@@ -752,10 +755,11 @@ impl Account {
     /// the name of the relay resolves to (the form of `Relay::fetch`,
     /// `src/relay/mod.rs:299-318`), and answers that account with the key it
     /// opens through `unseal` when it is the account the invitation names; a
-    /// key or a mint with a character outside `KEY`, an answer other than
-    /// 200, another account and a key sealed under no holder of the mint
-    /// answer `PermissionDenied`.
-    async fn check(invitation: &Invitation) -> Result<User> {
+    /// key or a mint with a character outside `KEY`, another account and
+    /// a key sealed under no holder of the mint answer `PermissionDenied`.
+    /// If neither token succeeds and either relay response failed with 5xx,
+    /// `None` tells the caller that verification is temporarily unavailable.
+    async fn check(invitation: &Invitation) -> Result<Option<User>> {
         let Invitation {
             controller,
             issuer,
@@ -776,6 +780,7 @@ impl Account {
         let proof = Self::hexed(&[sign(&mint, nonce.as_bytes()).as_ref()]);
         let path = format!("{REMOTE}{controller}{MINTED}{nonce}{proof}");
         let trust = Trust::open().await?;
+        let mut unavailable = false;
         for token in [gate.as_str(), bare] {
             let request = HttpRequest {
                 method: GET,
@@ -786,6 +791,7 @@ impl Account {
             };
             let response = Response::fetch(address, &trust, request).await?;
             if response.status != 200 {
+                unavailable |= (500..600).contains(&response.status);
                 continue;
             }
             let mut account: User = response.body.parse_json_bytes().await?;
@@ -795,8 +801,11 @@ impl Account {
             if account.issuer == *issuer && account.sub == *sub && key.is_some()
             {
                 account.key = key;
-                return Ok(account);
+                return Ok(Some(account));
             }
+        }
+        if unavailable {
+            return Ok(None);
         }
         Err(Error::from(ErrorKind::PermissionDenied))
     }

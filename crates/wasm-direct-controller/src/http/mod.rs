@@ -201,7 +201,7 @@ impl Http {
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다." and "모든 기능이 바로
     // 수행되고"
     /// Starts the answer of `handle` with `status` and the headers of `ok`.
-    async fn start(
+    pub(crate) async fn start(
         handle: HttpHandle,
         status: u16,
     ) -> Result<HttpResponseBuilder> {

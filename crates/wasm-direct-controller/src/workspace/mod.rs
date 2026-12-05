@@ -1116,6 +1116,8 @@ impl Workspace {
                 keys.status
             );
             let _ = log.send(line).await;
+            relay.set(None);
+            return Err(ErrorKind::InvalidData.into());
         }
         relay.set(Some(address));
         let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
