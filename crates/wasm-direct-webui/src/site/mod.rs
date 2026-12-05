@@ -16,10 +16,12 @@ use crate::consts::{
     SEPARATOR, SHELL, TEXT, TOKEN, VIEWS,
 };
 
-/// Start the console's discovery, account, and entry modules from the response head.
+/// Start the console's render-blocking styles and startup modules from the response head.
 const STARTUP_LINKS: &[(&str, &str)] = &[(
     "link",
     concat!(
+        "</assets/style.css>; rel=preload; as=style; fetchpriority=high, ",
+        "</assets/fonts.css>; rel=preload; as=style, ",
         "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/accounts.js>; rel=modulepreload; fetchpriority=high, ",
