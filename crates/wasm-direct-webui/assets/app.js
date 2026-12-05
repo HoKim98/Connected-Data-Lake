@@ -394,8 +394,9 @@ function deviceRecord(id) {
     const resources=Object.values(local?.resources || {}),node=resources.find(resource=>resource.kind==="node" && resource.details?.platform===localInfo.platform);
     // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
     const sample=localTelemetry?.origin===backendBase && localTelemetry.controller===id && localTelemetry.owner===user?.sub && localTelemetry.account===account?localTelemetry.sample:undefined;
-    return {info:{...localInfo,id:localId,name:node?.name || localInfo.name || "This PC",machine:node?.machine || localInfo.machine || ""},snapshot:snapshot(id),lastSeen:sample?.sampledAt || 0,
-      telemetry:sample || {cpuCount:node?.details?.cpuCount,totalMemoryBytes:node?.details?.memoryBytes,disks:resources.filter(resource=>resource.details?.mountPoint).map(resource=>({...resource.details,name:resource.name}))}};
+    const lastSeen=Math.floor((sample?.sampledAt || 0)/1000);
+    return {info:{...localInfo,id:localId,name:node?.name || localInfo.name || "This PC",machine:node?.machine || localInfo.machine || ""},snapshot:snapshot(id),lastSeen,
+      telemetry:sample?{...sample,sampledAt:lastSeen}:{cpuCount:node?.details?.cpuCount,totalMemoryBytes:node?.details?.memoryBytes,disks:resources.filter(resource=>resource.details?.mountPoint).map(resource=>({...resource.details,name:resource.name}))}};
   });
   return registered?{...registered,info:{...registered.info,...direct.info},snapshot:direct.snapshot,lastSeen:direct.lastSeen || registered.lastSeen,
     telemetry:direct.lastSeen?direct.telemetry:registered.telemetry || direct.telemetry}:direct;
