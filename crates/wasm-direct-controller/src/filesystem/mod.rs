@@ -190,7 +190,23 @@ impl Filesystem {
                 }
                 Op::Write => {
                     let body = handle.body().await?;
-                    let file = File::create(&path, true).await?;
+                    let options =
+                        FileOptions::default().create().truncate().write_only();
+                    let file = match File::open(&path, options).await {
+                        Err(error) if *error.kind() == ErrorKind::NotFound => {
+                            let Some(parent) = path.parent().filter(|parent| !parent.is_empty()) else {
+                                return Err(error);
+                            };
+                            let parent = PathBuf::try_from(parent)?;
+                            builtins::fs::mkdir(&parent, DIR_MODE, true).await?;
+                            File::open(
+                                &path,
+                                FileOptions::default().create().truncate().write_only(),
+                            )
+                            .await?
+                        }
+                        result => result?,
+                    };
                     let written = file.write_all(body).await;
                     file.close().await?;
                     written?;
@@ -826,7 +842,7 @@ mod cases {
 
     use super::{
         Filesystem,
-        consts::{BUFFER, ID, OPEN, ROUTE},
+        consts::{BUFFER, CHANGE, ID, OPEN, ROUTE},
     };
 
     /// One entry of a listing as the dashboard reads it.
@@ -862,6 +878,71 @@ mod cases {
             client.close().await?;
         }
         Ok(answers)
+    }
+
+    #[test]
+    fn whole_file_write_replaces_the_previous_contents() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], 17_325));
+        let directory = ".filesystem-replace-case";
+        let path = ".filesystem-replace-case%2Fa";
+        runtime.block_on(async {
+            let router = StaticHttpRouter::<&str>::default();
+            let mut server = HttpServer::bind_with_router(address, 8, router)
+                .await
+                .unwrap();
+            let change = HttpRoutePattern::from_static(CHANGE);
+            server.register(CHANGE, change, || {
+                Some(|handle| Filesystem::changed(handle, reach))
+            });
+            let open = HttpRoutePattern::from_static(OPEN);
+            server.register(OPEN, open, || {
+                Some(|handle| Filesystem::open(handle, reach))
+            });
+            let cases = [
+                ("write", b"old contents".as_slice(), b"old contents".as_slice()),
+                ("put&offset=0", b"new", b"new contents"),
+                ("write", b"short", b"short"),
+                ("write", b"", b""),
+            ];
+            let serve = async {
+                for _ in 0..2 * cases.len() {
+                    let fd = server.accept().await?.unwrap();
+                    server.handle_raw_once(fd.as_raw_fd()).await;
+                    fd.close().await?;
+                }
+                server.close().await
+            };
+            let check = async {
+                let mut actual = Vec::new();
+                let content = format!("/v1/files/content?path={path}");
+                for (op, body, _) in cases {
+                    let change = format!("/v1/files/change?op={op}&path={path}");
+                    let mut client = HttpClient::connect(address).await?;
+                    let request = client.post(&change).body(body.to_vec()).await?;
+                    let response = request.response().await?;
+                    let status = response.status();
+                    response.body().await?;
+                    client.close().await?;
+                    let answer = fetch(address, &[&content]).await?.remove(0);
+                    actual.push((status, answer.0, answer.2));
+                }
+                Result::Ok(actual)
+            };
+            let (served, actual) = join(serve, check).await;
+            let directory = PathBuf::try_from(directory).unwrap();
+            builtins::fs::unlink(&directory.join("a")).await.unwrap();
+            builtins::fs::rmdir(&directory).await.unwrap();
+            served.unwrap();
+            for ((changed, opened, body), (_, _, expected)) in
+                actual.unwrap().into_iter().zip(cases)
+            {
+                assert_eq!((changed, opened, body.as_slice()), (200, 200, expected));
+            }
+        });
     }
 
     /// The switch stands only when given; the listing answers a directory
