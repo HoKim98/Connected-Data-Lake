@@ -37,6 +37,7 @@ service = [
     "client",
     "serde",
     "dep:serde-json",
+    "dep:wasm-direct-http",
     "dep:wasm-direct-tls",
     "dep:lz4_flex",
     "wasm-direct-core/builtins-clock",
@@ -64,6 +65,7 @@ wasm-direct-core = { workspace = true, optional = true, features = [
     "alloc",
     "builtins-fs",
 ] }
+wasm-direct-http = { workspace = true, optional = true }
 wasm-direct-raft = { workspace = true, optional = true, features = ["client"] }
 wasm-direct-tls = { workspace = true, optional = true }
 

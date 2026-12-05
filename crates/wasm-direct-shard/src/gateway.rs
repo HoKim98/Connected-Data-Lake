@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use wasm_direct_core::{
     builtins, error::ErrorKind, fs, path::PathBuf, result::Result,
 };
+use wasm_direct_http::wire::HttpRequest;
 use wasm_direct_raft::Replica;
-use wasm_direct_tls::{Credentials, Request};
+use wasm_direct_tls::{pem::Pem, response::Response};
 
 use crate::{
     Config, Instance, consts,
@@ -82,11 +83,36 @@ impl Gateway {
             .map(serde_json::to_vec)
             .transpose()?
             .unwrap_or_default();
-        let url = format!("{}{}", self.config.api.trim_end_matches('/'), path);
-        let response = wasm_direct_tls::request_with_credentials(
-            Request {
+        let origin = self
+            .config
+            .api
+            .strip_prefix(consts::HTTPS_PREFIX)
+            .ok_or(ErrorKind::InvalidInput)?;
+        let (authority, base) =
+            origin.split_at(origin.find('/').unwrap_or(origin.len()));
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => {
+                (host, port.parse().map_err(|_| ErrorKind::InvalidInput)?)
+            }
+            None => (authority, 443),
+        };
+        let ip = match host.parse::<IpAddr>() {
+            Ok(ip) => ip,
+            Err(_) => *dns::resolve(host, false)
+                .await?
+                .addresses
+                .first()
+                .ok_or(ErrorKind::NotFound)?,
+        };
+        let path = format!("{}{path}", base.trim_end_matches('/'));
+        let authorities = Pem::decode(&ca)?;
+        let response = Response::fetch(
+            SocketAddr::new(ip, port),
+            &authorities,
+            HttpRequest {
                 method,
-                url: &url,
+                host,
+                path: &path,
                 headers: &[
                     (consts::AUTHORIZATION, &authorization),
                     (
@@ -99,11 +125,6 @@ impl Gateway {
                     ),
                 ],
                 body: &body,
-            },
-            Credentials {
-                ca_pem: &ca,
-                client_cert_pem: &[],
-                client_key_pem: &[],
             },
         )
         .await?;
