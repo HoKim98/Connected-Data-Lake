@@ -116,10 +116,10 @@ use self::consts::{
     CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE,
     DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD,
     HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK,
-    PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
+    PENDING_VIDEO, PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
     SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
-    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW,
-    VP8_ENCODE, WAIT, WORKING,
+    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_HEADER,
+    VIDEO_KEY_AT, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT, WORKING,
 };
 use self::monitor::{Monitor, Resolution};
 
@@ -127,6 +127,40 @@ use self::monitor::{Monitor, Resolution};
 enum Codec {
     Vp8 = 1,
     Avc = 2,
+}
+
+/// The access units that can follow the frame already being sent.
+struct PendingVideo {
+    frames: VecDeque<Vec<u8>>,
+    waiting_key: bool,
+}
+
+impl PendingVideo {
+    fn new() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            waiting_key: true,
+        }
+    }
+
+    fn push(&mut self, frame: Vec<u8>) {
+        let key = frame.get(VIDEO_KEY_AT) == Some(&1);
+        if self.waiting_key || self.frames.len() == PENDING_VIDEO {
+            if !key {
+                self.waiting_key = true;
+                return;
+            }
+            // A dropped delta breaks the dependency chain. The new
+            // keyframe can replace the backlog and start decoding again.
+            self.frames.clear();
+            self.waiting_key = false;
+        }
+        self.frames.push_back(frame);
+    }
+
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        self.frames.pop_front()
+    }
 }
 
 const CLIPBOARD_READY_JSON: &[u8] = br#"{"type":"clipboard-ready"}"#;
@@ -946,7 +980,7 @@ impl Desktop {
                 let mut next = pin!(rx.next().fuse());
                 let mut answer = pin!(said.next().fuse());
                 let mut sent = pin!(Fuse::terminated());
-                let mut newest: Option<Vec<u8>> = None;
+                let mut pictures = PendingVideo::new();
                 let mut sounds: VecDeque<Vec<u8>> = VecDeque::new();
                 let ready = Vec::from(CLIPBOARD_READY_JSON);
                 let mut answers = VecDeque::from([ready]);
@@ -966,7 +1000,7 @@ impl Desktop {
                         } else if let Some(packet) = sounds.pop_front() {
                             let message = WebSocketFrame::new(BINARY, &packet);
                             sent.set(sender.send(message).fuse());
-                        } else if let Some(frame) = newest.take() {
+                        } else if let Some(frame) = pictures.pop() {
                             let message = WebSocketFrame::new(BINARY, &frame);
                             sent.set(sender.send(message).fuse());
                         }
@@ -981,7 +1015,7 @@ impl Desktop {
                                 }
                                 sounds.push_back(frame);
                             } else {
-                                newest = Some(frame);
+                                pictures.push(frame);
                             }
                         }
                         Either::Left((Either::Left((Err(error), _)), _))
@@ -2419,7 +2453,7 @@ fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Vec<u8> {
             .windows(4)
             .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5),
     };
-    let mut frame = Vec::with_capacity(7 + payload.len());
+    let mut frame = Vec::with_capacity(VIDEO_HEADER + payload.len());
     frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);
     frame.extend_from_slice(&sequence.to_le_bytes());
     frame.extend_from_slice(payload);
@@ -2525,9 +2559,10 @@ mod cases {
     use crate::http::Http;
 
     use super::{
-        Codec, Desktop, Order,
+        Codec, Desktop, Order, PendingVideo,
         consts::{
             CLOSING, HANDSHAKE, ID, PICTURE_LIMIT, QUEUE, STATUS, UPGRADED,
+            VIDEO_HEADER,
         },
         picture, video,
     };
@@ -2593,6 +2628,7 @@ mod cases {
         let mut head = [0; 2];
         let mut extended = [0; 8];
         let mut payload = vec![0; SIZE];
+        let final_sequence = u32::from(PICTURES - 1).to_le_bytes();
         loop {
             socket::recv_buf_exact(fd, &mut head).await?;
             let length = match head[1] {
@@ -2612,7 +2648,10 @@ mod cases {
                 return Err(ErrorKind::InvalidData.into());
             }
             socket::recv_buf_exact(fd, &mut payload[..length]).await?;
-            if head[0] == 0x82 && length == SIZE && payload[1] == PICTURES - 1 {
+            if head[0] == 0x82
+                && length == SIZE
+                && payload[3..VIDEO_HEADER] == final_sequence
+            {
                 return Ok(());
             }
         }
@@ -2744,11 +2783,11 @@ mod cases {
                     viewers.push((id, viewer));
                 }
                 let shown = async {
+                    let payload = vec![0; SIZE - VIDEO_HEADER];
                     for picture in 0..PICTURES {
                         for (_, viewer) in &viewers {
-                            let mut frame = vec![picture; SIZE];
-                            frame[0] = super::VIDEO;
-                            frame[1] = picture;
+                            let frame =
+                                video(Codec::Vp8, u32::from(picture), &payload);
                             viewer.send(frame).await?;
                         }
                     }
@@ -2812,6 +2851,31 @@ mod cases {
             log.rx.close().await.unwrap();
             log.tx.close().await.unwrap();
         });
+    }
+
+    #[test]
+    fn video_resumes_with_a_keyframe_after_queue_overflow() {
+        let key = |n| video(Codec::Vp8, n, &[0]);
+        let delta = |n| video(Codec::Vp8, n, &[1]);
+        let mut pictures = PendingVideo::new();
+        pictures.push(delta(0));
+        assert_eq!(pictures.pop(), None);
+
+        pictures.push(key(1));
+        pictures.push(delta(2));
+        pictures.push(delta(3));
+        assert_eq!(pictures.pop(), Some(key(1)));
+        pictures.push(delta(4));
+        assert_eq!(pictures.pop(), Some(delta(2)));
+        assert_eq!(pictures.pop(), None);
+
+        pictures.push(key(5));
+        pictures.push(delta(6));
+        pictures.push(key(7));
+        pictures.push(delta(8));
+        assert_eq!(pictures.pop(), Some(key(7)));
+        assert_eq!(pictures.pop(), Some(delta(8)));
+        assert_eq!(pictures.pop(), None);
     }
 
     #[test]

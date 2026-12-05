@@ -229,6 +229,15 @@ pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_DESKTOP";
 /// The frames a viewer holds in its pipe at most.
 pub(super) const FRAMES: i32 = 4;
 
+/// The video frames that can wait behind the current WebSocket send.
+pub(super) const PENDING_VIDEO: usize = 2;
+
+/// The offset of the keyframe flag in a video message.
+pub(super) const VIDEO_KEY_AT: usize = 2;
+
+/// The bytes of the video message header before its encoded payload.
+pub(super) const VIDEO_HEADER: usize = 7;
+
 /// The opening handshake of the remote desktop of another machine: the
 /// sample key of RFC 6455 clause 1.3, as `HANDSHAKE` of the link of
 /// wasm-direct-fs-driver sends it for a mount.
