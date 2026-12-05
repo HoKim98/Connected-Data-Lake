@@ -3,7 +3,7 @@ use core::{cell::Cell, time::Duration};
 use wasm_direct_core::{
     builtins, error::ErrorKind, fs, path::PathBuf, result::Result,
 };
-use wasm_direct_raft::{Placement, Voter};
+use wasm_direct_raft::{Leadership, Placement, Voter};
 
 use crate::{
     Config, Discovery, Gateway, Pool, consts,
@@ -97,8 +97,8 @@ async fn reconcile(
     if leadership.representative != local {
         return Ok(());
     }
-    let (instances, cohort) = gateway.instances().await?;
-    if instances.is_empty() || cohort.len() < config.replicas {
+    let (instances, cohort, pod_uids) = gateway.placement_inventory().await?;
+    if instances.is_empty() {
         return Err(ErrorKind::Interrupted.into());
     }
     // 교시: "래프트 알고리즘은 ... 컨트롤러 역할을 누가 맡느냐를
@@ -118,10 +118,13 @@ async fn reconcile(
         }
         return Err(ErrorKind::Interrupted.into());
     }
-    if electors.as_ref().is_none_or(|electors| {
-        electors.generation.term != leadership.term
-            || electors.members != cohort
-    }) {
+    let full_cohort = cohort.len() >= config.replicas;
+    if full_cohort
+        && electors.as_ref().is_none_or(|electors| {
+            electors.generation.term != leadership.term
+                || electors.members != cohort
+        })
+    {
         let sequence = match &electors {
             Some(electors) if electors.generation.term == leadership.term => {
                 electors
@@ -150,6 +153,51 @@ async fn reconcile(
         .publish(&config.storage)
         .await?;
     }
+    let current = Plan::current(&config.storage).await?;
+    if let Some(plan) = &current
+        && plan.generation.term <= leadership.term
+    {
+        let missing = plan
+            .assignments
+            .iter()
+            .any(|slot| !pod_uids.contains(&slot.incarnation));
+        let surviving_executor = instances.iter().any(|instance| {
+            plan.instances.iter().any(|previous| {
+                previous.id == instance.id
+                    && previous.incarnation == instance.incarnation
+            })
+        });
+        if (missing && surviving_executor)
+            || (!missing && plan.repairing && *ready != Some(plan.generation))
+        {
+            // The current quorum can repair a deleted executor while the
+            // replacement voting cohort is still being established.
+            let repaired;
+            let plan = if missing || plan.leadership != leadership {
+                let generation = next_generation(Some(plan), leadership)?;
+                let mut replacement = if missing {
+                    topology::repair(plan, &instances, &pod_uids, generation)?
+                } else {
+                    plan.clone()
+                };
+                replacement.generation = generation;
+                replacement.leadership = leadership;
+                confirm(voter, leadership, None).await?;
+                replacement.publish(&config.storage).await?;
+                repaired = replacement;
+                &repaired
+            } else {
+                plan
+            };
+            return program(
+                config, gateway, voter, leadership, None, plan, routed, ready,
+            )
+            .await;
+        }
+    }
+    if !full_cohort {
+        return Err(ErrorKind::Interrupted.into());
+    }
     let partition = Discovery::new(config.clone()).locate().await?;
     let mut voters: Vec<_> = partition
         .replicas
@@ -162,7 +210,6 @@ async fn reconcile(
     {
         return Err(ErrorKind::Interrupted.into());
     }
-    let current = Plan::current(&config.storage).await?;
     if current
         .as_ref()
         .is_some_and(|plan| plan.generation.term > leadership.term)
@@ -178,18 +225,7 @@ async fn reconcile(
             || plan.leadership != leadership
     });
     let plan = if changed {
-        let sequence = match &current {
-            Some(plan) if plan.generation.term == leadership.term => plan
-                .generation
-                .sequence
-                .checked_add(1)
-                .ok_or(ErrorKind::InvalidData)?,
-            _ => consts::FIRST_ID,
-        };
-        let generation = Generation {
-            term: leadership.term,
-            sequence,
-        };
+        let generation = next_generation(current.as_ref(), leadership)?;
         if current
             .as_ref()
             .is_some_and(|plan| plan.generation >= generation)
@@ -208,6 +244,7 @@ async fn reconcile(
         let plan = Plan {
             generation,
             leadership,
+            repairing: false,
             assignments,
             instances,
             pools: pools.to_vec(),
@@ -220,22 +257,76 @@ async fn reconcile(
     } else {
         current.ok_or(ErrorKind::InvalidData)?
     };
+    program(
+        config,
+        gateway,
+        voter,
+        leadership,
+        Some(&voters),
+        &plan,
+        routed,
+        ready,
+    )
+    .await
+}
+
+fn next_generation(
+    current: Option<&Plan>,
+    leadership: Leadership,
+) -> Result<Generation> {
+    let sequence = match current {
+        Some(plan) if plan.generation.term == leadership.term => plan
+            .generation
+            .sequence
+            .checked_add(1)
+            .ok_or(ErrorKind::InvalidData)?,
+        _ => consts::FIRST_ID,
+    };
+    Ok(Generation {
+        term: leadership.term,
+        sequence,
+    })
+}
+
+async fn confirm(
+    voter: Voter,
+    leadership: Leadership,
+    voters: Option<&[u64]>,
+) -> Result<()> {
+    let active = match voters {
+        Some(voters) => voter.established(voters).await?,
+        None => voter.current().await?,
+    };
+    if active != leadership {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    Ok(())
+}
+
+async fn program(
+    config: &Config,
+    gateway: &Gateway,
+    voter: Voter,
+    leadership: Leadership,
+    voters: Option<&[u64]>,
+    plan: &Plan,
+    routed: &mut Option<Generation>,
+    ready: &mut Option<Generation>,
+) -> Result<()> {
     if *routed != Some(plan.generation) {
-        if voter.established(&voters).await? != leadership {
-            return Err(ErrorKind::Interrupted.into());
-        }
-        gateway.routes(&plan).await?;
+        confirm(voter, leadership, voters).await?;
+        gateway.routes(plan).await?;
         *routed = Some(plan.generation);
     }
     // 교시: "Gateway API 로 본연의 업무만을 맡을 수 있도록 라우팅을 최적화하고"
     // Proxy readiness may change while the shard placement stays stable.
-    gateway.entry(&plan).await?;
-    if *ready != Some(plan.generation) && gateway.programmed(&plan).await? {
-        if voter.established(&voters).await? != leadership
-            || Plan::current(&config.storage)
-                .await?
-                .map(|current| current.generation)
-                != Some(plan.generation)
+    gateway.entry(plan).await?;
+    if *ready != Some(plan.generation) && gateway.programmed(plan).await? {
+        confirm(voter, leadership, voters).await?;
+        if Plan::current(&config.storage)
+            .await?
+            .map(|current| current.generation)
+            != Some(plan.generation)
         {
             return Err(ErrorKind::Interrupted.into());
         }

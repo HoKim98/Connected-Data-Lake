@@ -43,6 +43,8 @@ pub struct Generation {
 pub struct Plan {
     pub generation: Generation,
     pub leadership: Leadership,
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub(crate) repairing: bool,
     pub assignments: Vec<Assignment>,
     pub instances: Vec<Instance>,
     pub pools: Vec<Pool>,

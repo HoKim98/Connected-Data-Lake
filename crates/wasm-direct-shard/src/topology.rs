@@ -1,8 +1,16 @@
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
-use crate::{consts, plan::Generation, routing::score};
+use crate::{
+    consts,
+    plan::{Generation, Plan},
+    routing::score,
+};
 
 // 교시: "공동 저장 공간 자체의 관리와 토폴로지에 따른 다중 저장
 // 공간-인스턴스 역할배치 최적화는 제어 평면이므로 대표가 함"
@@ -154,6 +162,42 @@ pub fn assign(
     Ok(assignments)
 }
 
+pub(crate) fn repair(
+    current: &Plan,
+    listening: &[Instance],
+    pod_uids: &BTreeSet<String>,
+    generation: Generation,
+) -> Result<Plan> {
+    // Keep draining or temporarily unreachable executors in the publication.
+    // Only surviving executors that already held placement can receive work.
+    let mut plan = current.clone();
+    plan.generation = generation;
+    plan.repairing = true;
+    plan.instances
+        .retain(|instance| pod_uids.contains(&instance.incarnation));
+    let candidates: Vec<_> = listening
+        .iter()
+        .filter(|instance| {
+            plan.instances.iter().any(|previous| {
+                previous.id == instance.id
+                    && previous.incarnation == instance.incarnation
+            })
+        })
+        .cloned()
+        .collect();
+    let assignments =
+        assign(&plan.pools, &candidates, &current.assignments, generation)?;
+    for slot in &mut plan.assignments {
+        if !pod_uids.contains(&slot.incarnation) {
+            *slot = assignments
+                .get(slot.slot)
+                .ok_or(ErrorKind::InvalidData)?
+                .clone();
+        }
+    }
+    Ok(plan)
+}
+
 // 교시: "Gateway API 를 사용해 진입시 자동 분기되도록 샤딩을 연동"
 // The same public prefix selects a slot in HTTPRoute and the request owner.
 pub fn slot(key: &[u8]) -> usize {
@@ -170,5 +214,87 @@ pub fn slot(key: &[u8]) -> usize {
             _ => score(0, &[], key) as usize % consts::SHARD_SLOTS,
         },
         _ => score(0, &[], key) as usize % consts::SHARD_SLOTS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{string::ToString, vec};
+    use wasm_direct_raft::Leadership;
+
+    fn instance(id: u64, uid: &str) -> Instance {
+        Instance {
+            id,
+            incarnation: uid.to_string(),
+            pod: uid.to_string(),
+            node: "node".to_string(),
+            zone: String::new(),
+            address: String::new(),
+        }
+    }
+
+    #[test]
+    fn repairs_deleted_slot_without_moving_live_assignments() {
+        let old = Generation {
+            term: 6,
+            sequence: 1,
+        };
+        let next = Generation {
+            term: 6,
+            sequence: 2,
+        };
+        let pools = vec![Pool {
+            name: "shared".to_string(),
+            path: "/shared".to_string(),
+            nodes: Vec::new(),
+            zones: Vec::new(),
+            accessible: Vec::new(),
+        }];
+        let active = instance(1, "active");
+        let transient = instance(2, "transient");
+        let deleted = instance(3, "deleted");
+        let same_ip_new_pod = instance(3, "new-uid");
+        let instances = vec![active.clone(), transient, deleted.clone()];
+        let mut assignments = assign(&pools, &instances, &[], old).unwrap();
+        let stale = &mut assignments[0x2f];
+        stale.instance = deleted.id;
+        stale.incarnation = deleted.incarnation;
+        let current = Plan {
+            generation: old,
+            leadership: Leadership {
+                representative: active.id,
+                term: old.term,
+            },
+            repairing: false,
+            assignments,
+            instances,
+            pools,
+        };
+        let pod_uids = ["active", "transient", "new-uid"]
+            .map(str::to_string)
+            .into_iter()
+            .collect();
+        let repaired =
+            repair(&current, &[active, same_ip_new_pod], &pod_uids, next)
+                .unwrap();
+
+        let slot = &repaired.assignments[0x2f];
+        assert_eq!(slot.instance, 1);
+        assert_eq!(slot.incarnation, "active");
+        assert_eq!(slot.path, "/shared");
+        assert_eq!(slot.generation, next);
+        assert_eq!(slot.previous[0].generation, old);
+        assert!(repaired.repairing);
+        assert_eq!(repaired.instances.len(), 2);
+        for (before, after) in
+            current.assignments.iter().zip(&repaired.assignments)
+        {
+            if pod_uids.contains(&before.incarnation) {
+                assert_eq!(before, after);
+            } else {
+                assert_eq!(after.instance, 1);
+            }
+        }
     }
 }

@@ -1,5 +1,5 @@
 use alloc::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
     vec::Vec,
@@ -235,6 +235,13 @@ impl Gateway {
     }
 
     pub async fn instances(&self) -> Result<(Vec<Instance>, Vec<u64>)> {
+        let (instances, cohort, _) = self.placement_inventory().await?;
+        Ok((instances, cohort))
+    }
+
+    pub(crate) async fn placement_inventory(
+        &self,
+    ) -> Result<(Vec<Instance>, Vec<u64>, BTreeSet<String>)> {
         // 교시: "샤드는 각자의 역할을 분담하고"
         // Data placement uses the same member identities as control discovery.
         let members = self.endpoints().await?;
@@ -291,7 +298,12 @@ impl Gateway {
         let mut zones = BTreeMap::<String, String>::new();
         let mut instances = Vec::new();
         let mut cohort = Vec::new();
+        let mut pod_uids = BTreeSet::new();
         for pod in pods["items"].as_array().ok_or(ErrorKind::InvalidData)? {
+            let incarnation = pod["metadata"]["uid"]
+                .as_str()
+                .ok_or(ErrorKind::InvalidData)?;
+            pod_uids.insert(incarnation.to_string());
             if !pod["metadata"]["deletionTimestamp"].is_null()
                 || pod["status"]["phase"].as_str() != Some(consts::POD_RUNNING)
                 || pod["metadata"]["labels"][consts::SHARED_STATE_LABEL]
@@ -305,9 +317,6 @@ impl Gateway {
             };
             let ip: core::net::IpAddr =
                 address.parse().map_err(|_| ErrorKind::InvalidData)?;
-            let incarnation = pod["metadata"]["uid"]
-                .as_str()
-                .ok_or(ErrorKind::InvalidData)?;
             let Some(member) = members.iter().find(|member| {
                 member.replica.endpoint.ip() == ip
                     && member.incarnation == incarnation
@@ -375,7 +384,7 @@ impl Gateway {
         }
         instances.sort_unstable_by_key(|instance| instance.id);
         cohort.sort_unstable();
-        Ok((instances, cohort))
+        Ok((instances, cohort, pod_uids))
     }
 
     // 교시: "Gateway API 로 본연의 업무만을 맡을 수 있도록 라우팅을
