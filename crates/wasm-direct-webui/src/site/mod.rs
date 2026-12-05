@@ -25,7 +25,12 @@ const STARTUP_LINKS: &[(&str, &str)] = &[(
         "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/accounts.js>; rel=modulepreload; fetchpriority=high, ",
-        "</assets/app.js>; rel=modulepreload; fetchpriority=high",
+        "</assets/app.js>; rel=modulepreload; fetchpriority=high, ",
+        "</assets/presentation.js>; rel=modulepreload, ",
+        "</assets/filesystem.js>; rel=modulepreload, ",
+        "</assets/editor.js>; rel=modulepreload, ",
+        "</assets/dashboard.js>; rel=modulepreload, ",
+        "</assets/modec.js>; rel=modulepreload",
     ),
 )];
 
