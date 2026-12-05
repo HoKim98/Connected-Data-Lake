@@ -699,17 +699,24 @@ impl Desktop {
                 AVC_PARSE,
             )
         });
+        // WGC receives completed desktop frames asynchronously. DXGI polls
+        // the duplication API at the capture tick and can reuse an old image.
         #[cfg(windows)]
-        let avc = [(
-            SOURCE.as_slice(),
-            Codec::Avc,
-            consts::D3D11_VIDEO,
-            &[][..],
-            consts::D3D11_ENCODE,
-            AVC_PARSE,
-        )]
-        .into_iter()
-        .chain(avc);
+        let avc = cfg!(target_arch = "x86_64")
+            .then_some(consts::WGC_SOURCE)
+            .into_iter()
+            .chain(core::iter::once(SOURCE.as_slice()))
+            .map(|source| {
+                (
+                    source,
+                    Codec::Avc,
+                    consts::D3D11_VIDEO,
+                    &[][..],
+                    consts::D3D11_ENCODE,
+                    AVC_PARSE,
+                )
+            })
+            .chain(avc);
         let vp8 = (
             SOURCE.as_slice(),
             Codec::Vp8,
