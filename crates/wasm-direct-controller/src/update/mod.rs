@@ -641,6 +641,16 @@ impl Update {
                     }
                 }
                 Err(error) => {
+                    // The predecessor can disappear before the handover
+                    // request is written, including after a daemon restart.
+                    if cfg!(target_os = "macos")
+                        && matches!(
+                            *error.kind(),
+                            ErrorKind::BrokenPipe | ErrorKind::ConnectionRefused
+                        )
+                    {
+                        self.console().await;
+                    }
                     let line = format!(
                         "failed to stop the controller before this one: {error}"
                     );
