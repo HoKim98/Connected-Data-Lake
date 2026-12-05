@@ -16,12 +16,13 @@ use crate::consts::{
     SEPARATOR, SHELL, TEXT, TOKEN, VIEWS,
 };
 
-/// Start the console's discovery and entry modules from the response head.
+/// Start the console's discovery, account, and entry modules from the response head.
 const STARTUP_LINKS: &[(&str, &str)] = &[(
     "link",
     concat!(
         "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
+        "</assets/accounts.js>; rel=modulepreload; fetchpriority=high, ",
         "</assets/app.js>; rel=modulepreload; fetchpriority=high",
     ),
 )];
