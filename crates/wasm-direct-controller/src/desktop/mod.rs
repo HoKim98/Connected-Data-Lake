@@ -1056,9 +1056,11 @@ impl Desktop {
                 &say,
                 monitor.as_ref(),
             );
-            match select(pin!(shown), pin!(pressed)).await {
-                Either::Left((shown, _)) => shown,
-                Either::Right((pressed, _)) => pressed,
+            // Apply pending input before polling another video frame on
+            // the same viewer connection.
+            match select(pin!(pressed), pin!(shown)).await {
+                Either::Left((pressed, _)) => pressed,
+                Either::Right((shown, _)) => shown,
             }
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
