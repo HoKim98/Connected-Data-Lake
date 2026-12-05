@@ -647,6 +647,8 @@ impl Update {
                     let _ = self.log.send(line).await;
                 }
             }
+        } else {
+            self.console().await;
         }
         cfg_select! {
             any(target_os = "linux", target_os = "macos") => {
@@ -1313,13 +1315,10 @@ impl Update {
 
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
     // 트레이 아이콘을 가져야 한다."
-    /// Starts the release of a controller without `--tray`, which took the
-    /// stop of the controller before it, inside the gui domain of the console
-    /// user through `SHELL` `CONSOLE` by the eDMA process start of
-    /// wasm-direct-core, as `hand` does for the launch agent, so an install
-    /// over the controller of a session and the takeover of an ended one
-    /// leave one controller with its menu bar; a fault writes one warning
-    /// line.
+    /// Starts the release of a controller without `--tray` inside the GUI
+    /// domain of the logged-in console user, using the same handover as the
+    /// launch agent. This also runs on a cold start so ReplayKit is reachable
+    /// even when the launch agent has already run. A fault writes a warning.
     async fn console(&self) {
         cfg_select! {
             all(feature = "http", feature = "tray", target_os = "macos") => {
