@@ -159,6 +159,10 @@ pub async fn run() -> Result<()> {
             _ => command,
         })
     })?;
+    #[cfg(all(feature = "mount", windows))]
+    if let Some(target) = Mount::take_eject(&switches) {
+        return Mount::eject(target).await;
+    }
     // 교시: "HTTP 307 로
     // https://get.mobilex.kr/downloads/blobs/<sha256sum>.blob 를 실제로
     // 다운로드하게 하고, 사용자 입장에서의 파일명은
