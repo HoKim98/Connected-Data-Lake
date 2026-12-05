@@ -188,6 +188,7 @@ pub(super) const X264_VIDEO: &[&str] = &[
     "videoconvert",
     cfg_select! {
         any(target_os = "linux", target_os = "macos") => "n-threads=3",
+        all(windows, target_arch = "aarch64") => "n-threads=4",
         _ => "n-threads=2",
     },
     "!",
