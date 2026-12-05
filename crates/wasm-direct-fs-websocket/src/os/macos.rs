@@ -16,22 +16,30 @@ pub(crate) fn space(fd: i32) -> Result<Space> {
     }
     // SAFETY: fstatfs initialized the record when it returned zero.
     let status = unsafe { status.assume_init() };
-    let free = volume_used(fd)
-        .and_then(|used| used.checked_div(u64::from(status.f_bsize)))
-        .and_then(|used| status.f_blocks.checked_sub(used))
-        .unwrap_or_else(|| status.f_bfree.min(status.f_blocks));
+    let volume_free = volume_used(fd)
+        .filter(|_| status.f_bsize != 0)
+        .and_then(|used| status.f_blocks.checked_sub(used.div_ceil(u64::from(status.f_bsize))));
+    let (free, available) = match volume_free {
+        // Finder subtracts available blocks from total blocks to show usage.
+        // Both counts must use the selected APFS volume's accounting.
+        Some(free) => (free, free),
+        None => {
+            let free = status.f_bfree.min(status.f_blocks);
+            (free, status.f_bavail.min(free))
+        }
+    };
     Ok(Space {
         block_size: status.f_bsize,
         blocks: status.f_blocks,
         free,
-        available: status.f_bavail.min(free),
+        available,
         files: status.f_files,
         free_files: status.f_ffree.min(status.f_files),
     })
 }
 
 /// APFS shares free blocks between volumes. Read the selected volume's used
-/// bytes like macOS df, while fstatfs supplies the available shared space.
+/// bytes like macOS df so mounted clients can display per-volume usage.
 fn volume_used(fd: i32) -> Option<u64> {
     #[repr(C, packed(4))]
     struct VolumeUsage {
