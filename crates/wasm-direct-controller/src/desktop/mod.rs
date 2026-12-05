@@ -141,7 +141,7 @@ const SOUND_READY_JSON: &[u8] = br#"{"type":"sound-ready"}"#;
 enum Order {
     /// A viewer joins: the descriptor of its frame receiver names it, and the
     /// owner takes the sending end of its frame pipe.
-    Join(RawFd, TypedTx<Vec<u8>>, Option<Monitor>),
+    Join(RawFd, TypedTx<Vec<u8>>, Option<Monitor>, u32),
     /// The viewer the descriptor names leaves.
     Leave(RawFd),
     /// One encoded frame of the screen, with its video message header.
@@ -223,6 +223,7 @@ struct DesktopSettings {
 struct Feed {
     serial: u64,
     monitor: Option<Monitor>,
+    bitrate_kbps: u32,
     viewers: Vec<(RawFd, TypedTx<Vec<u8>>)>,
     capture: Option<(u64, bool)>,
 }
@@ -230,14 +231,48 @@ struct Feed {
 #[derive(Serialize)]
 struct Monitors {
     monitors: Vec<Monitor>,
+    #[serde(rename = "bitrateSelection")]
+    bitrate_selection: bool,
 }
 
 const MONITORS: &str = "^/v1/desktop/monitors$";
 const MONITOR: &str = "^/v1/desktop/monitors/[0-9]+$";
 const MONITOR_VIEW: &str = "^/v1/desktop/[0-9a-f-]+/monitors/[0-9]+$";
 
-fn resolution(handle: &HttpHandle) -> Result<Option<Resolution>> {
-    handle.query_str().map(Resolution::from_query).transpose()
+const DEFAULT_BITRATE_KBPS: u32 = 12_000;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct StreamOptions {
+    resolution: Option<Resolution>,
+    bitrate_kbps: Option<u32>,
+}
+
+impl StreamOptions {
+    fn from_query(query: Option<&str>, selected: bool) -> Result<Self> {
+        let mut options = Self::default();
+        for parameter in query.into_iter().flat_map(|query| query.split('&')) {
+            match parameter.split_once('=') {
+                Some(("resolution", value))
+                    if selected && options.resolution.is_none() =>
+                {
+                    options.resolution = Some(Resolution::parse(value)?);
+                }
+                Some(("bitrateKbps", value))
+                    if options.bitrate_kbps.is_none() =>
+                {
+                    options.bitrate_kbps = Some(
+                        value
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|rate| (4_000..=50_000).contains(rate))
+                            .ok_or(ErrorKind::InvalidInput)?,
+                    );
+                }
+                _ => return Err(ErrorKind::InvalidInput.into()),
+            }
+        }
+        Ok(options)
+    }
 }
 
 impl DesktopSettings {
@@ -245,14 +280,17 @@ impl DesktopSettings {
         monitor::list(self.display.as_deref(), self.authority.as_deref()).await
     }
 
-    async fn selected(&self, handle: &HttpHandle) -> Result<Monitor> {
+    async fn selected(
+        &self,
+        handle: &HttpHandle,
+        resolution: Option<Resolution>,
+    ) -> Result<Monitor> {
         let id = handle
             .path()
             .rsplit('/')
             .next()
             .and_then(|id| id.parse::<u32>().ok())
             .ok_or(ErrorKind::NotFound)?;
-        let resolution = resolution(handle)?;
         self.monitors()
             .await?
             .into_iter()
@@ -380,8 +418,20 @@ impl Desktop {
                                 }
                             };
                         }
+                        let options = match StreamOptions::from_query(
+                            handle.query_str(),
+                            selected,
+                        ) {
+                            Ok(options) => options,
+                            Err(error) => {
+                                return Http::fault(handle, error).await;
+                            }
+                        };
                         let monitor = if selected {
-                            match settings.selected(&handle).await {
+                            match settings
+                                .selected(&handle, options.resolution)
+                                .await
+                            {
                                 Ok(monitor) => Some(monitor),
                                 Err(error) => {
                                     return Http::fault(handle, error).await;
@@ -390,7 +440,17 @@ impl Desktop {
                         } else {
                             None
                         };
-                        Self::serve(handle, queue, &settings, monitor).await
+                        let bitrate_kbps = options
+                            .bitrate_kbps
+                            .unwrap_or(DEFAULT_BITRATE_KBPS);
+                        Self::serve(
+                            handle,
+                            queue,
+                            &settings,
+                            monitor,
+                            bitrate_kbps,
+                        )
+                        .await
                     }
                 })
             });
@@ -402,7 +462,12 @@ impl Desktop {
                 async move {
                     let body = async {
                         let monitors = settings.monitors().await?;
-                        Monitors { monitors }.to_json_bytes().await
+                        Monitors {
+                            monitors,
+                            bitrate_selection: true,
+                        }
+                        .to_json_bytes()
+                        .await
                     };
                     match body.await {
                         Ok(body) => {
@@ -520,16 +585,18 @@ impl Desktop {
                 Err(error) => break Err(error),
             };
             match order {
-                Order::Join(id, viewer, monitor) => {
-                    if let Some(feed) =
-                        feeds.iter_mut().find(|feed| feed.monitor == monitor)
-                    {
+                Order::Join(id, viewer, monitor, bitrate_kbps) => {
+                    if let Some(feed) = feeds.iter_mut().find(|feed| {
+                        feed.monitor == monitor
+                            && feed.bitrate_kbps == bitrate_kbps
+                    }) {
                         feed.viewers.push((id, viewer));
                     } else {
                         serial = serial.wrapping_add(1);
                         let mut feed = Feed {
                             serial,
                             monitor,
+                            bitrate_kbps,
                             viewers: alloc::vec![(id, viewer)],
                             capture: None,
                         };
@@ -669,7 +736,15 @@ impl Desktop {
     /// Starts the capture pipeline for `viewers`, who leave when it fails to
     /// start.
     async fn begin(&self, feed: &mut Feed, previous: &mut Option<usize>) {
-        match self.start(feed.serial, feed.monitor.as_ref(), previous).await {
+        match self
+            .start(
+                feed.serial,
+                feed.monitor.as_ref(),
+                feed.bitrate_kbps,
+                previous,
+            )
+            .await
+        {
             Ok(process) => feed.capture = Some((process, false)),
             Err(error) => {
                 let line = format!("failed to start the capture: {error}");
@@ -685,6 +760,7 @@ impl Desktop {
         &self,
         serial: u64,
         monitor: Option<&Monitor>,
+        bitrate_kbps: u32,
         previous: &mut Option<usize>,
     ) -> Result<u64> {
         let head =
@@ -783,11 +859,16 @@ impl Desktop {
                     "caps={caps},width={width},height={height},pixel-aspect-ratio=1/1"
                 )
             });
+            let bitrate = match codec {
+                Codec::Avc => format!("bitrate={bitrate_kbps}"),
+                Codec::Vp8 => format!("target-bitrate={}", bitrate_kbps * 1000),
+            };
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
-            let conversion_threads = (prefer_vp8 && matches!(codec, Codec::Vp8))
-                .then_some(consts::ARM64_VP8_CONVERSION);
+            let conversion_threads = (prefer_vp8
+                && matches!(codec, Codec::Vp8))
+            .then_some(consts::ARM64_VP8_CONVERSION);
             let elements = source
                 .iter()
                 .copied()
@@ -798,6 +879,7 @@ impl Desktop {
                 .chain(scale)
                 .chain(input.iter().copied())
                 .chain(encoder.iter().copied())
+                .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
                 .chain(SINK);
@@ -936,6 +1018,7 @@ impl Desktop {
         queue: TypedTx<Option<Order>, RawFd>,
         settings: &DesktopSettings,
         monitor: Option<Monitor>,
+        bitrate_kbps: u32,
     ) -> Result<HttpResponse> {
         let folder = folder(settings.home.as_deref()).await;
         let fd = handle.as_raw_fd();
@@ -945,7 +1028,7 @@ impl Desktop {
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
         queue
-            .send(Some(Order::Join(id, tx, monitor.clone())))
+            .send(Some(Order::Join(id, tx, monitor.clone(), bitrate_kbps)))
             .await?;
         let served = {
             let (frames, sender) = socket.split();
@@ -1081,19 +1164,18 @@ impl Desktop {
                 return Http::fault(handle, ErrorKind::NotFound.into()).await;
             }
         };
-        let resolution = if monitor.is_some() {
-            match resolution(&handle) {
-                Ok(resolution) => resolution,
-                Err(error) => return Http::fault(handle, error).await,
-            }
-        } else {
-            None
+        let options = match StreamOptions::from_query(
+            handle.query_str(),
+            monitor.is_some(),
+        ) {
+            Ok(options) => options,
+            Err(error) => return Http::fault(handle, error).await,
         };
         let remote = match address {
             Some(address) => {
                 let slept = time::sleep(WAIT);
                 match select(
-                    pin!(upgrade(address, monitor, resolution)),
+                    pin!(upgrade(address, monitor, options)),
                     pin!(slept),
                 )
                 .await
@@ -1147,7 +1229,7 @@ impl Desktop {
 async fn upgrade(
     address: SocketAddr,
     monitor: Option<u32>,
-    resolution: Option<Resolution>,
+    options: StreamOptions,
 ) -> Result<OwnedFd> {
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
@@ -1157,16 +1239,29 @@ async fn upgrade(
     let mut upgraded = [0; UPGRADED.len()];
     let (status, rest) = upgraded.split_at_mut(STATUS);
     let upgrade = async {
-        let handshake = monitor.map(|id| {
-            let mut path = format!("GET /v1/desktop/monitors/{id}");
-            if let Some(Resolution { width, height }) = resolution {
-                use core::fmt::Write as _;
+        let handshake = if monitor.is_none() && options.bitrate_kbps.is_none() {
+            None
+        } else {
+            use core::fmt::Write as _;
+            let mut path = match monitor {
+                Some(id) => format!("GET /v1/desktop/monitors/{id}"),
+                None => String::from("GET /v1/desktop"),
+            };
+            if let Some(Resolution { width, height }) = options.resolution {
                 let _ = write!(path, "?resolution={width}x{height}");
+            }
+            if let Some(rate) = options.bitrate_kbps {
+                let separator = if options.resolution.is_some() {
+                    '&'
+                } else {
+                    '?'
+                };
+                let _ = write!(path, "{separator}bitrateKbps={rate}");
             }
             let mut request = path.into_bytes();
             request.extend_from_slice(&HANDSHAKE[b"GET /v1/desktop".len()..]);
-            request
-        });
+            Some(request)
+        };
         socket::send_exact(handshake.as_deref().unwrap_or(HANDSHAKE), fd)
             .await?;
         socket::recv_buf_exact(fd, status).await?;
@@ -2532,12 +2627,48 @@ mod cases {
     use crate::http::Http;
 
     use super::{
-        Codec, Desktop, Order,
+        Codec, DEFAULT_BITRATE_KBPS, Desktop, Order, Resolution, StreamOptions,
         consts::{
             CLOSING, HANDSHAKE, ID, PICTURE_LIMIT, QUEUE, STATUS, UPGRADED,
         },
         picture, video,
     };
+
+    #[test]
+    fn stream_options_validate_the_requested_video_bitrate() {
+        assert_eq!(
+            StreamOptions::from_query(None, false).unwrap(),
+            StreamOptions::default(),
+        );
+        assert_eq!(
+            StreamOptions::from_query(
+                Some("bitrateKbps=25000&resolution=1920x1080"),
+                true,
+            )
+            .unwrap(),
+            StreamOptions {
+                resolution: Some(Resolution {
+                    width: 1920,
+                    height: 1080
+                }),
+                bitrate_kbps: Some(25_000),
+            },
+        );
+        assert_eq!(
+            StreamOptions::from_query(Some("bitrateKbps=50000"), false)
+                .unwrap()
+                .bitrate_kbps,
+            Some(50_000),
+        );
+        for query in [
+            "bitrateKbps=0",
+            "bitrateKbps=50001",
+            "bitrateKbps=fast",
+            "bitrateKbps=4000&bitrateKbps=25000",
+        ] {
+            assert!(StreamOptions::from_query(Some(query), false).is_err());
+        }
+    }
 
     /// The key of the case whose machine has no address.
     const ABSENT: &str = "0";
@@ -2740,14 +2871,15 @@ mod cases {
             let root: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             let owner = async {
                 let still = open("/v1/desktop").await?;
-                let reader = open("/v1/desktop/4a20").await?;
+                let reader = open("/v1/desktop/4a20?bitrateKbps=25000").await?;
                 let mut viewers = Vec::new();
-                for _ in 0..2 {
-                    let Some(Order::Join(id, viewer, None)) =
+                for expected in [DEFAULT_BITRATE_KBPS, 25_000] {
+                    let Some(Order::Join(id, viewer, None, bitrate_kbps)) =
                         desktop.queue.rx.next().await?
                     else {
                         return Err(ErrorKind::InvalidData.into());
                     };
+                    assert_eq!(bitrate_kbps, expected);
                     viewers.push((id, viewer));
                 }
                 let shown = async {

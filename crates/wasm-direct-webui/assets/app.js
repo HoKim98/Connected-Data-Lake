@@ -2635,10 +2635,10 @@ function desktopCapability(id,refresh=false) {
   const query=Promise.all([info,bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
     if(error.status===404 || id!==localId && error.status===500)return {};
     throw error;
-  })]).then(([info,{monitors}])=>{
+  })]).then(([info,{monitors,bitrateSelection}])=>{
     const monitorRoutes=Array.isArray(monitors);
     const codec=info?.capabilities?.includes("desktop-h264") || monitorRoutes?"h264":"jpeg";
-    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
+    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,bitrateSelection,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
     if(desktopCapabilityQueries.get(id)===query){
       const visible=subsystem("desktop");
       desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);
@@ -2722,17 +2722,19 @@ async function startDesktop(id,options) {
   // Paint the selected screen immediately; a replacement session starts
   // only after the previous browser media resources have been released.
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js")]);
+  const [,,{DesktopSession},localDesktop]=await Promise.all([closing,navigation,import("/assets/desktop.js"),desktopCapability(localId).catch(()=>undefined)]);
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
   const endpoint=backendContext();
-  const bridge=(key,{monitor,width,height})=>{
+  const bridge=(key,{monitor,width,height,bitrateKbps})=>{
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
-    if(monitor==="all")return `${root}/${encodeURIComponent(key)}`;
+    const rate=localDesktop?.bitrateSelection&&desktopCapabilities.get(key)?.bitrateSelection
+      ?`bitrateKbps=${encodeURIComponent(bitrateKbps)}`:"";
+    if(monitor==="all")return `${root}/${encodeURIComponent(key)}${rate?`?${rate}`:""}`;
     const target=key===endpoint.id?root:`${root}/${encodeURIComponent(key)}`;
-    return `${target}/monitors/${encodeURIComponent(monitor)}?resolution=${width}x${height}`;
+    return `${target}/monitors/${encodeURIComponent(monitor)}?resolution=${width}x${height}${rate?`&${rate}`:""}`;
   };
   const session=new DesktopSession({bridge,request:controllerSessionRequest(),token:()=>tokens?.access_token || "",notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;

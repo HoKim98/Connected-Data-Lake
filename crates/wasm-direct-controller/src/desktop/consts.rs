@@ -98,7 +98,6 @@ pub(super) const D3D11_ENCODE: &[&str] = &[
     "zerolatency=true",
     "bframes=0",
     "gop-size=8",
-    "bitrate=12000",
 ];
 
 pub(super) const VP8_ENCODE: &[&str] = &[
@@ -110,7 +109,6 @@ pub(super) const VP8_ENCODE: &[&str] = &[
     "threads=4",
     "lag-in-frames=0",
     "keyframe-max-dist=8",
-    "target-bitrate=12000000",
 ];
 
 /// Every AVC access unit is Annex B, with parameter sets on each IDR frame.
@@ -129,43 +127,19 @@ pub(super) const AVC_PARSE: &[&str] = &[
 
 pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
     windows => &[
-        &[
-            "mfh264enc",
-            "low-latency=true",
-            "bframes=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
-        &[
-            "nvh264enc",
-            "zerolatency=true",
-            "bframes=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
-        &[
-            "qsvh264enc",
-            "rate-control=cbr",
-            "b-frames=0",
-            "gop-size=8",
-            "bitrate=12000",
-        ],
+        &["mfh264enc", "low-latency=true", "bframes=0", "gop-size=8"],
+        &["nvh264enc", "zerolatency=true", "bframes=0", "gop-size=8"],
+        &["qsvh264enc", "rate-control=cbr", "b-frames=0", "gop-size=8"],
     ],
     target_os = "macos" => &[&[
         "vtenc_h264_hw",
         "realtime=true",
         "allow-frame-reordering=false",
         "max-keyframe-interval=8",
-        "bitrate=12000",
     ]],
     target_os = "linux" => &[
-        &["vah264enc", "b-frames=0", "key-int-max=8", "bitrate=12000"],
-        &[
-            "vaapih264enc",
-            "max-bframes=0",
-            "keyframe-period=8",
-            "bitrate=12000",
-        ],
+        &["vah264enc", "b-frames=0", "key-int-max=8"],
+        &["vaapih264enc", "max-bframes=0", "keyframe-period=8"],
         &[
             "nvh264enc",
             "preset=p1",
@@ -173,7 +147,6 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
             "zerolatency=true",
             "bframes=0",
             "gop-size=8",
-            "bitrate=12000",
         ],
     ],
     _ => &[],
@@ -217,7 +190,6 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "vbv-buf-capacity=33",
     "bframes=0",
     "key-int-max=8",
-    "bitrate=12000",
 ];
 
 pub(super) const VIDEO_MUX: &[&str] =

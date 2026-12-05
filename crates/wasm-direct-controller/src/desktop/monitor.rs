@@ -30,7 +30,7 @@ pub(super) struct Resolution {
 }
 
 impl Resolution {
-    pub(super) fn from_query(query: &str) -> Result<Self> {
+    pub(super) fn parse(value: &str) -> Result<Self> {
         let axis = |value: &str| {
             value
                 .parse::<u16>()
@@ -40,10 +40,8 @@ impl Resolution {
                 })
                 .ok_or(ErrorKind::InvalidInput)
         };
-        let (width, height) = query
-            .strip_prefix("resolution=")
-            .and_then(|value| value.split_once('x'))
-            .ok_or(ErrorKind::InvalidInput)?;
+        let (width, height) =
+            value.split_once('x').ok_or(ErrorKind::InvalidInput)?;
         Ok(Self {
             width: axis(width)?,
             height: axis(height)?,
@@ -148,15 +146,15 @@ mod cases {
     #[test]
     fn stream_resolution_has_even_bounded_axes() {
         assert_eq!(
-            Resolution::from_query("resolution=1920x1080").unwrap(),
+            Resolution::parse("1920x1080").unwrap(),
             Resolution {
                 width: 1920,
                 height: 1080
             }
         );
-        assert!(Resolution::from_query("resolution=1921x1080").is_err());
-        assert!(Resolution::from_query("resolution=0x1080").is_err());
-        assert!(Resolution::from_query("resolution=1920x4098").is_err());
+        assert!(Resolution::parse("1921x1080").is_err());
+        assert!(Resolution::parse("0x1080").is_err());
+        assert!(Resolution::parse("1920x4098").is_err());
     }
 }
 
