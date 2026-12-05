@@ -22,7 +22,7 @@ use wasm_direct_fs_websocket::{
 
 use crate::{
     link::Link,
-    os::windows::{DefineDosDeviceW, GetLastError},
+    os::windows::{DefineDosDeviceW, GetLastError, notify_drive_removed},
 };
 
 use self::consts::{
@@ -258,6 +258,7 @@ impl WinFsp {
             Ok(())
         } else {
             self.define(REMOVE, &self.letter)
+                .map(|()| notify_drive_removed(&self.letter))
         };
         let stopped = Self::stop(self.volume()).await;
         self.volume.close().await.and(removed).and(stopped)

@@ -38,3 +38,34 @@ unsafe extern "system" {
     /// (GetLastError).
     pub(crate) unsafe fn GetLastError() -> u32;
 }
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHChangeNotify(
+        event: i32,
+        flags: u32,
+        item: *const u16,
+        other: *const u16,
+    );
+}
+
+/// Explorer can retain the drive icon after its DOS device link is removed.
+/// The shell notification updates open Explorer windows in the same session.
+pub(crate) fn notify_drive_removed(device: &[u16]) {
+    const SHCNE_DRIVEREMOVED: i32 = 0x0000_0080;
+    const SHCNF_PATHW: u32 = 0x0005;
+    let [letter, colon, 0] = device else {
+        return;
+    };
+    let root = [*letter, *colon, u16::from(b'\\'), 0];
+    // SAFETY: PATHW takes a NUL-terminated UTF-16 root. DRIVEREMOVED
+    // takes no second item.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_DRIVEREMOVED,
+            SHCNF_PATHW,
+            root.as_ptr(),
+            core::ptr::null(),
+        );
+    }
+}
