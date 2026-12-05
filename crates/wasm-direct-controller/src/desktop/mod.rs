@@ -1006,8 +1006,10 @@ impl Desktop {
                         }
                     }
                     let arrived = select(next.as_mut(), answer.as_mut());
-                    match select(arrived, sent.as_mut()).await {
-                        Either::Left((Either::Left((Ok(frame), _)), _)) => {
+                    // Release a completed send before accepting another
+                    // frame, so a ready socket cannot fill the video queue.
+                    match select(sent.as_mut(), arrived).await {
+                        Either::Right((Either::Left((Ok(frame), _)), _)) => {
                             next.set(rx.next().fuse());
                             if frame.first() == Some(&SOUND) {
                                 if sounds.len() == SOUNDS {
@@ -1018,18 +1020,18 @@ impl Desktop {
                                 pictures.push(frame);
                             }
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
+                        Either::Right((Either::Left((Err(error), _)), _))
                             if *error.kind() == ErrorKind::ConnectionReset =>
                         {
                             break Ok(());
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
-                        | Either::Right((Err(error), _)) => break Err(error),
-                        Either::Left((Either::Right((text, _)), _)) => {
+                        Either::Right((Either::Left((Err(error), _)), _))
+                        | Either::Left((Err(error), _)) => break Err(error),
+                        Either::Right((Either::Right((text, _)), _)) => {
                             answer.set(said.next().fuse());
                             answers.push_back(text?);
                         }
-                        Either::Right((Ok(()), _)) => {}
+                        Either::Left((Ok(()), _)) => {}
                     }
                 }
             };
