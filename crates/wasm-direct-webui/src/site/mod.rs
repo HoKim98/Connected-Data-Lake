@@ -16,6 +16,16 @@ use crate::consts::{
     SEPARATOR, SHELL, TEXT, TOKEN, VIEWS,
 };
 
+/// Start the console's discovery and entry modules from the response head.
+const STARTUP_LINKS: &[(&str, &str)] = &[(
+    "link",
+    concat!(
+        "</assets/discovery.js>; rel=modulepreload; fetchpriority=high, ",
+        "</assets/requests.js>; rel=modulepreload; fetchpriority=high, ",
+        "</assets/app.js>; rel=modulepreload; fetchpriority=high",
+    ),
+)];
+
 // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면 그
 // 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
 /// The direct invitation of an account in the JSON form of the token of its
@@ -93,9 +103,11 @@ impl Site {
             }
             path => String::from(path),
         };
-        if path.starts_with("/assets/")
-            || (!self.views.is_empty() && path == self.index)
-        {
+        if !self.views.is_empty() && path == self.index {
+            self.directory
+                .send_asset_with_headers(handle, &path, STARTUP_LINKS)
+                .await
+        } else if path.starts_with("/assets/") {
             self.directory.send_asset(handle, &path).await
         } else {
             self.directory.send(handle, &path).await
@@ -148,7 +160,7 @@ mod cases {
         HttpServer, StaticHttpRouter,
     };
 
-    use super::Site;
+    use super::{STARTUP_LINKS, Site};
     use crate::consts::{SCRIPT, TOKEN};
 
     /// The request paths of the case: the page of the console, a file, an
@@ -181,6 +193,7 @@ mod cases {
         kind: String,
         vary: String,
         encoding: String,
+        link: String,
         body: Vec<u8>,
     }
 
@@ -231,6 +244,9 @@ mod cases {
                     ),
                     encoding: String::from(
                         headers.get_str("content-encoding").unwrap_or_default(),
+                    ),
+                    link: String::from(
+                        headers.get_str("link").unwrap_or_default(),
                     ),
                     body: response.body().await?,
                 });
@@ -284,6 +300,11 @@ mod cases {
                     assert_eq!(asset.status, 200);
                     assert_eq!(asset.kind, kind);
                     assert_eq!(asset.vary, "accept-encoding");
+                    if path == DOCUMENT_ASSET {
+                        assert_eq!(asset.link, STARTUP_LINKS[0].1);
+                    } else {
+                        assert!(asset.link.is_empty());
+                    }
                 }
                 let compressed = &pair[0];
                 let original = &pair[1];

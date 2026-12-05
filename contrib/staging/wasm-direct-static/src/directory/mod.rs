@@ -55,7 +55,7 @@ impl Directory {
         handle: HttpHandle,
         path: &str,
     ) -> Result<HttpResponse> {
-        self.send_file(handle, path, false).await
+        self.send_file(handle, path, false, &[]).await
     }
 
     /// Negotiates deflate for bounded HTML, JavaScript and CSS assets.
@@ -64,7 +64,17 @@ impl Directory {
         handle: HttpHandle,
         path: &str,
     ) -> Result<HttpResponse> {
-        self.send_file(handle, path, true).await
+        self.send_asset_with_headers(handle, path, &[]).await
+    }
+
+    /// Adds headers to a successful asset response before sending its body.
+    pub async fn send_asset_with_headers(
+        &self,
+        handle: HttpHandle,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<HttpResponse> {
+        self.send_file(handle, path, true, headers).await
     }
 
     async fn send_file(
@@ -72,6 +82,7 @@ impl Directory {
         handle: HttpHandle,
         path: &str,
         asset: bool,
+        headers: &[(&str, &str)],
     ) -> Result<HttpResponse> {
         let inside = !path.contains(NUL)
             && path
@@ -105,6 +116,9 @@ impl Directory {
             {
                 let mut response = handle.ok().await?;
                 response.append_header(CONTENT_TYPE, &kind);
+                for (name, value) in headers {
+                    response.append_header(name, value);
+                }
                 if vary {
                     response.append_header(VARY, ACCEPT_ENCODING);
                 }
@@ -125,6 +139,9 @@ impl Directory {
                     Some(Ok(mut bytes)) => {
                         let mut response = handle.ok().await?;
                         response.append_header(CONTENT_TYPE, &kind);
+                        for (name, value) in headers {
+                            response.append_header(name, value);
+                        }
                         if vary {
                             response.append_header(VARY, ACCEPT_ENCODING);
                         }
