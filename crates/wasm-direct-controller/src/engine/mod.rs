@@ -498,6 +498,12 @@ async fn controller(
                                     .await
                                 {
                                     Ok(mut peers) => {
+                                        if let Some(identity) = &identity {
+                                            identity
+                                                .clone()
+                                                .register(&mut peers, &switches)
+                                                .await?;
+                                        }
                                         cfg_select! {
                                             feature = "desktop" => {
                                                 if let Some(desktop) = &desktop
