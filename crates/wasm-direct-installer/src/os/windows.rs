@@ -304,8 +304,13 @@ pub(crate) struct AddPackageOptions {
     /// Ends the running processes of the package the deployment updates.
     pub(crate) set_force_target_shutdown:
         unsafe extern "system" fn(*mut c_void, bool) -> i32,
-    /// ForceUpdateFromAnyVersion through AllowUnsigned.
-    _options: [usize; 11],
+    /// Gets ForceUpdateFromAnyVersion.
+    _force_update_from_any_version: usize,
+    /// Allows explicit installation of an older package version.
+    pub(crate) set_force_update_from_any_version:
+        unsafe extern "system" fn(*mut c_void, bool) -> i32,
+    /// InstallAllResources through AllowUnsigned.
+    _options: [usize; 9],
     /// Allows a package without a signature.
     pub(crate) set_allow_unsigned:
         unsafe extern "system" fn(*mut c_void, bool) -> i32,

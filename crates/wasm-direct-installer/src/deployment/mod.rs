@@ -298,6 +298,10 @@ impl Deployment {
         // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
         // 컨트롤러가 설치되어야 한다."
         *step = STEP_DEPLOY;
+        let options: &AddPackageOptions = unsafe { table(self.options) };
+        answer(unsafe {
+            (options.set_force_update_from_any_version)(self.options, true)
+        })?;
         let added = match package.write(&path).await {
             Ok(_) => self.deploy(&path, &row.sha256, user).await,
             Err(error) => Err(error),
