@@ -2,15 +2,16 @@
 
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     format,
+    rc::Rc,
     string::String,
     vec::Vec,
 };
 use core::{
     cell::Cell,
     future::Future,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -24,6 +25,7 @@ use wasm_direct_core::{
     pipe::{TypedRx, TypedTx},
     result::Result,
 };
+use wasm_direct_raft::Placement;
 use wasm_direct_shard::Discovery;
 use wasm_direct_shard::{Client, Service};
 
@@ -113,6 +115,7 @@ enum Command {
     Reuse(SocketAddr, OwnedFd),
     Receive(OwnedFd),
     Listed {
+        discovery: Discovery,
         token: String,
         sockets: Vec<OwnedFd>,
         keys: Result<Vec<String>>,
@@ -280,7 +283,8 @@ pub async fn run(config: Config) -> Result<()> {
     );
     let placement = Discovery::new(config.shard);
     let (client, owner) =
-        Service::open(config.raft, Registry::default(), placement).await?;
+        Service::open(config.raft, Registry::default(), placement.clone())
+            .await?;
     let queue = builtins::pipe::pipe2(consts::COMMANDS).await?;
     let local_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
     let peer_stop = builtins::pipe::pipe2(consts::REPLIES).await?;
@@ -349,6 +353,7 @@ pub async fn run(config: Config) -> Result<()> {
             queue.rx.detach(),
             commands,
             client,
+            placement,
             endpoint,
             config.request_milliseconds,
             config.request_bytes,
@@ -386,6 +391,7 @@ async fn serve(
     requests: TypedRx<Command, RawFd>,
     queue: TypedTx<Command, RawFd>,
     client: Client,
+    mut discovery: Discovery,
     endpoint: SocketAddr,
     request_milliseconds: u64,
     request_bytes: u64,
@@ -588,21 +594,29 @@ async fn serve(
                     workers.push(Box::pin(listed(
                         client,
                         queue,
+                        discovery.clone(),
                         token,
                         Vec::from([socket]),
                     )));
                 }
             }
             Command::Listed {
+                discovery: refreshed,
                 token,
                 sockets,
                 keys,
             } => {
+                discovery = refreshed;
                 let waiting = listings.remove(&token).unwrap_or_default();
                 if !waiting.is_empty() {
                     listings.insert(token.clone(), Vec::new());
-                    workers
-                        .push(Box::pin(listed(client, queue, token, waiting)));
+                    workers.push(Box::pin(listed(
+                        client,
+                        queue,
+                        discovery.clone(),
+                        token,
+                        waiting,
+                    )));
                 }
                 for socket in sockets {
                     let keys = keys.as_ref().ok().cloned();
@@ -1029,12 +1043,14 @@ async fn resolve(
 async fn listed(
     client: Client,
     queue: TypedTx<Command, RawFd>,
+    mut discovery: Discovery,
     token: String,
     sockets: Vec<OwnedFd>,
 ) {
-    let keys = list(client, queue, &token).await;
+    let keys = list(client, queue, &token, &mut discovery).await;
     let _ = queue
         .send(Command::Listed {
+            discovery,
             token,
             sockets,
             keys,
@@ -1047,19 +1063,33 @@ async fn list(
     client: Client,
     queue: TypedTx<Command, RawFd>,
     token: &str,
+    discovery: &mut Discovery,
 ) -> Result<Vec<String>> {
     // 교시: "KV 와 Relay 가 항상 20 쓰레드 동시 부하 요청에서도 5ms 내에
     // 반응할 수 있도록 실시간성을 보장해라."
     // Independent keys share the existing owner queue. Each still reads its
     // committed generation and asks that generation's actual socket owner.
+    let entries = registry::list(client, token).await?;
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let owners: Rc<BTreeSet<IpAddr>> = Rc::new(
+        discovery
+            .members()
+            .await?
+            .into_iter()
+            .map(|member| member.endpoint.ip())
+            .collect(),
+    );
     let mut pending = Pending::new();
-    for (key, generations) in registry::list(client, token).await? {
+    for (key, generations) in entries {
         pending.push(Box::pin(list_entry(
             client,
             queue,
             token.into(),
             key,
             generations,
+            owners.clone(),
         )));
     }
     let mut keys = Vec::new();
@@ -1082,6 +1112,7 @@ async fn list_entry(
     token: String,
     key: String,
     generations: Vec<Record>,
+    owners: Rc<BTreeSet<IpAddr>>,
 ) -> Result<Option<String>> {
     // 교시: "WS 세션이 하나라도 살아있고", "20 쓰레드에서 60초간 무한한
     // 동시 부하 요청에서도 90% 가 10ms 내에, 99% 가 20ms 내에, 최악의
@@ -1092,7 +1123,7 @@ async fn list_entry(
     let listed = generations.last();
     let alive = async {
         match listed {
-            Some(record) => {
+            Some(record) if owners.contains(&record.endpoint.ip()) => {
                 alive_command(
                     queue,
                     record.endpoint,
@@ -1104,7 +1135,7 @@ async fn list_entry(
                 )
                 .await
             }
-            None => Ok(false),
+            _ => Ok(false),
         }
     };
     // 교시: "Relay 는 항상 20 쓰레드에서 60초간 무한한 동시 부하 요청에서도
@@ -1118,6 +1149,11 @@ async fn list_entry(
     }
     let current = registry::get(client, &token, &key).await?;
     let live = match &current {
+        // Discovery can lag a newly registered Pod. Omit an undiscovered
+        // owner for this listing and preserve its committed generation.
+        Some(record) if !owners.contains(&record.endpoint.ip()) => {
+            return Ok(None);
+        }
         Some(record)
             if listed.is_some_and(|listed| {
                 listed.generation == record.generation
