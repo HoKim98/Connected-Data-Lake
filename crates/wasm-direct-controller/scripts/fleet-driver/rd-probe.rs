@@ -50,9 +50,13 @@ fn now() -> u64 {
     time.seconds as u64 * 1_000_000_000 + time.nanos as u64
 }
 
-fn send(mut bytes: &[u8]) {
+fn send(bytes: &[u8]) {
+    write_all(1, bytes);
+}
+
+fn write_all(fd: c_int, mut bytes: &[u8]) {
     while !bytes.is_empty() {
-        let count = unsafe { write(1, bytes.as_ptr(), bytes.len()) };
+        let count = unsafe { write(fd, bytes.as_ptr(), bytes.len()) };
         if count <= 0 {
             fail(c"write");
         }
@@ -104,7 +108,11 @@ impl Reader {
         Some(byte)
     }
 
-    fn frame(&mut self, deadline: u64) -> Option<(u8, bool, [u8; 125], usize)> {
+    fn frame(
+        &mut self,
+        deadline: u64,
+        decode: bool,
+    ) -> Option<(u8, bool, [u8; 125], usize)> {
         let head = self.take(deadline)?;
         let length = self.take(deadline)?;
         if head & 0x70 != 0 || length & 0x80 != 0 {
@@ -126,16 +134,81 @@ impl Reader {
         for byte in prefix.iter_mut().take(size) {
             *byte = self.take(deadline)?;
         }
+        let avc = decode && head & 15 == 2 && size > 7 && prefix[..2] == [1, 2];
+        if avc {
+            if head & 128 == 0 {
+                fail(c"input measurement requires complete AVC frames");
+            }
+            write_all(5, &prefix[7..size.min(prefix.len())]);
+        }
         let mut remaining = size.saturating_sub(prefix.len());
         while remaining > 0 {
             if !self.fill(deadline) {
                 return None;
             }
             let count = remaining.min(self.end - self.start);
+            if avc {
+                write_all(5, &self.bytes[self.start..self.start + count]);
+            }
             self.start += count;
             remaining -= count;
         }
         Some((head & 15, head & 128 != 0, prefix, size))
+    }
+}
+
+// FFmpeg writes the two cropped grayscale rows containing the X11 pattern's
+// eight-bit input counter. Both event times use the viewer's monotonic clock.
+struct InputProbe {
+    pixels: [u8; 1216],
+    filled: usize,
+    counter: u8,
+    samples: [u64; 20],
+    count: usize,
+    sent: Option<u64>,
+    next: u64,
+}
+
+impl InputProbe {
+    fn observe(&mut self) {
+        let mut fd = PollFd {
+            fd: 6,
+            events: 1,
+            revents: 0,
+        };
+        while unsafe { poll(&mut fd, 1, 0) } == 1 {
+            let target = &mut self.pixels[self.filled..];
+            let read = unsafe { read(6, target.as_mut_ptr(), target.len()) };
+            if read <= 0 {
+                fail(c"decoder stopped");
+            }
+            self.filled += read as usize;
+            if self.filled != self.pixels.len() {
+                continue;
+            }
+            self.filled = 0;
+            let counter = (0..8).fold(0, |value, bit| {
+                value | (u8::from(self.pixels[24 + 76 * bit] > 128) << bit)
+            });
+            let time = now();
+            if let Some(sent) = self.sent {
+                if counter == self.counter.wrapping_add(1) {
+                    self.samples[self.count] = time - sent;
+                    self.count += 1;
+                    self.sent = None;
+                    self.next = time + 100_000_000;
+                }
+            }
+            self.counter = counter;
+            if self.count == self.samples.len() {
+                break;
+            }
+            if self.sent.is_none() && time >= self.next {
+                self.sent = Some(now());
+                record(2, &[2, 30, 1]);
+                record(2, &[2, 30, 0]);
+            }
+        }
     }
 }
 
@@ -154,10 +227,14 @@ fn record(opcode: u8, payload: &[u8]) {
 
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
-    if argc != 2 && argc != 4 {
-        fail(c"usage: rd-probe request-path [x y]");
+    if !(2..=4).contains(&argc) {
+        fail(c"usage: rd-probe request-path [x y | --input]");
     }
     let arg = |index| unsafe { CStr::from_ptr(*argv.add(index)) };
+    let decode = argc == 3 && arg(2) == c"--input";
+    if argc == 3 && !decode {
+        fail(c"unrecognized input measurement option");
+    }
     let coordinate = |index| {
         arg(index)
             .to_str()
@@ -207,7 +284,24 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     let mut sequence = None;
     let mut previous_sequence: Option<u32> = None;
     let mut keyframe = false;
-    while let Some((opcode, final_frame, data, size)) = reader.frame(deadline) {
+    let mut input = decode.then(|| InputProbe {
+        pixels: [0; 1216],
+        filled: 0,
+        counter: 0,
+        samples: [0; 20],
+        count: 0,
+        sent: None,
+        next: now() + 1_000_000_000,
+    });
+    while let Some((opcode, final_frame, data, size)) =
+        reader.frame(deadline, decode)
+    {
+        if let Some(input) = &mut input {
+            input.observe();
+            if input.count == input.samples.len() {
+                break;
+            }
+        }
         match opcode {
             1 => video = false,
             2 => {
@@ -274,6 +368,16 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         fail(c"insufficient video frames");
     }
     record(8, &[]);
+    if let Some(mut input) = input {
+        if input.count != input.samples.len() {
+            fail(c"insufficient decoded input responses");
+        }
+        input.samples.sort_unstable();
+        let p50_ms = (input.samples[9] + input.samples[10]) as f64 / 2e6;
+        unsafe {
+            dprintf(3, c"%zu\t%.3f\n".as_ptr(), input.count, p50_ms);
+        }
+    }
     if argc == 2 {
         // Count the whole observation window and include any stall that
         // persisted through its end.

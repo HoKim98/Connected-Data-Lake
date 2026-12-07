@@ -357,6 +357,36 @@ POWERSHELL
 }
 
 gate_failed=0
+measure_x11_input() {
+  local source=$1 target=$2 path=$3 decoder pid video_in pixels_out stats count median
+  if decoder=$(command -v ffmpeg); then
+    coproc RD_DECODER {
+      exec "$decoder" -nostdin -hide_banner -loglevel error -fflags nobuffer \
+        -probesize 32 -analyzeduration 0 -f h264 -flags low_delay -threads 1 \
+        -i pipe:0 -vf 'crop=608:2:1192:56,format=gray' -an -threads 1 \
+        -c:v rawvideo -flush_packets 1 -f rawvideo pipe:1
+    } 2>"$scratch/input-decoder.log"
+    pid=$RD_DECODER_PID
+    exec {video_in}>&"${RD_DECODER[1]}" {pixels_out}<&"${RD_DECODER[0]}"
+    stats=$(probe "$source" "$path?fps=60" --input 5>&"$video_in" 6<&"$pixels_out") || stats=
+    exec {video_in}>&- {pixels_out}<&-
+    kill "$pid" 2>/dev/null || :
+    wait "$pid" 2>/dev/null || :
+  else
+    stats=
+  fi
+  IFS=$'\t' read -r count median <<<"$stats"
+  if [[ $count == 20 && $median =~ ^[0-9]+\.[0-9]+$ ]]; then
+    printf '%s\t%s\t%s\t60\t-\t%s\t-\t-\t-\t-\t-\t%s\tinput-p50-ms\n' \
+      "$revision" "$source" "$target" "$count" "$median" >>"$output"
+    awk -v value="$median" 'BEGIN {exit !(value < 50)}' || gate_failed=1
+  else
+    printf '%s\t%s\t%s\t60\t-\t-\t-\t-\t-\t-\t-\t-\tinput-unavailable\n' \
+      "$revision" "$source" "$target" >>"$output"
+    gate_failed=1
+  fi
+}
+
 measure() {
   local source=$1 target=$2 id=$3 config=$4
   local monitor ox oy width height capture_w capture_h max_fps fps effective stats frames low average status point px py x y expected_x expected_y actual_x actual_y cursor error
@@ -390,6 +420,9 @@ measure() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
       "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
+  if [[ $target == ubuntu ]]; then
+    measure_x11_input "$source" "$target" "$path"
+  fi
   # Measure pointer placement after closing the animation on either platform.
   stop_pattern "$target"
   for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do
