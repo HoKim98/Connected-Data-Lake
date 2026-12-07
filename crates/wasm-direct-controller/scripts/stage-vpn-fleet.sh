@@ -58,6 +58,16 @@ for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
 switched=1
+if [[ -n ${VPN_GATE_BISECT_REVISION:-} ]]; then
+  measure="$root/crates/wasm-direct-controller/scripts/bisect-vpn-fleet.sh"
+  if [[ ${VPN_GATE_BISECT_SAMPLE_BASELINE:-0} == 1 ]]; then
+    bash "$out/switch-fleet" 621 baseline >"$out/switch-621-baseline.tsv"
+    bash "$measure" --measure "$VPN_GATE_BISECT_BASELINE" "$out" 621 baseline "$VPN_GATE_BISECT_OUTPUT"
+  fi
+  bash "$out/switch-fleet" "$candidate" bisect >"$out/switch-$candidate-bisect.tsv"
+  bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" bisect "$VPN_GATE_BISECT_OUTPUT"
+  exit
+fi
 for round in 1 2 3; do
   for version in 621 "$candidate"; do
     bash "$out/switch-fleet" "$version" "$round" >"$out/switch-$version-$round.tsv"

@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+measure() {
+  local revision=$1 dir=$2 version=$3 phase=$4 output=$5
+  local file name http seconds body peers sum=0 count=0 failed=0
+  local -a results
+  sleep 180
+  bash "$dir/probe" "$dir" "$version" "$phase" >"$dir/probe.tsv"
+  results=("$dir/$version-$phase-"*.vpn.result)
+  [[ ${#results[@]} == 6 && -f ${results[0]} ]]
+  for file in "${results[@]}"; do
+    name=${file##*/}
+    name=${name#"$version-$phase-"}
+    name=${name%.vpn.result}
+    IFS=$'\t' read -r http seconds <"$file"
+    body=${file%.result}.json
+    if [[ $http == 200 ]] && peers=$(jq -er '
+      .peers | if type == "array" or type == "object" then
+        [.[] | if (.connected | type) == "boolean" then
+          select(.connected)
+        else error("invalid peer state") end] | length
+      else error("invalid peer list") end' "$body"); then
+      sum=$((sum + peers))
+      count=$((count + 1))
+    else
+      peers=NA
+      failed=1
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\n' "$revision" "$name" "$http" "$seconds" "$peers" >>"$output"
+  done
+  [[ $failed == 0 && $count == 6 ]]
+  printf '%s\tTOTAL\t-\t-\t%s\n' "$revision" "$sum" >>"$output"
+}
+
+if [[ ${1:-} == --measure ]]; then
+  shift
+  measure "$@"
+  exit
+fi
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+fleet=crates/wasm-direct-controller/scripts
+controller=crates/wasm-direct-controller
+upper=$(git rev-parse --verify "${1:?Pass the candidate commit}^{commit}")
+baseline=$(git rev-parse --verify "${VPN_621_COMMIT:?Set the verified 621 source commit}^{commit}")
+seed=${VPN_FLEET_SEED:?Set the prepared fleet driver directory}
+remote_seed=${VPN_FLEET_REMOTE_SEED:?Set the prepared remote fleet build directory}
+source_base=${VPN_FLEET_SOURCE_BASE:?Set the prepared remote source revision}
+range_base=$(git merge-base "$baseline" "$upper")
+if [[ $range_base != "$baseline" ]]; then
+  range_base=$(git rev-list --first-parent --max-count=1 \
+    --before="$(git show -s --format=%cI "$baseline")" "$upper" "^$range_base")
+  [[ -n $range_base ]]
+  printf '621 source %s is on a release branch; testing after %s on the candidate branch\n' \
+    "$baseline" "$range_base"
+fi
+[[ $baseline != "$upper" ]]
+exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
+flock -n 9
+scratch=$(mktemp -d "$root/.vpn-bisect.XXXXXX")
+output=$scratch/bisect.tsv
+memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+destination=memory/live/conductor/files/20261207-conductor-vpn-paths/bisect.tsv
+if [[ ${VPN_FLEET_MEASURE_ONLY:-0} == 1 ]]; then
+  destination=${destination%/*}/637-peers.tsv
+fi
+host=datax-u2-1-b
+remote_work=
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n $remote_work ]]; then
+    ssh -o BatchMode=yes "$host" "rm -rf -- '$remote_work'" || status=1
+  fi
+  if curl -fsS --max-time 30 -X PUT -H 'X-Player: conductor' \
+      --data-binary @"$output" "$memory/api/v2/$destination" >/dev/null &&
+    [[ $(curl -fsS --max-time 30 "$memory/raw/$destination" | sha256sum) == "$(sha256sum <"$output")" ]]; then
+    rm -rf -- "$scratch"
+  else
+    printf 'Evidence archive failed: %s\n' "$output" >&2
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf 'commit\tdevice\thttp\tseconds\tconnected\n' >"$output"
+
+
+trial() {
+  local revision=$1 version=$2 dir=$scratch/$1 build_status
+  build_status=0
+  bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" || build_status=$?
+  remote_work=$(head -n 1 "$scratch/build.log")
+  [[ $remote_work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]] || {
+    remote_work=
+    return 1
+  }
+  if (( build_status )); then
+    tail -n 20 "$scratch/build.log" >&2
+    return "$build_status"
+  fi
+  bash "$fleet/package-vpn-fleet.sh" "$seed" "$remote_work" "$version" "$dir-packages" >"$scratch/package.log"
+  VPN_GATE_BISECT_BASELINE="$baseline" VPN_GATE_BISECT_SAMPLE_BASELINE="${sample_baseline:-0}" \
+    VPN_GATE_BISECT_REVISION="$revision" VPN_GATE_BISECT_OUTPUT="$output" \
+    bash "$fleet/stage-vpn-fleet.sh" "$seed" "$remote_work" "$version" "$dir" >"$scratch/stage.log"
+  ssh -o BatchMode=yes "$host" "rm -rf -- '$remote_work'"
+  remote_work=
+}
+
+if [[ ${VPN_FLEET_MEASURE_ONLY:-0} == 1 ]]; then
+  trial "$upper" 637
+  exit
+fi
+
+release=638
+sample_baseline=1
+trial "$upper" "$release"
+sample_baseline=0
+threshold=$(awk -F '\t' -v rev="$baseline" '$1==rev && $2=="TOTAL"{print $5}' "$output")
+total=$(awk -F '\t' -v rev="$upper" '$1==rev && $2=="TOTAL"{print $5}' "$output")
+[[ $threshold =~ ^[0-9]+$ && $total =~ ^[0-9]+$ && $total -lt $threshold ]]
+good=$range_base
+bad=$upper
+while :; do
+  # rev-list supplies the same midpoint weighting as git bisect without
+  # checking out revisions or changing the caller's Git bisect state.
+  revision=$(git rev-list --bisect "$bad" "^$good" -- "$controller/src" "$controller/Cargo.toml")
+  [[ -n $revision ]]
+  if [[ $revision == "$bad" ]]; then
+    printf '%s\tFIRST_BAD\t-\t-\t-\n' "$bad" >>"$output"
+    break
+  fi
+  release=$((release + 1))
+  trial "$revision" "$release"
+  total=$(awk -F '\t' -v rev="$revision" '$1==rev && $2=="TOTAL"{print $5}' "$output")
+  [[ $total =~ ^[0-9]+$ ]]
+  if (( total < threshold )); then bad=$revision; else good=$revision; fi
+done
