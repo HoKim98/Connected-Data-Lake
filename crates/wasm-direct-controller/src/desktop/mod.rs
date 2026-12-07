@@ -1124,8 +1124,11 @@ impl Desktop {
                         }
                     }
                     let arrived = select(next.as_mut(), answer.as_mut());
-                    match select(arrived, sent.as_mut()).await {
-                        Either::Left((Either::Left((Ok(frame), _)), _)) => {
+                    // A readable frame pipe must not defer completion of an
+                    // already finished send and cause the next frame to be
+                    // replaced unnecessarily.
+                    match select(sent.as_mut(), arrived).await {
+                        Either::Right((Either::Left((Ok(frame), _)), _)) => {
                             next.set(rx.next().fuse());
                             if frame.first() == Some(&SOUND) {
                                 if sounds.len() == SOUNDS {
@@ -1136,18 +1139,18 @@ impl Desktop {
                                 newest = Some(frame);
                             }
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
+                        Either::Right((Either::Left((Err(error), _)), _))
                             if *error.kind() == ErrorKind::ConnectionReset =>
                         {
                             break Ok(());
                         }
-                        Either::Left((Either::Left((Err(error), _)), _))
-                        | Either::Right((Err(error), _)) => break Err(error),
-                        Either::Left((Either::Right((text, _)), _)) => {
+                        Either::Right((Either::Left((Err(error), _)), _))
+                        | Either::Left((Err(error), _)) => break Err(error),
+                        Either::Right((Either::Right((text, _)), _)) => {
                             answer.set(said.next().fuse());
                             answers.push_back(text?);
                         }
-                        Either::Right((Ok(()), _)) => {}
+                        Either::Left((Ok(()), _)) => {}
                     }
                 }
             };

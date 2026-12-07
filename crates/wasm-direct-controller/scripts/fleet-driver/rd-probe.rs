@@ -204,12 +204,19 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     let mut frames = 0;
     let mut previous = 0;
     let mut video = false;
+    let mut sequence = None;
+    let mut previous_sequence: Option<u32> = None;
+    let mut keyframe = false;
     while let Some((opcode, final_frame, data, size)) = reader.frame(deadline) {
         match opcode {
             1 => video = false,
             2 => {
                 video = (size > 7 && data[0] == 1)
-                    || (size > 2 && data[..2] == [255, 216])
+                    || (size > 2 && data[..2] == [255, 216]);
+                sequence = (size > 7 && data[0] == 1).then(|| {
+                    u32::from_le_bytes([data[3], data[4], data[5], data[6]])
+                });
+                keyframe = sequence.is_some() && data[2] != 0;
             }
             0 => {}
             8 => fail(c"controller closed the stream early"),
@@ -241,8 +248,26 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
                 fail(c"too many video frames");
             }
             intervals[frames - 1] = time - previous;
+            if argc == 2 {
+                let skipped = sequence
+                    .zip(previous_sequence)
+                    .map_or(0, |(next, last)| {
+                        next.wrapping_sub(last).saturating_sub(1)
+                    });
+                unsafe {
+                    dprintf(
+                        3,
+                        c"gap\t%zu\t%llu\t%u\t%u\n".as_ptr(),
+                        frames,
+                        time - previous,
+                        u32::from(keyframe),
+                        skipped,
+                    );
+                }
+            }
         }
         previous = time;
+        previous_sequence = sequence;
         frames += 1;
     }
     if frames < 2 && (argc == 2 || frames == 0) {
