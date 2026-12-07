@@ -379,15 +379,15 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     if(!vpnPairs.has(key))vpnPairs.set(key,{from,to,reports:new Map()});
     vpnPairs.get(key).reports.set(resource.controller,peer);
   }
-  // A recent authenticated UDP observation from each endpoint establishes
-  // a mutual direct link. Relay control traffic alone says nothing about it.
+  // Direct links require observations from both peers. Via already reports
+  // an authenticated round trip through the selected hop.
   const hostLinks = new Map();
   for(const {from,to,reports} of vpnPairs.values()) {
     const transports=[...reports.values()].map(({transport})=>
       Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:transport);
     const [first,second]=transports;
     if(!transports.some(state=>Object.hasOwn(vpnLinkLabels,state)))continue;
-    const state=first===second?first:"down";
+    const state=transports.includes("via")?"via":first===second?first:"down";
     const key=JSON.stringify([from,to]);
     const previous=hostLinks.get(key);
     if(!previous || previous.state==="down")hostLinks.set(key,{from,to,state});

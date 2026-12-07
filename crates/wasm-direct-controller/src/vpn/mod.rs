@@ -60,6 +60,11 @@ use self::consts::{
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
 
+const FORWARD: u8 = 2;
+const FORWARDED_PACKET: u8 = 3;
+const VIA_PROBE: u8 = 4;
+const VIA_REPLY: u8 = 5;
+
 #[cfg(windows)]
 #[path = "os/windows.rs"]
 mod windows_socket;
@@ -110,6 +115,9 @@ struct Peer {
 struct Pair {
     endpoint: Option<SocketAddrV4>,
     last_seen: Option<i64>,
+    lan: Option<(SocketAddrV4, i64)>,
+    via_seen: Option<(Ipv4Addr, i64)>,
+    via_probe: Option<i64>,
     endpoints: Vec<SocketAddrV4>,
     highest: u64,
     key: LessSafeKey,
@@ -133,6 +141,8 @@ struct Handed {
     endpoint: Option<SocketAddrV4>,
     #[serde(default)]
     last_seen: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lan: Option<(SocketAddrV4, i64)>,
     endpoints: Vec<SocketAddrV4>,
     highest: u64,
     preshared: bool,
@@ -196,6 +206,25 @@ pub struct Handover {
 }
 
 impl Pair {
+    fn fresh(now: Option<i64>, seen: i64) -> bool {
+        now.is_some_and(|now| {
+            (0..=HEARTBEAT_TIMEOUT).contains(&now.saturating_sub(seen))
+        })
+    }
+
+    fn lan_endpoint(&self, now: Option<i64>) -> Option<SocketAddrV4> {
+        let (endpoint, seen) = self.lan?;
+        Self::fresh(now, seen).then_some(endpoint)
+    }
+
+    fn live_endpoint(&self, now: Option<i64>) -> Option<SocketAddrV4> {
+        self.lan_endpoint(now).or_else(|| {
+            self.last_seen
+                .filter(|&seen| Self::fresh(now, seen))
+                .and(self.endpoint)
+        })
+    }
+
     /// An X25519 key of this machine for one pair, made from the random
     /// source of ring as the key share of wasm-direct-tls `Hello::new`
     /// makes it, beside its public key.
@@ -254,6 +283,7 @@ impl Pair {
             address,
             endpoint: self.endpoint,
             last_seen: self.last_seen,
+            lan: self.lan,
             endpoints: self.endpoints.clone(),
             highest: self.highest,
             preshared: self.preshared,
@@ -271,6 +301,7 @@ impl Pair {
         pair.endpoint = handed.endpoint;
         // Older handovers can restore a route without a received heartbeat.
         pair.last_seen = handed.last_seen;
+        pair.lan = handed.lan;
         pair.highest = handed.highest;
         pair.sent = handed.sent;
         pair.window = handed.window;
@@ -290,6 +321,9 @@ impl Pair {
         Ok(Self {
             endpoint: None,
             last_seen: None,
+            lan: None,
+            via_seen: None,
+            via_probe: None,
             endpoints,
             highest: u64::MIN,
             key: LessSafeKey::new(key),
@@ -426,12 +460,16 @@ struct Link {
     endpoint: Option<SocketAddrV4>,
     preshared_key: bool,
     transport: LinkTransport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    via: Option<Ipv4Addr>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LinkTransport {
+    L3Direct,
     VpnDirect,
+    Via,
     Down,
 }
 
@@ -674,10 +712,13 @@ impl Vpn {
                 accounts,
                 address,
                 endpoint,
-                handed: handover.map(|handover| handover.pairs).unwrap_or_default(),
+                handed: handover
+                    .map(|handover| handover.pairs)
+                    .unwrap_or_default(),
                 held,
                 log,
                 options: options.unwrap_or(VpnOptions {
+                    via: BTreeMap::new(),
                     keepalive: KEEPALIVE,
                     mtu: MTU,
                     preshared: Vec::new(),
@@ -1053,7 +1094,8 @@ impl Vpn {
                 if handed {
                     let rx = &queue.rx;
                     while !matches!(rx.next().await, Ok(Message::Stop) | Err(_))
-                    {}
+                    {
+                    }
                 }
                 (closed, None)
             }
@@ -1124,6 +1166,7 @@ impl Vpn {
     ) -> Result<Option<Handing3>> {
         let trust = &self.trust;
         let mut options = self.options.clone();
+        let mut subnets = Self::subnets().await.unwrap_or_default();
         if let Err(error) = self.tun.mtu(options.mtu).await {
             let mtu = options.mtu;
             let line =
@@ -1137,7 +1180,10 @@ impl Vpn {
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let mut known = BTreeSet::new();
         for handed in self.handed.iter().cloned() {
-            let (address, pair) = Pair::take(handed)?;
+            let (address, mut pair) = Pair::take(handed)?;
+            pair.lan = pair.lan.filter(|(endpoint, _)| {
+                Self::on_link(&subnets, *endpoint.ip())
+            });
             peers.insert(address, pair);
             known.insert(address);
         }
@@ -1159,7 +1205,8 @@ impl Vpn {
         for packet in &self.held {
             let mut packet = packet.clone();
             Self::clamp(&mut packet, options.mtu);
-            let wanted = self.leave(&mut peers, &packet, &mut sealed);
+            let wanted =
+                self.leave(&mut peers, &options, &packet, &mut sealed).await;
             if let Some(destination) = wanted
                 && let Some(user) = &account
                 && asked.is_terminated()
@@ -1210,7 +1257,9 @@ impl Vpn {
                 Event::Packet(packet) => {
                     let mut packet = packet?;
                     Self::clamp(&mut packet, options.mtu);
-                    let wanted = self.leave(&mut peers, &packet, &mut sealed);
+                    let wanted = self
+                        .leave(&mut peers, &options, &packet, &mut sealed)
+                        .await;
                     if let Some(destination) = wanted
                         && let Some(user) = &account
                         && asked.is_terminated()
@@ -1232,7 +1281,14 @@ impl Vpn {
                 Event::Datagram(datagram) => {
                     let (mut datagram, from) = datagram?;
                     let taken = self
-                        .take(&mut peers, &mut datagram, from, &mut sealed)
+                        .take(
+                            &mut peers,
+                            &options,
+                            &subnets,
+                            &mut datagram,
+                            from,
+                            &mut sealed,
+                        )
                         .await?;
                     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우,
                     // 반드시 홀펀칭해 고성능 VPN 을 뚫어 사용하라고 했다."
@@ -1316,6 +1372,14 @@ impl Vpn {
                                                 == wanted.contains(address)
                                         });
                                         let seconds = chosen.keepalive;
+                                        for (address, pair) in &mut peers {
+                                            if options.via.get(address)
+                                                != chosen.via.get(address)
+                                            {
+                                                pair.via_seen = None;
+                                                pair.via_probe = None;
+                                            }
+                                        }
                                         options = chosen;
                                         seconds
                                     })
@@ -1331,6 +1395,14 @@ impl Vpn {
                                 Ok(seconds) => keepalive
                                     .set(Self::keepalive(seconds).fuse()),
                                 Err(_) => {}
+                            }
+                            if changed && chosen.is_ok() {
+                                self.probe_via(
+                                    &mut peers,
+                                    &options,
+                                    &mut sealed,
+                                )
+                                .await;
                             }
                             let state = match chosen {
                                 Ok(_) => {
@@ -1394,9 +1466,11 @@ impl Vpn {
                                             );
                                             self.leave(
                                                 &mut peers,
+                                                &options,
                                                 &packet,
                                                 &mut sealed,
-                                            );
+                                            )
+                                            .await;
                                             takes
                                         }
                                         Some(Err(_)) => takes,
@@ -1428,7 +1502,13 @@ impl Vpn {
                                     | Either::Right(_) => return Ok(None),
                                 };
                                 Self::clamp(&mut packet, options.mtu);
-                                self.leave(&mut peers, &packet, &mut sealed);
+                                self.leave(
+                                    &mut peers,
+                                    &options,
+                                    &packet,
+                                    &mut sealed,
+                                )
+                                .await;
                                 read.set(Self::read(&self.tun, packet));
                             }
                         }
@@ -1463,6 +1543,8 @@ impl Vpn {
                         if let Some((mut datagram, from)) = held {
                             self.take(
                                 &mut peers,
+                                &options,
+                                &subnets,
                                 &mut datagram,
                                 from,
                                 &mut sealed,
@@ -1477,11 +1559,24 @@ impl Vpn {
                 // of each address translation between them open.
                 Event::Keepalive(at) => {
                     at?;
+                    if let Ok(current) = Self::subnets().await {
+                        subnets = current;
+                        for pair in peers.values_mut() {
+                            pair.lan = pair.lan.filter(|(endpoint, _)| {
+                                Self::on_link(&subnets, *endpoint.ip())
+                            });
+                        }
+                    }
+                    self.probe_via(&mut peers, &options, &mut sealed).await;
                     // A pair whose peer never answered a punch carries no
                     // traffic; it leaves, and the keys of the account are
                     // read again so the peer gets its record requested anew.
-                    peers.retain(|_, pair| {
-                        pair.endpoint.is_some() || pair.sent < STALE
+                    let now = Self::now().await;
+                    peers.retain(|address, pair| {
+                        pair.endpoint.is_some()
+                            || pair.lan_endpoint(now).is_some()
+                            || options.via.contains_key(address)
+                            || pair.sent < STALE
                     });
                     // Discover newly registered controllers even while
                     // existing pairs and pending rendezvous are healthy.
@@ -1522,6 +1617,9 @@ impl Vpn {
                 );
                 asked.set(ask.fuse());
             }
+            if peers.len() != before {
+                self.probe_via(&mut peers, &options, &mut sealed).await;
+            }
             if peers.len() != before
                 && let Some(changed) = changed
                 && let Err(error) = changed().await
@@ -1540,6 +1638,16 @@ impl Vpn {
     async fn choose(&self, chosen: &VpnOptions) -> Result<()> {
         if !MTUS.contains(&chosen.mtu) {
             bail!(InvalidInput, "an MTU of {} bytes", chosen.mtu);
+        }
+        for (&peer, &hop) in &chosen.via {
+            if peer == self.address
+                || hop == self.address
+                || peer == hop
+                || !Self::is_peer(peer)
+                || !Self::is_peer(hop)
+            {
+                bail!(InvalidInput, "invalid VPN next hop {hop} for {peer}");
+            }
         }
         if let Err(error) = self.tun.mtu(chosen.mtu).await {
             let mtu = chosen.mtu;
@@ -1622,30 +1730,51 @@ impl Vpn {
             .await
             .ok()
             .map(|now| now.as_millisecond());
-        let links = known.iter().map(|address| {
-            let pair = peers.get(address);
-            let endpoint = pair.and_then(|pair| {
-                let (now, seen) = now.zip(pair.last_seen)?;
-                (0..=HEARTBEAT_TIMEOUT)
-                    .contains(&now.saturating_sub(seen))
-                    .then_some(pair.endpoint)
-                    .flatten()
-            });
-            Link {
-                address: *address,
-                connected: endpoint.is_some(),
-                endpoint,
-                preshared_key: pair.map_or_else(
-                    || options.preshared.contains(address),
-                    |pair| pair.preshared,
-                ),
-                transport: if endpoint.is_some() {
-                    LinkTransport::VpnDirect
+        let links = known
+            .iter()
+            .chain(options.via.keys().filter(|peer| !known.contains(peer)))
+            .map(|address| {
+                let pair = peers.get(address);
+                let via = options.via.get(address).copied();
+                let (endpoint, transport) = if let Some(hop) = via {
+                    let endpoint = pair
+                        .and_then(|pair| pair.via_seen)
+                        .filter(|&(seen_hop, seen)| {
+                            hop == seen_hop && Pair::fresh(now, seen)
+                        })
+                        .and_then(|_| peers.get(&hop)?.live_endpoint(now));
+                    (
+                        endpoint,
+                        endpoint.map_or(LinkTransport::Down, |_| {
+                            LinkTransport::Via
+                        }),
+                    )
+                } else if let Some(endpoint) =
+                    pair.and_then(|pair| pair.lan_endpoint(now))
+                {
+                    (Some(endpoint), LinkTransport::L3Direct)
                 } else {
-                    LinkTransport::Down
-                },
-            }
-        });
+                    let endpoint =
+                        pair.and_then(|pair| pair.live_endpoint(now));
+                    (
+                        endpoint,
+                        endpoint.map_or(LinkTransport::Down, |_| {
+                            LinkTransport::VpnDirect
+                        }),
+                    )
+                };
+                Link {
+                    address: *address,
+                    connected: endpoint.is_some(),
+                    endpoint,
+                    preshared_key: pair.map_or_else(
+                        || options.preshared.contains(address),
+                        |pair| pair.preshared,
+                    ),
+                    transport,
+                    via,
+                }
+            });
         State {
             address: self.address,
             keepalive: options.keepalive,
@@ -1710,6 +1839,8 @@ impl Vpn {
     async fn take(
         &self,
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
+        options: &VpnOptions,
+        subnets: &[(Ipv4Addr, u32)],
         datagram: &mut [u8],
         from: SocketAddr,
         sealed: &mut Vec<u8>,
@@ -1717,56 +1848,217 @@ impl Vpn {
         let Some((sender, packet)) = Self::enter(peers, datagram) else {
             return Ok(false);
         };
+        let now = Self::now().await;
         if let (Some(pair), SocketAddr::V4(from)) =
             (peers.get_mut(&sender), from)
         {
-            pair.endpoint = Some(from);
-            if let Ok(now) = clock::wall_clock_now().await {
-                pair.last_seen = Some(now.as_millisecond());
+            if pair.endpoints.contains(&from)
+                && Self::on_link(subnets, *from.ip())
+            {
+                if let Some(now) = now {
+                    pair.lan = Some((from, now));
+                }
+            } else {
+                pair.last_seen = now;
+                pair.endpoint = Some(from);
             }
         }
-        if Self::at(packet, SOURCE) == Some(sender) {
-            self.tun.send(packet).await?;
-        } else if let Some(pair) = peers.get_mut(&sender) {
-            self.control(pair, packet, sealed);
+
+        match packet {
+            [FORWARD, a, b, c, d, inner @ ..] => {
+                let destination = Ipv4Addr::new(*a, *b, *c, *d);
+                if destination != sender
+                    && inner.first_chunk::<SENDER>() == Some(&sender.octets())
+                    && let Some(pair) = peers.get_mut(&destination)
+                    && let Some(endpoint) = pair.live_endpoint(now)
+                {
+                    let mut forwarded = Vec::with_capacity(1 + inner.len());
+                    forwarded.push(FORWARDED_PACKET);
+                    forwarded.extend_from_slice(inner);
+                    if pair.seal(self.address, &forwarded, sealed).is_ok() {
+                        self.transmit(endpoint, sealed);
+                    }
+                }
+            }
+            [FORWARDED_PACKET, inner @ ..] => {
+                let mut inner = Vec::from(inner);
+                if let Some((source, packet)) = Self::enter(peers, &mut inner) {
+                    match packet {
+                        [VIA_PROBE] => {
+                            self.send_via(
+                                peers,
+                                source,
+                                sender,
+                                &[VIA_REPLY],
+                                sealed,
+                                now,
+                            );
+                        }
+                        [VIA_REPLY]
+                            if options.via.get(&source) == Some(&sender) =>
+                        {
+                            if let Some(pair) = peers.get_mut(&source)
+                                && let Some(now) = now
+                            {
+                                pair.via_seen = Some((sender, now));
+                            }
+                        }
+                        _ if Self::at(packet, SOURCE) == Some(source)
+                            && Self::at(packet, DESTINATION)
+                                == Some(self.address) =>
+                        {
+                            self.tun.send(packet).await?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ if Self::at(packet, SOURCE) == Some(sender) => {
+                self.tun.send(packet).await?
+            }
+            _ => {
+                if let Some(pair) = peers.get_mut(&sender) {
+                    self.control(pair, packet, sealed);
+                }
+            }
         }
         Ok(true)
     }
 
-    /// Sends `packet` of the interface to the endpoint of the peer its
-    /// destination names, when `peers` holds that peer, as one datagram of
-    /// the endpoint sealed into `sealed` under the key of the pair, else
-    /// answers that destination when it names a machine of the network; a
-    /// send the socket holds no room for drops the packet as a full ring of
-    /// a network controller drops a frame, and any other failure of the send
-    /// writes one warning line.
-    fn leave(
+    async fn now() -> Option<i64> {
+        clock::wall_clock_now()
+            .await
+            .ok()
+            .map(|now| now.as_millisecond())
+    }
+
+    fn on_link(subnets: &[(Ipv4Addr, u32)], address: Ipv4Addr) -> bool {
+        !address.is_loopback()
+            && !address.is_unspecified()
+            && !Self::is_peer(address)
+            && subnets.iter().any(|&(local, mask)| {
+                mask != 0
+                    && !local.is_loopback()
+                    && local.to_bits() & mask == address.to_bits() & mask
+            })
+    }
+
+    fn is_peer(address: Ipv4Addr) -> bool {
+        let bits = address.to_bits();
+        let mask = u32::MAX >> PREFIX;
+        bits & !mask == NETWORK.to_bits()
+            && (1..=HOSTS).contains(&(bits & mask))
+    }
+
+    async fn leave(
         &self,
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
+        options: &VpnOptions,
         packet: &[u8],
         sealed: &mut Vec<u8>,
     ) -> Option<Ipv4Addr> {
         let peer = Self::at(packet, DESTINATION)?;
+        if let Some(&hop) = options.via.get(&peer) {
+            if !peers.contains_key(&peer) {
+                return Some(peer);
+            }
+            if !peers.contains_key(&hop) {
+                return Some(hop);
+            }
+            let now = Self::now().await;
+            if let Some(pair) = peers.get_mut(&peer)
+                && let Some(now) = now
+                && pair
+                    .via_probe
+                    .is_none_or(|sent| now.saturating_sub(sent) >= 10_000)
+            {
+                pair.via_probe = Some(now);
+                self.send_via(
+                    peers,
+                    peer,
+                    hop,
+                    &[VIA_PROBE],
+                    sealed,
+                    Some(now),
+                );
+            }
+            self.send_via(peers, peer, hop, packet, sealed, now);
+            return None;
+        }
         let Some(pair) = peers.get_mut(&peer) else {
-            let host = peer.to_bits() & (u32::MAX >> PREFIX);
-            let inside =
-                peer.to_bits() & !(u32::MAX >> PREFIX) == NETWORK.to_bits();
-            return (inside && host > u32::MIN && host <= HOSTS)
-                .then_some(peer);
+            return Self::is_peer(peer).then_some(peer);
         };
-        self.carry(pair, packet, sealed);
+        let lan = if pair.lan.is_some() {
+            pair.lan_endpoint(Self::now().await)
+        } else {
+            None
+        };
+        self.carry(pair, packet, sealed, lan);
         None
+    }
+
+    // A hop forwards a single end-to-end sealed datagram. Its envelope is
+    // authenticated separately and the final receiver never forwards it again.
+    fn send_via(
+        &self,
+        peers: &mut BTreeMap<Ipv4Addr, Pair>,
+        peer: Ipv4Addr,
+        hop: Ipv4Addr,
+        packet: &[u8],
+        sealed: &mut Vec<u8>,
+        now: Option<i64>,
+    ) {
+        let Some(endpoint) =
+            peers.get(&hop).and_then(|pair| pair.live_endpoint(now))
+        else {
+            return;
+        };
+        let Some(pair) = peers.get_mut(&peer) else {
+            return;
+        };
+        if pair.seal(self.address, packet, sealed).is_err() {
+            return;
+        }
+        let mut envelope = Vec::with_capacity(5 + sealed.len());
+        envelope.push(FORWARD);
+        envelope.extend_from_slice(&peer.octets());
+        envelope.extend_from_slice(sealed);
+        if let Some(hop) = peers.get_mut(&hop)
+            && hop.seal(self.address, &envelope, sealed).is_ok()
+        {
+            self.transmit(endpoint, sealed);
+        }
+    }
+
+    async fn probe_via(
+        &self,
+        peers: &mut BTreeMap<Ipv4Addr, Pair>,
+        options: &VpnOptions,
+        sealed: &mut Vec<u8>,
+    ) {
+        if !options.via.is_empty() {
+            let now = Self::now().await;
+            for (&peer, &hop) in &options.via {
+                self.send_via(peers, peer, hop, &[VIA_PROBE], sealed, now);
+            }
+        }
     }
 
     /// Sends `packet` as one datagram of the endpoint sealed into `sealed`
     /// under the key of `pair` to the endpoint of the peer that its answer
     /// to a punch named, else to each endpoint of the peer, where the window
     /// of the peer opens the one datagram once.
-    fn carry(&self, pair: &mut Pair, packet: &[u8], sealed: &mut Vec<u8>) {
+    fn carry(
+        &self,
+        pair: &mut Pair,
+        packet: &[u8],
+        sealed: &mut Vec<u8>,
+        lan: Option<SocketAddrV4>,
+    ) {
         if pair.seal(self.address, packet, sealed).is_err() {
             return;
         }
-        match pair.endpoint {
+        match lan.or(pair.endpoint) {
             Some(endpoint) => self.transmit(endpoint, sealed),
             None => {
                 for endpoint in &pair.endpoints {
@@ -2210,8 +2502,54 @@ cfg_select! {
             /// that answers zero bytes, since its statx size of zero leaves
             /// each read to its count.
             async fn interfaces() -> Result<Vec<Ipv4Addr>> {
+                let text = Self::proc_network(FIB_TRIE).await?;
+                let (mut addresses, mut leaf) = (Vec::new(), None);
+                for line in text.split(|byte| *byte == LINE) {
+                    let line = str::from_utf8(line).unwrap_or_default().trim();
+                    if let Some(address) = line.strip_prefix(LEAF) {
+                        leaf = address.parse().ok();
+                    } else if line == LOCAL
+                        && let Some(address) = leaf.take()
+                    {
+                        addresses.push(address);
+                    }
+                }
+                Ok(addresses)
+            }
+
+            async fn subnets() -> Result<Vec<(Ipv4Addr, u32)>> {
+                let routes = Self::proc_network("/proc/net/route").await?;
+                let routes = str::from_utf8(&routes)
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                Ok(routes
+                    .lines()
+                    .skip(1)
+                    .filter_map(|row| {
+                        let mut columns = row.split_ascii_whitespace().skip(1);
+                        let address =
+                            u32::from_str_radix(columns.next()?, 16).ok()?;
+                        let gateway =
+                            u32::from_str_radix(columns.next()?, 16).ok()?;
+                        let flags =
+                            u32::from_str_radix(columns.next()?, 16).ok()?;
+                        let mask =
+                            u32::from_str_radix(columns.nth(3)?, 16).ok()?;
+                        // RTF_UP, with neither RTF_GATEWAY nor RTF_HOST.
+                        (gateway == 0 && flags & 7 == 1 && mask != 0).then(
+                            || {
+                                (
+                                    Ipv4Addr::from(address.to_le_bytes()),
+                                    u32::from_be_bytes(mask.to_le_bytes()),
+                                )
+                            },
+                        )
+                    })
+                    .collect())
+            }
+
+            async fn proc_network(name: &str) -> Result<Vec<u8>> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(FIB_TRIE)?;
+                let path = PathBuf::try_new(name)?;
                 let file = File::open(&path, options).await?;
                 let mut text = Vec::new();
                 let mut offset = 0;
@@ -2227,19 +2565,7 @@ cfg_select! {
                     }
                 };
                 file.close().await?;
-                read?;
-                let (mut addresses, mut leaf) = (Vec::new(), None);
-                for line in text.split(|byte| *byte == LINE) {
-                    let line = str::from_utf8(line).unwrap_or_default().trim();
-                    if let Some(address) = line.strip_prefix(LEAF) {
-                        leaf = address.parse().ok();
-                    } else if line == LOCAL
-                        && let Some(address) = leaf.take()
-                    {
-                        addresses.push(address);
-                    }
-                }
-                Ok(addresses)
+                read.map(|()| text)
             }
         }
     }
@@ -2254,6 +2580,14 @@ cfg_select! {
             /// The IPv4 addresses of the interfaces of the machine, each
             /// entry of getifaddrs(3) whose address names `AF_INET`.
             async fn interfaces() -> Result<Vec<Ipv4Addr>> {
+                Ok(Self::subnets()
+                    .await?
+                    .into_iter()
+                    .map(|(address, _)| address)
+                    .collect())
+            }
+
+            async fn subnets() -> Result<Vec<(Ipv4Addr, u32)>> {
                 let mut first = ptr::null_mut();
                 // SAFETY: `first` names the slot the call writes the list to.
                 if unsafe { getifaddrs(&mut first) } < 0 {
@@ -2271,8 +2605,23 @@ cfg_select! {
                         // `sockaddr_in`, its address at bytes 4 to 8.
                         let bytes = unsafe { address.cast::<[u8; 8]>().read() };
                         let [.., first, second, third, fourth] = bytes;
-                        addresses
-                            .push(Ipv4Addr::new(first, second, third, fourth));
+                        // BSD may omit the trailing zero bytes of a netmask.
+                        let mut mask = [0; 4];
+                        // SAFETY: a non-null sockaddr starts with sa_len.
+                        if let Some(&len) = unsafe { entry.netmask.as_ref() } {
+                            for (index, octet) in mask.iter_mut().enumerate() {
+                                if index + 4 >= usize::from(len) {
+                                    break;
+                                }
+                                // SAFETY: the offset is inside sa_len.
+                                *octet =
+                                    unsafe { *entry.netmask.add(index + 4) };
+                            }
+                        }
+                        addresses.push((
+                            Ipv4Addr::new(first, second, third, fourth),
+                            u32::from_be_bytes(mask),
+                        ));
                     }
                     at = entry.next;
                 }
@@ -2295,6 +2644,14 @@ cfg_select! {
             /// address of each row of the table GetIpAddrTable writes into
             /// the words its first answer asks for.
             async fn interfaces() -> Result<Vec<Ipv4Addr>> {
+                Ok(Self::subnets()
+                    .await?
+                    .into_iter()
+                    .map(|(address, _)| address)
+                    .collect())
+            }
+
+            async fn subnets() -> Result<Vec<(Ipv4Addr, u32)>> {
                 let mut size = 0_u32;
                 // SAFETY: a null table of zero bytes asks for its size alone.
                 let sized =
@@ -2315,7 +2672,12 @@ cfg_select! {
                 let addresses =
                     rows.as_chunks::<ROW>().0.iter().take(count.to_usize());
                 Ok(addresses
-                    .map(|row| Ipv4Addr::from(row[0].to_ne_bytes()))
+                    .map(|row| {
+                        (
+                            Ipv4Addr::from(row[0].to_ne_bytes()),
+                            u32::from_be_bytes(row[2].to_ne_bytes()),
+                        )
+                    })
                     .collect())
             }
         }

@@ -2,7 +2,7 @@
 
 mod consts;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
@@ -131,6 +131,10 @@ pub struct VpnOptions {
     /// The addresses of the peers whose pairs take an extra preshared key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preshared: Vec<Ipv4Addr>,
+    /// Destination VPN addresses mapped to their explicitly selected next
+    /// hops.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub via: BTreeMap<Ipv4Addr, Ipv4Addr>,
 }
 
 impl Default for Settings {

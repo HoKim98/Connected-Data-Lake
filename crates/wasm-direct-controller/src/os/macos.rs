@@ -445,6 +445,7 @@ pub(crate) struct IfAddrs {
     _name: *const u8,
     _flags: u32,
     pub(crate) address: *const u8,
+    pub(crate) netmask: *const u8,
 }
 
 // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각

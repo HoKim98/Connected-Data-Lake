@@ -871,7 +871,7 @@ function vpnAddress(id) {
 function vpnDetails(state,ids) {
   const byAddress=new Map(ids.map(id=>[vpnAddress(id),id]));
   return {protocol:state.protocol,address:state.address,port:state.port,mtu:state.mtu,keepalive:state.keepalive,
-    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.transport,presharedKey:peer.presharedKey}))};
+    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.transport,viaAddress:peer.via,presharedKey:peer.presharedKey}))};
 }
 function vpnRoute(id) {
   return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
@@ -1031,7 +1031,8 @@ async function bridge(url,method,body) {
   if(vpn) {
     const {mtu,keepalive,peers=[]}=vpn.options || {};
     const preshared=peers.filter(peer=>peer.controller && peer.presharedKey).map(peer=>vpnAddress(peer.controller));
-    const state=await bridgeRead(vpnRoute(vpn.id),"POST",{mtu,keepalive,preshared});
+    const via=Object.fromEntries(peers.filter(peer=>peer.address && peer.viaAddress).map(peer=>[peer.address,peer.viaAddress]));
+    const state=await bridgeRead(vpnRoute(vpn.id),"POST",{mtu,keepalive,preshared,via});
     bridgeVpn.states.set(vpn.id,{state,sampledAt:Date.now()});
     return vpnDetails(state,Object.keys((await bridgeRead("/v1/workspace")).controllers || {}));
   }
@@ -3075,14 +3076,22 @@ function showDetails(resource) {
   openDrawer(resource.name || "Resource details",resourceDetails(resource));
   const bindSettings=()=>{
     const form=$("#vpn-settings-form");
+    if(form)form.oninput=()=>{form.dataset.edited="true";};
+    if(form)for(const toggle of form.querySelectorAll("[data-vpn-via]"))toggle.onchange=()=>{
+      toggle.closest("fieldset").querySelector("select").disabled=!toggle.checked;
+    };
     if(form)form.onsubmit=async event=>{
       event.preventDefault();
       const data=new FormData(form),submit=form.querySelector('[type="submit"]');
-      const options={mtu:Number(data.get("mtu")),keepalive:Number(data.get("keepalive")),peers:[...form.querySelectorAll('[data-vpn-peer]')].map(field=>{
+      const routes=new Map([...form.querySelectorAll("[data-vpn-via]")].map(field=>[field.dataset.vpnVia,field]));
+      const peers=[...form.querySelectorAll('[data-vpn-peer]')].filter(field=>field.dataset.vpnPeer).map(field=>{
         const controller=field.dataset.vpnPeer,peer=resource.details.vpn.peers.find(value=>value.controller===controller);
         const networks=[...form.querySelectorAll('[data-vpn-network-peer]')].filter(value=>value.dataset.vpnNetworkPeer===controller && value.checked).map(value=>value.value);
-        return {controller,presharedKey:field.checked,...(Array.isArray(peer.networks)?{networks}:{})};
-      })};
+        const toggle=routes.get(controller),route=toggle?.closest("fieldset")?.querySelector("select");
+        return {controller,address:peer.address,presharedKey:field.checked,viaAddress:toggle?toggle.checked?route.value:undefined:peer.viaAddress,...(Array.isArray(peer.networks)?{networks}:{})};
+      });
+      peers.push(...resource.details.vpn.peers.filter(peer=>!peer.controller && peer.viaAddress));
+      const options={mtu:Number(data.get("mtu")),keepalive:Number(data.get("keepalive")),peers};
       submit.disabled=true;
       try {
         const applied=await request("/v1/vpn","POST",{operation:"configure",options},true,resource.controller);
@@ -3094,7 +3103,7 @@ function showDetails(resource) {
   };
   bindSettings();
   if(resourceById(resource.id))drawerUpdate=()=>{
-    if($('#vpn-settings-form [type="submit"]')?.disabled)return;
+    if($('#vpn-settings-form [type="submit"]')?.disabled || $("#vpn-settings-form")?.dataset.edited)return;
     const current=resourceById(resource.id);
     if(!current){closeDrawer();return;}
     resource=current;text($("#detail-title"),resource.name || "Resource details");
@@ -3107,11 +3116,18 @@ function showDetails(resource) {
 function vpnSettings(resource) {
   const vpn=resource.details?.vpn;
   if(!vpn || !resource.controller || !subsystem("vpn"))return "";
+  const pairs=(vpn.peers || []).filter(peer=>peer.controller).map(peer=>{
+    const candidates=vpn.peers.filter(hop=>hop.controller && hop.controller!==resource.controller && hop.controller!==peer.controller);
+    const selected=peer.viaAddress || "";
+    const options=candidates.map(hop=>`<option value="${escape(hop.address)}" ${hop.address===selected?"selected":""}>${escape(controllerName(hop.controller))}</option>`).join("");
+    const saved=selected && !candidates.some(hop=>hop.address===selected)?`<option value="${escape(selected)}" selected>${escape(selected)}</option>`:"";
+    return `<fieldset class="desktop-settings-section"><legend>${escape(controllerName(peer.controller))}</legend><label class="setting-switch"><span>경유 켜기</span><input type="checkbox" role="switch" data-vpn-via="${escape(peer.controller)}" ${selected?"checked":""} ${candidates.length || selected?"":"disabled"}></label><label>경유 기기<select required ${selected?"":"disabled"}><option value="">기기 선택</option>${options}${saved}</select></label></fieldset>`;
+  }).join("");
   const networks=(vpn.peers || []).filter(peer=>Array.isArray(peer.networks)).map(peer=>{
     const prefixes=vpnNetworks(peer);
     return prefixes.length?`<section class="desktop-settings-section"><h3>${escape(controllerName(peer.controller))}, Network</h3>${prefixes.map(prefix=>`<label class="setting-switch"><span>${icon("network")}${escape(prefix)}</span><input type="checkbox" data-vpn-network-peer="${escape(peer.controller)}" value="${escape(prefix)}" ${peer.networks.includes(prefix)?"checked":""}></label>`).join("")}</section>`:"";
   }).join("");
-  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU, Bytes<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>Keepalive, Seconds<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0 turns it off</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>Extra preshared keys</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}Apply</button></div></form>`;
+  return `<form id="vpn-settings-form"><section class="desktop-settings-section"><div class="form-grid"><label>MTU, Bytes<input name="mtu" type="number" min="576" max="9000" step="1" required value="${escape(vpn.mtu)}"></label><label>Keepalive, Seconds<input name="keepalive" type="number" min="0" max="65535" step="1" required value="${escape(vpn.keepalive)}"><small>0 turns it off</small></label></div></section>${vpn.peers?.length?`<section class="desktop-settings-section"><h3>Extra preshared keys</h3>${vpn.peers.map(peer=>`<label class="setting-switch"><span>${icon("shield-check")}${escape(controllerName(peer.controller))}</span><input type="checkbox" data-vpn-peer="${escape(peer.controller)}" ${peer.presharedKey?"checked":""}></label>`).join("")}</section>`:""}${pairs}${networks}<div class="drawer-form-actions"><button class="button primary wide" type="submit">${icon("check")}Apply</button></div></form>`;
 }
 
 // 교시: "한 컨트롤러가 다른 컨트롤러의 망을 사용할 수 있어야 한다."
