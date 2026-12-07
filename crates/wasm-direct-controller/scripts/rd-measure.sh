@@ -183,28 +183,28 @@ probe() {
 }
 
 windows_cursor() {
-  ps_guest desktop-h-preview '
+  local command
+  command=$(cat <<'POWERSHELL'
 $ErrorActionPreference="Stop"
 $dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate"
 $name="Conductor638Cursor"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing cursor task" }
 $path=Join-Path $dir "cursor.txt"
 Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
-$code=@"
-Add-Type -TypeDefinition @''
+$code=@'
+Add-Type -TypeDefinition @"
 using System.Runtime.InteropServices;
 public static class ConductorCursor {
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
-  [DllImport(""user32.dll"")] public static extern bool GetCursorPos(out Point p);
-  [DllImport(""user32.dll"")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
-''@
-[ConductorCursor]::SetProcessDPIAware() | Out-Null
-\$point=New-Object ConductorCursor+Point
-if (![ConductorCursor]::GetCursorPos([ref]\$point)) { exit 1 }
-[IO.File]::WriteAllText(''"$path"'', "\$(\$point.X)\t\$(\$point.Y)".Replace("\t",[string][char]9))
 "@
-$code=$code.Replace([char]92,[char]96)
+[ConductorCursor]::SetProcessDPIAware() | Out-Null
+$point=New-Object ConductorCursor+Point
+if (![ConductorCursor]::GetCursorPos([ref]$point)) { exit 1 }
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot "cursor.txt"), "$($point.X)`t$($point.Y)")
+'@
 $script=Join-Path $dir "cursor.ps1"
 Set-Content -LiteralPath $script -Value $code
 $action=New-ScheduledTaskAction -Execute powershell.exe -Argument ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "+[char]34+$script+[char]34)
@@ -215,7 +215,9 @@ try {
   for ($i=0; $i -lt 30 -and !(Test-Path $path); $i++) { Start-Sleep -Milliseconds 200 }
   Get-Content -LiteralPath $path
 } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
-' | tr -d '\r'
+POWERSHELL
+)
+  ps_guest desktop-h-preview "$command" | tr -d '\r'
 }
 
 measure() {
