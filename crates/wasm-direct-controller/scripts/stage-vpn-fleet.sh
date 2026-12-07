@@ -66,8 +66,13 @@ for round in 1 2 3; do
       "$VPN_GATE_CAPTURE" "$out"
     fi
     if [[ $version == "$candidate" && $round == 1 && -n ${VPN_GATE_KVM_DRIVER:-} ]]; then
-      bash "$root/crates/wasm-direct-webui/scripts/capture-vpn-console.sh" \
-        "$VPN_GATE_KVM_DRIVER" "$out/capture" staging
+      for mode in production staging; do
+        status=0
+        bash "$root/crates/wasm-direct-webui/scripts/capture-vpn-console.sh" \
+          "$VPN_GATE_KVM_DRIVER" "$out/capture-$mode" "$mode" \
+          >"$out/capture-$mode.log" 2>&1 || status=$?
+        printf '%s\t%s\n' "$mode" "$status" >>"$out/capture-status.tsv"
+      done
     fi
     for result in "$out/$version-$round-"*.vpn.result; do
       name=${result##*/}
