@@ -179,14 +179,17 @@ windows_tunnel=$!
 linux_id=$(guest ubuntu 'curl -fsS http://127.0.0.1:17832/v1/info' | jq -er .controllerId)
 windows_id=$(ps_guest desktop-h-preview '(Invoke-RestMethod http://127.0.0.1:17832/v1/info).controllerId' | tr -d '\r')
 [[ $linux_id =~ ^[0-9a-f-]+$ && $windows_id =~ ^[0-9a-f-]+$ && $linux_id != "$windows_id" ]]
+connected=0
 for _ in $(seq 1 30); do
   kill -0 "$windows_tunnel"
-  if curl -fsS --max-time 2 "http://127.0.0.1:$windows_port/v1/peers/$linux_id/v1/desktop/monitors" >"$scratch/linux-monitor.json" &&
-    guest ubuntu "curl -fsS --max-time 4 'http://127.0.0.1:17832/v1/peers/$windows_id/v1/desktop/monitors'" >"$scratch/windows-monitor.json"; then
+  if curl -fsS --max-time 6 "http://127.0.0.1:$windows_port/v1/peers/$linux_id/v1/desktop/monitors" >"$scratch/linux-monitor.json" &&
+    guest ubuntu "curl -fsS --max-time 6 'http://127.0.0.1:17832/v1/peers/$windows_id/v1/desktop/monitors'" >"$scratch/windows-monitor.json"; then
+    connected=1
     break
   fi
   sleep 2
 done
+(( connected ))
 for monitor_file in "$scratch"/{linux,windows}-monitor.json; do
   jq -er '.monitors | (map(select(.primary)) + .)[0] |
     [.id,.x,.y,.width,.height,.captureWidth,.captureHeight] | @tsv' "$monitor_file" >"$monitor_file.tsv"

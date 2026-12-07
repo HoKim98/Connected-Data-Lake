@@ -181,7 +181,8 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             .take(deadline)
             .unwrap_or_else(|| fail(c"upgrade timeout"));
         if header[..=index].ends_with(b"\r\n\r\n") {
-            if !header.starts_with(b"HTTP/1.1 101 ")
+            if !(header.starts_with(b"HTTP/1.1 101\r\n")
+                || header.starts_with(b"HTTP/1.1 101 "))
                 || !header[..index]
                     .windows(28)
                     .any(|value| value == b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
