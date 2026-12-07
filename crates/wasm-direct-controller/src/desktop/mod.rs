@@ -1414,7 +1414,9 @@ fn keep(fd: RawFd, options: &[(i32, i32, i32)]) -> Result<()> {
 async fn carry(from: RawFd, to: RawFd) -> Result<()> {
     let mut bytes = Vec::<u8>::new();
     loop {
-        let read = socket::recv(from, &mut bytes, CHUNK, false);
+        // Forward available bytes even when a video frame is smaller than
+        // CHUNK. A full read batches several frames on a live connection.
+        let read = socket::recv(from, &mut bytes, CHUNK, true);
         let read = match select(pin!(read), pin!(time::sleep(SILENT))).await {
             Either::Left((read, _)) => read?,
             Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
