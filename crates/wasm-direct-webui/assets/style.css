@@ -578,8 +578,12 @@ h1{font-size:24px}
 .graph-link{fill:none;stroke:var(--border-strong);stroke-width:1.5;opacity:.85;vector-effect:non-scaling-stroke;transition:opacity .15s}
 .graph-link.management{stroke:var(--border-strong);stroke-dasharray:4 5;opacity:.8}
 /* 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다." */
-.graph-link.vpn{stroke:var(--accent);stroke-width:2;stroke-dasharray:4 5;opacity:1}
 .graph-link.highlighted{stroke:var(--accent);stroke-width:2.2;opacity:1}
+.graph-link.vpn{stroke:var(--vpn-stroke);stroke-width:2;stroke-dasharray:var(--vpn-dash);opacity:1}
+.graph-link.vpn.highlighted{stroke-width:3}
+.vpn.direct{--vpn-stroke:var(--green);--vpn-dash:8 3;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 8px,transparent 8px 11px)}
+.vpn.relay{--vpn-stroke:var(--amber);--vpn-dash:8 3 2 3;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 8px,transparent 8px 11px,var(--vpn-stroke) 11px 13px,transparent 13px 16px)}
+.vpn.disconnected{--vpn-stroke:var(--red);--vpn-dash:2 4;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 2px,transparent 2px 6px)}
 .graph-node{cursor:pointer;outline:none;transition:opacity .15s}
 .graph-node-body{fill:var(--surface);stroke:var(--border);stroke-width:1;filter:drop-shadow(0 2px 2px var(--shadow))}
 .graph-node.major .graph-node-body{stroke:var(--accent-line);fill:var(--accent-soft);stroke-width:1.3}
@@ -609,7 +613,7 @@ h1{font-size:24px}
 .graph-help{margin-left:auto;color:var(--muted)}
 .legend-line{display:inline-block;width:25px;height:0;border-top:2px solid var(--border-strong)}
 .legend-line.management{border-top-style:dashed}
-.legend-line.vpn{border-top:2px dashed var(--accent)}
+.legend-line.vpn{height:2px;border:0;background:var(--vpn-legend)}
 .network-preview{padding:12px 16px;background:linear-gradient(180deg,var(--surface-muted),var(--surface-muted))}
 .overview-network .graph-legend{border-top:0;justify-content:center}
 .overview-network .panel-head p{font-size:12px}

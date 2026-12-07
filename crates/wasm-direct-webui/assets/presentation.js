@@ -312,6 +312,12 @@ export function details(resource, context) {
 
 // The management plane joins independent discovered networks without claiming
 // an observed physical link. Inventory and graph identities remain unchanged.
+export const vpnLinkLabels = {
+  direct:"VPN Direct (UDP)",
+  relay:"VPN Relay",
+  disconnected:"VPN Disconnected",
+};
+
 export function topology(records, resources, base, workspaceName = "Workspace", compact = false) {
   records=records.map(record=>{
     const node=Object.values(record.snapshot?.resources || {}).find(resource=>resource.kind==="node"&&resource.details?.platform===record.info.platform);
@@ -360,11 +366,31 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     graphs.push({graph:record.snapshot?.graph,owner,controller:record.info.id});
   }
   // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
+  const vpnPairs = new Map();
   for(const resource of resources)for(const peer of resource.details?.vpn?.peers || []) {
-    if(!peer.connected || !controllers.has(peer.controller))continue;
-    const [from,to]=[ownerOf(resource.controller),ownerOf(peer.controller)].sort();
-    connect(from,to,"vpn","WireGuard","dashed");
+    if(!controllers.has(resource.controller) || !controllers.has(peer.controller))continue;
+    const [first,second]=[resource.controller,peer.controller].sort();
+    const [from,to]=[ownerOf(first),ownerOf(second)].sort();
+    if(from===to)continue;
+    const key=JSON.stringify([first,second]);
+    if(!vpnPairs.has(key))vpnPairs.set(key,{from,to,reports:new Map()});
+    vpnPairs.get(key).reports.set(resource.controller,peer);
   }
+  // A recent authenticated UDP observation from each endpoint establishes
+  // a mutual direct link. Relay control traffic alone says nothing about it.
+  const hostLinks = new Map();
+  for(const {from,to,reports} of vpnPairs.values()) {
+    const sides=[...reports.values()];
+    const direct=sides.length===2 && sides.every(side=>side.connected===true && side.endpoint);
+    const relay=sides.some(side=>side.transport==="relay");
+    const disconnected=sides.length===2 && sides.every(side=>side.connected===false);
+    const state=direct?"direct":relay?"relay":disconnected?"disconnected":undefined;
+    if(!state)continue;
+    const key=JSON.stringify([from,to]);
+    const previous=hostLinks.get(key);
+    if(!previous || (previous.state!=="direct" && state!=="disconnected"))hostLinks.set(key,{from,to,state});
+  }
+  for(const {from,to,state} of hostLinks.values())connect(from,to,"vpn",vpnLinkLabels[state],state);
   // Cloned OS images may share machine-id. Scope their inventory to the
   // reporting host; only a unique hardware/host identity joins observations.
   for(const {graph,owner,controller} of graphs) {

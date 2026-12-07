@@ -861,6 +861,7 @@ if(location.pathname==="/"&&sessionStorage.getItem("cdl-login")){const query=new
 // 496 on), read beside the workspace at most every 30 s; an earlier
 // controller answers 404 and shows no network.
 const bridgeVpn={states:new Map(),read:0,pending:new Set()};
+const vpnPollInterval=30000;
 // The address of a controller in the network of the account, as its
 // controller makes it of its identity (vpn/mod.rs address).
 function vpnAddress(id) {
@@ -870,19 +871,19 @@ function vpnAddress(id) {
 function vpnDetails(state,ids) {
   const byAddress=new Map(ids.map(id=>[vpnAddress(id),id]));
   return {protocol:state.protocol,address:state.address,port:state.port,mtu:state.mtu,keepalive:state.keepalive,
-    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,presharedKey:peer.presharedKey}))};
+    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.transport,presharedKey:peer.presharedKey}))};
 }
 function vpnRoute(id) {
   return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
 }
 function bridgeVpnRead(document) {
-  if(Date.now()-bridgeVpn.read<30000)return;
+  if(Date.now()-bridgeVpn.read<vpnPollInterval)return;
   bridgeVpn.read=Date.now();
   // One read stands for each controller at once, so a controller that answers late gathers no reads.
   for(const id of Object.keys(document.controllers || {})) {
     if(bridgeVpn.pending.has(id))continue;
     bridgeVpn.pending.add(id);
-    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,state),()=>bridgeVpn.states.delete(id)).finally(()=>bridgeVpn.pending.delete(id));
+    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,{state,sampledAt:Date.now()}),()=>bridgeVpn.states.delete(id)).finally(()=>bridgeVpn.pending.delete(id));
   }
 }
 function bridgeDisks(id,document) {
@@ -944,7 +945,8 @@ async function bridge(url,method,body) {
       row.snapshot.resources=Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
         name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}]));
       // The network of the account of each controller is one network resource of the original.
-      const state=bridgeVpn.states.get(row.info.id);
+      const sample=bridgeVpn.states.get(row.info.id);
+      const state=sample && Date.now()-sample.sampledAt<vpnPollInterval*2 ? sample.state : undefined;
       if(state?.address) {
         const id=`${row.info.id}-vpn`;
         row.snapshot.resources[id]={id,uuid:id,kind:"network",name:"VPN",group:"Local network",machine:row.info.machine,
@@ -1030,7 +1032,7 @@ async function bridge(url,method,body) {
     const {mtu,keepalive,peers=[]}=vpn.options || {};
     const preshared=peers.filter(peer=>peer.controller && peer.presharedKey).map(peer=>vpnAddress(peer.controller));
     const state=await bridgeRead(vpnRoute(vpn.id),"POST",{mtu,keepalive,preshared});
-    bridgeVpn.states.set(vpn.id,state);
+    bridgeVpn.states.set(vpn.id,{state,sampledAt:Date.now()});
     return vpnDetails(state,Object.keys((await bridgeRead("/v1/workspace")).controllers || {}));
   }
   // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
@@ -1718,7 +1720,7 @@ function overview() {
     if(item.kind==="traffic")return gauge(item.title || "Traffic",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`In ${bytes(metric.received)}/s, Out ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
     if(item.kind==="resources")return `<div class="widget-resource-summary">${item.title?`<h2>${title("")}</h2>`:""}<div class="overview-categories">${counts.map(([symbol,label,count,action])=>`<button class="overview-category" data-action="${action}">${icon(symbol)}<span>${label}<strong>${escape(count)}</strong></span></button>`).join("")}</div></div>`;
     // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
-    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${list.some(resource=>resource.details?.vpn?.peers?.some(peer=>peer.connected))?'<span><i class="legend-line vpn"></i>VPN</span>':""}</div></section>`;
+    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${vpnLegend(graphData(true))}</div></section>`;
     if(item.kind==="attention")return `<section class="panel"><div class="panel-head"><h2>${title("Attention")}</h2>${status(attention.some(item=>item.color==="red")?"red":attention.length?"amber":"green",`${attention.length}`)}</div><div class="attention-list">${attention.map(item=>`<button class="attention-item" data-action="${item.action}" data-id="${escape(item.id)}"><span class="status-dot ${item.color}"></span><span><strong>${escape(item.title)}</strong><small>${escape(item.text)}</small></span>${icon("chevron-right")}</button>`).join("") || `<div class="all-clear">${status("green")}<strong>Nothing needs attention</strong></div>`}</div></section>`;
     if(item.kind==="volumes")return `<section class="panel"><div class="panel-head"><h2>${title("Free storage")}</h2>${button("files","View all","small")}</div><div class="storage-summary">${disks.map(disk=>`<button class="storage-summary-row" data-action="device-details" data-id="${escape(disk.controller)}"><span>${escape(disk.host)} <small>${escape(presentation.volumeName(disk))}</small></span>${capacity(disk.totalBytes,disk.availableBytes)}</button>`).join("") || `<p class="widget-empty">No connected filesystems.</p>`}</div></section>`;
     if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("Remote desktop")}</h2>${button("desktop","View all","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)}, ${Number(device.telemetry?.desktopSessions || 0)} sessions</small></span></button>${button("desktop-connect","Open screen","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">No connected devices.</p>`}</div></section>`;
@@ -1768,11 +1770,16 @@ function resourceView() {
     `<section class="panel"><div class="toolbar resource-toolbar"><input id="search" aria-label="Search resources" placeholder="Search resources…" value="${escape(search)}"><div><select id="group-by" aria-label="Group resources"><option value="category" ${groupBy === "category" ? "selected" : ""}>By category</option><option value="group" ${groupBy === "group" ? "selected" : ""}>By group</option><option value="machine" ${groupBy === "machine" ? "selected" : ""}>By device</option></select></div></div>${table(list,groups)}</section>`;
 }
 
+function vpnLegend(data) {
+  if(!data.edges.some(edge=>edge.kind==="vpn"))return "";
+  return Object.entries(presentation.vpnLinkLabels).map(([state,label])=>
+    '<span><i class="legend-line vpn '+state+'"></i>'+label+'</span>').join("");
+}
 function topologyView() {
   const data=graphData(),counts={green:0,amber:0,red:0};
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
   return heading("Topology","")+
-    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${data.edges.some(edge=>edge.kind==="vpn")?'<span><i class="legend-line vpn"></i>VPN</span>':""}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
+    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${vpnLegend(data)}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
 }
 function graph() {
   if(!Topology){if(main.querySelector("#topology,[data-dashboard-graph]"))import("/assets/topology.js").then(module=>{Topology=module.Topology;graph();}).catch(error=>notice(error.message,true));return;}

@@ -128,7 +128,7 @@ export class Topology {
     for (const edge of this.data.edges) {
       const from=positions.get(edge.from),to=positions.get(edge.to);
       if (!from || !to) continue;
-      const path=this.element("path",{d:route(from,to),class:`graph-link${edge.kind==="vpn"?" vpn":edge.line==="solid"?"":" management"}`,"data-from":edge.from,"data-to":edge.to},this.layer);
+      const path=this.element("path",{d:route(from,to),class:`graph-link${edge.kind==="vpn"?` vpn ${edge.line}`:edge.line==="solid"?"":" management"}`,"data-from":edge.from,"data-to":edge.to},this.layer);
       this.element("title",{},path).textContent=edge.label;
       this.edges.push({edge,path});
     }
