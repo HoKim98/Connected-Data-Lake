@@ -233,6 +233,8 @@ struct Monitors {
     monitors: Vec<Monitor>,
     #[serde(rename = "bitrateSelection")]
     bitrate_selection: bool,
+    #[serde(rename = "fpsSelection")]
+    fps_selection: bool,
 }
 
 const MONITORS: &str = "^/v1/desktop/monitors$";
@@ -475,6 +477,7 @@ impl Desktop {
                         Monitors {
                             monitors,
                             bitrate_selection: true,
+                            fps_selection: true,
                         }
                         .to_json_bytes()
                         .await

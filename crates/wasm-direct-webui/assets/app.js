@@ -2648,10 +2648,10 @@ function desktopCapability(id,refresh=false) {
   const query=Promise.all([info,bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
     if(error.status===404 || id!==localId && error.status===500)return {};
     throw error;
-  })]).then(([info,{monitors,bitrateSelection}])=>{
+  })]).then(([info,{monitors,bitrateSelection,fpsSelection}])=>{
     const monitorRoutes=Array.isArray(monitors);
     const codec=info?.capabilities?.includes("desktop-h264") || monitorRoutes?"h264":"jpeg";
-    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,bitrateSelection,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
+    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,bitrateSelection,fpsSelection,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
     if(desktopCapabilityQueries.get(id)===query){
       const visible=subsystem("desktop");
       desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);
@@ -2743,11 +2743,15 @@ async function startDesktop(id,options) {
   const endpoint=backendContext();
   const bridge=(key,{monitor,width,height,fps,bitrateKbps})=>{
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
-    const query=new URLSearchParams({fps});
-    if(desktopCapabilities.get(endpoint.id)?.bitrateSelection&&desktopCapabilities.get(key)?.bitrateSelection){
+    const local=desktopCapabilities.get(endpoint.id), remote=desktopCapabilities.get(key);
+    const query=new URLSearchParams();
+    if(local?.fpsSelection&&remote?.fpsSelection){
+      query.set("fps",fps);
+    }
+    if(local?.bitrateSelection&&remote?.bitrateSelection){
       query.set("bitrateKbps",bitrateKbps);
     }
-    if(monitor==="all")return `${root}/${encodeURIComponent(key)}?${query}`;
+    if(monitor==="all")return `${root}/${encodeURIComponent(key)}${query.size?`?${query}`:""}`;
     const target=key===endpoint.id?root:`${root}/${encodeURIComponent(key)}`;
     query.set("resolution",`${width}x${height}`);
     return `${target}/monitors/${encodeURIComponent(monitor)}?${query}`;
