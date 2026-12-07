@@ -198,6 +198,7 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     // A cold controller can try several capture and encoder combinations
     // before the first video frame. Measure steady state separately below.
+    const SAMPLE_NS: u64 = 10_000_000_000;
     let mut deadline = now() + 90_000_000_000;
     let mut intervals = [0_u64; 16384];
     let mut frames = 0;
@@ -232,11 +233,11 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
                 deadline = time + 750_000_000;
             } else {
                 // Time ten seconds of video after the encoder starts.
-                deadline = time + 10_000_000_000;
+                deadline = time + SAMPLE_NS;
             }
         }
         if frames > 0 {
-            if frames > intervals.len() {
+            if frames >= intervals.len() {
                 fail(c"too many video frames");
             }
             intervals[frames - 1] = time - previous;
@@ -249,7 +250,10 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
     record(8, &[]);
     if argc == 2 {
-        let intervals = &mut intervals[..frames - 1];
+        // Count the whole observation window and include any stall that
+        // persisted through its end.
+        intervals[frames - 1] = deadline.saturating_sub(previous);
+        let intervals = &mut intervals[..frames];
         intervals.sort_unstable();
         let slow =
             &intervals[intervals.len() - intervals.len().div_ceil(100)..];
@@ -258,8 +262,7 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             fail(c"invalid frame timing");
         }
         unsafe {
-            let average = (frames - 1) as f64 * 1e9
-                / intervals.iter().sum::<u64>() as f64;
+            let average = (frames - 1) as f64 * 1e9 / SAMPLE_NS as f64;
             dprintf(
                 3,
                 c"%zu\t%.3f\t%.3f\n".as_ptr(),
