@@ -7,7 +7,7 @@ set -euo pipefail
 # Probe emits the fleet's nine-column Relay TSV. Stop and start verify
 # service state. Snapshot checks VPN state and emits phase/device/state TSV
 # for the five observers.
-if [[ $# != 1 || ! $1 =~ ^[0-9]+$ || $1 == 621 ]]; then
+if [[ $# != 1 || ! $1 =~ ^[0-9]+$ || $1 != 633 ]]; then
   printf 'Usage: GATE_DRIVER=/path/to/driver GATE_RESULTS=/new/dir %s VERSION\n' "$0" >&2
   exit 2
 fi
@@ -17,6 +17,13 @@ results=${GATE_RESULTS:?set GATE_RESULTS to a new output directory}
 [[ -x $driver ]]
 umask 077
 mkdir -- "$results"
+
+capture_screens() {
+  local capture=${GATE_CAPTURE_COMMAND:-}
+  [[ -n $capture ]] || return 0
+  "$capture" "$candidate" "$results" 1920x1080
+  "$capture" "$candidate" "$results" 1366x768
+}
 
 lanes_origin=${GATE_MEMORY_ORIGIN:-}
 heartbeat_pid=
@@ -157,6 +164,10 @@ if (( stopped_sample == 0 )) &&
   offline=pass
 fi
 
+# The capture driver stores both required resolutions in the result directory.
+# A person must inspect the resulting images; this script never fabricates that judgment.
+capture_screens || offline=fail
+
 baseline=$(<"$results/relay-621.total")
 challenger=$(<"$results/relay-$candidate.total")
 decision=retain_621
@@ -171,3 +182,12 @@ restore_needed=0
   printf 'decision\trelay_621\trelay_%s\toffline\n' "$candidate"
   printf '%s\t%s\t%s\t%s\n' "$decision" "$baseline" "$challenger" "$offline"
 } >"$results/$candidate-gate.tsv"
+
+if [[ -n ${GATE_MEMORY_ORIGIN:-} ]]; then
+  curl -fsS --max-time 15 -X PUT -H 'X-Player: conductor' \
+    --data-binary @"$results/$candidate-gate.tsv" \
+    "$GATE_MEMORY_ORIGIN/api/v2/benchmark/$candidate-gate.tsv" >/dev/null
+  if [[ $decision == eligible_for_visual_review ]]; then
+    printf 'SCREEN REVIEW PENDING\t1920x1080\t1366x768\n' >"$results/screen-review.pending"
+  fi
+fi
