@@ -10,7 +10,7 @@ source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
 remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
 memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
 release=${VPN_RD_RELEASE:-643}
-case "$release" in 643|644|646) ;; *) exit 2 ;; esac
+case "$release" in 643|644|646|647) ;; *) exit 2 ;; esac
 linux=${1:-ubuntu}
 [[ $# -le 1 && $linux =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && ${linux,,} != *spark* && $linux != desktop-h-preview ]]
 export VPN_RD_LINUX_SSH=

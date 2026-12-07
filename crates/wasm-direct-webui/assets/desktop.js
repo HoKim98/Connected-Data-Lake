@@ -25,7 +25,10 @@ export class DesktopSession {
   async connect(controller,options,canvas) {
     const closing=this.disconnect(false),lifetime=this.lifetime;await closing;
     if(lifetime!==this.lifetime)return;
-    this.canvas=canvas;this.context=canvas.getContext('2d',{alpha:false});this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;this.controller=controller;this.closed=false;this.hasFrame=false;this.failures=0;this.recovering=false;
+    this.canvas=canvas;
+    this.bitmapContext=typeof createImageBitmap==='function'?canvas.getContext('bitmaprenderer',{alpha:false}):null;
+    this.context=this.bitmapContext||canvas.getContext('2d',{alpha:false});
+    this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;this.controller=controller;this.closed=false;this.hasFrame=false;this.failures=0;this.recovering=false;
     this.screenResize=new ResizeObserver(()=>{this.resizeFrame=true;});
     this.screenResize.observe(canvas.parentElement);
     return this.open();
@@ -251,17 +254,45 @@ export class DesktopSession {
   }
   display(frame){
     if(this.closed||!this.ready){frame.close?.();return;}
-    this.frame?.close?.();
-    this.frame=frame;
-    this.unpaintedFrame=true;
     this.decodedFrames++;
     const timestamp=frame.timestamp;
     const arrived=this.arrivals.get(timestamp);
     if(arrived!==undefined)this.recordDecode(arrived);
     for(const pending of this.arrivals.keys())if(pending<=timestamp)this.arrivals.delete(pending);
+    if(this.bitmapContext&&typeof frame.displayWidth==='number'){
+      this.pendingFrame?.close();
+      this.pendingFrame=frame;
+      if(!this.convertingFrame)this.convertFrame(this.generation);
+    }else{
+      this.queueFrame(frame);
+    }
     // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
     // The stream owner keeps its video within reach of this decoded picture.
     this.send({type:'seen',time:timestamp});
+  }
+  queueFrame(frame){
+    this.frame?.close();
+    this.frame=frame;
+    this.unpaintedFrame=true;
+  }
+  async convertFrame(generation){
+    this.convertingFrame=true;
+    try{
+      // Keep one conversion in flight and retain only the latest waiting frame.
+      while(this.pendingFrame&&generation===this.generation){
+        const frame=this.pendingFrame;
+        this.pendingFrame=null;
+        let bitmap;
+        try{bitmap=await createImageBitmap(frame);}
+        finally{frame.close();}
+        if(generation!==this.generation){bitmap.close();return;}
+        this.queueFrame(bitmap);
+      }
+    }catch(error){
+      if(generation===this.generation)this.fail(error);
+    }finally{
+      if(generation===this.generation)this.convertingFrame=false;
+    }
   }
   renderTick(time,generation){
     if(this.closed||generation!==this.generation)return;
@@ -281,10 +312,10 @@ export class DesktopSession {
     }catch(error){this.fail(error);}
   }
   paintFrame(){
-    if(!this.frame||!this.ready)return false;
+    if(!this.ready||(!this.frame&&!this.hasFrame))return false;
     const canvas=this.canvas,screen=canvas.parentElement;
-    const width=this.frame.displayWidth ?? this.frame.width;
-    const height=this.frame.displayHeight ?? this.frame.height;
+    const width=this.frame?.displayWidth ?? this.frame?.width ?? canvas.width;
+    const height=this.frame?.displayHeight ?? this.frame?.height ?? canvas.height;
     if(this.resizeFrame||canvas.width!==width||canvas.height!==height){
       const scale=Math.min(screen.clientWidth/width,screen.clientHeight/height);
       if(!scale)return false;
@@ -294,7 +325,15 @@ export class DesktopSession {
       if(canvas.height!==height)canvas.height=height;
       this.resizeFrame=false;
     }
-    this.context.drawImage(this.frame,0,0,width,height);
+    if(!this.unpaintedFrame)return false;
+    if(this.bitmapContext){
+      this.bitmapContext.transferFromImageBitmap(this.frame);
+      this.frame=null;
+    }else{
+      this.context.drawImage(this.frame,0,0);
+      this.frame.close();
+      this.frame=null;
+    }
     return true;
   }
   connected(){
@@ -693,6 +732,8 @@ export class DesktopSession {
   closeTransport(){
     ++this.generation;clearInterval(this.ping);clearInterval(this.clipboardTimer);clearTimeout(this.pasteTimer);
     cancelAnimationFrame(this.renderJob);this.unpaintedFrame=false;
+    this.pendingFrame?.close();this.pendingFrame=null;this.convertingFrame=false;
+    this.frame?.close();this.frame=null;
     this.abort?.abort();this.abort=null;
     try{this.release();}catch{this.down.clear();this.buttons.clear();this.pointer=null;}
     this.unlockPointer();this.clipboard=null;
@@ -712,8 +753,6 @@ export class DesktopSession {
     ++this.lifetime;this.closed=true;clearTimeout(this.retryTimer);this.cancelPending();
     this.screenResize?.disconnect();
     this.screenResize=null;
-    this.frame?.close?.();
-    this.frame=null;
     const closing=this.closeTransport();
     if(notify)this.onState({state:'ended',displayed:this.hasFrame});
     await closing;
