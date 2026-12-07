@@ -68,6 +68,27 @@ start_pattern() {
     printf -v command '%q' 'set -eu; d=/tmp/conductor-643-gate; umask 077; cat >"$d/pattern"; chmod 700 "$d/pattern"'
     ssh -T -o BatchMode=yes "$builder" "sh '$vm' ubuntu $command" <"$scratch/rd-pattern" || return
     guest ubuntu 'set -eu; d=/tmp/conductor-643-gate; DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority nohup "$d/pattern" </dev/null >"$d/pattern.log" 2>&1 & p=$!; echo "$p" >"$d/pattern.pid"; sleep 1; kill -0 "$p" || { cat "$d/pattern.log"; exit 1; }'
+  elif [[ ${2:-} == input ]]; then
+    ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$ProgressPreference="SilentlyContinue"
+$name="Conductor643Pattern"
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing pattern task" }
+$directory=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate"
+$path=Join-Path $directory "input-pattern.exe"
+$action=New-ScheduledTaskAction -Execute $path -WorkingDirectory $directory
+$principal=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 3)
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
+' || return
+    windows_pattern=1
+    ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$ProgressPreference="SilentlyContinue"
+Start-ScheduledTask -TaskName Conductor643Pattern
+Start-Sleep -Seconds 2
+if ((Get-ScheduledTask -TaskName Conductor643Pattern).State -ne "Running") { throw "Interactive input pattern exited" }
+'
   else
     ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
@@ -141,7 +162,7 @@ cleanup() {
   if (( result == 0 )) && [[ $step != complete ]]; then result=1; fi
   if (( result )); then
     printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
-    for log in "$scratch"/{build,package}.log "$out"/*.log; do
+    for log in "$scratch"/{build,package,pattern-build}.log "$out"/*.log; do
       [[ ! -s $log ]] || tail -n 12 "$log" >&2
     done
   fi
@@ -193,6 +214,18 @@ remote_work=$build_dir
 (( build_status == 0 ))
 tail -n 8 "$scratch/build.log"
 
+step=build-windows-input-pattern
+ssh -nT -o BatchMode=yes "$builder" "mkdir '$remote_work/input-pattern'"
+scp -q -o BatchMode=yes "$seed/rd-pattern-windows.rs" "$builder:$remote_work/input-pattern/pattern.rs"
+ssh -nT -o BatchMode=yes "$builder" "set -eu
+cd '$remote_work/input-pattern'
+export PATH=/home/h/.cargo/bin:/usr/bin:/bin
+sdk=/mnt/build/connected-data-lake/target/windows-sdk/sdk/Lib/10.0.26100.0
+export RUSTFLAGS=\"-C linker=/usr/bin/lld-link-21 -L native=\$sdk/um/x64 -C link-arg=/ENTRY:mainCRTStartup -C link-arg=/SUBSYSTEM:WINDOWS\"
+printf '%s\\n' '[package]' 'name = \"rd-pattern-windows\"' 'version = \"0.1.0\"' 'edition = \"2024\"' '[[bin]]' 'name = \"rd-pattern-windows\"' 'path = \"pattern.rs\"' '[profile.release]' 'panic = \"abort\"' > Cargo.toml
+cargo rustc --offline --release --target x86_64-pc-windows-msvc -Zbuild-std=core,panic_abort -- -C link-arg=/NODEFAULTLIB:msvcrt" >"$scratch/pattern-build.log" 2>&1
+scp -q -o BatchMode=yes "$builder:$remote_work/input-pattern/target/x86_64-pc-windows-msvc/release/rd-pattern-windows.exe" "$scratch/input-pattern.exe"
+
 step=package
 sed "s/2026\.11\.633\.0/2026.11.$release.0/g" "$seed/package-windows" >"$scratch/package-windows"
 scp -q -o BatchMode=yes "$scratch/package-windows" "$builder:$remote_work/"
@@ -234,6 +267,7 @@ ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
 New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate") | Out-Null'
 scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-643-gate/trial.msix"
+scp -q -o BatchMode=yes "$scratch/input-pattern.exe" "desktop-h-preview:Desktop/Agents/conductor-643-gate/input-pattern.exe"
 for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
@@ -357,19 +391,20 @@ POWERSHELL
 }
 
 gate_failed=0
-measure_x11_input() {
+measure_input() {
   local source=$1 target=$2 path=$3 decoder pid stats count median
-  local tag counter sent observed
-  local video_in=$scratch/input.h264 pixels_out=$scratch/input.gray
+  local option=--input-trace tag counter sent observed
+  if [[ $target == desktop-h-preview ]]; then option=--pointer-trace; fi
+  local video_in=$scratch/$target.h264 pixels_out=$scratch/$target.gray
   if decoder=$(command -v ffmpeg); then
     mkfifo "$video_in" "$pixels_out"
     "$decoder" -nostdin -hide_banner -loglevel error -fflags nobuffer \
       -probesize 32 -analyzeduration 0 -f h264 -flags low_delay -threads 1 \
       -i pipe:0 -vf 'crop=608:2:1192:56,format=gray' -an -threads 1 \
       -c:v rawvideo -flush_packets 1 -f rawvideo pipe:1 \
-      <"$video_in" >"$pixels_out" 2>"$scratch/input-decoder.log" &
+      <"$video_in" >"$pixels_out" 2>"$scratch/$target-decoder.log" &
     pid=$!
-    stats=$(probe "$source" "$path?fps=60" --input-trace 5>"$video_in" 6<"$pixels_out") || stats=
+    stats=$(probe "$source" "$path?fps=60" "$option" 5>"$video_in" 6<"$pixels_out") || stats=
     kill -KILL "$pid" 2>/dev/null || :
     wait "$pid" 2>/dev/null || :
   else
@@ -425,9 +460,11 @@ measure() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
       "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
-  if [[ $target == ubuntu ]]; then
-    measure_x11_input "$source" "$target" "$path"
+  if [[ $target == desktop-h-preview ]]; then
+    stop_pattern "$target"
+    start_pattern "$target" input
   fi
+  measure_input "$source" "$target" "$path"
   # Measure pointer placement after closing the animation on either platform.
   stop_pattern "$target"
   for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do

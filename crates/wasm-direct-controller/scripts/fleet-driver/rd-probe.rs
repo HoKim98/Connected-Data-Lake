@@ -168,6 +168,7 @@ struct InputProbe {
     sent: Option<u64>,
     next: u64,
     trace: bool,
+    pointer: bool,
 }
 
 impl InputProbe {
@@ -217,8 +218,13 @@ impl InputProbe {
             }
             if self.sent.is_none() && time >= self.next {
                 self.sent = Some(now());
-                record(2, &[2, 30, 1]);
-                record(2, &[2, 30, 0]);
+                if self.pointer {
+                    let x = if self.counter % 2 == 0 { 111 } else { 222 };
+                    record(2, &[0, 0, x, 1, 44]);
+                } else {
+                    record(2, &[2, 30, 1]);
+                    record(2, &[2, 30, 0]);
+                }
             }
         }
     }
@@ -240,10 +246,11 @@ fn record(opcode: u8, payload: &[u8]) {
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     if !(2..=4).contains(&argc) {
-        fail(c"usage: rd-probe request-path [x y | --input | --input-trace]");
+        fail(c"usage: rd-probe request-path [x y | --input | --input-trace | --pointer-trace]");
     }
     let arg = |index| unsafe { CStr::from_ptr(*argv.add(index)) };
-    let trace = argc == 3 && arg(2) == c"--input-trace";
+    let pointer = argc == 3 && arg(2) == c"--pointer-trace";
+    let trace = pointer || (argc == 3 && arg(2) == c"--input-trace");
     let decode = trace || (argc == 3 && arg(2) == c"--input");
     if argc == 3 && !decode {
         fail(c"unrecognized input measurement option");
@@ -306,6 +313,7 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         sent: None,
         next: now() + 1_000_000_000,
         trace,
+        pointer,
     });
     while let Some((opcode, final_frame, data, size)) =
         reader.frame(deadline, decode)
