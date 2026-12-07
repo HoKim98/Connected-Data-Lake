@@ -265,17 +265,12 @@ impl Pair {
 
     /// The pair of the record `handed`, at the counters and the window it
     /// names, beside the address of its peer.
-    async fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
+    fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
         let mut pair =
             Self::keyed(handed.secret, handed.endpoints, handed.preshared)?;
         pair.endpoint = handed.endpoint;
+        // Older handovers can restore a route without a received heartbeat.
         pair.last_seen = handed.last_seen;
-        if pair.endpoint.is_some() && pair.last_seen.is_none() {
-            pair.last_seen = clock::wall_clock_now()
-                .await
-                .ok()
-                .map(|now| now.as_millisecond());
-        }
         pair.highest = handed.highest;
         pair.sent = handed.sent;
         pair.window = handed.window;
@@ -1134,7 +1129,7 @@ impl Vpn {
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let mut known = BTreeSet::new();
         for handed in self.handed.iter().cloned() {
-            let (address, pair) = Pair::take(handed).await?;
+            let (address, pair) = Pair::take(handed)?;
             peers.insert(address, pair);
             known.insert(address);
         }
@@ -1622,7 +1617,8 @@ impl Vpn {
             let pair = peers.get(address);
             let endpoint = pair.and_then(|pair| {
                 let (now, seen) = now.zip(pair.last_seen)?;
-                (now.saturating_sub(seen) <= HEARTBEAT_TIMEOUT)
+                (0..=HEARTBEAT_TIMEOUT)
+                    .contains(&now.saturating_sub(seen))
                     .then_some(pair.endpoint)
                     .flatten()
             });
