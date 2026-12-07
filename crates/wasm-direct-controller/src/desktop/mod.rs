@@ -862,6 +862,23 @@ impl Desktop {
         for (index, (source, codec, conversion, input, encoder, parser)) in
             first.into_iter().chain(alternatives)
         {
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let parallel_x264 = fps >= 60 && conversion == consts::X264_VIDEO;
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let parallel_x264 = false;
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let conversion = if parallel_x264 {
+                consts::X264_VIDEO_HIGH_RATE
+            } else {
+                conversion
+            };
+            let encoder_args = encoder.iter().map(|&arg| {
+                if parallel_x264 && arg == "threads=1" {
+                    "threads=2"
+                } else {
+                    arg
+                }
+            });
             #[cfg(windows)]
             let gpu = conversion == consts::D3D11_VIDEO;
             #[cfg(not(windows))]
@@ -897,7 +914,7 @@ impl Desktop {
                 .chain(["!"])
                 .chain(scale)
                 .chain(input.iter().copied())
-                .chain(encoder.iter().copied())
+                .chain(encoder_args)
                 .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())

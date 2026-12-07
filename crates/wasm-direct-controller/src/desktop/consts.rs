@@ -161,6 +161,20 @@ pub(super) const X264_VIDEO: &[&str] = &[
     },
 ];
 
+/// Let high-rate X11 capture and color conversion run independently.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(super) const X264_VIDEO_HIGH_RATE: &[&str] = &[
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
+    "!",
+    "videoconvert",
+    "n-threads=2",
+];
+
 /// Keep only the newest frame waiting for the software encoder.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) const X264_ENCODE: &[&str] = &[
