@@ -23,7 +23,9 @@ try { Start-ScheduledTask -TaskName Conductor633Switch } catch { schtasks.exe /d
 '
 attempts=24
 delay=3
-if [[ $device == windows-arm64 ]]; then attempts=36; delay=8; fi
+case "$device" in
+  windows-arm64|desktop-h-preview) attempts=60; delay=8 ;;
+esac
 for ((n=0; n<attempts; n++)); do
   result=$(guest "$device" "type %USERPROFILE%\\Desktop\\Agents\\conductor-633-gate\\$mode.log" 2>/dev/null | tr -d '\r') || result=
   if grep -Eq '^(verified|error) ' <<<"$result" || grep -q '^error=' <<<"$result"; then
@@ -33,5 +35,6 @@ for ((n=0; n<attempts; n++)); do
   fi
   sleep "$delay"
 done
+printf '%s\n' "$result" >&2
 ps_guest "$device" 'schtasks.exe /end /tn Conductor633Switch; schtasks.exe /delete /tn Conductor633Switch /f' || :
 exit 1

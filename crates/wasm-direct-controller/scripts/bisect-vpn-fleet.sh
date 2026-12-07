@@ -127,6 +127,20 @@ fi
 
 release=638
 sample_baseline=1
+if [[ -n ${VPN_621_BASELINE_SHA256:-} ]]; then
+  curl -fsS --max-time 30 "$memory/raw/${destination%/*}/621-local-baseline.tsv" >"$scratch/baseline.tsv"
+  [[ $(sha256sum <"$scratch/baseline.tsv") == "$VPN_621_BASELINE_SHA256  -" ]]
+  awk -F '\t' -v revision="$baseline" '
+    NR == 1 { next }
+    $1 != revision { invalid=1; next }
+    $2 == "TOTAL" { total=$5; totals++; next }
+    $3 != 200 || $5 !~ /^[0-9]+$/ || seen[$2]++ { invalid=1; next }
+    { devices++; sum+=$5 }
+    END { exit !(devices==6 && totals==1 && total ~ /^[0-9]+$/ && total==sum && !invalid) }
+  ' "$scratch/baseline.tsv"
+  cp -- "$scratch/baseline.tsv" "$output"
+  sample_baseline=0
+fi
 trial "$upper" "$release"
 sample_baseline=0
 threshold=$(awk -F '\t' -v rev="$baseline" '$1==rev && $2=="TOTAL"{print $5}' "$output")
