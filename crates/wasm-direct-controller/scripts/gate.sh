@@ -3,9 +3,8 @@ set -euo pipefail
 
 # The fleet driver owns staging and verifies the running binary on every device.
 # It accepts: preflight VERSION, switch VERSION ROUND, probe VERSION ROUND,
-# stop-linux VERSION, start-linux VERSION, snapshot VERSION PHASE.
-# Probe emits the fleet's nine-column Relay TSV. Stop and start verify
-# service state. Snapshot checks VPN state and emits phase/device/state TSV
+# offline VERSION. Probe emits the fleet's nine-column Relay TSV.
+# Offline restores the controller on exit and emits phase/device/state TSV
 # for the five observers.
 if [[ $# != 1 || ! $1 =~ ^[0-9]+$ || $1 != 633 ]]; then
   printf 'Usage: GATE_DRIVER=/path/to/driver GATE_RESULTS=/new/dir %s VERSION\n' "$0" >&2
@@ -68,16 +67,10 @@ heartbeat() {
 }
 
 restore_needed=0
-linux_stopped=0
 cleanup() {
   local status=$?
   trap - EXIT
-  if (( linux_stopped )); then
-    if ! "$driver" start-linux "$candidate" >"$results/linux-restart.tsv"; then
-      printf 'Linux controller restart failed\n' >&2
-      status=1
-    fi
-  fi
+  printf '%s gate exit status=%s\n' "$(date -u +%FT%TZ)" "$status" >&2
   if (( restore_needed )); then
     if ! "$driver" switch 621 rollback >"$results/rollback.tsv"; then
       printf '621 rollback failed\n' >&2
@@ -100,14 +93,17 @@ if [[ -n $lanes_origin ]]; then
   heartbeat_pid=$!
 fi
 
+printf '%s preflight %s\n' "$(date -u +%FT%TZ)" "$candidate"
 "$driver" preflight "$candidate" >"$results/preflight.tsv"
 for round in 1 2 3; do
   for version in 621 "$candidate"; do
+    printf '%s switch %s round %s\n' "$(date -u +%FT%TZ)" "$version" "$round"
     restore_needed=1
     "$driver" switch "$version" "$round" >"$results/switch-$version-$round.tsv"
     if [[ $version == 621 ]]; then
       restore_needed=0
     fi
+    printf '%s probe %s round %s\n' "$(date -u +%FT%TZ)" "$version" "$round"
     "$driver" probe "$version" "$round" >"$results/probe-$version-$round.tsv"
   done
 done
@@ -135,22 +131,8 @@ diff -u \
   <(cut -f4 "$results/probe-$candidate-1.tsv" | sort)
 
 offline=fail
-if "$driver" snapshot "$candidate" before >"$results/offline.tsv"; then
-  linux_stopped=1
-  "$driver" stop-linux "$candidate" >"$results/linux-stop.tsv"
-  sleep 120
-  stopped_sample=0
-  "$driver" snapshot "$candidate" stopped-120 >>"$results/offline.tsv" || stopped_sample=$?
-  "$driver" start-linux "$candidate" >"$results/linux-restart.tsv"
-  linux_stopped=0
-  if (( stopped_sample == 0 )); then
-    "$driver" snapshot "$candidate" restored >>"$results/offline.tsv" || stopped_sample=$?
-  fi
-else
-  stopped_sample=1
-fi
-
-if (( stopped_sample == 0 )) &&
+printf '%s offline %s\n' "$(date -u +%FT%TZ)" "$candidate"
+if "$driver" offline "$candidate" >"$results/offline.tsv" &&
   awk -F '\t' '
     NF!=3 || $2=="" || ++seen[$1,$2]!=1 {bad=1}
     $1=="before" && $3=="online" {devices[$2]=1; before++}
@@ -186,7 +168,7 @@ restore_needed=0
 if [[ -n ${GATE_MEMORY_ORIGIN:-} ]]; then
   curl -fsS --max-time 15 -X PUT -H 'X-Player: conductor' \
     --data-binary @"$results/$candidate-gate.tsv" \
-    "$GATE_MEMORY_ORIGIN/api/v2/benchmark/$candidate-gate.tsv" >/dev/null
+    "$GATE_MEMORY_ORIGIN/api/v2/memory/live/conductor/benchmark/$candidate-gate.tsv" >/dev/null
   if [[ $decision == eligible_for_visual_review ]]; then
     printf 'SCREEN REVIEW PENDING\t1920x1080\t1366x768\n' >"$results/screen-review.pending"
   fi
@@ -196,5 +178,5 @@ fi
 if [[ -n ${GATE_MEMORY_ORIGIN:-} ]]; then
   curl -fsS --max-time 15 -X PUT -H 'X-Player: conductor' \
     --data-binary @"$results/$candidate-gate.tsv" \
-    "$GATE_MEMORY_ORIGIN/api/v2/files/gate633.txt" >/dev/null
+    "$GATE_MEMORY_ORIGIN/api/v2/memory/live/conductor/files/gate633.txt" >/dev/null
 fi
