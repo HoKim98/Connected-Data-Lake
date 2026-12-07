@@ -54,9 +54,9 @@ use crate::{
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BOARDS, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON,
-    NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST, QUEUE,
-    RECORD_BYTES, RECORD_LIMIT, RECORDS, RELAY, REMOTE, ROUTE, TELEMETRY, WAIT,
-    WORKSPACE,
+    MEMBERSHIP_REFRESH, NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST,
+    QUEUE, RECORD_BYTES, RECORD_LIMIT, RECORDS, RELAY, REMOTE, ROUTE,
+    TELEMETRY, WAIT, WORKSPACE,
 };
 
 // 교시: "남은일같은소리하네복구다끝냈냐고" and "컨트롤러가 생성하는 파일은
@@ -103,6 +103,8 @@ enum Message {
     Change,
     /// A change of the drives of this controller, from the mount owner.
     Drives,
+    /// Periodic renewal of the account's cached membership.
+    Refresh,
     /// The end of the client of a request: the descriptor of the sending
     /// end of the pipe of that request.
     Leave(RawFd),
@@ -749,34 +751,63 @@ impl Workspace {
                 }
             };
             if let Ok(mut document) = document {
-                Self::keep_offline(Arc::make_mut(&mut document), last.as_deref(), key);
+                Self::keep_offline(
+                    Arc::make_mut(&mut document),
+                    last.as_deref(),
+                    key,
+                );
                 local_only = false;
                 generation = generation.wrapping_add(1);
                 for answer in held.drain(..) {
-                    let view = View { document: document.clone(), generation };
+                    let view = View {
+                        document: document.clone(),
+                        generation,
+                    };
                     answer.send(Ok(view)).await?;
                 }
                 last = Some(document);
             }
         }
+        let mut membership = pin!(time::sleep(MEMBERSHIP_REFRESH));
         loop {
             // A message the read took while a document stood in reading goes
             // first, in its order.
             let taken = later.pop_front();
-            let message = match taken {
-                Some(message) => message,
-                None if !watching_volumes => {
-                    let message = next.as_mut().await?;
-                    next.set(self.queue.rx.next());
-                    message
-                }
-                None => match select(next.as_mut(), volumes.next()).await {
-                    Either::Left((message, _)) => {
+            let message = if let Some(message) = taken {
+                message
+            } else {
+                let drive = async {
+                    if watching_volumes {
+                        volumes.next().await
+                    } else {
+                        core::future::pending().await
+                    }
+                };
+                let activity = async {
+                    match select(next.as_mut(), pin!(drive)).await {
+                        Either::Left((message, _)) => Either::Left(message),
+                        Either::Right((changed, _)) => Either::Right(changed),
+                    }
+                };
+                let event =
+                    match select(pin!(activity), membership.as_mut()).await {
+                        Either::Left((event, _)) => Some(event),
+                        Either::Right((elapsed, _)) => {
+                            elapsed?;
+                            None
+                        }
+                    };
+                match event {
+                    None => {
+                        membership.set(time::sleep(MEMBERSHIP_REFRESH));
+                        Message::Refresh
+                    }
+                    Some(Either::Left(message)) => {
                         next.set(self.queue.rx.next());
                         message?
                     }
-                    Either::Right((Some(Ok(())), _)) => Message::Drives,
-                    Either::Right((changed, _)) => {
+                    Some(Either::Right(Some(Ok(())))) => Message::Drives,
+                    Some(Either::Right(changed)) => {
                         watching_volumes = changed.is_some();
                         if let Some(Err(error)) = changed {
                             let line = format!(
@@ -786,7 +817,7 @@ impl Workspace {
                         }
                         continue;
                     }
-                },
+                }
             };
             let mut refresh = false;
             let (answer, notice) = match message {
@@ -803,6 +834,13 @@ impl Workspace {
                     (None, true)
                 }
                 Message::Change => (None, false),
+                Message::Refresh => {
+                    if account.is_none() {
+                        continue;
+                    }
+                    refresh = true;
+                    (None, false)
+                }
                 Message::Drives => (None, true),
                 Message::Notice(Notice::Boards(Some(state)), answer) => {
                     answer.send(self.keep(state, &mut notices.3).await).await?;
@@ -937,15 +975,20 @@ impl Workspace {
                     answer.send(view).await?;
                 }
                 if let Ok(document) = document {
+                    membership.set(time::sleep(MEMBERSHIP_REFRESH));
                     // The first full document of a controller with no
                     // account moves the generation, so a page that took the
                     // empty snapshot at hand receives it; an empty first
                     // document leaves the generation as it stands.
-                    let first = last.is_none() && !document.controllers.is_empty();
+                    let first =
+                        last.is_none() && !document.controllers.is_empty();
                     if first {
                         generation = generation.wrapping_add(1);
                         for answer in held.drain(..) {
-                            let view = View { document: document.clone(), generation };
+                            let view = View {
+                                document: document.clone(),
+                                generation,
+                            };
                             answer.send(Ok(view)).await?;
                         }
                     }
@@ -1316,7 +1359,7 @@ mod cases {
         net::{IpAddr, Ipv4Addr, SocketAddr},
     };
 
-    use wasm_direct_console::user::User;
+    use wasm_direct_console::{arch::Arch, platform::Platform, user::User};
     use wasm_direct_core::{
         RuntimeBuilder, builtins, clap::Command, default::TryDefault,
         error::ErrorKind, fd::AsRawFd, future::spawn_local,
@@ -1374,6 +1417,37 @@ mod cases {
             assert_eq!(sample.desktop_sessions, 0);
             assert!(sample.cpu_count > 0);
         });
+    }
+
+    #[test]
+    fn a_missing_workspace_member_stays_registered() {
+        use super::{Controller, ControllerInfo, Document, SnapshotRef};
+
+        let peer = Controller {
+            info: ControllerInfo {
+                id: String::from("peer"),
+                machine: String::from("machine"),
+                name: String::from("Peer"),
+                platform: Platform::LINUX,
+                arch: Arch::X86_64,
+            },
+            last_seen: 100,
+            snapshot: SnapshotRef { revision: 7, captured_at: 90 },
+            stopped: false,
+            telemetry: None,
+        };
+        let before = Document {
+            controllers: BTreeMap::from([(peer.info.id.clone(), peer.clone())]),
+        };
+        let mut absent = Document { controllers: BTreeMap::new() };
+        Workspace::keep_offline(&mut absent, Some(&before), "own");
+        let retained = &absent.controllers["peer"];
+        assert!(retained.stopped);
+        assert_eq!(retained.last_seen, 100);
+        assert_eq!(retained.snapshot.revision, 7);
+        let mut returned = before;
+        Workspace::keep_offline(&mut returned, Some(&absent), "own");
+        assert!(!returned.controllers["peer"].stopped);
     }
 
     /// A page asked before the first document takes `200` and the local

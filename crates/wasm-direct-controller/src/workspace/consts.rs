@@ -88,6 +88,9 @@ pub(super) const TELEMETRY: &str = "/v1/telemetry";
 /// another machine, `peer/consts.rs:22`).
 pub(super) const WAIT: Duration = Duration::from_secs(1);
 
+/// Refresh membership even when no console is polling the workspace.
+pub(super) const MEMBERSHIP_REFRESH: Duration = Duration::from_secs(30);
+
 /// The route of the workspace of a controller on its local HTTP owner, the
 /// one the notice of a change takes.
 pub(super) const WORKSPACE: &str = "/v1/workspace";
