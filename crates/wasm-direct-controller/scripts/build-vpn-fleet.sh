@@ -8,11 +8,9 @@ revision=${2:?Pass the controller revision}
 seed=${3:?Pass the prepared fleet build directory on the build host}
 host=datax-u2-1-b
 [[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
-mapfile -d '' -t changed < <(
-  git diff --name-only -z "$base" "$revision" -- crates/wasm-direct-controller/src/
-)
-(( ${#changed[@]} > 0 ))
-git archive --prefix=source/ "$revision" -- "${changed[@]}" |
+controller=crates/wasm-direct-controller
+git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
+git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" |
   ssh -o BatchMode=yes "$host" "set -eu
     work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/vpn-fleet.XXXXXX)
     printf '%s\\n' \"\$work\"
