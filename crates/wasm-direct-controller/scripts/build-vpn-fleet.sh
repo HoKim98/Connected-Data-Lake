@@ -16,6 +16,7 @@ git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo
     printf '%s\\n' \"\$work\"
     cp -a --reflink=auto '$seed/source' \"\$work/source\"
     mkdir \"\$work/logs\" \"\$work/binaries\"
+    find \"\$work/source/$controller/src\" -depth -delete
     tar -xf - -C \"\$work\"
     sh '$seed/build-cross.sh' \"\$work\"
     for arch in x86_64 aarch64; do
