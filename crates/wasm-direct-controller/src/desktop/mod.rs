@@ -1239,6 +1239,10 @@ impl Desktop {
             Ok(options) => options,
             Err(error) => return Http::fault(handle, error).await,
         };
+        let fd = handle.as_raw_fd();
+        if let Err(error) = keep(fd, &SENDING) {
+            return Http::fault(handle, error).await;
+        }
         let remote = match address {
             Some(address) => {
                 let slept = time::sleep(WAIT);
@@ -1258,7 +1262,6 @@ impl Desktop {
             Ok(remote) => remote,
             Err(error) => return Http::fault(handle, error).await,
         };
-        let fd = handle.as_raw_fd();
         let mut socket = match handle.upgrade_ws().await {
             Ok(socket) => socket,
             Err(error) => return remote.close().await.and(Err(error)),
@@ -1302,6 +1305,9 @@ async fn upgrade(
     let remote = socket::connect_tcp(address).await?;
     let fd = remote.as_raw_fd();
     if let Err(error) = keep(fd, &KEEPALIVE) {
+        return remote.close().await.and(Err(error));
+    }
+    if let Err(error) = keep(fd, &[consts::NO_DELAY]) {
         return remote.close().await.and(Err(error));
     }
     let mut upgraded = [0; UPGRADED.len()];
