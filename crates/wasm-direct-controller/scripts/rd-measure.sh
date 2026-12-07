@@ -9,19 +9,21 @@ revision=$(git rev-parse --verify "${VPN_RD_REVISION:-HEAD}^{commit}")
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
 remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
 memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
-destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-639.tsv
+destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-640.tsv
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
 flock -n 9
 scratch=$(mktemp -d "$root/.rd-measure.XXXXXX")
 out=$scratch/driver
 mkdir "$out"
 output=$scratch/rd-measure.tsv
-release=639
+release=640
 devices=(ubuntu desktop-h-preview)
 remote_work=
 prepared=0
 switched=0
 windows_tunnel=
+linux_pattern=0
+windows_pattern=0
 step=prepare
 printf 'commit\tsource\ttarget\tfps\tavg_fps\tframes\tfps_1pct_low\tx_expected\ty_expected\tx_observed\ty_observed\terror_px\tstatus\n' >"$output"
 
@@ -32,11 +34,61 @@ done
 for script in switch-fleet cleanup-fleet; do
   sed -i 's/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/(ubuntu desktop-h-preview)/' "$out/$script"
 done
-sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-639-gate/candidate.next; @test -s /tmp/conductor-639-gate/candidate.next; @' "$out/stage-matched"
+sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-640-gate/candidate.next; @test -s /tmp/conductor-640-gate/candidate.next; @' "$out/stage-matched"
 sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
 sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
 cp "$seed/public-621.json" "$out/"
 source "$out/guest-functions"
+
+stop_pattern() {
+  if [[ $1 == ubuntu ]]; then
+    if (( linux_pattern )); then
+      guest ubuntu 'set -eu; d=/tmp/conductor-640-gate; if test -f "$d/pattern.pid"; then kill "$(cat "$d/pattern.pid")" 2>/dev/null || :; fi; rm -f "$d/pattern" "$d/pattern.pid" "$d/pattern.log"' || return
+      linux_pattern=0
+    fi
+  elif (( windows_pattern )); then
+    ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$name="Conductor640Pattern"
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+  Stop-ScheduledTask -TaskName $name
+  Unregister-ScheduledTask -TaskName $name -Confirm:$false
+}
+' || return
+    windows_pattern=0
+  fi
+}
+
+start_pattern() {
+  if [[ $1 == ubuntu ]]; then
+    linux_pattern=1
+    local command
+    printf -v command '%q' 'set -eu; d=/tmp/conductor-640-gate; umask 077; cat >"$d/pattern"; chmod 700 "$d/pattern"'
+    ssh -T -o BatchMode=yes "$builder" "sh '$vm' ubuntu $command" <"$scratch/rd-pattern" || return
+    guest ubuntu 'set -eu; d=/tmp/conductor-640-gate; DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority nohup "$d/pattern" </dev/null >"$d/pattern.log" 2>&1 & p=$!; echo "$p" >"$d/pattern.pid"; sleep 1; kill -0 "$p" || { cat "$d/pattern.log"; exit 1; }'
+  else
+    ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$name="Conductor640Pattern"
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing pattern task" }
+$action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\Ribbons.scr") -Argument "/s"
+$principal=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+$settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
+' || return
+    windows_pattern=1
+    ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+Start-ScheduledTask -TaskName Conductor640Pattern
+for ($i=0; $i -lt 20; $i++) {
+  Start-Sleep -Milliseconds 250
+  if ((Get-ScheduledTask -TaskName Conductor640Pattern).State -eq "Running" -and
+      (Get-Process Ribbons -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0)) { exit 0 }
+}
+throw "Interactive Windows pattern failed to start"
+'
+  fi
+}
 
 cleanup() {
   local result=$?
@@ -51,6 +103,8 @@ cleanup() {
     kill "$windows_tunnel" 2>/dev/null || :
     wait "$windows_tunnel" 2>/dev/null || :
   fi
+  stop_pattern ubuntu || result=1
+  stop_pattern desktop-h-preview || result=1
   if (( switched )); then
     if bash "$out/switch-fleet" 621 rollback && bash "$out/switch-fleet" 621 baseline; then
       printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verified\n' "$revision" >>"$output"
@@ -83,6 +137,7 @@ trap 'exit 143' TERM
 printf '%s build %s as %s\n' "$(TZ=Asia/Seoul date '+%F %T KST')" "$revision" "$release"
 step=compile-probe
 rustc --edition 2024 -C panic=abort -O "$seed/rd-probe.rs" -o "$scratch/rd-probe"
+rustc --edition 2024 -C panic=abort -O "$seed/rd-pattern.rs" -o "$scratch/rd-pattern"
 step=build
 build_status=0
 bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" 2>&1 || build_status=$?
@@ -118,21 +173,21 @@ linux_621=$(jq -er '.[]|select(.platform=="linux" and .arch=="x86_64" and .kind=
 [[ $linux_621 =~ ^[a-f0-9]{64}$ ]]
 guest ubuntu "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
 bash "$out/check-windows-package" desktop-h-preview 621
-guest ubuntu 'test ! -e /tmp/conductor-639-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
+guest ubuntu 'test ! -e /tmp/conductor-640-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate"
-if (Test-Path $dir) { throw "Existing 639 trial workspace" }
-if (Get-ScheduledTask -TaskName Conductor639Switch -ErrorAction SilentlyContinue) { throw "Existing 639 switch task" }
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate"
+if (Test-Path $dir) { throw "Existing 640 trial workspace" }
+if (Get-ScheduledTask -TaskName Conductor640Switch -ErrorAction SilentlyContinue) { throw "Existing 640 switch task" }
 '
 
 step=stage
 prepared=1
-ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-639-gate && cat > /tmp/conductor-639-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
+ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-640-gate && cat > /tmp/conductor-640-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate") | Out-Null'
-scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-639-gate/trial.msix"
+New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate") | Out-Null'
+scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-640-gate/trial.msix"
 for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
@@ -141,7 +196,7 @@ step=switch
 # Override Windows update activation for the trial process only.
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-$path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate\switch.ps1"
+$path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate\switch.ps1"
 $script=Get-Content -LiteralPath $path -Raw
 $anchor=[regex]::Escape(("{0}env:WASM_DIRECT_CONTROLLER_UPDATE=" -f [char]36))
 $settings=[regex]::Matches($script,"(?m)^[ \t]*"+$anchor+"[^\r\n]+")
@@ -221,8 +276,8 @@ windows_cursor() {
   local command
   command=$(cat <<'POWERSHELL'
 $ErrorActionPreference="Stop"
-$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate"
-$name="Conductor639Cursor"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate"
+$name="Conductor640Cursor"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing cursor task" }
 $path=Join-Path $dir "cursor.txt"
 Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
@@ -264,6 +319,7 @@ measure() {
   [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ && $capture_w =~ ^[0-9]+$ && $capture_h =~ ^[0-9]+$ && $max_fps =~ ^[0-9]+$ ]]
   (( width > 0 && height > 0 && capture_w > 0 && capture_h > 0 ))
   local path="/v1/desktop/$id/monitors/$monitor"
+  start_pattern "$target"
   for fps in 30 60 120; do
     if ! stats=$(probe "$source" "$path?fps=$fps"); then
       printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\t-\t-\tframe-unavailable\n' \
@@ -283,6 +339,9 @@ measure() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
       "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
+  # Windows exits its full-screen saver on input. Measure pointer placement
+  # after closing either workload so that the probe cannot dismiss it.
+  stop_pattern "$target"
   for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do
     read -r px py <<<"$point"
     x=$((capture_w * px / 100))
