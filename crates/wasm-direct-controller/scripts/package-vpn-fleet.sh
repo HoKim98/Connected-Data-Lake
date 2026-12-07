@@ -21,14 +21,20 @@ ssh -o BatchMode=yes "$host" sh -s -- "$work" "$release" <<'REMOTE'
 set -eu
 work=$1
 release=$2
-trap 'vpn_package_exit=$?; if test "$vpn_package_exit" != 0; then
+trap 'vpn_package_exit=$?
+if ! sh package-macos "$work" "$work/source" cleanup; then
+  printf "%s\n" "macOS packaging workspace cleanup failed" >&2
+  if test "$vpn_package_exit" = 0; then vpn_package_exit=1; fi
+fi
+if test "$vpn_package_exit" != 0; then
   for log in logs/package-*.log logs/repair-*.log packages/windows-*.log publish-store.log; do
     if test -s "$log"; then
       printf "%s\\n" "$log"
       tail -n 8 "$log"
     fi
   done
-fi' EXIT
+fi
+exit "$vpn_package_exit"' EXIT
 cd "$work"
 for file in logs/*.status; do test "$(cat "$file")" = 0; done
 printf '%s\n' 0 >build.status

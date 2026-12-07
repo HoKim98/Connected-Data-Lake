@@ -2,8 +2,12 @@ set -eu
 lane=$1
 prior=$2
 key=/mnt/build/connected-data-lake/target/controller-vm/macos15/identity
-work=conductor631-release-bundle
+work=${lane##*/}-release-bundle
 mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p 22262 controller@127.0.0.1 "$1"; }
+if [ "${3:-}" = cleanup ]; then
+  mac "if test -d ~/$work; then find ~/$work -depth -delete; fi" </dev/null
+  exit
+fi
 mac "umask 077; mkdir ~/$work && mkdir ~/$work/source ~/$work/bin-x86_64 ~/$work/bin-aarch64" </dev/null
 tar -C "$prior" -cf - LICENSE deploy/controller/macos deploy/controller/windows/msix/Logo44.targetsize-48.png deploy/controller/windows/msix/Logo44.targetsize-256.png hack/controller/package-macos.sh hack/controller/package-unix.sh hack/controller/macos | mac "tar -xf - -C ~/$work/source"
 for arch in x86_64 aarch64; do
