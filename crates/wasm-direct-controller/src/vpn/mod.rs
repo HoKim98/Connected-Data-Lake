@@ -48,7 +48,7 @@ use self::consts::{
     ADDRESS, ADDRESS_LENGTH, ANSWER, BUSY, BUSY_BINDS, CHECKSUM_AT,
     CONTENT_TYPE, CONTROL, DASH, DESTINATION, DONTWAIT, DRAIN, END, ENV,
     FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE,
-    KEY, KEYS, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
+    KEY, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
     OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
     PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, REOPENS, ROUTE, SEGMENT,
     SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
@@ -1893,8 +1893,7 @@ impl Vpn {
         user: &User,
         address: Ipv4Addr,
     ) -> Result<String> {
-        let keys = Relay::fetch(trust, user, GET, KEYS, &[]).await?;
-        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
+        let keys = Relay::keys(trust, user).await?;
         let mut keys = keys.into_iter();
         let at = |key: &String| Self::id(key).map(Self::address);
         let key = keys.find(|key| at(key) == Some(address));
@@ -1917,8 +1916,7 @@ impl Vpn {
         user: User,
         address: Ipv4Addr,
     ) -> Result<(Ipv4Addr, Vec<Ipv4Addr>)> {
-        let keys = Relay::fetch(trust, &user, GET, KEYS, &[]).await?;
-        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
+        let keys = Relay::keys(trust, &user).await?;
         let mut key = None;
         let mut others = Vec::new();
         for candidate in &keys {

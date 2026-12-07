@@ -16,3 +16,6 @@ pub(super) const NAMESPACE: &str = "controller";
 /// the default 2 MiB overflowed in engine B of the swap w5 (DataPond-VM,
 /// 19:50:52Z, exception 0xc00000fd).
 pub(super) const STACK: usize = 8 << 20;
+
+/// Treats the stack size passed to CreateThread as a reservation.
+pub(super) const STACK_RESERVATION: u32 = 0x0001_0000;

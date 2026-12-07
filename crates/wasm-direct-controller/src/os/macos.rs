@@ -18,9 +18,14 @@ unsafe extern "C" {
     pub(crate) fn CGMainDisplayID() -> u32;
 }
 
-#[cfg(any(feature = "desktop", feature = "tray", feature = "update"))]
+#[cfg(any(
+    feature = "desktop",
+    feature = "tray",
+    feature = "update",
+    feature = "mount"
+))]
 use core::ffi::c_char;
-#[cfg(any(feature = "desktop", feature = "tray"))]
+#[cfg(any(feature = "desktop", feature = "tray", feature = "mount"))]
 use core::ffi::c_void;
 #[cfg(feature = "tray")]
 use core::{
@@ -50,7 +55,7 @@ use core::{
 // controller keeps zero trace of the name the process started under. The
 // menu bar reads its icon beside that executable in its package on the same
 // ground.
-#[cfg(any(feature = "tray", feature = "update"))]
+#[cfg(any(feature = "tray", feature = "update", feature = "mount"))]
 unsafe extern "C" {
     /// Writes the path of the executable of the calling process with its NUL
     /// into `name` of `*size` bytes, or answers -1 with the length it needs
@@ -59,6 +64,39 @@ unsafe extern "C" {
         name: *mut c_char,
         size: *mut u32,
     ) -> i32;
+}
+
+// FSKit identifies the console user's extension by process credentials.
+// The mount owner gives that user access to a root-owned mount point and
+// passes its readiness socket to the worker. eDMA creates both paths but
+// offers no work to set their owner and mode.
+#[cfg(feature = "mount")]
+unsafe extern "C" {
+    pub(crate) fn geteuid() -> u32;
+    pub(crate) fn chown(path: *const c_char, uid: u32, gid: u32) -> i32;
+    pub(crate) fn chmod(path: *const c_char, mode: u16) -> i32;
+    pub(crate) fn getpeereid(socket: i32, uid: *mut u32, gid: *mut u32) -> i32;
+}
+
+#[cfg(all(feature = "mount", not(feature = "desktop")))]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    pub(crate) fn CFRelease(object: *const c_void);
+}
+
+#[cfg(feature = "mount")]
+pub(crate) fn mount_console_user() -> Option<(u32, u32)> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: both outputs take one word, and the returned string belongs
+    // to this call if a console user exists.
+    let name = unsafe {
+        SCDynamicStoreCopyConsoleUser(core::ptr::null(), &mut uid, &mut gid)
+    };
+    if name.is_null() {
+        return None;
+    }
+    unsafe { CFRelease(name) };
+    (uid != 0).then_some((uid, gid))
 }
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -723,17 +761,17 @@ cfg_select! {
             pub(crate) unsafe fn getuid() -> u32;
         }
 
-        #[link(name = "SystemConfiguration", kind = "framework")]
-        unsafe extern "C" {
-            /// The name of the console user, a string the caller releases,
-            /// its number in `uid` and its group in `gid`, or null without a
-            /// console user (SCDynamicStoreCopyConsoleUser).
-            pub(crate) unsafe fn SCDynamicStoreCopyConsoleUser(
-                store: *const c_void,
-                uid: *mut u32,
-                gid: *mut u32,
-            ) -> *const c_void;
-        }
     }
     _ => {}
+}
+
+#[cfg(any(feature = "desktop", feature = "mount"))]
+#[link(name = "SystemConfiguration", kind = "framework")]
+unsafe extern "C" {
+    /// The console user's name and credentials, or null at the login window.
+    pub(crate) unsafe fn SCDynamicStoreCopyConsoleUser(
+        store: *const c_void,
+        uid: *mut u32,
+        gid: *mut u32,
+    ) -> *const c_void;
 }

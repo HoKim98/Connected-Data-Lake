@@ -273,13 +273,18 @@ fn length(bytes: &[u8]) -> usize {
 async fn read(fd: RawFd) -> Result<Vec<u8>> {
     let mut record = vec![u8::MIN; HEADER];
     builtins::socket::recv_buf_exact(fd, &mut record).await?;
-    let len = length(&record[HEADER - U16..]);
+    record.resize(record_end(&record)?, u8::MIN);
+    builtins::socket::recv_buf_exact(fd, &mut record[HEADER..]).await?;
+    Ok(record)
+}
+
+/// Answers the end of the record described by its complete header.
+fn record_end(header: &[u8]) -> Result<usize> {
+    let len = length(&header[HEADER - U16..HEADER]);
     if len == usize::MIN || len > RECORD {
         bail!(InvalidData, "a TLS record of {len} bytes");
     }
-    record.resize(HEADER + len, u8::MIN);
-    builtins::socket::recv_buf_exact(fd, &mut record[HEADER..]).await?;
-    Ok(record)
+    Ok(HEADER + len)
 }
 
 /// Takes the next vector of `bytes` behind its length in `width` bytes. A

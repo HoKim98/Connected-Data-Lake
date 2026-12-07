@@ -33,7 +33,7 @@
   <script type="module" src="/assets/app.js" fetchpriority="high"></script>
 </head>
 <!-- 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?" -->
-<body hidden>
+<body>
 <svg class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
 <!-- 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다." -->
 <symbol id="cdl-icon-data-pond" viewBox="0 0 110 110">
@@ -366,7 +366,13 @@
       <span class="breadcrumb">Workspace <span>/</span> <strong id="breadcrumb">Overview</strong></span>
       <div class="account"><button class="button icon-button" data-action="notifications" aria-label="Notifications" title="Notifications"><svg class="icon" aria-hidden="true"><use href="#cdl-icon-bell"></use></svg><span class="notification-label">Notifications</span><span id="notification-count" class="notification-count hidden"></span></button><span id="user-name"></span><button id="login" class="button primary">Sign in</button><button id="logout" class="button small hidden">Sign out</button></div>
     </header>
-    <main id="main" aria-live="polite"></main>
+    <main id="main" aria-live="polite">
+      <section id="workspace-loading" class="panel login-panel">
+        <svg class="icon" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg>
+        <h1>Connected Data Lake</h1>
+        <p role="status">Opening your workspace…</p>
+      </section>
+    </main>
   </div>
   <div class="notification-stack"><div id="activity" class="activity" role="status" aria-live="polite"></div><div id="notice" class="toast-stack" aria-live="polite"></div></div>
   <aside id="detail-panel" class="detail-panel" aria-label="Details" hidden><div class="detail-head"><svg class="icon panel-mark" aria-hidden="true"><use href="#cdl-icon-data-pond"></use></svg><h2 id="detail-title"></h2><button id="detail-close" class="button icon-button" aria-label="Close details"><svg class="icon"><use href="#cdl-icon-x"></use></svg></button></div><div id="detail-body" class="detail-body"></div></aside>

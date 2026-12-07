@@ -32,7 +32,7 @@ const STARTUP_LINKS: &str = concat!(
     "</assets/modec.js>; rel=modulepreload",
 );
 
-/// Warm the anonymous socket for discovery while the browser loads modules.
+/// Start the anonymous discovery request while the browser loads modules.
 fn startup_links(controller_url: &str) -> String {
     let origin = controller_url.trim_end_matches('/');
     let loopback = origin
@@ -41,7 +41,11 @@ fn startup_links(controller_url: &str) -> String {
         .and_then(|authority| authority.parse::<SocketAddr>().ok())
         .is_some_and(|address| address.ip().is_loopback());
     if loopback {
-        format!("<{origin}>; rel=preconnect; crossorigin, {STARTUP_LINKS}")
+        format!(
+            "<{origin}>; rel=preconnect; crossorigin, \
+             <{origin}/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, \
+             {STARTUP_LINKS}"
+        )
     } else {
         String::from(STARTUP_LINKS)
     }
@@ -215,10 +219,11 @@ mod cases {
     const STYLESHEET_ASSET: &str = "/assets/style.css";
 
     #[test]
-    fn preconnect_hints_only_loopback_origins() {
+    fn discovery_hints_only_loopback_origins() {
         assert!(
             startup_links("http://[::1]:17832/").starts_with(
-                "<http://[::1]:17832>; rel=preconnect; crossorigin, "
+                "<http://[::1]:17832>; rel=preconnect; crossorigin, \
+                 <http://[::1]:17832/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, "
             )
         );
         for controller_url in [
@@ -348,7 +353,8 @@ mod cases {
                     if path == DOCUMENT_ASSET {
                         assert_eq!(
                             asset.link.strip_prefix(
-                                "<http://127.0.0.1:17832>; rel=preconnect; crossorigin, "
+                                "<http://127.0.0.1:17832>; rel=preconnect; crossorigin, \
+                                 <http://127.0.0.1:17832/v1/info>; rel=preload; as=fetch; crossorigin; fetchpriority=high, "
                             ),
                             Some(STARTUP_LINKS)
                         );

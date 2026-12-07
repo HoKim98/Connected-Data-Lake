@@ -2,10 +2,12 @@
 //! controller and enters the engine library beside it, so an engine that
 //! follows takes over the connections of the one before it in that process.
 
-use alloc::string::ToString;
+use alloc::{boxed::Box, string::ToString};
 use core::{
+    ffi::c_void,
     mem,
     pin::pin,
+    ptr,
     sync::atomic::{AtomicBool, Ordering},
     task::Poll,
 };
@@ -18,9 +20,12 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::update::Update;
+use crate::{
+    os::windows::{CloseHandle, CreateThread},
+    update::Update,
+};
 
-use self::consts::{ENGINE, NAME, NAMESPACE, STACK};
+use self::consts::{ENGINE, NAME, NAMESPACE, STACK, STACK_RESERVATION};
 
 mod consts;
 
@@ -52,37 +57,55 @@ impl Resident {
     /// ends with that engine; the engine that took over keeps the process
     /// after the thread of the engine before it ends.
     pub fn start(path: PathBuf) -> Result<()> {
-        extern crate std;
-        let started = std::thread::Builder::new().stack_size(STACK);
-        let started = started.spawn(move || {
-            if let Err(error) = Self::enter(&path) {
-                ::wasm_direct_core::tracing::warn!(
-                    "the engine at {path:?} ended: {error}"
-                );
-                // An engine that follows and ends with a fault leaves the
-                // process with zero engine once the one before it handed
-                // over, so its thread enters the engine of the package.
-                let entered = Self::packaged().and_then(|engine| {
-                    Self::enter(&engine)
-                });
-                if let Err(error) = entered {
-                    ::wasm_direct_core::tracing::warn!(
-                        "the engine of the package ended: {error}"
-                    );
-                }
-            }
-        });
-        let started = started.map_err(|_| ErrorKind::OutOfMemory)?;
+        let argument = Box::into_raw(Box::new(path));
+        // SAFETY: the native entry claims argument on success. The two null
+        // pointers request default security and leave the thread ID unused.
+        let thread = unsafe {
+            CreateThread(
+                ptr::null(),
+                STACK,
+                Self::run_successor,
+                argument.cast(),
+                STACK_RESERVATION,
+                ptr::null_mut(),
+            )
+        };
+        if thread.is_null() {
+            // SAFETY: a failed thread creation leaves argument with the caller.
+            drop(unsafe { Box::from_raw(argument) });
+            return Err(ErrorKind::OutOfMemory.into());
+        }
         FOLLOWED.store(true, Ordering::Release);
-        drop(started);
+        // SAFETY: the handle belongs to this call. Closing it leaves the
+        // successor thread running until it returns from run_successor.
+        unsafe { CloseHandle(thread) };
         Ok(())
+    }
+
+    unsafe extern "system" fn run_successor(argument: *mut c_void) -> u32 {
+        // SAFETY: start transfers the path once to the thread entry.
+        let path = unsafe { Box::from_raw(argument.cast::<PathBuf>()) };
+        if let Err(error) = Self::enter(&path) {
+            ::wasm_direct_core::tracing::warn!(
+                "the engine at {path:?} ended: {error}"
+            );
+            // A failed successor enters the packaged engine on its thread.
+            let entered =
+                Self::packaged().and_then(|engine| Self::enter(&engine));
+            if let Err(error) = entered {
+                ::wasm_direct_core::tracing::warn!(
+                    "the engine of the package ended: {error}"
+                );
+            }
+        }
+        0
     }
 
     /// The engine library `ENGINE` beside the executable.
     fn packaged() -> Result<PathBuf> {
         match Update::executable()?.rsplit_once(['\\', '/']) {
             Some((directory, _)) if directory.contains('\\') => {
-                Ok(PathBuf::try_new(&directory.replace('\\', "/"))?
+                Ok(PathBuf::try_new(directory.replace('\\', "/").into_bytes())?
                     .join(ENGINE))
             }
             Some((directory, _)) => {

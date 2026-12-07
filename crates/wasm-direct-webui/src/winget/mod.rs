@@ -47,12 +47,16 @@ impl Match {
     /// byte, `CaseInsensitive` equal in any case, every other type inside
     /// the value in any case.
     fn within<'a>(&self, mut values: impl Iterator<Item = &'a String>) -> bool {
-        let word = self.key_word.to_ascii_lowercase();
-        values.any(|value| match self.match_type.as_str() {
-            EXACT => *value == self.key_word,
-            CASE_INSENSITIVE => value.eq_ignore_ascii_case(&self.key_word),
-            _ => value.to_ascii_lowercase().contains(&word),
-        })
+        match self.match_type.as_str() {
+            EXACT => values.any(|value| *value == self.key_word),
+            CASE_INSENSITIVE => {
+                values.any(|value| value.eq_ignore_ascii_case(&self.key_word))
+            }
+            _ => {
+                let word = self.key_word.to_ascii_lowercase();
+                values.any(|value| value.to_ascii_lowercase().contains(&word))
+            }
+        }
     }
 }
 
@@ -61,7 +65,8 @@ impl Match {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Row<'a> {
-    fields: BTreeMap<String, Vec<String>>,
+    #[serde(borrow)]
+    fields: &'a RawValue,
     #[serde(borrow)]
     information: &'a RawValue,
     #[serde(borrow)]
@@ -138,7 +143,8 @@ impl Winget {
             SEARCH => {
                 let search = handle.body().await?;
                 let search: Search = search.parse_json_bytes().await?;
-                if search.finds(&row.fields) {
+                let fields = row.fields.get().as_bytes().parse_json_bytes().await?;
+                if search.finds(&fields) {
                     let answer = Answer { data: [row.search] };
                     Some(answer.to_json_bytes().await?)
                 } else {
@@ -147,7 +153,9 @@ impl Winget {
             }
             path => match path.strip_prefix(MANIFESTS) {
                 Some(id) => {
-                    let ids = row.fields.get(IDENTIFIER);
+                    let fields: BTreeMap<String, Vec<String>> =
+                        row.fields.get().as_bytes().parse_json_bytes().await?;
+                    let ids = fields.get(IDENTIFIER);
                     if ids
                         .is_some_and(|ids| ids.iter().any(|known| known == id))
                     {

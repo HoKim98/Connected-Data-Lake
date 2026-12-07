@@ -4,8 +4,6 @@ use alloc::{collections::BTreeMap, string::ToString, vec, vec::Vec};
 
 use wasm_direct_core::{
     error::{ErrorKind, bail},
-    fd::RawFd,
-    pipe::TypedTx,
     primitive::ShortPrimitive,
     result::Result,
 };
@@ -38,7 +36,7 @@ impl Fuse {
         link: Link,
         root: &str,
         point: &str,
-        ready: TypedTx<Result<()>, RawFd>,
+        ready: impl AsyncFnOnce(Result<()>) -> Result<()>,
     ) -> Result<()> {
         let mut fuse = Self {
             link,
@@ -61,7 +59,7 @@ impl Fuse {
                 .as_ref()
                 .err()
                 .map_or(ErrorKind::ConnectionAborted, |error| *error.kind());
-            ready.send(Err(kind.into())).await
+            ready(Err(kind.into())).await
         } else {
             Ok(())
         };
@@ -76,7 +74,7 @@ impl Fuse {
     async fn serve_channel(
         &mut self,
         channel: &mut Channel,
-        ready: &mut Option<TypedTx<Result<()>, RawFd>>,
+        ready: &mut Option<impl AsyncFnOnce(Result<()>) -> Result<()>>,
     ) -> Result<()> {
         let mut request = vec![0; BUFFER.to_usize()];
         let mut reply = Vec::new();
@@ -92,7 +90,7 @@ impl Fuse {
                 }
                 channel.process(request);
                 if let Some(ready) = ready.take() {
-                    ready.send(Ok(())).await?;
+                    ready(Ok(())).await?;
                 }
                 continue;
             }

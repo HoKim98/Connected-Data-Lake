@@ -257,6 +257,8 @@ impl Mount {
         let command = command.arg(switch);
         #[cfg(windows)]
         let command = command.arg(Arg::new(EJECT_DRIVE).long(EJECT_DRIVE));
+        #[cfg(target_os = "macos")]
+        let command = Self::mount_worker_switch(command);
         command
     }
 

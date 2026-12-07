@@ -97,11 +97,6 @@ pub(super) const KEEPALIVE: u16 = 25;
 /// The bytes of an X25519 public key (RFC 7748 clause 6.1).
 pub(super) const KEY: usize = 32;
 
-/// The route of the relay that lists the keys of the controllers registered
-/// under the token of a request (`LIST`, `crates/wasm-direct-relay`
-/// `src/consts.rs:48`).
-pub(super) const KEYS: &str = "/remote";
-
 /// The separator of the entries of a header list (RFC 9110 clause 5.6.1).
 pub(super) const LIST: char = ',';
 

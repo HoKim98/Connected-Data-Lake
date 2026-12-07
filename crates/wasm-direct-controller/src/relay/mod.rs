@@ -1,6 +1,8 @@
 //! The relay registration of the controller.
 
 mod consts;
+#[cfg(feature = "workspace")]
+mod directory;
 
 use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
@@ -10,6 +12,7 @@ use core::{
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
     str,
+    time::Duration,
 };
 
 use wasm_direct_console::user::User;
@@ -36,8 +39,9 @@ use crate::{account::Account, identity::Identity};
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
-    ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, ONE, OPEN, PATH,
-    PORT, QUEUE, RELAY, RETRY, SPACE, SUBJECT, VERIFIED,
+    ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, LOOPBACK_WAIT,
+    LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SPACE,
+    SUBJECT, VERIFIED,
 };
 
 /// The requests a session of the relay carries to the local HTTP owner.
@@ -140,16 +144,6 @@ pub struct Relay {
     queue: TypedPipe2<Message>,
 }
 
-/// Runs the registrations and their loopback sockets on one I/O runtime.
-#[cfg(all(windows, target_arch = "aarch64"))]
-struct Worker {
-    relay: Relay,
-    account: Option<User>,
-    links: Vec<User>,
-    root: TypedTx<Result<()>, RawFd>,
-    done: TypedTx<Result<()>>,
-}
-
 impl Relay {
     /// Adds the switch `--relay` of the subsystem, also taken from its
     /// environment value `WASM_DIRECT_CONTROLLER_RELAY`, to the Clap command.
@@ -213,63 +207,6 @@ impl Relay {
         links: Vec<User>,
         root: TypedTx<Result<()>, RawFd>,
     ) -> Result<()> {
-        #[cfg(all(windows, target_arch = "aarch64"))]
-        {
-            // Sharing the HTTP listener's runtime left an outbound loopback
-            // connect pending while the session continued receiving requests.
-            // Open and drive the relay sockets on the worker from the start.
-            let result = self.run_on_worker(account, links, root).await;
-            if let Err(error) = result {
-                return root.send(Err(error)).await;
-            }
-            Ok(())
-        }
-        #[cfg(not(all(windows, target_arch = "aarch64")))]
-        self.run_on_thread(account, links, root).await
-    }
-
-    #[cfg(all(windows, target_arch = "aarch64"))]
-    async fn run_on_worker(
-        self,
-        account: Option<User>,
-        links: Vec<User>,
-        root: TypedTx<Result<()>, RawFd>,
-    ) -> Result<()> {
-        use wasm_direct_core::{
-            RuntimeBuilder, default::TryDefault, thread::pool::PoolBuilder,
-        };
-
-        let builder = PoolBuilder {
-            cpu_affinity: false,
-            max_local_threads: 1,
-            rt: RuntimeBuilder::try_default()?,
-        };
-        let worker = builder.build(Self::worker).await?;
-        let done = pipe::pipe2(ANSWER).await?;
-        let work = Worker { relay: self, account, links, root, done: done.tx };
-        let result = match worker.send(work).await {
-            Ok(()) => done.rx.next().await.and_then(core::convert::identity),
-            Err(error) => Err(error),
-        };
-        result.and(done.rx.close().await)
-    }
-
-    #[cfg(all(windows, target_arch = "aarch64"))]
-    async fn worker(
-        args: wasm_direct_core::thread::pool::ThreadArgs<Worker>,
-    ) -> Result<()> {
-        let Worker { relay, account, links, root, done } = args.signal.next().await?;
-        let result = relay.run_on_thread(account, links, root).await;
-        let sent = done.send(result).await;
-        sent.and(done.close().await)
-    }
-
-    async fn run_on_thread(
-        self,
-        account: Option<User>,
-        links: Vec<User>,
-        root: TypedTx<Result<()>, RawFd>,
-    ) -> Result<()> {
         let accounts = self.accounts.rx.detach();
         let tx = self.queue.tx.detach();
         let followed = spawn_local(Self::follow(accounts, tx));
@@ -327,19 +264,15 @@ impl Relay {
                 {
                     follower.send(at.clone()).await?;
                 }
-                let carried =
-                    Self::carry(wss, LOCAL, queue, Kind::Key, &mut stopped);
-                let carried = self.linked(&trust, key, &links, carried);
-                let console =
-                    Self::register(&trust, key, &Self::console(&at)).await?;
-                let kind = Kind::Console(&at);
-                let carried = Self::beside(console, LOCAL, kind, carried);
-                if at.key.is_none() {
-                    return carried.await?;
-                }
-                let gate =
-                    Self::register(&trust, key, &Self::gate(&at)).await?;
-                Self::beside(gate, LOCAL, Kind::Gate, carried).await??
+                let carried = Self::carry(
+                    wss,
+                    LOCAL,
+                    queue,
+                    Kind::Key,
+                    &mut stopped,
+                    Some(&self.log),
+                );
+                self.linked(&trust, key, &at, &links, carried).await
             };
             let carried = carried.await;
             if stopped {
@@ -372,23 +305,26 @@ impl Relay {
         Ok(())
     }
 
-    /// Carries `work` beside two sessions for each of `links`, the other
-    /// accounts the controller stands registered to, under the token of the
-    /// account and under its subject, each with the key `key`, so a
-    /// controller and a console of each of those accounts reach the
-    /// controller through the relay too; answers the outcome of `work`
-    /// through `aside`.
+    /// Carries the primary session beside its console and gate sessions
+    /// and the two sessions of each linked account.
     async fn linked<T>(
         &self,
         trust: &Trust,
         key: &str,
+        account: &User,
         links: &[User],
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        let sessions = links
-            .iter()
-            .flat_map(|link| [(link, Kind::Key), (link, Kind::Console(link))]);
-        let sessions: Vec<_> = sessions.collect();
+        let mut sessions = Vec::new();
+        sessions.push((account, Kind::Console(account)));
+        if account.key.is_some() {
+            sessions.push((account, Kind::Gate));
+        }
+        sessions.extend(
+            links.iter().flat_map(|link| {
+                [(link, Kind::Key), (link, Kind::Console(link))]
+            }),
+        );
         self.aside(trust, key, &sessions, work).await
     }
 
@@ -409,22 +345,14 @@ impl Relay {
         let work = Box::pin(self.aside(trust, key, rest, work));
         let token = match kind {
             Kind::Console(_) => Self::console(link),
-            _ => Self::token(link),
-        };
-        let wss = match Self::register(trust, key, &token).await {
-            Ok(wss) => wss,
-            Err(error) => {
-                let line = format!(
-                    "the relay session of {key} under {} failed: {error}",
-                    link.sub
-                );
-                let _ = self.log.send(line).await;
-                return work.await;
-            }
+            Kind::Gate => Self::gate(link),
+            Kind::Key => Self::token(link),
         };
         let mut value = None;
         let worked = async { value = Some(work.await) };
-        if let Err(error) = Self::beside(wss, LOCAL, *kind, worked).await {
+        let registered = Self::register(trust, key, &token);
+        if let Err(error) = Self::beside(registered, LOCAL, *kind, worked).await
+        {
             let line = format!(
                 "the relay session of {key} under {} ended: {error}",
                 link.sub
@@ -553,12 +481,26 @@ impl Relay {
         local: SocketAddr,
         work: impl Future<Output = T>,
     ) -> Result<T> {
-        Self::beside(wss, local, Kind::Key, work).await
+        Self::beside(async { Ok(wss) }, local, Kind::Key, work).await
+    }
+
+    /// Lets the session owner resume processing when a local socket stalls.
+    async fn local_io<T>(
+        operation: impl Future<Output = Result<T>>,
+        wait: Duration,
+    ) -> Result<T> {
+        match select(pin!(operation), pin!(time::sleep(wait))).await {
+            Either::Left((result, _)) => result,
+            Either::Right((slept, _)) => {
+                slept?;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
     }
 
     /// The session of `session`, which passes the requests of `kind`.
     async fn beside<T>(
-        wss: Wss,
+        registered: impl Future<Output = Result<Wss>>,
         local: SocketAddr,
         kind: Kind<'_>,
         work: impl Future<Output = T>,
@@ -570,7 +512,10 @@ impl Relay {
             tx.send(Message::Stop).await.map(|()| value)
         };
         let mut stopped = false;
-        let carried = Self::carry(wss, local, &queue, kind, &mut stopped);
+        let carried = async {
+            let wss = registered.await?;
+            Self::carry(wss, local, &queue, kind, &mut stopped, None).await
+        };
         let (carried, value) = join(carried, beside).await;
         let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
@@ -589,6 +534,7 @@ impl Relay {
         queue: &TypedPipe2<Message>,
         kind: Kind<'_>,
         stopped: &mut bool,
+        log: Option<&TypedTx<String, RawFd>>,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
         let tx = queue.tx.detach();
@@ -596,7 +542,8 @@ impl Relay {
             let received = Self::receive(&mut receiver, tx).await;
             tx.send(Message::End(received)).await
         };
-        let owning = Self::own(&queue.rx, sender, tx, local, kind, stopped);
+        let owning =
+            Self::own(&queue.rx, sender, tx, local, kind, stopped, log);
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -670,7 +617,15 @@ impl Relay {
         local: SocketAddr,
         passes: Kind<'_>,
         stopped: &mut bool,
+        log: Option<&TypedTx<String, RawFd>>,
     ) -> Result<Option<User>> {
+        let log = log.filter(|_| cfg!(all(windows, target_arch = "aarch64")));
+        if let Some(log) = log {
+            let _ = log
+                .send(String::from("relay account session established"))
+                .await;
+        }
+        let mut first_ping = true;
         let mut streams = BTreeMap::<u64, Stream>::new();
         let mut verified = BTreeMap::<String, i64>::new();
         let mut outgoing = Vec::new();
@@ -717,6 +672,9 @@ impl Relay {
                         let id = u64::from_le_bytes(*id);
                         match kind {
                             OPEN => {
+                                if let Some(log) = log {
+                                    let _ = log.send(format!("relay request received stream={id}")).await;
+                                }
                                 let opened = async {
                                     match passes {
                                         Kind::Gate if !gated(payload) => {
@@ -732,15 +690,33 @@ impl Relay {
                                         }
                                         _ => {}
                                     }
-                                    let fd = socket::connect_tcp(local).await?;
+                                    let fd = Self::local_io(
+                                        socket::connect_tcp(local),
+                                        LOOPBACK_WAIT,
+                                    )
+                                    .await?;
                                     let raw = fd.as_raw_fd();
-                                    socket::send_exact(payload, raw).await?;
+                                    if let Err(error) = Self::local_io(
+                                        socket::send_exact(payload, raw),
+                                        LOOPBACK_WRITE_WAIT,
+                                    )
+                                    .await
+                                    {
+                                        let _ = fd.close().await;
+                                        return Err(error);
+                                    }
                                     Result::Ok(fd)
                                 };
-                                let Ok(fd) = opened.await else {
-                                    let close = packet_header(CLOSE, id);
-                                    sender.send(&close).await?;
-                                    continue;
+                                let fd = match opened.await {
+                                    Ok(fd) => fd,
+                                    Err(error) => {
+                                        if let Some(log) = log {
+                                            let _ = log.send(format!("relay request stream={id} failed: {error}")).await;
+                                        }
+                                        let close = packet_header(CLOSE, id);
+                                        sender.send(&close).await?;
+                                        continue;
+                                    }
                                 };
                                 // The pipe of the answer stands ahead of the
                                 // table, so every stream the table takes
@@ -763,10 +739,14 @@ impl Relay {
                             DATA => {
                                 if let Some(stream) = streams.get_mut(&id) {
                                     if let Some(fd) = stream.fd
-                                        && socket::send_exact(payload, fd)
-                                            .await
-                                            .is_err()
+                                        && Self::local_io(
+                                            socket::send_exact(payload, fd),
+                                            LOOPBACK_WRITE_WAIT,
+                                        )
+                                        .await
+                                        .is_err()
                                     {
+                                        let _ = socket::shutdown(fd).await;
                                         stream.fd = None;
                                     }
                                     let credit = packet_header(CREDIT, id);
@@ -804,7 +784,12 @@ impl Relay {
                             _ => {}
                         }
                     }
-                    Message::Ping(bytes) => sender.pong(&bytes).await?,
+                    Message::Ping(bytes) => {
+                        sender.pong(&bytes).await?;
+                        if mem::take(&mut first_ping) && let Some(log) = log {
+                            let _ = log.send(String::from("relay keepalive acknowledged")).await;
+                        }
+                    }
                     Message::Retry => {}
                     Message::Stop => {
                         *stopped = true;

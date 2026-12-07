@@ -391,6 +391,8 @@ label input,label select,label textarea{width:100%}
 .feature p{font-size:12px}
 /* 교시: "환영 페이지, 컨트롤러 설치 안내 페이지에도 정렬을 준수하라. 이미지로 확인하라." */
 main:has(>.login-panel,>.installation){display:flex;align-items:center;justify-content:center}
+body:has(#workspace-loading) :is(.sidebar,.topbar){display:none}
+body:has(#workspace-loading) .app{margin-left:0;min-height:100dvh}
 .login-panel{display:flex;flex-direction:column;align-items:center;width:100%;max-width:580px;margin:0;padding:50px;text-align:center}
 .login-panel h1{margin:12px 0 19px;word-break:keep-all;overflow-wrap:anywhere}
 .login-panel .button{margin-top:26px}

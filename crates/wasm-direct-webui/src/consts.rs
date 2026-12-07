@@ -1,5 +1,8 @@
 //! The names the console guest reads.
 
+/// The media types accepted by a request (RFC 9110 clause 12.5.1).
+pub(crate) const ACCEPT: &str = "accept";
+
 /// The request header that names the client (RFC 9110 clause 10.1.5).
 pub(crate) const AGENT: &str = "user-agent";
 
@@ -11,6 +14,9 @@ pub(crate) const BLOBS: &str = "/downloads/blobs/";
 /// such as `curl` leaves out (Fetch Metadata Request Headers,
 /// `Sec-Fetch-Mode`).
 pub(crate) const BROWSER: &str = "sec-fetch-mode";
+
+/// The request mode for a browser document navigation.
+pub(crate) const NAVIGATE: &str = "navigate";
 
 /// The redirection endpoint of the console that the client of an account
 /// management system names (OpenID Connect Core 1.0 clause 3.1.2.1).
@@ -30,6 +36,9 @@ pub(crate) const DOWNLOADS: &str = "/downloads/";
 /// The path of the page of the console and of the installation script of the
 /// releases.
 pub(crate) const INDEX: &str = "/";
+
+/// The installation view at the configured console origin.
+pub(crate) const INSTALLATION: &str = "/devices/setup";
 
 /// The query of the console page that names the token of a direct invitation
 /// link of an account.

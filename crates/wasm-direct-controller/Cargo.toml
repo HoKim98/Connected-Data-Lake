@@ -92,7 +92,7 @@ wasm-direct-tls = { workspace = true, optional = true }
 wasm-direct-tun = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-wasm-direct-core = { workspace = true, features = ["edma-io-uring"] }
+wasm-direct-core = { workspace = true, features = ["builtins-process", "edma-io-uring"] }
 wasm-direct-dbus = { workspace = true, optional = true }
 wasm-direct-nvme-target = { workspace = true, optional = true }
 wasm-direct-x11 = { workspace = true, optional = true }

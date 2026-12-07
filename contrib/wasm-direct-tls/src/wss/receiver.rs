@@ -24,6 +24,7 @@ use super::consts::{
 pub struct Receiver {
     client: client::receiver::Receiver,
     pending: Vec<u8>,
+    consumed: usize,
 }
 
 impl Receiver {
@@ -33,7 +34,11 @@ impl Receiver {
         client: client::receiver::Receiver,
         pending: Vec<u8>,
     ) -> Self {
-        Self { client, pending }
+        Self {
+            client,
+            pending,
+            consumed: usize::MIN,
+        }
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
@@ -56,15 +61,17 @@ impl Receiver {
     {
         loop {
             self.fill(HEAD).await?;
-            let extended = match self.pending[1] & LENGTH {
+            let marker = self.pending[self.consumed + 1] & LENGTH;
+            let extended = match marker {
                 SIXTEEN => size_of::<u16>(),
                 SIXTY_FOUR => size_of::<u64>(),
                 _ => usize::MIN,
             };
             let start = HEAD + extended;
             self.fill(start).await?;
-            let len = match self.pending[1] & LENGTH {
-                SIXTEEN | SIXTY_FOUR => self.pending[HEAD..start]
+            let len = match marker {
+                SIXTEEN | SIXTY_FOUR => self.pending
+                    [self.consumed + HEAD..self.consumed + start]
                     .iter()
                     .fold(u64::MIN, |len, byte| {
                         len << u8::BITS | u64::from(*byte)
@@ -79,13 +86,15 @@ impl Receiver {
             }
             let end = start + len.to_usize_or_max();
             self.fill(end).await?;
-            let opcode = self.pending[0] & OPCODE;
-            let bytes: Vec<u8> =
-                self.pending.drain(..end).skip(start).collect();
+            let opcode = self.pending[self.consumed] & OPCODE;
+            let payload = self.consumed + start..self.consumed + end;
+            self.consumed = payload.end;
             match opcode {
-                BINARY | TEXT => return Ok(Some(bytes)),
+                BINARY | TEXT => {
+                    return Ok(Some(self.pending[payload].to_vec()));
+                }
                 CLOSE => return Ok(None),
-                PING => pong(bytes).await?,
+                PING => pong(self.pending[payload].to_vec()).await?,
                 PONG => {}
                 opcode => {
                     bail!(
@@ -101,6 +110,12 @@ impl Receiver {
     /// `count` bytes wait. The closing alert of the server ahead of them
     /// answers an unexpected end.
     async fn fill(&mut self, count: usize) -> Result<()> {
+        if self.pending.len() - self.consumed >= count {
+            return Ok(());
+        }
+        // Keep coalesced frames in place until more TLS data is needed.
+        self.pending.drain(..self.consumed);
+        self.consumed = usize::MIN;
         while self.pending.len() < count {
             let Some(bytes) = self.client.recv().await? else {
                 bail!(UnexpectedEof, "a websocket frame up to its closing");

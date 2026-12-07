@@ -3,6 +3,7 @@
 #[cfg(any(
     feature = "desktop",
     feature = "mount",
+    feature = "resident",
     feature = "tray",
     feature = "update",
     feature = "vpn"
@@ -173,6 +174,17 @@ unsafe extern "system" {
     /// Ends the calling thread with the exit code `code`, and the process
     /// with it when it is the last thread (ExitThread).
     pub(crate) unsafe fn ExitThread(code: u32) -> !;
+
+    /// Starts an engine on a native thread with its own reserved stack.
+    /// The engine raises its runtime on that thread.
+    pub(crate) unsafe fn CreateThread(
+        attributes: *const c_void,
+        stack: usize,
+        entry: unsafe extern "system" fn(*mut c_void) -> u32,
+        argument: *mut c_void,
+        flags: u32,
+        id: *mut u32,
+    ) -> *mut c_void;
 }
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
@@ -953,9 +965,13 @@ unsafe extern "system" {
 #[cfg(feature = "vpn")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    /// Ends the handle `handle` (CloseHandle).
-    pub(crate) unsafe fn CloseHandle(handle: *mut c_void) -> i32;
-
     /// The id of the calling process (GetCurrentProcessId).
     pub(crate) unsafe fn GetCurrentProcessId() -> u32;
+}
+
+#[cfg(any(feature = "resident", feature = "vpn"))]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Releases the handle `handle` (CloseHandle).
+    pub(crate) unsafe fn CloseHandle(handle: *mut c_void) -> i32;
 }

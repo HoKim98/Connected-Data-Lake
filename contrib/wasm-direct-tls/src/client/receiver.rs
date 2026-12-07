@@ -10,9 +10,16 @@ use wasm_direct_core::{
 
 use crate::record::Record;
 
+#[cfg(all(windows, target_arch = "aarch64"))]
+use wasm_direct_core::{builtins::socket, primitive::U64Primitive};
+
+use super::consts::{ALERT, APPLICATION_DATA, CLOSE_NOTIFY, HANDSHAKE};
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+use super::read;
+#[cfg(all(windows, target_arch = "aarch64"))]
 use super::{
-    consts::{ALERT, APPLICATION_DATA, CLOSE_NOTIFY, HANDSHAKE},
-    read,
+    consts::{HEADER, RECORD},
+    record_end,
 };
 
 // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라 wasm-direct-core
@@ -25,13 +32,20 @@ use super::{
 pub struct Receiver {
     fd: OwnedFd,
     record: Record,
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    pending: Vec<u8>,
 }
 
 impl Receiver {
     /// Answers the receiving half of the connection `fd` under the record
     /// protection `record` of the server.
     pub const fn new(fd: OwnedFd, record: Record) -> Self {
-        Self { fd, record }
+        Self {
+            fd,
+            record,
+            #[cfg(all(windows, target_arch = "aarch64"))]
+            pending: Vec::new(),
+        }
     }
 
     /// Closes the descriptor of the connection, the last step of both
@@ -46,7 +60,10 @@ impl Receiver {
     /// answers invalid data.
     pub async fn recv(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
+            #[cfg(not(all(windows, target_arch = "aarch64")))]
             let mut record = read(self.fd.as_raw_fd()).await?;
+            #[cfg(all(windows, target_arch = "aarch64"))]
+            let mut record = self.read_buffered().await?;
             match self.record.open(&mut record)? {
                 (APPLICATION_DATA, contents) => {
                     return Ok(Some(contents.to_vec()));
@@ -54,6 +71,30 @@ impl Receiver {
                 (ALERT, [_, CLOSE_NOTIFY]) => return Ok(None),
                 (HANDSHAKE, _) => {}
                 (kind, _) => bail!(InvalidData, "a TLS record of type {kind}"),
+            }
+        }
+    }
+
+    /// Reads available TCP bytes and keeps any following records for the
+    /// next call. The ARM64 Windows receive stays independent of TLS lengths.
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    async fn read_buffered(&mut self) -> Result<Vec<u8>> {
+        loop {
+            if self.pending.len() >= HEADER {
+                let end = record_end(&self.pending)?;
+                if self.pending.len() >= end {
+                    return Ok(self.pending.drain(..end).collect());
+                }
+            }
+            let count = socket::recv(
+                self.fd.as_raw_fd(),
+                &mut self.pending,
+                (HEADER + RECORD).to_u64(),
+                false,
+            )
+            .await?;
+            if count == 0 {
+                bail!(UnexpectedEof, "a TLS record ended before its body");
             }
         }
     }

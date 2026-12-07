@@ -40,11 +40,6 @@ pub(super) const INFO: &str = "/v1/info";
 /// The media type of the workspace (RFC 8259 clause 11).
 pub(super) const JSON: &str = "application/json";
 
-/// The route of the relay that lists the keys of the controllers registered
-/// under the token of a request (`LIST`, `crates/wasm-direct-relay`
-/// `src/consts.rs:48`).
-pub(super) const LIST: &str = "/remote";
-
 /// The status of an answer that carries its body (RFC 9110 clause 15.3.1).
 pub(super) const OK: u16 = 200;
 

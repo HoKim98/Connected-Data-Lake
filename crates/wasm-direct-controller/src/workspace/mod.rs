@@ -20,8 +20,8 @@ use core::{
 use serde::{Deserialize, Serialize};
 use wasm_direct_capacity::volume::Volume;
 use wasm_direct_console::{
-    controller::Controller, document::Document, sample::Sample,
-    snapshot_ref::SnapshotRef, user::User,
+    controller::Controller, controller_info::ControllerInfo,
+    document::Document, sample::Sample, snapshot_ref::SnapshotRef, user::User,
 };
 use wasm_direct_core::{
     builtins::{clock, pipe, socket, time},
@@ -54,7 +54,7 @@ use crate::{
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BOARDS, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON,
-    LIST, NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST, QUEUE,
+    NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST, QUEUE,
     RECORD_BYTES, RECORD_LIMIT, RECORDS, RELAY, REMOTE, ROUTE, TELEMETRY, WAIT,
     WORKSPACE,
 };
@@ -657,7 +657,7 @@ impl Workspace {
         }
         // The newest telemetry of each controller of the account, which a
         // document takes while it asks the controller for the next one.
-        let kept = Rc::new(RefCell::new(BTreeMap::new()));
+        let mut kept = Rc::new(RefCell::new(BTreeMap::new()));
         let mut generation = clock::wall_clock_now().await?.as_millisecond();
         let mut held = Vec::new();
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -748,7 +748,8 @@ impl Workspace {
                     }
                 }
             };
-            if let Ok(document) = document {
+            if let Ok(mut document) = document {
+                Self::keep_offline(Arc::make_mut(&mut document), last.as_deref(), key);
                 local_only = false;
                 generation = generation.wrapping_add(1);
                 for answer in held.drain(..) {
@@ -790,6 +791,14 @@ impl Workspace {
             let mut refresh = false;
             let (answer, notice) = match message {
                 Message::Account(user) => {
+                    if account.as_ref().is_none_or(|old| {
+                        old.issuer != user.issuer || old.sub != user.sub
+                    }) {
+                        last = None;
+                        kept = Rc::new(RefCell::new(BTreeMap::new()));
+                        local_only = true;
+                        refresh = true;
+                    }
                     account = Some(user);
                     (None, true)
                 }
@@ -870,7 +879,7 @@ impl Workspace {
             // one); every other message waits in `later`.
             if refresh || !answers.is_empty() {
                 let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref(), &self.log));
-                let document = loop {
+                let mut document = loop {
                     match select(document.as_mut(), next.as_mut()).await {
                         Either::Left((document, _)) => break document,
                         Either::Right((message, _)) => {
@@ -906,6 +915,15 @@ impl Workspace {
                         }
                     }
                 };
+                let mut availability_changed = false;
+                if let Ok(document) = &mut document {
+                    Self::keep_offline(Arc::make_mut(document), last.as_deref(), key);
+                    availability_changed = last.as_ref().is_some_and(|previous| {
+                        document.controllers.iter().any(|(id, row)| {
+                            previous.controllers.get(id).is_none_or(|old| old.stopped != row.stopped)
+                        })
+                    });
+                }
                 for answer in answers {
                     let view = match &document {
                         Ok(document) => Ok(View {
@@ -931,14 +949,12 @@ impl Workspace {
                             answer.send(Ok(view)).await?;
                         }
                     }
-                    if local_only {
-                        local_only = false;
-                        if refresh {
-                            generation = generation.wrapping_add(1);
-                            for answer in held.drain(..) {
-                                let view = View { document: document.clone(), generation };
-                                answer.send(Ok(view)).await?;
-                            }
+                    let was_local_only = mem::replace(&mut local_only, false);
+                    if refresh && (availability_changed || was_local_only) {
+                        generation = generation.wrapping_add(1);
+                        for answer in held.drain(..) {
+                            let view = View { document: document.clone(), generation };
+                            answer.send(Ok(view)).await?;
                         }
                     }
                     last = Some(document);
@@ -962,6 +978,20 @@ impl Workspace {
                         let _ = log.send(line).await;
                     }
                 }));
+            }
+        }
+    }
+
+    /// The relay directory lists live sessions. Retain previously verified
+    /// workspace members when a session ends or an identity probe times out.
+    fn keep_offline(document: &mut Document, previous: Option<&Document>, own: &str) {
+        if let Some(previous) = previous {
+            for (key, previous) in &previous.controllers {
+                document.controllers.entry(key.clone()).or_insert_with(|| {
+                    let mut record = previous.clone();
+                    record.stopped = key != own;
+                    record
+                });
             }
         }
     }
@@ -1000,22 +1030,15 @@ impl Workspace {
     /// asked together, so each moves its generation and answers its held
     /// pages; a controller that takes no notice leaves every other one
     /// noticed, and each notice that fails leaves one line on `log`. The
-    /// relay answers the list and each controller its notice within `WAIT`,
-    /// else that ask answers `TimedOut`, so a silent controller holds the
-    /// owner, and with it every page of the account, no longer than `WAIT`.
+    /// directory checks membership before notices are sent. Each delivery
+    /// has a separate `WAIT` deadline.
     async fn notice(
         trust: &Trust,
         user: &User,
         own: &str,
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
-        let listed = Relay::fetch(trust, user, GET, LIST, &[]);
-        let slept = time::sleep(WAIT);
-        let keys = match select(pin!(listed), pin!(slept)).await {
-            Either::Left((keys, _)) => keys?,
-            Either::Right(_) => return Err(ErrorKind::TimedOut.into()),
-        };
-        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
+        let keys = Relay::keys(trust, user).await?;
         let notices = keys.iter().filter(|key| *key != own).map(|key| {
             let path = format!("{REMOTE}{key}{WORKSPACE}");
             async move {
@@ -1064,8 +1087,8 @@ impl Workspace {
     /// out, so one controller leaves every other one listed, a controller
     /// that answers no readable telemetry stands without it, and no account
     /// answers an empty workspace; a controller that answers within `WAIT`
-    /// stands, so a silent one holds no page of the account, and a list the
-    /// relay answers no sooner than `WAIT` answers `TimedOut`.
+    /// stands. If the primary directory is unavailable, discovery verifies
+    /// candidate identities through the account before reading their records.
     async fn document(
         trust: &Rc<Trust>,
         relay: &Cell<Option<SocketAddr>>,
@@ -1086,41 +1109,16 @@ impl Workspace {
             }
         };
         let token = Relay::token(user);
-        let listed = Self::get(address, trust, &token, LIST);
-        let slept = time::sleep(WAIT);
-        // A failed list leaves one line in the log with its kind, so the next
-        // measurement shows why the workspace answered 504 (569); a list
-        // that timed out or failed drops the address so the next read finds
-    // the relay again (570: keeping it left every machine at 504).
-        let keys = match select(pin!(listed), pin!(slept)).await {
-            Either::Left((Ok(keys), _)) => keys,
-            Either::Left((Err(error), _)) => {
-                let line = format!(
-                    "the relay LIST of {address} failed with an error: {error}"
-                );
+        let keys = match Relay::keys_at(address, trust, user).await {
+            Ok(keys) => keys,
+            Err(error) => {
+                let line = format!("the relay directory at {address} failed: {error}");
                 let _ = log.send(line).await;
                 relay.set(None);
                 return Err(error);
             }
-            Either::Right(_) => {
-                let line =
-                    format!("the relay LIST of {address} timed out past WAIT");
-                let _ = log.send(line).await;
-                relay.set(None);
-                return Err(ErrorKind::TimedOut.into());
-            }
         };
-        if keys.status != 200 {
-            let line = format!(
-                "the relay LIST of {address} answered the status {}",
-                keys.status
-            );
-            let _ = log.send(line).await;
-            relay.set(None);
-            return Err(ErrorKind::InvalidData.into());
-        }
         relay.set(Some(address));
-        let keys: Vec<String> = keys.body.as_slice().parse_json_bytes().await?;
         let now = clock::wall_clock_now().await?.as_millisecond();
         let records = keys.iter().map(|key| {
             let record =
@@ -1190,7 +1188,11 @@ impl Workspace {
         if info.status != OK {
             return Ok(None);
         }
-        let info = info.body.as_slice().parse_json_bytes().await?;
+        let info: ControllerInfo =
+            info.body.as_slice().parse_json_bytes().await?;
+        if info.id != key {
+            return Ok(None);
+        }
         let before = kept.borrow().get(key).cloned();
         let telemetry = match before {
             Some(telemetry) => telemetry,

@@ -80,6 +80,12 @@ pub(super) const LINE: u8 = b'\r';
 pub(super) const LOCAL: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_832));
 
+/// The longest a loopback connect holds the session owner.
+pub(super) const LOOPBACK_WAIT: Duration = Duration::from_secs(2);
+
+/// The longest an individual HTTP write holds the relay session owner.
+pub(super) const LOOPBACK_WRITE_WAIT: Duration = Duration::from_secs(20);
+
 /// One chunk of the credits of a stream.
 pub(super) const ONE: usize = 1;
 
@@ -100,6 +106,19 @@ pub(super) const QUEUE: i32 = 64;
 
 /// The host of the relay of the console.
 pub(super) const RELAY: &str = "relay.mobilex.kr";
+
+#[cfg(feature = "workspace")]
+pub(super) mod directory {
+    use core::time::Duration;
+
+    pub(in crate::relay) const DIRECTORY: &str = "/remote";
+    pub(in crate::relay) const INFO: &str = "/v1/info";
+    pub(in crate::relay) const GET: &str = "GET";
+    pub(in crate::relay) const OK: u16 = 200;
+    pub(in crate::relay) const DIRECTORY_WAIT: Duration =
+        Duration::from_secs(1);
+    pub(in crate::relay) const IDENTITY_BATCH: usize = 8;
+}
 
 /// The wait ahead of the next registration after a session ends, the
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).

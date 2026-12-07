@@ -66,6 +66,7 @@ pub mod notifier;
         any(target_os = "linux", target_os = "macos", windows)
     ),
     all(feature = "tray", any(target_os = "macos", windows)),
+    all(feature = "mount", target_os = "macos"),
     feature = "update",
     feature = "vpn"
 ))]

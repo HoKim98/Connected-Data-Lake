@@ -31,8 +31,9 @@ use self::{
     blobs::Blobs,
     catalog::Catalog,
     consts::{
-        BLOBS, CALLBACK, CONFIG, CONTENT_TYPE, DOWNLOADS, INDEX, JSON,
-        LOCATION, QUERY, SEE_OTHER, SEPARATOR, SETTINGS, WINGET,
+        ACCEPT, BLOBS, BROWSER, CALLBACK, CONFIG, CONTENT_TYPE, DOWNLOADS,
+        INDEX, INSTALLATION, JSON, LOCATION, NAVIGATE, QUERY, SEE_OTHER,
+        SEPARATOR, SETTINGS, WINGET,
     },
     downloads::Downloads,
     site::Site,
@@ -50,7 +51,8 @@ use self::{
 /// `/downloads/blobs/<blob>` with that blob, `/winget/<endpoint>`
 /// with the WinGet REST source of the releases, `/auth/callback` with `303`
 /// to the page of the console under the query of the account management
-/// system that signed the user in, every other path with its
+/// system that signed the user in, browser navigation to the release root
+/// with `303` to the installation view, and every other path with its
 /// site; the settings file of the deployment names the asset volume, the
 /// release store and the page at `/`.
 #[offload(route = r"^/", arch = "CPU", protocol = "L7/http")]
@@ -80,6 +82,24 @@ async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
         let location = format!("{INDEX}{QUERY}{query}");
         let mut response = handle.response(SEE_OTHER).await?;
         response.append_header(LOCATION, &location);
+        response.send().await
+    } else if path == INDEX
+        && config.assets.document.is_empty()
+        && !config.assets.installation.is_empty()
+        && handle.get_header_first(BROWSER).map_or_else(
+            || {
+                handle.get_header_first(ACCEPT).is_some_and(|accept| {
+                    accept.split(',').any(|media| media.trim() == "text/html")
+                })
+            },
+            |mode| mode == NAVIGATE,
+        )
+    {
+        let origin = config.console_origin.trim_end_matches(SEPARATOR);
+        let location = format!("{origin}{INSTALLATION}");
+        let mut response = handle.response(SEE_OTHER).await?;
+        response.append_header(LOCATION, &location);
+        response.append_header("cache-control", "no-store");
         response.send().await
     } else {
         Site::new(config.assets)?
