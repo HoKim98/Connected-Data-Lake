@@ -71,6 +71,12 @@ remote_work=
 cleanup() {
   local status=$?
   trap - EXIT
+  if (( status )); then
+    printf '%s\tFAILED\t-\t-\t%s\n' "${revision:-$upper}" "$status" >>"$output"
+    for log in "$scratch"/{build,package,stage}.log; do
+      [[ ! -s $log ]] || tail -n 15 "$log" >&2
+    done
+  fi
   if [[ -n $remote_work ]]; then
     ssh -o BatchMode=yes "$host" "rm -rf -- '$remote_work'" || status=1
   fi
@@ -92,6 +98,7 @@ printf 'commit\tdevice\thttp\tseconds\tconnected\n' >"$output"
 
 trial() {
   local revision=$1 version=$2 dir=$scratch/$1 build_status
+  printf '%s build %s as %s\n' "$(date -u +%FT%TZ)" "$revision" "$version"
   build_status=0
   bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" || build_status=$?
   remote_work=$(head -n 1 "$scratch/build.log")
@@ -103,7 +110,9 @@ trial() {
     tail -n 20 "$scratch/build.log" >&2
     return "$build_status"
   fi
+  printf '%s package %s\n' "$(date -u +%FT%TZ)" "$version"
   bash "$fleet/package-vpn-fleet.sh" "$seed" "$remote_work" "$version" "$dir-packages" >"$scratch/package.log"
+  printf '%s stage and measure %s\n' "$(date -u +%FT%TZ)" "$version"
   VPN_GATE_BISECT_BASELINE="$baseline" VPN_GATE_BISECT_SAMPLE_BASELINE="${sample_baseline:-0}" \
     VPN_GATE_BISECT_REVISION="$revision" VPN_GATE_BISECT_OUTPUT="$output" \
     bash "$fleet/stage-vpn-fleet.sh" "$seed" "$remote_work" "$version" "$dir" >"$scratch/stage.log"
@@ -124,7 +133,8 @@ threshold=$(awk -F '\t' -v rev="$baseline" '$1==rev && $2=="TOTAL"{print $5}' "$
 total=$(awk -F '\t' -v rev="$upper" '$1==rev && $2=="TOTAL"{print $5}' "$output")
 [[ $threshold =~ ^[0-9]+$ && $total =~ ^[0-9]+$ && $total -lt $threshold ]]
 good=$range_base
-bad=$upper
+bad=$(git rev-list --first-parent -1 "$upper" "^$range_base" -- "$controller/src" "$controller/Cargo.toml")
+[[ -n $bad ]]
 while :; do
   # rev-list supplies the same midpoint weighting as git bisect without
   # checking out revisions or changing the caller's Git bisect state.
