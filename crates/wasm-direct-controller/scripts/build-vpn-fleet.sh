@@ -6,6 +6,8 @@ set -euo pipefail
 base=${1:?Pass the prepared tree revision}
 revision=${2:?Pass the controller revision}
 seed=${3:?Pass the prepared fleet build directory on the build host}
+scope=${4:-fleet}
+case "$scope" in fleet|measure) ;; *) exit 2 ;; esac
 host=datax-u2-1-b
 [[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
 controller=crates/wasm-direct-controller
@@ -20,9 +22,20 @@ git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo
     tar -xf - -C \"\$work\"
     find \"\$work/source/$controller/src\" -type f -exec touch -- {} +
     touch -- \"\$work/source/$controller/Cargo.toml\"
-    sh '$seed/build-cross.sh' \"\$work\"
-    for arch in x86_64 aarch64; do
-      for target in apple-darwin unknown-linux-gnu pc-windows-msvc.exe; do
+    arches='x86_64 aarch64'
+    targets='apple-darwin unknown-linux-gnu pc-windows-msvc.exe'
+    if test '$scope' = measure; then
+      arches=x86_64
+      targets='unknown-linux-gnu pc-windows-msvc.exe'
+      sed -e 's/for arch in x86_64 aarch64/for arch in x86_64/' \
+        -e 's/^  for spec in [^ ]*-apple-darwin[^ ]* /  for spec in /' \
+        '$seed/build-cross.sh' > \"\$work/build-measure.sh\"
+      sh \"\$work/build-measure.sh\" \"\$work\"
+    else
+      sh '$seed/build-cross.sh' \"\$work\"
+    fi
+    for arch in \$arches; do
+      for target in \$targets; do
         test -s \"\$work/binaries/\$arch-\$target\"
         spec=\$arch-\${target%.exe}
         if ! grep -Fq 'Compiling wasm-direct-controller ' \"\$work/logs/\$spec.log\"; then

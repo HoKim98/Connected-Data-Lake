@@ -138,6 +138,7 @@ throw "Interactive Windows pattern failed to start"
 cleanup() {
   local result=$?
   trap - EXIT
+  if (( result == 0 )) && [[ $step != complete ]]; then result=1; fi
   if (( result )); then
     printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
     for log in "$scratch"/{build,package}.log "$out"/*.log; do
@@ -185,7 +186,7 @@ rustc --edition 2024 -C panic=abort -O "$seed/rd-probe.rs" -o "$scratch/rd-probe
 rustc --edition 2024 -C panic=abort -O "$seed/rd-pattern.rs" -o "$scratch/rd-pattern"
 step=build
 build_status=0
-bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" 2>&1 || build_status=$?
+bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" measure >"$scratch/build.log" 2>&1 || build_status=$?
 build_dir=$(head -n 1 "$scratch/build.log")
 [[ $build_dir =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
 remote_work=$build_dir
@@ -193,23 +194,23 @@ remote_work=$build_dir
 tail -n 8 "$scratch/build.log"
 
 step=package
-bash "$fleet/package-vpn-fleet.sh" "$seed" "$remote_work" "$release" "$scratch/package" >"$scratch/package.log" 2>&1
+sed "s/2026\.11\.633\.0/2026.11.$release.0/g" "$seed/package-windows" >"$scratch/package-windows"
+scp -q -o BatchMode=yes "$scratch/package-windows" "$builder:$remote_work/"
+ssh -n -o BatchMode=yes "$builder" "sh '$remote_work/package-windows' '$remote_work' x86_64" >"$scratch/package.log" 2>&1
 step=artifact-transfer
-# The release catalog retains the original files and URLs before store import.
-ssh -o BatchMode=yes "$builder" "cat '$remote_work/catalog/downloads/manifest.json'" >"$out/manifest.$release.json"
-jq -r '.[] | select(.arch=="x86_64" and
-  ((.platform=="linux" and .kind=="wasm-direct-controller" and .format=="binary") or
-   (.platform=="windows" and .format=="msix") or
-   (.platform=="windows" and .kind=="wasm-direct-controller" and .format=="binary"))) |
-  [.platform,.arch,.format,.sha256,.url] | @tsv' "$out/manifest.$release.json" >"$out/artifact-plan.tsv"
+msix_file=wasm-direct-installer-windows-11-x86_64.msix
+windows_package=$remote_work/packages/windows-x86_64/downloads/$msix_file
+ssh -n -o BatchMode=yes "$builder" "sha256sum '$remote_work/binaries/x86_64-unknown-linux-gnu' '$remote_work/binaries/x86_64-pc-windows-msvc.exe' '$windows_package'" |
+  awk -v msix="$msix_file" '
+    NR == 1 { print "linux\tx86_64\tbinary\t" $1 "\tlocal" }
+    NR == 2 { print "windows\tx86_64\tbinary\t" $1 "\tlocal" }
+    NR == 3 { print "windows\tx86_64\tmsix\t" $1 "\t" msix }
+  ' >"$out/artifact-plan.tsv"
 [[ $(wc -l <"$out/artifact-plan.tsv") == 3 ]]
 linux_sha=$(awk -F '\t' '$1 == "linux" {print $4}' "$out/artifact-plan.tsv")
 msix_sha=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $4}' "$out/artifact-plan.tsv")
 [[ $linux_sha =~ ^[a-f0-9]{64}$ && $msix_sha =~ ^[a-f0-9]{64}$ ]]
-msix_url=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $5}' "$out/artifact-plan.tsv")
-msix_file=${msix_url##*/}
-[[ $msix_file =~ ^[[:alnum:]._-]+$ ]]
-ssh -o BatchMode=yes "$builder" "cat '$remote_work/catalog/downloads/$msix_file'" >"$scratch/trial.msix"
+ssh -n -o BatchMode=yes "$builder" "cat '$windows_package'" >"$scratch/trial.msix"
 [[ $(sha256sum <"$scratch/trial.msix") == "$msix_sha  -" ]]
 
 step=baseline
