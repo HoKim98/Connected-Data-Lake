@@ -1173,17 +1173,18 @@ impl Vpn {
             let sources = select(read.as_mut(), received.as_mut());
             let asks = select(found.as_mut(), asked.as_mut());
             let timed = select(asks, keepalive.as_mut());
-            let event = match select(select(sources, ordered.as_mut()), timed)
+            let event = match select(select(ordered.as_mut(), sources), timed)
                 .await
             {
-                Either::Left((Either::Left((Either::Left((at, _)), _)), _)) => {
-                    Event::Packet(at)
-                }
+                Either::Left((Either::Left((at, _)), _)) => Event::Message(at),
                 Either::Left((
-                    Either::Left((Either::Right((at, _)), _)),
+                    Either::Right((Either::Left((at, _)), _)),
+                    _,
+                )) => Event::Packet(at),
+                Either::Left((
+                    Either::Right((Either::Right((at, _)), _)),
                     _,
                 )) => Event::Datagram(at),
-                Either::Left((Either::Right((at, _)), _)) => Event::Message(at),
                 Either::Right((
                     Either::Left((Either::Left((at, _)), _)),
                     _,
@@ -1471,13 +1472,13 @@ impl Vpn {
                     // A pair whose peer never answered a punch carries no
                     // traffic; it leaves, and the keys of the account are
                     // read again so the peer gets its record requested anew.
-                    let before = peers.len();
                     peers.retain(|_, pair| {
                         pair.endpoint.is_some() || pair.sent < STALE
                     });
+                    // Discover newly registered controllers even while
+                    // existing pairs and pending rendezvous are healthy.
                     if let Some(user) = &account
                         && found.is_terminated()
-                        && (peers.len() != before || others.is_empty())
                     {
                         found.set(
                             Self::public(&trust, user.clone(), self.address)
@@ -2022,6 +2023,9 @@ impl Vpn {
         let answer = Relay::fetch(trust, &user, POST, &path, &record);
         let answer = answer.await?;
         let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
+        if peer.address != destination {
+            bail!(InvalidData, "VPN rendezvous returned a different peer");
+        }
         let preshared = peer.preshared.as_ref();
         let pair =
             Pair::new(private, &own, &peer.key, peer.endpoints, preshared)?;
