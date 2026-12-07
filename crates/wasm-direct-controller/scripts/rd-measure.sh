@@ -265,7 +265,12 @@ measure() {
   (( width > 0 && height > 0 && capture_w > 0 && capture_h > 0 ))
   local path="/v1/desktop/$id/monitors/$monitor"
   for fps in 30 60 120; do
-    stats=$(probe "$source" "$path?fps=$fps")
+    if ! stats=$(probe "$source" "$path?fps=$fps"); then
+      printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\t-\t-\tframe-unavailable\n' \
+        "$revision" "$source" "$target" "$fps" >>"$output"
+      gate_failed=1
+      continue
+    fi
     IFS=$'\t' read -r frames low average <<<"$stats"
     effective=$fps
     if (( max_fps > 0 && max_fps < fps )); then effective=$max_fps; fi
@@ -284,7 +289,12 @@ measure() {
     y=$((capture_h * py / 100))
     expected_x=$((ox + x * width / capture_w))
     expected_y=$((oy + y * height / capture_h))
-    probe "$source" "$path?fps=60" "$x" "$y"
+    if ! probe "$source" "$path?fps=60" "$x" "$y"; then
+      printf '%s\t%s\t%s\t60\t-\t-\t-\t%s\t%s\t-\t-\t-\tpointer-unavailable\n' \
+        "$revision" "$source" "$target" "$expected_x" "$expected_y" >>"$output"
+      gate_failed=1
+      break
+    fi
     if [[ $target == ubuntu ]]; then
       cursor=$(guest ubuntu 'DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell' |
         awk -F= '$1=="X"{x=$2} $1=="Y"{y=$2} END{print x "\t" y}')

@@ -196,7 +196,9 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         }
     }
 
-    let mut deadline = now() + 10_000_000_000;
+    // A cold controller can try several capture and encoder combinations
+    // before the first video frame. Measure steady state separately below.
+    let mut deadline = now() + 90_000_000_000;
     let mut intervals = [0_u64; 16384];
     let mut frames = 0;
     let mut previous = 0;
