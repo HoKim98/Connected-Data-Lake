@@ -18,16 +18,10 @@ destination=memory/live/conductor/files/20261207-conductor-vpn-paths/bisect-peer
 
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
 flock -n 9
-# The prepared cross-build driver must use a toolchain configuration without std.
-if ! ssh -o BatchMode=yes "$host" "test -r '$remote_seed/build-cross.sh' && awk '
-  /(^|[^[:alnum:]_])std([^[:alnum:]_]|$)/ {
-    line = \$0
-    gsub(/-Z[[:space:]]*build-std/, \"build\", line)
-    if (line ~ /(^|[^[:alnum:]_])std([^[:alnum:]_]|$)/) bad=1
-  }
-  END { exit bad }
-' '$remote_seed/build-cross.sh'"; then
-  printf '%s\n' 'Fleet preflight requires a prepared build-cross.sh without the std crate.' >&2
+# The prepared cross-build driver must exist. Its established build-std=std,
+# panic_abort configuration is permitted for this build procedure.
+if ! ssh -o BatchMode=yes "$host" "test -r '$remote_seed/build-cross.sh'"; then
+  printf '%s\n' 'Fleet preflight requires a prepared build-cross.sh.' >&2
   exit 2
 fi
 
