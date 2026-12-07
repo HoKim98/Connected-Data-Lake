@@ -1189,9 +1189,10 @@ impl Desktop {
                 &say,
                 input_monitor,
             );
-            match select(pin!(shown), pin!(pressed)).await {
-                Either::Left((shown, _)) => shown,
-                Either::Right((pressed, _)) => pressed,
+            // Check ready input before draining another burst of video.
+            match select(pin!(pressed), pin!(shown)).await {
+                Either::Left((pressed, _)) => pressed,
+                Either::Right((shown, _)) => shown,
             }
         };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -1290,9 +1291,9 @@ impl Desktop {
                 Ok(())
             };
             let carried = carry(to, fd);
-            match select(pin!(carried), pin!(sent)).await {
-                Either::Left((carried, _)) => carried,
-                Either::Right((sent, _)) => sent,
+            match select(pin!(sent), pin!(carried)).await {
+                Either::Left((sent, _)) => sent,
+                Either::Right((carried, _)) => carried,
             }
         };
         let closed = remote.close().await;
