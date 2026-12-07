@@ -144,6 +144,16 @@ pub struct Relay {
     queue: TypedPipe2<Message>,
 }
 
+/// Runs the registrations and their loopback sockets on one I/O runtime.
+#[cfg(all(windows, target_arch = "aarch64"))]
+struct Worker {
+    relay: Relay,
+    account: Option<User>,
+    links: Vec<User>,
+    root: TypedTx<Result<()>, RawFd>,
+    done: TypedTx<Result<()>>,
+}
+
 impl Relay {
     /// Adds the switch `--relay` of the subsystem, also taken from its
     /// environment value `WASM_DIRECT_CONTROLLER_RELAY`, to the Clap command.
@@ -202,6 +212,75 @@ impl Relay {
     /// hands its outcome to the root owner through `root`, and the owner
     /// then waits for its stop, so the stop lands on an open pipe.
     pub async fn run(
+        self,
+        account: Option<User>,
+        links: Vec<User>,
+        root: TypedTx<Result<()>, RawFd>,
+    ) -> Result<()> {
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        {
+            // Sharing the HTTP listener's runtime left an outbound loopback
+            // connect pending while the session continued receiving requests.
+            // Open and drive the relay sockets on the worker from the start.
+            let result = self.run_on_worker(account, links, root).await;
+            if let Err(error) = result {
+                return root.send(Err(error)).await;
+            }
+            Ok(())
+        }
+        #[cfg(not(all(windows, target_arch = "aarch64")))]
+        self.run_on_thread(account, links, root).await
+    }
+
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    async fn run_on_worker(
+        self,
+        account: Option<User>,
+        links: Vec<User>,
+        root: TypedTx<Result<()>, RawFd>,
+    ) -> Result<()> {
+        use wasm_direct_core::{
+            RuntimeBuilder, default::TryDefault, thread::pool::PoolBuilder,
+        };
+
+        let builder = PoolBuilder {
+            cpu_affinity: false,
+            max_local_threads: 1,
+            rt: RuntimeBuilder::try_default()?,
+        };
+        let worker = builder.build(Self::worker).await?;
+        let done = pipe::pipe2(ANSWER).await?;
+        let work = Worker {
+            relay: self,
+            account,
+            links,
+            root,
+            done: done.tx,
+        };
+        let result = match worker.send(work).await {
+            Ok(()) => done.rx.next().await.and_then(core::convert::identity),
+            Err(error) => Err(error),
+        };
+        result.and(done.rx.close().await)
+    }
+
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    async fn worker(
+        args: wasm_direct_core::thread::pool::ThreadArgs<Worker>,
+    ) -> Result<()> {
+        let Worker {
+            relay,
+            account,
+            links,
+            root,
+            done,
+        } = args.signal.next().await?;
+        let result = relay.run_on_thread(account, links, root).await;
+        let sent = done.send(result).await;
+        sent.and(done.close().await)
+    }
+
+    async fn run_on_thread(
         self,
         account: Option<User>,
         links: Vec<User>,
