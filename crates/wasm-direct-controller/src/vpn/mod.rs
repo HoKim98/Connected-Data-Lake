@@ -425,6 +425,14 @@ struct Link {
     connected: bool,
     endpoint: Option<SocketAddrV4>,
     preshared_key: bool,
+    transport: LinkTransport,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LinkTransport {
+    UdpDirect,
+    Disconnected,
 }
 
 /// An event of the VPN owner: the completion of one of the reads it waits
@@ -1631,6 +1639,11 @@ impl Vpn {
                     || options.preshared.contains(address),
                     |pair| pair.preshared,
                 ),
+                transport: if endpoint.is_some() {
+                    LinkTransport::UdpDirect
+                } else {
+                    LinkTransport::Disconnected
+                },
             }
         });
         State {

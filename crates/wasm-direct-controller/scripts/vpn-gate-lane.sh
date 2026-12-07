@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-master=2026-12-07T07:34:15Z
+master=${VPN_GATE_MASTER:-2026-12-07T07:34:15Z}
+lane=${VPN_GATE_LANE:-552}
 memory=http://memory.hoya.svc.ops.openark
 path=memory/live/conductor/lanes.md
 job=$$
@@ -10,7 +11,7 @@ update_lane() {
     printf '상태: 진행 차선 %s개 · master %s 일 차선 · 갱신 %s\n\n' "$count" "$master" "$(date -u +%FT%TZ)"
     printf '| 차선 | 엔진 | master 일 | master 명령 시각 | 상태 |\n| --- | --- | --- | --- | --- |\n'
     if (( count )); then
-      printf '| 552 | 배경 셸 | VPN 컨트롤러 스테이징·6기기 대조 · master %s · PID %s | %s | 진행 |\n' "$master" "$job" "$master"
+      printf '| %s | 배경 셸 | VPN 컨트롤러 검증 · master %s · PID %s | %s | 진행 |\n' "$lane" "$master" "$job" "$master"
     fi
   } | curl -fsS --max-time 15 -X PUT -H 'X-Player: conductor' --data-binary @- "$memory/api/v2/$path" >/dev/null
 }
