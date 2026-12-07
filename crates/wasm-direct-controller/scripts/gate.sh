@@ -12,7 +12,7 @@ if [[ $# != 1 || ! $1 =~ ^[0-9]+$ || $1 != 633 ]]; then
   exit 2
 fi
 candidate=$1
-driver=${GATE_DRIVER:?set GATE_DRIVER to the fleet driver}
+driver=${GATE_DRIVER:-$(cd "$(dirname "$0")" && pwd)/gate633-driver}
 results=${GATE_RESULTS:?set GATE_RESULTS to a new output directory}
 [[ -x $driver ]]
 umask 077
@@ -190,4 +190,11 @@ if [[ -n ${GATE_MEMORY_ORIGIN:-} ]]; then
   if [[ $decision == eligible_for_visual_review ]]; then
     printf 'SCREEN REVIEW PENDING\t1920x1080\t1366x768\n' >"$results/screen-review.pending"
   fi
+fi
+
+# Keep the final gate record in MEMORY; local result directories are disposable.
+if [[ -n ${GATE_MEMORY_ORIGIN:-} ]]; then
+  curl -fsS --max-time 15 -X PUT -H 'X-Player: conductor' \
+    --data-binary @"$results/$candidate-gate.tsv" \
+    "$GATE_MEMORY_ORIGIN/api/v2/files/gate633.txt" >/dev/null
 fi

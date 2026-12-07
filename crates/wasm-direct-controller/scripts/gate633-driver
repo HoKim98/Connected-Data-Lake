@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Adapter for the preserved fleet scripts used by the 633 gate.
+root=${GATE633_FLEET_ROOT:-/tmp/conductor-633.JnrjDa}
+case "${1:-}" in
+  preflight)
+    exec bash "$root/preflight" "$root" "$2"
+    ;;
+  switch)
+    exec bash "$root/switch-fleet" "$2" "$3"
+    ;;
+  probe)
+    exec bash "$root/probe" "$root" "$2" "$3"
+    ;;
+  snapshot)
+    exec bash "$root/offline-relay" "$2"
+    ;;
+  stop-linux)
+    exec bash "$root/offline-relay" stop "$2"
+    ;;
+  start-linux)
+    exec bash "$root/offline-relay" start "$2"
+    ;;
+  *)
+    printf 'unsupported gate driver operation: %s\n' "${1:-}" >&2
+    exit 2
+    ;;
+esac
