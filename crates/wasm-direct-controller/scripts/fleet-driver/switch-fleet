@@ -7,6 +7,7 @@ round=$2
 switch_one() {
  local node=$1 platform arch digest mode
  case "$node" in
+  "${VPN_RD_LINUX_SSH:-ubuntu}") platform=linux; arch=x86_64;;
   ubuntu) platform=linux; arch=x86_64;;
   ubuntu-arm64) platform=linux; arch=aarch64;;
   macos) platform=macos; arch=x86_64;;

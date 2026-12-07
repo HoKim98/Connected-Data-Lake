@@ -2,10 +2,22 @@ builder=datax-u2-1-b
 vmroot=/mnt/build/connected-data-lake/target/controller-vm
 vm=/mnt/build/worktrees/conductor/hack/controller/measure/vm.sh
 physical=desktop-h-preview
+guest_ssh() {
+  local device=$1 command=$2
+  if [[ $device == "${VPN_RD_LINUX_SSH:-}" || $device == "$physical" ]]; then
+    ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$device" "$command"
+  else
+    local quoted
+    printf -v quoted '%q' "$command"
+    ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$builder" "sh $vm $device $quoted"
+  fi
+}
 guest() {
   local device=$1 command=$2
   if [[ $device == "$physical" ]]; then
     timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$physical" "$command"
+  elif [[ $device == "${VPN_RD_LINUX_SSH:-}" ]]; then
+    timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$device" "$command"
   else
     local quoted
     printf -v quoted '%q' "$command"

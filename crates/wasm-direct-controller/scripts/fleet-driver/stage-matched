@@ -4,6 +4,7 @@ d=$(cd "$(dirname "$0")" && pwd)
 source "$d/guest-functions"
 device=$1
 case "$device" in
+    "${VPN_RD_LINUX_SSH:-ubuntu}") platform=linux; arch=x86_64;;
     ubuntu) platform=linux; arch=x86_64;;
     ubuntu-arm64) platform=linux; arch=aarch64;;
     macos) platform=macos; arch=x86_64;;
@@ -15,10 +16,7 @@ read -r binsha binurl < <(line binary)
 if [[ $platform != windows ]]; then
     if [[ $platform = macos ]]; then checker='shasum -a 256'; else checker=sha256sum; fi
     guest "$device" "set -eu; umask 077; mkdir -p /tmp/conductor-633-gate; curl -fSs --retry 2 -m 60 -H 'X-Data-Pond-Staging: rebuild' '$binurl' -o /tmp/conductor-633-gate/candidate.next; printf '%s  %s\\n' '$binsha' /tmp/conductor-633-gate/candidate.next | $checker -c; chmod 755 /tmp/conductor-633-gate/candidate.next; mv /tmp/conductor-633-gate/candidate.next /tmp/conductor-633-gate/candidate"
-    cat "$d/switch-$platform" | (
-        printf -v command '%q' 'umask 077; cat > /tmp/conductor-633-gate/switch'
-        ssh -o BatchMode=yes "$builder" "sh $vm $device $command"
-    )
+    guest_ssh "$device" 'umask 077; cat > /tmp/conductor-633-gate/switch' <"$d/switch-$platform"
 else
     read -r msixsha msixurl < <(line msix)
     ps_guest "$device" '

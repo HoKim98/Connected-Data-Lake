@@ -9,15 +9,21 @@ revision=$(git rev-parse --verify "${VPN_RD_REVISION:-HEAD}^{commit}")
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
 remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
 memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
-destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-643.tsv
+release=${VPN_RD_RELEASE:-643}
+case "$release" in 643|644) ;; *) exit 2 ;; esac
+linux=${1:-ubuntu}
+[[ $# -le 1 && $linux =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && ${linux,,} != *spark* && $linux != desktop-h-preview ]]
+export VPN_RD_LINUX_SSH=
+if [[ $linux != ubuntu ]]; then export VPN_RD_LINUX_SSH=$linux; fi
+export VPN_RD_RELEASE=$release
+destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-$release.tsv
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
 flock -n 9
 scratch=$(mktemp -d "$root/.rd-measure.XXXXXX")
 out=$scratch/driver
 mkdir "$out"
 output=$scratch/rd-measure.tsv
-release=643
-devices=(ubuntu desktop-h-preview)
+devices=("$linux" desktop-h-preview)
 remote_work=
 prepared=0
 switched=0
@@ -32,22 +38,31 @@ for script in guest-functions stage-matched switch-fleet switch-linux check-wind
 done
 # Only these two endpoints receive the locally transferred trial packages.
 for script in switch-fleet cleanup-fleet; do
-  sed -i 's/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/(ubuntu desktop-h-preview)/' "$out/$script"
+  sed -i "s/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/($linux desktop-h-preview)/" "$out/$script"
 done
-sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-643-gate/candidate.next; @test -s /tmp/conductor-643-gate/candidate.next; @' "$out/stage-matched"
+sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o \([^;]*\); @test -s \1; @' "$out/stage-matched"
 sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
 sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
 cp "$seed/public-621.json" "$out/"
 source "$out/guest-functions"
 
+linux_command() {
+  guest "$linux" "${1//conductor-643-gate/conductor-$release-gate}"
+}
+
+windows_command() {
+  local command=${1//conductor-643-gate/conductor-$release-gate}
+  ps_guest desktop-h-preview "${command//Conductor643/Conductor$release}"
+}
+
 stop_pattern() {
-  if [[ $1 == ubuntu ]]; then
+  if [[ $1 == "$linux" ]]; then
     if (( linux_pattern )); then
-      guest ubuntu 'set -eu; d=/tmp/conductor-643-gate; if test -f "$d/pattern.pid"; then kill "$(cat "$d/pattern.pid")" 2>/dev/null || :; fi; rm -f "$d/pattern" "$d/pattern.pid" "$d/pattern.log"' || return
+      linux_command 'set -eu; d=/tmp/conductor-643-gate; if test -f "$d/pattern.pid"; then kill "$(cat "$d/pattern.pid")" 2>/dev/null || :; fi; rm -f "$d/pattern" "$d/pattern.pid" "$d/pattern.log"' || return
       linux_pattern=0
     fi
   elif (( windows_pattern )); then
-    ps_guest desktop-h-preview '
+    windows_command '
 $ErrorActionPreference="Stop"
 $name="Conductor643Pattern"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
@@ -62,14 +77,12 @@ if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
 }
 
 start_pattern() {
-  if [[ $1 == ubuntu ]]; then
+  if [[ $1 == "$linux" ]]; then
     linux_pattern=1
-    local command
-    printf -v command '%q' 'set -eu; d=/tmp/conductor-643-gate; umask 077; cat >"$d/pattern"; chmod 700 "$d/pattern"'
-    ssh -T -o BatchMode=yes "$builder" "sh '$vm' ubuntu $command" <"$scratch/rd-pattern" || return
-    guest ubuntu 'set -eu; d=/tmp/conductor-643-gate; DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority nohup "$d/pattern" </dev/null >"$d/pattern.log" 2>&1 & p=$!; echo "$p" >"$d/pattern.pid"; sleep 1; kill -0 "$p" || { cat "$d/pattern.log"; exit 1; }'
+    guest_ssh "$linux" "set -eu; umask 077; cat > /tmp/conductor-$release-gate/pattern; chmod 700 /tmp/conductor-$release-gate/pattern" <"$scratch/rd-pattern" || return
+    linux_command 'set -eu; d=/tmp/conductor-643-gate; DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority nohup "$d/pattern" </dev/null >"$d/pattern.log" 2>&1 & p=$!; echo "$p" >"$d/pattern.pid"; sleep 1; kill -0 "$p" || { cat "$d/pattern.log"; exit 1; }'
   elif [[ ${2:-} == input ]]; then
-    ps_guest desktop-h-preview '
+    windows_command '
 $ErrorActionPreference="Stop"
 $ProgressPreference="SilentlyContinue"
 $name="Conductor643Pattern"
@@ -82,7 +95,7 @@ $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minute
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
 ' || return
     windows_pattern=1
-    ps_guest desktop-h-preview '
+    windows_command '
 $ErrorActionPreference="Stop"
 $ProgressPreference="SilentlyContinue"
 Start-ScheduledTask -TaskName Conductor643Pattern
@@ -90,7 +103,7 @@ Start-Sleep -Seconds 2
 if ((Get-ScheduledTask -TaskName Conductor643Pattern).State -ne "Running") { throw "Interactive input pattern exited" }
 '
   else
-    ps_guest desktop-h-preview '
+    windows_command '
 $ErrorActionPreference="Stop"
 $name="Conductor643Pattern"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing pattern task" }
@@ -140,7 +153,7 @@ $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minute
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
 ' || return
     windows_pattern=1
-    ps_guest desktop-h-preview '
+    windows_command '
 $ErrorActionPreference="Stop"
 Start-ScheduledTask -TaskName Conductor643Pattern
 $ready=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate\pattern.ready"
@@ -170,7 +183,7 @@ cleanup() {
     kill "$windows_tunnel" 2>/dev/null || :
     wait "$windows_tunnel" 2>/dev/null || :
   fi
-  stop_pattern ubuntu || result=1
+  stop_pattern "$linux" || result=1
   stop_pattern desktop-h-preview || result=1
   if (( switched )); then
     if bash "$out/switch-fleet" 621 rollback && bash "$out/switch-fleet" 621 baseline; then
@@ -202,6 +215,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 printf '%s build %s as %s\n' "$(TZ=Asia/Seoul date '+%F %T KST')" "$revision" "$release"
+step=preflight-linux
+if [[ -n $VPN_RD_LINUX_SSH ]]; then
+  guest "$linux" 'set -eu; test "$(uname -m)" = x86_64; test "$(systemd-detect-virt)" = none'
+fi
+linux_command 'test ! -e /tmp/conductor-643-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
 step=compile-probe
 rustc --edition 2024 -C panic=abort -O "$seed/rd-probe.rs" -o "$scratch/rd-probe"
 rustc --edition 2024 -C panic=abort -O "$seed/rd-pattern.rs" -o "$scratch/rd-pattern"
@@ -250,10 +268,10 @@ step=baseline
 # Verify the live 621 digests without changing either endpoint.
 linux_621=$(jq -er '.[]|select(.platform=="linux" and .arch=="x86_64" and .kind=="wasm-direct-controller")|.sha256' "$out/public-621.json")
 [[ $linux_621 =~ ^[a-f0-9]{64}$ ]]
-guest ubuntu "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
+guest "$linux" "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
 bash "$out/check-windows-package" desktop-h-preview 621
-guest ubuntu 'test ! -e /tmp/conductor-643-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
-ps_guest desktop-h-preview '
+linux_command 'test ! -e /tmp/conductor-643-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
+windows_command '
 $ErrorActionPreference="Stop"
 $dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate"
 if (Test-Path $dir) { throw "Existing 643 trial workspace" }
@@ -262,19 +280,26 @@ if (Get-ScheduledTask -TaskName Conductor643Switch -ErrorAction SilentlyContinue
 
 step=stage
 prepared=1
-ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-643-gate && cat > /tmp/conductor-643-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
-ps_guest desktop-h-preview '
+stage_command="umask 077 && mkdir /tmp/conductor-$release-gate && cat > /tmp/conductor-$release-gate/candidate.next"
+if [[ -n $VPN_RD_LINUX_SSH ]]; then
+  ssh -nT -o BatchMode=yes "$builder" "cat '$remote_work/binaries/x86_64-unknown-linux-gnu'" |
+    guest_ssh "$linux" "$stage_command"
+else
+  printf -v stage_command '%q' "$stage_command"
+  ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu $stage_command < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
+fi
+windows_command '
 $ErrorActionPreference="Stop"
 New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate") | Out-Null'
-scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-643-gate/trial.msix"
-scp -q -o BatchMode=yes "$scratch/input-pattern.exe" "desktop-h-preview:Desktop/Agents/conductor-643-gate/input-pattern.exe"
+scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-$release-gate/trial.msix"
+scp -q -o BatchMode=yes "$scratch/input-pattern.exe" "desktop-h-preview:Desktop/Agents/conductor-$release-gate/input-pattern.exe"
 for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
 
 step=switch
 # Override Windows update activation for the trial process only.
-ps_guest desktop-h-preview '
+windows_command '
 $ErrorActionPreference="Stop"
 $path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate\switch.ps1"
 $script=Get-Content -LiteralPath $path -Raw
@@ -297,7 +322,7 @@ verified=$(tr -d '\r' <"$out/switch-$release-measure-desktop-h-preview.log" |
   sed -nE "s/^verified version=2026\.11\.$release\.0 pid=([0-9]+) digest=$windows_sha id=([0-9a-f-]+) .*$/\1\t\2/Ip")
 IFS=$'\t' read -r verified_pid verified_id <<<"$verified"
 [[ $verified_pid =~ ^[0-9]+$ && $verified_id =~ ^[0-9a-f-]+$ ]]
-ps_guest desktop-h-preview '
+windows_command '
 $ErrorActionPreference="Stop"
 $listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1
 if (!$listener -or $listener.Matches[0].Groups[1].Value -ne "'"$verified_pid"'") { throw "Controller listener PID differs from the verified switch PID" }
@@ -311,14 +336,14 @@ windows_port=17868
 ssh -nNT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
   -L "127.0.0.1:$windows_port:127.0.0.1:17832" desktop-h-preview &
 windows_tunnel=$!
-linux_id=$(guest ubuntu 'curl -fsS http://127.0.0.1:17832/v1/info' | jq -er .controllerId)
-windows_id=$(ps_guest desktop-h-preview '(Invoke-RestMethod http://127.0.0.1:17832/v1/info).controllerId' | tr -d '\r')
+linux_id=$(guest "$linux" 'curl -fsS http://127.0.0.1:17832/v1/info' | jq -er .controllerId)
+windows_id=$(windows_command '(Invoke-RestMethod http://127.0.0.1:17832/v1/info).controllerId' | tr -d '\r')
 [[ $linux_id =~ ^[0-9a-f-]+$ && $windows_id =~ ^[0-9a-f-]+$ && $linux_id != "$windows_id" ]]
 connected=0
 for _ in $(seq 1 30); do
   kill -0 "$windows_tunnel"
   if curl -fsS --max-time 6 "http://127.0.0.1:$windows_port/v1/peers/$linux_id/v1/desktop/monitors" >"$scratch/linux-monitor.json" &&
-    guest ubuntu "curl -fsS --max-time 6 'http://127.0.0.1:17832/v1/peers/$windows_id/v1/desktop/monitors'" >"$scratch/windows-monitor.json"; then
+    guest "$linux" "curl -fsS --max-time 6 'http://127.0.0.1:17832/v1/peers/$windows_id/v1/desktop/monitors'" >"$scratch/windows-monitor.json"; then
     connected=1
     break
   fi
@@ -334,10 +359,8 @@ done
 probe() {
   local source=$1
   shift
-  if [[ $source == ubuntu ]]; then
-    local command
-    printf -v command '%q' 'socat STDIO TCP:127.0.0.1:17832'
-    coproc RD_LINK { ssh -T -o BatchMode=yes "$builder" "sh '$vm' ubuntu $command"; }
+  if [[ $source == "$linux" ]]; then
+    coproc RD_LINK { guest_ssh "$linux" 'socat STDIO TCP:127.0.0.1:17832'; }
     local link_pid=$RD_LINK_PID
     local probe_result=0
     "$scratch/rd-probe" "$@" 3>&1 <&"${RD_LINK[0]}" >&"${RD_LINK[1]}" || probe_result=$?
@@ -387,7 +410,7 @@ try {
 } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
 POWERSHELL
 )
-  ps_guest desktop-h-preview "$command" | tr -d '\r'
+  windows_command "$command" | tr -d '\r'
 }
 
 gate_failed=0
@@ -479,8 +502,8 @@ measure() {
       gate_failed=1
       break
     fi
-    if [[ $target == ubuntu ]]; then
-      cursor=$(guest ubuntu 'DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell' |
+    if [[ $target == "$linux" ]]; then
+      cursor=$(guest "$linux" 'DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell' |
         awk -F= '$1=="X"{x=$2} $1=="Y"{y=$2} END{print x "\t" y}')
     else
       cursor=$(windows_cursor)
@@ -499,9 +522,12 @@ measure() {
 }
 
 step=measure-windows
-measure ubuntu desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
+measure "$linux" desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
 step=measure-ubuntu
-measure desktop-h-preview ubuntu "$linux_id" "$scratch/linux-monitor.json.tsv"
+measure desktop-h-preview "$linux" "$linux_id" "$scratch/linux-monitor.json.tsv"
+step=measure-local
+measure "$linux" "$linux" "$linux_id" "$scratch/linux-monitor.json.tsv"
+measure desktop-h-preview desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
 step=performance-gate
 (( gate_failed == 0 ))
 step=complete
