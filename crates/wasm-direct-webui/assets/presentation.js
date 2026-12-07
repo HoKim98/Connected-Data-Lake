@@ -313,12 +313,13 @@ export function details(resource, context) {
 // The management plane joins independent discovered networks without claiming
 // an observed physical link. Inventory and graph identities remain unchanged.
 export const vpnLinkLabels = {
-  l3Direct:"L3 직통",
-  vpnDirect:"VPN 직통 (WireGuard)",
-  transit:"경유",
-  udpDirect:"VPN 직통 (자체 UDP)",
-  disconnected:"끊김",
+  l3_direct:"L3 직통",
+  vpn_direct:"VPN 직통",
+  via:"경유",
+  down:"끊김",
 };
+
+const legacyVpnTransport = {udpDirect:"vpn_direct",disconnected:"down"};
 
 export function topology(records, resources, base, workspaceName = "Workspace", compact = false) {
   records=records.map(record=>{
@@ -382,14 +383,14 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
   // a mutual direct link. Relay control traffic alone says nothing about it.
   const hostLinks = new Map();
   for(const {from,to,reports} of vpnPairs.values()) {
-    const sides=[...reports.values()];
-    if(sides.length!==2)continue;
-    const state=sides[0].transport;
-    if(!Object.hasOwn(vpnLinkLabels,state) || sides[1].transport!==state)continue;
-    if(!state)continue;
+    const transports=[...reports.values()].map(({transport})=>
+      Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:transport);
+    const [first,second]=transports;
+    if(!transports.some(state=>Object.hasOwn(vpnLinkLabels,state)))continue;
+    const state=first===second?first:"down";
     const key=JSON.stringify([from,to]);
     const previous=hostLinks.get(key);
-    if(!previous || previous.state==="disconnected")hostLinks.set(key,{from,to,state});
+    if(!previous || previous.state==="down")hostLinks.set(key,{from,to,state});
   }
   for(const {from,to,state} of hostLinks.values())connect(from,to,"vpn",vpnLinkLabels[state],state);
   // Cloned OS images may share machine-id. Scope their inventory to the

@@ -429,10 +429,10 @@ struct Link {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 enum LinkTransport {
-    UdpDirect,
-    Disconnected,
+    VpnDirect,
+    Down,
 }
 
 /// An event of the VPN owner: the completion of one of the reads it waits
@@ -1640,9 +1640,9 @@ impl Vpn {
                     |pair| pair.preshared,
                 ),
                 transport: if endpoint.is_some() {
-                    LinkTransport::UdpDirect
+                    LinkTransport::VpnDirect
                 } else {
-                    LinkTransport::Disconnected
+                    LinkTransport::Down
                 },
             }
         });
