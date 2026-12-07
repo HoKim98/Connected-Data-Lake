@@ -109,6 +109,7 @@ $name="Conductor643Pattern"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing pattern task" }
 $directory=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate"
 $path=Join-Path $directory "pattern.ps1"
+Remove-Item -LiteralPath (Join-Path $directory "pattern.ready"),(Join-Path $directory "pattern.error") -ErrorAction SilentlyContinue
 $script=@"
 `$ErrorActionPreference = "Stop"
 try {
@@ -418,14 +419,14 @@ measure_input() {
   local source=$1 target=$2 path=$3 decoder pid stats count median
   local option=--input-trace tag counter sent observed
   if [[ $target == desktop-h-preview ]]; then option=--pointer-trace; fi
-  local video_in=$scratch/$target.h264 pixels_out=$scratch/$target.gray
+  local video_in=$scratch/$source-$target.h264 pixels_out=$scratch/$source-$target.gray
   if decoder=$(command -v ffmpeg); then
     mkfifo "$video_in" "$pixels_out"
     "$decoder" -nostdin -hide_banner -loglevel error -fflags nobuffer \
       -probesize 32 -analyzeduration 0 -f h264 -flags low_delay -threads 1 \
       -i pipe:0 -vf 'crop=608:2:1192:56,format=gray' -an -threads 1 \
       -c:v rawvideo -flush_packets 1 -f rawvideo pipe:1 \
-      <"$video_in" >"$pixels_out" 2>"$scratch/$target-decoder.log" &
+      <"$video_in" >"$pixels_out" 2>"$scratch/$source-$target-decoder.log" &
     pid=$!
     stats=$(probe "$source" "$path?fps=60" "$option" 5>"$video_in" 6<"$pixels_out") || stats=
     kill -KILL "$pid" 2>/dev/null || :
