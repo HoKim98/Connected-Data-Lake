@@ -55,11 +55,9 @@ pub(super) const DISPLAY_ID: &str = "desktop-display";
 /// on the local HTTP owner.
 pub(super) const DROP: &str = "^/v1/desktop/drop$";
 
-/// Captures at 60 fps and replaces a frame waiting to be encoded with the
+/// Replaces a frame waiting to be encoded with the
 /// latest.
 pub(super) const RAW_VIDEO: &[&str] = &[
-    "!",
-    "video/x-raw,framerate=60/1",
     "!",
     "queue",
     "max-size-buffers=1",
@@ -76,8 +74,6 @@ pub(super) const ARM64_VP8_CONVERSION: &str = "n-threads=3";
 /// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
 #[cfg(windows)]
 pub(super) const D3D11_VIDEO: &[&str] = &[
-    "!",
-    "video/x-raw(memory:D3D11Memory),framerate=60/1",
     "!",
     "queue",
     "max-size-buffers=1",
@@ -156,8 +152,6 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
 /// previous frame on the queue's thread.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(super) const X264_VIDEO: &[&str] = &[
-    "!",
-    "video/x-raw,framerate=60/1",
     "!",
     "videoconvert",
     cfg_select! {

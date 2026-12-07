@@ -112,14 +112,13 @@ use wasm_direct_http::{HttpHandle, HttpResponse, WebSocketFrame};
 use crate::http::Http;
 
 use self::consts::{
-    AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY,
-    CHUNK, CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE,
-    DESKTOP, DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD,
-    HEAD_LIMIT, HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK,
-    PICTURE_LIMIT, PORTS, QUEUE, QUIET, RAW_VIDEO, ROUTE,
-    SENDING, SILENT, SINK, SINK_PORT, SOUND, SOUND_ENCODE, SOUND_SOURCE,
-    SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED, VIDEO, VIDEO_MUX, VIEW,
-    VP8_ENCODE, WAIT, WORKING,
+    AUTHORITY_ENV, AUTHORITY_ID, AVC_INPUT, AVC_PARSE, BACKLOG, BINARY, CHUNK,
+    CLIPBOARD_GET, CLIPBOARD_SET, CLOSED, CLOSING, CONTENT_TYPE, DESKTOP,
+    DISPLAY_ENV, DISPLAY_ID, DROP, ENV, FRAMES, HANDSHAKE, HEAD, HEAD_LIMIT,
+    HEAR, ID, JSON, KEEPALIVE, LAUNCH, LENGTH, LOOPBACK, PICTURE_LIMIT, PORTS,
+    QUEUE, QUIET, RAW_VIDEO, ROUTE, SENDING, SILENT, SINK, SINK_PORT, SOUND,
+    SOUND_ENCODE, SOUND_SOURCE, SOUNDS, SOURCE, START, STATUS, TEXT, UPGRADED,
+    VIDEO, VIDEO_MUX, VIEW, VP8_ENCODE, WAIT, WORKING,
 };
 use self::monitor::{Monitor, Resolution};
 
@@ -141,7 +140,7 @@ const SOUND_READY_JSON: &[u8] = br#"{"type":"sound-ready"}"#;
 enum Order {
     /// A viewer joins: the descriptor of its frame receiver names it, and the
     /// owner takes the sending end of its frame pipe.
-    Join(RawFd, TypedTx<Vec<u8>>, Option<Monitor>, u32),
+    Join(RawFd, TypedTx<Vec<u8>>, Option<Monitor>, u32, u8),
     /// The viewer the descriptor names leaves.
     Leave(RawFd),
     /// One encoded frame of the screen, with its video message header.
@@ -224,6 +223,7 @@ struct Feed {
     serial: u64,
     monitor: Option<Monitor>,
     bitrate_kbps: u32,
+    fps: u8,
     viewers: Vec<(RawFd, TypedTx<Vec<u8>>)>,
     capture: Option<(u64, bool)>,
 }
@@ -245,6 +245,7 @@ const DEFAULT_BITRATE_KBPS: u32 = 12_000;
 struct StreamOptions {
     resolution: Option<Resolution>,
     bitrate_kbps: Option<u32>,
+    fps: Option<u8>,
 }
 
 impl StreamOptions {
@@ -256,6 +257,14 @@ impl StreamOptions {
                     if selected && options.resolution.is_none() =>
                 {
                     options.resolution = Some(Resolution::parse(value)?);
+                }
+                Some(("fps", value)) if options.fps.is_none() => {
+                    options.fps = Some(match value {
+                        "30" => 30,
+                        "60" => 60,
+                        "120" => 120,
+                        _ => return Err(ErrorKind::InvalidInput.into()),
+                    });
                 }
                 Some(("bitrateKbps", value))
                     if options.bitrate_kbps.is_none() =>
@@ -449,6 +458,7 @@ impl Desktop {
                             &settings,
                             monitor,
                             bitrate_kbps,
+                            options.fps.unwrap_or(60),
                         )
                         .await
                     }
@@ -585,10 +595,11 @@ impl Desktop {
                 Err(error) => break Err(error),
             };
             match order {
-                Order::Join(id, viewer, monitor, bitrate_kbps) => {
+                Order::Join(id, viewer, monitor, bitrate_kbps, fps) => {
                     if let Some(feed) = feeds.iter_mut().find(|feed| {
                         feed.monitor == monitor
                             && feed.bitrate_kbps == bitrate_kbps
+                            && feed.fps == fps
                     }) {
                         feed.viewers.push((id, viewer));
                     } else {
@@ -597,6 +608,7 @@ impl Desktop {
                             serial,
                             monitor,
                             bitrate_kbps,
+                            fps,
                             viewers: alloc::vec![(id, viewer)],
                             capture: None,
                         };
@@ -741,6 +753,7 @@ impl Desktop {
                 feed.serial,
                 feed.monitor.as_ref(),
                 feed.bitrate_kbps,
+                feed.fps,
                 previous,
             )
             .await
@@ -761,6 +774,7 @@ impl Desktop {
         serial: u64,
         monitor: Option<&Monitor>,
         bitrate_kbps: u32,
+        fps: u8,
         previous: &mut Option<usize>,
     ) -> Result<u64> {
         let head =
@@ -854,6 +868,7 @@ impl Desktop {
             } else {
                 ("videoscale", "video/x-raw")
             };
+            let frame_rate = format!("{caps},framerate={fps}/1");
             let size = resolution.map(|Resolution { width, height }| {
                 format!(
                     "caps={caps},width={width},height={height},pixel-aspect-ratio=1/1"
@@ -873,6 +888,7 @@ impl Desktop {
                 .iter()
                 .copied()
                 .chain(source_options.iter().map(String::as_str))
+                .chain(["!", frame_rate.as_str()])
                 .chain(conversion.iter().copied())
                 .chain(conversion_threads)
                 .chain(["!"])
@@ -1019,8 +1035,19 @@ impl Desktop {
         settings: &DesktopSettings,
         monitor: Option<Monitor>,
         bitrate_kbps: u32,
+        fps: u8,
     ) -> Result<HttpResponse> {
         let folder = folder(settings.home.as_deref()).await;
+        // The default macOS capture is the main display. Its encoded pixels
+        // still need conversion to the logical coordinates used by Quartz.
+        #[cfg(target_os = "macos")]
+        let primary = if monitor.is_none() {
+            settings.monitors().await.ok().and_then(|monitors| {
+                monitors.into_iter().find(Monitor::is_primary)
+            })
+        } else {
+            None
+        };
         let fd = handle.as_raw_fd();
         keep(fd, &SENDING)?;
         let mut socket = handle.upgrade_ws().await?;
@@ -1028,7 +1055,13 @@ impl Desktop {
         let Pipe2 { rx: said, tx: say } = pipe::pipe2(FRAMES).await?;
         let id = rx.as_raw_fd();
         queue
-            .send(Some(Order::Join(id, tx, monitor.clone(), bitrate_kbps)))
+            .send(Some(Order::Join(
+                id,
+                tx,
+                monitor.clone(),
+                bitrate_kbps,
+                fps,
+            )))
             .await?;
         let served = {
             let (frames, sender) = socket.split();
@@ -1103,12 +1136,15 @@ impl Desktop {
                 }
             });
             let messages = messages.filter_map(future::ready);
+            let input_monitor = monitor.as_ref();
+            #[cfg(target_os = "macos")]
+            let input_monitor = input_monitor.or(primary.as_ref());
             let pressed = press(
                 messages,
                 settings.display.as_deref(),
                 settings.authority.as_deref(),
                 &say,
-                monitor.as_ref(),
+                input_monitor,
             );
             match select(pin!(shown), pin!(pressed)).await {
                 Either::Left((shown, _)) => shown,
@@ -1239,7 +1275,9 @@ async fn upgrade(
     let mut upgraded = [0; UPGRADED.len()];
     let (status, rest) = upgraded.split_at_mut(STATUS);
     let upgrade = async {
-        let handshake = if monitor.is_none() && options.bitrate_kbps.is_none() {
+        let handshake = if monitor.is_none()
+            && options == StreamOptions::default()
+        {
             None
         } else {
             use core::fmt::Write as _;
@@ -1257,6 +1295,16 @@ async fn upgrade(
                     '?'
                 };
                 let _ = write!(path, "{separator}bitrateKbps={rate}");
+            }
+            if let Some(fps) = options.fps {
+                let separator = if options.resolution.is_some()
+                    || options.bitrate_kbps.is_some()
+                {
+                    '&'
+                } else {
+                    '?'
+                };
+                let _ = write!(path, "{separator}fps={fps}");
             }
             let mut request = path.into_bytes();
             request.extend_from_slice(&HANDSHAKE[b"GET /v1/desktop".len()..]);
@@ -1839,11 +1887,7 @@ cfg_select! {
                     );
                     // SAFETY: SetCursorPos takes two integers alone.
                     let place = || unsafe { SetCursorPos(x, y) };
-                    let moved = if monitor.is_some() {
-                        monitor::physical_coordinates(place)
-                    } else {
-                        place()
-                    };
+                    let moved = monitor::physical_coordinates(place);
                     return if moved == 0 {
                         Err(ErrorKind::PermissionDenied.into())
                     } else {
@@ -2642,7 +2686,7 @@ mod cases {
         );
         assert_eq!(
             StreamOptions::from_query(
-                Some("bitrateKbps=25000&resolution=1920x1080"),
+                Some("bitrateKbps=25000&resolution=1920x1080&fps=120"),
                 true,
             )
             .unwrap(),
@@ -2652,6 +2696,7 @@ mod cases {
                     height: 1080
                 }),
                 bitrate_kbps: Some(25_000),
+                fps: Some(120),
             },
         );
         assert_eq!(
@@ -2661,6 +2706,8 @@ mod cases {
             Some(50_000),
         );
         for query in [
+            "fps=0",
+            "fps=30&fps=120",
             "bitrateKbps=0",
             "bitrateKbps=50001",
             "bitrateKbps=fast",
@@ -2874,7 +2921,7 @@ mod cases {
                 let reader = open("/v1/desktop/4a20?bitrateKbps=25000").await?;
                 let mut viewers = Vec::new();
                 for expected in [DEFAULT_BITRATE_KBPS, 25_000] {
-                    let Some(Order::Join(id, viewer, None, bitrate_kbps)) =
+                    let Some(Order::Join(id, viewer, None, bitrate_kbps, _)) =
                         desktop.queue.rx.next().await?
                     else {
                         return Err(ErrorKind::InvalidData.into());

@@ -54,6 +54,11 @@ impl Monitor {
         self.id
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn is_primary(&self) -> bool {
+        self.primary
+    }
+
     pub(super) fn with_resolution(
         mut self,
         resolution: Option<Resolution>,
