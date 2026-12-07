@@ -884,10 +884,9 @@ impl Desktop {
             let encoder_args = encoder.iter().map(|&arg| {
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
                 if queued_x264 && arg == "threads=1" {
-                    "threads=2"
-                } else {
-                    arg
+                    return "threads=2";
                 }
+                arg
             });
             #[cfg(windows)]
             let gpu = conversion == consts::D3D11_VIDEO;
