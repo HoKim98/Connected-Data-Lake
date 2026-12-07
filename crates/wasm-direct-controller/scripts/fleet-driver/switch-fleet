@@ -33,6 +33,10 @@ switch_one() {
  fi
 }
 devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+if [[ ${VPN_GATE_RESTART_DESKTOP:-0} == 1 ]]; then
+ [[ $version == 633 ]]
+ devices=(desktop-h-preview)
+fi
 pids=()
 for node in "${devices[@]}"; do
  switch_one "$node" >"$d/switch-$version-$round-$node.log" 2>&1 &

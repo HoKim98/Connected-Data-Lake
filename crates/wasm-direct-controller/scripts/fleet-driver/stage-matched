@@ -49,6 +49,9 @@ if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $trial).Hash -ne "'"$msixsha"'"
 $script=Get-Content -LiteralPath (Join-Path $old "switch.ps1") -Raw
 $script=$script.Replace("Conductor631Switch","Conductor633Switch")
 $script=$script.Replace("2026.11.631.0","2026.11.633.0")
+$save="[IO.File]::WriteAllText(`$state,`$argsText)"
+if (!$script.Contains($save)) { throw "Rollback argument snapshot not found in switch driver" }
+$script=$script.Replace($save,"if ([string]`$pkg.Version -eq `"2026.11.621.0`") { $save }")
 $script=$script -replace "(?i)(?<=-ne [\x27])[a-f0-9]{64}(?=[\x27]\) \{ throw [\x27]631 MSIX digest)", "'"$msixsha"'"
 $script=$script -replace "(?i)(?<=\{[\x27])[a-f0-9]{64}(?=[\x27]\} else)", "'"$binsha"'"
 if (!$script.Contains("'"$msixsha"'") -or !$script.Contains("'"$binsha"'")) { throw "Switch checksum substitution failed" }

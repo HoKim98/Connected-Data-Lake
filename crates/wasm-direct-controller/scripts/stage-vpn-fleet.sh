@@ -72,7 +72,14 @@ if [[ -n ${VPN_GATE_BISECT_REVISION:-} ]]; then
   fi
   switched=1
   bash "$out/switch-fleet" "$candidate" bisect | tee "$out/switch-$candidate-bisect.tsv"
-  bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" bisect "$VPN_GATE_BISECT_OUTPUT"
+  if ! bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" bisect "$VPN_GATE_BISECT_OUTPUT"; then
+    read -r desktop_status _ <"$out/$candidate-bisect-desktop-h-preview.vpn.result"
+    [[ $desktop_status == 404 ]]
+    awk -F '\t' '$1 != 200 {failed++} END {exit !(NR==6 && failed==1)}' "$out/$candidate-bisect-"*.vpn.result
+    printf '%s\tRETRY_DESKTOP\t-\t-\t-\n' "$VPN_GATE_BISECT_REVISION" >>"$VPN_GATE_BISECT_OUTPUT"
+    VPN_GATE_RESTART_DESKTOP=1 bash "$out/switch-fleet" "$candidate" retry | tee "$out/switch-$candidate-retry.tsv"
+    bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" retry "$VPN_GATE_BISECT_OUTPUT"
+  fi
   exit
 fi
 switched=1
