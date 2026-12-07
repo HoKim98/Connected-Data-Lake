@@ -71,6 +71,17 @@ pub(super) const RAW_VIDEO: &[&str] = &[
 /// Convert the Linux ARM64 VP8 input across three worker threads.
 pub(super) const ARM64_VP8_CONVERSION: &str = "n-threads=3";
 
+/// Separate conversion from encoding and replace stale raw frames.
+pub(super) const VIDEO_ENCODE_QUEUE: &[&str] = &[
+    "queue",
+    "name=desktop_encode",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
+    "!",
+];
+
 /// Keep captured frames on the GPU for the D3D11 NVIDIA encoder.
 #[cfg(windows)]
 pub(super) const D3D11_VIDEO: &[&str] = &[

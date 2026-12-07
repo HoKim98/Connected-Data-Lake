@@ -913,6 +913,13 @@ impl Desktop {
             let conversion_threads = (prefer_vp8
                 && matches!(codec, Codec::Vp8))
             .then_some(consts::ARM64_VP8_CONVERSION);
+            // The software AVC path already separates conversion and
+            // encoding. Other encoders need the same latest-frame handoff.
+            let encode_queue = (!encoder.contains(&"x264enc"))
+                .then_some(consts::VIDEO_ENCODE_QUEUE)
+                .into_iter()
+                .flatten()
+                .copied();
             let elements = source
                 .iter()
                 .copied()
@@ -922,12 +929,16 @@ impl Desktop {
                 .chain(conversion_threads)
                 .chain(["!"])
                 .chain(scale)
+                .chain(encode_queue)
                 .chain(input.iter().copied())
                 .chain(encoder_args)
                 .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                .chain(SINK);
+                .chain(SINK)
+                // Capture already sets the frame cadence. Transport should
+                // deliver the completed access unit as soon as it is ready.
+                .chain(["sync=false"]);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =
