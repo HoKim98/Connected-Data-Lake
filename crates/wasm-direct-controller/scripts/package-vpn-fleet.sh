@@ -18,7 +18,7 @@ for script in package-linux package-macos package-windows prepare-release repair
 done
 scp -q -o BatchMode=yes "$out"/package-* "$out"/repair-mac-* "$out/prepare-release" "$seed/prior-installers.tsv" "$host:$work/"
 ssh -o BatchMode=yes "$host" "set -eu
-  trap 'status=\$?; if test \"\$status\" != 0; then
+  trap 'vpn_package_exit=\$?; if test \"\$vpn_package_exit\" != 0; then
     for log in \"$work\"/logs/package-*.log \"$work\"/logs/repair-*.log \"$work/publish-store.log\"; do
       if test -s \"\$log\"; then
         printf \"%s\\n\" \"\$log\"
