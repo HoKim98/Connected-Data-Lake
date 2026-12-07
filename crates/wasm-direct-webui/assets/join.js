@@ -622,6 +622,16 @@ async function join(config, token) {
   section.querySelector(".email").textContent = account?.email ?? "";
   const go = section.querySelector(".go");
   go.href = go.textContent = location.href;
+  section.querySelector(".copy-join").onclick = async () => {
+    const status = section.querySelector(".copy-status");
+    try {
+      await navigator.clipboard.writeText(go.href);
+      status.textContent = "Invitation copied.";
+    } catch {
+      status.textContent = "Copy failed. Select the invitation link to copy it.";
+    }
+    status.hidden = false;
+  };
   section.hidden = false;
   await installation(config);
 }

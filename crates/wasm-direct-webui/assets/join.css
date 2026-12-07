@@ -281,6 +281,31 @@ body {
 
 .join dd {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.join {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.join-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.join-link .go {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.join-link button {
+  flex: none;
 }
 
 .join .user {

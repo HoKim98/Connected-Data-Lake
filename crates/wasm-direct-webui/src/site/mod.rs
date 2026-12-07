@@ -17,7 +17,8 @@ use crate::consts::{
     SEPARATOR, SHELL, TEXT, TOKEN, VIEWS,
 };
 
-/// Start the console's render-blocking styles and startup modules from the response head.
+/// Start the console's render-blocking styles and startup modules from the
+/// response head.
 const STARTUP_LINKS: &str = concat!(
     "</assets/style.css>; rel=preload; as=style; fetchpriority=high, ",
     "</assets/fonts.css>; rel=preload; as=style, ",
@@ -127,6 +128,23 @@ impl Site {
                         response.append_header(CONTENT_TYPE, TEXT);
                         return response.body(script.into_bytes()).await;
                     }
+                    None if !self.views.is_empty()
+                        && Self::browser(&handle)
+                        && handle.query_str().is_some_and(|query| {
+                            query
+                                .split('&')
+                                .any(|field| field.starts_with(JOIN))
+                        }) =>
+                    {
+                        return self
+                            .directory
+                            .send_asset_with_headers(
+                                handle,
+                                "/assets/join.html",
+                                &[("cache-control", "no-store")],
+                            )
+                            .await;
+                    }
                     None => self.index.clone(),
                 }
             }
@@ -136,6 +154,17 @@ impl Site {
             let links = startup_links(controller_url);
             self.directory
                 .send_asset_with_headers(handle, &path, &[("link", &links)])
+                .await
+        } else if matches!(
+            path.as_str(),
+            "/assets/join.css" | "/assets/join.js"
+        ) {
+            self.directory
+                .send_asset_with_headers(
+                    handle,
+                    &path,
+                    &[("cache-control", "public, max-age=300")],
+                )
                 .await
         } else if path.starts_with("/assets/") {
             self.directory.send_asset(handle, &path).await
@@ -152,10 +181,16 @@ impl Site {
     /// the invitation of the controller); `SCRIPT` filled with the token when
     /// it and each of its fields hold ASCII letters, digits and `MARKS`
     /// alone, else `None`, which answers the page.
-    fn join(handle: &HttpHandle) -> Option<String> {
+    fn browser(handle: &HttpHandle) -> bool {
         let agent = handle.get_header_first(AGENT).unwrap_or_default();
-        let browser = handle.get_header_first(BROWSER).is_some()
-            || (agent.starts_with(MOZILLA) && !agent.contains(SHELL));
+        handle.get_header_first(BROWSER).is_some()
+            || (agent.starts_with(MOZILLA) && !agent.contains(SHELL))
+    }
+
+    fn join(handle: &HttpHandle) -> Option<String> {
+        if Self::browser(handle) {
+            return None;
+        }
         let token = handle.query_str()?.strip_prefix(JOIN)?;
         let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
         let invitation: Invitation = serde_json::from_slice(&bytes).ok()?;
@@ -171,7 +206,7 @@ impl Site {
                 .chars()
                 .all(|one| one.is_ascii_alphanumeric() || MARKS.contains(one))
         });
-        (!browser && plain).then(|| SCRIPT.replace(TOKEN, token))
+        plain.then(|| SCRIPT.replace(TOKEN, token))
     }
 }
 
