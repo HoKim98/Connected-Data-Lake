@@ -34,6 +34,7 @@ for script in switch-fleet cleanup-fleet; do
 done
 sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-638-gate/candidate.next; @test -s /tmp/conductor-638-gate/candidate.next; @' "$out/stage-matched"
 sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
+sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
 cp "$seed/public-621.json" "$out/"
 source "$out/guest-functions"
 
@@ -93,7 +94,9 @@ tail -n 8 "$scratch/build.log"
 
 step=package
 bash "$fleet/package-vpn-fleet.sh" "$seed" "$remote_work" "$release" "$scratch/package" >"$scratch/package.log" 2>&1
-ssh -o BatchMode=yes "$builder" "cat '$remote_work/store/downloads/manifest.json'" >"$out/manifest.$release.json"
+step=artifact-transfer
+# The release catalog retains the original files and URLs before store import.
+ssh -o BatchMode=yes "$builder" "cat '$remote_work/catalog/downloads/manifest.json'" >"$out/manifest.$release.json"
 jq -r '.[] | select(.arch=="x86_64" and
   ((.platform=="linux" and .kind=="wasm-direct-controller" and .format=="binary") or
    (.platform=="windows" and .format=="msix") or
@@ -106,7 +109,7 @@ msix_sha=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $4}' "$out/artifa
 msix_url=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $5}' "$out/artifact-plan.tsv")
 msix_file=${msix_url##*/}
 [[ $msix_file =~ ^[[:alnum:]._-]+$ ]]
-ssh -o BatchMode=yes "$builder" "cat '$remote_work/store/downloads/blobs/$msix_file'" >"$scratch/trial.msix"
+ssh -o BatchMode=yes "$builder" "cat '$remote_work/catalog/downloads/$msix_file'" >"$scratch/trial.msix"
 [[ $(sha256sum <"$scratch/trial.msix") == "$msix_sha  -" ]]
 
 step=baseline
@@ -135,9 +138,37 @@ for device in "${devices[@]}"; do
 done
 
 step=switch
+# Override Windows update activation for the trial process only.
+ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate\switch.ps1"
+$script=Get-Content -LiteralPath $path -Raw
+$anchor=[regex]::Escape(("{0}env:WASM_DIRECT_CONTROLLER_UPDATE=" -f [char]36))
+$settings=[regex]::Matches($script,"(?m)^[ \t]*"+$anchor+"[^\r\n]+")
+if ($settings.Count -ne 1) { throw "Could not locate the trial update setting" }
+$line=$settings[0].Value
+$override="    {0}argsText += {1} --no-update{1}" -f [char]36,[char]34
+$script=$script.Replace($line, $line+[Environment]::NewLine+$override)
+Set-Content -LiteralPath $path -Value $script -Encoding UTF8
+'
 switched=1
 bash "$out/switch-fleet" "$release" measure
-bash "$out/check-windows-package" desktop-h-preview "$release"
+step=verify-windows-trial
+# The interactive switch task can inspect the elevated controller image.
+# Match its verified image digest to the manifest and its PID to the live listener.
+windows_sha=$(awk -F '\t' '$1 == "windows" && $3 == "binary" {print $4}' "$out/artifact-plan.tsv")
+[[ $windows_sha =~ ^[a-f0-9]{64}$ ]]
+verified=$(tr -d '\r' <"$out/switch-$release-measure-desktop-h-preview.log" |
+  sed -nE "s/^verified version=2026\.11\.$release\.0 pid=([0-9]+) digest=$windows_sha id=([0-9a-f-]+) .*$/\1\t\2/Ip")
+IFS=$'\t' read -r verified_pid verified_id <<<"$verified"
+[[ $verified_pid =~ ^[0-9]+$ && $verified_id =~ ^[0-9a-f-]+$ ]]
+ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1
+if (!$listener -or $listener.Matches[0].Groups[1].Value -ne "'"$verified_pid"'") { throw "Controller listener PID differs from the verified switch PID" }
+$info=Invoke-RestMethod -TimeoutSec 4 http://127.0.0.1:17832/v1/info
+if ($info.controllerId -ne "'"$verified_id"'") { throw "Controller ID differs from the verified switch ID" }
+'
 
 step=connect
 # Each request enters the source machine's controller and traverses its peer route.
