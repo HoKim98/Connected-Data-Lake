@@ -935,10 +935,7 @@ impl Desktop {
                 .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                .chain(SINK)
-                // Capture already sets the frame cadence. Transport should
-                // deliver the completed access unit as soon as it is ready.
-                .chain(["sync=false"]);
+                .chain(SINK);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =
