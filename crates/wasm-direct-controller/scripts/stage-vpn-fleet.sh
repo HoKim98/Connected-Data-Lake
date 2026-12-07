@@ -51,7 +51,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 bash "$out/stage-release" >"$out/stage-release.log" 2>&1
 while IFS=$'\t' read -r platform arch format digest url; do
-  curl -fsSIL --max-time 20 -H 'X-Data-Pond-Staging: rebuild' "$url" >/dev/null
+  if ! curl -fsSIL --retry 3 --retry-all-errors --retry-max-time 45 --max-time 12 \
+      -H 'X-Data-Pond-Staging: rebuild' -H 'Cache-Control: no-cache' "$url" >/dev/null; then
+    printf 'Staged %s %s %s unavailable at %s\n' "$platform" "$arch" "$format" "$url" >&2
+    exit 1
+  fi
 done <"$out/artifact-plan.tsv"
 prepared=1
 for device in "${devices[@]}"; do

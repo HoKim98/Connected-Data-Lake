@@ -18,10 +18,18 @@ git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo
     mkdir \"\$work/logs\" \"\$work/binaries\"
     find \"\$work/source/$controller/src\" -depth -delete
     tar -xf - -C \"\$work\"
+    find \"\$work/source/$controller/src\" -type f -exec touch -- {} +
+    touch -- \"\$work/source/$controller/Cargo.toml\"
     sh '$seed/build-cross.sh' \"\$work\"
     for arch in x86_64 aarch64; do
       for target in apple-darwin unknown-linux-gnu pc-windows-msvc.exe; do
         test -s \"\$work/binaries/\$arch-\$target\"
+        spec=\$arch-\${target%.exe}
+        if ! grep -Fq 'Compiling wasm-direct-controller ' \"\$work/logs/\$spec.log\"; then
+          printf '%s\\n' \"Expected a fresh controller compile for \$spec\" >&2
+          tail -n 10 \"\$work/logs/\$spec.log\" >&2
+          exit 1
+        fi
       done
       test -s \"\$work/binaries/installer-\$arch-pc-windows-msvc.exe\"
     done
