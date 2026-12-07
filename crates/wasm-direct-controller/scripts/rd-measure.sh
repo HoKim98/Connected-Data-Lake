@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+fleet=crates/wasm-direct-controller/scripts
+seed=$root/$fleet/fleet-driver
+revision=$(git rev-parse --verify '469940fe0^{commit}')
+source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
+remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
+memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure.tsv
+exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
+flock -n 9
+scratch=$(mktemp -d "$root/.rd-measure.XXXXXX")
+out=$scratch/driver
+mkdir "$out"
+output=$scratch/rd-measure.tsv
+release=638
+devices=(ubuntu desktop-h-preview)
+remote_work=
+prepared=0
+switched=0
+windows_tunnel=
+step=prepare
+printf 'commit\tsource\ttarget\tfps\tframes\tfps_1pct_low\tx_expected\ty_expected\tx_observed\ty_observed\terror_px\tstatus\n' >"$output"
+
+for script in guest-functions stage-matched switch-fleet switch-linux check-windows-package windows-535 cleanup-fleet; do
+  sed "s/633/$release/g" "$seed/$script" >"$out/$script"
+done
+# Only these two endpoints receive the locally transferred trial packages.
+for script in switch-fleet cleanup-fleet; do
+  sed -i 's/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/(ubuntu desktop-h-preview)/' "$out/$script"
+done
+sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-638-gate/candidate.next; @test -s /tmp/conductor-638-gate/candidate.next; @' "$out/stage-matched"
+sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
+cp "$seed/public-621.json" "$out/"
+source "$out/guest-functions"
+
+cleanup() {
+  local result=$?
+  trap - EXIT
+  if (( result )); then
+    printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
+    for log in "$scratch"/{build,package}.log "$out"/*.log; do
+      [[ ! -s $log ]] || tail -n 12 "$log" >&2
+    done
+  fi
+  if [[ -n $windows_tunnel ]]; then
+    kill "$windows_tunnel" 2>/dev/null || :
+    wait "$windows_tunnel" 2>/dev/null || :
+  fi
+  if (( switched )); then
+    if bash "$out/switch-fleet" 621 rollback && bash "$out/switch-fleet" 621 baseline; then
+      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verified\n' "$revision" >>"$output"
+    else
+      result=1
+      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verification-failed\n' "$revision" >>"$output"
+      for log in "$out"/switch-621-*.log; do [[ ! -f $log ]] || tail -n 12 "$log" >&2; done
+    fi
+  fi
+  if (( prepared )); then bash "$out/cleanup-fleet" || result=1; fi
+  if [[ -n $remote_work ]]; then
+    ssh -o BatchMode=yes "$builder" "rm -rf -- '$remote_work'" || result=1
+  fi
+  if curl -fsS --max-time 30 -X PUT -H 'X-Player: conductor'       -H 'Content-Type: text/plain' --data-binary @"$output" "$memory/api/v2/$destination" >/dev/null &&
+    curl -fsS --max-time 30 "$memory/raw/$destination" >"$scratch/readback.tsv" &&
+    cmp "$output" "$scratch/readback.tsv"; then
+    printf 'MEMORY readback verified (%s)\n' "$(sha256sum <"$output")"
+    rm -rf -- "$scratch"
+  else
+    printf 'Evidence archive failed: %s\n' "$output" >&2
+    result=1
+  fi
+  printf '%s exit=%s\n' "$(TZ=Asia/Seoul date '+%F %T KST')" "$result"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+printf '%s build %s as %s\n' "$(TZ=Asia/Seoul date '+%F %T KST')" "$revision" "$release"
+step=compile-probe
+rustc --edition 2024 -C panic=abort -O "$seed/rd-probe.rs" -o "$scratch/rd-probe"
+step=build
+build_status=0
+bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" 2>&1 || build_status=$?
+build_dir=$(head -n 1 "$scratch/build.log")
+[[ $build_dir =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
+remote_work=$build_dir
+(( build_status == 0 ))
+tail -n 8 "$scratch/build.log"
+
+step=package
+bash "$fleet/package-vpn-fleet.sh" "$seed" "$remote_work" "$release" "$scratch/package" >"$scratch/package.log" 2>&1
+ssh -o BatchMode=yes "$builder" "cat '$remote_work/store/downloads/manifest.json'" >"$out/manifest.$release.json"
+jq -r '.[] | select(.arch=="x86_64" and
+  ((.platform=="linux" and .kind=="wasm-direct-controller" and .format=="binary") or
+   (.platform=="windows" and .format=="msix") or
+   (.platform=="windows" and .kind=="wasm-direct-controller" and .format=="binary"))) |
+  [.platform,.arch,.format,.sha256,.url] | @tsv' "$out/manifest.$release.json" >"$out/artifact-plan.tsv"
+[[ $(wc -l <"$out/artifact-plan.tsv") == 3 ]]
+linux_sha=$(awk -F '\t' '$1 == "linux" {print $4}' "$out/artifact-plan.tsv")
+msix_sha=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $4}' "$out/artifact-plan.tsv")
+[[ $linux_sha =~ ^[a-f0-9]{64}$ && $msix_sha =~ ^[a-f0-9]{64}$ ]]
+msix_url=$(awk -F '\t' '$1 == "windows" && $3 == "msix" {print $5}' "$out/artifact-plan.tsv")
+msix_file=${msix_url##*/}
+[[ $msix_file =~ ^[[:alnum:]._-]+$ ]]
+ssh -o BatchMode=yes "$builder" "cat '$remote_work/store/downloads/blobs/$msix_file'" >"$scratch/trial.msix"
+[[ $(sha256sum <"$scratch/trial.msix") == "$msix_sha  -" ]]
+
+step=baseline
+# Verify the live 621 digests without changing either endpoint.
+linux_621=$(jq -er '.[]|select(.platform=="linux" and .arch=="x86_64" and .kind=="wasm-direct-controller")|.sha256' "$out/public-621.json")
+[[ $linux_621 =~ ^[a-f0-9]{64}$ ]]
+guest ubuntu "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
+bash "$out/check-windows-package" desktop-h-preview 621
+guest ubuntu 'test ! -e /tmp/conductor-638-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
+ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate"
+if (Test-Path $dir) { throw "Existing 638 trial workspace" }
+if (Get-ScheduledTask -TaskName Conductor638Switch -ErrorAction SilentlyContinue) { throw "Existing 638 switch task" }
+'
+
+step=stage
+prepared=1
+ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-638-gate && cat > /tmp/conductor-638-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
+ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate") | Out-Null'
+scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-638-gate/trial.msix"
+for device in "${devices[@]}"; do
+  bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
+done
+
+step=switch
+switched=1
+bash "$out/switch-fleet" "$release" measure
+bash "$out/check-windows-package" desktop-h-preview "$release"
+
+step=connect
+# Each request enters the source machine's controller and traverses its peer route.
+windows_port=17868
+ssh -nNT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
+  -L "127.0.0.1:$windows_port:127.0.0.1:17832" desktop-h-preview &
+windows_tunnel=$!
+linux_id=$(guest ubuntu 'curl -fsS http://127.0.0.1:17832/v1/info' | jq -er .controllerId)
+windows_id=$(ps_guest desktop-h-preview '(Invoke-RestMethod http://127.0.0.1:17832/v1/info).controllerId' | tr -d '\r')
+[[ $linux_id =~ ^[0-9a-f-]+$ && $windows_id =~ ^[0-9a-f-]+$ && $linux_id != "$windows_id" ]]
+for _ in $(seq 1 30); do
+  kill -0 "$windows_tunnel"
+  if curl -fsS --max-time 2 "http://127.0.0.1:$windows_port/v1/peers/$linux_id/v1/desktop/monitors" >"$scratch/linux-monitor.json" &&
+    guest ubuntu "curl -fsS --max-time 4 'http://127.0.0.1:17832/v1/peers/$windows_id/v1/desktop/monitors'" >"$scratch/windows-monitor.json"; then
+    break
+  fi
+  sleep 2
+done
+for monitor_file in "$scratch"/{linux,windows}-monitor.json; do
+  jq -er '.monitors | (map(select(.primary)) + .)[0] |
+    [.id,.x,.y,.width,.height,.captureWidth,.captureHeight] | @tsv' "$monitor_file" >"$monitor_file.tsv"
+done
+
+probe() {
+  local source=$1
+  shift
+  if [[ $source == ubuntu ]]; then
+    local command
+    printf -v command '%q' 'socat STDIO TCP:127.0.0.1:17832'
+    coproc RD_LINK { ssh -T -o BatchMode=yes "$builder" "sh '$vm' ubuntu $command"; }
+    local link_pid=$RD_LINK_PID
+    local probe_result=0
+    "$scratch/rd-probe" "$@" 3>&1 <&"${RD_LINK[0]}" >&"${RD_LINK[1]}" || probe_result=$?
+    kill "$link_pid" 2>/dev/null || :
+    wait "$link_pid" 2>/dev/null || :
+    return "$probe_result"
+  else
+    (
+      exec 4<>"/dev/tcp/127.0.0.1/$windows_port"
+      "$scratch/rd-probe" "$@" 3>&1 <&4 >&4
+    )
+  fi
+}
+
+windows_cursor() {
+  ps_guest desktop-h-preview '
+$ErrorActionPreference="Stop"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate"
+$name="Conductor638Cursor"
+if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing cursor task" }
+$path=Join-Path $dir "cursor.txt"
+Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+$code=@"
+Add-Type -TypeDefinition @''
+using System.Runtime.InteropServices;
+public static class ConductorCursor {
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+  [DllImport(""user32.dll"")] public static extern bool GetCursorPos(out Point p);
+  [DllImport(""user32.dll"")] public static extern bool SetProcessDPIAware();
+}
+''@
+[ConductorCursor]::SetProcessDPIAware() | Out-Null
+\$point=New-Object ConductorCursor+Point
+if (![ConductorCursor]::GetCursorPos([ref]\$point)) { exit 1 }
+[IO.File]::WriteAllText(''"$path"'', "\$(\$point.X)\t\$(\$point.Y)".Replace("\t",[string][char]9))
+"@
+$code=$code.Replace([char]92,[char]96)
+$script=Join-Path $dir "cursor.ps1"
+Set-Content -LiteralPath $script -Value $code
+$action=New-ScheduledTaskAction -Execute powershell.exe -Argument ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "+[char]34+$script+[char]34)
+$principal=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+try {
+  Start-ScheduledTask -TaskName $name
+  for ($i=0; $i -lt 30 -and !(Test-Path $path); $i++) { Start-Sleep -Milliseconds 200 }
+  Get-Content -LiteralPath $path
+} finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
+' | tr -d '\r'
+}
+
+measure() {
+  local source=$1 target=$2 id=$3 config=$4
+  local monitor ox oy width height capture_w capture_h fps stats frames low point px py x y expected_x expected_y actual_x actual_y cursor error
+  IFS=$'\t' read -r monitor ox oy width height capture_w capture_h <"$config"
+  [[ $monitor =~ ^[0-9]+$ && $ox =~ ^-?[0-9]+$ && $oy =~ ^-?[0-9]+$ ]]
+  [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ && $capture_w =~ ^[0-9]+$ && $capture_h =~ ^[0-9]+$ ]]
+  (( width > 0 && height > 0 && capture_w > 0 && capture_h > 0 ))
+  local path="/v1/desktop/$id/monitors/$monitor"
+  for fps in 30 60 120; do
+    stats=$(probe "$source" "$path?fps=$fps")
+    IFS=$'\t' read -r frames low <<<"$stats"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\tframe-sample\n' \
+      "$revision" "$source" "$target" "$fps" "$frames" "$low" >>"$output"
+  done
+  for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do
+    read -r px py <<<"$point"
+    x=$((capture_w * px / 100))
+    y=$((capture_h * py / 100))
+    expected_x=$((ox + x * width / capture_w))
+    expected_y=$((oy + y * height / capture_h))
+    probe "$source" "$path?fps=60" "$x" "$y"
+    if [[ $target == ubuntu ]]; then
+      cursor=$(guest ubuntu 'DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell' |
+        awk -F= '$1=="X"{x=$2} $1=="Y"{y=$2} END{print x "\t" y}')
+    else
+      cursor=$(windows_cursor)
+    fi
+    IFS=$'\t' read -r actual_x actual_y <<<"$cursor"
+    [[ $actual_x =~ ^-?[0-9]+$ && $actual_y =~ ^-?[0-9]+$ ]]
+    error=$(awk -v x="$((actual_x - expected_x))" -v y="$((actual_y - expected_y))" 'BEGIN {printf "%.3f", sqrt(x*x+y*y)}')
+    printf '%s\t%s\t%s\t60\t-\t-\t%s\t%s\t%s\t%s\t%s\tpointer-sample\n' \
+      "$revision" "$source" "$target" "$expected_x" "$expected_y" "$actual_x" "$actual_y" "$error" >>"$output"
+  done
+}
+
+step=measure-windows
+measure ubuntu desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
+step=measure-ubuntu
+measure desktop-h-preview ubuntu "$linux_id" "$scratch/linux-monitor.json.tsv"
+step=complete
