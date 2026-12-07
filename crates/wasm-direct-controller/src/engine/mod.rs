@@ -456,7 +456,7 @@ async fn controller(
                                 target_os = "macos",
                                 target_os = "windows"
                             )
-                        ) => {
+                        ) => {{
                             let mut stage = "disabled";
                             let tunnel = match Vpn::open(
                                 &switches,
@@ -485,7 +485,7 @@ async fn controller(
                                 Vpn::register_down(http, stage);
                             }
                             tunnel
-                        }
+                        }},
                         _ => None::<()>,
                     };
                     // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가
