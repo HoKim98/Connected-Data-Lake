@@ -85,5 +85,7 @@ if [[ ${VPN_GATE_OFFLINE:-0} == 1 ]]; then
   sed -e "s/633/$candidate/g" \
     -e 's@^d=/tmp/conductor-[^[:space:]]*$@d=${VPN_GATE_OUTPUT:?}@' \
     "$seed/offline-relay" >"$out/offline-relay"
+  # Let the periodic membership refresh observe the restarted fleet.
+  sleep 35
   bash "$out/offline-relay" >"$out/offline-vpn.jsonl"
 fi

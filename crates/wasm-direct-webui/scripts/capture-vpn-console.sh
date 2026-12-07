@@ -22,9 +22,17 @@ awk '
     print "  request Network.setExtraHTTPHeaders '\''{\"headers\":{\"X-Data-Pond-Staging\":\"rebuild\"}}'\'' >/dev/null"
     print "fi"
     print
-    print "assets=$(evaluate \047fetch(\"/assets/presentation.js\").then(r=>r.text()).then(s=>s.includes(\"vpnLinkLabels\"))\047 || true)"
-    print "[[ $VPN_CAPTURE_MODE == staging && $assets == true || $VPN_CAPTURE_MODE == production && $assets == false ]]"
+    print "expected=false; [[ $VPN_CAPTURE_MODE != staging ]] || expected=true"
+    print "for attempt in {1..10}; do"
+    print "  assets=$(evaluate \047fetch(\"/assets/presentation.js\").then(r=>r.ok && r.text()).then(s=>typeof s===\"string\" ? s.includes(\"vpnLinkLabels\") : null)\047 || true)"
+    print "  [[ $assets != \"$expected\" ]] || break"
+    print "  sleep 1"
+    print "done"
+    print "[[ $assets == \"$expected\" ]]"
     next
+  }
+  /^ *request Page.captureScreenshot/ {
+    print " evaluate \047Array.from(document.querySelectorAll(\"svg.topology path.graph-link.vpn\"),p=>({state:p.classList[2],stroke:getComputedStyle(p).stroke}))\047 > \"$out/$size-vpn-links.json\""
   }
   { print }
 ' "$driver" >"$out/driver.sh"
