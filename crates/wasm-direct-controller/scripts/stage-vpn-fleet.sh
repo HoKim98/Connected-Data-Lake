@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+seed=${1:?Pass the prepared fleet driver directory}
+work=${2:?Pass the completed package directory on the build host}
+candidate=${3:?Pass the candidate release number}
+out=${4:?Pass a new gate directory inside the checkout}
+root=$(git rev-parse --show-toplevel)
+out=$(realpath -m "$out")
+[[ $out == "$root/"* && $candidate =~ ^[0-9]+$ && $candidate != 621 ]]
+[[ $work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
+mkdir -- "$out"
+export VPN_GATE_OUTPUT="$out"
+
+# The prepared driver forms a matched switch and rollback for each of the
+# six test devices. Its Windows rollback still uses the known 621 package.
+for script in guest-functions stage-matched stage-release restore-stage switch-fleet switch-linux switch-macos check-windows-package windows-535 cleanup-fleet probe; do
+  sed -e "s/633/$candidate/g"     -e 's@^d=/tmp/conductor-[^[:space:]]*$@d=${VPN_GATE_OUTPUT:?}@'     "$seed/$script" >"$out/$script"
+done
+cp -- "$seed/public-621.json" "$out/public-621.json"
+printf '%s\n' "$work" >"$out/remote-path"
+devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+switched=0
+prepared=0
+cleanup() {
+  local result=$?
+  trap - EXIT
+  if (( switched )); then
+    bash "$out/switch-fleet" 621 rollback >"$out/rollback.tsv" || result=1
+  fi
+  if (( prepared )); then
+    bash "$out/cleanup-fleet" >"$out/cleanup.tsv" || result=1
+  fi
+  if [[ -s $out/staging.patch.json ]]; then
+    bash "$out/restore-stage" >"$out/restore-stage.log" 2>&1 || result=1
+  fi
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+bash "$out/stage-release" >"$out/stage-release.log" 2>&1
+while IFS=$'\t' read -r platform arch format digest url; do
+  curl -fsSIL --max-time 20 -H 'X-Data-Pond-Staging: rebuild' "$url" >/dev/null
+done <"$out/artifact-plan.tsv"
+prepared=1
+for device in "${devices[@]}"; do
+  bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
+done
+switched=1
+for round in 1 2 3; do
+  for version in 621 "$candidate"; do
+    bash "$out/switch-fleet" "$version" "$round" >"$out/switch-$version-$round.tsv"
+    bash "$out/probe" "$out" "$version" "$round" >"$out/probe-$version-$round.tsv"
+    for result in "$out/$version-$round-"*.vpn.result; do
+      name=${result##*/}
+      printf '%s\t%s\t%s\t%s\n' "$version" "$round" "${name%.vpn.result}" "$(cat "$result")"
+    done >>"$out/vpn-times.tsv"
+  done
+done
