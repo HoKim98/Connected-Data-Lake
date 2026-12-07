@@ -515,7 +515,7 @@ async function loadWorkspace(requested) {
     // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
     if(nativeController() && !result.document.controllers?.[id])throw new Error("The local controller identity changed. Reconnecting.");
     workspaceError=undefined;
-    user=result.user;profile=result.profile;doc=workspaceInventory.update(result.document);
+    user=result.user;profile=result.profile;doc=workspaceInventory.update(result.document,{liveResources:result.liveResources});
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
     $("#controller-indicator").className="connection connected";
     for(const [id,preview] of pendingSnapshots) {
@@ -962,7 +962,8 @@ async function bridge(url,method,body) {
     // dashboard of this machine shows in place of the installation.
     const info=document.controllers?.[source]?.info;
     const local=info?devicePrincipal(source,info):undefined;
-    return {document,user:user ?? bridgeSignedIn() ?? local,profile:{}};
+    // The bridge rebuilds resources from live polls independently of the snapshot revision.
+    return {document,user:user ?? bridgeSignedIn() ?? local,profile:{},liveResources:true};
   }
   // The controller keeps the notices from release 484 on; an earlier one
   // answers 404, and the page keeps its notices for itself.

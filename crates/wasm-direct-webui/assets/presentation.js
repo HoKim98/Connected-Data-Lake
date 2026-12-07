@@ -170,7 +170,7 @@ export function resourceName(resource) {
 export class WorkspaceInventory {
   constructor(){this.owner=undefined;this.snapshots=new Map();}
   clear(){this.owner=undefined;this.snapshots.clear();}
-  update(document) {
+  update(document, {liveResources = false} = {}) {
     if(document.owner!==this.owner){this.clear();this.owner=document.owner;}
     const current=new Map();
     for(const [id,controller] of Object.entries(document.controllers || {})) {
@@ -179,7 +179,8 @@ export class WorkspaceInventory {
         !Number.isSafeInteger(snapshot.capturedAt) || !controller.history?.some(row=>row.revision===snapshot.revision))continue;
       const previous=this.snapshots.get(id);
       if(previous?.revision===snapshot.revision && previous.capturedAt===snapshot.capturedAt) {
-        snapshot.graph=previous.graph;snapshot.resources=previous.resources;
+        snapshot.graph=previous.graph;
+        if(!liveResources)snapshot.resources=previous.resources;
       }
       current.set(id,{revision:snapshot.revision,capturedAt:snapshot.capturedAt,graph:snapshot.graph,resources:snapshot.resources});
     }
