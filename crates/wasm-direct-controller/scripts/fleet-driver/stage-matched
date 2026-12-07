@@ -36,8 +36,10 @@ if ($listener) {
         $argsText=$owner.CommandLine -replace "^\s*(?:\x22[^\x22]+\x22|[^\s]+)\s*",""
     }
 }
-if (!$argsText) { $argsText=[IO.File]::ReadAllText((Join-Path $old "args.txt")) }
-if ($argsText -notmatch "(?:^|\s)--relay(?:\s|$)" -or $argsText -notmatch "(?:^|\s)--vpn(?:\s|$)") {
+if (!$argsText.Contains("--relay") -or !$argsText.Contains("--vpn")) {
+    $argsText=[IO.File]::ReadAllText((Join-Path $old "args.txt"))
+}
+if (!$argsText.Contains("--relay") -or !$argsText.Contains("--vpn")) {
     throw "Verified 621 controller launch options are unavailable"
 }
 [IO.File]::WriteAllText((Join-Path $dir "args.txt"),$argsText)

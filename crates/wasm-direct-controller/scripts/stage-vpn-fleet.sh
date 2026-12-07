@@ -55,7 +55,10 @@ while IFS=$'\t' read -r platform arch format digest url; do
 done <"$out/artifact-plan.tsv"
 prepared=1
 for device in "${devices[@]}"; do
-  bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
+  if ! bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1; then
+    tail -n 10 "$out/stage-$device.log" >&2
+    exit 1
+  fi
 done
 if [[ -n ${VPN_GATE_BISECT_REVISION:-} ]]; then
   measure="$root/crates/wasm-direct-controller/scripts/bisect-vpn-fleet.sh"
