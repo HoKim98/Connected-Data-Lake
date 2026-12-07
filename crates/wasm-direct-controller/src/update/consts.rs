@@ -137,6 +137,9 @@ pub(super) const HOST: &str = "get.mobilex.kr";
 /// The switch of the subsystem, `--update`.
 pub(super) const ID: &str = "update";
 
+/// An explicit opt-out for a controller started for release validation.
+pub(super) const DISABLE_ID: &str = "no-update";
+
 /// The table under `HOST` of the native packages of the release, one row
 /// per package: platform, distribution, release, architecture, format,
 /// SHA-256 and file name, apart by tabs (publish.sh).

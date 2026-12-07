@@ -69,7 +69,7 @@ use self::consts::{
 };
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
-    DIRECTORY_ID, END, ENV,
+    DIRECTORY_ID, DISABLE_ID, END, ENV,
     GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, NO_CONTENT, OK, PERIOD,
     PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RETRY, RUNNING,
     SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
@@ -178,7 +178,7 @@ impl Update {
         HANDING.store(handing, Ordering::Release);
     }
 
-    /// Adds the switch `--update` of the subsystem, its period
+    /// Adds `--update` and the explicit override `--no-update`, its period
     /// `--update-period` of at least one second and its temporary directory
     /// `--update-directory`, each also taken from its environment value
     /// (`WASM_DIRECT_CONTROLLER_UPDATE`,
@@ -189,6 +189,9 @@ impl Update {
     /// taken from its `NOTIFY_SOCKET`, to the Clap command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
+        let disabled = Arg::new(DISABLE_ID)
+            .long(DISABLE_ID)
+            .action(ArgAction::SetTrue);
         let period = Arg::new(PERIOD_ID)
             .long(PERIOD_ID)
             .env(PERIOD_ENV)
@@ -198,7 +201,8 @@ impl Update {
             .long(DIRECTORY_ID)
             .env(DIRECTORY_ENV)
             .default_value(DIRECTORY);
-        let command = command.arg(switch).arg(period).arg(directory);
+        let command =
+            command.arg(switch).arg(disabled).arg(period).arg(directory);
         cfg_select! {
             target_os = "linux" => {
                 let notify = Arg::new(NOTIFY_ID).long(NOTIFY_ID);
@@ -220,7 +224,7 @@ impl Update {
         switches: &ArgMatches,
         log: TypedTx<String, RawFd>,
     ) -> Result<Option<Self>> {
-        if !switches.get_flag(ID) {
+        if switches.get_flag(DISABLE_ID) || !switches.get_flag(ID) {
             return Ok(None);
         }
         let arguments = cfg_select! {
@@ -2024,6 +2028,12 @@ mod cases {
                 join(update.run(root.tx.detach()), stop).await;
             ended.unwrap();
             stopped.unwrap();
+            let disabled = ["controller", "--update", "--no-update"];
+            let switches = command.clone().try_get_matches_from(disabled);
+            let closed =
+                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                    .await;
+            assert!(closed.unwrap().is_none());
             let switches = command.try_get_matches_from(["controller"]);
             let closed =
                 Update::open(&args(), &switches.unwrap(), log.tx.detach())
