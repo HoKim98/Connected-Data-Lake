@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Gateway installs this as a single job every ten minutes with bash, curl,
-# jq, awk, cmp, and flock on PATH. The optional argument selects the evidence
-# filename when advancing to a newer measurement release.
+# jq, awk, cmp, and flock on PATH. The optional argument pins an evidence
+# file for replay. A scheduled run selects the highest measured release.
 set -euo pipefail
 export PATH=/usr/bin:/bin
 origin=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
 base=memory/live/conductor
-source_name=${1:-rd-measure-640.tsv}
-[[ $source_name =~ ^rd-measure-[0-9]+\.tsv$ ]] || exit 2
+dataset=$base/files/20261207-conductor-vpn-paths
+source_name=${1:-}
 graph=$base/graphs.tsv
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
@@ -22,7 +22,16 @@ put() {
     "$origin/api/v2/$graph") && [[ $status == 200 ]]
 }
 
-get "$base/files/20261207-conductor-vpn-paths/$source_name" >"$temporary/source"
+if [[ -z $source_name ]]; then
+  curl -fsS --max-time 30 "$origin/list/$dataset/" >"$temporary/list"
+  source_name=$(jq -er '
+    map(select(type == "string") | capture("^rd-measure-(?<release>[0-9]+)\\.tsv$")
+        | .release |= tonumber | select(.release >= 640))
+    | max_by(.release) | select(. != null) | "rd-measure-\(.release).tsv"
+  ' "$temporary/list") || exit 2
+fi
+[[ $source_name =~ ^rd-measure-[0-9]+\.tsv$ ]] || exit 2
+get "$dataset/$source_name" >"$temporary/source"
 get "$graph" >"$temporary/previous"
 awk -F '\t' '
   NR == 1 {
