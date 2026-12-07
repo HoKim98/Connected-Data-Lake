@@ -27,6 +27,20 @@ $old=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-631-gate"
 $dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-633-gate"
 New-Item -ItemType Directory -Path $dir -Force | Out-Null
 Copy-Item (Join-Path $old "rollback.msix") (Join-Path $dir "rollback.msix") -Force
+$listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1
+$argsText=""
+if ($listener) {
+    $ownerId=[int]$listener.Matches[0].Groups[1].Value
+    $owner=Get-CimInstance Win32_Process -Filter "ProcessId=$ownerId"
+    if ($owner.Name -eq "wasm-direct-controller.exe") {
+        $argsText=$owner.CommandLine -replace "^\s*(?:\x22[^\x22]+\x22|[^\s]+)\s*",""
+    }
+}
+if (!$argsText) { $argsText=[IO.File]::ReadAllText((Join-Path $old "args.txt")) }
+if ($argsText -notmatch "(?:^|\s)--relay(?:\s|$)" -or $argsText -notmatch "(?:^|\s)--vpn(?:\s|$)") {
+    throw "Verified 621 controller launch options are unavailable"
+}
+[IO.File]::WriteAllText((Join-Path $dir "args.txt"),$argsText)
 $trial=Join-Path $dir "trial.msix"
 & curl.exe -fSs --retry 2 -m 140 -H "X-Data-Pond-Staging: rebuild" "'"$msixurl"'" -o $trial
 if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $trial).Hash -ne "'"$msixsha"'") { throw "Staging MSIX SHA-256 mismatch or transfer failure" }

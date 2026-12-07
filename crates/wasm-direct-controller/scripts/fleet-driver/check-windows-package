@@ -20,7 +20,11 @@ $pkg=Get-AppxPackage -Name HoKim.DataPond.Local
 if ("$($pkg.Version)" -ne "2026.11.'"$version"'.0") { throw "Unexpected installed package version" }
 $exe=Join-Path $pkg.InstallLocation "wasm-direct-controller.exe"
 if ((Get-FileHash -LiteralPath $exe).Hash -ne "'"$expected"'") { throw "Unexpected installed binary hash" }
-$others=Get-CimInstance Win32_Process -Filter "Name='"'"'wasm-direct-controller.exe'"'"'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ne $exe }
-if ($others) { throw "Another controller executable is active" }
-"package_verified version=$($pkg.Version) local_check_failed"
+$listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1
+if (!$listener) { throw "Controller HTTP listener is unavailable" }
+$ownerId=[int]$listener.Matches[0].Groups[1].Value
+if ((Get-Process -Id $ownerId).Path -ne $exe) { throw "Unexpected running controller image" }
+$info=Invoke-RestMethod -TimeoutSec 4 http://127.0.0.1:17832/v1/info
+if (!$info.controllerId) { throw "Controller ID is unavailable" }
+"verified version=$($pkg.Version) pid=$ownerId id=$($info.controllerId)"
 '
