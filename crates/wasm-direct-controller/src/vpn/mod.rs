@@ -449,6 +449,14 @@ struct State {
     protocol: &'static str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownState {
+    status: &'static str,
+    stage: &'static str,
+    peers: Vec<Link>,
+}
+
 /// One pair of the state: the address of the peer, whether a datagram of
 /// the peer opened at an endpoint, that endpoint, and whether its key takes
 /// an extra preshared key.
@@ -586,11 +594,14 @@ impl Vpn {
         options: Option<VpnOptions>,
         handover: Option<Vec<u8>>,
         trust: Result<Trust>,
+        stage: &mut &'static str,
     ) -> Result<Option<Self>> {
         if !switches.get_flag(ID) {
             return Ok(None);
         }
+        *stage = "trust";
         let trust = trust?;
+        *stage = "identity";
         let host = Host::read().await?;
         let address = Self::address(host.id());
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
@@ -601,6 +612,7 @@ impl Vpn {
         // with their keys and counters. A copy of the device itself stopped
         // the reads of the interface in its successor (DataPond-VM: zero
         // packets of Windows entered the device after the handover).
+        *stage = "handover";
         let handover = match handover {
             Some(bytes) => Some(bytes.parse_json_bytes::<Handover>().await?),
             None => None,
@@ -637,6 +649,7 @@ impl Vpn {
         }
         let handed = handover.is_some();
         let kept = adopted.is_some();
+        *stage = "device";
         let clock = ::wasm_direct_core::builtins::clock::wall_clock_now;
         let began = clock().await?.as_millisecond();
         let (mut tun, held) = match adopted {
@@ -650,6 +663,7 @@ impl Vpn {
         // address as it stood.
         let mut opens = u32::MIN;
         while !kept {
+            *stage = "address";
             match tun.address(address, PREFIX).await {
                 Ok(()) => {
                     let took = clock().await?.as_millisecond() - began;
@@ -670,6 +684,7 @@ impl Vpn {
                     );
                     let _ = log.send(line).await;
                     tun.close().await?;
+                    *stage = "device";
                     tun = Self::device(true).await?;
                     opens += 1;
                 }
@@ -677,6 +692,7 @@ impl Vpn {
             }
         }
         let opened = async {
+            *stage = "udp_bind";
             let (endpoint, port) = if handed {
                 let port = handover
                     .as_ref()
@@ -689,6 +705,7 @@ impl Vpn {
             };
             cfg_select! {
                 windows => {
+                    *stage = "udp_nonblocking";
                     let mut on = 1;
                     let fd = endpoint.as_raw_fd().cast_unsigned().to_usize();
                     // SAFETY: `fd` names the endpoint just bound and `on` the
@@ -700,6 +717,7 @@ impl Vpn {
                 }
                 _ => {}
             }
+            *stage = "queues";
             let pipes = async {
                 let accounts = pipe::pipe2(QUEUE).await?;
                 match pipe::pipe2(QUEUE).await {
@@ -865,6 +883,28 @@ impl Vpn {
         http.register(STATE, move || {
             Some(move |handle| Self::state(handle, queue))
         })
+    }
+
+    /// Exposes startup diagnostics on local HTTP when the VPN owner is absent.
+    pub fn register_down(http: &mut Http, stage: &'static str) {
+        http.register(STATE, move || {
+            Some(move |handle: HttpHandle| async move {
+                if *handle.method() == HttpMethod::POST {
+                    return Http::fault(handle, ErrorKind::Unsupported.into())
+                        .await;
+                }
+                let body = DownState {
+                    status: "down",
+                    stage,
+                    peers: Vec::new(),
+                }
+                .to_json_bytes()
+                .await?;
+                let mut response = Http::ok(handle).await?;
+                response.append_header(CONTENT_TYPE, JSON);
+                response.body(body).await
+            })
+        });
     }
 
     // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가 없다면 원격
@@ -2979,9 +3019,16 @@ mod cases {
             let switches = switches.unwrap();
             let tx = log.tx.detach();
             let trust = Trust::open().await;
-            let absent =
-                Vpn::open(&switches, tx, settings.clone(), None, None, trust)
-                    .await;
+            let absent = Vpn::open(
+                &switches,
+                tx,
+                settings.clone(),
+                None,
+                None,
+                trust,
+                &mut "disabled",
+            )
+            .await;
             assert!(absent.unwrap().is_none());
             let given = ["controller", "--vpn"];
             let switches = command.try_get_matches_from(given).unwrap();
@@ -2994,7 +3041,10 @@ mod cases {
             };
             let tx = log.tx.detach();
             let trust = Trust::open().await;
-            let vpn = Vpn::open(&switches, tx, settings, None, None, trust);
+            let mut stage = "disabled";
+            let vpn = Vpn::open(
+                &switches, tx, settings, None, None, trust, &mut stage,
+            );
             let vpn = vpn.await.unwrap();
             let vpn = vpn.unwrap();
             let port = vpn.port;

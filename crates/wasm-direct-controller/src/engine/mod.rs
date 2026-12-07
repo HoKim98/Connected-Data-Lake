@@ -456,26 +456,36 @@ async fn controller(
                                 target_os = "macos",
                                 target_os = "windows"
                             )
-                        ) => match Vpn::open(
-                            &switches,
-                            tx.detach(),
-                            args.settings.clone(),
-                            settings.vpn,
-                            handover,
-                            trust,
-                        )
-                        .await
-                        {
-                            Ok(tunnel) => tunnel,
-                            Err(error) => {
-                                let line = format!(
-                                    "failed to open the network of the \
-                                     account: {error}"
-                                );
-                                tx.send(line).await?;
-                                None
+                        ) => {
+                            let mut stage = "disabled";
+                            let tunnel = match Vpn::open(
+                                &switches,
+                                tx.detach(),
+                                args.settings.clone(),
+                                settings.vpn,
+                                handover,
+                                trust,
+                                &mut stage,
+                            )
+                            .await
+                            {
+                                Ok(tunnel) => tunnel,
+                                Err(error) => {
+                                    let line = format!(
+                                        "failed to open the network of the \
+                                         account at {stage}: {error}"
+                                    );
+                                    tx.send(line).await?;
+                                    None
+                                }
+                            };
+                            if tunnel.is_none()
+                                && let Some(http) = &mut http
+                            {
+                                Vpn::register_down(http, stage);
                             }
-                        },
+                            tunnel
+                        }
                         _ => None::<()>,
                     };
                     // 교시: "원격 데스크톱도 마찬가지다, 로컬 컨트롤러가
