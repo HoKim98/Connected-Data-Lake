@@ -25,7 +25,9 @@ export class DesktopSession {
   async connect(controller,options,canvas) {
     const closing=this.disconnect(false),lifetime=this.lifetime;await closing;
     if(lifetime!==this.lifetime)return;
-    this.canvas=canvas;this.context=canvas.getContext('2d',{alpha:false,desynchronized:true});this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;this.controller=controller;this.closed=false;this.hasFrame=false;this.failures=0;this.recovering=false;this.presentationFailed=false;
+    this.canvas=canvas;this.context=canvas.getContext('2d',{alpha:false});this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;this.controller=controller;this.closed=false;this.hasFrame=false;this.failures=0;this.recovering=false;
+    this.screenResize=new ResizeObserver(()=>this.paintFrame());
+    this.screenResize.observe(canvas.parentElement);
     return this.open();
   }
   async open() {
@@ -188,7 +190,7 @@ export class DesktopSession {
       record[0]=value.type==='clipboard-set'?CLIPBOARD_SET:CLIPBOARD_GET;record.set(text,1);this.socket.send(record);return;
     }
     const word=(ratio,size)=>{const number=Math.floor(Math.max(0,Math.min(65535,size-1,ratio*size)));return [number>>8,number&255];};
-    const records=value.type==='pointer'&&this.displayed?[[POINTER,...word(value.x,this.canvas.width),...word(value.y,this.canvas.height)]]
+    const records=value.type==='pointer'&&this.displayed?[[POINTER,...word(value.x,this.ready.options.width),...word(value.y,this.ready.options.height)]]
       :value.type==='button'&&BUTTONS[value.button]?[[BUTTON,BUTTONS[value.button],value.down?1:0]]
       :value.type==='key'&&CODES[value.code]?[[KEY,CODES[value.code],value.down?1:0]]
       :value.type==='scroll'&&value.y?[[BUTTON,value.y<0?WHEEL_UP:WHEEL_DOWN,1],[BUTTON,value.y<0?WHEEL_UP:WHEEL_DOWN,0]]:[];
@@ -223,84 +225,37 @@ export class DesktopSession {
     }else if(value.type==='error'){const message=({encoder:'The selected encoder failed to start. Check the device GPU driver and encoder settings.',capture:'Screen capture failed. Check the device screen recording permission and monitor connection.',input:'Keyboard and mouse control failed to start. Check the device accessibility permission.',audio:'Audio capture failed. Check the device audio device and permission.',stream:'Check the device screen connection.'})[value.code] || value.message || 'Check the screen connection.';if(value.fatal)this.fail(Object.assign(Error(message),{retryable:!['encoder','capture','input','audio'].includes(value.code)}));else this.notify(message,true);}
   }
   display(frame){
-    let transferred=false;
-    try{
-      if(this.closed||!this.ready)return;
-      // Retain the last picture until a decoded replacement can be drawn.
-      // Resizing on the ready message would clear it before media arrives.
-      const {width,height}=this.ready.options;
-      if(this.canvas.width!==width)this.canvas.width=width;
-      if(this.canvas.height!==height)this.canvas.height=height;
-      const timestamp=frame.timestamp;
-      if(this.bridge&&typeof VideoFrame!=='undefined'&&frame instanceof VideoFrame)transferred=this.present(frame);
-      else if(this.presentation)this.closePresentation(this.presentation);
-      if(!transferred)this.context.drawImage(frame,0,0,this.canvas.width,this.canvas.height);
-      this.hasFrame=true;
-      const arrived=this.arrivals.get(timestamp);
-      if(arrived!==undefined){this.processing.push(performance.now()-arrived);if(this.processing.length>240)this.processing.shift();}
-      for(const pending of this.arrivals.keys())if(pending<=timestamp)this.arrivals.delete(pending);
-      this.frameCount++;
-      // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
-      // The stream owner keeps its video within reach of this decoded picture.
-      this.send({type:'seen',time:timestamp});
-      this.connected();
-    }finally{if(!transferred)frame.close?.();}
+    if(this.closed||!this.ready){frame.close?.();return;}
+    this.frame?.close?.();
+    this.frame=frame;
+    this.paintFrame();
+    const timestamp=frame.timestamp;
+    this.hasFrame=true;
+    const arrived=this.arrivals.get(timestamp);
+    if(arrived!==undefined){this.processing.push(performance.now()-arrived);if(this.processing.length>240)this.processing.shift();}
+    for(const pending of this.arrivals.keys())if(pending<=timestamp)this.arrivals.delete(pending);
+    this.frameCount++;
+    // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
+    // The stream owner keeps its video within reach of this decoded picture.
+    this.send({type:'seen',time:timestamp});
+    this.connected();
   }
-  present(frame){
-    if(this.presentationFailed||!('MediaStreamTrackGenerator' in window))return false;
-    if(!this.presentation){
-      const canvas=this.canvas,element=document.createElement('video');
-      let track;
-      try{
-        track=new MediaStreamTrackGenerator({kind:'video'});
-        const writer=track.writable.getWriter();
-        const presentation=this.presentation={element,track,writer,canvas};
-        element.muted=true;element.autoplay=true;element.playsInline=true;
-        element.setAttribute('aria-hidden','true');
-        Object.assign(element.style,{position:'absolute',inset:'0',width:'100%',height:'100%',objectFit:'contain',pointerEvents:'none'});
-        element.addEventListener('loadeddata',()=>{if(this.presentation===presentation)canvas.style.opacity='0';},{once:true});
-        canvas.before(element);
-        element.srcObject=new MediaStream([track]);
-        element.play().catch(()=>this.closePresentation(presentation,true));
-      }catch{
-        if(this.presentation)this.closePresentation(this.presentation,true);
-        else{track?.stop();this.presentationFailed=true;}
-        return false;
-      }
-    }
-    // Keep the newest waiting picture when the sink is busy. Submitting the
-    // next picture as soon as the write ends also handles decoder bursts.
-    const presentation=this.presentation;
-    if(presentation.writing){
-      if(presentation.pending){
-        this.droppedFrames++;presentation.pending.close();
-      }
-      presentation.pending=frame;
-    }else{
-      this.writePresentationFrame(presentation,frame);
-    }
-    return true;
-  }
-  writePresentationFrame(presentation,frame){
-    presentation.writing=true;
-    const {writer}=presentation;
-    writer.write(frame)
-      .catch(()=>this.closePresentation(presentation,true))
-      .finally(()=>frame.close())
-      .then(()=>{
-        presentation.writing=false;
-        const next=presentation.pending;
-        presentation.pending=null;
-        if(next)this.writePresentationFrame(presentation,next);
-      });
-  }
-  closePresentation(presentation,failed=false){
-    if(this.presentation!==presentation)return;
-    this.presentation=null;this.presentationFailed=failed;
-    const {element,track,writer,canvas}=presentation;
-    presentation.pending?.close();presentation.pending=null;
-    element.srcObject=null;element.remove();canvas.style.opacity='';
-    track.stop();writer.abort().catch(()=>{});
+  paintFrame(){
+    if(!this.frame)return;
+    const canvas=this.canvas,screen=canvas.parentElement;
+    const width=this.frame.displayWidth ?? this.frame.width;
+    const height=this.frame.displayHeight ?? this.frame.height;
+    const scale=Math.min(screen.clientWidth/width,screen.clientHeight/height);
+    if(!scale)return;
+    const cssWidth=width*scale,cssHeight=height*scale;
+    const pixels=window.devicePixelRatio||1;
+    canvas.style.width=`${cssWidth}px`;
+    canvas.style.height=`${cssHeight}px`;
+    const pixelWidth=Math.max(1,Math.round(cssWidth*pixels));
+    const pixelHeight=Math.max(1,Math.round(cssHeight*pixels));
+    if(canvas.width!==pixelWidth)canvas.width=pixelWidth;
+    if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
+    this.context.drawImage(this.frame,0,0,pixelWidth,pixelHeight);
   }
   connected(){
     if(!this.closed&&!this.displayed&&this.frameCount){
@@ -408,11 +363,10 @@ export class DesktopSession {
     canvas.addEventListener('blur',()=>{this.release();this.unlockPointer();},options);window.addEventListener('blur',()=>{this.release();this.unlockPointer();},options);document.addEventListener('visibilitychange',()=>{if(document.hidden){this.release();this.unlockPointer();}},options);
   }
   coordinates(event){
-    if(this.bridge&&!this.displayed)return null;
-    const r=this.canvas.getBoundingClientRect(),scale=Math.min(r.width/this.canvas.width,r.height/this.canvas.height);
-    const width=this.canvas.width*scale,height=this.canvas.height*scale;
+    if(!this.displayed)return null;
+    const {left,top,width,height}=this.canvas.getBoundingClientRect();
     if(!width||!height)return null;
-    const x=(event.clientX-r.left-(r.width-width)/2)/width,y=(event.clientY-r.top-(r.height-height)/2)/height;
+    const x=(event.clientX-left)/width,y=(event.clientY-top)/height;
     return x>=0&&x<=1&&y>=0&&y<=1?{type:'pointer',x,y}:null;
   }
   async lockPointer(){
@@ -714,7 +668,10 @@ export class DesktopSession {
   }
   async disconnect(notify=true){
     ++this.lifetime;this.closed=true;clearTimeout(this.retryTimer);this.cancelPending();
-    if(this.presentation)this.closePresentation(this.presentation);
+    this.screenResize?.disconnect();
+    this.screenResize=null;
+    this.frame?.close?.();
+    this.frame=null;
     const closing=this.closeTransport();
     if(notify)this.onState({state:'ended',displayed:this.hasFrame});
     await closing;
