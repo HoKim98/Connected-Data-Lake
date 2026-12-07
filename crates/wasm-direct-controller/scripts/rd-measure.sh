@@ -5,7 +5,7 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 fleet=crates/wasm-direct-controller/scripts
 seed=$root/$fleet/fleet-driver
-revision=$(git rev-parse --verify '469940fe0^{commit}')
+revision=$(git rev-parse --verify '5a120af87^{commit}')
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
 remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
 memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
