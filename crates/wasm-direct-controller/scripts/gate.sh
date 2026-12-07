@@ -98,7 +98,9 @@ printf '%s preflight %s\n' "$(date -u +%FT%TZ)" "$candidate"
 for round in 1 2 3; do
   for version in 621 "$candidate"; do
     printf '%s switch %s round %s\n' "$(date -u +%FT%TZ)" "$version" "$round"
-    restore_needed=1
+    if [[ $version == "$candidate" ]]; then
+      restore_needed=1
+    fi
     "$driver" switch "$version" "$round" >"$results/switch-$version-$round.tsv"
     if [[ $version == 621 ]]; then
       restore_needed=0
