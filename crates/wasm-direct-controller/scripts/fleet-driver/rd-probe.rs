@@ -220,13 +220,18 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             continue;
         }
         let time = now();
-        if argc == 4 && frames == 0 {
-            let [xh, xl] = coordinate(2);
-            let [yh, yl] = coordinate(3);
-            record(2, &[0, xh, xl, yh, yl]);
-            record(2, &[1, 1, 1]);
-            record(2, &[1, 1, 0]);
-            deadline = time + 750_000_000;
+        if frames == 0 {
+            if argc == 4 {
+                let [xh, xl] = coordinate(2);
+                let [yh, yl] = coordinate(3);
+                record(2, &[0, xh, xl, yh, yl]);
+                record(2, &[1, 1, 1]);
+                record(2, &[1, 1, 0]);
+                deadline = time + 750_000_000;
+            } else {
+                // Time ten seconds of video after the encoder starts.
+                deadline = time + 10_000_000_000;
+            }
         }
         if frames > 0 {
             if frames > intervals.len() {
