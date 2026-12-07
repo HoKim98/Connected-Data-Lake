@@ -4,7 +4,8 @@ master=${VPN_GATE_MASTER:-2026-12-07T07:34:15Z}
 lane=${VPN_GATE_LANE:-552}
 memory=http://memory.hoya.svc.ops.openark
 path=memory/live/conductor/lanes.md
-job=$$
+job=${VPN_GATE_JOB_PID:-$$}
+[[ $job =~ ^[1-9][0-9]*$ ]]
 update_lane() {
   local count=$1
   {
