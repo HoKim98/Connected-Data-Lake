@@ -51,7 +51,9 @@ stop_pattern() {
 $ErrorActionPreference="Stop"
 $name="Conductor640Pattern"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-  Stop-ScheduledTask -TaskName $name
+  if ((Get-ScheduledTask -TaskName $name).State -eq "Running") {
+    Stop-ScheduledTask -TaskName $name
+  }
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
 }
 ' || return
@@ -71,7 +73,47 @@ start_pattern() {
 $ErrorActionPreference="Stop"
 $name="Conductor640Pattern"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing pattern task" }
-$action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot "System32\Ribbons.scr") -Argument "/s"
+$directory=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate"
+$path=Join-Path $directory "pattern.ps1"
+$script=@"
+`$ErrorActionPreference = "Stop"
+try {
+Add-Type -AssemblyName PresentationFramework
+`$window = New-Object Windows.Window
+`$window.WindowStyle = "None"
+`$window.ResizeMode = "NoResize"
+`$window.WindowState = "Maximized"
+`$window.Topmost = `$true
+`$brush = New-Object Windows.Media.LinearGradientBrush
+foreach (`$pair in @(@("Black",0),@("Orange",0.5),@("Blue",1))) {
+  `$stop = New-Object Windows.Media.GradientStop
+  `$stop.Color = [System.Windows.Media.ColorConverter]::ConvertFromString([string]`$pair[0])
+  `$stop.Offset = `$pair[1]
+  `$brush.GradientStops.Add(`$stop)
+}
+`$rotation = [System.Windows.Media.RotateTransform]::new(0,0.5,0.5)
+`$brush.RelativeTransform = `$rotation
+`$panel = New-Object Windows.Controls.Border
+`$panel.Background = `$brush
+`$window.Content = `$panel
+`$motion = New-Object Windows.Media.Animation.DoubleAnimation
+`$motion.From = 0
+`$motion.To = 360
+`$motion.Duration = [Windows.Duration]::new([TimeSpan]::FromSeconds(1))
+`$motion.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+`$window.Add_ContentRendered({
+  `$rotation.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty,`$motion)
+  [IO.File]::WriteAllText((Join-Path `$PSScriptRoot "pattern.ready"),"ready")
+})
+[void]`$window.ShowDialog()
+} catch {
+  [IO.File]::WriteAllText((Join-Path `$PSScriptRoot "pattern.error"),(`$_ | Out-String))
+  exit 1
+}
+"@
+Set-Content -LiteralPath $path -Value $script -Encoding UTF8
+$arguments="-NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File "+[char]34+$path+[char]34
+$action=New-ScheduledTaskAction -Execute powershell.exe -Argument $arguments
 $principal=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
 $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 6)
 Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
@@ -80,10 +122,13 @@ Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Se
     ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
 Start-ScheduledTask -TaskName Conductor640Pattern
+$ready=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-640-gate\pattern.ready"
+$failure=Join-Path (Split-Path -Parent $ready) "pattern.error"
 for ($i=0; $i -lt 20; $i++) {
   Start-Sleep -Milliseconds 250
+  if (Test-Path -LiteralPath $failure) { throw (Get-Content -LiteralPath $failure -Raw) }
   if ((Get-ScheduledTask -TaskName Conductor640Pattern).State -eq "Running" -and
-      (Get-Process Ribbons -ErrorAction SilentlyContinue | Where-Object SessionId -gt 0)) { exit 0 }
+      (Test-Path -LiteralPath $ready)) { exit 0 }
 }
 throw "Interactive Windows pattern failed to start"
 '
@@ -339,8 +384,7 @@ measure() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
       "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
-  # Windows exits its full-screen saver on input. Measure pointer placement
-  # after closing either workload so that the probe cannot dismiss it.
+  # Measure pointer placement after closing the animation on either platform.
   stop_pattern "$target"
   for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do
     read -r px py <<<"$point"
