@@ -167,6 +167,11 @@ export function resourceName(resource) {
 
 // Published controller history is immutable for each owner, device and
 // revision. Reuse its graph and resource rows while keeping live fields.
+export function workspaceDevices(controllers) {
+  return Object.values(controllers || {}).filter(item=>!item.revoked)
+    .sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name));
+}
+
 export class WorkspaceInventory {
   constructor(){this.owner=undefined;this.snapshots=new Map();}
   clear(){this.owner=undefined;this.snapshots.clear();}
@@ -378,14 +383,17 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     if(from===to)continue;
     const key=JSON.stringify([first,second]);
     if(!vpnPairs.has(key))vpnPairs.set(key,{from,to,reports:new Map()});
-    vpnPairs.get(key).reports.set(resource.controller,peer);
+    const offline=controllers.get(resource.controller).color==="red" || controllers.get(peer.controller).color==="red";
+    const transport=peer.path ?? peer.transport;
+    vpnPairs.get(key).reports.set(resource.controller,offline?"down":
+      Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:
+      transport ?? (typeof peer.connected==="boolean"?peer.connected?"vpn_direct":"down":undefined));
   }
   // Direct links require observations from both peers. Via already reports
   // an authenticated round trip through the selected hop.
   const hostLinks = new Map();
   for(const {from,to,reports} of vpnPairs.values()) {
-    const transports=[...reports.values()].map(({transport})=>
-      Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:transport);
+    const transports=[...reports.values()];
     const [first,second]=transports;
     if(!transports.some(state=>Object.hasOwn(vpnLinkLabels,state)))continue;
     const state=transports.includes("via")?"via":first===second?first:"down";

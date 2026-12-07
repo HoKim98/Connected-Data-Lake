@@ -379,15 +379,14 @@ function activity(text,persist=true) {
 }
 const records = () => {
   if(rendering?.records)return rendering.records;
-  // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
-  const list=Object.values(doc.controllers || {}).filter(item=>online(item.info.id)).sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name));
+  const list=presentation.workspaceDevices(doc.controllers);
   if(rendering)rendering.records=list;
   return list;
 };
 const record = id => doc.controllers?.[id];
 function deviceRecord(id) {
   const registered=record(id);
-  if(!online(id))return;
+  if(registered?.revoked || (!registered && !online(id)))return;
   if(id!==localId || !nativeController())return registered?{...registered,snapshot:snapshot(id)}:undefined;
   const account=accountOwner(tokens);
   const direct=project("localDevice",[backendBase,localId,localInfo,local,localTelemetry,user?.sub,account],()=>{
@@ -424,8 +423,13 @@ const mountController = () => controller && !relayMachine ? localId : "";
 const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "This PC" : "Shared");
 const time = value => value ? new Date(value*1000).toLocaleString("en-US") : "Not surveyed yet";
 const snapshot = id => {
-  const source=id===localId && local?local:record(id)?.snapshot;
-  return source?project(`visibleSnapshot:${id}`,[source],()=>({...source,resources:Object.fromEntries(Object.entries(source.resources || {}).filter(([,resource])=>presentation.resourceAvailable(resource))),graph:presentation.availableGraph(source.graph,source.resources)})):undefined;
+  const registered=record(id)?.snapshot;
+  const source=id===localId && local?local:registered;
+  const vpn=source!==registered?registered?.resources?.[`${id}-vpn`]:undefined;
+  return source?project(`visibleSnapshot:${id}`,[source,vpn],()=>{
+    const resources={...source.resources,...(vpn?{[vpn.id]:vpn}:{})};
+    return {...source,resources:Object.fromEntries(Object.entries(resources).filter(([,resource])=>presentation.resourceAvailable(resource))),graph:presentation.availableGraph(source.graph,resources)};
+  }):undefined;
 };
 // 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
 function scopedRecords() {
@@ -496,7 +500,7 @@ function graphData(compact=false) {
   const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id), color:online(item.info.id)?"green":"red"}));
   if (controller && local && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),color:"green"});
   const inventory=resources(),base=null;
-  const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot?.graph])];
+  const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot?.graph,item.color])];
   const structure=project(key,inputs,()=>presentation.topology(list,inventory,base,undefined,compact));
   const data=project(`${key}State`,[structure,...list.flatMap(item=>[item.info.id,item.color,item.label])],()=>presentation.topologyState(structure,list));
   if(rendering)rendering[key]=data;
@@ -871,7 +875,7 @@ function vpnAddress(id) {
 function vpnDetails(state,ids) {
   const byAddress=new Map(ids.map(id=>[vpnAddress(id),id]));
   return {protocol:state.protocol,address:state.address,port:state.port,mtu:state.mtu,keepalive:state.keepalive,
-    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.transport,viaAddress:peer.via,presharedKey:peer.presharedKey}))};
+    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.path ?? peer.transport,viaAddress:peer.via,presharedKey:peer.presharedKey}))};
 }
 function vpnRoute(id) {
   return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
@@ -2931,7 +2935,7 @@ function patchMarkup(target,html) {
 }
 function renderPage(initialLocal) {
   // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
-  if(!initialLocal && selected && !online(selected)){selected="";writeRoute(routeURL(view,""),true);}
+  if(!initialLocal && selected && !deviceRecord(selected)){selected="";writeRoute(routeURL(view,""),true);}
   // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   // Discovery retains the requested directory until the connected controller
   // supplies the current resource state.

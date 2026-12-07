@@ -459,9 +459,17 @@ struct Link {
     connected: bool,
     endpoint: Option<SocketAddrV4>,
     preshared_key: bool,
-    transport: LinkTransport,
+    transport: LegacyLinkTransport,
+    path: LinkTransport,
     #[serde(skip_serializing_if = "Option::is_none")]
     via: Option<Ipv4Addr>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LegacyLinkTransport {
+    UdpDirect,
+    Disconnected,
 }
 
 #[derive(Serialize)]
@@ -1736,7 +1744,7 @@ impl Vpn {
             .map(|address| {
                 let pair = peers.get(address);
                 let via = options.via.get(address).copied();
-                let (endpoint, transport) = if let Some(hop) = via {
+                let (endpoint, path) = if let Some(hop) = via {
                     let endpoint = pair
                         .and_then(|pair| pair.via_seen)
                         .filter(|&(seen_hop, seen)| {
@@ -1771,7 +1779,15 @@ impl Vpn {
                         || options.preshared.contains(address),
                         |pair| pair.preshared,
                     ),
-                    transport,
+                    transport: match path {
+                        LinkTransport::L3Direct | LinkTransport::VpnDirect => {
+                            LegacyLinkTransport::UdpDirect
+                        }
+                        LinkTransport::Via | LinkTransport::Down => {
+                            LegacyLinkTransport::Disconnected
+                        }
+                    },
+                    path,
                     via,
                 }
             });
