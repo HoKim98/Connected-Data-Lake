@@ -33,6 +33,10 @@ done
 cp -- "$changes" "$output/assets.patch"
 test -s "$output/assets.patch"
 (cd "$output/context" && patch -p1 --fuzz=0 --batch --forward -i ../assets.patch)
+for state in l3_direct vpn_direct via down; do
+  grep -Fq "$state:" "$output/context/$asset_root/presentation.js"
+  grep -Fq ".vpn.$state{" "$output/context/$asset_root/style.css"
+done
 printf 'FROM %s\nCOPY --chmod=0755 %s/ /assets/\n' "$base" "$asset_root" >"$output/context/Containerfile"
 digest=$(
   tar -C "$output/context" -cf - Containerfile "$asset_root" |
