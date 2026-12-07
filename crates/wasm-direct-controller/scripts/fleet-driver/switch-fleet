@@ -14,6 +14,10 @@ switch_one() {
   windows-arm64) platform=windows; arch=aarch64;;
  esac
  if [[ $platform == windows ]]; then
+  if [[ $round == baseline ]]; then
+   bash "$d/check-windows-package" "$node" "$version"
+   return
+  fi
   if [[ $version == 633 ]]; then mode=trial; else mode=rollback; fi
   bash "$d/windows-535" "$d" "$node" "$mode" || bash "$d/check-windows-package" "$node" "$version"
  else
@@ -25,7 +29,7 @@ switch_one() {
    fi
   fi
   [[ $digest =~ ^[a-f0-9]{64}$ ]]
-  guest "$node" "sh /tmp/conductor-633-gate/switch $version $digest"
+  guest "$node" "sh /tmp/conductor-633-gate/switch $version $digest $round"
  fi
 }
 devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)

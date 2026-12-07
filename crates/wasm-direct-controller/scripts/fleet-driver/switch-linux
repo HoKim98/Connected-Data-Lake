@@ -12,17 +12,19 @@ case "$version" in
 *) exit 2 ;;
 esac
 printf '%s  %s\n' "$wanted" "$binary" | sudo -n sha256sum -c --status -
-if [ "$version" = 621 ]; then
-  sudo -n rm -f "$dropin/633-gate.conf"
-else
-  sudo -n install -d "$dropin"
-  {
-    printf '[Service]\nExecStart=\n'
-    printf 'ExecStart=%s --http --account --desktop --filesystem --mount --relay --share --tray --vpn --workspace\n' "$binary"
-  } | sudo -n tee "$dropin/633-gate.conf" >/dev/null
+if [ "${3:-}" != baseline ]; then
+    if [ "$version" = 621 ]; then
+      sudo -n rm -f "$dropin/633-gate.conf"
+    else
+      sudo -n install -d "$dropin"
+      {
+        printf '[Service]\nExecStart=\n'
+        printf 'ExecStart=%s --http --account --desktop --filesystem --mount --relay --share --tray --vpn --workspace\n' "$binary"
+      } | sudo -n tee "$dropin/633-gate.conf" >/dev/null
+    fi
+    sudo -n systemctl daemon-reload
+    sudo -n systemctl restart "$service"
 fi
-sudo -n systemctl daemon-reload
-sudo -n systemctl restart "$service"
 for _ in $(seq 1 25); do
   pid=$(systemctl show -p MainPID --value "$service")
   if test "$pid" -gt 0 && printf '%s  /proc/%s/exe\n' "$wanted" "$pid" | sudo -n sha256sum -c --status - &&

@@ -11,20 +11,22 @@ case "$version" in
 *) exit 2 ;;
 esac
 printf '%s  %s\n' "$wanted" "$binary" | shasum -a 256 -c --status -
-if [ "$version" = 633 ]; then
-  rm -f "$trial"
-  cp "$plist" "$trial"
-  /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $binary" "$trial"
-  update_index=$(plutil -extract ProgramArguments json -o - "$plist" | sed 's/","/\n/g' | awk '/^--update$/ { print NR-1 }')
-  test "$update_index" -ge 0
-  /usr/libexec/PlistBuddy -c "Delete :ProgramArguments:$update_index" "$trial"
-  sudo -n chown root:wheel "$trial"
+if [ "${3:-}" != baseline ]; then
+    if [ "$version" = 633 ]; then
+      rm -f "$trial"
+      cp "$plist" "$trial"
+      /usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $binary" "$trial"
+      update_index=$(plutil -extract ProgramArguments json -o - "$plist" | sed 's/","/\n/g' | awk '/^--update$/ { print NR-1 }')
+      test "$update_index" -ge 0
+      /usr/libexec/PlistBuddy -c "Delete :ProgramArguments:$update_index" "$trial"
+      sudo -n chown root:wheel "$trial"
+    fi
+    old_pid=$(sudo -n /usr/sbin/lsof -n -t -iTCP:17832 -sTCP:LISTEN | head -1)
+    if test -n "$old_pid"; then ps -p "$old_pid" -o command= | awk 'index($0,"wasm-direct-controller") || index($0,"/tmp/conductor-633-gate/candidate")==1 || index($0,"/tmp/conductor-633-gate/candidate")==1 {found=1} END {exit !found}'; fi
+    sudo -n launchctl bootout "system/$label" 2>/dev/null || :
+    if test -n "$old_pid" && sudo -n kill -0 "$old_pid" 2>/dev/null; then sudo -n kill -TERM "$old_pid"; fi
+    sudo -n launchctl bootstrap system "$trial"
 fi
-old_pid=$(sudo -n /usr/sbin/lsof -n -t -iTCP:17832 -sTCP:LISTEN | head -1)
-if test -n "$old_pid"; then ps -p "$old_pid" -o command= | awk 'index($0,"wasm-direct-controller") || index($0,"/tmp/conductor-633-gate/candidate")==1 || index($0,"/tmp/conductor-633-gate/candidate")==1 {found=1} END {exit !found}'; fi
-sudo -n launchctl bootout "system/$label" 2>/dev/null || :
-if test -n "$old_pid" && sudo -n kill -0 "$old_pid" 2>/dev/null; then sudo -n kill -TERM "$old_pid"; fi
-sudo -n launchctl bootstrap system "$trial"
 for _ in $(seq 1 25); do
   pid=$(sudo -n /usr/sbin/lsof -n -t -iTCP:17832 -sTCP:LISTEN | head -1)
   if test -n "$pid" && ps -p "$pid" -o command= | awk -v path="$binary" 'index($0,path)==1 {found=1} END {exit !found}' &&

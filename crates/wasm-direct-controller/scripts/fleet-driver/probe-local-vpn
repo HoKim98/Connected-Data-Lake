@@ -7,18 +7,24 @@ round=$3
 source "$d/guest-functions"
 
 probe() {
-  local node=$1 name=$2 response prefix="$d/$version-$round-$2"
+  local node=$1 response result attempt prefix="$d/$version-$round-$2"
   local format='\n%{http_code}\t%{time_total}\n'
   local url=http://127.0.0.1:17832/v1/vpn/state
-  case "$node" in
-    windows|windows-arm64|desktop-h-preview)
-      response=$(ps_guest "$node" "& curl.exe -sS --max-time 12 -w '$format' '$url'; exit \$LASTEXITCODE" |
-        tr -d '\r') || response=
-      ;;
-    *)
-      response=$(guest "$node" "curl -sS --max-time 12 -w '$format' '$url'") || response=
-      ;;
-  esac
+  for attempt in 1 2 3; do
+    case "$node" in
+      windows|windows-arm64|desktop-h-preview)
+        response=$(ps_guest "$node" "& curl.exe -sS --max-time 12 -w '$format' '$url'; exit \$LASTEXITCODE" |
+          tr -d '\r') || response=
+        ;;
+      *)
+        response=$(guest "$node" "curl -sS --max-time 12 -w '$format' '$url'") || response=
+        ;;
+    esac
+    result=${response##*$'\n'}
+    if [[ $result == 200$'\t'* ]]; then break; fi
+    printf '%s attempt %s: %s\n' "$node" "$attempt" "${result:-000}" >&2
+    if (( attempt < 3 )); then sleep 5; fi
+  done
   if [[ -n $response ]]; then
     printf '%s\n' "$response" | sed '$d' >"$prefix.vpn.json"
     printf '%s\n' "${response##*$'\n'}" >"$prefix.vpn.result"
