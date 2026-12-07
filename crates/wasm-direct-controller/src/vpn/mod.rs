@@ -3,7 +3,11 @@
 mod consts;
 
 use alloc::{
-    boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec::Vec,
 };
 use core::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -22,7 +26,7 @@ use ring::{
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::user::User;
 use wasm_direct_core::{
-    builtins::{pipe, socket, time},
+    builtins::{clock, pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
     digest::{Context, SHA256},
     error::{Error, ErrorKind, bail},
@@ -47,9 +51,9 @@ use crate::{
 use self::consts::{
     ADDRESS, ADDRESS_LENGTH, ANSWER, BUSY, BUSY_BINDS, CHECKSUM_AT,
     CONTENT_TYPE, CONTROL, DASH, DESTINATION, DONTWAIT, DRAIN, END, ENV,
-    FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEX, HOSTS, ID, JSON, KEEPALIVE,
-    KEY, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE, NOOP,
-    OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
+    FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEARTBEAT_TIMEOUT, HEX, HOSTS, ID,
+    JSON, KEEPALIVE, KEY, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE,
+    NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
     PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, REOPENS, ROUTE, SEGMENT,
     SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
 };
@@ -105,6 +109,7 @@ struct Peer {
 /// by bit the 64 at and below it (RFC 6479).
 struct Pair {
     endpoint: Option<SocketAddrV4>,
+    last_seen: Option<i64>,
     endpoints: Vec<SocketAddrV4>,
     highest: u64,
     key: LessSafeKey,
@@ -126,6 +131,8 @@ struct Pair {
 struct Handed {
     address: Ipv4Addr,
     endpoint: Option<SocketAddrV4>,
+    #[serde(default)]
+    last_seen: Option<i64>,
     endpoints: Vec<SocketAddrV4>,
     highest: u64,
     preshared: bool,
@@ -246,6 +253,7 @@ impl Pair {
         Handed {
             address,
             endpoint: self.endpoint,
+            last_seen: self.last_seen,
             endpoints: self.endpoints.clone(),
             highest: self.highest,
             preshared: self.preshared,
@@ -257,10 +265,17 @@ impl Pair {
 
     /// The pair of the record `handed`, at the counters and the window it
     /// names, beside the address of its peer.
-    fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
+    async fn take(handed: Handed) -> Result<(Ipv4Addr, Self)> {
         let mut pair =
             Self::keyed(handed.secret, handed.endpoints, handed.preshared)?;
         pair.endpoint = handed.endpoint;
+        pair.last_seen = handed.last_seen;
+        if pair.endpoint.is_some() && pair.last_seen.is_none() {
+            pair.last_seen = clock::wall_clock_now()
+                .await
+                .ok()
+                .map(|now| now.as_millisecond());
+        }
         pair.highest = handed.highest;
         pair.sent = handed.sent;
         pair.window = handed.window;
@@ -279,6 +294,7 @@ impl Pair {
             .map_err(|_| ErrorKind::InvalidInput)?;
         Ok(Self {
             endpoint: None,
+            last_seen: None,
             endpoints,
             highest: u64::MIN,
             key: LessSafeKey::new(key),
@@ -427,7 +443,7 @@ enum Event {
     Message(Result<Message>),
     /// The address the gateway in front of the relay saw this machine at,
     /// beside the addresses of the other machines of the account.
-    Public(Result<(Ipv4Addr, Vec<Ipv4Addr>)>),
+    Public(Result<(Option<Ipv4Addr>, Vec<Ipv4Addr>)>),
     /// The pair agreed with the peer at an address through the relay.
     Pair(Result<(Ipv4Addr, Box<Pair>)>),
     /// The end of the seconds between two keepalives of each pair.
@@ -1116,9 +1132,11 @@ impl Vpn {
             keepalive.set(Self::keepalive(options.keepalive).fuse());
         }
         let (mut peers, mut public) = (BTreeMap::new(), None);
+        let mut known = BTreeSet::new();
         for handed in self.handed.iter().cloned() {
-            let (address, pair) = Pair::take(handed)?;
+            let (address, pair) = Pair::take(handed).await?;
             peers.insert(address, pair);
+            known.insert(address);
         }
         let (mut asking, mut early) = (None, None);
         let mut others = Vec::new();
@@ -1229,15 +1247,24 @@ impl Vpn {
                 Event::Message(message) => {
                     match message? {
                         Message::Account(user) => {
-                            let ask = Self::public(
-                                trust,
-                                user.clone(),
-                                self.address,
-                            );
+                            if account.as_ref().is_some_and(|old| {
+                                old.issuer != user.issuer || old.sub != user.sub
+                            }) {
+                                known.clear();
+                                peers.clear();
+                                others.clear();
+                                asked.set(Fuse::terminated());
+                                asking = None;
+                                early = None;
+                                public = None;
+                            }
+                            let ask =
+                                Self::public(trust, user.clone(), self.address);
                             found.set(ask.fuse());
                             account = Some(user);
                         }
                         Message::Request(peer, answer) => {
+                            let address = peer.address;
                             let crossing = asking == Some(peer.address)
                                 && self.address < peer.address;
                             let wanted =
@@ -1255,7 +1282,10 @@ impl Vpn {
                                 .await
                             };
                             let own = match own {
-                                Ok(own) => own.to_json_bytes().await,
+                                Ok(own) => {
+                                    known.insert(address);
+                                    own.to_json_bytes().await
+                                }
                                 Err(error) => Err(error),
                             };
                             answer.send(own).await?;
@@ -1300,7 +1330,8 @@ impl Vpn {
                             }
                             let state = match chosen {
                                 Ok(_) => {
-                                    self.view(&peers, &options)
+                                    self.view(&known, &peers, &options)
+                                        .await
                                         .to_json_bytes()
                                         .await
                                 }
@@ -1402,7 +1433,8 @@ impl Vpn {
                 }
                 Event::Public(found) => {
                     if let Ok((address, machines)) = found {
-                        public = Some(address);
+                        public = address.or(public);
+                        known.extend(machines.iter().copied());
                         others = machines;
                     }
                 }
@@ -1421,6 +1453,7 @@ impl Vpn {
                         );
                     }
                     if let Ok((address, mut pair)) = agreed {
+                        known.insert(address);
                         self.signal(&mut pair, PUNCH, None, &mut sealed);
                         peers.insert(address, *pair);
                         if let Some((mut datagram, from)) = held {
@@ -1575,16 +1608,33 @@ impl Vpn {
 
     /// The state of the network of this machine under `options` with the
     /// pairs of `peers`.
-    fn view(
+    async fn view(
         &self,
+        known: &BTreeSet<Ipv4Addr>,
         peers: &BTreeMap<Ipv4Addr, Pair>,
         options: &VpnOptions,
     ) -> State {
-        let links = peers.iter().map(|(address, pair)| Link {
-            address: *address,
-            connected: pair.endpoint.is_some(),
-            endpoint: pair.endpoint,
-            preshared_key: pair.preshared,
+        let now = clock::wall_clock_now()
+            .await
+            .ok()
+            .map(|now| now.as_millisecond());
+        let links = known.iter().map(|address| {
+            let pair = peers.get(address);
+            let endpoint = pair.and_then(|pair| {
+                let (now, seen) = now.zip(pair.last_seen)?;
+                (now.saturating_sub(seen) <= HEARTBEAT_TIMEOUT)
+                    .then_some(pair.endpoint)
+                    .flatten()
+            });
+            Link {
+                address: *address,
+                connected: endpoint.is_some(),
+                endpoint,
+                preshared_key: pair.map_or_else(
+                    || options.preshared.contains(address),
+                    |pair| pair.preshared,
+                ),
+            }
         });
         State {
             address: self.address,
@@ -1661,6 +1711,9 @@ impl Vpn {
             (peers.get_mut(&sender), from)
         {
             pair.endpoint = Some(from);
+            if let Ok(now) = clock::wall_clock_now().await {
+                pair.last_seen = Some(now.as_millisecond());
+            }
         }
         if Self::at(packet, SOURCE) == Some(sender) {
             self.tun.send(packet).await?;
@@ -1915,7 +1968,7 @@ impl Vpn {
         trust: &Trust,
         user: User,
         address: Ipv4Addr,
-    ) -> Result<(Ipv4Addr, Vec<Ipv4Addr>)> {
+    ) -> Result<(Option<Ipv4Addr>, Vec<Ipv4Addr>)> {
         let keys = Relay::keys(trust, &user).await?;
         let mut key = None;
         let mut others = Vec::new();
@@ -1929,10 +1982,17 @@ impl Vpn {
                 others.push(other);
             }
         }
-        let key = key.ok_or(ErrorKind::NotFound)?;
-        let path = format!("{REMOTE}{key}{PATH}");
-        let answer = Relay::fetch(trust, &user, GET, &path, &[]);
-        let public = answer.await?.body.as_slice().parse_json_bytes().await?;
+        let public = if let Some(key) = key {
+            let path = format!("{REMOTE}{key}{PATH}");
+            match Relay::fetch(trust, &user, GET, &path, &[]).await {
+                Ok(answer) => {
+                    answer.body.as_slice().parse_json_bytes().await.ok()
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
         Ok((public, others))
     }
 
