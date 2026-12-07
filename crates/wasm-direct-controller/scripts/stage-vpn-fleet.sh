@@ -65,9 +65,20 @@ for round in 1 2 3; do
     if [[ $version == "$candidate" && $round == 1 && -n ${VPN_GATE_CAPTURE:-} ]]; then
       "$VPN_GATE_CAPTURE" "$out"
     fi
+    if [[ $version == "$candidate" && $round == 1 && -n ${VPN_GATE_KVM_DRIVER:-} ]]; then
+      bash "$root/crates/wasm-direct-webui/scripts/capture-vpn-console.sh" \
+        "$VPN_GATE_KVM_DRIVER" "$out/capture" staging
+    fi
     for result in "$out/$version-$round-"*.vpn.result; do
       name=${result##*/}
       printf '%s\t%s\t%s\t%s\n' "$version" "$round" "${name%.vpn.result}" "$(cat "$result")"
     done >>"$out/vpn-times.tsv"
   done
 done
+
+if [[ ${VPN_GATE_OFFLINE:-0} == 1 ]]; then
+  sed -e "s/633/$candidate/g" \
+    -e 's@^d=/tmp/conductor-[^[:space:]]*$@d=${VPN_GATE_OUTPUT:?}@' \
+    "$seed/offline-relay" >"$out/offline-relay"
+  bash "$out/offline-relay" >"$out/offline-vpn.jsonl"
+fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 origin=http://memory.hoya.svc.ops.openark
-folder=memory/live/conductor/files/20261207-conductor-kumho-register
+folder=memory/live/conductor/files/${VPN_ARCHIVE_FOLDER:-20261207-conductor-kumho-register}
 (( $# > 0 ))
 for path in "$@"; do
   name=${path##*/}
