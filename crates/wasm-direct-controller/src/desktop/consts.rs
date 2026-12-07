@@ -161,8 +161,8 @@ pub(super) const X264_VIDEO: &[&str] = &[
     },
 ];
 
-/// Let high-rate X11 capture and color conversion run independently.
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+/// Let high-rate capture and color conversion run independently.
+#[cfg(all(any(target_os = "linux", windows), target_arch = "x86_64"))]
 pub(super) const X264_VIDEO_HIGH_RATE: &[&str] = &[
     "!",
     "queue",

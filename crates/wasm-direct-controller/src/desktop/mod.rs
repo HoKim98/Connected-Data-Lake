@@ -867,18 +867,23 @@ impl Desktop {
         for (index, (source, codec, conversion, input, encoder, parser)) in
             first.into_iter().chain(alternatives)
         {
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            let parallel_x264 = fps >= 60 && conversion == consts::X264_VIDEO;
-            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-            let parallel_x264 = false;
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-            let conversion = if parallel_x264 {
+            #[cfg(all(
+                any(target_os = "linux", windows),
+                target_arch = "x86_64"
+            ))]
+            let queued_x264 = fps >= 60 && conversion == consts::X264_VIDEO;
+            #[cfg(all(
+                any(target_os = "linux", windows),
+                target_arch = "x86_64"
+            ))]
+            let conversion = if queued_x264 {
                 consts::X264_VIDEO_HIGH_RATE
             } else {
                 conversion
             };
             let encoder_args = encoder.iter().map(|&arg| {
-                if parallel_x264 && arg == "threads=1" {
+                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                if queued_x264 && arg == "threads=1" {
                     "threads=2"
                 } else {
                     arg
@@ -923,10 +928,7 @@ impl Desktop {
                 .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                // A live capture source already paces frames. The loopback
-                // sink can forward each encoded frame as soon as it is ready.
-                .chain(SINK)
-                .chain(["sync=false"]);
+                .chain(SINK);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =
