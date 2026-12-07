@@ -10,7 +10,7 @@ host=datax-u2-1-b
 [[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
 controller=crates/wasm-direct-controller
 git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
-git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" |
+git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" contrib/wasm-direct-x11/src/desktop.rs |
   ssh -o BatchMode=yes "$host" "set -eu
     work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/vpn-fleet.XXXXXX)
     printf '%s\\n' \"\$work\"

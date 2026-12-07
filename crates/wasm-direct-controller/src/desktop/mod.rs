@@ -454,13 +454,18 @@ impl Desktop {
                         let bitrate_kbps = options
                             .bitrate_kbps
                             .unwrap_or(DEFAULT_BITRATE_KBPS);
+                        let requested = options.fps.unwrap_or(60);
+                        let fps =
+                            monitor.as_ref().map_or(requested, |monitor| {
+                                monitor.limit_fps(requested)
+                            });
                         Self::serve(
                             handle,
                             queue,
                             &settings,
                             monitor,
                             bitrate_kbps,
-                            options.fps.unwrap_or(60),
+                            fps,
                         )
                         .await
                     }
@@ -918,7 +923,10 @@ impl Desktop {
                 .chain([bitrate.as_str()])
                 .chain(parser.iter().copied())
                 .chain(VIDEO_MUX.iter().copied())
-                .chain(SINK);
+                // A live capture source already paces frames. The loopback
+                // sink can forward each encoded frame as soon as it is ready.
+                .chain(SINK)
+                .chain(["sync=false"]);
             let mut sequence = 0_u32;
             let frame = move |payload: &[u8]| {
                 let order =

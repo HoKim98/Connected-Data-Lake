@@ -5,25 +5,25 @@ root=$(git rev-parse --show-toplevel)
 cd "$root"
 fleet=crates/wasm-direct-controller/scripts
 seed=$root/$fleet/fleet-driver
-revision=$(git rev-parse --verify '5a120af87^{commit}')
+revision=$(git rev-parse --verify "${VPN_RD_REVISION:-HEAD}^{commit}")
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
 remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
 memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
-destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure.tsv
+destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-639.tsv
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
 flock -n 9
 scratch=$(mktemp -d "$root/.rd-measure.XXXXXX")
 out=$scratch/driver
 mkdir "$out"
 output=$scratch/rd-measure.tsv
-release=638
+release=639
 devices=(ubuntu desktop-h-preview)
 remote_work=
 prepared=0
 switched=0
 windows_tunnel=
 step=prepare
-printf 'commit\tsource\ttarget\tfps\tframes\tfps_1pct_low\tx_expected\ty_expected\tx_observed\ty_observed\terror_px\tstatus\n' >"$output"
+printf 'commit\tsource\ttarget\tfps\tavg_fps\tframes\tfps_1pct_low\tx_expected\ty_expected\tx_observed\ty_observed\terror_px\tstatus\n' >"$output"
 
 for script in guest-functions stage-matched switch-fleet switch-linux check-windows-package windows-535 cleanup-fleet; do
   sed "s/633/$release/g" "$seed/$script" >"$out/$script"
@@ -32,7 +32,7 @@ done
 for script in switch-fleet cleanup-fleet; do
   sed -i 's/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/(ubuntu desktop-h-preview)/' "$out/$script"
 done
-sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-638-gate/candidate.next; @test -s /tmp/conductor-638-gate/candidate.next; @' "$out/stage-matched"
+sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o /tmp/conductor-639-gate/candidate.next; @test -s /tmp/conductor-639-gate/candidate.next; @' "$out/stage-matched"
 sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
 sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
 cp "$seed/public-621.json" "$out/"
@@ -42,7 +42,7 @@ cleanup() {
   local result=$?
   trap - EXIT
   if (( result )); then
-    printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
+    printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
     for log in "$scratch"/{build,package}.log "$out"/*.log; do
       [[ ! -s $log ]] || tail -n 12 "$log" >&2
     done
@@ -53,10 +53,10 @@ cleanup() {
   fi
   if (( switched )); then
     if bash "$out/switch-fleet" 621 rollback && bash "$out/switch-fleet" 621 baseline; then
-      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verified\n' "$revision" >>"$output"
+      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verified\n' "$revision" >>"$output"
     else
       result=1
-      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verification-failed\n' "$revision" >>"$output"
+      printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verification-failed\n' "$revision" >>"$output"
       for log in "$out"/switch-621-*.log; do [[ ! -f $log ]] || tail -n 12 "$log" >&2; done
     fi
   fi
@@ -118,21 +118,21 @@ linux_621=$(jq -er '.[]|select(.platform=="linux" and .arch=="x86_64" and .kind=
 [[ $linux_621 =~ ^[a-f0-9]{64}$ ]]
 guest ubuntu "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
 bash "$out/check-windows-package" desktop-h-preview 621
-guest ubuntu 'test ! -e /tmp/conductor-638-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
+guest ubuntu 'test ! -e /tmp/conductor-639-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate"
-if (Test-Path $dir) { throw "Existing 638 trial workspace" }
-if (Get-ScheduledTask -TaskName Conductor638Switch -ErrorAction SilentlyContinue) { throw "Existing 638 switch task" }
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate"
+if (Test-Path $dir) { throw "Existing 639 trial workspace" }
+if (Get-ScheduledTask -TaskName Conductor639Switch -ErrorAction SilentlyContinue) { throw "Existing 639 switch task" }
 '
 
 step=stage
 prepared=1
-ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-638-gate && cat > /tmp/conductor-638-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
+ssh -o BatchMode=yes "$builder" "sh '$vm' ubuntu 'umask 077 && mkdir /tmp/conductor-639-gate && cat > /tmp/conductor-639-gate/candidate.next' < '$remote_work/binaries/x86_64-unknown-linux-gnu'"
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate") | Out-Null'
-scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-638-gate/trial.msix"
+New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate") | Out-Null'
+scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-639-gate/trial.msix"
 for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
@@ -141,7 +141,7 @@ step=switch
 # Override Windows update activation for the trial process only.
 ps_guest desktop-h-preview '
 $ErrorActionPreference="Stop"
-$path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate\switch.ps1"
+$path=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate\switch.ps1"
 $script=Get-Content -LiteralPath $path -Raw
 $anchor=[regex]::Escape(("{0}env:WASM_DIRECT_CONTROLLER_UPDATE=" -f [char]36))
 $settings=[regex]::Matches($script,"(?m)^[ \t]*"+$anchor+"[^\r\n]+")
@@ -192,8 +192,9 @@ done
 (( connected ))
 for monitor_file in "$scratch"/{linux,windows}-monitor.json; do
   jq -er '.monitors | (map(select(.primary)) + .)[0] |
-    [.id,.x,.y,.width,.height,.captureWidth,.captureHeight] | @tsv' "$monitor_file" >"$monitor_file.tsv"
+    [.id,.x,.y,.width,.height,.captureWidth,.captureHeight,(.maxFps // 0)] | @tsv' "$monitor_file" >"$monitor_file.tsv"
 done
+[[ $(cut -f8 "$scratch/linux-monitor.json.tsv") == 60 ]]
 
 probe() {
   local source=$1
@@ -220,8 +221,8 @@ windows_cursor() {
   local command
   command=$(cat <<'POWERSHELL'
 $ErrorActionPreference="Stop"
-$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-638-gate"
-$name="Conductor638Cursor"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-639-gate"
+$name="Conductor639Cursor"
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "Existing cursor task" }
 $path=Join-Path $dir "cursor.txt"
 Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
@@ -254,19 +255,28 @@ POWERSHELL
   ps_guest desktop-h-preview "$command" | tr -d '\r'
 }
 
+gate_failed=0
 measure() {
   local source=$1 target=$2 id=$3 config=$4
-  local monitor ox oy width height capture_w capture_h fps stats frames low point px py x y expected_x expected_y actual_x actual_y cursor error
-  IFS=$'\t' read -r monitor ox oy width height capture_w capture_h <"$config"
+  local monitor ox oy width height capture_w capture_h max_fps fps effective stats frames low average status point px py x y expected_x expected_y actual_x actual_y cursor error
+  IFS=$'\t' read -r monitor ox oy width height capture_w capture_h max_fps <"$config"
   [[ $monitor =~ ^[0-9]+$ && $ox =~ ^-?[0-9]+$ && $oy =~ ^-?[0-9]+$ ]]
-  [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ && $capture_w =~ ^[0-9]+$ && $capture_h =~ ^[0-9]+$ ]]
+  [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ && $capture_w =~ ^[0-9]+$ && $capture_h =~ ^[0-9]+$ && $max_fps =~ ^[0-9]+$ ]]
   (( width > 0 && height > 0 && capture_w > 0 && capture_h > 0 ))
   local path="/v1/desktop/$id/monitors/$monitor"
   for fps in 30 60 120; do
     stats=$(probe "$source" "$path?fps=$fps")
-    IFS=$'\t' read -r frames low <<<"$stats"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\tframe-sample\n' \
-      "$revision" "$source" "$target" "$fps" "$frames" "$low" >>"$output"
+    IFS=$'\t' read -r frames low average <<<"$stats"
+    effective=$fps
+    if (( max_fps > 0 && max_fps < fps )); then effective=$max_fps; fi
+    status=frame-pass
+    if ! awk -v avg="$average" -v low="$low" -v effective="$effective" -v requested="$fps" \
+      'BEGIN {exit !(avg >= 0.9 * effective && (requested != 60 || low >= 50))}'; then
+      status=frame-fail
+      gate_failed=1
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
+      "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
   for point in '25 25' '75 25' '50 50' '25 75' '75 75'; do
     read -r px py <<<"$point"
@@ -284,8 +294,13 @@ measure() {
     IFS=$'\t' read -r actual_x actual_y <<<"$cursor"
     [[ $actual_x =~ ^-?[0-9]+$ && $actual_y =~ ^-?[0-9]+$ ]]
     error=$(awk -v x="$((actual_x - expected_x))" -v y="$((actual_y - expected_y))" 'BEGIN {printf "%.3f", sqrt(x*x+y*y)}')
-    printf '%s\t%s\t%s\t60\t-\t-\t%s\t%s\t%s\t%s\t%s\tpointer-sample\n' \
-      "$revision" "$source" "$target" "$expected_x" "$expected_y" "$actual_x" "$actual_y" "$error" >>"$output"
+    status=pointer-pass
+    if ! awk -v error="$error" 'BEGIN {exit !(error <= 3)}'; then
+      status=pointer-fail
+      gate_failed=1
+    fi
+    printf '%s\t%s\t%s\t60\t-\t-\t-\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$revision" "$source" "$target" "$expected_x" "$expected_y" "$actual_x" "$actual_y" "$error" "$status" >>"$output"
   done
 }
 
@@ -293,4 +308,6 @@ step=measure-windows
 measure ubuntu desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
 step=measure-ubuntu
 measure desktop-h-preview ubuntu "$linux_id" "$scratch/linux-monitor.json.tsv"
+step=performance-gate
+(( gate_failed == 0 ))
 step=complete

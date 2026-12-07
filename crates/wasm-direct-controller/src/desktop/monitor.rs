@@ -19,6 +19,8 @@ pub(super) struct Monitor {
     capture_width: u32,
     #[serde(rename = "captureHeight")]
     capture_height: u32,
+    #[serde(rename = "maxFps", skip_serializing_if = "Option::is_none")]
+    max_fps: Option<u16>,
     #[serde(skip)]
     resolution: Option<Resolution>,
 }
@@ -52,6 +54,11 @@ impl Resolution {
 impl Monitor {
     pub(super) fn id(&self) -> u32 {
         self.id
+    }
+
+    pub(super) fn limit_fps(&self, requested: u8) -> u8 {
+        self.max_fps
+            .map_or(requested, |limit| u16::from(requested).min(limit) as u8)
     }
 
     #[cfg(target_os = "macos")]
@@ -192,6 +199,7 @@ pub(super) async fn list(
                     height: u32::from(monitor.height),
                     capture_width: u32::from(monitor.width),
                     capture_height: u32::from(monitor.height),
+                    max_fps: monitor.refresh_hz,
                     resolution: None,
                 })
                 .collect::<Vec<_>>()
@@ -321,6 +329,7 @@ fn dxgi_monitors() -> Result<Vec<Monitor>> {
                 height,
                 capture_width: width,
                 capture_height: height,
+                max_fps: None,
                 resolution: None,
             });
         }
@@ -419,6 +428,7 @@ fn native() -> Result<Vec<Monitor>> {
                 height: bounds.height as u32,
                 capture_width: (bounds.width * scale) as u32,
                 capture_height: (bounds.height * scale) as u32,
+                max_fps: None,
                 resolution: None,
             }
         })

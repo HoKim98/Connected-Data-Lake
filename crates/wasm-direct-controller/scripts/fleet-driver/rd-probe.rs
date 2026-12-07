@@ -256,7 +256,15 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             fail(c"invalid frame timing");
         }
         unsafe {
-            dprintf(3, c"%zu\t%.3f\n".as_ptr(), frames, 1e9 / mean_ns as f64);
+            let average = (frames - 1) as f64 * 1e9
+                / intervals.iter().sum::<u64>() as f64;
+            dprintf(
+                3,
+                c"%zu\t%.3f\t%.3f\n".as_ptr(),
+                frames,
+                1e9 / mean_ns as f64,
+                average,
+            );
         }
     }
     0

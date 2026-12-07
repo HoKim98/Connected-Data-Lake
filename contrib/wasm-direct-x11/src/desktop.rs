@@ -21,6 +21,7 @@ pub struct Monitor {
     pub y: i16,
     pub width: u16,
     pub height: u16,
+    pub refresh_hz: Option<u16>,
 }
 
 // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고,
@@ -118,6 +119,9 @@ async fn read_monitors(conn: &mut Conn, setup: &Setup) -> Result<Vec<Monitor>> {
     conn.u16(0);
     let reply = conn.reply(conn.seq).await?;
     let count = u32_at(&reply, 12);
+    let rates = active_rates(conn, setup.root, major)
+        .await
+        .unwrap_or_default();
     let mut offset = 32;
     let mut monitors = Vec::new();
     for _ in 0..count {
@@ -130,6 +134,21 @@ async fn read_monitors(conn: &mut Conn, setup: &Setup) -> Result<Vec<Monitor>> {
         let name = conn.reply(conn.seq).await?;
         let len = usize::from(u16_at(&name, 8));
         let name = name.get(32..32 + len).ok_or(ErrorKind::InvalidData)?;
+        let outputs = usize::from(u16_at(bytes, 6));
+        let output_ids = reply
+            .get(offset + MONITOR_BYTES..offset + MONITOR_BYTES + outputs * 4)
+            .ok_or(ErrorKind::InvalidData)?;
+        let refresh_hz = output_ids
+            .chunks_exact(4)
+            .map(|id| {
+                let id = u32_at(id, 0);
+                rates
+                    .iter()
+                    .find(|(output, _)| *output == id)
+                    .map(|(_, hz)| *hz)
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|rates| rates.into_iter().min());
         monitors.push(Monitor {
             name: String::from_utf8_lossy(name).into_owned(),
             primary: bytes[4] != 0,
@@ -137,8 +156,74 @@ async fn read_monitors(conn: &mut Conn, setup: &Setup) -> Result<Vec<Monitor>> {
             y: i16_at(bytes, 10),
             width: u16_at(bytes, 12),
             height: u16_at(bytes, 14),
+            refresh_hz,
         });
-        offset += MONITOR_BYTES + usize::from(u16_at(bytes, 6)) * 4;
+        offset += MONITOR_BYTES + outputs * 4;
     }
     Ok(monitors)
+}
+
+async fn active_rates(
+    conn: &mut Conn,
+    root: u32,
+    major: u8,
+) -> Result<Vec<(u32, u16)>> {
+    const GET_SCREEN_RESOURCES_CURRENT: u8 = 25;
+    const GET_CRTC_INFO: u8 = 20;
+    const MODE_BYTES: usize = 32;
+    conn.begin(major, GET_SCREEN_RESOURCES_CURRENT, 8);
+    conn.u32(root);
+    let resources = conn.reply(conn.seq).await?;
+    let timestamp = u32_at(&resources, 12);
+    let crtcs = usize::from(u16_at(&resources, 16));
+    let outputs = usize::from(u16_at(&resources, 18));
+    let modes = usize::from(u16_at(&resources, 20));
+    let start = 32 + (crtcs + outputs) * 4;
+    let modes = resources
+        .get(start..start + modes * MODE_BYTES)
+        .ok_or(ErrorKind::InvalidData)?;
+    let mut rates = Vec::new();
+    for crtc in resources[32..32 + crtcs * 4].chunks_exact(4) {
+        conn.begin(major, GET_CRTC_INFO, 12);
+        conn.u32(u32_at(crtc, 0));
+        conn.u32(timestamp);
+        let reply = conn.reply(conn.seq).await?;
+        let mode_id = u32_at(&reply, 20);
+        if reply[1] != 0 || mode_id == 0 {
+            continue;
+        }
+        let Some(mode) = modes
+            .chunks_exact(MODE_BYTES)
+            .find(|mode| u32_at(mode, 0) == mode_id)
+        else {
+            continue;
+        };
+        let mut clock = u64::from(u32_at(mode, 8));
+        let mut total =
+            u64::from(u16_at(mode, 16)) * u64::from(u16_at(mode, 24));
+        let flags = u32_at(mode, 28);
+        if flags & 0x10 != 0 {
+            clock *= 2;
+        } // Interlace
+        if flags & 0x20 != 0 {
+            total *= 2;
+        } // DoubleScan
+        if total == 0 {
+            continue;
+        }
+        let rate = (clock + total / 2) / total;
+        let Ok(rate) = u16::try_from(rate) else {
+            continue;
+        };
+        let count = usize::from(u16_at(&reply, 28));
+        let active = reply
+            .get(32..32 + count * 4)
+            .ok_or(ErrorKind::InvalidData)?;
+        rates.extend(
+            active
+                .chunks_exact(4)
+                .map(|output| (u32_at(output, 0), rate)),
+        );
+    }
+    Ok(rates)
 }
