@@ -2741,13 +2741,16 @@ async function startDesktop(id,options) {
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
   const endpoint=backendContext();
-  const bridge=(key,{monitor,width,height,bitrateKbps})=>{
+  const bridge=(key,{monitor,width,height,fps,bitrateKbps})=>{
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
-    const rate=desktopCapabilities.get(endpoint.id)?.bitrateSelection&&desktopCapabilities.get(key)?.bitrateSelection
-      ?`bitrateKbps=${encodeURIComponent(bitrateKbps)}`:"";
-    if(monitor==="all")return `${root}/${encodeURIComponent(key)}${rate?`?${rate}`:""}`;
+    const query=new URLSearchParams({fps});
+    if(desktopCapabilities.get(endpoint.id)?.bitrateSelection&&desktopCapabilities.get(key)?.bitrateSelection){
+      query.set("bitrateKbps",bitrateKbps);
+    }
+    if(monitor==="all")return `${root}/${encodeURIComponent(key)}?${query}`;
     const target=key===endpoint.id?root:`${root}/${encodeURIComponent(key)}`;
-    return `${target}/monitors/${encodeURIComponent(monitor)}?resolution=${width}x${height}${rate?`&${rate}`:""}`;
+    query.set("resolution",`${width}x${height}`);
+    return `${target}/monitors/${encodeURIComponent(monitor)}?${query}`;
   };
   const session=new DesktopSession({bridge,request:controllerSessionRequest(),token:()=>tokens?.access_token || "",notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;
