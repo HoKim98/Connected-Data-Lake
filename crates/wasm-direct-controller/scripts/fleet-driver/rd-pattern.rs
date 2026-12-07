@@ -266,7 +266,7 @@ extern "C" fn main() -> c_int {
                     printf(
                         c"INPUT %ld %ld\n".as_ptr(),
                         inputs,
-                        (nanos() - started) * 60 / SECOND,
+                        nanos(),
                     );
                     fflush(core::ptr::null_mut());
                 }
