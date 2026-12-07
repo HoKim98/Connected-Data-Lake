@@ -2791,7 +2791,15 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
     if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
-    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
+    if(state.state==="statistics") {
+      const performance=$("#desktop-performance");
+      if(performance){
+        performance.dataset.sample=JSON.stringify(state);
+        performance.textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}`;
+        performance.title=`Received ${state.receivedFps.toFixed(1)} FPS, decoded ${state.decodedFps.toFixed(1)} FPS${state.processingMs===undefined?"":`, decode p95 ${state.processingMs.toFixed(1)} ms`}${state.drawMs===undefined?"":`, draw p95 ${state.drawMs.toFixed(1)} ms`}`;
+      }
+      return;
+    }
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {

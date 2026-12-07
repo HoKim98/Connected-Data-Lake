@@ -26,13 +26,16 @@ export class DesktopSession {
     const closing=this.disconnect(false),lifetime=this.lifetime;await closing;
     if(lifetime!==this.lifetime)return;
     this.canvas=canvas;this.context=canvas.getContext('2d',{alpha:false});this.options={...options};this.captureOptions={...options};this.audioEnabled=options.audio;this.controller=controller;this.closed=false;this.hasFrame=false;this.failures=0;this.recovering=false;
-    this.screenResize=new ResizeObserver(()=>this.paintFrame());
+    this.screenResize=new ResizeObserver(()=>{this.resizeFrame=true;});
     this.screenResize.observe(canvas.parentElement);
     return this.open();
   }
   async open() {
     if(this.closed)return;
     const generation=++this.generation,controller=this.controller,options=this.captureOptions;this.started=performance.now();this.ready=null;this.sample=null;this.frameCount=0;this.lastPing=0;this.bytes=0;this.displayed=false;this.arrivals=new Map();this.processing=[];this.droppedFrames=0;this.waitingKey=false;this.configuring=null;
+    this.receivedFrames=0;this.decodedFrames=0;this.renderSamples=[];this.refreshSamples=[];
+    this.previousTick=undefined;this.previousPaint=undefined;this.resizeFrame=true;
+    this.renderJob=requestAnimationFrame(time=>this.renderTick(time,generation));
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
     const effective={...options};
     const failed=error=>{if(generation===this.generation&&!this.closed)this.fail(error);};
@@ -118,10 +121,13 @@ export class DesktopSession {
           }
           this.bridgeVideo(bytes);
         }else if(legacy&&bytes[0]===0xff&&bytes[1]===0xd8){
+          this.receivedFrames++;
           if(decodingJpeg)return;
+          const received=performance.now();
           decodingJpeg=true;this.bytes+=bytes.length;
           try{
             const bitmap=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+            if(generation===this.generation)this.recordDecode(received);
             this.displayBridge(bitmap,'jpeg',generation);
           }finally{decodingJpeg=false;}
         }
@@ -133,13 +139,13 @@ export class DesktopSession {
   displayBridge(frame,codec,generation){
     if(generation!==this.generation||this.closed){frame.close();return;}
     const first=!this.ready;
-    this.ready ??= {options:{codec,fps:60},capabilities:{},encoder:'auto'};
+    this.ready ??= {options:{codec,fps:this.captureOptions.fps},capabilities:{},encoder:'auto'};
     this.ready.options.width=frame.displayWidth ?? frame.width;this.ready.options.height=frame.displayHeight ?? frame.height;
     this.display(frame);
     if(first&&this.clipboardBridge)this.startClipboard();
-    if(this.sample&&performance.now()-this.sample.time>=1000)this.statistics();
   }
   bridgeVideo(bytes){
+    this.receivedFrames++;
     const received=performance.now(),codec=bytes[1],key=bytes[2]===1;
     const sequence=new DataView(bytes.buffer).getUint32(3,true);
     const gap=this.bridgeSequence!==undefined&&sequence!==((this.bridgeSequence+1)>>>0);
@@ -167,10 +173,29 @@ export class DesktopSession {
   }
   statistics(){
     if(!this.displayed)return;
-    const now=performance.now(),previous=this.sample||{time:this.started,frames:0,bytes:0};
+    const now=performance.now(),previous=this.sample;
     const seconds=Math.max(.001,(now-previous.time)/1000);
-    this.onState({state:'statistics',latency:this.latency,processingMs:this.processing.length?Math.round([...this.processing].sort((a,b)=>a-b)[Math.floor((this.processing.length-1)*.95)]):undefined,droppedFrames:this.droppedFrames,fps:Math.round((this.frameCount-previous.frames)/seconds),mbps:((this.bytes-previous.bytes)*8/seconds/1e6).toFixed(1)});
-    this.sample={time:now,frames:this.frameCount,bytes:this.bytes};
+    const percentile=(samples,p)=>samples.length?[...samples].sort((a,b)=>a-b)[Math.ceil(samples.length*p)-1]:undefined;
+    const slow=this.renderSamples.filter(sample=>sample.interval!==undefined).map(sample=>sample.interval).sort((a,b)=>b-a);
+    const low=slow.slice(0,Math.ceil(slow.length*.01));
+    const refresh=percentile(this.refreshSamples,.5);
+    this.onState({
+      state:'statistics',latency:this.latency,processingMs:percentile(this.processing,.95),
+      drawMs:percentile(this.renderSamples.map(sample=>sample.draw),.95),
+      refreshFps:refresh?1000/refresh:undefined,refreshP95Ms:percentile(this.refreshSamples,.95),
+      fps1pctLow:low.length?1000*low.length/low.reduce((total,interval)=>total+interval,0):undefined,
+      droppedFrames:this.droppedFrames,receivedFps:(this.receivedFrames-previous.received)/seconds,
+      decodedFps:(this.decodedFrames-previous.decoded)/seconds,
+      fps:Math.round((this.frameCount-previous.frames)/seconds),mbps:((this.bytes-previous.bytes)*8/seconds/1e6).toFixed(1),
+    });
+    this.resetSample(now);
+  }
+  resetSample(time){
+    this.sample={time,frames:this.frameCount,bytes:this.bytes,received:this.receivedFrames,decoded:this.decodedFrames};
+    this.renderSamples=[];this.refreshSamples=[];this.processing=[];
+  }
+  recordDecode(received){
+    if(this.processing.length<480)this.processing.push(performance.now()-received);
   }
   // The decoder of the ready message of the original for the sound of the
   // bridge, then HEAR 1 to the controller.
@@ -211,7 +236,7 @@ export class DesktopSession {
         const header=new Uint8Array(19);header.set(new TextEncoder().encode('OpusHead'));header[8]=1;header[9]=2;new DataView(header.buffer).setUint32(12,48000,true);
         this.audio.configure({codec:'opus',sampleRate:48000,numberOfChannels:2,description:header});
       }
-    }else if(value.type==='pong'){this.latency=Math.max(0,Date.now()-value.time);this.statistics();
+    }else if(value.type==='pong'){this.latency=Math.max(0,Date.now()-value.time);
     }else if(value.type==='clipboard'){await this.receiveClipboard(value.text,value.version);
     }else if(value.type==='clipboard-files'){await this.receiveClipboardFiles(value.offer,value.version);
     }else if(value.type==='clipboard-set'){this.clipboardAcknowledged(value.version);
@@ -228,38 +253,53 @@ export class DesktopSession {
     if(this.closed||!this.ready){frame.close?.();return;}
     this.frame?.close?.();
     this.frame=frame;
-    this.paintFrame();
+    this.unpaintedFrame=true;
+    this.decodedFrames++;
     const timestamp=frame.timestamp;
-    this.hasFrame=true;
     const arrived=this.arrivals.get(timestamp);
-    if(arrived!==undefined){this.processing.push(performance.now()-arrived);if(this.processing.length>240)this.processing.shift();}
+    if(arrived!==undefined)this.recordDecode(arrived);
     for(const pending of this.arrivals.keys())if(pending<=timestamp)this.arrivals.delete(pending);
-    this.frameCount++;
     // 교시: "모든 기능이 정상 작동하고, 모두 즉각 반응하고"
     // The stream owner keeps its video within reach of this decoded picture.
     this.send({type:'seen',time:timestamp});
-    this.connected();
+  }
+  renderTick(time,generation){
+    if(this.closed||generation!==this.generation)return;
+    try{
+      if(this.sample&&this.previousTick!==undefined)this.refreshSamples.push(time-this.previousTick);
+      this.previousTick=time;
+      if(this.unpaintedFrame||this.resizeFrame){
+        const start=performance.now();
+        if(this.paintFrame()&&this.unpaintedFrame){
+          this.renderSamples.push({interval:this.previousPaint===undefined?undefined:time-this.previousPaint,draw:performance.now()-start});
+          this.previousPaint=time;this.unpaintedFrame=false;this.hasFrame=true;this.frameCount++;
+          this.connected();
+        }
+      }
+      if(this.sample&&performance.now()-this.sample.time>=1000)this.statistics();
+      if(generation===this.generation)this.renderJob=requestAnimationFrame(next=>this.renderTick(next,generation));
+    }catch(error){this.fail(error);}
   }
   paintFrame(){
-    if(!this.frame)return;
+    if(!this.frame||!this.ready)return false;
     const canvas=this.canvas,screen=canvas.parentElement;
     const width=this.frame.displayWidth ?? this.frame.width;
     const height=this.frame.displayHeight ?? this.frame.height;
-    const scale=Math.min(screen.clientWidth/width,screen.clientHeight/height);
-    if(!scale)return;
-    const cssWidth=width*scale,cssHeight=height*scale;
-    const pixels=window.devicePixelRatio||1;
-    canvas.style.width=`${cssWidth}px`;
-    canvas.style.height=`${cssHeight}px`;
-    const pixelWidth=Math.max(1,Math.round(cssWidth*pixels));
-    const pixelHeight=Math.max(1,Math.round(cssHeight*pixels));
-    if(canvas.width!==pixelWidth)canvas.width=pixelWidth;
-    if(canvas.height!==pixelHeight)canvas.height=pixelHeight;
-    this.context.drawImage(this.frame,0,0,pixelWidth,pixelHeight);
+    if(this.resizeFrame||canvas.width!==width||canvas.height!==height){
+      const scale=Math.min(screen.clientWidth/width,screen.clientHeight/height);
+      if(!scale)return false;
+      canvas.style.width=`${width*scale}px`;
+      canvas.style.height=`${height*scale}px`;
+      if(canvas.width!==width)canvas.width=width;
+      if(canvas.height!==height)canvas.height=height;
+      this.resizeFrame=false;
+    }
+    this.context.drawImage(this.frame,0,0,width,height);
+    return true;
   }
   connected(){
     if(!this.closed&&!this.displayed&&this.frameCount){
-      this.displayed=true;this.failures=0;this.sample={time:performance.now(),frames:this.frameCount,bytes:this.bytes};this.onState({state:'connected',...this.ready});
+      this.displayed=true;this.failures=0;this.resetSample(performance.now());this.onState({state:'connected',...this.ready});
     }
   }
   async configureVideo(bytes){
@@ -274,6 +314,7 @@ export class DesktopSession {
     const generation=this.generation;
     if(bytes.length<10||!this.ready||this.closed)return;this.bytes+=bytes.length;const timestamp=Number(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getBigUint64(2,true)),payload=bytes.subarray(10);
     if(bytes[0]===1){
+      this.receivedFrames++;
       const received=performance.now(),key=bytes[1]===1;
       if(!this.videoConfigured){
         if(!this.configuring){if(!key)return;this.configuring=this.configureVideo(payload);}
@@ -651,6 +692,7 @@ export class DesktopSession {
   }
   closeTransport(){
     ++this.generation;clearInterval(this.ping);clearInterval(this.clipboardTimer);clearTimeout(this.pasteTimer);
+    cancelAnimationFrame(this.renderJob);this.unpaintedFrame=false;
     this.abort?.abort();this.abort=null;
     try{this.release();}catch{this.down.clear();this.buttons.clear();this.pointer=null;}
     this.unlockPointer();this.clipboard=null;
