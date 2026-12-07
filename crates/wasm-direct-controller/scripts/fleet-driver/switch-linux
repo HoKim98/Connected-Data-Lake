@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+version=$1
+wanted=$2
+service=wasm-direct-controller
+current=/opt/wasm-direct/bin/wasm-direct-controller
+workspace=/tmp/conductor-633-gate
+dropin=/run/systemd/system/wasm-direct-controller.service.d
+case "$version" in
+621) binary=$current ;;
+633) binary=$workspace/candidate ;;
+*) exit 2 ;;
+esac
+printf '%s  %s\n' "$wanted" "$binary" | sudo -n sha256sum -c --status -
+if [ "$version" = 621 ]; then
+  sudo -n rm -f "$dropin/633-gate.conf"
+else
+  sudo -n install -d "$dropin"
+  {
+    printf '[Service]\nExecStart=\n'
+    printf 'ExecStart=%s --http --account --desktop --filesystem --mount --relay --share --tray --vpn --workspace\n' "$binary"
+  } | sudo -n tee "$dropin/633-gate.conf" >/dev/null
+fi
+sudo -n systemctl daemon-reload
+sudo -n systemctl restart "$service"
+for _ in $(seq 1 25); do
+  pid=$(systemctl show -p MainPID --value "$service")
+  if test "$pid" -gt 0 && printf '%s  /proc/%s/exe\n' "$wanted" "$pid" | sudo -n sha256sum -c --status - &&
+       curl -fsS -m 3 http://127.0.0.1:17832/v1/info >/dev/null; then
+    printf '%s %s %s\n' "$version" "$pid" "$wanted"
+    exit 0
+  fi
+  sleep 2
+done
+exit 1

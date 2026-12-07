@@ -1,0 +1,32 @@
+builder=datax-u2-1-b
+vmroot=/mnt/build/connected-data-lake/target/controller-vm
+vm=/mnt/build/worktrees/conductor/hack/controller/measure/vm.sh
+physical=desktop-h-preview
+guest() {
+  local device=$1 command=$2
+  if [[ $device == "$physical" ]]; then
+    timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$physical" "$command"
+  else
+    local quoted
+    printf -v quoted '%q' "$command"
+    timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$builder" "sh $vm $device $quoted"
+  fi
+}
+ps_guest() {
+  local device=$1 command=$2 encoded
+  encoded=$(printf '%s' "$command" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
+  guest "$device" "powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded"
+}
+upload_win() {
+  local device=$1 path=$2 name=$3 user port identity
+  if [[ $device == "$physical" ]]; then
+    timeout 240 scp -O -q -o BatchMode=yes -o ConnectTimeout=10 "$path" "$physical:C:/Users/user/Desktop/Agents/lane530-gate/$name"
+  else
+    case "$device" in
+      windows) port=22261; identity=windows11 ;;
+      windows-arm64) port=22263; identity=windows11-arm64 ;;
+    esac
+    user=controller
+    timeout 240 ssh -o BatchMode=yes "$builder" "scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15 -i '$vmroot/$identity/identity' -P '$port' '$path' '$user@127.0.0.1:C:/Users/$user/Desktop/Agents/lane530-gate/$name'"
+  fi
+}

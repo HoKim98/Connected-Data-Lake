@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+d=$(cd "$(dirname "$0")" && pwd)
+lane=$(cat "$d/remote-path")
+host=datax-u2-1-b
+repo=harbor.mobilex.kr/library/wasm-direct-console-staging-downloads
+deployment=wasm-direct-console-staging-releases
+old=$(kubectl -n vine get deploy "$deployment" -o json | jq -er '.spec.template.spec.volumes[]|select(.name=="public")|.image.reference')
+printf '%s\n' "$old" >"$d/staging-before"
+ssh -o BatchMode=yes "$host" sh -s -- "$lane" "$repo:633" <<'REMOTE'
+set -eu
+lane=$1
+image=$2
+test "$(cat "$lane/build.status")" = 0
+cd "$lane/store"
+buildah bud -f "$lane/source/deploy/Containerfile.controller-releases" -t "$image" . >"$lane/image-build.log" 2>&1
+buildah push --digestfile "$lane/image.digest" "$image" "docker://$image" >"$lane/image-push.log" 2>&1
+REMOTE
+digest=$(ssh -o BatchMode=yes "$host" "cat '$lane/image.digest'")
+[[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
+jq -cn --arg old "$old" --arg new "$repo@$digest" '[{"op":"test","path":"/spec/template/spec/volumes/1/image/reference","value":$old},{"op":"replace","path":"/spec/template/spec/volumes/1/image/reference","value":$new}]' >"$d/staging.patch.json"
+kubectl -n vine patch deployment "$deployment" --type=json --patch-file "$d/staging.patch.json"
+kubectl -n vine rollout status deployment/"$deployment" --timeout=180s
+url=https://get.mobilex.kr/downloads/manifest.json
+code=$(curl -fsS --max-time 30 -H 'X-Data-Pond-Staging: rebuild' -o "$d/manifest.633.json" -w '%{http_code}' "$url")
+[[ $code == 200 ]]
+ssh -o BatchMode=yes "$host" "cat '$lane/store/downloads/manifest.json'" | cmp - "$d/manifest.633.json"
+jq -e 'length==12 and all(.[];.version=="2026.11.633.0")' "$d/manifest.633.json" >/dev/null
+jq -r '.[]|select(.format=="msix" or (.kind=="wasm-direct-controller" and .format=="binary"))|[.platform,.arch,.format,.sha256,.url]|@tsv' "$d/manifest.633.json" >"$d/artifact-plan.tsv"

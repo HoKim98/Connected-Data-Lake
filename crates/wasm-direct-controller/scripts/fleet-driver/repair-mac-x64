@@ -1,0 +1,27 @@
+set -eu
+lane=$1
+prior=$2
+key=/mnt/build/connected-data-lake/target/controller-vm/macos15/identity
+work=conductor633-release-bundle
+mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p 22262 controller@127.0.0.1 "$1"; }
+for arch in x86_64; do
+  binary="$lane/binaries/$arch-apple-darwin"
+  test "$(cat "$lane/logs/$arch-apple-darwin.status")" = 0
+  digest=$(sha256sum "$binary" | cut -d ' ' -f 1)
+  pkg_dir="$lane/packages/macos-$arch-bundle"
+  cask="$pkg_dir/installers/macos/macos/15/$arch/cask/wasm-direct-installer-macos-$arch.rb"
+  pkg="$pkg_dir/installers/macos/macos/15/$arch/pkg/data-pond.pkg"
+  expected=$(awk -F '"' '/^[ ]+sha256 /{print $2;exit}' "$cask")
+  printf '%s  %s\n' "$expected" "$pkg" | sha256sum -c
+  leaf=wasm-direct-controller-bundle-macos-$arch-$expected.pkg
+  cp --reflink=auto "$pkg" "$pkg_dir/downloads/$leaf"
+  signed=$(jq -er '.[0].sha256' "$pkg_dir/macos-drivers-$arch.json")
+  driver=$(jq -er '.[0].url | split("/") | last' "$pkg_dir/macos-drivers-$arch.json")
+  printf '%s  %s\n' "$signed" "$pkg_dir/downloads/$driver" | sha256sum -c
+  jq -e --arg sha "$signed" --arg arch "$arch" 'length==1 and .[0].kind=="wasm-direct-controller" and .[0].arch==$arch and .[0].sha256==$sha and .[0].version=="2026.11.633.0"' "$pkg_dir/macos-drivers-$arch.json" >/dev/null
+  jq --arg pkg "$expected" --arg leaf "$leaf" '. + [ (.[0] | .kind="wasm-direct-controller-bundle" | .format="pkg" | .controllerSha256=.sha256 | .sha256=$pkg | .url=("https://get.mobilex.kr/downloads/"+$leaf)) ]' "$pkg_dir/macos-drivers-$arch.json" >"$pkg_dir/catalog.next"
+  mv "$pkg_dir/catalog.next" "$pkg_dir/macos-drivers-$arch.json"
+  jq -e 'any(.[]; .kind=="wasm-direct-controller-bundle" and (.controllerSha256|length)==64)' "$pkg_dir/macos-drivers-$arch.json" >/dev/null
+  rm -rf -- "$lane/packages/macos-$arch"
+  mv "$pkg_dir" "$lane/packages/macos-$arch"
+done

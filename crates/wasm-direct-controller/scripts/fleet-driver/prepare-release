@@ -1,0 +1,57 @@
+root=/mnt/build/connected-data-lake/target/conductor
+lane=$1
+old="$root/lane365/final/catalog"
+pkg="$lane/packages"
+in="$lane/catalog"
+out="$lane/store"
+source=$lane/source
+version=2026.11.633.0
+mkdir -p "$in/installers/linux" "$in/downloads" "$lane/tmp"
+export TMPDIR="$lane/tmp"
+for n in $(seq 1 100); do
+    if test -s "$pkg/windows-aarch64/release.json" &&
+       test -s "$pkg/linux-arm64/installers/linux/ubuntu/24.04/aarch64/deb/data-pond.deb"; then
+        break
+    fi
+    sleep 3
+done
+test -s "$pkg/windows-aarch64/release.json"
+test -s "$pkg/linux-arm64/installers/linux/ubuntu/24.04/aarch64/deb/data-pond.deb"
+for distro in alpine arch fedora; do
+    cp -a --reflink=auto "$old/installers/linux/$distro" "$in/installers/linux/"
+done
+cp -a --reflink=auto "$old/downloads/Homebrew.pkg" "$in/downloads/"
+for part in linux-x64 linux-arm64 macos-x86_64 macos-aarch64 windows-x86_64 windows-aarch64; do
+    cp -a --reflink=auto "$pkg/$part/installers/." "$in/installers/"
+done
+set --     "$pkg/linux-x64/linux-drivers-x86_64.json"     "$pkg/linux-arm64/linux-drivers-aarch64.json"     "$pkg/macos-x86_64/macos-drivers-x86_64.json"     "$pkg/macos-aarch64/macos-drivers-aarch64.json"     "$pkg/windows-x86_64/release.json"     "$pkg/windows-aarch64/release.json"
+for manifest in "$@"; do
+    part=$(dirname "$manifest")
+    jq -r '.[] | [.sha256, .url] | @tsv' "$manifest" |
+    while IFS="$(printf '\t')" read -r sha url; do
+        leaf=${url##*/}
+        printf '%s  %s\n' "$sha" "$part/downloads/$leaf" | sha256sum -c --status -
+        cp --reflink=auto "$part/downloads/$leaf" "$in/downloads/$leaf"
+    done
+done
+cp -a "$pkg/windows-x86_64/downloads/controller-windows.json" "$pkg/windows-aarch64/downloads/controller-windows-aarch64.json" "$in/downloads/"
+{ printf '[\n'; jq -c '.[]' "$@" | sed '$!s/$/,/'; printf ']\n'; } > "$in/downloads/manifest.json"
+jq -e --arg v "$version" '
+   length == 12 and all(.[]; .version==$v)
+   and ([.[]|select(.kind=="wasm-direct-controller")|[.platform,.arch]]|unique|length)==6
+   and ([.[]|select(.kind=="wasm-direct-controller-bundle")|.arch]|sort)==["aarch64","x86_64"]
+   and ([.[]|select(.kind=="wasm-direct-installer")]|length)==4
+' "$in/downloads/manifest.json" >/dev/null
+for arch in x86_64 aarch64; do
+    case "$arch" in x86_64) native=amd64; expected=2026.11.633.0 ;; aarch64) native=arm64; expected=2026.11.633.0 ;; esac
+    for release in 24.04 26.04; do
+        deb="$in/installers/linux/ubuntu/$release/$arch/deb/data-pond.deb"
+        test "$(dpkg-deb -f "$deb" Version)" = "$expected"
+        test "$(dpkg-deb -f "$deb" Architecture)" = "$native"
+    done
+done
+sh "$source/hack/controller/publish.sh" --origin https://get.mobilex.kr --out "$out" --source "$in/installers" --releases "$in/downloads" --importer /mnt/build/cdl-scratch/b24/importer-rebuild > "$lane/publish-store.log" 2>&1
+jq -e 'length==4' "$out/downloads/installer.json" >/dev/null
+jq -e '.[] | select(.kind=="wasm-direct-controller-bundle") | .sha256' "$out/downloads/manifest.json" >/dev/null
+jq -e . "$out/downloads/winget.json" >/dev/null
+test "$(wc -l < "$out/downloads/installers.tsv")" -eq 18

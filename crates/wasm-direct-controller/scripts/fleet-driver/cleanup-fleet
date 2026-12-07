@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+d=$(cd "$(dirname "$0")" && pwd)
+source "$d/guest-functions"
+clean_one() {
+ case "$1" in
+  ubuntu|ubuntu-arm64|macos)
+   guest "$1" 'set -eu; w=/tmp/conductor-633-gate; test -d "$w" || exit 0; if ps -eo args | grep -q "^/tmp/conductor-633-gate/candidate"; then exit 3; fi; rm -f "$w/candidate" "$w/candidate.next" "$w/switch" "$w/trial.plist"; rmdir "$w"; test ! -e "$w"'
+   ;;
+  windows|windows-arm64|desktop-h-preview)
+   ps_guest "$1" '
+$ErrorActionPreference="Stop"
+$ProgressPreference="SilentlyContinue"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-633-gate"
+$task=Get-ScheduledTask -TaskName Conductor633Switch -ErrorAction SilentlyContinue
+if ($task) {
+  if ($task.State -eq "Running") { throw "Candidate switch is active" }
+  schtasks.exe /delete /tn Conductor633Switch /f
+  if ($LASTEXITCODE) { throw "Task deletion failed" }
+}
+if (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir,[StringComparison]::OrdinalIgnoreCase) }) { throw "Candidate process still active" }
+if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+if ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -TaskName Conductor633Switch -ErrorAction SilentlyContinue)) { throw "633 workspace remains" }
+"clean"
+'
+   ;;
+ esac
+}
+nodes=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+pids=()
+for node in "${nodes[@]}"; do
+ clean_one "$node" > "$d/cleanup-$node.log" 2>&1 &
+ pids+=("$!")
+done
+rc=0
+for i in "${!pids[@]}"; do
+ if wait "${pids[$i]}"; then code=0; else code=$?; rc=1; fi
+ printf '%s\t%s\n' "${nodes[$i]}" "$code"
+done
+exit "$rc"

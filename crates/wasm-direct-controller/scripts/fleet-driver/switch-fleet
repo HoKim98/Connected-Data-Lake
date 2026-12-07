@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euo pipefail
+d=$(cd "$(dirname "$0")" && pwd)
+source "$d/guest-functions"
+version=$1
+round=$2
+switch_one() {
+ local node=$1 platform arch digest mode
+ case "$node" in
+  ubuntu) platform=linux; arch=x86_64;;
+  ubuntu-arm64) platform=linux; arch=aarch64;;
+  macos) platform=macos; arch=x86_64;;
+  windows|desktop-h-preview) platform=windows; arch=x86_64;;
+  windows-arm64) platform=windows; arch=aarch64;;
+ esac
+ if [[ $platform == windows ]]; then
+  if [[ $version == 633 ]]; then mode=trial; else mode=rollback; fi
+  bash "$d/windows-535" "$d" "$node" "$mode" || bash "$d/check-windows-package" "$node" "$version"
+ else
+  digest=$(awk -F '\t' -v p="$platform" -v a="$arch" '$1==p && $2==a && $3=="binary" {print $4}' "$d/artifact-plan.tsv")
+  if [[ $version == 621 ]]; then
+   digest=$(jq -er --arg p "$platform" --arg a "$arch" '.[]|select(.platform==$p and .arch==$a and .kind=="wasm-direct-controller")|.sha256' "$d/public-621.json")
+   if [[ $platform == macos ]]; then
+    digest=$(jq -er '.[]|select(.platform=="macos" and .arch=="x86_64" and .kind=="wasm-direct-controller-bundle")|.controllerSha256' "$d/public-621.json")
+   fi
+  fi
+  [[ $digest =~ ^[a-f0-9]{64}$ ]]
+  guest "$node" "sh /tmp/conductor-633-gate/switch $version $digest"
+ fi
+}
+devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+pids=()
+for node in "${devices[@]}"; do
+ switch_one "$node" >"$d/switch-$version-$round-$node.log" 2>&1 &
+ pids+=("$!")
+done
+rc=0
+for i in "${!pids[@]}"; do
+ if wait "${pids[$i]}"; then code=0; else code=$?; rc=1; fi
+ printf '%s\t%s\t%s\t%s\n' "$version" "$round" "${devices[$i]}" "$code"
+done
+exit "$rc"

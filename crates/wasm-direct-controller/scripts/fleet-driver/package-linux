@@ -1,0 +1,31 @@
+set -eu
+lane=$1 prior=$2 version=2026.11.633.0
+for arch in x86_64 aarch64; do
+  case "$arch" in x86_64) part=linux-x64; native=amd64;; aarch64) part=linux-arm64; native=arm64;; esac
+  dest=$lane/packages/$part
+  mkdir -p "$dest/downloads"
+  binary=$lane/binaries/$arch-unknown-linux-gnu
+  sha=$(sha256sum "$binary" | cut -d ' ' -f1)
+  leaf=wasm-direct-controller-linux-$arch-$sha
+  ln "$binary" "$dest/downloads/$leaf"
+  jq -cn --arg arch "$arch" --arg version "$version" --arg leaf "$leaf" --arg sha "$sha" '[{kind:"wasm-direct-controller",platform:"linux",arch:$arch,version:$version,url:("https://get.mobilex.kr/downloads/"+$leaf),sha256:$sha,format:"binary"}]' > "$dest/linux-drivers-$arch.json"
+  for release in 24.04 26.04; do
+    path=installers/linux/ubuntu/$release/$arch/deb
+    pkg=$dest/$path/data-pond.deb
+    mkdir -p "$dest/$path"
+    unpack=$(mktemp -d "$lane/repack-$arch-$release.XXXXXX")
+    dpkg-deb -R "$prior/$path/data-pond.deb" "$unpack"
+    install -m 0755 "$binary" "$unpack/opt/wasm-direct/bin/wasm-direct-controller"
+    sed -i -e "s/^Version: .*/Version: $version/" "$unpack/DEBIAN/control"
+    if test -f "$unpack/DEBIAN/md5sums"; then (
+      cd "$unpack"
+      sed -i '\#  opt/wasm-direct/bin/wasm-direct-controller$#d' DEBIAN/md5sums
+      md5sum opt/wasm-direct/bin/wasm-direct-controller >> DEBIAN/md5sums
+      md5sum --status -c DEBIAN/md5sums
+    ); fi
+    dpkg-deb --root-owner-group -Zzstd -b "$unpack" "$pkg"
+    test "$(dpkg-deb -f "$pkg" Version)" = "$version"
+    test "$(dpkg-deb -f "$pkg" Architecture)" = "$native"
+    rm -rf -- "$unpack"
+  done
+done

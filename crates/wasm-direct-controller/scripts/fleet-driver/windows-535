@@ -1,0 +1,37 @@
+#!/bin/bash
+set -eu
+d=$1
+device=$2
+mode=$3
+source "$d/guest-functions"
+case "$device" in
+  desktop-h-preview) console_user=user ;;
+  windows|windows-arm64) console_user=controller ;;
+  *) exit 2 ;;
+esac
+ps_guest "$device" '$ProgressPreference="SilentlyContinue"; $console=(Get-CimInstance Win32_ComputerSystem).UserName; if (!$console -or ($console.Split([char]92)[-1] -ne $env:USERNAME)) { exit 2 }'
+ps_guest "$device" '
+$ErrorActionPreference="Stop"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-633-gate"
+if (Get-ScheduledTask -TaskName Conductor633Switch -ErrorAction SilentlyContinue) {throw "Existing 535 task"}
+Remove-Item (Join-Path $dir "'"$mode"'.log") -ErrorAction SilentlyContinue
+$argument="-NoProfile -ExecutionPolicy Bypass -File "+[char]34+(Join-Path $dir "switch.ps1")+[char]34+" '"$mode"'"
+$action=New-ScheduledTaskAction -Execute powershell.exe -Argument $argument
+$principal=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName Conductor633Switch -Action $action -Principal $principal | Out-Null
+try { Start-ScheduledTask -TaskName Conductor633Switch } catch { schtasks.exe /delete /tn Conductor633Switch /f | Out-Null; throw }
+'
+attempts=24
+delay=3
+if [[ $device == windows-arm64 ]]; then attempts=36; delay=8; fi
+for ((n=0; n<attempts; n++)); do
+  result=$(guest "$device" "type %USERPROFILE%\\Desktop\\Agents\\conductor-633-gate\\$mode.log" 2>/dev/null | tr -d '\r') || result=
+  if grep -Eq '^(verified|error) ' <<<"$result" || grep -q '^error=' <<<"$result"; then
+    printf '%s\n' "$result"
+    grep -q '^verified ' <<<"$result"
+    exit $?
+  fi
+  sleep "$delay"
+done
+ps_guest "$device" 'schtasks.exe /end /tn Conductor633Switch; schtasks.exe /delete /tn Conductor633Switch /f' || :
+exit 1

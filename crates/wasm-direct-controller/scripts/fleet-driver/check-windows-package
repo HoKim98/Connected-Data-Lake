@@ -1,0 +1,26 @@
+#!/bin/bash
+set -eu
+d=$(cd "$(dirname "$0")" && pwd)
+source "$d/guest-functions"
+node=$1
+version=$2
+arch=x86_64
+if [[ $node == windows-arm64 ]]; then arch=aarch64; fi
+case "$version" in
+ 633) manifest=$d/manifest.633.json;;
+ 621) manifest=$d/public-621.json;;
+esac
+expected=$(jq -er --arg arch "$arch" '.[] | select(.platform=="windows" and .arch==$arch and .kind=="wasm-direct-controller") | .sha256' "$manifest")
+[[ $expected =~ ^[a-f0-9]{64}$ ]]
+ps_guest "$node" '
+$ErrorActionPreference="Stop"
+$ProgressPreference="SilentlyContinue"
+if (Get-ScheduledTask -TaskName Conductor633Switch -ErrorAction SilentlyContinue) { throw "Switch task still present" }
+$pkg=Get-AppxPackage -Name HoKim.DataPond.Local
+if ("$($pkg.Version)" -ne "2026.11.'"$version"'.0") { throw "Unexpected installed package version" }
+$exe=Join-Path $pkg.InstallLocation "wasm-direct-controller.exe"
+if ((Get-FileHash -LiteralPath $exe).Hash -ne "'"$expected"'") { throw "Unexpected installed binary hash" }
+$others=Get-CimInstance Win32_Process -Filter "Name='"'"'wasm-direct-controller.exe'"'"'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ne $exe }
+if ($others) { throw "Another controller executable is active" }
+"package_verified version=$($pkg.Version) local_check_failed"
+'

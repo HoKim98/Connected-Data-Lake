@@ -1,0 +1,25 @@
+set -eu
+lane=$1
+prior=$2
+key=/mnt/build/connected-data-lake/target/controller-vm/macos15/identity
+work=conductor631-release-bundle
+mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p 22262 controller@127.0.0.1 "$1"; }
+mac "umask 077; mkdir ~/$work && mkdir ~/$work/source ~/$work/bin-x86_64 ~/$work/bin-aarch64" </dev/null
+tar -C "$prior" -cf - LICENSE deploy/controller/macos deploy/controller/windows/msix/Logo44.targetsize-48.png deploy/controller/windows/msix/Logo44.targetsize-256.png hack/controller/package-macos.sh hack/controller/package-unix.sh hack/controller/macos | mac "tar -xf - -C ~/$work/source"
+for arch in x86_64 aarch64; do
+  binary="$lane/binaries/$arch-apple-darwin"
+  test "$(cat "$lane/logs/$arch-apple-darwin.status")" = 0
+  digest=$(sha256sum "$binary" | cut -d ' ' -f 1)
+  scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -P 22262 "$binary" "controller@127.0.0.1:$work/bin-$arch/wasm-direct-controller"
+  mac "set -eu; cd ~/$work; printf '%s  %s\n' '$digest' bin-$arch/wasm-direct-controller | shasum -a 256 -c -; chmod 755 bin-$arch/wasm-direct-controller; sh source/hack/controller/package-macos.sh --env-file ~/env --bin bin-$arch --out package-$arch --version 2026.11.633.0 --release 15 --arch $arch --gstreamer-runtime ~/gstreamer-1.0-1.28.8-universal.pkg" > "$lane/logs/package-macos-bundle-$arch.log" 2>&1 </dev/null
+  pkg_dir="$lane/packages/macos-$arch-bundle"
+  mkdir "$pkg_dir"
+  mac "tar -cf - -C ~/$work/package-$arch ." </dev/null | tar -xf - -C "$pkg_dir"
+  cask="$pkg_dir/installers/macos/macos/15/$arch/cask/wasm-direct-installer-macos-$arch.rb"
+  pkg="$pkg_dir/installers/macos/macos/15/$arch/pkg/data-pond.pkg"
+  expected=$(awk -F '"' '/^[ ]+sha256 /{print $2;exit}' "$cask")
+  printf '%s  %s\n' "$expected" "$pkg" | sha256sum -c
+  jq -e 'any(.[]; .kind=="wasm-direct-controller-bundle" and (.controllerSha256|length)==64)' "$pkg_dir/macos-drivers-$arch.json" >/dev/null
+  rm -rf -- "$lane/packages/macos-$arch"
+  mv "$pkg_dir" "$lane/packages/macos-$arch"
+done

@@ -1,0 +1,41 @@
+#!/bin/bash
+set -eu
+d=$(cd "$(dirname "$0")" && pwd)
+source "$d/guest-functions"
+device=$1
+case "$device" in
+    ubuntu) platform=linux; arch=x86_64;;
+    ubuntu-arm64) platform=linux; arch=aarch64;;
+    macos) platform=macos; arch=x86_64;;
+    windows|desktop-h-preview) platform=windows; arch=x86_64;;
+    windows-arm64) platform=windows; arch=aarch64;;
+esac
+line() { awk -F '\t' -v p="$platform" -v a="$arch" -v f="$1" '$1==p && $2==a && $3==f{print $4,$5}' "$d/artifact-plan.tsv"; }
+read -r binsha binurl < <(line binary)
+if [[ $platform != windows ]]; then
+    if [[ $platform = macos ]]; then checker='shasum -a 256'; else checker=sha256sum; fi
+    guest "$device" "set -eu; umask 077; mkdir -p /tmp/conductor-633-gate; curl -fSs --retry 2 -m 60 -H 'X-Data-Pond-Staging: rebuild' '$binurl' -o /tmp/conductor-633-gate/candidate.next; printf '%s  %s\\n' '$binsha' /tmp/conductor-633-gate/candidate.next | $checker -c; chmod 755 /tmp/conductor-633-gate/candidate.next; mv /tmp/conductor-633-gate/candidate.next /tmp/conductor-633-gate/candidate"
+    cat "$d/switch-$platform" | (
+        printf -v command '%q' 'umask 077; cat > /tmp/conductor-633-gate/switch'
+        ssh -o BatchMode=yes "$builder" "sh $vm $device $command"
+    )
+else
+    read -r msixsha msixurl < <(line msix)
+    ps_guest "$device" '
+$ProgressPreference="SilentlyContinue"; $ErrorActionPreference="Stop"
+$old=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-631-gate"
+$dir=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-633-gate"
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+Copy-Item (Join-Path $old "rollback.msix") (Join-Path $dir "rollback.msix") -Force
+$trial=Join-Path $dir "trial.msix"
+& curl.exe -fSs --retry 2 -m 140 -H "X-Data-Pond-Staging: rebuild" "'"$msixurl"'" -o $trial
+if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $trial).Hash -ne "'"$msixsha"'") { throw "Staging MSIX SHA-256 mismatch or transfer failure" }
+$script=Get-Content -LiteralPath (Join-Path $old "switch.ps1") -Raw
+$script=$script.Replace("Conductor631Switch","Conductor633Switch")
+$script=$script.Replace("2026.11.631.0","2026.11.633.0")
+$script=$script -replace "(?i)(?<=-ne [\x27])[a-f0-9]{64}(?=[\x27]\) \{ throw [\x27]631 MSIX digest)", "'"$msixsha"'"
+$script=$script -replace "(?i)(?<=\{[\x27])[a-f0-9]{64}(?=[\x27]\} else)", "'"$binsha"'"
+if (!$script.Contains("'"$msixsha"'") -or !$script.Contains("'"$binsha"'")) { throw "Switch checksum substitution failed" }
+Set-Content -LiteralPath (Join-Path $dir "switch.ps1") -Value $script -Encoding UTF8
+"verified msix='"$msixsha"' exe='"$binsha"'"'
+fi

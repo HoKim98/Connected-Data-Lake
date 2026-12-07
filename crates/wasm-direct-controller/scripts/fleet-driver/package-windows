@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+root=/mnt/build/connected-data-lake/target/conductor
+lane=$1; shift
+old="$root/out574-windows"
+export PATH="$old/tools:$PATH" WASM_DIRECT_MSIX_IDENTITY=HoKim.DataPond.Local WASM_DIRECT_RELEASE_ORIGIN=https://get.mobilex.kr
+version=2026.11.633.0
+for arch in "$@"; do
+    base="$lane/packages/windows-$arch"
+    app="$lane/binaries/$arch-pc-windows-msvc.exe"
+    test -s "$app"
+    case "$arch" in
+        x86_64) cache=rebuild; runtime="$root/../controller-windows-publication/gstreamer-runtime"; crt="$root/../controller-windows-publication/crt" ;;
+        aarch64) cache=rebuild-windows; runtime="$root/../controller-windows-publication/gstreamer-runtime-arm64"; crt="$old/crt-arm64" ;;
+    esac
+    installer="$base/installers/windows/windows/11/$arch/exe"
+    mkdir -p "$base/input" "$base/downloads" "$installer"
+    bootstrap="$lane/binaries/installer-$arch-pc-windows-msvc.exe"
+    sha=$(sha256sum "$app" | cut -d ' ' -f 1)
+    binary="wasm-direct-controller-windows-$arch-$sha.exe"
+    install -m 644 "$app" "$base/input/$binary"
+    cp "$old/source-$arch"/winfsp-*.msi "$base/input/"
+    jq -cn --slurpfile prior "$old/source-$arch/manifest.json" --arg arch "$arch" --arg version "$version" --arg binary "$binary" --arg sha "$sha" '{kind:"wasm-direct-controller",platform:"windows",arch:$arch,format:"binary",version:$version,url:("https://get.mobilex.kr/downloads/"+$binary),sha256:$sha}, ($prior[0][] | select(.kind=="winfsp"))' > "$base/input/rows.jsonl"
+    { printf '[\n'; sed '$!s/$/,/' "$base/input/rows.jsonl"; printf ']\n'; } > "$base/input/manifest.json"
+    rc=0
+    sh "$lane/source/hack/controller/package-windows.sh" --source "$base/input" --staging "$base/stage" --output "$base/downloads/wasm-direct-installer-windows-11-$arch.msix" --makeappx "$old/tools/makeappx.exe" --runtime "$runtime" --crt "$crt" --tap "$old/tap-$arch" --version "$version" --arch "$arch" --bootstrap "$bootstrap" --env-file /home/h/Library/Connected-Data-Lake/.env > "$lane/packages/windows-$arch.log" 2>&1 || rc=$?
+    printf 'Windows %s=%s\n' "$arch" "$rc"
+    test "$rc" -eq 0 || exit "$rc"
+    ln "$base/input/$binary" "$base/downloads/$binary"
+    for extension in exe winget; do mv "$base/downloads/wasm-direct-installer-windows-11-$arch.$extension" "$installer/"; done
+    ln "$installer/wasm-direct-installer-windows-11-$arch.exe" "$base/downloads/"
+    mv "$base/downloads/winget.json" "$installer/"
+    unlink "$base/downloads/installers.tsv"
+    jq '[.[] | select(.kind!="winfsp")]' "$base/input/manifest.json" > "$base/release.json"
+done
