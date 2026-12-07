@@ -332,6 +332,8 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
                 record(2, &[1, 1, 1]);
                 record(2, &[1, 1, 0]);
                 deadline = time + 750_000_000;
+            } else if decode {
+                deadline = time + 45_000_000_000;
             } else {
                 // Time ten seconds of video after the encoder starts.
                 deadline = time + SAMPLE_NS;

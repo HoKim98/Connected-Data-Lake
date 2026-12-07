@@ -358,19 +358,18 @@ POWERSHELL
 
 gate_failed=0
 measure_x11_input() {
-  local source=$1 target=$2 path=$3 decoder pid video_in pixels_out stats count median
+  local source=$1 target=$2 path=$3 decoder pid stats count median
+  local video_in=$scratch/input.h264 pixels_out=$scratch/input.gray
   if decoder=$(command -v ffmpeg); then
-    coproc RD_DECODER {
-      exec "$decoder" -nostdin -hide_banner -loglevel error -fflags nobuffer \
-        -probesize 32 -analyzeduration 0 -f h264 -flags low_delay -threads 1 \
-        -i pipe:0 -vf 'crop=608:2:1192:56,format=gray' -an -threads 1 \
-        -c:v rawvideo -flush_packets 1 -f rawvideo pipe:1
-    } 2>"$scratch/input-decoder.log"
-    pid=$RD_DECODER_PID
-    exec {video_in}>&"${RD_DECODER[1]}" {pixels_out}<&"${RD_DECODER[0]}"
-    stats=$(probe "$source" "$path?fps=60" --input 5>&"$video_in" 6<&"$pixels_out") || stats=
-    exec {video_in}>&- {pixels_out}<&-
-    kill "$pid" 2>/dev/null || :
+    mkfifo "$video_in" "$pixels_out"
+    "$decoder" -nostdin -hide_banner -loglevel error -fflags nobuffer \
+      -probesize 32 -analyzeduration 0 -f h264 -flags low_delay -threads 1 \
+      -i pipe:0 -vf 'crop=608:2:1192:56,format=gray' -an -threads 1 \
+      -c:v rawvideo -flush_packets 1 -f rawvideo pipe:1 \
+      <"$video_in" >"$pixels_out" 2>"$scratch/input-decoder.log" &
+    pid=$!
+    stats=$(probe "$source" "$path?fps=60" --input 5>"$video_in" 6<"$pixels_out") || stats=
+    kill -KILL "$pid" 2>/dev/null || :
     wait "$pid" 2>/dev/null || :
   else
     stats=
