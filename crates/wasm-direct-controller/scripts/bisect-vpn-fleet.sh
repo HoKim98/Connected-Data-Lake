@@ -6,7 +6,7 @@ measure() {
   local file name http seconds body peers sum=0 count=0 failed=0
   local -a results
   sleep 180
-  bash "$dir/probe" "$dir" "$version" "$phase" >"$dir/probe.tsv"
+  bash "$dir/probe-local-vpn" "$dir" "$version" "$phase"
   results=("$dir/$version-$phase-"*.vpn.result)
   [[ ${#results[@]} == 6 && -f ${results[0]} ]]
   for file in "${results[@]}"; do

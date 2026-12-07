@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+d=$1
+version=$2
+round=$3
+source "$d/guest-functions"
+
+probe() {
+  local node=$1 name=$2 response prefix="$d/$version-$round-$2"
+  local format='\n%{http_code}\t%{time_total}\n'
+  local url=http://127.0.0.1:17832/v1/vpn/state
+  case "$node" in
+    windows|windows-arm64|desktop-h-preview)
+      response=$(ps_guest "$node" "& curl.exe -sS --max-time 12 -w '$format' '$url'; exit \$LASTEXITCODE" |
+        tr -d '\r') || response=
+      ;;
+    *)
+      response=$(guest "$node" "curl -sS --max-time 12 -w '$format' '$url'") || response=
+      ;;
+  esac
+  if [[ -n $response ]]; then
+    printf '%s\n' "$response" | sed '$d' >"$prefix.vpn.json"
+    printf '%s\n' "${response##*$'\n'}" >"$prefix.vpn.result"
+  else
+    printf '000\t-\n' >"$prefix.vpn.result"
+  fi
+}
+
+while read -r node name; do
+  probe "$node" "$name" &
+done <<'DEVICES'
+ubuntu ubuntu-x64
+ubuntu-arm64 ubuntu-arm64
+macos macos
+windows windows-x64
+windows-arm64 windows-arm64
+desktop-h-preview desktop-h-preview
+DEVICES
+wait

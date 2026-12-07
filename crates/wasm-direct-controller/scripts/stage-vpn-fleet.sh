@@ -14,7 +14,7 @@ export VPN_GATE_OUTPUT="$out"
 
 # The prepared driver forms a matched switch and rollback for each of the
 # six test devices. Its Windows rollback still uses the known 621 package.
-for script in guest-functions stage-matched stage-release restore-stage switch-fleet switch-linux switch-macos check-windows-package windows-535 cleanup-fleet probe; do
+for script in guest-functions stage-matched stage-release restore-stage switch-fleet switch-linux switch-macos check-windows-package windows-535 cleanup-fleet probe probe-local-vpn; do
   sed -e "s/633/$candidate/g"     -e 's@^d=/tmp/conductor-[^[:space:]]*$@d=${VPN_GATE_OUTPUT:?}@'     "$seed/$script" >"$out/$script"
 done
 sed -i '/^code=$(curl /,/^ssh .* | cmp /c\
