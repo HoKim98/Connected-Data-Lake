@@ -46,6 +46,19 @@ guest() {
     esac
 }
 
+read_state() {
+    while IFS="$tab" read -r id name platform; do
+        (
+            if ! curl -fsS --max-time 15 -H @"$work/auth" "$relay/$id/v1/vpn/state" -o "$work/state-$id" ||
+                ! jq -e 'type=="object" and (.peers | type=="array")' "$work/state-$id" >/dev/null; then
+                printf '{}\n' >"$work/state-$id"
+                printf 'VPN state unavailable\t%s\n' "$id" >"$work/warn-state-$1-$id"
+            fi
+        ) &
+    done <"$work/devices"
+    wait
+}
+
 discover() {
     # Probe /v1/info on each transport before trusting it as a measurement source.
     for transport in $transports; do
@@ -83,36 +96,54 @@ discover() {
         curl -fsS --max-time 18 -H @"$work/auth" "$relay/$seed/v1/workspace" -o "$work/workspace-$seed" &
     done <"$work/seeds"
     wait
-    full=
+    inventory_source=
+    best=0
     for snapshot in "$work"/workspace-*; do
-        if jq -e '.controllers | type=="object" and length==7' "$snapshot" >/dev/null 2>&1; then
-            full=$snapshot
-            break
+        size=$(jq -er '.controllers | select(type=="object") | length' "$snapshot" 2>/dev/null) || continue
+        if [ "$size" -gt "$best" ]; then
+            inventory_source=$snapshot
+            best=$size
         fi
     done
-    [ -n "$full" ] || return 1
+    [ "$best" -gt 0 ] && [ "$best" -le 7 ] || return 1
+
+    # Keep offline devices from the last complete API roster. An unexpected
+    # live identity invalidates the fallback and requires a fresh complete roster.
+    if [ "$best" -lt 7 ]; then
+        if get "$matrix" "$work/previous"; then
+            jq -Rn '
+                [inputs | split("\t") | select(length==18 and .[12]!="id_a") |
+                    ({key:.[12],value:{info:{name:.[3],platform:.[14]}}},
+                     {key:.[13],value:{info:{name:.[4],platform:.[15]}}})] |
+                {controllers:from_entries}
+            ' <"$work/previous" >"$work/cached" || return 1
+        elif [ -n "${VPN_BOOTSTRAP_WORKSPACE:-}" ]; then
+            jq -e '{controllers:(.controllers | map_values({info}))}' "$VPN_BOOTSTRAP_WORKSPACE" >"$work/cached" || return 1
+        else
+            return 1
+        fi
+        jq -e --slurpfile current "$inventory_source" '
+            .controllers as $old | $current[0].controllers as $live |
+            select(($old | length)==7 and (($live|keys)-($old|keys)|length)==0) |
+            {controllers:($old + $live)}
+        ' "$work/cached" >"$work/combined" || return 1
+    else
+        cp "$inventory_source" "$work/combined" || return 1
+    fi
 
     # The controller VPN assigns offline peers an address from their controller ID.
     # Use the current /vpn/state address whenever the controller returns one.
-    jq -er '
+    jq -er --slurpfile current "$inventory_source" '
       .controllers | to_entries[] |
       select(.key | test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) |
-      [.key, (.value.info.name | gsub("[[:cntrl:]]"; " ")), .value.info.platform] | @tsv
-    ' "$full" >"$work/devices" || return 1
+      [.key, (.value.info.name | gsub("[[:cntrl:]]"; " ")), .value.info.platform,
+       (if $current[0].controllers[.key] then "live" else "cached" end)] | @tsv
+    ' "$work/combined" >"$work/devices" || return 1
     [ "$(wc -l <"$work/devices")" -eq 7 ] || return 1
-    while IFS="$tab" read -r id name platform; do
-        (
-            if ! curl -fsS --max-time 15 -H @"$work/auth" "$relay/$id/v1/vpn/state" -o "$work/state-$id"; then
-                printf '{}\n' >"$work/state-$id"
-                printf '%s\t%s\n' 'VPN state unavailable' "$id" >"$work/warn-state-$id"
-            fi
-        ) &
-    done <"$work/devices"
-    wait
-    rm -f "$work/auth"
+    read_state before
 
     : >"$work/inventory"
-    while IFS="$tab" read -r id name platform; do
+    while IFS="$tab" read -r id name platform membership; do
         ip=$(jq -r '.address // empty | select(type=="string" and test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$"))' "$work/state-$id") || return 1
         if [ -z "$ip" ]; then
             suffix=${id##*-}
@@ -120,8 +151,9 @@ discover() {
             ip=100.$((64 + (host >> 16))).$(((host >> 8) & 255)).$((host & 255))
         fi
         transport=$(awk -F '\t' -v id="$id" '$1==id {print $2; exit}' "$work/sources")
-        printf '%s\t%s\t%s\t%s\t%s\n' "$id" "${name:-$id}" "$platform" "$ip" "${transport:--}" >>"$work/inventory"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "${name:-$id}" "$platform" "$ip" "${transport:--}" "$membership" >>"$work/inventory"
     done <"$work/devices"
+    awk -F '\t' 'seen[$4]++ {exit 1}' "$work/inventory"
 }
 
 probe() {
@@ -143,16 +175,16 @@ probe() {
 
 path_kind() {
     jq -r --arg ip "$2" 'first(.peers[]? | select(.address==$ip and .connected==true) |
-        .path | select(.=="l3_direct" or .=="vpn_direct" or .=="relay")) // "NA"' "$work/state-$1"
+        .path | select(.=="l3_direct" or .=="vpn_direct" or .=="via")) // "NA"' "$work/state-$1"
 }
 
 measure_pair() {
     line_a=$(sed -n "${1}p" "$work/inventory")
     line_b=$(sed -n "${2}p" "$work/inventory")
-    IFS="$tab" read -r id_a name_a os_a ip_a transport_a <<DATA
+    IFS="$tab" read -r id_a name_a os_a ip_a transport_a membership <<DATA
 $line_a
 DATA
-    IFS="$tab" read -r id_b name_b os_b ip_b transport_b <<DATA
+    IFS="$tab" read -r id_b name_b os_b ip_b transport_b membership <<DATA
 $line_b
 DATA
     source=$id_a
@@ -235,22 +267,26 @@ cycle() {
         done
     done
     wait
+    stage=peer-state
+    read_state after
+    rm -f "$work/auth"
     stamp=$(now)
-    printf 'time_kst\ta\tb\tdevice_a\tdevice_b\tip_a\tip_b\tsource_id\ticmp_sent\ticmp_replies\tpath_a_to_b\tpath_b_to_a\n' >"$work/matrix"
+    printf 'time_kst\ta\tb\tdevice_a\tdevice_b\tip_a\tip_b\tsource_id\ticmp_sent\ticmp_replies\tpath_a_to_b\tpath_b_to_a\tid_a\tid_b\tplatform_a\tplatform_b\tinventory_a\tinventory_b\n' >"$work/matrix"
     for ping in "$work"/ping-*; do
         IFS="$tab" read -r a b source replies <"$ping" || return 1
-        IFS="$tab" read -r id_a name_a os_a ip_a ignored <<DATA
+        IFS="$tab" read -r id_a name_a os_a ip_a ignored roster_a <<DATA
 $(sed -n "${a}p" "$work/inventory")
 DATA
-        IFS="$tab" read -r id_b name_b os_b ip_b ignored <<DATA
+        IFS="$tab" read -r id_b name_b os_b ip_b ignored roster_b <<DATA
 $(sed -n "${b}p" "$work/inventory")
 DATA
         path_a=$(path_kind "$id_a" "$ip_b") || return 1
         path_b=$(path_kind "$id_b" "$ip_a") || return 1
         sent=NA
         if [ "$replies" != NA ]; then sent=3; fi
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "$stamp" "$a" "$b" "$name_a" "$name_b" "$ip_a" "$ip_b" "$source" "$sent" "$replies" "$path_a" "$path_b" >>"$work/matrix"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$stamp" "$a" "$b" "$name_a" "$name_b" "$ip_a" "$ip_b" "$source" "$sent" "$replies" "$path_a" "$path_b" \
+            "$id_a" "$id_b" "$os_a" "$os_b" "$roster_a" "$roster_b" >>"$work/matrix"
     done
     counts=$(awk -F '\t' 'NR>1 {n++; measured+=($9==3); reply+=($9==3 && $10+0>0); route+=($11!="NA" || $12!="NA")}
         END {if (n!=21 || measured==0) exit 1; print reply,route,measured}' "$work/matrix") || return 1
@@ -378,7 +414,10 @@ while :; do
     fi
     delay=$((start + 600 - $(date +%s)))
     if [ "$delay" -gt 0 ]; then
-        sleep "$delay" &
-        wait "$!"
+        sleep "$delay" 9>&- &
+        timer=$!
+        trap 'kill "$timer" 2>/dev/null || :; exit 143' TERM
+        wait "$timer"
+        trap 'exit 143' TERM
     fi
 done
