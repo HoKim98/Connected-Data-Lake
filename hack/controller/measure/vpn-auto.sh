@@ -269,6 +269,7 @@ update_graph() {
 }
 
 update_visuals() {
+    # Keep one immutable history row for every successful measurement cycle.
     stamp=$1
     response=$2
     get "api/v2/$visuals" "$work/visuals-old" || return 1
