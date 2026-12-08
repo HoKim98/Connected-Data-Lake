@@ -17,16 +17,6 @@ export VPN_GATE_OUTPUT="$out"
 for script in guest-functions stage-matched stage-release restore-stage switch-fleet switch-linux switch-macos check-windows-package windows-535 cleanup-fleet probe probe-local-vpn; do
   sed -e "s/633/$candidate/g"     -e 's@^d=/tmp/conductor-[^[:space:]]*$@d=${VPN_GATE_OUTPUT:?}@'     "$seed/$script" >"$out/$script"
 done
-sed -i '/^code=$(curl /,/^ssh .* | cmp /c\
-expected="$d/manifest.origin.json"\n\
-ssh -o BatchMode=yes "$host" "cat '\''$lane/store/downloads/manifest.json'\''" >"$expected"\n\
-for attempt in $(seq 1 12); do\n\
-  if curl -fsS --max-time 12 -H "X-Data-Pond-Staging: rebuild" -H "Cache-Control: no-cache" -o "$d/manifest.CANDIDATE.json" "$url" \&\& cmp -s "$expected" "$d/manifest.CANDIDATE.json"; then break; fi\n\
-  sleep 5\n\
-done\n\
-cmp "$expected" "$d/manifest.CANDIDATE.json"
-' "$out/stage-release"
-sed -i "s/CANDIDATE/$candidate/g" "$out/stage-release"
 cp -- "$seed/public-621.json" "$out/public-621.json"
 printf '%s\n' "$work" >"$out/remote-path"
 devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)

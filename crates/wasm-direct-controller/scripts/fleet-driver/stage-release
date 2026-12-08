@@ -5,8 +5,16 @@ lane=$(cat "$d/remote-path")
 host=datax-u2-1-b
 repo=harbor.mobilex.kr/library/wasm-direct-console-staging-downloads
 deployment=wasm-direct-console-staging-releases
-old=$(kubectl -n vine get deploy "$deployment" -o json | jq -er '.spec.template.spec.volumes[]|select(.name=="public")|.image.reference')
+url=https://get.mobilex.kr/downloads/manifest.json
+deployment_json=$(kubectl -n vine get deploy "$deployment" -o json)
+old=$(jq -er '.spec.template.spec.volumes[]|select(.name=="public")|.image.reference' <<<"$deployment_json")
+index=$(jq -er '.spec.template.spec.volumes|map(.name)|index("public")' <<<"$deployment_json")
+volume_path="/spec/template/spec/volumes/$index/image/reference"
 printf '%s\n' "$old" >"$d/staging-before"
+curl -fsS --max-time 15 -H 'X-Data-Pond-Staging: rebuild' -H 'Cache-Control: no-cache' \
+  "$url" >"$d/staging-before.json"
+ssh -o BatchMode=yes "$host" "cat '$lane/store/downloads/manifest.json'" >"$d/manifest.origin.json"
+jq -e 'length==12 and all(.[];.version=="2026.11.633.0")' "$d/manifest.origin.json" >/dev/null
 ssh -o BatchMode=yes "$host" sh -s -- "$lane" "$repo:633" <<'REMOTE'
 set -eu
 lane=$1
@@ -18,12 +26,21 @@ buildah push --digestfile "$lane/image.digest" "$image" "docker://$image" >"$lan
 REMOTE
 digest=$(ssh -o BatchMode=yes "$host" "cat '$lane/image.digest'")
 [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]]
-jq -cn --arg old "$old" --arg new "$repo@$digest" '[{"op":"test","path":"/spec/template/spec/volumes/1/image/reference","value":$old},{"op":"replace","path":"/spec/template/spec/volumes/1/image/reference","value":$new}]' >"$d/staging.patch.json"
+jq -cn --arg old "$old" --arg new "$repo@$digest" --arg path "$volume_path" \
+  '[{"op":"test","path":$path,"value":$old},{"op":"replace","path":$path,"value":$new}]' >"$d/staging.patch.json"
 kubectl -n vine patch deployment "$deployment" --type=json --patch-file "$d/staging.patch.json"
 kubectl -n vine rollout status deployment/"$deployment" --timeout=180s
-url=https://get.mobilex.kr/downloads/manifest.json
-code=$(curl -fsS --max-time 30 -H 'X-Data-Pond-Staging: rebuild' -o "$d/manifest.633.json" -w '%{http_code}' "$url")
-[[ $code == 200 ]]
-ssh -o BatchMode=yes "$host" "cat '$lane/store/downloads/manifest.json'" | cmp - "$d/manifest.633.json"
-jq -e 'length==12 and all(.[];.version=="2026.11.633.0")' "$d/manifest.633.json" >/dev/null
+for attempt in $(seq 1 12); do
+  if curl -fsS --max-time 15 -H 'X-Data-Pond-Staging: rebuild' -H 'Cache-Control: no-cache' \
+      -o "$d/manifest.633.next" "$url" && cmp -s "$d/manifest.origin.json" "$d/manifest.633.next"; then
+    mv "$d/manifest.633.next" "$d/manifest.633.json"
+    break
+  fi
+  sleep 5
+done
+if [[ ! -s $d/manifest.633.json ]]; then
+  printf 'Staging manifest differs from the build manifest\n' >&2
+  sha256sum "$d/manifest.origin.json" "$d/manifest.633.next" >&2
+  exit 1
+fi
 jq -r '.[]|select(.format=="msix" or (.kind=="wasm-direct-controller" and .format=="binary"))|[.platform,.arch,.format,.sha256,.url]|@tsv' "$d/manifest.633.json" >"$d/artifact-plan.tsv"

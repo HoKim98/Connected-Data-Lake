@@ -88,8 +88,6 @@ step=stage
 for script in guest-functions stage-matched stage-release restore-stage switch-fleet switch-linux switch-macos check-windows-package windows-535 cleanup-fleet probe probe-local-vpn; do
   sed "s/633/$candidate/g" "$seed/$script" >"$out/$script"
 done
-# Use the actual preflight staging reference during restoration.
-sed -i '/^baseline=/c\baseline=$(cat "$d/staging-before")' "$out/restore-stage"
 # Prevent release update checks from replacing measured trial executables.
 sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
 cp "$seed/public-621.json" "$out/"

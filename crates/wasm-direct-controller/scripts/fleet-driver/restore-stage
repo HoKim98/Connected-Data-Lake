@@ -3,15 +3,17 @@ set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
 deploy=wasm-direct-console-staging-releases
 candidate=$(jq -er '.[1].value' "$d/staging.patch.json")
-baseline=$(kubectl -n vine get deploy wasm-direct-console-releases -o json | jq -er '.spec.template.spec.volumes[]|select(.name=="releases")|.image.reference')
+baseline=$(cat "$d/staging-before")
+volume_path=$(jq -er '.[0].path' "$d/staging.patch.json")
 current=$(kubectl -n vine get deploy "$deploy" -o json | jq -er '.spec.template.spec.volumes[]|select(.name=="public")|.image.reference')
 if [[ $current == "$candidate" ]]; then
- patch=$(jq -cn --arg old "$candidate" --arg new "$baseline" '[{"op":"test","path":"/spec/template/spec/volumes/1/image/reference","value":$old},{"op":"replace","path":"/spec/template/spec/volumes/1/image/reference","value":$new}]')
+ patch=$(jq -cn --arg old "$candidate" --arg new "$baseline" --arg path "$volume_path" \
+   '[{"op":"test","path":$path,"value":$old},{"op":"replace","path":$path,"value":$new}]')
  kubectl -n vine patch deploy "$deploy" --type=json -p "$patch"
 fi
 kubectl -n vine rollout status deploy/"$deploy" --timeout=180s
 for attempt in $(seq 1 12); do
- if curl -fsS --max-time 15 -H "X-Data-Pond-Staging: rebuild" -H "Cache-Control: no-cache" https://get.mobilex.kr/downloads/manifest.json | cmp -s - "$d/public-621.json"; then exit 0; fi
+ if curl -fsS --max-time 15 -H "X-Data-Pond-Staging: rebuild" -H "Cache-Control: no-cache" https://get.mobilex.kr/downloads/manifest.json | cmp -s - "$d/staging-before.json"; then exit 0; fi
  sleep 5
 done
 exit 1
