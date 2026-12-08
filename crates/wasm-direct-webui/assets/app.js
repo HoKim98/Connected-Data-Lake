@@ -1,11 +1,11 @@
 import { AccountWorkspace } from "/assets/accounts.js";
-import { FilesystemSession, DirectoryCatalog, PreviewCatalog, FileTable, ResourceTable, DownloadStream } from "/assets/filesystem.js";
 import { DashboardStudio } from "/assets/dashboard.js";
-import { ModecWorkspace } from "/assets/modec.js";
 import * as presentation from "/assets/presentation.js";
 import { requestText, residentRequest } from "/assets/requests.js";
 import { controllerHeaders, discoverInstallers, discoverLocal, probeController, takeLocalRead } from "/assets/discovery.js";
-import { editor } from "/assets/editor.js";
+const editor = parent !== window && new URLSearchParams(location.search).get("vscode") === "1"
+  ? (await import("/assets/editor.js")).editor
+  : {active:false};
 const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
 const $ = (selector) => document.querySelector(selector);
 const text = (element,value) => {value=String(value ?? "");if(element.textContent!==value)element.textContent=value;};
@@ -113,6 +113,7 @@ let backendBase = "", relayMachine = "", backendRequests, linking;
 let relayAccount = "", installRedirected = false;
 let localTelemetry, samplingLocal, telemetryQuery, telemetryError, workspaceError, nativeReply;
 let starting, startupTimer, controllerRetry, loadingDashboards, startupFailed=false, startupLogin=false;
+let watchingLoopback=false;
 let rendering;
 let installationPlatform, installationPackages=[], installationCatalog, installationMarkup="";
 const projections=new Map();
@@ -171,9 +172,8 @@ function routeState() {
   selected=["resources","topology","controllers"].includes(view)?parts[1] || "":"";
   dashboardId=view==="dashboards"?parts[1] || "":"";
   desktopRoute=view==="desktop"?params.get("device") || "":"";
-  modec.channel=view==="channels"?parts[1] || "":"";
-  // 교시: "컨트롤러 선택 따위의 형편없고 이해할 수 없는 오만한 사용자 경험을 삭제하라."
-  modec.scope=view==="responses"?parts[1] || localId || records().find(row=>online(row.info.id))?.info.id || "":"";
+  modecTarget=parts[1] || "";
+  syncModecRoute();
   search = params.get("search") || "";
   groupBy=["category","group","machine"].includes(params.get("group"))?params.get("group"):profile.groupBy || "category";
   fileRoute=undefined;fileRouteError=invalid?"Check the filesystem address.":"";
@@ -198,10 +198,10 @@ async function restoreRoute({telemetry,initialLocal=false}={}) {
   const sequence=++routeRequest,previous=view;
   closeFileMenu();
   fileDrag=undefined;clearFileDrop();
-  ++directoryRequest;++modec.turn;++modec.drawerTurn;closeDrawer();routeState();
+  ++directoryRequest;if(modec){++modec.turn;++modec.drawerTurn;}closeDrawer();routeState();
   const leftDesktop=previous==="desktop" && view!=="desktop";
   fileLocation=fileRoute?(catalogLocations(fileRoute.controller).find(location=>location.id===fileRoute.id) || fileRoot(fileRoute.controller,{id:fileRoute.id,name:"Filesystems"})):undefined;
-  fileDirectory=directoryCatalog.peek(fileLocation,fileRoute?.path || "",fileSort) || {path:fileRoute?.path || "",entries:[]};fileLoading=!!fileRoute;fileError=false;fileDirectoryLocation=fileLocation;
+  fileDirectory=directoryCatalog?.peek(fileLocation,fileRoute?.path || "",fileSort) || {path:fileRoute?.path || "",entries:[]};fileLoading=!!fileRoute;fileError=false;fileDirectoryLocation=fileLocation;
   if(leftDesktop) {
     stopDesktop();desktopTarget="";
   }
@@ -212,16 +212,24 @@ async function restoreRoute({telemetry,initialLocal=false}={}) {
   if(!initialLocal && user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view)) {
     await loadingDashboards;if(sequence!==routeRequest)return;
   }
+  if(needsFilesystem() && !filesystem) {
+    try {await loadFilesystem();}catch(error){if(sequence===routeRequest)notice(error.message,true);return;}
+    if(sequence!==routeRequest)return;
+    if(fileLocation)fileDirectory=directoryCatalog.peek(fileLocation,fileRoute?.path || "",fileSort) || fileDirectory;
+  }
   render(initialLocal);
   if(!user)return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  if(view==="files" && subsystem("filesystem"))DownloadStream.prepare().catch(error=>console.warn("Download connection",error));
+  if(view==="files" && subsystem("filesystem"))filesystem.DownloadStream.prepare().catch(error=>console.warn("Download connection",error));
   // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
   if(!telemetry && ["overview","dashboards","controllers","desktop"].includes(view))refreshLocalTelemetry();
   let redraw=false;
   try {
     if(leftDesktop)loadWorkspace().then(()=>{if(sequence===routeRequest)render();}).catch(error=>notice(error.message,true));
-    const source=view==="files"?fileRoute?.controller:view==="responses"?modec.scope:view==="channels"?modec.split(modec.channel)[0]:"";
+    if(isModecView() && subsystem("modec")) {
+      await loadModec();if(sequence!==routeRequest)return;
+    }
+    const source=view==="files"?fileRoute?.controller:view==="responses"?modec?.scope:view==="channels"?modec?.split(modec.channel)[0]:"";
     // Only a route to an unavailable device depends on local enrollment.
     // Other devices and server pages can open while the browser probes this PC.
     if(source && !online(source) && enrolling) {
@@ -307,7 +315,7 @@ let fileCollator,fileDate;
 let fileCatalogItems=[],fileRows=[],fileMarkup="",fileMarkupLocation="";
 // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
 let fileRootSort={key:"name",direction:1},fileRootSelection;
-const fileCatalog=new FileTable({
+const createFileCatalog=FileTable=>new FileTable({
   key:location=>`${location.controller}/${location.id}`,
   height:()=>88,enabled:()=>true,
   decorate:(row,location)=>{
@@ -328,7 +336,7 @@ const fileOnline = location => !!location && (online(location.controller) || !!f
 const fileWritable = () => nativeController() && fileOnline(fileLocation) && !fileLocation.readOnly;
 // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 const fileControlAttributes = location => `data-file-controller="${escape(location.controller)}"${!nativeController() || !fileOnline(location)?" disabled":""}`;
-const fileTable=new FileTable({
+const createFileTable=FileTable=>new FileTable({
   key:entry=>filePath(entry),height:()=>64,enabled:()=>true,
   retained:()=>fileDrag?.location===fileLocation?fileDrag?.path:undefined,
   decorate:(row,entry)=>{
@@ -354,13 +362,50 @@ const fileKind = entry => {
   return {emoji:"📄",label:extension?`${extension.toUpperCase()} file`:"File"};
 };
 const fileLocations=new Map(), fileRequests=new Map(), fileSessions=new Map(), fileErrors=new Map(), fileDetailQueries=new Map();
-const directoryCatalog=new DirectoryCatalog((location,path,order)=>fileCommand("list",{path,offset:0,sort:order.key,descending:order.direction===-1},undefined,location));
-const previewCatalog=new PreviewCatalog(readFilePreview);
+let filesystem, filesystemLoading, fileCatalog, fileTable, directoryCatalog, previewCatalog, inventoryTable;
+function loadFilesystem() {
+  return filesystemLoading ??= import("/assets/filesystem.js").then(module=>{
+    fileCatalog=createFileCatalog(module.FileTable);
+    fileTable=createFileTable(module.FileTable);
+    inventoryTable=createInventoryTable(module.ResourceTable);
+    directoryCatalog=new module.DirectoryCatalog((location,path,order)=>fileCommand("list",{path,offset:0,sort:order.key,descending:order.direction===-1},undefined,location));
+    previewCatalog=new module.PreviewCatalog(readFilePreview);
+    return filesystem=module;
+  }).catch(error=>{filesystemLoading=undefined;throw error;});
+}
+const needsFilesystem=()=>view==="files" || view==="resources";
 const dashboards=new DashboardStudio({request,render,navigate,drawer:openDrawer,closeDrawer,notice,icon,escape});
-const modec=new ModecWorkspace({request,render,navigate,drawer:openDrawer,closeDrawer,notice,icon,escape,fileKind,bytes:value=>bytes(value),inspectAttachment,saveAttachment,
+const modecOptions={request,render,navigate,drawer:openDrawer,closeDrawer,notice,icon,escape,fileKind,bytes:value=>bytes(value),inspectAttachment,saveAttachment,
   control:(source,body)=>request("/v1/modec","POST",body,true,source),
   visible:()=>view==="channels",hosts:()=>[...new Set([...records().map(row=>row.info.id),...(controller&&localId?[localId]:[])])],
-  local:()=>localId,hostName:id=>controllerName(id),hostOnline:id=>controller&&online(id)});
+  local:()=>localId,hostName:id=>controllerName(id),hostOnline:id=>controller&&online(id)};
+const isModecView=()=>view==="channels" || view==="responses";
+let modec,loadingModec,modecTarget="";
+function syncModecRoute() {
+  if(!modec)return;
+  modec.channel=view==="channels"?modecTarget:"";
+  // 교시: "컨트롤러 선택 따위의 형편없고 이해할 수 없는 오만한 사용자 경험을 삭제하라."
+  modec.scope=view==="responses"?modecTarget || localId || records().find(row=>online(row.info.id))?.info.id || "":"";
+}
+function loadModec() {
+  if (!document.querySelector('link[href="/assets/fonts.css"]')) {
+    const fonts=document.createElement("link");
+    fonts.rel="stylesheet";
+    fonts.href="/assets/fonts.css";
+    document.head.append(fonts);
+  }
+  if(modec)return Promise.resolve(modec);
+  return loadingModec ??= import("/assets/modec.js").then(({ModecWorkspace})=>{
+    modec=new ModecWorkspace(modecOptions);
+    syncModecRoute();
+    return modec;
+  }).finally(()=>{loadingModec=undefined;});
+}
+function modecView() {
+  if(modec)return view==="channels"?modec.channelsView():modec.responseView();
+  if(!loadingModec)loadModec().then(()=>{if(isModecView())render();}).catch(error=>console.warn("Workspace module",error));
+  return heading(views[view]);
+}
 function activity(text,persist=true) {
   const element = $("#activity");
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
@@ -503,7 +548,7 @@ function graphData(compact=false) {
   if(rendering?.[key])return rendering[key];
   const unavailable=workspaceError?.origin===backendBase && workspaceError.id===localId && workspaceError.owner===accountOwner(tokens);
   const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id,true), color:unavailable?"amber":online(item.info.id)?"green":"red"}));
-  if (controller && local && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),snapshot:snapshot(localId,true),color:"green"});
+  if (nativeController() && localInfo && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),snapshot:snapshot(localId,true),color:"green"});
   const inventory=resources(true),base=null;
   const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot,item.color])];
   const structure=project(key,inputs,()=>presentation.topology(list,inventory,base,undefined,compact));
@@ -551,7 +596,7 @@ async function loadWorkspace(requested) {
   }).catch(error=>{
     if(origin!==backendBase || id!==localId || owner!==accountOwner(tokens))return loadWorkspace();
     workspaceError={origin,id,owner,message:error.message};
-    $("#controller-indicator").className="connection failed";
+    if(!nativeController())$("#controller-indicator").className="connection failed";
     throw error;
   }).finally(()=>{if(loadingWorkspace===loading)loadingWorkspace=undefined;});
   Object.assign(loading,{origin,id,owner});loadingWorkspace=loading;
@@ -633,7 +678,7 @@ function openDrawer(title, body) {
   $("#detail-title").textContent=title;$("#detail-body").innerHTML=body;
   $("#detail-panel").hidden=false;$("#detail-close").focus({preventScroll:true});
 }
-function closeDrawer() {drawerUpdate=undefined;++modec.drawerTurn;releaseFilePreview();fileInspector++;fileSelection=undefined;fileRootSelection=undefined;$("#detail-panel").hidden=true;fileCatalog.paint(true);drawerReturnFocus?.focus?.({preventScroll:true});}
+function closeDrawer() {drawerUpdate=undefined;if(modec)++modec.drawerTurn;releaseFilePreview();fileInspector++;fileSelection=undefined;fileRootSelection=undefined;$("#detail-panel").hidden=true;fileCatalog?.paint(true);drawerReturnFocus?.focus?.({preventScroll:true});}
 function notificationContent() {
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   const saved=new Set(notificationState.entries.map(entry=>entry.id)),entries=[...notificationOutbox.values()].reverse().filter(entry=>!saved.has(entry.id)).concat(notificationState.entries);
@@ -913,7 +958,7 @@ async function bridge(url,method,body) {
   if(!backendBase || !url.startsWith(backendBase+"/"))return;
   const path=url.slice(backendBase.length).split("?")[0];
   if(path==="/v1/status") {
-    const info=await bridgeRead("/v1/info");
+    const info=localInfo || await bridgeRead("/v1/info");
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A Linux
     // controller drops the files a viewer drags out of the page on its screen
     // (POST /v1/desktop/drop, release 500 on); elsewhere they leave as
@@ -945,13 +990,17 @@ async function bridge(url,method,body) {
   if(path==="/v1/workspace") {
     const origin=backendBase,source=localId,identity=localInfo;
     const bridgeVpn=vpnCache();
+    // A new local owner may be absent from the workspace. Start its sample
+    // beside the account and workspace reads, while also sharing it with startup.
+    const sample=starting && nativeController() && identity?.capabilities?.includes("telemetry")
+      ? queryLocalTelemetry().catch(()=>undefined) : undefined;
     const [document,user]=await Promise.all([bridgeRead("/v1/workspace"),bridgeRead("/v1/account").catch(()=>undefined)]);
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
     // workspace of the relay, so the page takes it from its own identity and
     // telemetry.
     if(source && identity && source===localId && origin===backendBase && !document.controllers?.[source]) {
-      const telemetry=await queryLocalTelemetry().catch(()=>undefined);
+      const telemetry=await (sample ?? queryLocalTelemetry().catch(()=>undefined));
       document.controllers={...document.controllers,[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}};
     }
     // The original reads lastSeen and sampledAt in seconds; today's API writes milliseconds.
@@ -982,7 +1031,6 @@ async function bridge(url,method,body) {
     // dashboard of this machine shows in place of the installation.
     const info=document.controllers?.[source]?.info;
     const local=info?devicePrincipal(source,info):undefined;
-    // The bridge rebuilds resources from live polls independently of the snapshot revision.
     return {document,user:user ?? bridgeSignedIn() ?? local,profile:{},liveResources:true};
   }
   // The controller keeps the notices from release 484 on; an earlier one
@@ -999,17 +1047,17 @@ async function bridge(url,method,body) {
     // stands as the original initial() makes it.
     bridgeBoards ??= fetch("/assets/dashboard-templates.json").then(response=>response.json())
       .then(templates=>({state:{revision:0,default:"overview",menu:[],pages:[{...templates[0],id:"overview"}]},templates}));
-    const boards=await bridgeBoards;
     // A read that reaches no controller (a fault of the connection or an
     // answer other than 404, the handover of an update among them) stands
     // apart from a controller that holds none, so the state the controller
     // keeps never takes the template of this page in place of its own (the
     // menu of DataPond-ARM read empty during the roll onto 539).
     let reached=true;
-    const kept=await bridgeFetch(url).then(response=>{
+    const keptRequest=bridgeFetch(url).then(response=>{
       if(!response.ok && response.status!==404)reached=false;
       return response.ok?response.json():undefined;
     },()=>{reached=false;return undefined;});
+    const [boards,kept]=await Promise.all([bridgeBoards,keptRequest]);
     if(!reached && method!=="GET")throw new Error("Saving the dashboards failed (the controller stands unreached).");
     if(Array.isArray(kept?.pages) && Array.isArray(kept?.menu) && kept.revision>=boards.state.revision)boards.state=kept;
     // An edit (PATCH) or a whole state (PUT) goes to the controller as the
@@ -1460,10 +1508,10 @@ async function callback() {
   remember(result);
 }
 
-async function logout() {releaseFilePreview();modec.clearFiles();
+async function logout() {releaseFilePreview();modec?.clearFiles();
   ++routeRequest;stopDesktop();desktopTarget="";
   projections.clear();workspaceInventory.clear();
-  directoryCatalog.clear();previewCatalog.clear();fileLocations.clear();fileDetailQueries.clear();desktopCapabilities.clear();desktopCapabilityQueries.clear();desktopCapabilityRevisions.clear();
+  directoryCatalog?.clear();previewCatalog?.clear();fileLocations.clear();fileDetailQueries.clear();desktopCapabilities.clear();desktopCapabilityQueries.clear();desktopCapabilityRevisions.clear();
   for (const session of fileSessions.values()) session.close();
   fileSessions.clear();
   if (controller) await request("/v1/logout", "POST", {}, true).catch(() => {});
@@ -1517,13 +1565,13 @@ async function detect(credentials) {
     if(installRedirected){installRedirected=false;if(!fileRoute&&!desktopRoute)writeRoute(routeURL("overview",""),true);routeState();}
     const indicator=$("#controller-indicator");
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-    if(previous!==localId)indicator.className="connection";
+    if(attempt.local)indicator.className="connection connected";
+    else if(previous!==localId)indicator.className="connection";
     indicator.lastElementChild.textContent=relayMachine?"Remote device":"This device";
     performance.measure(relayMachine?"relay-controller-selected":"local-controller-selected",{start:started,end:performance.now()});
     ready();
     if(attempt.local && config.accounts && (previous!==localId || replaced || document.body.hidden)) {
       user ??= bridgeSignedIn() ?? devicePrincipal(localId,localInfo);
-      indicator.className="connection connected";
       render(true);
     }
     // 교시: "릴레이 접근이 먼저 성공해 원격 컨트롤러에 접속했더라도 로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
@@ -1743,7 +1791,7 @@ function overview() {
     if(item.kind==="traffic")return gauge(item.title || "Traffic",metric.interfaces?`${((metric.received+metric.transmitted)*8/1e6).toFixed(1)} Mbps`:"—",metric.interfaces?`In ${bytes(metric.received)}/s, Out ${bytes(metric.transmitted)}/s`:"",metric.trafficPercent,"orange","network");
     if(item.kind==="resources")return `<div class="widget-resource-summary">${item.title?`<h2>${title("")}</h2>`:""}<div class="overview-categories">${counts.map(([symbol,label,count,action])=>`<button class="overview-category" data-action="${action}">${icon(symbol)}<span>${label}<strong>${escape(count)}</strong></span></button>`).join("")}</div></div>`;
     // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
-    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${vpnLegend(graphData(true))}</div></section>`;
+    if(item.kind==="topology")return `<section class="panel widget-network"><div class="panel-head"><h2>${title("Connection map")}</h2>${button("topology","View all","small")}</div><div class="network-preview"><svg data-dashboard-graph class="topology" role="group" tabindex="0" aria-label="Resource graph"></svg></div><div class="graph-legend"><span><i class="legend-line management"></i>Workspace management link</span>${vpnLegend(graphData())}</div></section>`;
     if(item.kind==="attention")return `<section class="panel"><div class="panel-head"><h2>${title("Attention")}</h2>${status(attention.some(item=>item.color==="red")?"red":attention.length?"amber":"green",`${attention.length}`)}</div><div class="attention-list">${attention.map(item=>`<button class="attention-item" data-action="${item.action}" data-id="${escape(item.id)}"><span class="status-dot ${item.color}"></span><span><strong>${escape(item.title)}</strong><small>${escape(item.text)}</small></span>${icon("chevron-right")}</button>`).join("") || `<div class="all-clear">${status("green")}<strong>Nothing needs attention</strong></div>`}</div></section>`;
     if(item.kind==="volumes")return `<section class="panel"><div class="panel-head"><h2>${title("Free storage")}</h2>${button("files","View all","small")}</div><div class="storage-summary">${disks.map(disk=>`<button class="storage-summary-row" data-action="device-details" data-id="${escape(disk.controller)}"><span>${escape(disk.host)} <small>${escape(presentation.volumeName(disk))}</small></span>${capacity(disk.totalBytes,disk.availableBytes)}</button>`).join("") || `<p class="widget-empty">No connected filesystems.</p>`}</div></section>`;
     if(item.kind==="desktops")return `<section class="panel"><div class="panel-head"><h2>${title("Remote desktop")}</h2>${button("desktop","View all","small")}</div><div class="widget-device-list">${hosts.map(device=>`<div class="widget-device-row"><button data-action="device-details" data-id="${escape(device.info.id)}">${status(online(device.info.id)?"green":"red")}<span><strong>${escape(controllerName(device.info.id))}</strong><small>${platformName(device.info.platform)}, ${Number(device.telemetry?.desktopSessions || 0)} sessions</small></span></button>${button("desktop-connect","Open screen","small",`data-id="${escape(device.info.id)}" ${controlAttributes(device.info.id)}`)}</div>`).join("") || `<p class="widget-empty">No connected devices.</p>`}</div></section>`;
@@ -1760,7 +1808,7 @@ function storageCapacity(resource,mount=allMounts().find(item=>item.resource===r
   return capacity(disk?.totalBytes ?? resource.details?.totalBytes,disk?.availableBytes ?? resource.details?.availableBytes);
 }
 let inventoryRows=[],inventoryColumns=4,inventoryMounts=[],inventoryAllMounts=[];
-const inventoryTable=new ResourceTable({
+const createInventoryTable=ResourceTable=>new ResourceTable({
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   patch:patchMarkup,
   key:item=>item.groupTitle!==undefined?`group:${item.groupTitle}`:item.id,
@@ -2357,11 +2405,12 @@ function releaseFileSessions() {
 // The root page opens each local root's file queue and reads its first page,
 // so Open paints that directory from the catalog at once.
 function warmFileRoots() {
-  if(view!=="files" || fileLocation || !nativeController())return;
+  if(!filesystem || view!=="files" || fileLocation || !nativeController())return;
   for(const location of fileCatalogItems)if(location.controller===localId && fileOnline(location) && !directoryCatalog.peek(location,"",fileSort))directoryCatalog.read(location,"",false,{...fileSort}).catch(error=>console.warn("Directory read",error));
 }
 // 교시: "모든 wasm-direct-fs 는 콘솔에서든 탐색기에서든 명령어로든 언마운트가능한 상태로 하라."
 async function releaseFileLocation(location) {
+  if(!filesystem)return;
   const pending=[...directoryCatalog.queries].filter(([key])=>{
     const [controller,id]=JSON.parse(key);
     return controller===location.controller && id===location.id;
@@ -2374,6 +2423,7 @@ async function releaseFileLocation(location) {
   directoryCatalog.invalidate(location);previewCatalog.invalidate(location);
 }
 async function fileCommand(operation,values={},data,location=fileLocation) {
+  if(!filesystem)await loadFilesystem();
   if(!location)throw Error("Open a filesystem.");
   if(["list","download","read","metadata","cancel","mkdir","rename","copy","compress","delete","stat","save","upload","write","finish","benchmark","extract","metadata-update"].includes(operation)) {
     const result=await bridgeFile(operation,location,values,data);
@@ -2400,7 +2450,7 @@ async function fileCommand(operation,values={},data,location=fileLocation) {
   if(!session || session.closed){
     // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
     const endpoint=session?.endpoint || backendContext();
-    session=new FilesystemSession({request:session?.request || controllerSessionRequest(),token:()=>tokens?.access_token || "",controller:location.controller,location:location.id});session.root=root;session.endpoint=endpoint;fileSessions.set(key,session);
+    session=new filesystem.FilesystemSession({request:session?.request || controllerSessionRequest(),token:()=>tokens?.access_token || "",controller:location.controller,location:location.id});session.root=root;session.endpoint=endpoint;fileSessions.set(key,session);
   }
   try {
     const result=await session.call(operation,values,data);
@@ -2460,7 +2510,7 @@ async function openDirectory(path="",more=false,update=true,refresh=false,retain
 // 교시: "사용자가 수동으로 새로고침 버튼을 누르는 오만한 UX 가 없어야 한다니까?"
 // Keep the visible directory current without replacing unchanged rows or its drawer.
 async function refreshFiles() {
-  if(!user || view!=="files" || document.hidden || fileLoading&&fileLocation || fileSyncJob || fileDrag || $("#dialog").open || main.querySelector('.drop-target'))return;
+  if(!filesystem || !user || view!=="files" || document.hidden || fileLoading&&fileLocation || fileSyncJob || fileDrag || $("#dialog").open || main.querySelector('.drop-target'))return;
   const location=fileLocation,sequence=directoryRequest;
   fileSyncJob=(async()=>{
     // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -2493,6 +2543,7 @@ async function refreshFiles() {
   return fileSyncJob;
 }
 async function downloadFile(path,compress=false,location=fileLocation) {
+  if(!filesystem)await loadFilesystem();
   if(fileTransfer)throw Error("Finish or cancel the current file transfer.");
   const command=(operation,values={},data)=>fileCommand(operation,values,data,location);
   // 교시: "물론 감히 내 화면에 창 띄우지 마라고 했다."
@@ -2506,11 +2557,11 @@ async function downloadFile(path,compress=false,location=fileLocation) {
     // Both settle before cleanup can release the native transfer cursor.
     const partSize=1024*1024;
     const input=compress?{path}:{path,prefetch:Math.min(fileEntry(path)?.size || 0,partSize)};
-    const pending=command(compress?"compress":"download",input),registration=DownloadStream.prepare();
+    const pending=command(compress?"compress":"download",input),registration=filesystem.DownloadStream.prepare();
     await Promise.allSettled([pending,registration]);
     transfer=await pending;
     name=transfer.name;
-    const download=await DownloadStream.open(name,transfer.size,await registration);
+    const download=await filesystem.DownloadStream.open(name,transfer.size,await registration);
     writer=download.writer;
     // 교시: "0.1초 반응도 안 지키고? 병렬 독립 에이전트도 안 하고?"
     // Refill each consumed range while preserving file order and bounded
@@ -2666,10 +2717,10 @@ function desktopCapability(id,refresh=false) {
   const query=Promise.all([info,bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
     if(error.status===404 || id!==localId && error.status===500)return {};
     throw error;
-  })]).then(([info,{monitors,bitrateSelection,fpsSelection}])=>{
+  })]).then(([info,{monitors}])=>{
     const monitorRoutes=Array.isArray(monitors);
     const codec=info?.capabilities?.includes("desktop-h264") || monitorRoutes?"h264":"jpeg";
-    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,bitrateSelection,fpsSelection,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
+    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
     if(desktopCapabilityQueries.get(id)===query){
       const visible=subsystem("desktop");
       desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);
@@ -2693,26 +2744,9 @@ function desktopSettings(id) {
   openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${selected==="all"?"checked":""}>${icon("monitor")}<span><strong>${combined?"All monitors":"Default capture"}</strong></span></label>${desktopMonitorOptions(monitors,selected)}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver, 4 Mbps"],[12000,"Balanced, 12 Mbps"],[25000,"Sharp, 25 Mbps"],[50000,"Best, 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false,reading=false,failure="";
-  const syncMonitor=()=>{
-    const monitor=form.querySelector('[name="monitor"]:checked')?.value;
-    form.elements.resolution.disabled=monitor==="all";
-    const monitors=capabilities?.monitors || [];
-    const rates=monitors.map(item=>item.maxFps);
-    const limit=monitor==="all" && rates.length && rates.every(Number.isFinite)
-      ?Math.min(...rates):monitors.find(item=>item.id===monitor)?.maxFps;
-    const select=form.elements.fps;
-    const requested=Number(select.value || previous.fps);
-    for(const option of select.options){
-      option.disabled=Number.isFinite(limit) && Number(option.value)>limit;
-      option.textContent=option.disabled?`${option.value} FPS (${limit} Hz display)`:`${option.value} FPS`;
-    }
-    if(!select.value || select.selectedOptions[0]?.disabled){
-      select.value=[...select.options].reverse().find(option=>!option.disabled && Number(option.value)<=requested)?.value ?? "";
-    }
-    form.querySelector('[type="submit"]').disabled=submitting || !capabilities || !select.value;
-  };
-  form.querySelector(".monitor-picker").onchange=syncMonitor;
-  syncMonitor();
+  const syncResolution=()=>{form.elements.resolution.disabled=form.querySelector('[name="monitor"]:checked')?.value==="all";};
+  form.querySelector(".monitor-picker").onchange=syncResolution;
+  syncResolution();
   const encoders=()=>{
     $("#desktop-encoder").innerHTML='<option value="auto">Auto, GPU first</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
   };
@@ -2739,13 +2773,13 @@ function desktopSettings(id) {
       for(const child of [...picker.children].slice(1))child.remove();
       picker.insertAdjacentHTML('beforeend',desktopMonitorOptions(value.monitors,monitor));
       form.querySelector('[name="monitor"][value="all"]').checked=monitor==="all";
-      syncMonitor();
+      syncResolution();
       const supported=[...new Set((value.encoders || []).map(item=>item.codec))];
       form.elements.codec.innerHTML=supported.map(item=>`<option value="${item}" ${item===codec?'selected':''}>${item.toUpperCase()}</option>`).join('');
       encoders();if([...form.elements.encoder.options].some(item=>item.value===encoder))form.elements.encoder.value=encoder;
       form.elements.audioSource.innerHTML='<option value="">System default</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join('');
 
-      form.querySelector('[type="submit"]').disabled=submitting || !supported.length || !form.elements.fps.value;
+      form.querySelector('[type="submit"]').disabled=submitting || !supported.length;
     }).catch(error=>{
       if(sequence!==fileInspector || $("#detail-panel").hidden)return;
       if(failure!==error.message)notice(error.message,true);
@@ -2770,26 +2804,17 @@ async function startDesktop(id,options) {
   // Paint the selected screen immediately; a replacement session starts
   // only after the previous browser media resources have been released.
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js"),desktopCapability(localId).catch(()=>undefined)]);
+  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js")]);
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
   const endpoint=backendContext();
-  const bridge=(key,{monitor,width,height,fps,bitrateKbps})=>{
+  const bridge=(key,{monitor,width,height})=>{
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
-    const local=desktopCapabilities.get(endpoint.id), remote=desktopCapabilities.get(key);
-    const query=new URLSearchParams();
-    if(local?.fpsSelection&&remote?.fpsSelection){
-      query.set("fps",fps);
-    }
-    if(local?.bitrateSelection&&remote?.bitrateSelection){
-      query.set("bitrateKbps",bitrateKbps);
-    }
-    if(monitor==="all")return `${root}/${encodeURIComponent(key)}${query.size?`?${query}`:""}`;
+    if(monitor==="all")return `${root}/${encodeURIComponent(key)}`;
     const target=key===endpoint.id?root:`${root}/${encodeURIComponent(key)}`;
-    query.set("resolution",`${width}x${height}`);
-    return `${target}/monitors/${encodeURIComponent(monitor)}?${query}`;
+    return `${target}/monitors/${encodeURIComponent(monitor)}?resolution=${width}x${height}`;
   };
   const session=new DesktopSession({bridge,request:controllerSessionRequest(),token:()=>tokens?.access_token || "",notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;
@@ -2809,15 +2834,7 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
     if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
-    if(state.state==="statistics") {
-      const performance=$("#desktop-performance");
-      if(performance){
-        performance.dataset.sample=JSON.stringify(state);
-        performance.textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}`;
-        performance.title=`Received ${state.receivedFps.toFixed(1)} FPS, decoded ${state.decodedFps.toFixed(1)} FPS${state.processingMs===undefined?"":`, decode p95 ${state.processingMs.toFixed(1)} ms`}${state.drawMs===undefined?"":`, draw p95 ${state.drawMs.toFixed(1)} ms`}`;
-      }
-      return;
-    }
+    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {
@@ -2985,7 +3002,7 @@ function patchMarkup(target,html) {
 }
 function renderPage(initialLocal) {
   // 교시: "리소스, 토폴로지 등 UI 전체에서 연결이 끊겼거나 접근 불가능한 장치를 보이지 않게 한다"
-  if(!initialLocal && selected && !deviceRecord(selected)){selected="";writeRoute(routeURL(view,""),true);}
+  if(!initialLocal && selected && !online(selected)){selected="";writeRoute(routeURL(view,""),true);}
   // 교시: "모든 권한과 기능이 콘솔에서 제어할 수 있어야 하며, 사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   // Discovery retains the requested directory until the connected controller
   // supplies the current resource state.
@@ -2998,6 +3015,7 @@ function renderPage(initialLocal) {
   if(dashboards.dragging || fileDrag || main.querySelector('.drop-target') || topologyGraphs.some(graph=>graph.drag))return;
   if(!initialLocal && user && loadingDashboards && !dashboards.loaded && ["overview","dashboards"].includes(view))return;
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
+  if(user && needsFilesystem() && !filesystem)return;
   document.body.hidden=false;
   const directoryHTML=user && view==="files" && fileLocation?filesView():undefined;
   const catalogHTML=user && view==="files" && !fileLocation && !fileRoute && !fileRouteError?filesView():undefined;
@@ -3008,11 +3026,11 @@ function renderPage(initialLocal) {
   // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
   // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
   const keepCatalog=catalogHTML!==undefined && fileCatalog.element?.isConnected && fileCatalog.items.length===fileCatalogItems.length && fileCatalogItems.every((location,index)=>fileCatalog.key(location)===fileCatalog.key(fileCatalog.items[index]));
-  const catalogFocus=fileCatalog.capture();if(!keepCatalog)fileCatalog.detach();
-  const fileFocus=fileTable.capture();if(!keepDirectory)fileTable.detach();
+  const catalogFocus=fileCatalog?.capture();if(!keepCatalog)fileCatalog?.detach();
+  const fileFocus=fileTable?.capture();if(!keepDirectory)fileTable?.detach();
   // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
-  const keepInventory=user && view==="resources" && inventoryTable.element?.isConnected;
-  const inventoryFocus=inventoryTable.capture();if(!keepInventory)inventoryTable.detach();
+  const keepInventory=user && view==="resources" && inventoryTable?.element?.isConnected;
+  const inventoryFocus=inventoryTable?.capture();if(!keepInventory)inventoryTable?.detach();
   const focus=document.activeElement,graphFocus=view==="topology"&&focus.closest?.('#topology')?focus.dataset.node || true:null;
   const graphSearch=view==="topology"&&focus.matches?.('[data-graph-search]')?{start:focus.selectionStart,end:focus.selectionEnd}:null;
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -3064,8 +3082,8 @@ function renderPage(initialLocal) {
   if(accountHTML!==undefined&&accountHTML===accountMarkup&&main.querySelector('.account-sections'))return;
   const className=dashboardPage&&dashboards.page(dashboardPage)?"overview-main":view==="topology"?"topology-main":view==="desktop"?"desktop-main":"";
   if(main.className!==className)main.className=className;
-  modec.capture(main);
-  const markup=accountHTML ?? directoryHTML ?? catalogHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,routing:()=>heading("Routing","",button("routing-add",`${icon("plus")}Add route`,"primary"))+routing.view(),files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:()=>modec.channelsView(),responses:()=>modec.responseView()})[view]();
+  modec?.capture(main);
+  const markup=accountHTML ?? directoryHTML ?? catalogHTML ?? ({overview,dashboards:()=>dashboardId?overview():dashboards.library(),resources:resourceView,topology:topologyView,routing:()=>heading("Routing","",button("routing-add",`${icon("plus")}Add route`,"primary"))+routing.view(),files:filesView,profile:profileView,controllers:controllersView,installation:introduction,desktop:desktopView,channels:modecView,responses:modecView})[view]();
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
   const dashboardLayout=dashboardPage?main.querySelector(".dashboard-layout"):undefined,page=dashboardPage?dashboards.page(dashboardPage):undefined;
   const dashboardWidgets=dashboardLayout?[...dashboardLayout.querySelectorAll(":scope > [data-widget]")]:[];
@@ -3078,12 +3096,12 @@ function renderPage(initialLocal) {
   else main.innerHTML=markup;
   accountMarkup=accountHTML || "";
   fileMarkup=directoryHTML || "";fileMarkupLocation=directoryLocation;
-  fileCatalog.attach($("#file-catalog"),fileCatalogItems,4,catalogFocus);
+  fileCatalog?.attach($("#file-catalog"),fileCatalogItems,4,catalogFocus);
   warmFileRoots();
-  fileTable.attach($("#file-rows"),fileRows,4,fileFocus);
-  inventoryTable.attach($("#inventory-rows"),inventoryRows,inventoryColumns,inventoryFocus);
+  fileTable?.attach($("#file-rows"),fileRows,4,fileFocus);
+  inventoryTable?.attach($("#inventory-rows"),inventoryRows,inventoryColumns,inventoryFocus);
   dashboards.attach(main,dashboardPage);
-  modec.attach(main);
+  modec?.attach(main);
   for(const saved of fields) {
     const field=main.querySelector(saved.selector);if(!field)continue;
     field.value=saved.value;if(saved.checked!==undefined)field.checked=saved.checked;
@@ -3283,19 +3301,23 @@ function connect({detection,status,opened,telemetry,workspace}={}) {
     if(result && !result.existing)await loadWorkspace();
     // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
     // Read the saved controller settings while the workspace is already open.
-    if(controller && subsystem("modec") && !modec.configs.has(localId)) {
+    if(controller && subsystem("modec") && view==="responses" && !modec?.configs.has(localId)) {
       const source=localId;
-      modec.load(source).then(()=>{
-        if(user?.sub!==account)return;
+      loadModec().then(workspace=>{
+        if(current() && localId===source && !workspace.configs.has(source))return workspace.load(source);
+      }).then(()=>{
+        if(!current() || localId!==source || user?.sub!==account)return;
         if(view==="responses" && !location.pathname.split("/")[2])modec.scope=source;
         if(view==="responses" && modec.scope===source)render();
       }).catch(error=>notice(error.message,true));
     }
     render();activity("");
     if(view==="files" && fileRoute?.controller===localId && fileRouteError)await restoreRoute();
-    if(subsystem("modec") && view==="channels" && !modec.catalogs.has(localId)) {
-      const channel=modec.channel,turn=modec.turn;
-      Promise.resolve(modec.jobs.get(modec.key(channel,null))).then(()=>{
+    if(subsystem("modec") && view==="channels" && !modec?.catalogs.has(localId)) {
+      loadModec().then(async workspace=>{
+        if(view!=="channels")return;
+        const channel=workspace.channel,turn=workspace.turn;
+        await workspace.jobs.get(workspace.key(channel,null));
         if(view==="channels" && turn===modec.turn && !modec.expanded)return modec.enter("channels");
       }).catch(error=>notice(error.message,true));
     }
@@ -3322,7 +3344,7 @@ function rememberMount(id,mount) {
   if(id===localId && local) {local.mounts ??={};local.mounts[mount.id]=mount;}
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   const location={controller:id,id:mount.resource};
-  directoryCatalog.invalidate(location);previewCatalog.invalidate(location);
+  directoryCatalog?.invalidate(location);previewCatalog?.invalidate(location);
   fileLocations.delete(id);fileErrors.delete(id);
 }
 
@@ -3363,7 +3385,7 @@ async function action(name,id) {
   if(!user) throw new Error("Sign in to use this.");
   if(name.startsWith("routing-"))return routing.action(name,id);
   if(name.startsWith("dashboard-"))return dashboards.action(name,id);
-  if(name.startsWith("modec-"))return modec.action(name,id);
+  if(name.startsWith("modec-"))return modec?.action(name,id);
   if(name==="resources") return navigate("resources","");
   if(name==="controller-install")return navigate("installation","");
   if(["files","topology","desktop"].includes(name))return navigate(name,"");
@@ -3591,6 +3613,20 @@ async function start() {
     if(!response.ok) throw new Error("The workspace settings failed to load.");
     config=await response.json();
   }
+  if (config.accounts && !watchingLoopback && navigator.permissions) {
+    watchingLoopback=true;
+    // A permission grant can arrive after discovery has selected the relay
+    // or shown the installation page.
+    for (const name of ["loopback-network", "local-network-access"]) {
+      navigator.permissions.query({name}).then(permission => {
+        permission.addEventListener("change", async () => {
+          if (permission.state !== "granted") return;
+          await starting;
+          if (permission.state === "granted" && !startupLogin && (!controller || relayMachine)) initialize();
+        });
+      }).catch(() => { /* Older browsers may not expose this permission. */ });
+    }
+  }
   config.releaseManifest ??= new URL("manifest.json",config.downloads?.["windows-submission"] || config.downloads?.windows || "https://get.mobilex.kr/downloads/").href;
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
   if(installationCatalog==="failed")installationCatalog=undefined;
@@ -3642,7 +3678,7 @@ async function start() {
   // The requested local directory authenticates with its own controller.
   // Prepare that read alongside the workspace, using the same queue and
   // directory query that route restoration consumes.
-  if(destination)detection.then(()=>{
+  if(destination)Promise.all([detection,loadFilesystem()]).then(()=>{
     if(!controller || destination.controller!==localId || !localInfo?.capabilities?.includes("filesystem-queues"))return;
     if(destination.controller!==fileRoute?.controller || destination.id!==fileRoute?.id || destination.path!==fileRoute?.path)return;
     return directoryCatalog.read({controller:destination.controller,id:destination.id},destination.path,false,fileSort);
@@ -3680,15 +3716,7 @@ async function start() {
       });
       const telemetry=localInfo.capabilities?.includes("telemetry")?queryLocalTelemetry().catch(error=>notice(error.message,true)):Promise.resolve();
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-      const account=workspace.then(current=>{
-        // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
-        // The workspace owner applies the principal and complete resource
-        // ledger together before the initial page uses that response.
-        if(source===localId)receiveLocal(current.document.controllers[source].snapshot);
-        render();return current;
-      });
-      // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-      startupNotifications=account.then(()=>refreshNotifications()).catch(()=>{});
+      const account=workspace.then(current=>{render();return current;});
       const sample=samplingLocal=Promise.all([account,telemetry]).then(([current,sample])=>{
         // 교시: "로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
         // 교시: "물론 Dev 도 누군가의 Ops 일 수 있다. 두 관계는 다대다 관계이자 독립이다."
@@ -3700,6 +3728,9 @@ async function start() {
       Object.assign(sample,{origin,id:source,owner:user?.sub,account:identity});
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
       startupTelemetry=sample;
+      startupNotifications=Promise.all([opened,sample]).then(()=>{
+        if(source===localId && origin===backendBase && identity===accountOwner(tokens))return refreshNotifications();
+      }).catch(()=>{});
       connection=Promise.all([account,statusProbe]).then(([current,status])=>{
         // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이 정보는 로컬 컨트롤러에 있다."
         if(!tokens && status?.cloudLinked)relayAccount=`${localId}/${user.sub}`;
@@ -3766,8 +3797,8 @@ async function start() {
         const telemetry=refreshLocalTelemetry();
         connect({workspace,telemetry}).catch(error=>{console.warn("Controller connection",error);});
         await workspace;
-        if(subsystem("modec")&&view==="channels"&&!modec.expanded)await modec.activity(modec.channel,null,true);
-        if(subsystem("modec")&&view==="responses"&&!modec.saving)await modec.load();
+        if(modec&&subsystem("modec")&&view==="channels"&&!modec.expanded)await modec.activity(modec.channel,null,true);
+        if(modec&&subsystem("modec")&&view==="responses"&&!modec.saving)await modec.load();
         flushNotices();render();if(location.href===route)window.scrollTo(0,position);
       }catch(error){console.warn("Workspace refresh",error);render();}
     })().finally(()=>workspaceUpdate=undefined);

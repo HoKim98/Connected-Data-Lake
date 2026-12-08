@@ -176,13 +176,13 @@ export function resourceName(resource) {
   return resource.name || names[resource.kind] || "Resource";
 }
 
-// Published controller history is immutable for each owner, device and
-// revision. Reuse its graph and resource rows while keeping live fields.
 export function workspaceDevices(controllers) {
   return Object.values(controllers || {}).filter(item=>!item.revoked)
     .sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name));
 }
 
+// Published controller history is immutable for each owner, device and
+// revision. Reuse its graph and resource rows while keeping live fields.
 export class WorkspaceInventory {
   constructor(){this.owner=undefined;this.snapshots=new Map();}
   clear(){this.owner=undefined;this.snapshots.clear();}
