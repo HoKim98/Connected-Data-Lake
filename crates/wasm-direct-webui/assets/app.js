@@ -560,7 +560,7 @@ function graphData(compact=false) {
   const key=compact?"compactGraph":"graph";
   if(rendering?.[key])return rendering[key];
   const unavailable=workspaceError?.origin===backendBase && workspaceError.id===localId && workspaceError.owner===accountOwner(tokens);
-  const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id,true), color:unavailable?"amber":online(item.info.id)?"green":"red"}));
+  const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id,true), color:online(item.info.id)?unavailable?"amber":"green":"red"}));
   if (nativeController() && localInfo && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),snapshot:snapshot(localId,true),color:"green"});
   const inventory=resources(true),base=null;
   const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot,item.color])];

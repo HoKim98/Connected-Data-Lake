@@ -94,7 +94,7 @@ export const status = (color, label = "") => `<span class="status ${color}" role
 
 export function stateOf(resource, connected = true) {
   const details = resource.details || {};
-  if (!connected || details.discoveryError) return "red";
+  if (!connected || resource.retained || details.discoveryError) return "red";
   // 교시: "모든 리소스 상태는 신호등 트리아지로 표현한다."
   if (details.linkUp === false) return "red";
   const conditions = details.status?.conditions || [];
@@ -212,21 +212,20 @@ export function mergeWorkspaceControllers(replies, previous = {}) {
       (a.row.snapshot.capturedAt || 0)-(b.row.snapshot.capturedAt || 0) ||
       (a.row.snapshot.revision || 0)-(b.row.snapshot.revision || 0)).map(({row})=>row.snapshot);
     const snapshot=snapshots.at(-1);
-    const freshInventory=onlineSources.has(id) && snapshots.some(value=>value.capturedAt || value.graph);
-    const resources=Object.fromEntries([
-      ...(!freshInventory?Object.entries(saved?.snapshot?.resources || {}):[]),
-      ...snapshots.flatMap(value=>Object.entries(value.resources || {})),
-    ]);
+    const resources=new Map(snapshots.flatMap(value=>Object.entries(value.resources || {})));
     const vpnId=`${id}-vpn`;
-    const vpn=saved?.snapshot?.resources?.[vpnId];
-    if(vpn && !resources[vpnId])resources[vpnId]={...vpn,details:{...vpn.details,observationStale:true}};
-    const graphs=[...(!freshInventory && saved?.snapshot?.graph?[saved.snapshot.graph]:[]),
-      ...snapshots.flatMap(value=>value.graph?[value.graph]:[])];
+    for(const [key,resource] of Object.entries(saved?.snapshot?.resources || {})) {
+      if(resources.has(key))continue;
+      resources.set(key,key===vpnId?{...resource,details:{...resource.details,observationStale:true}}:{...resource,retained:true});
+    }
+    const priorGraph=saved?.snapshot?.graph;
+    const graphs=snapshots.flatMap(value=>value.graph?[value.graph]:[]);
     const graph=graphs.length?{...graphs.at(-1),
-      vertices:ordered(graphs.flatMap(value=>value.vertices || []),item=>item.id),
-      edges:ordered(graphs.flatMap(value=>value.edges || []),item=>JSON.stringify([item.from,item.to,item.kind])),
-    }:saved?.snapshot?.graph;
-    const merged=snapshot?{...snapshot,graph,resources:Object.fromEntries(Object.entries(resources).sort(([a],[b])=>a.localeCompare(b)))}:saved?.snapshot;
+      vertices:ordered([...(priorGraph?.vertices || []).map(vertex=>({...vertex,present:false})),
+        ...graphs.flatMap(value=>value.vertices || [])],item=>item.id),
+      edges:ordered([...(priorGraph?.edges || []),...graphs.flatMap(value=>value.edges || [])],item=>JSON.stringify([item.from,item.to,item.kind])),
+    }:priorGraph && {...priorGraph,vertices:(priorGraph.vertices || []).map(vertex=>({...vertex,present:false}))};
+    const merged=snapshot?{...snapshot,graph,resources:Object.fromEntries([...resources].sort(([a],[b])=>a.localeCompare(b)))}:saved?.snapshot;
     return [[id,{...latest,snapshot:merged,stopped:!!latest.stopped || !onlineSources.has(id)}]];
   }));
 }

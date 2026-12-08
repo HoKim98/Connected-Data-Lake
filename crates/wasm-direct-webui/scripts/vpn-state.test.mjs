@@ -195,4 +195,10 @@ test("workspace union has the same entity identities and order when relay respon
   assert.deepEqual(retained.vertices.map(vertex=>vertex.id),initial.vertices.map(vertex=>vertex.id));
   assert.equal(retained.vertices.find(vertex=>vertex.id==="view:host:uuid:hardware-uuid").color,"red");
   assert.equal(retained.edges.find(edge=>edge.kind==="vpn").line,"down");
+  const partial=graph(mergeWorkspaceControllers([
+    {status:"fulfilled",value:{source:"first",document:{controllers:{first:row(first,{node:hardware},[])}}}},
+    {status:"fulfilled",value:{source:"second",document:{controllers:{second:documents.second.second}}}},
+  ],before));
+  assert.deepEqual(partial.vertices.map(vertex=>vertex.id),initial.vertices.map(vertex=>vertex.id));
+  assert.equal(partial.vertices.find(vertex=>vertex.id.endsWith("/function")).color,"red");
 });

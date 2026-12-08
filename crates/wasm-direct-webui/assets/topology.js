@@ -173,7 +173,7 @@ export class Topology {
       const glyph=this.element("svg",{x:-p.width/2+(this.compact?8:19),y:this.compact?-6:-9,width:this.compact?12:18,height:this.compact?12:18,class:"icon","aria-hidden":true},node);
       this.element("use",{href:`#cdl-icon-${symbol(vertex)}`},glyph);
       this.element("circle",{class:"graph-status",cx:p.width/2-(this.compact?8:15),cy:0,r:this.compact?3:4},node);
-      const available=p.width-(this.compact?48:108),content=title(vertex);
+      const available=p.width-(this.compact?48:86),content=title(vertex);
       // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
       const label=document.createElement("div");label.className="graph-title";
       label.textContent=content;
