@@ -121,6 +121,7 @@ const workspaceInventory=new presentation.WorkspaceInventory();
 const workspaceCacheKey="cdl-workspace-inventory";
 const workspaceCaches=new Map();
 let workspaceDatabase;
+let nativeWorkspacePrincipal;
 function openWorkspaceDatabase() {
   return workspaceDatabase ??= new Promise((resolve,reject)=>{
     const request=indexedDB.open(workspaceCacheKey,1);
@@ -1032,16 +1033,16 @@ function normalizeWorkspace(document) {
   return document;
 }
 async function peerWorkspaces(source,keys,read) {
-  const [workspaces,identities]=await Promise.all([
-    Promise.allSettled(keys.filter(key=>key!==source).map(async source=>({
-      source,document:normalizeWorkspace(await read(source,"/v1/workspace")),
-    }))),
+  const [identities,workspaces]=await Promise.all([
     Promise.allSettled(keys.map(async source=>{
       const info=await read(source,"/v1/info");
       if(info?.controller!==true || (info.controllerId ?? info.id)!==source || typeof info.name!=="string")
         throw new Error("The peer identity did not match the relay directory.");
       return {source,info:{...info,id:source},lastSeen:Date.now()};
     })),
+    Promise.allSettled(keys.filter(key=>key!==source).map(async source=>({
+      source,document:normalizeWorkspace(await read(source,"/v1/workspace")),
+    }))),
   ]);
   return {workspaces,identities:identities.flatMap(reply=>reply.status==="fulfilled"?[reply.value]:[])};
 }
@@ -1090,7 +1091,11 @@ async function bridge(url,method,body) {
         .then(normalizeWorkspace).then(document=>({status:"fulfilled",value:{source,document}}),
           reason=>({status:"rejected",reason}));
     const account=await bridgeRead("/v1/account","GET",undefined,deadline()).catch(()=>undefined);
-    const principal=remote?signed ?? account:account?.sub && account?.issuer?account:signed;
+    if(!remote && account && origin===backendBase && source===localId)nativeWorkspacePrincipal={origin,source,account};
+    const previousAccount=nativeWorkspacePrincipal?.origin===origin && nativeWorkspacePrincipal.source===source
+      ? nativeWorkspacePrincipal.account : undefined;
+    const resident=account ?? previousAccount;
+    const principal=remote?signed ?? account:resident?.sub && resident?.issuer?resident:signed;
     const cacheOwner=presentation.workspacePrincipal(principal);
     const authorization=remote?await access():"";
     const headers=remote?controllerHeaders(authorization,route.namespace):
@@ -1099,7 +1104,8 @@ async function bridge(url,method,body) {
     const peerRead=async(id,path)=>{
       const prefix=remote?`/remote/${encodeURIComponent(id)}`:
         id===source?origin:`${origin}/v1/peers/${encodeURIComponent(id)}`;
-      const response=await fetch(prefix+path,{headers:remote?headers:{},signal:deadline()});
+      const response=await fetch(prefix+path,{headers:remote?headers:{},signal:deadline(),
+        priority:path==="/v1/workspace"?"low":"high"});
       if(!response.ok)throw new Error("Loading a peer observation.");
       return response.json();
     };
@@ -1946,6 +1952,7 @@ function vpnLegend(data) {
     '<span><i class="legend-line vpn '+state+'"></i>'+label+'</span>').join("");
 }
 function topologyView() {
+  if(!doc.controllers)return heading("Topology","")+empty("Opening your workspace","Loading the topology.");
   const data=graphData(),counts={green:0,amber:0,red:0};
   const machines=data.vertices.filter(node=>node.id.startsWith("view:host:")).length;
   const vpnNetworks=data.vertices.filter(node=>node.resource?.details?.vpn).length;
