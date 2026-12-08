@@ -1398,12 +1398,11 @@ impl Vpn {
                                 }
                                 Err(error) => Err(error),
                             };
-                            answer.send(own).await?;
+                            Self::reply(answer, own).await;
                         }
                         Message::Pairs(answer) => {
-                            answer
-                                .send(peers.len().to_json_bytes().await)
-                                .await?;
+                            let count = peers.len().to_json_bytes().await;
+                            Self::reply(answer, count).await;
                         }
                         // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수
                         // 있어야 하고"
@@ -1463,7 +1462,7 @@ impl Vpn {
                                 }
                                 Err(error) => Err(error),
                             };
-                            answer.send(state).await?;
+                            Self::reply(answer, state).await;
                         }
                         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등
                         // 일체 연결이 끊기지 않게 하는 것을 포함한다."
@@ -2576,6 +2575,15 @@ impl Vpn {
         response.body(body).await
     }
 
+    /// A failed send on the request's private reply pipe belongs to that
+    /// request. A disconnected HTTP caller must not stop the VPN owner.
+    async fn reply(
+        answer: TypedTx<Result<Vec<u8>>, RawFd>,
+        body: Result<Vec<u8>>,
+    ) {
+        let _ = answer.send(body).await;
+    }
+
     /// Hands the VPN owner the message `message` makes of the sending end
     /// of a pipe of its own through `queue`, and waits on the eDMA recv of
     /// that pipe for the answer in JSON.
@@ -2881,6 +2889,30 @@ mod cases {
     /// The bytes of an IPv4 header without options (RFC 791) and of a UDP
     /// header (RFC 768).
     const HEADERS: [usize; 2] = [20, 8];
+
+    #[test]
+    fn disconnected_vpn_request_does_not_interrupt_following_replies() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let cancelled = pipe::pipe2(1).await.unwrap();
+            cancelled.rx.close().await.unwrap();
+            assert!(cancelled.tx.send(Ok(Vec::new())).await.is_err());
+            Vpn::reply(cancelled.tx.detach(), Ok(Vec::new())).await;
+            cancelled.tx.close().await.unwrap();
+
+            let next = pipe::pipe2(1).await.unwrap();
+            let body = Vec::from(PAYLOAD);
+            let (_, received) =
+                join(Vpn::reply(next.tx.detach(), Ok(body)), next.rx.next())
+                    .await;
+            assert_eq!(received.unwrap().unwrap(), PAYLOAD);
+            next.rx.close().await.unwrap();
+            next.tx.close().await.unwrap();
+        });
+    }
 
     #[test]
     fn state_serializes_each_path_beside_legacy_transport() {
