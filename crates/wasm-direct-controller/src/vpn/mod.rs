@@ -1564,9 +1564,18 @@ impl Vpn {
                     ordered.set(self.queue.rx.next());
                 }
                 Event::Public(found) => {
-                    if let Ok((address, machines)) = found {
+                    if let Ok((address, mut machines)) = found {
                         public = address.or(public);
                         known.extend(machines.iter().copied());
+                        // pop() takes the tail. Keep pending peers ahead of
+                        // retries so one unreachable peer cannot starve them.
+                        machines.sort_unstable();
+                        machines.dedup();
+                        others.retain(|peer| machines.binary_search(peer).is_ok());
+                        machines.retain(|peer| {
+                            Some(*peer) != asking && !others.contains(peer)
+                        });
+                        machines.append(&mut others);
                         others = machines;
                     }
                 }

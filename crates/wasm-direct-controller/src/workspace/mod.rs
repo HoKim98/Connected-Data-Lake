@@ -953,12 +953,14 @@ impl Workspace {
                         }
                     }
                 };
-                let mut availability_changed = false;
+                let mut presence_changed = false;
                 if let Ok(document) = &mut document {
                     Self::keep_offline(Arc::make_mut(document), last.as_deref(), key);
-                    availability_changed = last.as_ref().is_some_and(|previous| {
+                    presence_changed = last.as_ref().is_some_and(|previous| {
                         document.controllers.iter().any(|(id, row)| {
-                            previous.controllers.get(id).is_none_or(|old| old.stopped != row.stopped)
+                            previous.controllers.get(id).is_none_or(|old| {
+                                old.stopped != row.stopped || old.last_seen != row.last_seen
+                            })
                         })
                     });
                 }
@@ -993,7 +995,8 @@ impl Workspace {
                         }
                     }
                     let was_local_only = mem::replace(&mut local_only, false);
-                    if refresh && (availability_changed || was_local_only) {
+                    // The console ages last_seen independently of stopped.
+                    if refresh && (presence_changed || was_local_only) {
                         generation = generation.wrapping_add(1);
                         for answer in held.drain(..) {
                             let view = View { document: document.clone(), generation };
