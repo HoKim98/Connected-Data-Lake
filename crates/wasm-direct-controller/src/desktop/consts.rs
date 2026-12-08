@@ -161,7 +161,11 @@ pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
 
 /// Convert on the source thread while the software encoder consumes the
 /// previous frame on the queue's thread.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(
+    all(target_os = "linux", not(target_arch = "aarch64")),
+    target_os = "macos",
+    windows
+))]
 pub(super) const X264_VIDEO: &[&str] = &[
     "!",
     "videoconvert",
@@ -170,6 +174,20 @@ pub(super) const X264_VIDEO: &[&str] = &[
         all(windows, target_arch = "aarch64") => "n-threads=4",
         _ => "n-threads=2",
     },
+];
+
+/// Let ARM64 X11 capture replace a stale frame while conversion is busy.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(super) const X264_VIDEO: &[&str] = &[
+    "!",
+    "queue",
+    "max-size-buffers=1",
+    "max-size-bytes=0",
+    "max-size-time=0",
+    "leaky=downstream",
+    "!",
+    "videoconvert",
+    "n-threads=3",
 ];
 
 /// Let high-rate capture and color conversion run independently.
@@ -203,6 +221,7 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "speed-preset=ultrafast",
     "sliced-threads=true",
     cfg_select! {
+        all(target_os = "linux", target_arch = "aarch64") => "threads=4",
         any(
             target_os = "macos",
             all(target_os = "linux", not(target_arch = "x86_64"))

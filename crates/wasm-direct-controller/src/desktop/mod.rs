@@ -823,11 +823,6 @@ impl Desktop {
             VP8_ENCODE,
             &[][..],
         );
-        // On Linux ARM64 the 590 VP8 path delivered more frames than the
-        // 608 software AVC path in the 1920×1080 browser comparison.
-        let prefer_vp8 =
-            cfg!(all(target_os = "linux", target_arch = "aarch64"));
-        let avc = avc.chain(prefer_vp8.then_some(vp8));
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let avc = avc.chain([(
             SOURCE.as_slice(),
@@ -846,7 +841,7 @@ impl Desktop {
             consts::X264_ENCODE,
             AVC_PARSE,
         )]);
-        let codecs = avc.chain((!prefer_vp8).then_some(vp8));
+        let codecs = avc.chain([vp8]);
         #[cfg(windows)]
         let codecs = codecs.chain([(
             consts::WGC_SOURCE,
@@ -910,9 +905,10 @@ impl Desktop {
             let scale = size.as_deref().into_iter().flat_map(|size| {
                 [scaler, "add-borders=false", "!", "capsfilter", size, "!"]
             });
-            let conversion_threads = (prefer_vp8
-                && matches!(codec, Codec::Vp8))
-            .then_some(consts::ARM64_VP8_CONVERSION);
+            let conversion_threads =
+                (cfg!(all(target_os = "linux", target_arch = "aarch64"))
+                    && matches!(codec, Codec::Vp8))
+                .then_some(consts::ARM64_VP8_CONVERSION);
             // The software AVC path already separates conversion and
             // encoding. Other encoders need the same latest-frame handoff.
             let encode_queue = (!encoder.contains(&"x264enc"))
