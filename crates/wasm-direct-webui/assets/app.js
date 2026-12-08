@@ -2899,6 +2899,7 @@ function desktopSettings(id) {
   openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${selected==="all"?"checked":""}>${icon("monitor")}<span><strong>${combined?"All monitors":"Default capture"}</strong></span></label>${desktopMonitorOptions(monitors,selected)}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver, 4 Mbps"],[12000,"Balanced, 12 Mbps"],[25000,"Sharp, 25 Mbps"],[50000,"Best, 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false,reading=false,failure="";
+  const endpointId=backendContext().id;
   const syncMonitor=()=>{
     const monitor=form.querySelector('[name="monitor"]:checked')?.value;
     form.elements.resolution.disabled=monitor==="all";
@@ -2907,6 +2908,16 @@ function desktopSettings(id) {
     const limit=monitor==="all" && rates.length && rates.every(Number.isFinite)
       ?Math.min(...rates):monitors.find(item=>item.id===monitor)?.maxFps;
     const select=form.elements.fps;
+    select.disabled=!(capabilities?.fpsSelection===true&&desktopCapabilities.get(endpointId)?.fpsSelection===true);
+    if(select.disabled){
+      select.value="60";
+      for(const option of select.options){
+        option.disabled=false;
+        option.textContent=`${option.value} FPS`;
+      }
+      form.querySelector('[type="submit"]').disabled=submitting || !capabilities;
+      return;
+    }
     const requested=Number(select.value || previous.fps);
     for(const option of select.options){
       option.disabled=Number.isFinite(limit) && Number(option.value)>limit;
@@ -2926,7 +2937,7 @@ function desktopSettings(id) {
   $("#desktop-settings-form").onsubmit=async event=>{
     event.preventDefault();if(submitting)return;submitting=true;const submit=event.currentTarget.querySelector('[type="submit"]'),data=new FormData(event.currentTarget);submit.disabled=true;
     const [width,height]=form.elements.resolution.value.split("x").map(Number);
-    desktopOptions={monitor:data.get("monitor"),width,height,fps:Number(data.get("fps")),bitrateKbps:Number(data.get("bitrateKbps")),codec:data.get("codec"),encoder:data.get("encoder"),audio:data.has("audio"),audioSource:data.get("audioSource"),input:data.has("input")};
+    desktopOptions={monitor:data.get("monitor"),width,height,fps:Number(data.get("fps") ?? "60"),bitrateKbps:Number(data.get("bitrateKbps")),codec:data.get("codec"),encoder:data.get("encoder"),audio:data.has("audio"),audioSource:data.get("audioSource"),input:data.has("input")};
     try {await startDesktop(id,desktopOptions);}catch(error){submitting=false;notice(error.message,true);submit.disabled=false;}
   };
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -2934,11 +2945,12 @@ function desktopSettings(id) {
   // automatic renewal. A failed read retains its diagnostic until recovery.
   const read=(refresh=false)=>{
     if(reading)return;reading=true;
-    return desktopCapability(id,refresh).then(value=>{
+    const endpoint=endpointId&&endpointId!==id?desktopCapability(endpointId,refresh).catch(()=>undefined):undefined;
+    return Promise.all([desktopCapability(id,refresh),endpoint]).then(([value])=>{
       if(sequence!==fileInspector || $("#detail-panel").hidden)return;
       if(value.enabled===false){closeDrawer();return;}
       failure="";form.querySelector('[data-desktop-error]')?.remove();
-      if(value===capabilities)return;
+      if(value===capabilities){syncMonitor();return;}
       capabilities=value;
       const monitor=selectMonitor(value.monitors,form.querySelector('[name="monitor"]:checked')?.value ?? previous.monitor),codec=form.elements.codec.value,encoder=form.elements.encoder.value,audio=form.elements.audioSource.value;
       const picker=form.querySelector('.monitor-picker');
@@ -2986,7 +2998,7 @@ async function startDesktop(id,options) {
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
     const local=desktopCapabilities.get(endpoint.id), remote=desktopCapabilities.get(key);
     const query=new URLSearchParams();
-    if(local?.fpsSelection&&remote?.fpsSelection){
+    if(local?.fpsSelection===true&&remote?.fpsSelection===true){
       query.set("fps",fps);
     }
     if(local?.bitrateSelection&&remote?.bitrateSelection){

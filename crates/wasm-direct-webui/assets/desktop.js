@@ -154,11 +154,13 @@ export class DesktopSession {
     const gap=this.bridgeSequence!==undefined&&sequence!==((this.bridgeSequence+1)>>>0);
     this.bridgeSequence=sequence;
     this.bytes+=bytes.length;
-    // An arrival burst can queue two frames while decoded output is still
-    // current. Reset on a missing reference or a backlog of about 50 ms.
+    // Allow a short burst to drain. Reset when a reference is missing, the
+    // decoder queue fills, or pending work stays queued past 50 ms.
     const oldest=this.arrivals.values().next().value;
     const overdue=oldest!==undefined&&received-oldest>=50;
-    if(this.video.state==='configured'&&(gap||overdue||this.video.decodeQueueSize>=3)){
+    const queued=this.video.decodeQueueSize;
+    const backlog=queued>=8||(overdue&&(queued>=3||this.arrivals.size>=8));
+    if(this.video.state==='configured'&&(gap||backlog)){
       this.video.reset();this.arrivals.clear();this.waitingKey=true;
     }
     if(this.waitingKey&&!key){this.droppedFrames++;return;}
