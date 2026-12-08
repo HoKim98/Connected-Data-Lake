@@ -203,7 +203,10 @@ pub(super) const X264_ENCODE: &[&str] = &[
     "speed-preset=ultrafast",
     "sliced-threads=true",
     cfg_select! {
-        any(target_os = "linux", target_os = "macos") => "threads=1",
+        any(
+            target_os = "macos",
+            all(target_os = "linux", not(target_arch = "x86_64"))
+        ) => "threads=1",
         _ => "threads=2",
     },
     "vbv-buf-capacity=33",
