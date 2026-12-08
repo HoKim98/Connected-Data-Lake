@@ -95,8 +95,10 @@ printf '%s\n' "$remote_work" >"$out/remote-path"
 bash "$out/stage-release"
 prepared=1
 for device in "${devices[@]}"; do
+  step=stage-$device
   bash "$out/stage-matched" "$device"
 done
+step=stage-baseline
 bash "$out/switch-fleet" 621 baseline
 
 measure() {

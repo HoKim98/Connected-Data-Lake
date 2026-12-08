@@ -26,7 +26,8 @@ guest() {
 }
 ps_guest() {
   local device=$1 command=$2 launcher encoded payload
-  launcher='$ErrorActionPreference="Stop"; $body=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); & ([ScriptBlock]::Create($body))'
+  # The Windows SSH console can deliver the line before it signals EOF.
+  launcher='$ErrorActionPreference="Stop"; $body=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())); & ([ScriptBlock]::Create($body))'
   encoded=$(printf '%s' "$launcher" | iconv -f UTF-8 -t UTF-16LE | base64 -w0) || return
   payload=$(printf '%s' "$command" | base64 -w0) || return
   timeout 190 bash -c 'source "$1"; guest_ssh "$2" "$3"' _ "${BASH_SOURCE[0]}" "$device" \
