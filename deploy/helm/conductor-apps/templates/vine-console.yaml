@@ -1,7 +1,35 @@
 {{- $resources := required "Set vineResources to the production Vine Deployment, Service, Ingress and ConfigMap manifests" .Values.vineResources }}
+{{- $image := required "Use deploy-console.sh to set consolePublicImage" .Values.consolePublicImage }}
+{{- $checksums := required "Use deploy-console.sh to set consolePublicChecksums" .Values.consolePublicChecksums }}
+{{- $checksumName := printf "conductor-console-public-%s" (sha256sum $checksums | trunc 24) }}
+{{- if not (regexMatch "^.+@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail "consolePublicImage must be pinned by SHA-256 digest" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $checksumName }}
+  namespace: vine
+immutable: true
+data:
+  assets.sha256: |-
+{{ $checksums | trimSuffix "\n" | indent 4 }}
 {{- range $resource := $resources }}
 {{- $metadata := $resource.metadata }}
 {{- $_ := set $metadata "annotations" (merge (dict "helm.sh/resource-policy" "keep") (default (dict) $metadata.annotations)) }}
+{{- if and (eq $resource.kind "Deployment") (eq $metadata.name "wasm-direct-console-frontend-accounts") }}
+{{- $pod := $resource.spec.template.spec }}
+{{- range $volume := $pod.volumes }}
+{{- if eq $volume.name "public" }}
+{{- $_ := set $volume.image "reference" $image }}
+{{- end }}
+{{- end }}
+{{- $gateway := first $pod.containers }}
+{{- $checker := dict "name" "verify-console-public" "image" $gateway.image "imagePullPolicy" $gateway.imagePullPolicy "workingDir" "/public" "command" (list "/usr/bin/sha256sum" "--check" "--strict" "--quiet" "/checksums/assets.sha256") "volumeMounts" (list (dict "name" "public" "mountPath" "/public" "readOnly" true) (dict "name" "console-public-checksums" "mountPath" "/checksums" "readOnly" true)) }}
+{{- $_ := set $pod "initContainers" (append (default (list) $pod.initContainers) $checker) }}
+{{- $_ := set $pod "volumes" (append $pod.volumes (dict "name" "console-public-checksums" "configMap" (dict "name" $checksumName))) }}
+{{- $_ := set $resource.spec "strategy" (dict "type" "RollingUpdate" "rollingUpdate" (dict "maxSurge" 1 "maxUnavailable" 0)) }}
+{{- end }}
 ---
 {{ toYaml $resource }}
 {{- end }}

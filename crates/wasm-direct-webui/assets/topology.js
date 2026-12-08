@@ -211,8 +211,11 @@ export class Topology {
     }
     const points=ids?.map(id=>this.layout.positions.get(id)).filter(Boolean) || [...this.layout.positions.values()];
     if(!points.length)return;
-    const left=Math.min(...points.map(p=>p.x-p.width/2))-28,top=Math.min(...points.map(p=>p.y-p.height/2))-24;
-    const right=Math.max(...points.map(p=>p.x+p.width/2))+28,bottom=Math.max(...points.map(p=>p.y+p.height/2))+24;
+    const bounds = ids ? null : this.layer.getBBox();
+    const left=(bounds?.x ?? Math.min(...points.map(p=>p.x-p.width/2)))-28;
+    const top=(bounds?.y ?? Math.min(...points.map(p=>p.y-p.height/2)))-24;
+    const right=(bounds ? bounds.x+bounds.width : Math.max(...points.map(p=>p.x+p.width/2)))+28;
+    const bottom=(bounds ? bounds.y+bounds.height : Math.max(...points.map(p=>p.y+p.height/2)))+24;
     const scale=Math.min(this.compact?1:1.2,this.width/(right-left),this.height/(bottom-top));
     Object.assign(this.state,{scale,x:this.width/2-(left+right)/2*scale,y:this.height/2-(top+bottom)/2*scale,touched:!!ids});this.transform();
   }
