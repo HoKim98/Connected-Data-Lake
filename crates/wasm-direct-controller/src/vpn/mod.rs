@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{
-    future::Future,
+    future::{Future, pending},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     ops::Range,
     pin::pin,
@@ -33,7 +33,11 @@ use wasm_direct_core::{
     error::{Error, ErrorKind, bail},
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
-    futures::future::{Either, Fuse, FusedFuture, FutureExt, select},
+    futures::{
+        StreamExt,
+        future::{Either, Fuse, FusedFuture, FutureExt, select},
+        stream::FuturesUnordered,
+    },
     path::PathBuf,
     pipe::{TypedPipe2, TypedRx, TypedTx},
     result::Result,
@@ -66,6 +70,7 @@ const FORWARD: u8 = 2;
 const FORWARDED_PACKET: u8 = 3;
 const VIA_PROBE: u8 = 4;
 const VIA_REPLY: u8 = 5;
+const RENDEZVOUS_BATCH: usize = 4;
 
 #[cfg(windows)]
 #[path = "os/windows.rs"]
@@ -502,9 +507,9 @@ enum Event {
     Message(Result<Message>),
     /// The address the gateway in front of the relay saw this machine at,
     /// beside the addresses of the other machines of the account.
-    Public(Result<(Option<Ipv4Addr>, Vec<Ipv4Addr>)>),
+    Public(Result<(Option<Ipv4Addr>, BTreeMap<Ipv4Addr, String>)>),
     /// The pair agreed with the peer at an address through the relay.
-    Pair(Result<(Ipv4Addr, Box<Pair>)>),
+    Pair(Ipv4Addr, Result<Box<Pair>>),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
 }
@@ -1194,21 +1199,21 @@ impl Vpn {
     /// recv of the endpoint, the eDMA recv of its pipe and the two asks of
     /// the relay together, each read standing until it completes: a packet
     /// of the interface leaves sealed toward its peer, and toward a machine
-    /// outside the table asks the relay for the pair while no other such
-    /// ask stands; a datagram of a peer that opens enters the interface, or
-    /// as a control packet answers its punch or names the endpoint of the
-    /// peer that its packets go to, and the first datagram of the peer this
-    /// machine asks for its pair that arrives ahead of the answer, such as
-    /// the punch of a peer behind an address translation that moves its
-    /// port, waits for that answer and then opens as any other; an
-    /// account asks the relay for the address of this machine; a request
-    /// agrees the key of its pair, records the pair and answers the record
-    /// of this machine, until its stop, after which each packet of the
-    /// interface leaves toward its peer for `DRAIN`. A request of a peer that
-    /// this machine asks for its pair at that moment, from a higher address,
-    /// answers busy, so of two crossing asks the one of the lower address
-    /// agrees the pair on both sides. Each event that moves the count of the
-    /// pairs hands that change to `changed`, when given.
+    /// outside the table asks the relay for the pair, beside a bounded
+    /// number of other peers; a datagram of a peer that opens enters the
+    /// interface, or as a control packet answers its punch or names the
+    /// endpoint of the peer that its packets go to, and the first datagram
+    /// of the peer this machine asks for its pair that arrives ahead of the
+    /// answer, such as the punch of a peer behind an address translation
+    /// that moves its port, waits for that answer and then opens as any
+    /// other; an account asks the relay for the address of this machine; a
+    /// request agrees the key of its pair, records the pair and answers the
+    /// record of this machine, until its stop, after which each packet of
+    /// the interface leaves toward its peer for `DRAIN`. A request of a
+    /// peer that this machine asks for its pair at that moment, from a
+    /// higher address, answers busy, so of two crossing asks the one of the
+    /// lower address agrees the pair on both sides. Each event that moves
+    /// the count of the pairs hands that change to `changed`, when given.
     async fn serve(
         &self,
         mut account: Option<User>,
@@ -1237,14 +1242,15 @@ impl Vpn {
             peers.insert(address, pair);
             known.insert(address);
         }
-        let (mut asking, mut early) = (None, None);
+        let mut asking = BTreeMap::new();
+        let mut keys = BTreeMap::new();
         let mut others = Vec::new();
         let mut sealed = Vec::new();
         let mut read = pin!(Self::read(&self.tun, Vec::new()));
         let mut received = pin!(Self::receive(&self.endpoint, Vec::new()));
         let mut ordered = pin!(self.queue.rx.next());
         let mut found = pin!(Fuse::terminated());
-        let mut asked = pin!(Fuse::terminated());
+        let mut asked = FuturesUnordered::new();
         if let Some(user) = &account {
             let user = user.clone();
             found.set(Self::public(trust, user, self.address).fuse());
@@ -1258,48 +1264,66 @@ impl Vpn {
             let wanted =
                 self.leave(&mut peers, &options, &packet, &mut sealed).await;
             if let Some(destination) = wanted
-                && let Some(user) = &account
-                && asked.is_terminated()
+                && account.is_some()
+                && others.len() < RENDEZVOUS_BATCH
+                && !others.contains(&destination)
             {
-                asking = Some(destination);
-                let ask = Self::rendezvous(
-                    trust,
-                    user.clone(),
-                    self.address,
-                    public,
-                    self.port,
-                    destination,
-                    options.preshared.contains(&destination),
-                );
-                asked.set(ask.fuse());
+                others.push(destination);
             }
         }
         loop {
-            let sources = select(read.as_mut(), received.as_mut());
-            let asks = select(found.as_mut(), asked.as_mut());
-            let timed = select(asks, keepalive.as_mut());
-            let event = match select(select(ordered.as_mut(), sources), timed)
-                .await
-            {
-                Either::Left((Either::Left((at, _)), _)) => Event::Message(at),
-                Either::Left((
-                    Either::Right((Either::Left((at, _)), _)),
-                    _,
-                )) => Event::Packet(at),
-                Either::Left((
-                    Either::Right((Either::Right((at, _)), _)),
-                    _,
-                )) => Event::Datagram(at),
-                Either::Right((
-                    Either::Left((Either::Left((at, _)), _)),
-                    _,
-                )) => Event::Public(at),
-                Either::Right((
-                    Either::Left((Either::Right((at, _)), _)),
-                    _,
-                )) => Event::Pair(at),
-                Either::Right((Either::Right((at, _)), _)) => {
-                    Event::Keepalive(at)
+            others.retain(|peer| {
+                !peers.contains_key(peer) && !asking.contains_key(peer)
+            });
+            if let Some(user) = &account {
+                while asked.len() < RENDEZVOUS_BATCH
+                    && let Some(destination) = others.pop()
+                {
+                    asking.insert(destination, None);
+                    let ask = Self::rendezvous(
+                        trust,
+                        user.clone(),
+                        self.address,
+                        public,
+                        self.port,
+                        destination,
+                        keys.get(&destination).cloned(),
+                        options.preshared.contains(&destination),
+                    );
+                    asked.push(async move { (destination, ask.await) });
+                }
+            }
+            let event = {
+                let sources = select(read.as_mut(), received.as_mut());
+                let exchanged = pin!(Self::next_exchange(&mut asked));
+                let asks = select(found.as_mut(), exchanged);
+                let timed = select(asks, keepalive.as_mut());
+                match select(select(ordered.as_mut(), sources), timed).await {
+                    Either::Left((Either::Left((at, _)), _)) => {
+                        Event::Message(at)
+                    }
+                    Either::Left((
+                        Either::Right((Either::Left((at, _)), _)),
+                        _,
+                    )) => Event::Packet(at),
+                    Either::Left((
+                        Either::Right((Either::Right((at, _)), _)),
+                        _,
+                    )) => Event::Datagram(at),
+                    Either::Right((
+                        Either::Left((Either::Left((at, _)), _)),
+                        _,
+                    )) => Event::Public(at),
+                    Either::Right((
+                        Either::Left((
+                            Either::Right(((destination, at), _)),
+                            _,
+                        )),
+                        _,
+                    )) => Event::Pair(destination, at),
+                    Either::Right((Either::Right((at, _)), _)) => {
+                        Event::Keepalive(at)
+                    }
                 }
             };
             let before = peers.len();
@@ -1311,20 +1335,12 @@ impl Vpn {
                         .leave(&mut peers, &options, &packet, &mut sealed)
                         .await;
                     if let Some(destination) = wanted
-                        && let Some(user) = &account
-                        && asked.is_terminated()
+                        && account.is_some()
+                        && others.len() < RENDEZVOUS_BATCH
+                        && !asking.contains_key(&destination)
+                        && !others.contains(&destination)
                     {
-                        asking = Some(destination);
-                        let ask = Self::rendezvous(
-                            trust,
-                            user.clone(),
-                            self.address,
-                            public,
-                            self.port,
-                            destination,
-                            options.preshared.contains(&destination),
-                        );
-                        asked.set(ask.fuse());
+                        others.insert(0, destination);
                     }
                     read.set(Self::read(&self.tun, packet));
                 }
@@ -1346,11 +1362,11 @@ impl Vpn {
                     // waits for it (RFC 8445 clause 7.3).
                     let sender = datagram.first_chunk::<SENDER>().copied();
                     if !taken
+                        && let Some(sender) = sender.map(Ipv4Addr::from)
+                        && let Some(early) = asking.get_mut(&sender)
                         && early.is_none()
-                        && asking.is_some()
-                        && sender.map(Ipv4Addr::from) == asking
                     {
-                        early = Some((datagram.clone(), from));
+                        *early = Some((datagram.clone(), from));
                     }
                     received.set(Self::receive(&self.endpoint, datagram));
                 }
@@ -1362,11 +1378,17 @@ impl Vpn {
                             }) {
                                 known.clear();
                                 peers.clear();
-                                others.clear();
-                                asked.set(Fuse::terminated());
-                                asking = None;
-                                early = None;
                                 public = None;
+                            }
+                            if account.as_ref().is_some_and(|old| {
+                                old.issuer != user.issuer
+                                    || old.sub != user.sub
+                                    || old.key != user.key
+                            }) {
+                                others.clear();
+                                asked.clear();
+                                asking.clear();
+                                keys.clear();
                             }
                             let ask =
                                 Self::public(trust, user.clone(), self.address);
@@ -1375,7 +1397,7 @@ impl Vpn {
                         }
                         Message::Request(peer, answer) => {
                             let address = peer.address;
-                            let crossing = asking == Some(peer.address)
+                            let crossing = asking.contains_key(&peer.address)
                                 && self.address < peer.address;
                             let wanted =
                                 options.preshared.contains(&peer.address);
@@ -1565,29 +1587,24 @@ impl Vpn {
                     ordered.set(self.queue.rx.next());
                 }
                 Event::Public(found) => {
-                    if let Ok((address, mut machines)) = found {
+                    if let Ok((address, machines)) = found {
                         public = address.or(public);
-                        known.extend(machines.iter().copied());
+                        known.extend(machines.keys().copied());
                         // pop() takes the tail. Keep pending peers ahead of
                         // retries so one unreachable peer cannot starve them.
-                        machines.sort_unstable();
-                        machines.dedup();
-                        others.retain(|peer| {
-                            machines.binary_search(peer).is_ok()
-                        });
-                        machines.retain(|peer| {
-                            Some(*peer) != asking && !others.contains(peer)
-                        });
-                        machines.append(&mut others);
-                        others = machines;
+                        let mut discovered: Vec<_> = machines
+                            .keys()
+                            .copied()
+                            .filter(|peer| !others.contains(peer))
+                            .collect();
+                        discovered.append(&mut others);
+                        others = discovered;
+                        keys = machines;
                     }
                 }
-                Event::Pair(agreed) => {
-                    let destination = asking.take();
-                    let held = early.take();
-                    if let Err(error) = &agreed
-                        && let Some(destination) = destination
-                    {
+                Event::Pair(destination, agreed) => {
+                    let held = asking.remove(&destination).flatten();
+                    if let Err(error) = &agreed {
                         ::wasm_direct_core::tracing::debug!(
                             "VPN rendezvous with {destination} failed: {error}"
                         );
@@ -1603,10 +1620,10 @@ impl Vpn {
                                 .fuse(),
                         );
                     }
-                    if let Ok((address, mut pair)) = agreed {
-                        known.insert(address);
+                    if let Ok(mut pair) = agreed {
+                        known.insert(destination);
                         self.signal(&mut pair, PUNCH, None, &mut sealed);
-                        peers.insert(address, *pair);
+                        peers.insert(destination, *pair);
                         if let Some((mut datagram, from)) = held {
                             self.take(
                                 &mut peers,
@@ -1664,26 +1681,6 @@ impl Vpn {
             }
             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
             // 끊기지 않게 하는 것을 포함한다."
-            // Each other machine of the account takes the pair of this
-            // controller in turn, in place of the pair of the controller
-            // before it, which the successor of a handover holds no key of.
-            others.retain(|other| !peers.contains_key(other));
-            if asked.is_terminated()
-                && let Some(user) = &account
-                && let Some(destination) = others.pop()
-            {
-                asking = Some(destination);
-                let ask = Self::rendezvous(
-                    trust,
-                    user.clone(),
-                    self.address,
-                    public,
-                    self.port,
-                    destination,
-                    options.preshared.contains(&destination),
-                );
-                asked.set(ask.fuse());
-            }
             if peers.len() != before {
                 self.probe_via(&mut peers, &options, &mut sealed).await;
             }
@@ -2322,12 +2319,25 @@ impl Vpn {
         trust: &Trust,
         user: &User,
         address: Ipv4Addr,
+        discovered: Option<String>,
     ) -> Result<String> {
+        if let Some(key) = discovered {
+            return Ok(key);
+        }
         let keys = Relay::keys(trust, user).await?;
         let mut keys = keys.into_iter();
         let at = |key: &String| Self::id(key).map(Self::address);
         let key = keys.find(|key| at(key) == Some(address));
         Ok(key.ok_or(ErrorKind::NotFound)?)
+    }
+
+    async fn next_exchange<F: Future>(
+        asked: &mut FuturesUnordered<F>,
+    ) -> F::Output {
+        match asked.next().await {
+            Some(exchange) => exchange,
+            None => pending().await,
+        }
     }
 
     /// The identity of the machine of the key `key`, its 32 hexadecimal
@@ -2345,18 +2355,18 @@ impl Vpn {
         trust: &Trust,
         user: User,
         address: Ipv4Addr,
-    ) -> Result<(Option<Ipv4Addr>, Vec<Ipv4Addr>)> {
+    ) -> Result<(Option<Ipv4Addr>, BTreeMap<Ipv4Addr, String>)> {
         let keys = Relay::keys(trust, &user).await?;
         let mut key = None;
-        let mut others = Vec::new();
-        for candidate in &keys {
-            let Some(other) = Self::id(candidate).map(Self::address) else {
+        let mut others = BTreeMap::new();
+        for candidate in keys {
+            let Some(other) = Self::id(&candidate).map(Self::address) else {
                 continue;
             };
             if other == address {
                 key.get_or_insert(candidate);
             } else {
-                others.push(other);
+                others.entry(other).or_insert(candidate);
             }
         }
         let Some(key) = key else {
@@ -2366,7 +2376,11 @@ impl Vpn {
             let path = format!("{REMOTE}{key}{PATH}");
             let answer = Relay::fetch(trust, &user, GET, &path, &[]).await?;
             if answer.status != 200 {
-                bail!(InvalidData, "VPN address lookup returned HTTP {}", answer.status);
+                bail!(
+                    InvalidData,
+                    "VPN address lookup returned HTTP {}",
+                    answer.status
+                );
             }
             answer.body.as_slice().parse_json_bytes().await
         };
@@ -2379,11 +2393,11 @@ impl Vpn {
     }
 
     /// Keep the relay's peer list when the optional address lookup fails.
-    async fn with_public_address(
-        peers: Vec<Ipv4Addr>,
+    async fn with_public_address<T>(
+        peers: T,
         observed: impl Future<Output = Result<Ipv4Addr>>,
         deadline: impl Future,
-    ) -> (Option<Ipv4Addr>, Vec<Ipv4Addr>) {
+    ) -> (Option<Ipv4Addr>, T) {
         let address = match select(pin!(observed), pin!(deadline)).await {
             Either::Left((address, _)) => address.ok(),
             Either::Right(_) => None,
@@ -2406,10 +2420,11 @@ impl Vpn {
         public: Option<Ipv4Addr>,
         port: u16,
         destination: Ipv4Addr,
+        discovered: Option<String>,
         wanted: bool,
-    ) -> Result<(Ipv4Addr, Box<Pair>)> {
+    ) -> Result<Box<Pair>> {
         let exchange = async {
-            let key = Self::key(trust, &user, destination).await?;
+            let key = Self::key(trust, &user, destination, discovered).await?;
             let (private, own) = Pair::generate()?;
             let record = Peer {
                 address,
@@ -2435,7 +2450,7 @@ impl Vpn {
             let preshared = peer.preshared.as_ref();
             let pair =
                 Pair::new(private, &own, &peer.key, peer.endpoints, preshared)?;
-            Ok((peer.address, Box::new(pair)))
+            Ok(Box::new(pair))
         };
         match select(pin!(exchange), pin!(time::sleep(RENDEZVOUS_WAIT))).await {
             Either::Left((result, _)) => result,
@@ -2820,7 +2835,10 @@ mod cases {
         error::{Error, ErrorKind},
         fd::{AsRawFd, RawFd},
         future::spawn_local,
-        futures::future::{Either, join, select},
+        futures::{
+            future::{Either, join, select},
+            stream::FuturesUnordered,
+        },
         path::PathBuf,
         pipe::TypedPipe2,
         result::Result,
@@ -3008,6 +3026,34 @@ mod cases {
                     ("down", "disconnected", false, None),
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn slow_or_missing_peer_does_not_block_other_exchanges() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let mut exchanges = FuturesUnordered::new();
+            for peer in 0..3 {
+                exchanges.push(async move {
+                    let result: Result<()> = match peer {
+                        0 => pending().await,
+                        1 => Err(ErrorKind::NotFound.into()),
+                        _ => Ok(()),
+                    };
+                    (peer, result)
+                });
+            }
+            let (peer, missing) = Vpn::next_exchange(&mut exchanges).await;
+            assert_eq!(peer, 1);
+            assert!(missing.is_err());
+            let (peer, healthy) = Vpn::next_exchange(&mut exchanges).await;
+            assert_eq!(peer, 2);
+            assert!(healthy.is_ok());
+            assert_eq!(exchanges.len(), 1);
         });
     }
 
