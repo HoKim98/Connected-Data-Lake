@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {mergeVpnPeers, mergeWorkspaceControllers, topology, topologyCounts, workspaceDevices, workspacePeerIds, workspacePrincipal} from "../presentation.js";
+import {waitForSignal} from "../requests.js";
 
 const identity = (id, subsystems) => ({id, name:"shared-hostname", machine:id, platform:"linux", subsystems});
 const reply = (source, controllers) => ({status:"fulfilled", value:{source, document:{controllers}}});
 const offline = {status:"rejected", reason:new Error("Controller deadline expired")};
+
+test("a stalled observation settles at its deadline and keeps the peer offline", async () => {
+  const deadline = new AbortController();
+  const peer = waitForSignal(new Promise(()=>{}),deadline.signal);
+  const timeout = new DOMException("Peer deadline expired","TimeoutError");
+  deadline.abort(timeout);
+  const replies = await Promise.allSettled([peer]);
+  assert.equal(replies[0].reason,timeout);
+  const saved = {peer:{info:identity("peer",["inventory"]),lastSeen:20}};
+  const rows = mergeWorkspaceControllers(replies,saved);
+  assert.deepEqual(Object.keys(rows),["peer"]);
+  assert.equal(rows.peer.stopped,true);
+});
 
 test("an authenticated peer omitted by every workspace keeps its own machine", () => {
   const first = {info:identity("first", ["inventory"])};

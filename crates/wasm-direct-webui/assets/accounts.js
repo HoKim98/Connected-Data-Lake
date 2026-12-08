@@ -1,5 +1,12 @@
 import { requestText } from "/assets/requests.js";
 
+export const accountDeadline = () => AbortSignal.timeout(8000);
+
+export function accessExpiresAt(session, claims) {
+  try { return Number(claims(session.access_token).exp) * 1000 || 0; }
+  catch { return 0; }
+}
+
 // 교시: "써드파티 계정 관리 시스템을 도입하고 기본으로 한다."
 // "지금은 OpenID Connect (혹은 Keycloak) 만을 구현한다."
 export class AccountWorkspace {
@@ -25,10 +32,12 @@ export class AccountWorkspace {
     const at = Math.max(whole.indexOf("/v1/"), 0);
     const base = origin + whole.slice(0, at), pathname = whole.slice(at);
     const today = async (path, value) => {
+      const signal = accountDeadline();
       const {response, body: text} = await requestText(base + path, {
         method: value === undefined ? "GET" : "POST",
         headers: {...await this.headers?.(base), "Content-Type": "application/json"},
         ...(value === undefined ? {} : {body: JSON.stringify(value)}),
+        signal,
       });
       const result = text ? JSON.parse(text) : null;
       if (!response.ok) throw new Error(result?.error || `The request failed (${response.status}).`);
@@ -46,7 +55,7 @@ export class AccountWorkspace {
         links: [account, ...(others || [])].filter(user => user?.sub).map(user => ({provider: holder(user), user}))};
     }
     if (pathname === "/v1/accounts/providers" && method === "POST") return today("/v1/account/providers", {client: body.clientId, issuer: body.issuer});
-    if (pathname === "/v1/accounts/links" || pathname === "/v1/accounts/refresh") return {};
+    if (pathname === "/v1/accounts/links") return {};
     // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를 얻는다."
     const shared = pathname.match(/^\/v1\/accounts\/providers\/([^/]+)\/share$/);
     if (shared && method === "POST") {
@@ -82,10 +91,17 @@ export class AccountWorkspace {
 
   // 교시: "콘솔은 stateless frontend 일 뿐이다."
   // The browser reads the anonymous link and the account management system itself.
-  async direct(url, body) {
-    const {response, body: text} = await requestText(url, body === undefined ? {} : {method: "POST", body});
-    const value = JSON.parse(text);
-    if (!response.ok) throw new Error(value.error_description || value.error || `The request failed (${response.status}).`);
+  async direct(url, body, signal = accountDeadline()) {
+    const {response, body: text} = await requestText(url, {signal, ...(body === undefined ? {} : {method: "POST", body})});
+    let value;
+    try { value = JSON.parse(text); }
+    catch (error) { if (response.ok) throw error; }
+    if (!response.ok) {
+      const error = new Error(`The account provider request failed (${response.status}).`);
+      error.status = response.status;
+      error.code = value?.error;
+      throw error;
+    }
     return value;
   }
 
@@ -134,12 +150,18 @@ export class AccountWorkspace {
   }
 
   // 교시: "사용자가 로그인에 성공하면, 기존과 같이 동작한다."
-  async renew(session, local) {
-    const body = {subject: session.user.sub, refresh_token: session.refresh_token, nonce: session.nonce};
-    if (local) return this.json(`${local}/v1/accounts/refresh`, "POST", {...body, providerId: session.provider.providerId});
-    const metadata = await this.direct(`${session.provider.issuer}/.well-known/openid-configuration`);
-    return this.direct(metadata.token_endpoint, new URLSearchParams({client_id: session.provider.clientId,
-      grant_type: "refresh_token", refresh_token: session.refresh_token}));
+  async renew(session, signal = accountDeadline()) {
+    const {issuer, clientId} = session.provider;
+    const metadata = await this.direct(`${issuer}/.well-known/openid-configuration`, undefined, signal);
+    if (metadata.issuer !== issuer || new URL(metadata.token_endpoint).protocol !== "https:") {
+      throw new Error("The account provider metadata is invalid.");
+    }
+    const next = await this.direct(metadata.token_endpoint, new URLSearchParams({client_id: clientId,
+      grant_type: "refresh_token", refresh_token: session.refresh_token}), signal);
+    if (accessExpiresAt(next, this.claims) <= Date.now()) throw new Error("The account provider returned an expired access token.");
+    const identity = this.claims(next.access_token);
+    if (identity.iss !== issuer || identity.sub !== session.user.sub) throw new Error("The renewed account identity changed.");
+    return {...next, refresh_token: next.refresh_token || session.refresh_token};
   }
 
   // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."

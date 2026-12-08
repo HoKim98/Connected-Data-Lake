@@ -32,7 +32,7 @@ export async function kvBatch(origin, namespace, batch, options = {}) {
   channel.tail = previous.then(() => settled);
   const attempts = [];
   try {
-    await batchWait(previous, options.signal);
+    await waitForSignal(previous, options.signal);
     for (let attempt = 0; ; ++attempt) {
       options.signal?.throwIfAborted();
       const trace = {transport: "websocket", start: performance.now(), status: 0};
@@ -86,12 +86,12 @@ export async function kvBatch(origin, namespace, batch, options = {}) {
 // 교시: "초당 백만건 이상의 Mixed 처리가 가능하도록 실시간성을 보장해라."
 const batchChannels = new Map();
 
-function batchWait(promise, signal) {
-  signal?.throwIfAborted();
+export function waitForSignal(promise, signal) {
   if (!signal) return promise;
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, {once: true});
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, {once: true});
     promise.then(value => {
       signal.removeEventListener("abort", abort);
       resolve(value);

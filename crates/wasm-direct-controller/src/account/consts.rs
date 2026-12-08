@@ -255,3 +255,6 @@ pub(super) const TEXT: &str = "text/plain; charset=utf-8";
 
 /// The place of the user name of the account in a page.
 pub(super) const USERNAME: &str = "{username}";
+/// Total time allowed for discovering the issuer and verifying an access token.
+pub(super) const VERIFY_TIMEOUT: core::time::Duration =
+    core::time::Duration::from_secs(7);

@@ -5,6 +5,7 @@ mod consts;
 use alloc::{format, string::String, vec::Vec};
 use core::{
     net::{SocketAddr, SocketAddrV4},
+    pin::pin,
     str,
 };
 
@@ -15,10 +16,11 @@ use ring::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_console::{provider::Provider, user::User};
 use wasm_direct_core::{
-    builtins::{clock, pipe},
+    builtins::{clock, pipe, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{Error, ErrorKind},
     fd::RawFd,
+    futures::future::{Either, select},
     path::PathBuf,
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -41,6 +43,7 @@ use self::consts::{
     KEY, KIND, LIFE, LINK, LINKS, LOCAL, MINT, MINT_BYTES, MINTED, MOZILLA,
     NAME, ORIGIN, PAGE, POLICY, PORT, POST, PROVIDERS, QUEUE, REALM, RELAY,
     REMOTE, ROUTE, SAME_ORIGIN, SCHEME, SHELL, SITE, SUBJECT, TEXT, USERNAME,
+    VERIFY_TIMEOUT,
 };
 
 /// A change a request makes to the settings file.
@@ -818,6 +821,21 @@ impl Account {
     /// subject answer `PermissionDenied`, and the token leaves only for the
     /// endpoint of a document of the same issuer.
     pub async fn verify(account: &User, token: &str) -> Result<()> {
+        match select(
+            pin!(Self::verify_subject(account, token)),
+            pin!(time::sleep(VERIFY_TIMEOUT)),
+        )
+        .await
+        {
+            Either::Left((result, _)) => result,
+            Either::Right((slept, _)) => {
+                slept?;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+    }
+
+    async fn verify_subject(account: &User, token: &str) -> Result<()> {
         let trust = Trust::open().await?;
         let url = format!("{}{DISCOVERY}", account.issuer);
         let discovery: Discovery =

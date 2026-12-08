@@ -1,7 +1,7 @@
-import { AccountWorkspace } from "/assets/accounts.js";
+import { accessExpiresAt, AccountWorkspace, accountDeadline } from "/assets/accounts.js";
 import { DashboardStudio } from "/assets/dashboard.js";
 import * as presentation from "/assets/presentation.js";
-import { requestText, residentRequest } from "/assets/requests.js";
+import { requestText, residentRequest, waitForSignal } from "/assets/requests.js";
 import { controllerHeaders, discoverInstallers, discoverLocal, probeController, takeLocalRead } from "/assets/discovery.js";
 const editor = parent !== window && new URLSearchParams(location.search).get("vscode") === "1"
   ? (await import("/assets/editor.js")).editor
@@ -50,7 +50,7 @@ const routing={view:()=>{if(!routingTable){routingLoad().then(()=>{if(view==="ro
 let routingTimer, refreshRouting;
 // 교시: "숨겨진 탭의 갱신과 기존 로그인 세션을 유지한다."
 const accountSessions=editor.active?null:new BroadcastChannel("cdl-account-sessions");
-let sharedSession, expiredCredentials, credentialTimer, workspaceTimer, workspaceUpdate, refreshWorkspace, accountUpdate;
+let sharedSession, expiredCredentials, credentialError, credentialTimer, workspaceTimer, workspaceUpdate, refreshWorkspace, accountUpdate;
 // 교시: "Dev 가 사용자설정 탭에 들어가면 계정 연동 정보를 확인할 수 있다."
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 function readAccounts() {
@@ -99,14 +99,15 @@ function restoreAccountSession() {
 }
 function scheduleCredentials(delay) {
   clearTimeout(credentialTimer);
-  if(editor.active || !config?.accounts || !tokens)return;
-  const identity=claims(tokens.access_token),lifetime=(Number(tokens.expires_in) || identity.exp-identity.iat || 60)*1000;
+  if(editor.active || !config?.accounts || !tokens || tokens.access_token===expiredCredentials)return;
+  const expires=accessExpiresAt(tokens,claims);
+  const lead=Math.min(30000,Math.max(1000,(Number(tokens.expires_in) || 60)*500));
   credentialTimer=setTimeout(async()=>{
     let retry;
-    try {await access(lifetime/2+1000);}
+    try {await access(lead,true);}
     catch {retry=5000;}
     scheduleCredentials(retry);
-  },delay ?? Math.max(1000,identity.exp*1000-Date.now()-lifetime/2));
+  },delay ?? Math.max(1000,expires-Date.now()-lead));
 }
 // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
 let backendBase = "", relayMachine = "", backendRequests, linking;
@@ -784,6 +785,7 @@ function claims(token) {
 function remember(value,publish=true) {
   const previous=tokens;
   tokens = value;
+  if(previous?.access_token!==value.access_token)credentialError=undefined;
   // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다."
   if(previous?.access_token!==value.access_token)relayAccount="";
   if(!editor.active)sessionStorage.setItem(config?.accounts?"cdl-accounts":"cdl-session", JSON.stringify(value));
@@ -793,11 +795,11 @@ function remember(value,publish=true) {
   }
 }
 
-async function access(minimumLifetime=30000) {
+async function access(minimumLifetime=30000, requireRenewal=false) {
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
   if(config.accounts && !tokens)return "";
   if (!tokens) throw new Error("Sign-in required.");
-  if (claims(tokens.access_token).exp * 1000 < Date.now() + minimumLifetime) {
+  if (accessExpiresAt(tokens,claims) <= Date.now() + minimumLifetime) {
     // 교시: "여기서 대시보드는 콘솔의 것과 그대로 연동"
     if(editor.active) {
       renewal ??= editor.access().then(access_token=>remember({access_token})).finally(()=>renewal=undefined);
@@ -805,17 +807,38 @@ async function access(minimumLifetime=30000) {
     }
     if(config.accounts) {
       // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
+      const signal=accountDeadline();
       const refresh=async()=>{
         await restoreAccountSession();
         const session=tokens;
-        if(!session || claims(session.access_token).exp*1000>=Date.now()+minimumLifetime)return;
+        if(!session || accessExpiresAt(session,claims)>Date.now()+minimumLifetime)return;
+        if(session.access_token===expiredCredentials)throw credentialError ?? new Error("The sign-in expired.");
         try {
-          const next=await accounts.renew(session,controller&&!relayMachine?backendBase:"");
-          if(tokens===session)remember({...session,...next});
-        }catch(error) {error.session=session;if(tokens===session)throw error;}
+          if(!session.refresh_token)throw Object.assign(new Error("The sign-in expired."),{code:"invalid_grant"});
+          const next=await accounts.renew(session,signal);
+          if(tokens===session) {
+            const recovering=!!credentialError;
+            remember({...session,...next});
+            if(recovering && user)render();
+          }
+        }catch(error) {
+          if(tokens!==session)return;
+          credentialError=error;
+          if(error.code==="invalid_grant")expiredCredentials=session.access_token;
+          if(user)render();
+          throw error;
+        }
       };
-      renewal ??= (navigator.locks?navigator.locks.request("cdl-account-renewal",refresh):refresh()).finally(()=>renewal=undefined);
-      await renewal;return tokens?.access_token || "";
+      renewal ??= (navigator.locks?navigator.locks.request("cdl-account-renewal",{signal},refresh):refresh()).finally(()=>renewal=undefined);
+      try {await renewal;}
+      catch (error) {
+        if(error.name==="TimeoutError" && !credentialError) {
+          credentialError=error;
+          if(user)render();
+        }
+        if(requireRenewal || accessExpiresAt(tokens,claims)<=Date.now())throw error;
+      }
+      return tokens?.access_token || "";
     }
     const session=tokens,proxySession = !session.refresh_token && config.authProxyLogin;
     renewal ??= fetch(proxySession ? "/api/auth/session" : "/api/auth/token", proxySession ? {} : {method:"POST",headers:{"Content-Type":"application/json"},
@@ -895,7 +918,7 @@ function linkLocal(origin) {
 // The original console reads the controller API of today: a path of the
 // original API answers from its counterpart, in the shape the original reads.
 async function bridgeRead(path,method="GET",body,signal) {
-  const response=await bridgeFetch(backendBase+path,{method,signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+  const response=await bridgeFetch(backendBase+path,{method,signal:signal ?? (path==="/v1/account"?accountDeadline():undefined),...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   const text=await response.text();
   let value;
   try {value=JSON.parse(text);}catch {value={};}
@@ -912,7 +935,7 @@ async function bridgeHeaders(base) {
 // Each request of the bridge to the selected controller, under the headers
 // of its selection.
 async function bridgeFetch(url,init={}) {
-  const headers=url.startsWith(backendBase+"/")?await bridgeHeaders(backendBase):{};
+  const headers=url.startsWith(backendBase+"/")?await waitForSignal(bridgeHeaders(backendBase),init.signal):{};
   return fetch(url,{...init,headers:{...headers,...init.headers}});
 }
 let bridgeBoards;
@@ -1097,25 +1120,37 @@ async function bridge(url,method,body) {
         .then(normalizeWorkspace).then(document=>({status:"fulfilled",value:{source,document}}),
           reason=>({status:"rejected",reason}));
     const account=await bridgeRead("/v1/account","GET",undefined,deadline()).catch(()=>undefined);
-    if(!remote && account && origin===backendBase && source===localId)nativeWorkspacePrincipal={origin,source,account};
+    if(!remote && account?.sub && account.issuer && origin===backendBase && source===localId)nativeWorkspacePrincipal={origin,source,account};
     const previousAccount=nativeWorkspacePrincipal?.origin===origin && nativeWorkspacePrincipal.source===source
       ? nativeWorkspacePrincipal.account : undefined;
-    const resident=account ?? previousAccount;
+    const resident=account===undefined?previousAccount:account;
     const principal=remote?signed ?? account:resident?.sub && resident?.issuer?resident:signed;
     const cacheOwner=presentation.workspacePrincipal(principal);
-    const authorization=remote?await access():"";
+    const savedRead=waitForSignal(readWorkspaceCache(cacheOwner),deadline()).catch(()=>savedWorkspace(cacheOwner));
+    let authorization="";
+    if(remote) {
+      try {authorization=await waitForSignal(access(),deadline());}
+      catch (error) {
+        const saved=await savedRead;
+        if(!Object.keys(saved).length)throw error;
+        return {document:{controllers:presentation.mergeWorkspaceControllers([],saved)},user:principal,profile:{},liveResources:true};
+      }
+    }
     const headers=remote?controllerHeaders(authorization,route.namespace):
       cacheOwner?{Authorization:`Bearer ${principal.sub}`}:{};
     const keysRead=cacheOwner?relayControllers(headers,deadline(),authorization).catch(()=>[]):[];
     const peerRead=async(id,path)=>{
       const prefix=remote?`/remote/${encodeURIComponent(id)}`:
         id===source?origin:`${origin}/v1/peers/${encodeURIComponent(id)}`;
-      const response=await fetch(prefix+path,{headers:remote?headers:{},signal:deadline(),
-        priority:path==="/v1/workspace"?"low":"high"});
-      if(!response.ok)throw new Error("Loading a peer observation.");
-      return response.json();
+      const signal=deadline();
+      const request=fetch(prefix+path,{headers:remote?headers:{},signal,
+        priority:path==="/v1/workspace"?"low":"high"}).then(response=>{
+        if(!response.ok)throw new Error(`Loading a peer observation (${response.status}).`);
+        return response.json();
+      });
+      return waitForSignal(request,signal);
     };
-    const [primary,keys,saved]=await Promise.all([primaryRead,keysRead,readWorkspaceCache(cacheOwner)]);
+    const [primary,keys,saved]=await Promise.all([primaryRead,keysRead,savedRead]);
     const directory=presentation.workspacePeerIds(keys,primary.value?.document.controllers,saved);
     const {workspaces,identities}=await peerWorkspaces(source,cacheOwner?directory:[],peerRead);
     const replies=[primary,...workspaces];
@@ -1132,7 +1167,7 @@ async function bridge(url,method,body) {
     // workspace of the relay, so the page takes it from its own identity and
     // telemetry.
     if(!remote && source && identity && source===localId && origin===backendBase && !document.controllers?.[source]) {
-      const telemetry=await (sample ?? queryLocalTelemetry().catch(()=>undefined));
+      const telemetry=await waitForSignal(sample ?? queryLocalTelemetry(),deadline()).catch(()=>undefined);
       const localDocument=normalizeWorkspace({controllers:{[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}}});
       Object.assign(document.controllers,localDocument.controllers);
     }
@@ -1197,8 +1232,14 @@ async function bridge(url,method,body) {
   if(path==="/v1/login") {
     const identity=bridgeSignedIn();
     if(method==="POST" && identity && tokens?.access_token) {
-      const kept=await bridgeRead("/v1/account").catch(()=>null);
-      if(kept?.sub!==identity.sub || kept?.issuer!==identity.issuer)await bridgeRead("/v1/account","POST",{...identity,access_token:tokens.access_token}).catch(error=>console.warn("Account registration",error));
+      const kept=await bridgeRead("/v1/account");
+      if(kept?.sub!==identity.sub || kept?.issuer!==identity.issuer) {
+        const authorization=await access();
+        const current=bridgeSignedIn();
+        if(authorization && current?.sub===identity.sub && current.issuer===identity.issuer) {
+          await bridgeRead("/v1/account","POST",{...identity,access_token:authorization});
+        }
+      }
     }
     return {};
   }
@@ -1696,8 +1737,7 @@ async function detect(credentials) {
     // 교시: "릴레이 접근이 먼저 성공해 원격 컨트롤러에 접속했더라도 로컬 컨트롤러가 성공적으로 인식되면 즉시 사용 컨트롤러를 로컬의 것으로 한다."
     if(replaced && user) {
       const origin=backendBase;
-      Promise.resolve(config.accounts && tokens?linkLocal(origin):undefined)
-        .then(()=>origin===backendBase?loadWorkspace():undefined)
+      loadWorkspace()
         .then(()=>{if(origin===backendBase){if(view==="files"&&fileRoute)return restoreRoute();render();}}).catch(error=>notice(error.message,true));
     }
   };
@@ -1738,7 +1778,7 @@ async function detect(credentials) {
   })();
   Promise.allSettled([localDiscovery,relayDiscovery]).then(async ([probe,remote])=>{
     if(attempt.found)return;
-    if(remote.status==="rejected"){failed(remote.reason);return;}
+    if(remote.status==="rejected" && !credentialError){failed(remote.reason);return;}
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
     // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
     if(localInfo && !relayMachine && probe.status==="rejected") {
@@ -1755,11 +1795,12 @@ async function detect(credentials) {
     }
     localInfo=undefined;localId="";relayAccount="";local=undefined;localTelemetry=undefined;
     backendBase=config.controllerUrl;relayMachine="";controller=false;
-    if(user && !Object.keys(await readWorkspaceCache(presentation.workspacePrincipal(bridgeSignedIn() ?? user))).length)installationRoute();
+    const owner=presentation.workspacePrincipal(bridgeSignedIn() ?? user);
+    if(user && !Object.keys(await waitForSignal(readWorkspaceCache(owner),accountDeadline()).catch(()=>savedWorkspace(owner))).length)installationRoute();
     const indicator=$("#controller-indicator");
     indicator.className="connection";indicator.lastElementChild.textContent="This device";
     ready();
-  }).finally(()=>{if(detecting===attempt)detecting=undefined;});
+  }).catch(failed).finally(()=>{if(detecting===attempt)detecting=undefined;});
   return attempt.ready;
 }
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
@@ -1958,7 +1999,9 @@ function vpnLegend(data) {
     '<span><i class="legend-line vpn '+state+'"></i>'+label+'</span>').join("");
 }
 function topologyView() {
-  if(!doc.controllers)return heading("Topology","")+empty("Opening your workspace","Loading the topology.");
+  if(!doc.controllers)return heading("Topology","")+(workspaceError || startupFailed
+    ? empty("Workspace data unavailable","The console will retry automatically.")
+    : empty("Opening your workspace","Loading the topology."));
   const data=graphData(),counts={green:0,amber:0,red:0};
   const {machines,resources,links,vpnNetworks,vpnLinks,nodeFunctions}=presentation.topologyCounts(data);
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
@@ -3194,7 +3237,11 @@ function renderPage(initialLocal) {
   $("#login").classList.toggle("hidden",config?.accounts?!invitationLogin:!!user);
   $("#login").disabled=!config;
   $("#logout").classList.toggle("hidden",config?.accounts?!tokens:!user);
-  text($("#user-name"),user ? profile.displayName || accountName() : "");
+  const name=user ? profile.displayName || accountName() : "";
+  const sessionStatus=config?.accounts && name && (credentialError
+    ? accessExpiresAt(tokens,claims)>Date.now()?"Session renewal pending":"Session expired"
+    : tokens?"":user.issuer && user.issuer!=="local"?"Controller account":"Signed out");
+  text($("#user-name"),sessionStatus?`${name} · ${sessionStatus}`:name);
   if(invitationLogin) {
     if(main.className)main.className="";
     main.innerHTML=accounts.invitationView();graph();return;
@@ -3751,7 +3798,7 @@ async function start() {
   if(editor.active) {if(editor.token)remember({access_token:editor.token});}
   else if(seed?.tokens) {user=seed.user;remember(seed.tokens);}
   if(!config) {
-    const response=await fetch("/api/config");
+    const response=await fetch("/api/config",{signal:accountDeadline()});
     if(!response.ok) throw new Error("The workspace settings failed to load.");
     config=await response.json();
   }
@@ -3789,7 +3836,13 @@ async function start() {
     if(invitation)await restored;
     // 교시: "이미 같은 계정 공급자의 로그인이 되어있으면 로그인 창을 띄우지 않고 홈 화면으로 이동한다."
     if(invitation && tokens?.invite===invitation) {
-      await access();finishInvitation();
+      try {await access();finishInvitation();}
+      catch (error) {
+        if(error.code!=="invalid_grant")throw error;
+        await accounts.open(invitation);
+        await login();
+        return;
+      }
     } else if(invitation)await accounts.open(invitation);
     // 교시: "사용자 Dev 는 자신의 로컬 브라우저에서 이 익명링크로 접속한다." "그러면 드디어 콘솔창에서 로그인창이 뜬다. 로컬 컨트롤러 여부와 상관없이."
     if(accounts.invitation && !accounts.signedIn(tokens)){await login();return;}
@@ -3803,7 +3856,7 @@ async function start() {
     }
   }
   if (!editor.active && !tokens && config.authProxyLogin) {
-    const session=await fetch("/api/auth/session");
+    const session=await fetch("/api/auth/session",{signal:accountDeadline()});
     if(session.ok)remember(await session.json());
     else if(session.status!==401)throw new Error("The sign-in server connection failed. Connect again.");
   }
@@ -3835,7 +3888,8 @@ async function start() {
         const identity=claims(tokens.access_token);
         user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
       }
-      const saved=await readWorkspaceCache(presentation.workspacePrincipal(bridgeSignedIn() ?? user));
+      const owner=presentation.workspacePrincipal(bridgeSignedIn() ?? user);
+      const saved=await waitForSignal(readWorkspaceCache(owner),accountDeadline()).catch(()=>savedWorkspace(owner));
       if(Object.keys(saved).length) {
         doc={controllers:presentation.mergeWorkspaceControllers([],saved)};
       } else installationRoute();
@@ -3843,7 +3897,6 @@ async function start() {
       startupTimer=setTimeout(initialize,controllerRetry ?? 5000);return;
     }
     // 교시: "로컬 컨트롤러가 있으면 상식대로 동작할 것이다."
-    if(config.accounts && tokens && !relayMachine)await linkLocal(backendBase);
     // 교시: "항상 내가 console.mobilex.kr 에서 내 Windows PC 의 모든 제어가 즉각 가능하게 한다."
     // The local owner returns its current principal and resource ledger before
     // its independent collection of registered peer controllers completes.
