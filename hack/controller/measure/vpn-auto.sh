@@ -11,6 +11,8 @@ memory=http://memory.hoya.svc.ops.openark
 live=memory/live/conductor
 matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
 svg=$live/visuals/vpn-pairs.svg
+visuals=$live/visuals.tsv
+diary_log=$live/log.md
 log=$live/vpn-auto.log
 relay=${VPN_RELAY_ORIGIN:-https://relay.mobilex.kr}/remote
 master=2026-12-07T12:21:12Z
@@ -259,12 +261,54 @@ update_graph() {
         ' "$work/old" >"$work/new" || return 1
         get "api/v2/$path" "$work/latest" || return 1
         cmp -s "$work/old" "$work/latest" || continue
-        if cmp -s "$work/old" "$work/new"; then return 0; fi
         put "$path" "$work/new" || return 1
         get "api/v2/$path" "$work/readback" || return 1
         cmp -s "$work/new" "$work/readback" && return 0
     done
     return 1
+}
+
+update_visuals() {
+    stamp=$1
+    response=$2
+    get "api/v2/$visuals" "$work/visuals-old" || return 1
+    awk -F '\t' -v OFS='\t' -v stamp="$stamp" -v response="$response" \
+        '{print} END {print "VPN 쌍 표", stamp, "lane-vpn-auto", "memory/live/conductor/visuals/vpn-pairs.svg", "VPN 응답 쌍 " response "/28"}' \
+        "$work/visuals-old" >"$work/visuals-new" || return 1
+    put "$visuals" "$work/visuals-new" || return 1
+    get "api/v2/$visuals" "$work/visuals-readback" || return 1
+    cmp -s "$work/visuals-new" "$work/visuals-readback"
+}
+
+update_diary_log() {
+    stamp=$1
+    measured=$2
+    response=$3
+    route=$4
+    get "api/v2/$diary_log" "$work/diary-old" || return 1
+    line="- $stamp vpn-auto: 잰 방향 $measured/56, 응답 $response/28, 경로 확인 $route"
+    {
+        printf '%s\n' "$line"
+        cat "$work/diary-old"
+    } >"$work/diary-new" || return 1
+    awk -v day="${stamp% *}" '
+        $0 ~ "^- " day " .*vpn-auto:" {n++}
+        {line[NR]=$0}
+        END {
+            drop=n>20 ? n-20 : 0
+            seen=0
+            for (i=1;i<=NR;i++) {
+                if (line[i] ~ "^- " day " .*vpn-auto:") {
+                    seen++
+                    if (seen<=drop) continue
+                }
+                print line[i]
+            }
+        }
+    ' "$work/diary-new" >"$work/diary-capped" || return 1
+    put "$diary_log" "$work/diary-capped" || return 1
+    get "api/v2/$diary_log" "$work/diary-readback" || return 1
+    cmp -s "$work/diary-capped" "$work/diary-readback"
 }
 
 cycle() {
@@ -338,6 +382,10 @@ DATA
     publish "$svg" "$work/svg" "api/v2/$svg" || return 1
     stage=graph-publish
     update_graph "$response" "$route" "$pairs" || return 1
+    stage=visuals-history-publish
+    update_visuals "$stamp" "$response" || return 1
+    stage=diary-log-publish
+    update_diary_log "$stamp" "$measured" "$response" "$route" || return 1
     printf '응답 %s/%s, 경로 확인 %s/%s (L3 %s, VPN %s, 중계 %s, 혼합 %s), ICMP 측정 %s/%s\n' \
         "$response" "$pairs" "$route" "$pairs" "$l3" "$vpn" "$via" "$mixed" "$measured" "$directions"
 }
