@@ -832,6 +832,17 @@ impl Desktop {
             consts::X264_ENCODE,
             AVC_PARSE,
         )]);
+        // With no hardware encoder on Windows x64, x264 sustains a higher
+        // capture cadence than the Media Foundation software encoder.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let avc = avc.chain([(
+            SOURCE.as_slice(),
+            Codec::Avc,
+            RAW_VIDEO,
+            AVC_INPUT,
+            consts::MF_ENCODE,
+            AVC_PARSE,
+        )]);
         #[cfg(windows)]
         let avc = avc.chain([(
             consts::WGC_SOURCE,

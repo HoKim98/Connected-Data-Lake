@@ -132,9 +132,14 @@ pub(super) const AVC_PARSE: &[&str] = &[
     "video/x-h264,stream-format=byte-stream,alignment=au",
 ];
 
+#[cfg(windows)]
+pub(super) const MF_ENCODE: &[&str] =
+    &["mfh264enc", "low-latency=true", "bframes=0", "gop-size=8"];
+
 pub(super) const AVC_ENCODERS: &[&[&str]] = cfg_select! {
     windows => &[
-        &["mfh264enc", "low-latency=true", "bframes=0", "gop-size=8"],
+        #[cfg(not(target_arch = "x86_64"))]
+        MF_ENCODE,
         &["nvh264enc", "zerolatency=true", "bframes=0", "gop-size=8"],
         &["qsvh264enc", "rate-control=cbr", "b-frames=0", "gop-size=8"],
     ],
