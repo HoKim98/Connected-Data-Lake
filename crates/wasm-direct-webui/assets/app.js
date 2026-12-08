@@ -995,11 +995,22 @@ async function peerWorkspaces(selectedRelay,signal) {
   const authorization=await access();
   const headers=controllerHeaders(authorization,config.accounts?tokens?.user?.sub || "":"");
   const keys=await relayControllers(headers,signal,authorization);
-  return Promise.allSettled(keys.filter(key=>key!==selectedRelay).map(async source=>{
-    const response=await fetch(`/remote/${encodeURIComponent(source)}/v1/workspace`,{headers,signal});
+  const read=async (source,path)=>{
+    const response=await fetch(`/remote/${encodeURIComponent(source)}${path}`,{headers,signal});
     if(!response.ok)throw new Error("Loading a peer workspace.");
-    return {source,document:normalizeWorkspace(await response.json())};
-  }));
+    return response.json();
+  };
+  const [workspaces,identities]=await Promise.all([
+    Promise.allSettled(keys.filter(key=>key!==selectedRelay).map(async source=>({
+      source,document:normalizeWorkspace(await read(source,"/v1/workspace")),
+    }))),
+    Promise.allSettled(keys.map(async source=>{
+      const info=await read(source,"/v1/info");
+      if(info?.id!==source || typeof info.name!=="string")throw new Error("The peer identity did not match the relay directory.");
+      return {source,document:normalizeWorkspace({controllers:{[source]:{info,stopped:false}}})};
+    })),
+  ]);
+  return {workspaces,identities};
 }
 async function bridge(url,method,body) {
   if(!backendBase || !url.startsWith(backendBase+"/"))return;
@@ -1048,12 +1059,15 @@ async function bridge(url,method,body) {
       bridgeRead("/v1/workspace","GET",undefined,remote?signal:undefined)
         .then(normalizeWorkspace).then(document=>({status:"fulfilled",value:{source,document}}),
           reason=>({status:"rejected",reason})),
-      federated?peerWorkspaces(remote,signal).catch(()=>[]):[],
+      federated?peerWorkspaces(remote,signal).catch(()=>undefined):undefined,
       bridgeRead("/v1/account","GET",undefined,remote?signal:undefined).catch(()=>undefined),
     ]);
-    if(primary.status==="rejected" && !peers.some(reply=>reply.status==="fulfilled"))throw primary.reason;
+    const workspaces=[primary,...(peers?.workspaces || [])];
+    const known=new Set(workspaces.flatMap(reply=>reply.status==="fulfilled"?Object.keys(reply.value.document.controllers):[]));
+    const identities=(peers?.identities || []).filter(reply=>reply.status==="fulfilled" && !known.has(reply.value.source));
+    if(!identities.length && !workspaces.some(reply=>reply.status==="fulfilled"))throw primary.reason;
     const document=primary.value?.document || {};
-    if(federated)document.controllers=presentation.mergeWorkspaceControllers([primary,...peers],savedWorkspace(owner));
+    if(federated)document.controllers=presentation.mergeWorkspaceControllers([...workspaces,...identities],savedWorkspace(owner));
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
     // workspace of the relay, so the page takes it from its own identity and
