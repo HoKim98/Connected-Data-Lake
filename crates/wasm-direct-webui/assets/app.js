@@ -131,10 +131,11 @@ function openWorkspaceDatabase() {
     request.onblocked=()=>reject(new Error("Opening the workspace cache was blocked."));
   });
 }
-function savedWorkspace(owner,legacyOwner=accountOwner(tokens)) {
+function savedWorkspace(owner) {
   if(workspaceCaches.has(owner))return workspaceCaches.get(owner);
   try {
     const saved=JSON.parse(sessionStorage.getItem(workspaceCacheKey));
+    const legacyOwner=presentation.workspacePrincipal(bridgeSignedIn())===owner?accountOwner(tokens):"";
     if(owner && (saved?.owner===owner || legacyOwner && saved?.owner===legacyOwner))return saved.controllers;
   } catch { /* Inventory remains usable without browser storage. */ }
   return {};
