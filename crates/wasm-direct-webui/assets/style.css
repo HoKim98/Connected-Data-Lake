@@ -1175,7 +1175,7 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .installation-packages .button{justify-content:center;gap:8px}
 .installation-packages small{color:var(--muted);font-size:11px}
 .installation-command{display:flex;align-items:center;gap:14px;max-width:100%;padding:10px 12px 10px 18px;border-radius:var(--radius);background:var(--monokai-black);color:var(--monokai-white);text-align:left}
-.installation-command code{font:400 13px/1.65 'Fira Code',monospace;white-space:pre;overflow-x:auto}
+.installation-command code{font:400 13px/1.65 'Fira Code',monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .installation-command .button{flex:none;color:var(--monokai-white);background:transparent;border-color:color-mix(in srgb,var(--monokai-white) 24%,transparent)}
 /* 교시: "설치 명령어 복사하기 버튼이나 다른 운영체제 설치법 버튼 눌러봐라." */
 .installation-command .button:not(:disabled):hover{background:var(--monokai-black);border-color:var(--monokai-white)}
@@ -1187,7 +1187,7 @@ input,select,textarea,th,td,label,.detail-panel,.modal{text-align:center}
 .installation-download>p{word-break:keep-all;overflow-wrap:anywhere}
 .installation-packages{min-width:0;max-width:100%}
 .installation-packages .button{white-space:normal;text-align:center}
-.installation-command{min-width:0;width:max-content;justify-content:center}
+.installation-command{min-width:0;width:100%;justify-content:center}
 .installation-command code{flex:1;min-width:0}
 .installation-platforms>.button{min-width:0;white-space:normal}
 @media (prefers-color-scheme:dark){.installation-os{filter:invert(1)}}
