@@ -142,6 +142,9 @@ pub(super) const PACKET: u64 = 65_535;
 /// behind its key at the relay.
 pub(super) const PATH: &str = "/v1/vpn";
 
+/// The maximum time public address observation can delay known peers.
+pub(super) const PUBLIC_ADDRESS_WAIT: Duration = Duration::from_secs(8);
+
 /// The maximum time one peer can hold the sequential rendezvous queue.
 pub(super) const RENDEZVOUS_WAIT: Duration = Duration::from_secs(8);
 

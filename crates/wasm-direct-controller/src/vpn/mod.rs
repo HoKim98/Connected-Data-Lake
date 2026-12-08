@@ -10,6 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{
+    future::Future,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     ops::Range,
     pin::pin,
@@ -54,9 +55,9 @@ use self::consts::{
     FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEARTBEAT_TIMEOUT, HEX, HOSTS, ID,
     JSON, KEEPALIVE, KEY, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE,
     NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
-    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, RENDEZVOUS_WAIT, REOPENS,
-    ROUTE, SEGMENT, SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION,
-    WORD,
+    PROTOCOL_AT, PUBLIC_ADDRESS_WAIT, PUNCH, QUEUE, REACHED, REMOTE,
+    RENDEZVOUS_WAIT, REOPENS, ROUTE, SEGMENT, SENDER, SOURCE, SPARE, STALE,
+    STATE, SYN, TCP, VERSION, WORD,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
@@ -2359,18 +2360,36 @@ impl Vpn {
                 others.push(other);
             }
         }
-        let public = if let Some(key) = key {
-            let path = format!("{REMOTE}{key}{PATH}");
-            match Relay::fetch(trust, &user, GET, &path, &[]).await {
-                Ok(answer) => {
-                    answer.body.as_slice().parse_json_bytes().await.ok()
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
+        let Some(key) = key else {
+            return Ok((None, others));
         };
-        Ok((public, others))
+        let observed = async {
+            let path = format!("{REMOTE}{key}{PATH}");
+            let answer = Relay::fetch(trust, &user, GET, &path, &[]).await?;
+            if answer.status != 200 {
+                bail!(InvalidData, "VPN address lookup returned HTTP {}", answer.status);
+            }
+            answer.body.as_slice().parse_json_bytes().await
+        };
+        Ok(Self::with_public_address(
+            others,
+            observed,
+            time::sleep(PUBLIC_ADDRESS_WAIT),
+        )
+        .await)
+    }
+
+    /// Keep the relay's peer list when the optional address lookup fails.
+    async fn with_public_address(
+        peers: Vec<Ipv4Addr>,
+        observed: impl Future<Output = Result<Ipv4Addr>>,
+        deadline: impl Future,
+    ) -> (Option<Ipv4Addr>, Vec<Ipv4Addr>) {
+        let address = match select(pin!(observed), pin!(deadline)).await {
+            Either::Left((address, _)) => address.ok(),
+            Either::Right(_) => None,
+        };
+        (address, peers)
     }
 
     /// The pair of this machine at `address` and the machine at
@@ -2779,6 +2798,7 @@ cfg_select! {
 mod cases {
     use alloc::{format, string::String, vec::Vec};
     use core::{
+        future::{pending, ready},
         net::{Ipv4Addr, SocketAddr, SocketAddrV4},
         pin::pin,
     };
@@ -2956,6 +2976,36 @@ mod cases {
                     ("down", "disconnected", false, None),
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn peer_list_survives_failed_or_slow_address_lookup() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let peers = Vec::from([Ipv4Addr::new(100, 64, 0, 2)]);
+            let address = Ipv4Addr::new(192, 0, 2, 1);
+            let success = Vpn::with_public_address(
+                peers.clone(),
+                ready(Ok(address)),
+                pending::<()>(),
+            )
+            .await;
+            assert_eq!(success, (Some(address), peers.clone()));
+            let failed = Vpn::with_public_address(
+                peers.clone(),
+                ready(Err(ErrorKind::NotFound.into())),
+                pending::<()>(),
+            )
+            .await;
+            assert_eq!(failed, (None, peers.clone()));
+            let timed_out =
+                Vpn::with_public_address(peers.clone(), pending(), ready(()))
+                    .await;
+            assert_eq!(timed_out, (None, peers));
         });
     }
 
