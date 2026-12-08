@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {accountInvitation, productionIssuer, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
+import {accountInvitation, mergeWorkspaceControllers, productionIssuer, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
 
 const records = ["first", "second", "hop"].map(id => ({
   info: {id, name: id, machine: id, platform: "linux"},
@@ -149,4 +149,50 @@ test("a later bridge poll supplies VPN links at the same inventory revision", ()
   assert.deepEqual(lines(), []);
   assert.deepEqual(lines("l3_direct"), Array(3).fill("l3_direct"));
   assert.deepEqual(lines(), []);
+});
+
+test("workspace union has the same entity identities and order when relay responses arrive in reverse order", async () => {
+  const [first, second, offline] = records;
+  function row(device, resources, vertices) {
+    return {...device, lastSeen: Date.now()/1000, snapshot: {
+      revision: 1, capturedAt: 1, resources, graph: {vertices, edges: []},
+    }};
+  }
+  const hardware = {id: "node", uuid: "hardware-uuid", kind: "node", name: first.info.name,
+    machine: first.info.machine, details: {platform: first.info.platform}};
+  const vpn = {id: "first-vpn", kind: "network", details: {vpn: {peers: [{controller: "second", path: "via"}]}}};
+  const documents = {
+    first: {first: row(first, {vpn, node: hardware}, [{id: "interface", kind: "net_interface"}])},
+    second: {second: row(second, {}, []), first: row(first, {}, [{id: "function", kind: "process"}]),
+      hop: row(offline, {}, [{id: "retained-node", kind: "node"}])},
+  };
+  function graph(controllers) {
+    const rows = workspaceDevices(controllers).map(row=>({...row,color:row.stopped?"red":"green"}));
+    const resources = rows.flatMap(row => Object.values(row.snapshot.resources).map(resource=>({...resource,controller:row.info.id})));
+    return topology(rows, resources);
+  }
+  async function refresh(keys) {
+    const completion=[];
+    const replies=await Promise.allSettled(keys.map(async source=>{
+      await new Promise(resolve=>setImmediate(resolve));
+      completion.push(source);
+      return {source,document:{controllers:documents[source]}};
+    }));
+    assert.deepEqual(completion,keys);
+    return mergeWorkspaceControllers(replies);
+  }
+  const before=await refresh(["first","second"]);
+  assert.deepEqual(graph(before),graph(await refresh(["second","first"])));
+  const initial=graph(before);
+  assert.ok(initial.vertices.some(vertex=>vertex.id==="view:host:uuid:hardware-uuid"));
+  assert.ok(initial.vertices.some(vertex=>vertex.id.endsWith("/function")));
+  assert.ok(initial.edges.some(edge=>edge.kind==="vpn"));
+  const after=mergeWorkspaceControllers([
+    {status:"fulfilled",value:{source:"second",document:{controllers:{second:documents.second.second}}}},
+    {status:"rejected",reason:new Error("first is offline")},
+  ],JSON.parse(JSON.stringify(before)));
+  const retained=graph(after);
+  assert.deepEqual(retained.vertices.map(vertex=>vertex.id),initial.vertices.map(vertex=>vertex.id));
+  assert.equal(retained.vertices.find(vertex=>vertex.id==="view:host:uuid:hardware-uuid").color,"red");
+  assert.equal(retained.edges.find(edge=>edge.kind==="vpn").line,"down");
 });

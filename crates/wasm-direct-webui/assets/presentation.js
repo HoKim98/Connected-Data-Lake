@@ -178,7 +178,57 @@ export function resourceName(resource) {
 
 export function workspaceDevices(controllers) {
   return Object.values(controllers || {}).filter(item=>!item.revoked)
-    .sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name));
+    .sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name) || a.info.id.localeCompare(b.info.id));
+}
+
+// Keep controller IDs for actions and VPN endpoints. The graph joins their
+// physical hosts by hardware UUID.
+export function mergeWorkspaceControllers(replies, previous = {}) {
+  const rows=new Map();
+  const onlineSources=new Set();
+  for(const reply of replies) {
+    if(reply.status!=="fulfilled")continue;
+    const {source,document}=reply.value;
+    onlineSources.add(source);
+    for(const [id,row] of Object.entries(document.controllers)) {
+      if(row?.info?.id!==id)continue;
+      if(!rows.has(id))rows.set(id,[]);
+      rows.get(id).push({source,row});
+    }
+  }
+  const ordered=(items,key)=>[...new Map(items.map(item=>[key(item),item])).entries()]
+    .sort(([a],[b])=>a.localeCompare(b)).map(([,item])=>item);
+  return Object.fromEntries([...new Set([...rows.keys(),...Object.keys(previous)])].sort().flatMap(id=>{
+    const candidates=rows.get(id) || [];
+    const saved=Object.hasOwn(previous,id)?previous[id]:undefined;
+    if(saved?.revoked || candidates.some(({row})=>row.revoked)) {
+      return [[id,{info:(candidates[0]?.row || saved).info,revoked:true}]];
+    }
+    if(!candidates.length)return [[id,{...saved,stopped:true}]];
+    candidates.sort((a,b)=>Number(a.source===id)-Number(b.source===id) ||
+      (a.row.lastSeen || 0)-(b.row.lastSeen || 0) || b.source.localeCompare(a.source));
+    const latest=candidates.at(-1).row;
+    const snapshots=candidates.filter(({row})=>row.snapshot).sort((a,b)=>
+      (a.row.snapshot.capturedAt || 0)-(b.row.snapshot.capturedAt || 0) ||
+      (a.row.snapshot.revision || 0)-(b.row.snapshot.revision || 0)).map(({row})=>row.snapshot);
+    const snapshot=snapshots.at(-1);
+    const freshInventory=onlineSources.has(id) && snapshots.some(value=>value.capturedAt || value.graph);
+    const resources=Object.fromEntries([
+      ...(!freshInventory?Object.entries(saved?.snapshot?.resources || {}):[]),
+      ...snapshots.flatMap(value=>Object.entries(value.resources || {})),
+    ]);
+    const vpnId=`${id}-vpn`;
+    const vpn=saved?.snapshot?.resources?.[vpnId];
+    if(vpn && !resources[vpnId])resources[vpnId]={...vpn,details:{...vpn.details,observationStale:true}};
+    const graphs=[...(!freshInventory && saved?.snapshot?.graph?[saved.snapshot.graph]:[]),
+      ...snapshots.flatMap(value=>value.graph?[value.graph]:[])];
+    const graph=graphs.length?{...graphs.at(-1),
+      vertices:ordered(graphs.flatMap(value=>value.vertices || []),item=>item.id),
+      edges:ordered(graphs.flatMap(value=>value.edges || []),item=>JSON.stringify([item.from,item.to,item.kind])),
+    }:saved?.snapshot?.graph;
+    const merged=snapshot?{...snapshot,graph,resources:Object.fromEntries(Object.entries(resources).sort(([a],[b])=>a.localeCompare(b)))}:saved?.snapshot;
+    return [[id,{...latest,snapshot:merged,stopped:!!latest.stopped || !onlineSources.has(id)}]];
+  }));
 }
 
 // Published controller history is immutable for each owner, device and

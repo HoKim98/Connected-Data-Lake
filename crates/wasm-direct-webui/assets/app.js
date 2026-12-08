@@ -118,6 +118,19 @@ let rendering;
 let installationPlatform, installationPackages=[], installationCatalog, installationMarkup="";
 const projections=new Map();
 const workspaceInventory=new presentation.WorkspaceInventory();
+const workspaceCacheKey="cdl-workspace-inventory";
+function savedWorkspace(owner) {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(workspaceCacheKey));
+    if(owner && saved?.owner===owner)return saved.controllers;
+  } catch { /* Inventory remains usable without browser storage. */ }
+  return {};
+}
+function saveWorkspace(owner,controllers) {
+  try {
+    sessionStorage.setItem(workspaceCacheKey,JSON.stringify({owner,controllers}));
+  } catch { /* The current document remains available until reload. */ }
+}
 function project(key,inputs,compute) {
   const previous=projections.get(key);
   if(previous && previous.inputs.length===inputs.length && inputs.every((value,index)=>value===previous.inputs[index]))return previous.value;
@@ -452,7 +465,7 @@ function devices() {
   for(const item of controllers){const host=presentation.deviceHost(item,controllers);hosts.set(host.info.id,host);}
   return [...hosts.values()];
 }
-const online = id => controller && (id===localId || !!(record(id) && !record(id).revoked && !record(id).stopped && Date.now()/1000-record(id).lastSeen<=90));
+const online = id => controller && (id===localId && nativeController() || !!(record(id) && !record(id).revoked && !record(id).stopped && Date.now()/1000-record(id).lastSeen<=90));
 // 교시: "홀펀칭 강제라는 말은 로컬에 컨트롤러 없으면 사용불가인 것이다."
 const nativeController = () => controller && !relayMachine;
 const localControllerRequired = "Install Data Pond on this device to use remote desktop and files.";
@@ -570,6 +583,7 @@ async function loadWorkspace(requested) {
     if(nativeController() && !result.document.controllers?.[id])throw new Error("The local controller identity changed. Reconnecting.");
     workspaceError=undefined;
     user=result.user;profile=result.profile;doc=workspaceInventory.update(result.document,{liveResources:result.liveResources});
+    if(owner)saveWorkspace(owner,doc.controllers);
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
     $("#controller-indicator").className="connection connected";
     for(const [id,preview] of pendingSnapshots) {
@@ -834,8 +848,8 @@ function linkLocal(origin) {
 // 교시: "기존디자인그대로쓰라고" "쓰레기통에쳐넣은게기존이잖아"
 // The original console reads the controller API of today: a path of the
 // original API answers from its counterpart, in the shape the original reads.
-async function bridgeRead(path,method="GET",body) {
-  const response=await bridgeFetch(backendBase+path,{method,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+async function bridgeRead(path,method="GET",body,signal) {
+  const response=await bridgeFetch(backendBase+path,{method,signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   const text=await response.text();
   let value;
   try {value=JSON.parse(text);}catch {value={};}
@@ -954,6 +968,39 @@ function bridgeDisks(id,document) {
   // compress and extract), carried by the bridge of the files.
   return (document?.controllers?.[id]?.telemetry?.disks || []).filter(disk=>disk.mountPoint).map(disk=>({...disk,operations:["copy","compress","extract"]}));
 }
+async function relayControllers(headers,signal,authorization) {
+  const {response,body}=await requestText("/remote",{headers,signal});
+  if(!response.ok) {
+    const error=new Error("Loading the controller connections.");error.status=response.status;error.authorization=authorization;throw error;
+  }
+  const keys=JSON.parse(body);
+  if(!Array.isArray(keys))throw new Error("Loading the controller connections.");
+  return [...new Set(keys.filter(key=>typeof key==="string" && key))].sort();
+}
+function normalizeWorkspace(document) {
+  if(!document?.controllers || typeof document.controllers!=="object" || Array.isArray(document.controllers))
+    throw new Error("The controller returned an invalid workspace.");
+  for(const row of Object.values(document.controllers)) {
+    if(!row?.info)continue;
+    if(row.lastSeen)row.lastSeen=Math.floor(row.lastSeen/1000);
+    if(row.telemetry?.sampledAt)row.telemetry.sampledAt=Math.floor(row.telemetry.sampledAt/1000);
+    row.snapshot ??= {revision:0,capturedAt:0};
+    if(row.snapshot.capturedAt)row.snapshot.capturedAt=Math.floor(row.snapshot.capturedAt/1000);
+    row.snapshot.resources={...Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
+      name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,filesystem:disk.filesystem,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}])),...row.snapshot.resources};
+  }
+  return document;
+}
+async function peerWorkspaces(selectedRelay,signal) {
+  const authorization=await access();
+  const headers=controllerHeaders(authorization,config.accounts?tokens?.user?.sub || "":"");
+  const keys=await relayControllers(headers,signal,authorization);
+  return Promise.allSettled(keys.filter(key=>key!==selectedRelay).map(async source=>{
+    const response=await fetch(`/remote/${encodeURIComponent(source)}/v1/workspace`,{headers,signal});
+    if(!response.ok)throw new Error("Loading a peer workspace.");
+    return {source,document:normalizeWorkspace(await response.json())};
+  }));
+}
 async function bridge(url,method,body) {
   if(!backendBase || !url.startsWith(backendBase+"/"))return;
   const path=url.slice(backendBase.length).split("?")[0];
@@ -988,30 +1035,36 @@ async function bridge(url,method,body) {
     return bridgeRead("/v1/desktop/drop","POST",{paths,x:body.x,y:body.y});
   }
   if(path==="/v1/workspace") {
-    const origin=backendBase,source=localId,identity=localInfo;
+    const origin=backendBase,source=localId,identity=localInfo,owner=accountOwner(tokens),remote=relayMachine;
     const bridgeVpn=vpnCache();
     // A new local owner may be absent from the workspace. Start its sample
     // beside the account and workspace reads, while also sharing it with startup.
     const sample=starting && nativeController() && identity?.capabilities?.includes("telemetry")
       ? queryLocalTelemetry().catch(()=>undefined) : undefined;
-    const [document,user]=await Promise.all([bridgeRead("/v1/workspace"),bridgeRead("/v1/account").catch(()=>undefined)]);
+    const federated=!!owner;
+    const route=backendContext();
+    const signal=AbortSignal.any([AbortSignal.timeout(8000),...(route.signal?[route.signal]:[])]);
+    const [primary,peers,account]=await Promise.all([
+      bridgeRead("/v1/workspace","GET",undefined,remote?signal:undefined)
+        .then(normalizeWorkspace).then(document=>({status:"fulfilled",value:{source,document}}),
+          reason=>({status:"rejected",reason})),
+      federated?peerWorkspaces(remote,signal).catch(()=>[]):[],
+      bridgeRead("/v1/account","GET",undefined,remote?signal:undefined).catch(()=>undefined),
+    ]);
+    if(primary.status==="rejected" && !peers.some(reply=>reply.status==="fulfilled"))throw primary.reason;
+    const document=primary.value?.document || {};
+    if(federated)document.controllers=presentation.mergeWorkspaceControllers([primary,...peers],savedWorkspace(owner));
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
     // workspace of the relay, so the page takes it from its own identity and
     // telemetry.
-    if(source && identity && source===localId && origin===backendBase && !document.controllers?.[source]) {
+    if(!remote && source && identity && source===localId && origin===backendBase && !document.controllers?.[source]) {
       const telemetry=await (sample ?? queryLocalTelemetry().catch(()=>undefined));
-      document.controllers={...document.controllers,[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}};
+      const localDocument=normalizeWorkspace({controllers:{[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}}});
+      Object.assign(document.controllers,localDocument.controllers);
     }
-    // The original reads lastSeen and sampledAt in seconds; today's API writes milliseconds.
     for(const row of Object.values(document.controllers || {})) {
-      if(row.lastSeen)row.lastSeen=Math.floor(row.lastSeen/1000);
-      if(row.telemetry?.sampledAt)row.telemetry.sampledAt=Math.floor(row.telemetry.sampledAt/1000);
-      // Each disk of today's telemetry is one resource of the original.
-      row.snapshot ??= {revision:0,capturedAt:0};
-      if(row.snapshot.capturedAt)row.snapshot.capturedAt=Math.floor(row.snapshot.capturedAt/1000);
-      row.snapshot.resources={...Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
-        name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}])),...row.snapshot.resources};
+      if(!row.snapshot || row.revoked)continue;
       // The network of the account of each controller is one network resource of the original.
       const sample=bridgeVpn.states.get(row.info.id);
       const state=sample?.state;
@@ -1031,7 +1084,7 @@ async function bridge(url,method,body) {
     // dashboard of this machine shows in place of the installation.
     const info=document.controllers?.[source]?.info;
     const local=info?devicePrincipal(source,info):undefined;
-    return {document,user:user ?? bridgeSignedIn() ?? local,profile:{},liveResources:true};
+    return {document,user:remote?bridgeSignedIn() ?? account ?? local:account ?? bridgeSignedIn() ?? local,profile:{},liveResources:true};
   }
   // The controller keeps the notices from release 484 on; an earlier one
   // answers 404, and the page keeps its notices for itself.
@@ -1511,6 +1564,7 @@ async function callback() {
 async function logout() {releaseFilePreview();modec?.clearFiles();
   ++routeRequest;stopDesktop();desktopTarget="";
   projections.clear();workspaceInventory.clear();
+  sessionStorage.removeItem(workspaceCacheKey);
   directoryCatalog?.clear();previewCatalog?.clear();fileLocations.clear();fileDetailQueries.clear();desktopCapabilities.clear();desktopCapabilityQueries.clear();desktopCapabilityRevisions.clear();
   for (const session of fileSessions.values()) session.close();
   fileSessions.clear();
@@ -1605,23 +1659,15 @@ async function detect(credentials) {
       // 교시: "https://relay.mobilex.kr/remote GET 으로 현재 사용자의 token 과 일치하는 key 목록을 조회한 다음, 그 중 하나를 활용하고, 하나도 없으면 설치 안내 페이지로 리디렉션한다."
       // Catalog completion and its candidate probes share this selection's
       // lifetime. Local discovery retires the remaining relay requests.
-      const {response,body:text}=await requestText("/remote",{headers:controllerHeaders(authorization,namespace),signal:attempt.remote.signal});
-      if(!response.ok) {
-        const error=new Error("Loading the controller connections.");error.status=response.status;error.authorization=authorization;throw error;
-      }
-      const controllers=JSON.parse(text);
-      if(!Array.isArray(controllers))throw new Error("Loading the controller connections.");
-      if(!controllers.length)return;
-      const candidates=controllers.filter(key=>typeof key==="string" && key);
-      if(!candidates.length)throw new Error("Connecting to the registered controller.");
+      const signal=AbortSignal.any([attempt.remote.signal,AbortSignal.timeout(8000)]);
+      const candidates=await relayControllers(controllerHeaders(authorization,namespace),signal,authorization);
+      if(!candidates.length)return;
       try {
         // 교시: "해당 URL 은 릴레이에 등록된 컨트롤러 하나의 UUID 에 대응하며, 해당 UUID 는 당연히 머신별 고유값이어야 한다."
-        // Keep the selected responding controller while its peers are probed.
-        const probes=candidates.map(key=>probeController(location.origin+"/remote/"+encodeURIComponent(key),key,authorization,namespace,attempt.remote.signal)
-          .then(found=>({found}),error=>({error})));
-        const preferred=candidates.indexOf(relayMachine),current=preferred>=0?await probes[preferred]:undefined;
-        if(current?.found)select(current.found);
-        else select(await Promise.any(probes.map(async pending=>{const result=await pending;if(result.error)throw result.error;return result.found;})));
+        const probes=await Promise.allSettled(candidates.map(key=>
+          probeController(location.origin+"/remote/"+encodeURIComponent(key),key,authorization,namespace,signal)));
+        const found=probes.flatMap(result=>result.status==="fulfilled"?[result.value]:[]);
+        select(found.find(peer=>peer.machine===relayMachine) || found[0]);
       }finally {attempt.remote.abort();}
     }
   })();
@@ -1644,7 +1690,7 @@ async function detect(credentials) {
     }
     localInfo=undefined;localId="";relayAccount="";local=undefined;localTelemetry=undefined;
     backendBase=config.controllerUrl;relayMachine="";controller=false;
-    if(user)installationRoute();
+    if(user && !Object.keys(savedWorkspace(accountOwner(tokens))).length)installationRoute();
     const indicator=$("#controller-indicator");
     indicator.className="connection";indicator.lastElementChild.textContent="This device";
     ready();
@@ -3727,7 +3773,11 @@ async function start() {
         const identity=claims(tokens.access_token);
         user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
       }
-      installationRoute();render();
+      const saved=savedWorkspace(accountOwner(tokens));
+      if(Object.keys(saved).length) {
+        doc={controllers:presentation.mergeWorkspaceControllers([],saved)};
+      } else installationRoute();
+      render();
       startupTimer=setTimeout(initialize,controllerRetry ?? 5000);return;
     }
     // 교시: "로컬 컨트롤러가 있으면 상식대로 동작할 것이다."
