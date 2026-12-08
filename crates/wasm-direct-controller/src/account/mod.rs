@@ -983,6 +983,29 @@ mod cases {
         },
     };
 
+    #[test]
+    fn invitation_page_uses_each_accounts_issuer_and_identity() {
+        for (host, realm, subject, name, marked_name) in [
+            ("identity.one.example", "field-east", "east-user", "East <User>", "East &lt;User&gt;"),
+            ("identity.two.example", "field-west", "west-user", "West & User", "West &amp; User"),
+        ] {
+            let account = super::User {
+                email: None,
+                issuer: format!("https://{host}/realms/{realm}"),
+                key: None,
+                name: Some(String::from(name)),
+                sub: String::from(subject),
+                username: Some(String::from(subject)),
+            };
+            let page = Account::fill(
+                "{host}|{realm}|{username}|{name}|{email}",
+                &account,
+                Account::escape,
+            );
+            assert_eq!(page, format!("{host}|{realm}|{subject}|{marked_name}|"));
+        }
+    }
+
     /// The status and the body of each answer.
     type Answers = Vec<(u16, Vec<u8>)>;
 

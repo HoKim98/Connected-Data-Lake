@@ -11,8 +11,10 @@ case "$scope" in fleet|measure) ;; *) exit 2 ;; esac
 host=datax-u2-1-b
 [[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
 controller=crates/wasm-direct-controller
+darwin_fuse=crates/wasm-direct-fs-driver/src/fuse/darwin.rs
 git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
-git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" contrib/wasm-direct-x11/src/desktop.rs |
+# The macOS mount worker and its FUSE readiness API must come from one revision.
+git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs |
   ssh -o BatchMode=yes "$host" "set -eu
     work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/vpn-fleet.XXXXXX)
     printf '%s\\n' \"\$work\"
@@ -21,7 +23,7 @@ git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo
     find \"\$work/source/$controller/src\" -depth -delete
     tar -xf - -C \"\$work\"
     find \"\$work/source/$controller/src\" -type f -exec touch -- {} +
-    touch -- \"\$work/source/$controller/Cargo.toml\"
+    touch -- \"\$work/source/$controller/Cargo.toml\" \"\$work/source/$darwin_fuse\"
     if test '$scope' = measure; then
       sed -e 's/for arch in x86_64 aarch64/for arch in x86_64/' \
         -e 's/^  for spec in [^ ]*-apple-darwin[^ ]* /  for spec in /' \

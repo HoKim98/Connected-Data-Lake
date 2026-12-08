@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readdirSync, readFileSync} from "node:fs";
 import {registerHooks} from "node:module";
 import test from "node:test";
 import {escape, mergeWorkspaceControllers, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
@@ -123,23 +124,75 @@ test("hardware identity survives a change of active controller", () => {
   assert.equal(after.controller, second.info.id);
 });
 
-test("a test-realm session retains its account card and devices in partial inventories", () => {
-  const issuer = "https://auth.mobilex.kr/realms/test";
-  const session = {provider: {issuer, clientId: "console"}, user: {issuer, sub: "fixture", name: "Ho Kim"}};
-  const accounts = new AccountWorkspace({escape, icon: () => ""});
-  const html = accounts.view(false, session);
-  assert.ok(html.includes(issuer));
-  assert.ok(html.includes("<strong>Ho Kim</strong>"));
-  assert.ok(html.includes('data-action="account-invite"'));
+for (const [realm, domain, sub, name] of [
+  ["field-east", "one.example", "east-user", "East User"],
+  ["field-west", "two.example", "west-user", "West User"],
+]) {
+  test("invitation, account and topology follow configuration for " + realm, async () => {
+    const issuer = "https://identity." + domain + "/realms/" + realm;
+    const linkOrigin = "https://links." + domain;
+    const provider = {issuer, clientId: sub + "-console"};
+    const session = {provider, user: {issuer, sub, name}};
+    const accounts = new AccountWorkspace({escape, icon: () => "", linkOrigin: () => linkOrigin});
+    const metadata = {authorization_endpoint: issuer + "/authorize", token_endpoint: issuer + "/token"};
+    const responses = new Map([
+      [linkOrigin + "/v1/links/invitation", {payload: provider}],
+      [issuer + "/.well-known/openid-configuration", metadata],
+    ]);
+    accounts.direct = async url => {
+      assert.ok(responses.has(url), "unexpected invitation or discovery endpoint");
+      const response = responses.get(url);
+      responses.delete(url);
+      return response;
+    };
+    await accounts.open("invitation");
+    assert.equal(responses.size, 0);
+    assert.deepEqual(accounts.invitation.metadata, metadata);
+    assert.equal(accounts.signedIn(session), true);
+    assert.equal(accounts.signedIn({provider: {...provider, issuer: issuer + "-other"}}), false);
+    const html = accounts.view(false, session);
+    assert.ok(html.includes(issuer));
+    assert.ok(html.includes("<strong>" + name + "</strong>"));
+    assert.ok(html.includes('data-action="account-invite"'));
 
-  const [laptop, desktop] = records;
-  const reply = (source, record) => ({
-    status: "fulfilled",
-    value: {source, document: {controllers: {[record.info.id]: record}}},
+    const [laptop, desktop] = records.map(({info, color}) => {
+      const id = sub + "-" + info.id;
+      return {info: {...info, id, machine: id, name: id}, color};
+    });
+    const reply = (source, record) => ({
+      status: "fulfilled",
+      value: {source, document: {controllers: {[record.info.id]: record}}},
+    });
+    const initial = mergeWorkspaceControllers([reply(laptop.info.id, laptop), reply(desktop.info.id, desktop)]);
+    const refreshed = mergeWorkspaceControllers([reply(laptop.info.id, laptop)], initial);
+    const machineNames = rows => topology(workspaceDevices(rows), []).vertices
+      .filter(vertex => vertex.kind === "machine").map(vertex => vertex.name).sort();
+    const expected = [laptop.info.name, desktop.info.name].sort();
+    assert.deepEqual(machineNames(initial), expected);
+    assert.deepEqual(machineNames(refreshed), expected);
   });
-  const initial = mergeWorkspaceControllers([reply(laptop.info.id, laptop), reply(desktop.info.id, desktop)]);
-  const refreshed = mergeWorkspaceControllers([reply(laptop.info.id, laptop)], initial);
-  assert.deepEqual(workspaceDevices(refreshed).map(({info}) => info.id).sort(), [laptop.info.id, desktop.info.id].sort());
+}
+
+test("console and controller production source contain no fixed login or machine identity", () => {
+  const roots = [
+    new URL("../assets/", import.meta.url),
+    new URL("../../wasm-direct-controller/src/", import.meta.url),
+  ];
+  const forbidden = /auth\.mobilex\.kr|\/realms\/[\w-]+|ho[ .]kim|ho\.kim@|DESKTOP-G1FCDN8/i;
+  const matches = [];
+  for (const root of roots) {
+    for (const file of readdirSync(root, {recursive: true})) {
+      if (!/\.(?:js|rs)$/.test(file)) continue;
+      const source = readFileSync(new URL(file, root), "utf8");
+      const production = source.split(/^#\[cfg\((?:all\()?test\b/m, 1)[0];
+      production.split("\n").forEach((line, index) => {
+        if (!line.trimStart().startsWith("//") && forbidden.test(line.replace('placeholder="https://accounts.example.com/realms/team"', ""))) {
+          matches.push(file + ":" + (index + 1));
+        }
+      });
+    }
+  }
+  assert.deepEqual(matches, []);
 });
 
 test("a later bridge poll supplies VPN links at the same inventory revision", () => {
