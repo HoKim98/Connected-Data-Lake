@@ -412,6 +412,9 @@ while :; do
         cat "$work/summary"
         exit 0
     fi
+    for scratch in "$work"/*; do
+        [ "$scratch" = "$work/events" ] || rm -f -- "$scratch"
+    done
     delay=$((start + 600 - $(date +%s)))
     if [ "$delay" -gt 0 ]; then
         sleep "$delay" 9>&- &
