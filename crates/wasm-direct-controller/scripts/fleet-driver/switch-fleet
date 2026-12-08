@@ -20,7 +20,14 @@ switch_one() {
    return
   fi
   if [[ $version == 633 ]]; then mode=trial; else mode=rollback; fi
-  bash "$d/windows-535" "$d" "$node" "$mode" || bash "$d/check-windows-package" "$node" "$version"
+  bash "$d/windows-535" "$d" "$node" "$mode" || printf 'Windows switch task did not report success\n' >&2
+  # The task writes its result before its finally block unregisters it.
+  # Verify the installed package and listener after that block has run.
+  for ((attempt=1; attempt<=6; attempt++)); do
+   if bash "$d/check-windows-package" "$node" "$version"; then return 0; fi
+   sleep 3
+  done
+  return 1
  else
   digest=$(awk -F '\t' -v p="$platform" -v a="$arch" '$1==p && $2==a && $3=="binary" {print $4}' "$d/artifact-plan.tsv")
   if [[ $version == 621 ]]; then
@@ -47,5 +54,11 @@ rc=0
 for i in "${!pids[@]}"; do
  if wait "${pids[$i]}"; then code=0; else code=$?; rc=1; fi
  printf '%s\t%s\t%s\t%s\n' "$version" "$round" "${devices[$i]}" "$code"
+ if (( code )); then
+  awk '/^error=/ {
+    if ($0 ~ /MSIX digest|service precondition|launch arguments|registration version mismatch|registered controller digest mismatch|local HTTP unavailable/) print
+    else print "Windows switch returned an unclassified error"
+  }' "$d/switch-$version-$round-${devices[$i]}.log" >&2
+ fi
 done
 exit "$rc"
