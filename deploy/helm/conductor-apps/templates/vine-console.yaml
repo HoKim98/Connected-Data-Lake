@@ -1,0 +1,7 @@
+{{- $resources := required "Set vineResources to the production Vine Deployment, Service, Ingress and ConfigMap manifests" .Values.vineResources }}
+{{- range $resource := $resources }}
+{{- $metadata := $resource.metadata }}
+{{- $_ := set $metadata "annotations" (merge (dict "helm.sh/resource-policy" "keep") (default (dict) $metadata.annotations)) }}
+---
+{{ toYaml $resource }}
+{{- end }}

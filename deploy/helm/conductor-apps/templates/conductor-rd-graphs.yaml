@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: conductor-rd-graphs
+  annotations:
+    conductor-rd-graphs/source-revision: "34410f67b"
+    helm.sh/resource-policy: keep
+spec:
+  schedule: "8-59/10 * * * *"
+  timeZone: Asia/Seoul
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      ttlSecondsAfterFinished: 1800
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile: {type: RuntimeDefault}
+          affinity:
+            nodeAffinity:
+              preferredDuringSchedulingIgnoredDuringExecution:
+                - {weight: 1, preference: {matchExpressions: [{key: node-role.kubernetes.io/kiss-ephemeral-control-plane, operator: DoesNotExist}]}}
+                - {weight: 2, preference: {matchExpressions: [{key: node-role.kubernetes.io/kiss, operator: In, values: [Compute]}]}}
+                - {weight: 4, preference: {matchExpressions: [{key: node-role.kubernetes.io/kiss, operator: In, values: [Gateway]}]}}
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions: [{key: node-role.kubernetes.io/kiss, operator: In, values: [Compute, ControlPlane, Gateway]}]
+          nodeSelector: {kubernetes.io/arch: amd64, kubernetes.io/os: linux}
+          containers:
+            - name: conductor-rd-graphs
+              image: harbor.mobilex.kr/quay.io/ulagbulag/openark@sha256:ea3c4a20f21cca8a7b5496236e3fe1a28ea2b03994b40acd9e890a17df9e4360
+              command: [/bin/bash, -c]
+              args:
+                - |
+                  /bin/bash /opt/conductor-rd-graphs/rd-graphs.sh
+                  status=$?
+                  printf 'conductor-rd-graphs exit=%s\n' "$status"
+                  exit "$status"
+              env:
+                - {name: PATH, value: "/usr/bin:/bin"}
+              resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: {drop: [ALL]}
+              volumeMounts:
+                - {name: program, mountPath: /opt/conductor-rd-graphs, readOnly: true}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: program
+              image:
+                reference: harbor.mobilex.kr/library/conductor-rd-graphs@sha256:99059b4b58a5a3071f8052887363bc80b8b2e39ffe3c342365540ef743cb4e03
+                pullPolicy: IfNotPresent
+            - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+
