@@ -61,8 +61,13 @@ read_state() {
                 guest "$transport" 'curl -fsS --max-time 5 http://127.0.0.1:17832/v1/vpn/state' >"$work/local-state-$id" 2>/dev/null &&
                 jq -e 'type=="object" and (.peers | type=="array")' "$work/local-state-$id" >/dev/null; then
                 mv "$work/local-state-$id" "$work/state-$id"
-            elif ! jq -e 'type=="object" and (.peers | type=="array")' "$work/state-$id" >/dev/null 2>&1; then
+                printf 'local\n' >"$work/state-source-$id"
+            elif [ "$status" = 200 ] &&
+                jq -e 'type=="object" and (.peers | type=="array")' "$work/state-$id" >/dev/null 2>&1; then
+                printf 'relay\n' >"$work/state-source-$id"
+            else
                 printf '{}\n' >"$work/state-$id"
+                printf 'unavailable\n' >"$work/state-source-$id"
                 printf 'VPN state unavailable\t%s\n' "$id" >"$work/warn-state-$1-$id"
             fi
         ) &
@@ -129,7 +134,7 @@ discover() {
            if length==18 then
                ({key:.[12],value:{info:{name:.[3],platform:.[14]}}},
                 {key:.[13],value:{info:{name:.[4],platform:.[15]}}})
-           elif length==22 then
+           elif length>=22 then
                {key:.[3],value:{info:{name:.[1],platform:.[14]},lastSeen:(try (.[17]|tonumber) catch null),
                    stopped:(if .[18]=="NA" then null else .[18]=="true" end)}}
            else empty end] | from_entries
@@ -139,8 +144,12 @@ discover() {
     fi
     jq -er --slurpfile cached "$work/cached" --slurpfile seeds "$work/remote" '
       . as $current | $seeds[0] as $active |
-      ($cached[0] + $current) |
-      select(length==8 and ($active - keys | length)==0) | to_entries[] |
+      # Keep the existing eight-device graph comparable during registration churn.
+      (if ($cached[0] | length)==8 then
+          $cached[0] | with_entries(.value = ($current[.key] // .value))
+       else
+          ($cached[0] + $current) | select(length==8 and ($active - keys | length)==0)
+       end) | to_entries[] |
       select(.key | test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) |
       [.key, ((.value.info.name // .key) | gsub("[[:cntrl:]]"; " ")), .value.info.platform,
        (if .key as $id | $active | index($id) then "registered" else "offline_roster" end),
@@ -173,9 +182,21 @@ ping_command() {
     esac
 }
 
-path_kind() {
-    jq -r --arg ip "$2" 'first(.peers[]? | select(.address==$ip and .connected==true) |
-        .path | select(.=="l3_direct" or .=="vpn_direct" or .=="via")) // "NA"' "$work/state-$1"
+path_observation() {
+    state_source=$(cat "$work/state-source-$1")
+    jq -r --arg ip "$2" --arg source "$state_source" '
+        (first(.peers[]? | select(.address==$ip)) // null) as $peer |
+        (if $source=="unavailable" then ["NA", "state_unavailable"]
+         elif $peer==null then ["NA", "peer_missing"]
+         elif $peer.connected!=true then ["NA", "connected=false"]
+         elif ($peer.path | IN("l3_direct", "vpn_direct", "via")) then [$peer.path, "path"]
+         elif $peer.path!=null then ["NA", "unsupported_path"]
+         elif $peer.via!=null then ["via", "connected=true;via"]
+         elif ($peer.endpoint | type=="string" and length>0) then
+             ["NA", "connected=true;endpoint=" + $peer.endpoint + ";direct_kind_unavailable"]
+         else ["NA", "connected=true;endpoint_unavailable"]
+         end) | .[1] = ($source + ":" + .[1]) | @tsv
+    ' "$work/state-$1"
 }
 
 measure_source() {
@@ -324,7 +345,7 @@ cycle() {
     read_state after
     rm -f "$work/auth"
     stamp=$(now)
-    printf 'time_kst\tsource\ttarget\tsource_id\ttarget_id\tsource_vpn_ip\ttarget_vpn_ip\ticmp_sent\ticmp_replies\tpeer_path\tsource_index\ttarget_index\tcommand\tmeasurement_error\tsource_platform\tsource_transport\tsource_inventory\tsource_last_seen_ms\tsource_stopped\tsource_relay_vpn_state_http\tsource_last_seen_kst\tsource_relay_error\n' >"$work/matrix"
+    printf 'time_kst\tsource\ttarget\tsource_id\ttarget_id\tsource_vpn_ip\ttarget_vpn_ip\ticmp_sent\ticmp_replies\tpeer_path\tsource_index\ttarget_index\tcommand\tmeasurement_error\tsource_platform\tsource_transport\tsource_inventory\tsource_last_seen_ms\tsource_stopped\tsource_relay_vpn_state_http\tsource_last_seen_kst\tsource_relay_error\ttarget_peer_path\tsource_path_evidence\ttarget_path_evidence\n' >"$work/matrix"
     for ping in "$work"/ping-*; do
         suffix=${ping##*/ping-}
         a=${suffix%-*}
@@ -336,16 +357,24 @@ DATA
         IFS="$tab" read -r id_b name_b os_b ip_b rest <<DATA
 $(sed -n "${b}p" "$work/inventory")
 DATA
-        path_a=$(path_kind "$id_a" "$ip_b") || return 1
+        observation_a=$(path_observation "$id_a" "$ip_b") || return 1
+        observation_b=$(path_observation "$id_b" "$ip_a") || return 1
+        IFS="$tab" read -r path_a evidence_a <<DATA
+$observation_a
+DATA
+        IFS="$tab" read -r path_b evidence_b <<DATA
+$observation_b
+DATA
         seen=NA
         if [ "$last_seen" != NA ]; then
             seen=$(date -d "@$((last_seen / 1000))" '+%F %R KST') || return 1
         fi
         relay_error=$(awk 'NF {gsub(/[[:cntrl:]]/, " "); print substr($0, 1, 250); exit}' "$work/state-error-$id_a")
         status=$(cat "$work/state-status-$id_a")
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$stamp" "$name_a" "$name_b" "$id_a" "$id_b" "$ip_a" "$ip_b" "$sent" "$replies" "$path_a" "$a" "$b" \
-            "$(ping_command "$os_a" "$ip_b")" "$error" "$os_a" "$transport" "$roster_a" "$last_seen" "$stopped" "$status" "$seen" "${relay_error:--}" >>"$work/matrix"
+            "$(ping_command "$os_a" "$ip_b")" "$error" "$os_a" "$transport" "$roster_a" "$last_seen" "$stopped" "$status" "$seen" "${relay_error:--}" \
+            "$path_b" "$evidence_a" "$evidence_b" >>"$work/matrix"
     done
     directions=$((count * (count - 1)))
     pairs=$((directions / 2))
@@ -356,15 +385,11 @@ DATA
             key=(a<b ? a SUBSEP b : b SUBSEP a)
             measured+=($8==3)
             if ($8==3 && $9+0>0) reply[key]=1
-            if ($10!="NA") {
-                seen[key]++
-                if (!(key in path)) path[key]=$10
-                else if (path[key]!=$10) path[key]="mixed"
-            }
+            if (a<b && $10!="NA" && $23!="NA")
+                kind[($10==$23 ? $10 : "mixed")]++
         }
         END {
             if (n!=directions) exit 1
-            for (key in seen) if (seen[key]==2) kind[path[key]]++
             routes=kind["l3_direct"]+kind["vpn_direct"]+kind["via"]+kind["mixed"]
             print length(reply),routes,measured,kind["l3_direct"]+0,kind["vpn_direct"]+0,kind["via"]+0,kind["mixed"]+0
         }' "$work/matrix") || return 1
