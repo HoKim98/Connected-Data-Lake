@@ -192,8 +192,10 @@ path_observation() {
          elif ($peer.path | IN("l3_direct", "vpn_direct", "via")) then [$peer.path, "path"]
          elif $peer.path!=null then ["NA", "unsupported_path"]
          elif $peer.via!=null then ["via", "connected=true;via"]
+         elif ($peer | has("path") or has("transport") or has("via") | not) then
+             ["NA", "connected=true;path_fields_missing"]
          elif ($peer.endpoint | type=="string" and length>0) then
-             ["NA", "connected=true;endpoint=" + $peer.endpoint + ";direct_kind_unavailable"]
+             ["NA", "connected=true;direct_kind_unavailable"]
          else ["NA", "connected=true;endpoint_unavailable"]
          end) | .[1] = ($source + ":" + .[1]) | @tsv
     ' "$work/state-$1"
