@@ -89,4 +89,29 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+{{- if and .Values.ingress.enabled .Values.ingress.trustedForwarders }}
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsPolicy
+metadata:
+  name: {{ $name }}-routing-client-ip
+  labels:
+    {{- include "wasm-direct-relay.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ $name }}-routing
+  snippets:
+    - context: http.server
+      value: |
+        real_ip_header X-Forwarded-For;
+        real_ip_recursive off;
+        {{- range .Values.ingress.trustedForwarders }}
+        {{- if not (regexMatch "^[0-9A-Za-z.:/-]+$" .) }}
+        {{- fail "ingress.trustedForwarders must contain IP addresses, CIDRs or proxy DNS names" }}
+        {{- end }}
+        set_real_ip_from {{ . }};
+        {{- end }}
+{{- end }}
 {{- end }}

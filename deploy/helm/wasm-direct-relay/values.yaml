@@ -73,6 +73,8 @@ shared:
 ingress:
   enabled: false
   className: ""
+  # Only addresses of edge proxies that overwrite X-Forwarded-For.
+  trustedForwarders: []
   # 교시: "Gateway API 로 본연의 업무만을 맡을 수 있도록 라우팅을 최적화하고"
   annotations:
     nginx.ingress.kubernetes.io/service-upstream: "true"
