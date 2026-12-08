@@ -375,7 +375,7 @@ export const vpnLinkLabels = {
   unknown:"미확인",
 };
 
-const legacyVpnTransport = {udpDirect:"vpn_direct",disconnected:"down"};
+const legacyVpnTransport = {udpDirect:"unknown",disconnected:"down"};
 
 export function topology(records, resources, base, workspaceName = "Workspace", compact = false) {
   records=records.map(record=>{
@@ -443,7 +443,7 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     vpnPairs.get(key).reports.set(resource.controller,offline?"down":
       uncertain?"unknown":
       Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:
-      transport ?? (typeof peer.connected==="boolean"?peer.connected?"vpn_direct":"down":"unknown"));
+      transport ?? (peer.connected===false?"down":"unknown"));
   }
   // Direct links require observations from both peers. Via already reports
   // an authenticated round trip through the selected hop.

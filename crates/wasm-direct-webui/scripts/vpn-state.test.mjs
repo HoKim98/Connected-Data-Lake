@@ -28,7 +28,9 @@ function pair(first, second) {
     id: `vpn-${controller}`,
     controller,
     kind: "network",
-    details: {vpn: {peers: [{controller: peer, transport}]}},
+    details: {vpn: {peers: [{controller: peer,
+      ...(typeof transport === "string" ? {transport} : transport),
+    }]}},
   }));
   return topology(records, resources).edges.filter(edge => edge.kind === "vpn");
 }
@@ -55,6 +57,14 @@ test("authenticated via shows the routed pair even with a different return polic
 
 test("matching VPN observations preserve the default direct link", () => {
   check("vpn_direct", "vpn_direct", "vpn_direct");
+});
+
+test("legacy connectivity alone cannot identify the observed VPN path", () => {
+  check({connected:true}, {connected:true}, "unknown");
+  check("udpDirect", "udpDirect", "unknown");
+  check({connected:true}, "l3_direct", "unknown");
+  check({connected:false}, "disconnected", "down");
+  check({connected:true, transport:"udpDirect", path:"l3_direct"}, "l3_direct", "l3_direct");
 });
 
 test("621 can read a connected pair with an additive path", () => {

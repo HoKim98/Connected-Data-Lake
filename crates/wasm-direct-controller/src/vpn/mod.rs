@@ -2781,7 +2781,8 @@ mod cases {
     use crate::{http::Http, identity::Identity, relay::Relay};
 
     use super::{
-        Handover, Pair, Peer, Vpn,
+        Handover, LegacyLinkTransport, Link, LinkTransport, Pair, Peer, State,
+        Vpn,
         consts::{
             FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PREFIX, PUNCH,
             REACHED, REMOTE, ROUTE,
@@ -2834,6 +2835,103 @@ mod cases {
     /// The bytes of an IPv4 header without options (RFC 791) and of a UDP
     /// header (RFC 768).
     const HEADERS: [usize; 2] = [20, 8];
+
+    #[test]
+    fn state_serializes_each_path_beside_legacy_transport() {
+        #[derive(serde::Deserialize)]
+        struct WireState {
+            peers: Vec<WireLink>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct WireLink {
+            connected: bool,
+            transport: String,
+            path: String,
+            via: Option<Ipv4Addr>,
+        }
+
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let hop = Ipv4Addr::new(100, 64, 0, 1);
+            let state = State {
+                address: hop,
+                keepalive: 25,
+                mtu: 1420,
+                peers: [
+                    (
+                        LinkTransport::L3Direct,
+                        LegacyLinkTransport::UdpDirect,
+                        true,
+                        None,
+                    ),
+                    (
+                        LinkTransport::VpnDirect,
+                        LegacyLinkTransport::UdpDirect,
+                        true,
+                        None,
+                    ),
+                    (
+                        LinkTransport::Via,
+                        LegacyLinkTransport::Disconnected,
+                        true,
+                        Some(hop),
+                    ),
+                    (
+                        LinkTransport::Down,
+                        LegacyLinkTransport::Disconnected,
+                        false,
+                        None,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (path, transport, connected, via))| Link {
+                    address: Ipv4Addr::new(
+                        100,
+                        64,
+                        0,
+                        u8::try_from(index + 2).unwrap(),
+                    ),
+                    connected,
+                    endpoint: connected.then_some(PEER),
+                    preshared_key: false,
+                    transport,
+                    path,
+                    via,
+                })
+                .collect(),
+                port: PEER.port(),
+                protocol: "test",
+            };
+            let bytes = state.to_json_bytes().await.unwrap();
+            let wire: WireState = bytes.parse_json_bytes().await.unwrap();
+            let peers: Vec<_> = wire
+                .peers
+                .iter()
+                .map(|link| {
+                    (
+                        link.path.as_str(),
+                        link.transport.as_str(),
+                        link.connected,
+                        link.via,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                peers,
+                [
+                    ("l3_direct", "udpDirect", true, None),
+                    ("vpn_direct", "udpDirect", true, None),
+                    ("via", "disconnected", true, Some(hop)),
+                    ("down", "disconnected", false, None),
+                ]
+            );
+        });
+    }
 
     #[test]
     fn handover_preserves_the_advertised_port() {
