@@ -1,0 +1,23 @@
+# Hoya chart definition: install the zero-token graph updater every ten minutes.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: conductor-rd-graphs
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: rd-graphs
+              image: harbor.mobilex.kr/library/wasm-direct-controller:latest
+              command: ["/opt/wasm-direct/scripts/rd-graphs.sh"]
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 100m, memory: 64Mi}
