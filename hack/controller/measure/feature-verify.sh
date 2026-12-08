@@ -37,8 +37,8 @@ probe_for() {
         39|42|54|56) printf '%s\n' 'support /v1/workspace' ;;
         130|350) printf '%s\n' 'support /v1/account/links' ;;
         147) printf '%s\n' 'support /v1/vpn/state' ;;
-        349|370) printf '%s\n' 'support /v1/account' ;;
-        351) printf '%s\n' 'support /v1/account/providers' ;;
+        125|349|370) printf '%s\n' 'support /v1/account' ;;
+        126|351) printf '%s\n' 'support /v1/account/providers' ;;
         369|371|372) printf '%s\n' 'support /v1/workspace' ;;
         375) printf '%s\n' 'support /v1/info' ;;
         379) printf '%s\n' 'support /v1/vpn/state' ;;
@@ -108,7 +108,7 @@ while IFS="$tab" read -r device row scope feature class original; do
         *) exit 2 ;;
     esac
     case "$scope:$feature:$original" in
-        화면:*|콘솔\ 메뉴·동작:*|시스템\ 메뉴:*|원격\ 데스크톱:*|*화면\ 확인:*|*캡처\ 미확인*|*1080p\ 미검증*)
+        화면:*|콘솔\ 메뉴·동작:*|시스템\ 메뉴:*|원격\ 데스크톱:*|*화면\ 확인:*|*1080p\ 미검증*)
             printf '%s\t육안 판정 필요\n' "$source_line" >> visual.tsv
             continue ;;
     esac
