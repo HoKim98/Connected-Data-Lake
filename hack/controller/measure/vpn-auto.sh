@@ -1,0 +1,384 @@
+#!/bin/sh
+# Periodic read-only VPN probes. Run --once before starting --loop with setsid/nohup.
+set -eu
+export PATH=/usr/local/bin:/usr/bin:/bin
+export TZ=Asia/Seoul
+umask 077
+
+mode=${1:---once}
+case "$mode" in --once|--loop) ;; *) exit 2 ;; esac
+memory=http://memory.hoya.svc.ops.openark
+live=memory/live/conductor
+matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
+svg=$live/visuals/vpn-pairs.svg
+log=$live/vpn-auto.log
+relay=${VPN_RELAY_ORIGIN:-https://relay.mobilex.kr}/remote
+master=2026-12-07T12:21:12Z
+lane=vpn-auto
+# These are existing SSH transports, independent of the account device names.
+transports=${VPN_PROBE_TRANSPORTS:-'vm:ubuntu vm:ubuntu-arm64 vm:windows vm:windows-arm64 vm:macos ssh:desktop-h-preview'}
+work=$(mktemp -d /dev/shm/conductor-vpn-auto.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Hold the tmpfs lock for the process lifetime.
+exec 9>/dev/shm/conductor-vpn-auto.lock
+flock -n 9
+
+now() { date '+%F %T KST'; }
+get() { curl -fsS --max-time 20 -H 'X-Player: conductor' "$memory/$1" -o "$2"; }
+put() {
+    curl -fsS --max-time 20 -H 'X-Player: conductor' -H 'Content-Type: text/plain' \
+        -T "$2" "$memory/api/v2/$1" >/dev/null
+}
+publish() {
+    put "$1" "$2" && get "$3" "$work/readback" && cmp -s "$2" "$work/readback"
+}
+guest() {
+    case "$1" in
+        vm:ubuntu|vm:ubuntu-arm64|vm:windows|vm:windows-arm64|vm:macos)
+            timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 datax-u2-1-b \
+                "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh ${1#vm:} '$2'"
+            ;;
+        ssh:*)
+            timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 -- "${1#ssh:}" "$2"
+            ;;
+    esac
+}
+
+discover() {
+    # Probe /v1/info on each transport before trusting it as a measurement source.
+    for transport in $transports; do
+        case "$transport" in *[!a-zA-Z0-9:._-]*|*spark*) continue ;; esac
+        (
+            if guest "$transport" 'curl -fsS --max-time 5 http://127.0.0.1:17832/v1/info' >"$work/info-$transport" 2>/dev/null; then
+                jq -er --arg transport "$transport" '[.controllerId,$transport] | @tsv' \
+                    "$work/info-$transport" >"$work/source-$transport"
+            fi
+        ) &
+    done
+    wait
+    : >"$work/sources"
+    for source in "$work"/source-*; do
+        if [ -s "$source" ]; then cat "$source" >>"$work/sources"; fi
+    done
+
+    # The account's existing controller supplies the relay authorization in memory.
+    authorized=0
+    for transport in $transports; do
+        if [ -s "$work/source-$transport" ] &&
+            guest "$transport" 'curl -fsS --max-time 5 http://127.0.0.1:17832/v1/account' >"$work/account" 2>/dev/null &&
+            jq -er '"Authorization: Bearer " + (.key | select(test("^[^[:space:][:cntrl:]]+$")))' \
+                "$work/account" >"$work/auth"; then
+            authorized=1
+            break
+        fi
+    done
+    rm -f "$work/account"
+    [ "$authorized" = 1 ] || return 1
+    curl -fsS --max-time 18 -H @"$work/auth" "$relay" -o "$work/remote" || return 1
+    jq -er '.[] | select(type=="string" and test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"))' \
+        "$work/remote" >"$work/seeds" || return 1
+    while read -r seed; do
+        curl -fsS --max-time 18 -H @"$work/auth" "$relay/$seed/v1/workspace" -o "$work/workspace-$seed" &
+    done <"$work/seeds"
+    wait
+    full=
+    for snapshot in "$work"/workspace-*; do
+        if jq -e '.controllers | type=="object" and length==7' "$snapshot" >/dev/null 2>&1; then
+            full=$snapshot
+            break
+        fi
+    done
+    [ -n "$full" ] || return 1
+
+    # The controller VPN assigns offline peers an address from their controller ID.
+    # Use the current /vpn/state address whenever the controller returns one.
+    jq -er '
+      .controllers | to_entries[] |
+      select(.key | test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) |
+      [.key, (.value.info.name | gsub("[[:cntrl:]]"; " ")), .value.info.platform] | @tsv
+    ' "$full" >"$work/devices" || return 1
+    [ "$(wc -l <"$work/devices")" -eq 7 ] || return 1
+    while IFS="$tab" read -r id name platform; do
+        (
+            if ! curl -fsS --max-time 15 -H @"$work/auth" "$relay/$id/v1/vpn/state" -o "$work/state-$id"; then
+                printf '{}\n' >"$work/state-$id"
+                printf '%s\t%s\n' 'VPN state unavailable' "$id" >"$work/warn-state-$id"
+            fi
+        ) &
+    done <"$work/devices"
+    wait
+    rm -f "$work/auth"
+
+    : >"$work/inventory"
+    while IFS="$tab" read -r id name platform; do
+        ip=$(jq -r '.address // empty | select(type=="string" and test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$"))' "$work/state-$id") || return 1
+        if [ -z "$ip" ]; then
+            suffix=${id##*-}
+            host=$(( (0x${suffix#????} % 4194302) + 1 ))
+            ip=100.$((64 + (host >> 16))).$(((host >> 8) & 255)).$((host & 255))
+        fi
+        transport=$(awk -F '\t' -v id="$id" '$1==id {print $2; exit}' "$work/sources")
+        printf '%s\t%s\t%s\t%s\t%s\n' "$id" "${name:-$id}" "$platform" "$ip" "${transport:--}" >>"$work/inventory"
+    done <"$work/devices"
+}
+
+probe() {
+    case "$2" in
+        linux) command="LC_ALL=C ping -n -c 3 -W 1 $3" ;;
+        macos) command="LC_ALL=C /sbin/ping -n -c 3 -W 1000 $3" ;;
+        windows) command="ping.exe -n 3 -w 1000 $3" ;;
+        *) printf 'NA\n'; return ;;
+    esac
+    guest "$1" "$command" >"$4" 2>&1 || :
+    case "$2" in
+        windows) awk 'tolower($0) ~ /ttl=/ {n++}
+            /Packets: Sent = 3, Received =/ {complete=1}
+            END {print (complete && n<4 ? n+0 : "NA")}' "$4" ;;
+        *) awk '/^3 packets transmitted, [0-3] (packets )?received/ {print $4; ok=1}
+            END {if (!ok) print "NA"}' "$4" ;;
+    esac
+}
+
+path_kind() {
+    jq -r --arg ip "$2" 'first(.peers[]? | select(.address==$ip and .connected==true) |
+        .path | select(.=="l3_direct" or .=="vpn_direct" or .=="relay")) // "NA"' "$work/state-$1"
+}
+
+measure_pair() {
+    line_a=$(sed -n "${1}p" "$work/inventory")
+    line_b=$(sed -n "${2}p" "$work/inventory")
+    IFS="$tab" read -r id_a name_a os_a ip_a transport_a <<DATA
+$line_a
+DATA
+    IFS="$tab" read -r id_b name_b os_b ip_b transport_b <<DATA
+$line_b
+DATA
+    source=$id_a
+    sent=NA
+    replies=NA
+    if [ "$transport_a" != - ]; then
+        replies=$(probe "$transport_a" "$os_a" "$ip_b" "$work/probe-$1-$2")
+    elif [ "$transport_b" != - ]; then
+        source=$id_b
+        replies=$(probe "$transport_b" "$os_b" "$ip_a" "$work/probe-$1-$2")
+    fi
+    if [ "$replies" = NA ]; then
+        source=NA
+        printf 'ICMP unmeasured\t%s / %s\n' "$name_a" "$name_b" >"$work/warn-pair-$1-$2"
+    else
+        sent=3
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$source" "$replies" >"$work/ping-$1-$2"
+}
+
+render() {
+    awk -F '\t' '
+    function xml(s) {
+        gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
+        return s
+    }
+    FNR==NR {name[++n]=xml($2); next}
+    FNR>1 {
+        a=$2; b=$3
+        c=($10=="NA" ? "#9aa0a6" : $10+0 ? "#1e8e3e" : "#d93025")
+        color[a,b]=color[b,a]=c
+        measured+=($10!="NA")
+        replies+=($10!="NA" && $10+0>0)
+    }
+    END {
+        print "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"510\" height=\"510\" viewBox=\"0 0 510 510\" font-family=\"sans-serif\" font-size=\"11\">"
+        printf "<text x=\"10\" y=\"18\" font-size=\"14\" font-weight=\"bold\">VPN 쌍 표 (%d/21 측정, 응답 %d)</text>\n", measured, replies
+        for (i=1;i<=n;i++) {
+            printf "<text x=\"188\" y=\"%d\" text-anchor=\"end\">%s</text>\n", 205+(i-1)*40,name[i]
+            printf "<text transform=\"translate(%d,185) rotate(-45)\">%s</text>\n", 210+(i-1)*40,name[i]
+            for (j=1;j<=n;j++)
+                printf "<rect x=\"%d\" y=\"%d\" width=\"40\" height=\"40\" fill=\"%s\" stroke=\"#555\"/>\n", 194+(j-1)*40,190+(i-1)*40,(i==j ? "#ffffff" : color[i,j])
+        }
+        print "<rect x=\"194\" y=\"480\" width=\"12\" height=\"12\" fill=\"#1e8e3e\"/><text x=\"210\" y=\"490\">응답</text>"
+        print "<rect x=\"254\" y=\"480\" width=\"12\" height=\"12\" fill=\"#d93025\"/><text x=\"270\" y=\"490\">끊김</text>"
+        print "<rect x=\"314\" y=\"480\" width=\"12\" height=\"12\" fill=\"#9aa0a6\"/><text x=\"330\" y=\"490\">미측정</text></svg>"
+    }' "$work/inventory" "$work/matrix" >"$work/svg"
+}
+
+update_graph() {
+    path=$live/graphs.tsv
+    for attempt in 1 2 3 4 5; do
+        get "api/v2/$path" "$work/old" || return 1
+        awk -F '\t' -v response="$1" -v route="$2" '
+          BEGIN {OFS=FS}
+          $1=="최적화" && $2=="VPN 응답 쌍" {a++; $4=response}
+          $1=="최적화" && $2=="VPN 경로 종류 확인 쌍" {b++; $4=route}
+          {print}
+          END {if (a!=1 || b!=1) exit 1}
+        ' "$work/old" >"$work/new" || return 1
+        get "api/v2/$path" "$work/latest" || return 1
+        cmp -s "$work/old" "$work/latest" || continue
+        if cmp -s "$work/old" "$work/new"; then return 0; fi
+        put "$path" "$work/new" || return 1
+        get "api/v2/$path" "$work/readback" || return 1
+        cmp -s "$work/new" "$work/readback" && return 0
+    done
+    return 1
+}
+
+cycle() {
+    stage=inventory
+    discover || return 1
+    stage=icmp
+    for a in 1 2 3 4 5 6 7; do
+        b=$((a + 1))
+        while [ "$b" -le 7 ]; do
+            measure_pair "$a" "$b" &
+            b=$((b + 1))
+        done
+    done
+    wait
+    stamp=$(now)
+    printf 'time_kst\ta\tb\tdevice_a\tdevice_b\tip_a\tip_b\tsource_id\ticmp_sent\ticmp_replies\tpath_a_to_b\tpath_b_to_a\n' >"$work/matrix"
+    for ping in "$work"/ping-*; do
+        IFS="$tab" read -r a b source replies <"$ping" || return 1
+        IFS="$tab" read -r id_a name_a os_a ip_a ignored <<DATA
+$(sed -n "${a}p" "$work/inventory")
+DATA
+        IFS="$tab" read -r id_b name_b os_b ip_b ignored <<DATA
+$(sed -n "${b}p" "$work/inventory")
+DATA
+        path_a=$(path_kind "$id_a" "$ip_b") || return 1
+        path_b=$(path_kind "$id_b" "$ip_a") || return 1
+        sent=NA
+        if [ "$replies" != NA ]; then sent=3; fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "$stamp" "$a" "$b" "$name_a" "$name_b" "$ip_a" "$ip_b" "$source" "$sent" "$replies" "$path_a" "$path_b" >>"$work/matrix"
+    done
+    counts=$(awk -F '\t' 'NR>1 {n++; measured+=($9==3); reply+=($9==3 && $10+0>0); route+=($11!="NA" || $12!="NA")}
+        END {if (n!=21 || measured==0) exit 1; print reply,route,measured}' "$work/matrix") || return 1
+    read -r response route measured <<DATA
+$counts
+DATA
+    stage=svg-render
+    render || return 1
+    stage=matrix-publish
+    publish "$matrix" "$work/matrix" "$matrix" || return 1
+    stage=svg-publish
+    publish "$svg" "$work/svg" "api/v2/$svg" || return 1
+    stage=graph-publish
+    update_graph "$response" "$route" || return 1
+    printf '응답 %s/21, 경로 확인 %s/21, ICMP 측정 %s/21\n' "$response" "$route" "$measured"
+}
+
+update_lane() {
+    for attempt in 1 2 3 4 5; do
+        get "api/v2/$live/lanes.md" "$work/old" || return 1
+        awk -F '|' -v pid="$$" -v action="$1" -v stamp="$(date -u '+%FT%TZ')" -v master="$master" -v lane="$lane" '
+        function trim(s) {sub(/^ +/, "", s); sub(/ +$/, "", s); return s}
+        NR==1 && /^상태:/ {next}
+        {
+            if (trim($2)==lane) next
+            if (trim($2)=="---" && trim($3)=="---" && table) {
+                separator=1
+                if (action=="add") {
+                    row[++lines]="| " lane " | 배경 셸 | master " master " VPN 측정 | " master " | 진행 | " pid " |"
+                    active++
+                    first=master
+                }
+                table=0
+            }
+            if (trim($2)=="차선" && trim($3)=="엔진") table=1
+            if (trim($6)=="진행" || trim($6)=="대기") {
+                active++
+                if (first=="") first=trim($5)
+            }
+            if (lines || NF) row[++lines]=$0
+        }
+        END {
+            if (!separator) exit 1
+            printf "상태: 진행 차선 %d개", active
+            if (first!="") printf " · master %s 일 차선", first
+            printf " · 갱신 %s\n\n",stamp
+            for (i=1;i<=lines;i++) print row[i]
+        }' "$work/old" >"$work/new" || return 1
+        get "api/v2/$live/lanes.md" "$work/latest" || return 1
+        cmp -s "$work/old" "$work/latest" || continue
+        put "$live/lanes.md" "$work/new" || return 1
+        get "api/v2/$live/lanes.md" "$work/readback" || return 1
+        if [ "$1" = add ]; then
+            grep -Fq "| $lane | 배경 셸 | master $master VPN 측정 | $master | 진행 | $$ |" "$work/readback" && return 0
+        elif ! grep -Fq "| $lane |" "$work/readback"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+record() {
+    {
+        printf 'last_success=%s failures=%s pid=%s\n' "$last_success" "$failures" "$$"
+        cat "$work/events"
+    } >"$work/log-next"
+    if publish "$log" "$work/log-next" "api/v2/$log"; then return 0; fi
+    failures=$((failures + 1))
+    printf '%s ERROR MEMORY log publish/readback\n' "$(now)" >>"$work/events"
+    printf '%s ERROR MEMORY log publish/readback\n' "$(now)" >&2
+    return 1
+}
+
+tab=$(printf '\t')
+last_success=-
+failures=0
+: >"$work/events"
+log_status=$(curl -sS --max-time 20 -H 'X-Player: conductor' -w '%{http_code}' \
+    "$memory/api/v2/$log" -o "$work/log-old") || exit 1
+case "$log_status" in
+    200)
+        last_success=$(sed -n '1s/^last_success=\(.*\) failures=.*/\1/p' "$work/log-old")
+        failures=$(sed -n '1s/.* failures=\([0-9][0-9]*\) pid=.*/\1/p' "$work/log-old")
+        [ -n "$last_success" ] && [ -n "$failures" ] || exit 1
+        tail -n +2 "$work/log-old" >"$work/events"
+        ;;
+    404) ;;
+    *) printf '%s ERROR log read: HTTP %s\n' "$(now)" "$log_status" >&2; exit 1 ;;
+esac
+
+if [ "$mode" = --loop ]; then
+    if ! update_lane add; then
+        printf '%s ERROR lanes.md registration\n' "$(now)" >>"$work/events"
+        failures=$((failures + 1))
+        record || :
+        exit 1
+    fi
+    # Remove the running row on normal termination.
+    trap 'update_lane remove || printf "%s ERROR lanes.md cleanup\n" "$(now)" >&2; rm -rf -- "$work"' EXIT
+    record || :
+fi
+
+while :; do
+    start=$(date +%s)
+    rm -f "$work"/source-* "$work"/workspace-* "$work"/ping-* "$work"/warn-*
+    if cycle >"$work/summary"; then
+        success=1
+        last_success=$(now)
+        printf '%s OK %s\n' "$last_success" "$(cat "$work/summary")" >>"$work/events"
+    else
+        success=0
+        failures=$((failures + 1))
+        printf '%s ERROR %s\n' "$(now)" "$stage" >>"$work/events"
+    fi
+    for warning in "$work"/warn-*; do
+        [ -f "$warning" ] || continue
+        failures=$((failures + 1))
+        printf '%s ERROR %s\n' "$(now)" "$(cat "$warning")" >>"$work/events"
+    done
+    record || success=0
+    if [ "$mode" = --once ]; then
+        [ "$success" = 1 ] || exit 1
+        cat "$work/summary"
+        exit 0
+    fi
+    delay=$((start + 600 - $(date +%s)))
+    if [ "$delay" -gt 0 ]; then
+        sleep "$delay" &
+        wait "$!"
+    fi
+done
