@@ -10,7 +10,7 @@ use alloc::{
 use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
-    pin::pin,
+    pin::{Pin, pin},
     str,
     time::Duration,
 };
@@ -22,7 +22,7 @@ use wasm_direct_core::{
     error::ErrorKind,
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
-    futures::future::{Either, Fuse, FutureExt, join, select},
+    futures::future::{Either, Fuse, FusedFuture, FutureExt, join, select},
     pipe::{TypedPipe2, TypedRx, TypedTx},
     primitive::U64Primitive,
     result::Result,
@@ -429,16 +429,72 @@ impl Relay {
         };
         let mut value = None;
         let worked = async { value = Some(work.await) };
-        let registered = Self::register(trust, key, &token);
-        if let Err(error) = Self::beside(registered, LOCAL, *kind, worked).await
-        {
-            let line = format!(
-                "the relay session of {key} under {} ended: {error}",
-                link.sub
-            );
-            let _ = self.log.send(line).await;
-        }
+        Self::maintain_registration(
+            worked,
+            async |work| {
+                let registered = Self::register(trust, key, &token);
+                if let Err(error) =
+                    Self::registration_round(registered, *kind, work).await
+                {
+                    let line = format!(
+                        "the relay session of {key} under {} ended: {error}",
+                        link.sub
+                    );
+                    let _ = self.log.send(line).await;
+                }
+            },
+            || time::sleep(RETRY),
+        )
+        .await?;
         value.ok_or(ErrorKind::BrokenPipe)?
+    }
+
+    /// Starts a fresh registration after a failed handshake or a closed
+    /// socket while the primary session is still active.
+    async fn maintain_registration<
+        F: Future<Output = ()>,
+        D: Future<Output = Result<()>>,
+    >(
+        work: F,
+        mut attempt: impl AsyncFnMut(Pin<&mut Fuse<F>>),
+        delay: impl Fn() -> D,
+    ) -> Result<()> {
+        let mut work = pin!(work.fuse());
+        loop {
+            attempt(work.as_mut()).await;
+            if work.is_terminated() {
+                return Ok(());
+            }
+            match select(work.as_mut(), pin!(delay())).await {
+                Either::Left(_) => return Ok(()),
+                Either::Right((waited, _)) => waited?,
+            }
+        }
+    }
+
+    async fn registration_round(
+        registered: impl Future<Output = Result<Wss>>,
+        kind: Kind<'_>,
+        work: Pin<&mut impl Future<Output = ()>>,
+    ) -> Result<()> {
+        let registered = pin!(Self::local_io(registered, RETRY));
+        let (wss, work) = match select(work, registered).await {
+            Either::Left(_) => return Ok(()),
+            Either::Right((wss, work)) => (wss?, work),
+        };
+        let queue = pipe::pipe2(QUEUE).await?;
+        let mut stopped = false;
+        let carried = Self::carry(wss, LOCAL, &queue, kind, &mut stopped, None);
+        let result = match select(work, pin!(carried)).await {
+            Either::Left(((), carried)) => {
+                let sent = queue.tx.send(Message::Stop).await;
+                sent.and(carried.await.map(drop))
+            }
+            Either::Right((carried, _)) => carried.map(drop),
+        };
+        let closed = queue.rx.close().await;
+        let closed = closed.and(queue.tx.close().await);
+        result.and(closed)
     }
 
     /// Hands each account of `accounts` to the relay owner through `tx`,
@@ -1079,12 +1135,17 @@ fn packet<'a>(
 #[cfg(test)]
 mod cases {
     use alloc::{format, string::String};
-    use core::net::{SocketAddr, SocketAddrV4};
+    use core::{
+        cell::Cell,
+        future::{poll_fn, ready},
+        net::{SocketAddr, SocketAddrV4},
+        task::Poll,
+    };
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, fd::AsRawFd,
-        futures::future::join, serde::BytesSerialize,
+        RuntimeBuilder, builtins, default::TryDefault, error::ErrorKind,
+        fd::AsRawFd, futures::future::join, serde::BytesSerialize,
     };
     use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_http::{
@@ -1096,10 +1157,49 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Relay, bearer,
+        Kind, Relay, bearer,
         consts::{PORT, RELAY},
         gated,
     };
+
+    #[test]
+    fn auxiliary_registration_retries_while_primary_is_running() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let attempts = Cell::new(0);
+            let delays = Cell::new(0);
+            let primary = poll_fn(|_| {
+                if attempts.get() == 2 {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            });
+            Relay::maintain_registration(
+                primary,
+                async |work| {
+                    attempts.set(attempts.get() + 1);
+                    let rejected =
+                        ready(Err(ErrorKind::ConnectionRefused.into()));
+                    let result =
+                        Relay::registration_round(rejected, Kind::Key, work)
+                            .await;
+                    assert_eq!(result.is_ok(), attempts.get() == 2);
+                },
+                || {
+                    delays.set(delays.get() + 1);
+                    ready(Ok(()))
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(attempts.get(), 2);
+            assert_eq!(delays.get(), 1);
+        });
+    }
 
     // 교시: "그 어떤 거부, 대기, 금지, 미지원, 권한부족 따위가 코드 수준에서
     // 존재할 수 없다." and "릴레이: 신원증명 및 다른 컨트롤러를 중계."
