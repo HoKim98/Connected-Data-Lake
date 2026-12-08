@@ -510,6 +510,8 @@ enum Event {
     Public(Result<(Option<Ipv4Addr>, BTreeMap<Ipv4Addr, String>)>),
     /// The pair agreed with the peer at an address through the relay.
     Pair(Ipv4Addr, Result<Box<Pair>>),
+    /// The peer may be asked again after giving its inbound request a turn.
+    Retry(Ipv4Addr),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
 }
@@ -1251,6 +1253,8 @@ impl Vpn {
         let mut ordered = pin!(self.queue.rx.next());
         let mut found = pin!(Fuse::terminated());
         let mut asked = FuturesUnordered::new();
+        let mut retrying = BTreeSet::new();
+        let mut retries = FuturesUnordered::new();
         if let Some(user) = &account {
             let user = user.clone();
             found.set(Self::public(trust, user, self.address).fuse());
@@ -1273,7 +1277,9 @@ impl Vpn {
         }
         loop {
             others.retain(|peer| {
-                !peers.contains_key(peer) && !asking.contains_key(peer)
+                !peers.contains_key(peer)
+                    && !asking.contains_key(peer)
+                    && !retrying.contains(peer)
             });
             if let Some(user) = &account {
                 while asked.len() < RENDEZVOUS_BATCH
@@ -1296,8 +1302,9 @@ impl Vpn {
             let event = {
                 let sources = select(read.as_mut(), received.as_mut());
                 let exchanged = pin!(Self::next_exchange(&mut asked));
+                let retry = pin!(Self::next_exchange(&mut retries));
                 let asks = select(found.as_mut(), exchanged);
-                let timed = select(asks, keepalive.as_mut());
+                let timed = select(asks, select(keepalive.as_mut(), retry));
                 match select(select(ordered.as_mut(), sources), timed).await {
                     Either::Left((Either::Left((at, _)), _)) => {
                         Event::Message(at)
@@ -1321,9 +1328,14 @@ impl Vpn {
                         )),
                         _,
                     )) => Event::Pair(destination, at),
-                    Either::Right((Either::Right((at, _)), _)) => {
-                        Event::Keepalive(at)
-                    }
+                    Either::Right((
+                        Either::Right((Either::Left((at, _)), _)),
+                        _,
+                    )) => Event::Keepalive(at),
+                    Either::Right((
+                        Either::Right((Either::Right((at, _)), _)),
+                        _,
+                    )) => Event::Retry(at),
                 }
             };
             let before = peers.len();
@@ -1338,6 +1350,7 @@ impl Vpn {
                         && account.is_some()
                         && others.len() < RENDEZVOUS_BATCH
                         && !asking.contains_key(&destination)
+                        && !retrying.contains(&destination)
                         && !others.contains(&destination)
                     {
                         others.insert(0, destination);
@@ -1388,6 +1401,8 @@ impl Vpn {
                                 others.clear();
                                 asked.clear();
                                 asking.clear();
+                                retries.clear();
+                                retrying.clear();
                                 keys.clear();
                             }
                             let ask =
@@ -1604,21 +1619,26 @@ impl Vpn {
                 }
                 Event::Pair(destination, agreed) => {
                     let held = asking.remove(&destination).flatten();
-                    if let Err(error) = &agreed {
+                    if let Err(error) = &agreed
+                        && !peers.contains_key(&destination)
+                    {
                         ::wasm_direct_core::tracing::debug!(
                             "VPN rendezvous with {destination} failed: {error}"
                         );
-                    }
-                    // A fault leaves the peer out of `others`; the keys of
-                    // the account are read again so the peer is asked anew.
-                    if agreed.is_err()
-                        && let Some(user) = &account
-                        && found.is_terminated()
-                    {
-                        found.set(
-                            Self::public(&trust, user.clone(), self.address)
-                                .fuse(),
-                        );
+                        retrying.insert(destination);
+                        let wait = Self::retry_wait(self.address, destination);
+                        retries.push(async move {
+                            let _ = time::sleep(wait).await;
+                            destination
+                        });
+                        if let Some(user) = &account
+                            && found.is_terminated()
+                        {
+                            found.set(
+                                Self::public(trust, user.clone(), self.address)
+                                    .fuse(),
+                            );
+                        }
                     }
                     if let Ok(mut pair) = agreed {
                         known.insert(destination);
@@ -1635,6 +1655,15 @@ impl Vpn {
                             )
                             .await?;
                         }
+                    }
+                }
+                Event::Retry(destination) => {
+                    retrying.remove(&destination);
+                    if keys.contains_key(&destination)
+                        && !peers.contains_key(&destination)
+                        && !others.contains(&destination)
+                    {
+                        others.insert(0, destination);
                     }
                 }
                 // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
@@ -2340,6 +2369,18 @@ impl Vpn {
         }
     }
 
+    /// After a crossed request, the higher address waits until the lower
+    /// address's winning request has settled. If that request fails, the
+    /// lower address leaves a full exchange window for the reverse request.
+    fn retry_wait(address: Ipv4Addr, destination: Ipv4Addr) -> Duration {
+        let window = RENDEZVOUS_WAIT + Duration::from_secs(1);
+        if address < destination {
+            window * 2
+        } else {
+            window
+        }
+    }
+
     /// The identity of the machine of the key `key`, its 32 hexadecimal
     /// digits in the groups of the UUID form (RFC 9562 clause 4).
     fn id(key: &str) -> Option<u128> {
@@ -2436,13 +2477,7 @@ impl Vpn {
             let path = format!("{REMOTE}{key}{PATH}");
             let answer =
                 Relay::fetch(trust, &user, POST, &path, &record).await?;
-            if answer.status != 200 {
-                bail!(
-                    InvalidData,
-                    "VPN rendezvous returned HTTP {}",
-                    answer.status
-                );
-            }
+            Self::rendezvous_status(answer.status)?;
             let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
             if peer.address != destination {
                 bail!(InvalidData, "VPN rendezvous returned a different peer");
@@ -2458,6 +2493,14 @@ impl Vpn {
                 elapsed?;
                 Err(ErrorKind::TimedOut.into())
             }
+        }
+    }
+
+    fn rendezvous_status(status: u16) -> Result<()> {
+        match status {
+            200 => Ok(()),
+            409 => bail!(ResourceBusy, "VPN rendezvous returned HTTP 409"),
+            _ => bail!(InvalidData, "VPN rendezvous returned HTTP {status}"),
         }
     }
 
@@ -2824,6 +2867,7 @@ mod cases {
         future::{pending, ready},
         net::{Ipv4Addr, SocketAddr, SocketAddrV4},
         pin::pin,
+        time::Duration,
     };
 
     use wasm_direct_console::user::User;
@@ -2857,7 +2901,7 @@ mod cases {
         Vpn,
         consts::{
             FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PREFIX, PUNCH,
-            REACHED, REMOTE, ROUTE,
+            REACHED, REMOTE, RENDEZVOUS_WAIT, ROUTE,
         },
     };
 
@@ -2907,6 +2951,27 @@ mod cases {
     /// The bytes of an IPv4 header without options (RFC 791) and of a UDP
     /// header (RFC 768).
     const HEADERS: [usize; 2] = [20, 8];
+
+    #[test]
+    fn crossed_rendezvous_leaves_time_for_a_reverse_exchange() {
+        let lower = Ipv4Addr::new(100, 64, 0, 1);
+        let higher = Ipv4Addr::new(100, 64, 0, 2);
+        let conflict = Vpn::rendezvous_status(409).unwrap_err();
+        assert_eq!(*conflict.kind(), ErrorKind::ResourceBusy);
+        assert_eq!(
+            *Vpn::rendezvous_status(504).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert!(Vpn::rendezvous_status(200).is_ok());
+
+        let failed = RENDEZVOUS_WAIT;
+        let lower_restarts = failed + Vpn::retry_wait(lower, higher);
+        for conflict_at in [Duration::ZERO, RENDEZVOUS_WAIT] {
+            let higher_restarts = conflict_at + Vpn::retry_wait(higher, lower);
+            assert!(higher_restarts > failed);
+            assert!(higher_restarts + RENDEZVOUS_WAIT < lower_restarts);
+        }
+    }
 
     #[test]
     fn disconnected_vpn_request_does_not_interrupt_following_replies() {
