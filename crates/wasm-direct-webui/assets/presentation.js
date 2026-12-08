@@ -1,7 +1,7 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
 export const icon = name => `<svg class="icon" aria-hidden="true"><use href="#cdl-icon-${escape(name)}"></use></svg>`;
 // 교시: "영어 사용을 원칙으로 한다."
-export const names = {node:"Node",network:"Network",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
+export const names = {node:"Node",network:"Network",feature:"Node function",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
 // 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다."
 export const symbols = {node:"server",network:"network",kubernetes:"network",cephfs:"hard-drive","wasm-direct-fs":"data-pond","block-device":"hard-drive","persistent-volume":"hard-drive","persistent-volume-claim":"folder"};
 export const bytes = value => {
@@ -170,6 +170,35 @@ export function workspaceDevices(controllers) {
     .sort((a,b)=>(a.label || a.info.name).localeCompare(b.label || b.info.name) || a.info.id.localeCompare(b.info.id));
 }
 
+export function workspacePrincipal(user) {
+  return user?.issuer && user?.sub ? JSON.stringify([user.issuer,user.sub]) : "";
+}
+
+export function mergeVpnPeers(current, previous = []) {
+  const peers=new Map(previous.map(peer=>[peer.address,{...peer,stale:true}]));
+  for(const peer of current)peers.set(peer.address,peer);
+  return [...peers.values()].sort((a,b)=>a.address.localeCompare(b.address));
+}
+
+export function mergeTopologySnapshots(current, previous) {
+  if(!current && !previous)return;
+  const resources=new Map(Object.entries(previous?.resources || {}).map(([id,resource])=>[
+    id,{...resource,retained:true,...(resource.details?.vpn?{details:{...resource.details,observationStale:true}}:{})},
+  ]));
+  for(const [id,resource] of Object.entries(current?.resources || {}))resources.set(id,resource);
+  const oldGraph=previous?.graph,newGraph=current?.graph;
+  const ordered=(items,key)=>[...new Map(items.map(item=>[key(item),item])).entries()]
+    .sort(([a],[b])=>a.localeCompare(b)).map(([,item])=>item);
+  const graph=(oldGraph || newGraph) && {
+    ...oldGraph,...newGraph,
+    vertices:ordered([...(oldGraph?.vertices || []).map(vertex=>({...vertex,present:false})),
+      ...(newGraph?.vertices || [])],item=>item.id),
+    edges:ordered([...(oldGraph?.edges || []),...(newGraph?.edges || [])],
+      item=>JSON.stringify([item.from,item.to,item.kind || "network"])),
+  };
+  return {...(current || previous),graph,resources:Object.fromEntries([...resources].sort(([a],[b])=>a.localeCompare(b)))};
+}
+
 // Keep controller IDs for actions and VPN endpoints. The graph joins their
 // physical hosts by hardware UUID.
 export function mergeWorkspaceControllers(replies, previous = {}) {
@@ -185,8 +214,6 @@ export function mergeWorkspaceControllers(replies, previous = {}) {
       rows.get(id).push({source,row});
     }
   }
-  const ordered=(items,key)=>[...new Map(items.map(item=>[key(item),item])).entries()]
-    .sort(([a],[b])=>a.localeCompare(b)).map(([,item])=>item);
   return Object.fromEntries([...new Set([...rows.keys(),...Object.keys(previous)])].sort().flatMap(id=>{
     const candidates=rows.get(id) || [];
     const saved=Object.hasOwn(previous,id)?previous[id]:undefined;
@@ -197,25 +224,18 @@ export function mergeWorkspaceControllers(replies, previous = {}) {
     candidates.sort((a,b)=>Number(a.source===id)-Number(b.source===id) ||
       (a.row.lastSeen || 0)-(b.row.lastSeen || 0) || b.source.localeCompare(a.source));
     const latest=candidates.at(-1).row;
+    const info=Object.assign({},saved?.info,...candidates.map(({row})=>row.info));
+    const subsystems=candidates.flatMap(({row})=>row.info.subsystems || []);
+    if(subsystems.length || saved?.info.subsystems)info.subsystems=[...new Set([...(saved?.info.subsystems || []),...subsystems])].sort();
     const snapshots=candidates.filter(({row})=>row.snapshot).sort((a,b)=>
       (a.row.snapshot.capturedAt || 0)-(b.row.snapshot.capturedAt || 0) ||
       (a.row.snapshot.revision || 0)-(b.row.snapshot.revision || 0)).map(({row})=>row.snapshot);
-    const snapshot=snapshots.at(-1);
-    const resources=new Map(snapshots.flatMap(value=>Object.entries(value.resources || {})));
-    const vpnId=`${id}-vpn`;
-    for(const [key,resource] of Object.entries(saved?.snapshot?.resources || {})) {
-      if(resources.has(key))continue;
-      resources.set(key,key===vpnId?{...resource,details:{...resource.details,observationStale:true}}:{...resource,retained:true});
-    }
-    const priorGraph=saved?.snapshot?.graph;
-    const graphs=snapshots.flatMap(value=>value.graph?[value.graph]:[]);
-    const graph=graphs.length?{...graphs.at(-1),
-      vertices:ordered([...(priorGraph?.vertices || []).map(vertex=>({...vertex,present:false})),
-        ...graphs.flatMap(value=>value.vertices || [])],item=>item.id),
-      edges:ordered([...(priorGraph?.edges || []),...graphs.flatMap(value=>value.edges || [])],item=>JSON.stringify([item.from,item.to,item.kind])),
-    }:priorGraph && {...priorGraph,vertices:(priorGraph.vertices || []).map(vertex=>({...vertex,present:false}))};
-    const merged=snapshot?{...snapshot,graph,resources:Object.fromEntries([...resources].sort(([a],[b])=>a.localeCompare(b)))}:saved?.snapshot;
-    return [[id,{...latest,snapshot:merged,stopped:!!latest.stopped || !onlineSources.has(id)}]];
+    const newest=snapshots.at(-1);
+    const graphs=snapshots.flatMap(snapshot=>snapshot.graph?[snapshot.graph]:[]);
+    const snapshot=newest && {...newest,resources:Object.assign({},...snapshots.map(value=>value.resources)),
+      graph:graphs.length?{...graphs.at(-1),vertices:graphs.flatMap(graph=>graph.vertices || []),edges:graphs.flatMap(graph=>graph.edges || [])}:undefined};
+    return [[id,{...Object.assign({},saved,...candidates.map(({row})=>row)),info,telemetry:latest.telemetry ?? candidates.findLast(({row})=>row.telemetry)?.row.telemetry ?? saved?.telemetry,
+      snapshot:mergeTopologySnapshots(snapshot,saved?.snapshot),stopped:!!latest.stopped || !onlineSources.has(id)}]];
   }));
 }
 
@@ -381,7 +401,8 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
   records=records.map(record=>{
     const node=Object.values(record.snapshot?.resources || {}).find(resource=>resource.kind==="node"&&resource.details?.platform===record.info.platform);
     return node?{...record,info:{...record.info,name:node.name,machine:node.machine}}:record;
-  });
+  }).sort((a,b)=>a.info.id.localeCompare(b.info.id));
+  resources=[...resources].sort((a,b)=>(a.controller || "").localeCompare(b.controller || "") || a.id.localeCompare(b.id));
   const vertices = new Map(), edges = [], edgeLookup = new Map();
   const controllers = new Map(records.map(record=>[record.info.id,record]));
   const add = vertex => {
@@ -426,6 +447,16 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     machines.set(machine,machines.has(machine)&&machines.get(machine)!==owner?null:owner);
     add({id:owner,kind:"machine",name:deviceName(host),controller:host.info.id,color:host.color,platform:host.info.platform});
     connect(root,owner,"management","Workspace management link","dashed");
+    for(const feature of record.info.subsystems || []) {
+      const id=scoped(owner,`feature:${record.info.id}:${feature}`);
+      if(compact) {
+        const vertex=vertices.get(owner);
+        vertex.inventoryCount=(vertex.inventoryCount || 0)+1;
+      } else {
+        add({id,kind:"feature",name:feature,controller:record.info.id,host:owner,color:record.color});
+        connect(owner,id,"inventory","Function reported by the controller","dashed");
+      }
+    }
     graphs.push({graph:record.snapshot?.graph,owner,controller:record.info.id});
   }
   // 교시: "VPN 활성화 시 네트워크 토폴로지에도 점선으로 표기해야 한다."
@@ -438,7 +469,7 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     const key=JSON.stringify([first,second]);
     if(!vpnPairs.has(key))vpnPairs.set(key,{from,to,reports:new Map()});
     const offline=controllers.get(resource.controller).color==="red" || controllers.get(peer.controller).color==="red";
-    const uncertain=resource.details.observationStale || controllers.get(resource.controller).color==="amber" || controllers.get(peer.controller).color==="amber";
+    const uncertain=peer.stale || resource.details.observationStale || controllers.get(resource.controller).color==="amber" || controllers.get(peer.controller).color==="amber";
     const transport=peer.path ?? peer.transport;
     vpnPairs.get(key).reports.set(resource.controller,offline?"down":
       uncertain?"unknown":

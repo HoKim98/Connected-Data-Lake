@@ -119,17 +119,54 @@ let installationPlatform, installationPackages=[], installationCatalog, installa
 const projections=new Map();
 const workspaceInventory=new presentation.WorkspaceInventory();
 const workspaceCacheKey="cdl-workspace-inventory";
-function savedWorkspace(owner) {
+const workspaceCaches=new Map();
+let workspaceDatabase;
+function openWorkspaceDatabase() {
+  return workspaceDatabase ??= new Promise((resolve,reject)=>{
+    const request=indexedDB.open(workspaceCacheKey,1);
+    request.onupgradeneeded=()=>request.result.createObjectStore("accounts");
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=()=>reject(request.error);
+    request.onblocked=()=>reject(new Error("Opening the workspace cache was blocked."));
+  });
+}
+function savedWorkspace(owner,legacyOwner=accountOwner(tokens)) {
+  if(workspaceCaches.has(owner))return workspaceCaches.get(owner);
   try {
     const saved=JSON.parse(sessionStorage.getItem(workspaceCacheKey));
-    if(owner && saved?.owner===owner)return saved.controllers;
+    if(owner && (saved?.owner===owner || legacyOwner && saved?.owner===legacyOwner))return saved.controllers;
   } catch { /* Inventory remains usable without browser storage. */ }
   return {};
 }
+async function readWorkspaceCache(owner) {
+  if(!owner || workspaceCaches.has(owner))return savedWorkspace(owner);
+  try {
+    const database=await openWorkspaceDatabase();
+    const saved=await new Promise((resolve,reject)=>{
+      const request=database.transaction("accounts").objectStore("accounts").get(owner);
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    if(saved && !workspaceCaches.has(owner))workspaceCaches.set(owner,saved);
+  } catch { /* The tab copy remains available if durable storage is disabled. */ }
+  return savedWorkspace(owner);
+}
 function saveWorkspace(owner,controllers) {
+  workspaceCaches.set(owner,controllers);
   try {
     sessionStorage.setItem(workspaceCacheKey,JSON.stringify({owner,controllers}));
   } catch { /* The current document remains available until reload. */ }
+  openWorkspaceDatabase().then(database=>{
+    const store=database.transaction("accounts","readwrite").objectStore("accounts");
+    const request=store.get(owner);
+    request.onsuccess=()=>{
+      const current=workspaceCaches.get(owner);
+      if(current)store.put(presentation.mergeWorkspaceControllers(
+        Object.entries(current).map(([source,row])=>({status:"fulfilled",value:{source,document:{controllers:{[source]:row}}}})),
+        request.result
+      ),owner);
+    };
+  }).catch(()=>{ /* The tab copy remains available if durable storage is disabled. */ });
 }
 function project(key,inputs,compute) {
   const previous=projections.get(key);
@@ -484,7 +521,9 @@ const snapshot = (id, topology = false) => {
   const registered=record(id)?.snapshot;
   const source=id===localId && local?local:registered;
   const vpn=source!==registered?registered?.resources?.[`${id}-vpn`]:undefined;
-  return source?project(`${topology?"topology":"visible"}Snapshot:${id}`,[source,vpn],()=>{
+  return source?project(`${topology?"topology":"visible"}Snapshot:${id}`,[source,topology?registered:vpn],()=>{
+    if(topology && source!==registered)return presentation.mergeTopologySnapshots(
+      {...source,resources:{...source.resources,...(vpn?{[vpn.id]:vpn}:{})}},registered);
     const resources={...source.resources,...(vpn?{[vpn.id]:vpn}:{})};
     if(topology)return {...source,resources};
     return {...source,resources:Object.fromEntries(Object.entries(resources).filter(([,resource])=>presentation.resourceAvailable(resource))),graph:presentation.availableGraph(source.graph,resources)};
@@ -583,7 +622,7 @@ async function loadWorkspace(requested) {
     if(nativeController() && !result.document.controllers?.[id])throw new Error("The local controller identity changed. Reconnecting.");
     workspaceError=undefined;
     user=result.user;profile=result.profile;doc=workspaceInventory.update(result.document,{liveResources:result.liveResources});
-    if(owner)saveWorkspace(owner,doc.controllers);
+    if(result.cacheOwner)saveWorkspace(result.cacheOwner,doc.controllers);
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
     $("#controller-indicator").className="connection connected";
     for(const [id,preview] of pendingSnapshots) {
@@ -928,12 +967,7 @@ if(location.pathname==="/"&&sessionStorage.getItem("cdl-login")){const query=new
 // The state of the network of each controller (GET /v1/vpn/state, release
 // 496 on), read beside the workspace at most every 30 s; an earlier
 // controller answers 404 and shows no network.
-let bridgeVpn;
-function vpnCache() {
-  const scope=JSON.stringify([backendBase,localId,accountOwner(tokens)]);
-  if(bridgeVpn?.scope!==scope)bridgeVpn={scope,states:new Map(),read:0,pending:new Set()};
-  return bridgeVpn;
-}
+const vpnPolls=new Map();
 const vpnPollInterval=30000;
 // The address of a controller in the network of the account, as its
 // controller makes it of its identity (vpn/mod.rs address).
@@ -941,27 +975,33 @@ function vpnAddress(id) {
   const low=Number(BigInt(`0x${id.replace(/-/g,"")}`)&0xffffffffn),bits=(0x64400000|low%4194302+1)>>>0;
   return [bits>>>24,bits>>>16&255,bits>>>8&255,bits&255].join(".");
 }
-function vpnDetails(state,ids) {
-  const byAddress=new Map(ids.map(id=>[vpnAddress(id),id]));
+function vpnDetails(state) {
   return {protocol:state.protocol,address:state.address,port:state.port,mtu:state.mtu,keepalive:state.keepalive,
-    peers:state.peers.map(peer=>({controller:byAddress.get(peer.address) || "",address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.path ?? peer.transport,viaAddress:peer.via,presharedKey:peer.presharedKey}))};
+    peers:state.peers.map(peer=>({address:peer.address,endpoint:peer.endpoint || "",connected:peer.connected,transport:peer.path ?? peer.transport,viaAddress:peer.via,presharedKey:peer.presharedKey}))};
 }
-function vpnRoute(id) {
-  return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
-}
-function bridgeVpnRead(document) {
-  const bridgeVpn=vpnCache();
-  if(Date.now()-bridgeVpn.read<vpnPollInterval)return;
-  bridgeVpn.read=Date.now();
-  // One read stands for each controller at once, so a controller that answers late gathers no reads.
-  for(const id of Object.keys(document.controllers || {})) {
-    if(bridgeVpn.pending.has(id))continue;
-    bridgeVpn.pending.add(id);
-    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,{state,sampledAt:Date.now()}),()=>{
-      const previous=bridgeVpn.states.get(id);
-      if(previous)previous.stale=true;
-    }).finally(()=>bridgeVpn.pending.delete(id));
-  }
+async function bridgeVpnRead(controllers,owner,read) {
+  const ids=Object.keys(controllers);
+  const observed=new Map(ids.filter(id=>/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)).map(id=>[vpnAddress(id),id]));
+  await Promise.all(ids.map(async id=>{
+    const row=controllers[id];
+    if(row.revoked)return;
+    const key=JSON.stringify([owner,id]),resourceId=`${id}-vpn`;
+    const previous=row.snapshot?.resources?.[resourceId];
+    let poll=vpnPolls.get(key);
+    if(!poll || Date.now()-poll.at>=vpnPollInterval) {
+      poll={at:Date.now(),result:read(id,"/v1/vpn/state").catch(()=>undefined)};
+      vpnPolls.set(key,poll);
+    }
+    const state=await poll.result,reported=state?.address && Array.isArray(state.peers);
+    if(!reported && !previous?.details?.vpn)return;
+    const vpn=reported?vpnDetails(state):{...previous.details.vpn,peers:[]};
+    vpn.peers=presentation.mergeVpnPeers(vpn.peers,previous?.details?.vpn?.peers).map(peer=>({
+      ...peer,controller:observed.get(peer.address) || peer.controller || "",
+    }));
+    row.snapshot ??= {revision:0,capturedAt:0,resources:{}};
+    row.snapshot.resources[resourceId]={id:resourceId,uuid:resourceId,kind:"network",name:"VPN",group:"Local network",machine:row.info.machine,
+      details:{linkUp:true,observationStale:!reported || row.stopped,addresses:[`${vpn.address}/10`],vpn}};
+  }));
 }
 function bridgeDisks(id,document) {
   // The operations the original controller names on each root (copy,
@@ -991,26 +1031,19 @@ function normalizeWorkspace(document) {
   }
   return document;
 }
-async function peerWorkspaces(selectedRelay,signal) {
-  const authorization=await access();
-  const headers=controllerHeaders(authorization,config.accounts?tokens?.user?.sub || "":"");
-  const keys=await relayControllers(headers,signal,authorization);
-  const read=async (source,path)=>{
-    const response=await fetch(`/remote/${encodeURIComponent(source)}${path}`,{headers,signal});
-    if(!response.ok)throw new Error("Loading a peer workspace.");
-    return response.json();
-  };
+async function peerWorkspaces(source,keys,read) {
   const [workspaces,identities]=await Promise.all([
-    Promise.allSettled(keys.filter(key=>key!==selectedRelay).map(async source=>({
+    Promise.allSettled(keys.filter(key=>key!==source).map(async source=>({
       source,document:normalizeWorkspace(await read(source,"/v1/workspace")),
     }))),
     Promise.allSettled(keys.map(async source=>{
       const info=await read(source,"/v1/info");
-      if(info?.id!==source || typeof info.name!=="string")throw new Error("The peer identity did not match the relay directory.");
-      return {source,document:normalizeWorkspace({controllers:{[source]:{info,stopped:false}}})};
+      if(info?.controller!==true || (info.controllerId ?? info.id)!==source || typeof info.name!=="string")
+        throw new Error("The peer identity did not match the relay directory.");
+      return {source,info:{...info,id:source},lastSeen:Date.now()};
     })),
   ]);
-  return {workspaces,identities};
+  return {workspaces,identities:identities.flatMap(reply=>reply.status==="fulfilled"?[reply.value]:[])};
 }
 async function bridge(url,method,body) {
   if(!backendBase || !url.startsWith(backendBase+"/"))return;
@@ -1046,28 +1079,42 @@ async function bridge(url,method,body) {
     return bridgeRead("/v1/desktop/drop","POST",{paths,x:body.x,y:body.y});
   }
   if(path==="/v1/workspace") {
-    const origin=backendBase,source=localId,identity=localInfo,owner=accountOwner(tokens),remote=relayMachine;
-    const bridgeVpn=vpnCache();
+    const origin=backendBase,source=localId,identity=localInfo,remote=relayMachine,signed=bridgeSignedIn();
     // A new local owner may be absent from the workspace. Start its sample
     // beside the account and workspace reads, while also sharing it with startup.
     const sample=starting && nativeController() && identity?.capabilities?.includes("telemetry")
       ? queryLocalTelemetry().catch(()=>undefined) : undefined;
-    const federated=!!owner;
     const route=backendContext();
-    const signal=AbortSignal.any([AbortSignal.timeout(8000),...(route.signal?[route.signal]:[])]);
-    const [primary,peers,account]=await Promise.all([
-      bridgeRead("/v1/workspace","GET",undefined,remote?signal:undefined)
+    const deadline=()=>AbortSignal.any([AbortSignal.timeout(8000),...(route.signal?[route.signal]:[])]);
+    const primaryRead=bridgeRead("/v1/workspace","GET",undefined,deadline())
         .then(normalizeWorkspace).then(document=>({status:"fulfilled",value:{source,document}}),
-          reason=>({status:"rejected",reason})),
-      federated?peerWorkspaces(remote,signal).catch(()=>undefined):undefined,
-      bridgeRead("/v1/account","GET",undefined,remote?signal:undefined).catch(()=>undefined),
-    ]);
-    const workspaces=[primary,...(peers?.workspaces || [])];
-    const known=new Set(workspaces.flatMap(reply=>reply.status==="fulfilled"?Object.keys(reply.value.document.controllers):[]));
-    const identities=(peers?.identities || []).filter(reply=>reply.status==="fulfilled" && !known.has(reply.value.source));
-    if(!identities.length && !workspaces.some(reply=>reply.status==="fulfilled"))throw primary.reason;
+          reason=>({status:"rejected",reason}));
+    const account=await bridgeRead("/v1/account","GET",undefined,deadline()).catch(()=>undefined);
+    const principal=remote?signed ?? account:account?.sub && account?.issuer?account:signed;
+    const cacheOwner=presentation.workspacePrincipal(principal);
+    const authorization=remote?await access():"";
+    const headers=remote?controllerHeaders(authorization,route.namespace):
+      cacheOwner?{Authorization:`Bearer ${principal.sub}`}:{};
+    const keysRead=cacheOwner?relayControllers(headers,deadline(),authorization).catch(()=>[]):[];
+    const peerRead=async(id,path)=>{
+      const prefix=remote?`/remote/${encodeURIComponent(id)}`:
+        id===source?origin:`${origin}/v1/peers/${encodeURIComponent(id)}`;
+      const response=await fetch(prefix+path,{headers:remote?headers:{},signal:deadline()});
+      if(!response.ok)throw new Error("Loading a peer observation.");
+      return response.json();
+    };
+    const [primary,keys,saved]=await Promise.all([primaryRead,keysRead,readWorkspaceCache(cacheOwner)]);
+    const directory=[...new Set([...keys,...Object.keys(primary.value?.document.controllers || {})])].sort();
+    const {workspaces,identities}=await peerWorkspaces(source,cacheOwner?directory:[],peerRead);
+    const replies=[primary,...workspaces];
+    const known=new Set(replies.flatMap(reply=>reply.status==="fulfilled"?Object.keys(reply.value.document.controllers):[]));
+    const identityReplies=await Promise.all(identities.map(async ({source,info,lastSeen})=>{
+      const telemetry=!known.has(source)?await peerRead(source,"/v1/telemetry").catch(()=>undefined):undefined;
+      return {status:"fulfilled",value:{source,document:normalizeWorkspace({controllers:{[source]:{info,lastSeen,telemetry,stopped:false}}})}};
+    }));
+    if(!identityReplies.length && !replies.some(reply=>reply.status==="fulfilled") && !Object.keys(saved).length)throw primary.reason;
     const document=primary.value?.document || {};
-    if(federated)document.controllers=presentation.mergeWorkspaceControllers([...workspaces,...identities],savedWorkspace(owner));
+    document.controllers=presentation.mergeWorkspaceControllers([...replies,...identityReplies],saved);
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
     // workspace of the relay, so the page takes it from its own identity and
@@ -1077,19 +1124,11 @@ async function bridge(url,method,body) {
       const localDocument=normalizeWorkspace({controllers:{[source]:{info:{...identity,id:source},lastSeen:Date.now(),stopped:false,telemetry:telemetry && {...telemetry},snapshot:null}}});
       Object.assign(document.controllers,localDocument.controllers);
     }
-    for(const row of Object.values(document.controllers || {})) {
-      if(!row.snapshot || row.revoked)continue;
-      // The network of the account of each controller is one network resource of the original.
-      const sample=bridgeVpn.states.get(row.info.id);
-      const state=sample?.state;
-      if(state?.address) {
-        const id=`${row.info.id}-vpn`;
-        row.snapshot.resources[id]={id,uuid:id,kind:"network",name:"VPN",group:"Local network",machine:row.info.machine,
-          details:{linkUp:true,observationStale:sample.stale || Date.now()-sample.sampledAt>=vpnPollInterval*2,
-            addresses:[`${state.address}/10`],vpn:vpnDetails(state,Object.keys(document.controllers))}};
-      }
+    if(!remote && document.controllers[source] && !document.controllers[source].revoked && identity) {
+      const row=document.controllers[source];
+      row.info={...row.info,...identity,id:source,subsystems:[...new Set([...(row.info.subsystems || []),...(identity.subsystems || [])])].sort()};
     }
-    bridgeVpnRead(document);
+    await bridgeVpnRead(document.controllers,cacheOwner || origin,peerRead);
     // A controller without an account answers the user of the sign-in of
     // this page, so the page goes on to register that account with it
     // (POST /v1/login).
@@ -1098,7 +1137,7 @@ async function bridge(url,method,body) {
     // dashboard of this machine shows in place of the installation.
     const info=document.controllers?.[source]?.info;
     const local=info?devicePrincipal(source,info):undefined;
-    return {document,user:remote?bridgeSignedIn() ?? account ?? local:account ?? bridgeSignedIn() ?? local,profile:{},liveResources:true};
+    return {document,user:principal ?? local,profile:{},liveResources:true,cacheOwner};
   }
   // The controller keeps the notices from release 484 on; an earlier one
   // answers 404, and the page keeps its notices for itself.
@@ -1704,7 +1743,7 @@ async function detect(credentials) {
     }
     localInfo=undefined;localId="";relayAccount="";local=undefined;localTelemetry=undefined;
     backendBase=config.controllerUrl;relayMachine="";controller=false;
-    if(user && !Object.keys(savedWorkspace(accountOwner(tokens))).length)installationRoute();
+    if(user && !Object.keys(await readWorkspaceCache(presentation.workspacePrincipal(bridgeSignedIn() ?? user))).length)installationRoute();
     const indicator=$("#controller-indicator");
     indicator.className="connection";indicator.lastElementChild.textContent="This device";
     ready();
@@ -1908,9 +1947,13 @@ function vpnLegend(data) {
 }
 function topologyView() {
   const data=graphData(),counts={green:0,amber:0,red:0};
+  const machines=data.vertices.filter(node=>node.id.startsWith("view:host:")).length;
+  const vpnNetworks=data.vertices.filter(node=>node.resource?.details?.vpn).length;
+  const vpnLinks=data.edges.filter(edge=>edge.kind==="vpn").length;
+  const nodeFunctions=data.vertices.filter(node=>node.kind==="feature").length;
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
   return heading("Topology","")+
-    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${vpnLegend(data)}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
+    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary" data-machines="${machines}" data-vpn-networks="${vpnNetworks}" data-vpn-links="${vpnLinks}" data-node-functions="${nodeFunctions}"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${vpnLegend(data)}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
 }
 function graph() {
   if(!Topology){if(main.querySelector("#topology,[data-dashboard-graph]"))import("/assets/topology.js").then(module=>{Topology=module.Topology;graph();}).catch(error=>notice(error.message,true));return;}
@@ -3783,7 +3826,7 @@ async function start() {
         const identity=claims(tokens.access_token);
         user={sub:identity.sub,username:identity.preferred_username,name:identity.name,email:identity.email};
       }
-      const saved=savedWorkspace(accountOwner(tokens));
+      const saved=await readWorkspaceCache(presentation.workspacePrincipal(bridgeSignedIn() ?? user));
       if(Object.keys(saved).length) {
         doc={controllers:presentation.mergeWorkspaceControllers([],saved)};
       } else installationRoute();
