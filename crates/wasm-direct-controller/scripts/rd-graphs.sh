@@ -12,6 +12,7 @@ trap 'rm -rf -- "$temporary"' EXIT
 exec 9>"${TMPDIR:-/tmp}/conductor-rd-graphs.lock"
 flock -n 9
 get() { curl -fsS --max-time 30 "$origin/raw/$1"; }
+get_list() { curl -fsS --max-time 30 "$origin/$1"; }
 put() {
   local status
   status=$(curl -fsS --max-time 30 -o /dev/null -w '%{http_code}' -X PUT \
@@ -20,7 +21,7 @@ put() {
 }
 log_skip() { printf '%s\n' "$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST') skipped $1: $2" >&2; }
 if [[ -z $source_name ]]; then
-  get "memory/live/conductor/list/$dataset/" >"$temporary/list"
+  get_list "list/$dataset/" >"$temporary/list"
   source_name=$(jq -r 'map(select(type == "string" and test("^(rd-measure-[0-9]+|rd-loopback-[0-9]+|gate-[0-9]+)\\.tsv$"))) | sort | last // empty' "$temporary/list")
 fi
 case "$source_name" in rd-measure-*.tsv|rd-loopback-*.tsv|gate-*.tsv) ;; *) log_skip "$source_name" "unsupported filename"; exit 0 ;; esac
@@ -35,6 +36,7 @@ source ~ /^rd-loopback-/ {
   if (mode == 60 && (!seen60 || fps < low)) { low=fps; seen60=1 }; if (fps >= mode*0.9) pass++; count++; next
 }
 source ~ /^rd-measure-/ {
+  if ($(head["source"]) == $(head["target"]) || $(head["status"]) == "failed:measure-local") next
   if ($(head["status"]) !~ /^frame-(pass|fail):target-[0-9]+$/ || !number($(head["avg_fps"])) || !number($(head["fps_1pct_low"]))) next
   mode=$(head["fps"])+0; avg=$(head["avg_fps"])+0
   if (mode == 60 && (!seen60 || $(head["fps_1pct_low"])+0 < low)) { low=$(head["fps_1pct_low"])+0; seen60=1 }
