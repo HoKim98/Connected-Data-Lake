@@ -50,6 +50,10 @@ $script=$script.Replace("2026.11.631.0","2026.11.633.0")
 $save="[IO.File]::WriteAllText(`$state,`$argsText)"
 if (!$script.Contains($save)) { throw "Rollback argument snapshot not found in switch driver" }
 $script=$script.Replace($save,"if ([string]`$pkg.Version -eq `"2026.11.621.0`") { $save }")
+$launch="  `$p=Start-Process -FilePath `$exe -ArgumentList `$argsText -PassThru"
+if (!$script.Contains($launch)) { throw "Controller launch step not found in switch driver" }
+$disableUpdate="  if (`$trial -and `$argsText -notmatch `"(?:^|\s)--no-update(?:\s|$)`") { `$argsText += `" --no-update`" }"
+$script=$script.Replace($launch,($disableUpdate+[Environment]::NewLine+$launch))
 $install="Add-AppxPackage -Path `$file -ForceUpdateFromAnyVersion -ForceApplicationShutdown -AllowUnsigned"
 if (!$script.Contains($install)) { throw "Package installation step not found in switch driver" }
 $retry=@"

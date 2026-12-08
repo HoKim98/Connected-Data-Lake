@@ -23,7 +23,11 @@ if ((Get-FileHash -LiteralPath $exe).Hash -ne "'"$expected"'") { throw "Unexpect
 $listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1
 if (!$listener) { throw "Controller HTTP listener is unavailable" }
 $ownerId=[int]$listener.Matches[0].Groups[1].Value
-if ((Get-Process -Id $ownerId).Path -ne $exe) { throw "Unexpected running controller image" }
+$owner=Get-CimInstance Win32_Process -Filter "ProcessId=$ownerId"
+if ($owner.ExecutablePath -ne $exe) {
+    $observed=if ($owner.ExecutablePath) { Split-Path -Leaf (Split-Path -Parent $owner.ExecutablePath) } else { "unavailable" }
+    throw "Unexpected running controller image (pid=$ownerId directory=$observed)"
+}
 $info=Invoke-RestMethod -TimeoutSec 4 http://127.0.0.1:17832/v1/info
 if (!$info.controllerId) { throw "Controller ID is unavailable" }
 "verified version=$($pkg.Version) pid=$ownerId id=$($info.controllerId)"
