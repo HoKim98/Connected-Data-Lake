@@ -18,6 +18,13 @@ struct Timespec {
 }
 
 #[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    returned: i16,
+}
+
+#[repr(C)]
 struct WindowAttributes {
     background_pixmap: c_ulong,
     background_pixel: c_ulong,
@@ -43,6 +50,7 @@ unsafe extern "C" {
     fn XDisplayWidth(display: Display, screen: c_int) -> c_int;
     fn XDisplayHeight(display: Display, screen: c_int) -> c_int;
     fn XRootWindow(display: Display, screen: c_int) -> Window;
+    fn XConnectionNumber(display: Display) -> c_int;
     fn XCreateSimpleWindow(
         display: Display,
         parent: Window,
@@ -128,11 +136,11 @@ unsafe extern "C" {
 #[link(name = "c")]
 unsafe extern "C" {
     fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
-    fn clock_nanosleep(
-        clock: c_int,
-        flags: c_int,
-        time: *const Timespec,
-        remain: *mut Timespec,
+    fn ppoll(
+        fds: *mut PollFd,
+        count: usize,
+        timeout: *const Timespec,
+        mask: *const c_void,
     ) -> c_int;
     fn puts(message: *const c_char) -> c_int;
     fn printf(format: *const c_char, ...) -> c_int;
@@ -149,6 +157,9 @@ const KEY_RELEASE: c_int = 3;
 const KEY_MASK: c_long = 1 | (1 << 1);
 const A: c_ulong = 0x61;
 const ESCAPE: c_ulong = 0xff1b;
+const INPUT_LEFT: c_int = 1192;
+const INPUT_PITCH: c_int = 76;
+const INPUT_WIDTH: c_uint = 7 * INPUT_PITCH as c_uint + 48;
 
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {
@@ -177,6 +188,24 @@ fn fill(
     unsafe {
         XSetForeground(display, gc, pixel);
         XFillRectangle(display, pixmap, gc, x, y, w, h);
+    }
+}
+
+fn input_marker(display: Display, pixmap: Window, gc: Gc, inputs: c_long) {
+    fill(display, pixmap, gc, 0, INPUT_LEFT, 16, INPUT_WIDTH, 80);
+    for bit in 0..8 {
+        if inputs & (1 << bit) != 0 {
+            fill(
+                display,
+                pixmap,
+                gc,
+                0xffffff,
+                INPUT_LEFT + INPUT_PITCH * bit,
+                16,
+                48,
+                80,
+            );
+        }
     }
 }
 
@@ -227,6 +256,11 @@ extern "C" fn main() -> c_int {
 
         let started = nanos();
         let mut next_refresh = 0;
+        let mut event_fd = PollFd {
+            fd: XConnectionNumber(display),
+            events: 1,
+            returned: 0,
+        };
         let mut checked_focus = -30;
         let mut inputs: c_long = 0;
         let mut pressed = false;
@@ -261,15 +295,39 @@ extern "C" fn main() -> c_int {
                     pressed = false;
                 }
                 if key == A && kind == KEY_PRESS && !pressed {
+                    let received = nanos();
                     pressed = true;
                     inputs += 1;
-                    printf(
-                        c"INPUT %ld %ld\n".as_ptr(),
-                        inputs,
-                        nanos(),
+                    input_marker(display, pixmap, gc, inputs);
+                    XCopyArea(
+                        display,
+                        pixmap,
+                        window,
+                        gc,
+                        INPUT_LEFT,
+                        16,
+                        INPUT_WIDTH,
+                        80,
+                        INPUT_LEFT,
+                        16,
                     );
+                    XFlush(display);
+                    printf(c"INPUT %ld %ld\n".as_ptr(), inputs, received);
                     fflush(core::ptr::null_mut());
                 }
+            }
+
+            let deadline = started + (next_refresh * SECOND + 59) / 60;
+            let remaining = deadline - nanos();
+            if remaining > 0 {
+                let timeout = Timespec {
+                    seconds: remaining / SECOND,
+                    nanos: remaining % SECOND,
+                };
+                // XCheckMaskEvent drains Xlib before the socket wait. Either
+                // fresh input or the next scheduled draw wakes the loop.
+                ppoll(&mut event_fd, 1, &timeout, core::ptr::null());
+                continue;
             }
 
             for y in 0..9 {
@@ -313,30 +371,11 @@ extern "C" fn main() -> c_int {
                     );
                 }
             }
-            for bit in 0..8 {
-                if inputs & (1 << bit) != 0 {
-                    fill(
-                        display,
-                        pixmap,
-                        gc,
-                        0xffffff,
-                        1192 + 76 * bit,
-                        16,
-                        48,
-                        80,
-                    );
-                }
-            }
+            input_marker(display, pixmap, gc, inputs);
             XCopyArea(display, pixmap, window, gc, 0, 0, WIDTH, HEIGHT, 0, 0);
             XFlush(display);
 
             next_refresh = (next_refresh + 1).max(refresh + 1);
-            let deadline = started + (next_refresh * SECOND + 59) / 60;
-            let time = Timespec {
-                seconds: deadline / SECOND,
-                nanos: deadline % SECOND,
-            };
-            clock_nanosleep(MONOTONIC, 1, &time, core::ptr::null_mut());
         }
         XDestroyWindow(display, window);
         XSetInputFocus(display, previous_focus, previous_revert, 0);

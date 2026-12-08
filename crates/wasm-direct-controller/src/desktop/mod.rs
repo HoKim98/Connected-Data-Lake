@@ -883,7 +883,7 @@ impl Desktop {
             };
             let encoder_args = encoder.iter().map(|&arg| {
                 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                if fps == 120 && queued_x264 && arg == "threads=2" {
+                if queued_x264 && arg == "threads=2" {
                     return "threads=4";
                 }
                 arg
