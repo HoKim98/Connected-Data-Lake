@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {mergeVpnPeers, mergeWorkspaceControllers, topology, workspaceDevices, workspacePrincipal} from "../presentation.js";
+import {mergeVpnPeers, mergeWorkspaceControllers, topology, topologyCounts, workspaceDevices, workspacePeerIds, workspacePrincipal} from "../presentation.js";
 
 const identity = (id, subsystems) => ({id, name:"shared-hostname", machine:id, platform:"linux", subsystems});
 const reply = (source, controllers) => ({status:"fulfilled", value:{source, document:{controllers}}});
@@ -56,4 +56,15 @@ test("accounts with equal subjects and different issuers have distinct cache key
   assert.notEqual(workspacePrincipal({issuer:"https://one.example",sub:"account"}),
     workspacePrincipal({issuer:"https://two.example",sub:"account"}));
   assert.equal(workspacePrincipal({sub:"account"}), "");
+});
+
+test("an account peer missing from live discovery remains eligible for refresh", () => {
+  const cached = {retained:{info:identity("retained", ["inventory","vpn"])}, removed:{revoked:true}};
+  const primary = {active:{info:identity("active", ["inventory"])}};
+  assert.deepEqual(workspacePeerIds(["active","removed"],primary,cached),["active","retained"]);
+  assert.deepEqual(workspacePeerIds(["active"],{...primary,retained:{revoked:true}},cached),["active"]);
+  const recovered = {info:identity("retained", ["inventory","vpn"]),lastSeen:10};
+  const rows = mergeWorkspaceControllers([reply("active",primary),reply("retained",{retained:recovered})],cached);
+  assert.equal(rows.retained.stopped,false);
+  assert.equal(topologyCounts(topology(workspaceDevices(rows),[])).nodeFunctions,3);
 });

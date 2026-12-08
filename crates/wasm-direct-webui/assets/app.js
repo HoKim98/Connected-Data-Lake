@@ -136,7 +136,7 @@ function savedWorkspace(owner) {
   try {
     const saved=JSON.parse(sessionStorage.getItem(workspaceCacheKey));
     const legacyOwner=presentation.workspacePrincipal(bridgeSignedIn())===owner?accountOwner(tokens):"";
-    if(owner && (saved?.owner===owner || legacyOwner && saved?.owner===legacyOwner))return saved.controllers;
+    if(owner && (saved?.owner===owner || legacyOwner && saved?.owner===legacyOwner))return saved.controllers || {};
   } catch { /* Inventory remains usable without browser storage. */ }
   return {};
 }
@@ -149,7 +149,11 @@ async function readWorkspaceCache(owner) {
       request.onsuccess=()=>resolve(request.result);
       request.onerror=()=>reject(request.error);
     });
-    if(saved && !workspaceCaches.has(owner))workspaceCaches.set(owner,saved);
+    if(saved && !workspaceCaches.has(owner)) {
+      const tab=savedWorkspace(owner);
+      const replies=Object.entries(tab).map(([source,row])=>({status:"fulfilled",value:{source,document:{controllers:{[source]:row}}}}));
+      workspaceCaches.set(owner,presentation.mergeWorkspaceControllers(replies,saved));
+    }
   } catch { /* The tab copy remains available if durable storage is disabled. */ }
   return savedWorkspace(owner);
 }
@@ -565,8 +569,9 @@ function resources(topology = false) {
     for(let index=1;index<sources.length;index+=2) {
       const id=sources[index];
       for(const resource of Object.values(sources[index+1] || {})) {
-        if(resource.details?.sourceController)continue;
-        seen.add(resource.id);items.push({...resource,id:`${id}:${resource.id}`,sourceId:resource.id,controller:id});
+        const item=presentation.topologyResource(resource,id);
+        if(!item)continue;
+        seen.add(resource.id);items.push(item);
       }
     }
     for(const resource of Object.values(sources[0] || {})) {
@@ -1111,7 +1116,7 @@ async function bridge(url,method,body) {
       return response.json();
     };
     const [primary,keys,saved]=await Promise.all([primaryRead,keysRead,readWorkspaceCache(cacheOwner)]);
-    const directory=[...new Set([...keys,...Object.keys(primary.value?.document.controllers || {})])].sort();
+    const directory=presentation.workspacePeerIds(keys,primary.value?.document.controllers,saved);
     const {workspaces,identities}=await peerWorkspaces(source,cacheOwner?directory:[],peerRead);
     const replies=[primary,...workspaces];
     const known=new Set(replies.flatMap(reply=>reply.status==="fulfilled"?Object.keys(reply.value.document.controllers):[]));
@@ -1955,13 +1960,10 @@ function vpnLegend(data) {
 function topologyView() {
   if(!doc.controllers)return heading("Topology","")+empty("Opening your workspace","Loading the topology.");
   const data=graphData(),counts={green:0,amber:0,red:0};
-  const machines=data.vertices.filter(node=>node.id.startsWith("view:host:")).length;
-  const vpnNetworks=data.vertices.filter(node=>node.resource?.details?.vpn).length;
-  const vpnLinks=data.edges.filter(edge=>edge.kind==="vpn").length;
-  const nodeFunctions=data.vertices.filter(node=>node.kind==="feature").length;
+  const {machines,resources,links,vpnNetworks,vpnLinks,nodeFunctions}=presentation.topologyCounts(data);
   for(const node of data.vertices)if(node.kind!=="workspace")counts[node.color || "amber"]++;
   return heading("Topology","")+
-    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary" data-machines="${machines}" data-vpn-networks="${vpnNetworks}" data-vpn-links="${vpnLinks}" data-node-functions="${nodeFunctions}"><strong>All links</strong><span>${data.vertices.length-1} resources, ${data.edges.length} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${vpnLegend(data)}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
+    `<section class="panel topology-panel"><div class="topology-toolbar"><div class="graph-summary" data-machines="${machines}" data-resources="${resources}" data-links="${links}" data-vpn-networks="${vpnNetworks}" data-vpn-links="${vpnLinks}" data-node-functions="${nodeFunctions}"><strong>All links</strong><span>${resources} resources, ${links} links</span></div><div class="graph-states">${Object.entries(counts).map(([color,count])=>status(color,String(count))).join("")}</div><label class="graph-search">${icon("search")}<input data-graph-search aria-label="Search topology" placeholder="Find links by name"><span data-graph-results aria-live="polite"></span></label></div><div class="topology-stage"><svg id="topology" class="topology" role="group" tabindex="0" aria-label="Network and resource graph. Use the arrow keys to move and plus or minus to zoom."></svg><div class="graph-controls"><button class="button icon-button" data-graph="out" aria-label="Zoom out">−</button><output data-graph-scale aria-label="Zoom level">100%</output><button class="button icon-button" data-graph="in" aria-label="Zoom in">+</button><span></span><button class="button" data-graph="collapse" aria-label="Collapse all resource groups">${icon("network")}Collapse all</button><button class="button" data-graph="fit">${icon("maximize")}Fit screen</button></div></div><div class="graph-legend"><span><i class="legend-line"></i>Surveyed link</span><span><i class="legend-line management"></i>Management and containment</span>${vpnLegend(data)}<span class="graph-help">Select nodes, Wheel to zoom, Drag to move</span></div></section>`;
 }
 function graph() {
   if(!Topology){if(main.querySelector("#topology,[data-dashboard-graph]"))import("/assets/topology.js").then(module=>{Topology=module.Topology;graph();}).catch(error=>notice(error.message,true));return;}

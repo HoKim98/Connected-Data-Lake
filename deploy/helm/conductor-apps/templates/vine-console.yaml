@@ -1,7 +1,11 @@
 {{- $resources := required "Set vineResources to the production Vine Deployment, Service, Ingress and ConfigMap manifests" .Values.vineResources }}
 {{- $image := required "Use deploy-console.sh to set consolePublicImage" .Values.consolePublicImage }}
 {{- $checksums := required "Use deploy-console.sh to set consolePublicChecksums" .Values.consolePublicChecksums }}
+{{- $preflight := .Values.consolePreflight }}
 {{- $checksumName := printf "conductor-console-public-%s" (sha256sum $checksums | trunc 24) }}
+{{- if $preflight }}
+{{- $checksumName = printf "%s-public" .Release.Name }}
+{{- end }}
 {{- if not (regexMatch "^.+@sha256:[a-f0-9]{64}$" $image) }}
 {{- fail "consolePublicImage must be pinned by SHA-256 digest" }}
 {{- end }}
@@ -29,7 +33,23 @@ data:
 {{- $_ := set $pod "initContainers" (append (default (list) $pod.initContainers) $checker) }}
 {{- $_ := set $pod "volumes" (append $pod.volumes (dict "name" "console-public-checksums" "configMap" (dict "name" $checksumName))) }}
 {{- $_ := set $resource.spec "strategy" (dict "type" "RollingUpdate" "rollingUpdate" (dict "maxSurge" 1 "maxUnavailable" 0)) }}
+{{- if $preflight }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $.Release.Name }}
+  namespace: vine
+  labels:
+    conductor-apps.mobilex.kr/console-preflight: {{ $.Release.Name }}
+spec:
+{{- $candidate := deepCopy $pod }}
+{{- $_ := set $candidate "restartPolicy" "Never" }}
+{{ toYaml $candidate | indent 2 }}
 {{- end }}
+{{- end }}
+{{- if not $preflight }}
 ---
 {{ toYaml $resource }}
+{{- end }}
 {{- end }}

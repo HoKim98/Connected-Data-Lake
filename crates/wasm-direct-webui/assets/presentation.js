@@ -174,6 +174,28 @@ export function workspacePrincipal(user) {
   return user?.issuer && user?.sub ? JSON.stringify([user.issuer,user.sub]) : "";
 }
 
+export function workspacePeerIds(directory, controllers = {}, saved = {}) {
+  return [...new Set([...directory,...Object.keys(controllers),...Object.keys(saved)])]
+    .filter(id=>!Object.hasOwn(controllers,id) || !controllers[id]?.revoked)
+    .filter(id=>!Object.hasOwn(saved,id) || !saved[id]?.revoked).sort();
+}
+
+export function topologyResource(resource, controller) {
+  if(resource.details?.sourceController)return;
+  return {...resource,id:`${controller}:${resource.id}`,sourceId:resource.id,controller};
+}
+
+export function topologyCounts(data) {
+  return {
+    machines:data.vertices.filter(node=>node.kind==="machine").length,
+    resources:data.vertices.filter(node=>node.kind!=="workspace").length,
+    links:data.edges.length,
+    vpnNetworks:data.vertices.filter(node=>node.resource?.details?.vpn).length,
+    vpnLinks:data.edges.filter(edge=>edge.kind==="vpn").length,
+    nodeFunctions:data.vertices.filter(node=>node.kind==="feature").length,
+  };
+}
+
 export function mergeVpnPeers(current, previous = []) {
   const peers=new Map(previous.map(peer=>[peer.address,{...peer,stale:true}]));
   for(const peer of current)peers.set(peer.address,peer);

@@ -1,3 +1,4 @@
+{{- if not .Values.consolePreflight }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -62,4 +63,5 @@ spec:
                 reference: harbor.mobilex.kr/library/conductor-rd-graphs@sha256:99059b4b58a5a3071f8052887363bc80b8b2e39ffe3c342365540ef743cb4e03
                 pullPolicy: IfNotPresent
             - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+{{- end }}
 
