@@ -142,6 +142,9 @@ pub(super) const PACKET: u64 = 65_535;
 /// behind its key at the relay.
 pub(super) const PATH: &str = "/v1/vpn";
 
+/// The maximum time one peer can hold the sequential rendezvous queue.
+pub(super) const RENDEZVOUS_WAIT: Duration = Duration::from_secs(8);
+
 /// The TCP port of the HTTP owner of every machine at its address in the
 /// network of the account, the port of the local HTTP owner.
 pub(super) const PEERS: u16 = 17_832;

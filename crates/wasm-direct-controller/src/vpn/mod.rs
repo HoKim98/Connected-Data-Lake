@@ -54,8 +54,9 @@ use self::consts::{
     FAMILY, FLAGS_AT, FORWARDED, GET, HEADS, HEARTBEAT_TIMEOUT, HEX, HOSTS, ID,
     JSON, KEEPALIVE, KEY, LIST, LOW, MSS, MTU, MTUS, NAME, NETWORK, NONCE,
     NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
-    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, REOPENS, ROUTE, SEGMENT,
-    SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION, WORD,
+    PROTOCOL_AT, PUNCH, QUEUE, REACHED, REMOTE, RENDEZVOUS_WAIT, REOPENS,
+    ROUTE, SEGMENT, SENDER, SOURCE, SPARE, STALE, STATE, SYN, TCP, VERSION,
+    WORD,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
@@ -1571,7 +1572,9 @@ impl Vpn {
                         // retries so one unreachable peer cannot starve them.
                         machines.sort_unstable();
                         machines.dedup();
-                        others.retain(|peer| machines.binary_search(peer).is_ok());
+                        others.retain(|peer| {
+                            machines.binary_search(peer).is_ok()
+                        });
                         machines.retain(|peer| {
                             Some(*peer) != asking && !others.contains(peer)
                         });
@@ -1580,8 +1583,15 @@ impl Vpn {
                     }
                 }
                 Event::Pair(agreed) => {
-                    asking = None;
+                    let destination = asking.take();
                     let held = early.take();
+                    if let Err(error) = &agreed
+                        && let Some(destination) = destination
+                    {
+                        ::wasm_direct_core::tracing::debug!(
+                            "VPN rendezvous with {destination} failed: {error}"
+                        );
+                    }
                     // A fault leaves the peer out of `others`; the keys of
                     // the account are read again so the peer is asked anew.
                     if agreed.is_err()
@@ -2380,26 +2390,42 @@ impl Vpn {
         destination: Ipv4Addr,
         wanted: bool,
     ) -> Result<(Ipv4Addr, Box<Pair>)> {
-        let key = Self::key(trust, &user, destination).await?;
-        let (private, own) = Pair::generate()?;
-        let record = Peer {
-            address,
-            endpoints: Self::endpoints(public, port).await?,
-            key: own,
-            preshared: wanted.then(Pair::preshared).transpose()?,
+        let exchange = async {
+            let key = Self::key(trust, &user, destination).await?;
+            let (private, own) = Pair::generate()?;
+            let record = Peer {
+                address,
+                endpoints: Self::endpoints(public, port).await?,
+                key: own,
+                preshared: wanted.then(Pair::preshared).transpose()?,
+            };
+            let record = record.to_json_bytes().await?;
+            let path = format!("{REMOTE}{key}{PATH}");
+            let answer =
+                Relay::fetch(trust, &user, POST, &path, &record).await?;
+            if answer.status != 200 {
+                bail!(
+                    InvalidData,
+                    "VPN rendezvous returned HTTP {}",
+                    answer.status
+                );
+            }
+            let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
+            if peer.address != destination {
+                bail!(InvalidData, "VPN rendezvous returned a different peer");
+            }
+            let preshared = peer.preshared.as_ref();
+            let pair =
+                Pair::new(private, &own, &peer.key, peer.endpoints, preshared)?;
+            Ok((peer.address, Box::new(pair)))
         };
-        let record = record.to_json_bytes().await?;
-        let path = format!("{REMOTE}{key}{PATH}");
-        let answer = Relay::fetch(trust, &user, POST, &path, &record);
-        let answer = answer.await?;
-        let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
-        if peer.address != destination {
-            bail!(InvalidData, "VPN rendezvous returned a different peer");
+        match select(pin!(exchange), pin!(time::sleep(RENDEZVOUS_WAIT))).await {
+            Either::Left((result, _)) => result,
+            Either::Right((elapsed, _)) => {
+                elapsed?;
+                Err(ErrorKind::TimedOut.into())
+            }
         }
-        let preshared = peer.preshared.as_ref();
-        let pair =
-            Pair::new(private, &own, &peer.key, peer.endpoints, preshared)?;
-        Ok((peer.address, Box::new(pair)))
     }
 
     /// The IPv4 address at `range` of the header of `packet`, when the
