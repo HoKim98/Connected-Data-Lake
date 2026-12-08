@@ -55,8 +55,9 @@ for i in "${!pids[@]}"; do
  if wait "${pids[$i]}"; then code=0; else code=$?; rc=1; fi
  printf '%s\t%s\t%s\t%s\n' "$version" "$round" "${devices[$i]}" "$code"
  if (( code )); then
-  awk '/^error=/ {
-    if ($0 ~ /MSIX digest|service precondition|launch arguments|registration version mismatch|registered controller digest mismatch|local HTTP unavailable/) print
+  awk '/^error=/ || /Unexpected installed package version|Switch task still present|Controller HTTP listener is unavailable|Unexpected running controller image/ {
+    if (match($0, /0x80070490|0x80073D06/)) print "AppX registration failed: " substr($0, RSTART, RLENGTH)
+    else if ($0 ~ /MSIX digest|service precondition|launch arguments|registration version mismatch|registered controller digest mismatch|local HTTP unavailable|Unexpected installed package version|Switch task still present|Controller HTTP listener is unavailable|Unexpected running controller image/) print
     else print "Windows switch returned an unclassified error"
   }' "$d/switch-$version-$round-${devices[$i]}.log" >&2
  fi
