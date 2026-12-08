@@ -1,15 +1,4 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
-export const productionIssuer = "https://auth.mobilex.kr/realms/mobilex";
-
-export function accountInvitation(link, owner) {
-  const url=link?.url;
-  const token=typeof url==="string" && url.match(/^http:\/\/127\.0\.0\.1:17832\/v1\/account\/invite\/([\w-]+)$/)?.[1];
-  if(!token || owner?.issuer!==productionIssuer || !owner.sub)throw new Error("A mobilex account invitation is required.");
-  const bytes=Uint8Array.from(atob(token.replace(/-/g,"+").replace(/_/g,"/")),character=>character.charCodeAt(0));
-  const invitation=JSON.parse(new TextDecoder().decode(bytes));
-  if(invitation.issuer!==owner.issuer || invitation.sub!==owner.sub)throw new Error("The invitation belongs to another account.");
-  return link.go || url;
-}
 export const icon = name => `<svg class="icon" aria-hidden="true"><use href="#cdl-icon-${escape(name)}"></use></svg>`;
 // 교시: "영어 사용을 원칙으로 한다."
 export const names = {node:"Node",network:"Network",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};

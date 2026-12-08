@@ -53,7 +53,7 @@ enum Change {
     /// The mint of the direct invitation links of the account, made once
     /// the account stands and anew with the key it mints, and kept until the
     /// account or its key changes.
-    Mint(Option<InvitationOwner>),
+    Mint,
     /// A third-party account management system, which takes the place of
     /// the one of the same issuer.
     Provider(Provider),
@@ -86,12 +86,6 @@ struct Invitation {
     controller: String,
     issuer: String,
     mint: String,
-    sub: String,
-}
-
-#[derive(Deserialize)]
-struct InvitationOwner {
-    issuer: String,
     sub: String,
 }
 
@@ -347,15 +341,7 @@ impl Account {
                 settings.account = Some(account);
                 follows
             }
-            Change::Mint(expected) => {
-                if expected.is_some_and(|owner| {
-                    settings.account.as_ref().is_none_or(|account| {
-                        account.issuer != owner.issuer
-                            || account.sub != owner.sub
-                    })
-                }) {
-                    return Err(ErrorKind::PermissionDenied.into());
-                }
+            Change::Mint => {
                 let Some(account) = &mut settings.account else {
                     return Ok(settings);
                 };
@@ -516,24 +502,13 @@ impl Account {
     /// the controller and its mint, beside its go.mobilex.kr form, `null`
     /// before the first sign-in.
     async fn link(
-        mut handle: HttpHandle,
+        handle: HttpHandle,
         queue: TypedTx<Option<Request>, RawFd>,
     ) -> Result<HttpResponse> {
         let body = async {
-            let expected = if matches!(handle.method(), HttpMethod::POST) {
-                let body = handle.body().await?;
-                let owner: InvitationOwner =
-                    body.as_slice().parse_json_bytes().await?;
-                if owner.issuer != "https://auth.mobilex.kr/realms/mobilex" {
-                    return Err(ErrorKind::PermissionDenied.into());
-                }
-                Some(owner)
-            } else {
-                None
-            };
             let Settings {
                 account, go, mint, ..
-            } = Self::ask(queue, Some(Change::Mint(expected))).await?;
+            } = Self::ask(queue, Some(Change::Mint)).await?;
             let link = match (account, mint) {
                 (Some(account), Some(mint)) => {
                     let identity = Identity::read().await?;

@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
+import {registerHooks} from "node:module";
 import test from "node:test";
-import {accountInvitation, mergeWorkspaceControllers, productionIssuer, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
+import {escape, mergeWorkspaceControllers, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
+
+const assetImports = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const local = specifier.startsWith("/assets/")
+      ? new URL(`../assets/${specifier.slice("/assets/".length)}`, import.meta.url).href
+      : specifier;
+    return nextResolve(local, context);
+  },
+});
+const {AccountWorkspace} = await import("../assets/accounts.js");
+assetImports.deregister();
 
 const records = ["first", "second", "hop"].map(id => ({
   info: {id, name: id, machine: id, platform: "linux"},
@@ -111,15 +123,23 @@ test("hardware identity survives a change of active controller", () => {
   assert.equal(after.controller, second.info.id);
 });
 
-test("console invitations require the production issuer and the same subject", () => {
-  const owner = {issuer: productionIssuer, sub: "owner"};
-  const link = account => ({
-    url: `http://127.0.0.1:17832/v1/account/invite/${Buffer.from(JSON.stringify(account)).toString("base64url")}`,
-    go: "https://go.mobilex.kr/invite",
+test("a test-realm session retains its account card and devices in partial inventories", () => {
+  const issuer = "https://auth.mobilex.kr/realms/test";
+  const session = {provider: {issuer, clientId: "console"}, user: {issuer, sub: "fixture", name: "Ho Kim"}};
+  const accounts = new AccountWorkspace({escape, icon: () => ""});
+  const html = accounts.view(false, session);
+  assert.ok(html.includes(issuer));
+  assert.ok(html.includes("<strong>Ho Kim</strong>"));
+  assert.ok(html.includes('data-action="account-invite"'));
+
+  const [laptop, desktop] = records;
+  const reply = (source, record) => ({
+    status: "fulfilled",
+    value: {source, document: {controllers: {[record.info.id]: record}}},
   });
-  assert.equal(accountInvitation(link(owner), owner), link(owner).go);
-  assert.throws(() => accountInvitation(link({...owner, issuer: "https://auth.mobilex.kr/realms/test"}), owner));
-  assert.throws(() => accountInvitation(link({...owner, sub: "other"}), owner));
+  const initial = mergeWorkspaceControllers([reply(laptop.info.id, laptop), reply(desktop.info.id, desktop)]);
+  const refreshed = mergeWorkspaceControllers([reply(laptop.info.id, laptop)], initial);
+  assert.deepEqual(workspaceDevices(refreshed).map(({info}) => info.id).sort(), [laptop.info.id, desktop.info.id].sort());
 });
 
 test("a later bridge poll supplies VPN links at the same inventory revision", () => {

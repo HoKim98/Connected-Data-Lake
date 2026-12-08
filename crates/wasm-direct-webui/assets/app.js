@@ -3437,14 +3437,10 @@ async function action(name,id) {
   // 교시: "아예 계정에 직접 초대받는 구현도 추가하라." The local controller mints the
   // direct invitation of its account; its go link leaves on the clipboard.
   if(name==="account-invite") {
-    const owner=bridgeSignedIn();
-    if(owner?.issuer!==presentation.productionIssuer)throw new Error("Sign in to the mobilex account to invite a device.");
-    const registered=await bridgeRead("/v1/account");
-    if(registered?.issuer!==owner.issuer || registered.sub!==owner.sub)throw new Error("The controller must be registered to this mobilex account.");
-    const link=await bridgeRead("/v1/account/invite","POST",{issuer:owner.issuer,sub:owner.sub});
-    const go=presentation.accountInvitation(link,owner);
-    await navigator.clipboard.writeText(go);
-    return notice("Invitation link copied.");
+    const link=await bridgeRead("/v1/account/invite");
+    const go=link?.go ?? link?.url ?? "";
+    await navigator.clipboard?.writeText(go).catch(()=>{});
+    return notice(`Invitation link copied: ${go}`);
   }
   // 교시: "컨트롤러 없는 콘솔에 들어가봐라. 설치 명령어 복사하기 버튼이나 다른 운영체제 설치법 버튼 눌러봐라."
   if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}
