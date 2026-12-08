@@ -1,4 +1,6 @@
-body:has(:is(.modec-inbox,.modec-stages)) :is(main,.detail-panel,#dialog) {
+@import url('/assets/fonts.css');
+
+body:has(.nav.active:is([data-view='channels'],[data-view='responses'])) :is(main,.detail-panel,.modal) {
   font-family: Pretendard, system-ui, sans-serif;
 }
 
@@ -415,8 +417,8 @@ body:has(#workspace-loading) .app{margin-left:0;min-height:100dvh}
 .login-panel .support-note{font-size:11px}
 .desktop-workspace{border:1px solid var(--border);border-radius:13px;overflow:hidden;background:var(--monokai-black)}
 .desktop-toolbar{padding:12px 16px;display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--surface);border-bottom:1px solid var(--border)}
-.desktop-screen{position:relative;height:calc(100vh - 300px);min-height:360px;display:flex;align-items:center;justify-content:center;background:var(--monokai-black)}
-.desktop-screen canvas{max-width:100%;max-height:100%;width:auto;height:auto;outline:none;object-fit:contain}
+.desktop-screen{position:relative;height:calc(100dvh - 300px);min-height:0;display:grid;place-items:center;overflow:hidden;background:var(--monokai-black)}
+.desktop-screen canvas{position:absolute;max-width:100%;max-height:100%;outline:none}
 .desktop-screen:fullscreen{width:100vw;height:100vh}
 .desktop-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:15px;color:var(--monokai-white);font-size:13px;pointer-events:none}
 .desktop-status{display:flex;align-items:center;justify-content:space-between;padding:10px 16px;color:var(--monokai-white);font-size:10px;gap:15px}
@@ -543,7 +545,7 @@ h1{font-size:24px}
 .topology-stage{height:65vh;min-height:350px}
 .graph-legend{font-size:9px;gap:9px}
 .desktop-toolbar{align-items:flex-start;flex-direction:column}
-.desktop-screen{min-height:260px;height:50vh}
+.desktop-screen{height:50dvh}
 .desktop-toolbar .button{font-size:10px}
 .desktop-status{font-size:9px;flex-wrap:wrap}
 .panel-body{padding:20px}

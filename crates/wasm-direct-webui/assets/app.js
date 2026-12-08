@@ -2717,10 +2717,10 @@ function desktopCapability(id,refresh=false) {
   const query=Promise.all([info,bridgeRead(`${prefix}/v1/desktop/monitors`).catch(error=>{
     if(error.status===404 || id!==localId && error.status===500)return {};
     throw error;
-  })]).then(([info,{monitors}])=>{
+  })]).then(([info,{monitors,bitrateSelection,fpsSelection}])=>{
     const monitorRoutes=Array.isArray(monitors);
     const codec=info?.capabilities?.includes("desktop-h264") || monitorRoutes?"h264":"jpeg";
-    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
+    const value={enabled:true,encoders:[{codec,name:"auto"}],monitorRoutes,bitrateSelection,fpsSelection,monitors:(monitors || []).map(monitor=>({...monitor,id:String(monitor.id)}))};
     if(desktopCapabilityQueries.get(id)===query){
       const visible=subsystem("desktop");
       desktopCapabilities.set(id,value);desktopCapabilityRevisions.set(id,revision);
@@ -2744,9 +2744,26 @@ function desktopSettings(id) {
   openDrawer("Screen connection",`<div class="detail-summary"><span class="detail-symbol">${icon("monitor")}</span><div><h3>${escape(controllerName(id))}</h3>${status(online(id)?"green":"red","")}</div></div><form id="desktop-settings-form"><section class="desktop-settings-section"><h3>Monitor to show</h3><div class="monitor-picker"><label class="monitor-option"><input type="radio" name="monitor" value="all" ${selected==="all"?"checked":""}>${icon("monitor")}<span><strong>${combined?"All monitors":"Default capture"}</strong></span></label>${desktopMonitorOptions(monitors,selected)}</div></section><section class="desktop-settings-section"><h3>Video quality</h3><div class="form-grid"><label>Resolution<select name="resolution">${[[1280,720],[1920,1080],[2560,1440],[3840,2160]].map(([w,h])=>`<option value="${w}x${h}" ${previous.width===w?"selected":""}>${w} × ${h}</option>`).join("")}</select></label><label>Frame rate<select name="fps">${[30,60,120].map(fps=>`<option value="${fps}" ${previous.fps===fps?"selected":""}>${fps} FPS</option>`).join("")}</select></label><label>Codec<select name="codec" id="desktop-codec">${codecs.map(codec=>`<option value="${codec}" ${previous.codec===codec?"selected":""}>${codec.toUpperCase()}</option>`).join("")}</select></label><label>Transfer quality<select name="bitrateKbps">${[[4000,"Saver, 4 Mbps"],[12000,"Balanced, 12 Mbps"],[25000,"Sharp, 25 Mbps"],[50000,"Best, 50 Mbps"]].map(([value,label])=>`<option value="${value}" ${previous.bitrateKbps===value?"selected":""}>${label}</option>`).join("")}</select></label><label class="span-two">Encoding<select name="encoder" id="desktop-encoder"></select></label></div></section><section class="desktop-settings-section"><h3>Sound and control</h3><label>Audio source<select name="audioSource"><option value="">System default</option>${(capabilities?.audioSources || []).map(source=>`<option value="${escape(source)}" ${previous.audioSource===source?"selected":""}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join("")}</select></label><label class="setting-switch"><span>${icon("volume-2")}Play audio</span><input type="checkbox" name="audio" ${previous.audio?"checked":""}></label><label class="setting-switch"><span>${icon("mouse")}Keyboard and mouse control</span><input type="checkbox" name="input" ${previous.input?"checked":""}></label></section><div class="drawer-form-actions"><button type="submit" class="button primary wide" ${available?"":"disabled"}>${icon("play")}${id===desktopTarget?"Apply settings":"Screen connection"}</button></div></form>`);
   const sequence=fileInspector,form=$("#desktop-settings-form");
   let submitting=false,reading=false,failure="";
-  const syncResolution=()=>{form.elements.resolution.disabled=form.querySelector('[name="monitor"]:checked')?.value==="all";};
-  form.querySelector(".monitor-picker").onchange=syncResolution;
-  syncResolution();
+  const syncMonitor=()=>{
+    const monitor=form.querySelector('[name="monitor"]:checked')?.value;
+    form.elements.resolution.disabled=monitor==="all";
+    const monitors=capabilities?.monitors || [];
+    const rates=monitors.map(item=>item.maxFps);
+    const limit=monitor==="all" && rates.length && rates.every(Number.isFinite)
+      ?Math.min(...rates):monitors.find(item=>item.id===monitor)?.maxFps;
+    const select=form.elements.fps;
+    const requested=Number(select.value || previous.fps);
+    for(const option of select.options){
+      option.disabled=Number.isFinite(limit) && Number(option.value)>limit;
+      option.textContent=option.disabled?`${option.value} FPS (${limit} Hz display)`:`${option.value} FPS`;
+    }
+    if(!select.value || select.selectedOptions[0]?.disabled){
+      select.value=[...select.options].reverse().find(option=>!option.disabled && Number(option.value)<=requested)?.value ?? "";
+    }
+    form.querySelector('[type="submit"]').disabled=submitting || !capabilities || !select.value;
+  };
+  form.querySelector(".monitor-picker").onchange=syncMonitor;
+  syncMonitor();
   const encoders=()=>{
     $("#desktop-encoder").innerHTML='<option value="auto">Auto, GPU first</option>'+(capabilities?.encoders || []).filter(encoder=>encoder.codec===$("#desktop-codec").value).map(encoder=>`<option value="${escape(encoder.name)}" ${previous.encoder===encoder.name?"selected":""}>${encoderName(encoder)}</option>`).join("");
   };
@@ -2773,13 +2790,13 @@ function desktopSettings(id) {
       for(const child of [...picker.children].slice(1))child.remove();
       picker.insertAdjacentHTML('beforeend',desktopMonitorOptions(value.monitors,monitor));
       form.querySelector('[name="monitor"][value="all"]').checked=monitor==="all";
-      syncResolution();
+      syncMonitor();
       const supported=[...new Set((value.encoders || []).map(item=>item.codec))];
       form.elements.codec.innerHTML=supported.map(item=>`<option value="${item}" ${item===codec?'selected':''}>${item.toUpperCase()}</option>`).join('');
       encoders();if([...form.elements.encoder.options].some(item=>item.value===encoder))form.elements.encoder.value=encoder;
       form.elements.audioSource.innerHTML='<option value="">System default</option>'+(value.audioSources || []).map(source=>`<option value="${escape(source)}" ${source===audio?'selected':''}>${escape(({"system-audio":"System sound, Independent of speaker volume","system-loopback":"Speaker output","system-default":"System default"})[source] || source)}</option>`).join('');
 
-      form.querySelector('[type="submit"]').disabled=submitting || !supported.length;
+      form.querySelector('[type="submit"]').disabled=submitting || !supported.length || !form.elements.fps.value;
     }).catch(error=>{
       if(sequence!==fileInspector || $("#detail-panel").hidden)return;
       if(failure!==error.message)notice(error.message,true);
@@ -2804,17 +2821,26 @@ async function startDesktop(id,options) {
   // Paint the selected screen immediately; a replacement session starts
   // only after the previous browser media resources have been released.
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js")]);
+  const [,,{DesktopSession}]=await Promise.all([closing,navigation,import("/assets/desktop.js"),desktopCapability(localId).catch(()=>undefined)]);
   if(sequence!==routeRequest || view!=="desktop" || desktopTarget!==id)return;
   // 교시: "원격 데스크톱에서 클립보드는 항상 동기화되어야 하므로"
   // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다."
   // 교시: "오직 로컬 컨트롤러 제어만 가능하다."
   const endpoint=backendContext();
-  const bridge=(key,{monitor,width,height})=>{
+  const bridge=(key,{monitor,width,height,fps,bitrateKbps})=>{
     const root=`${endpoint.base.replace(/^http/,"ws")}/v1/desktop`;
-    if(monitor==="all")return `${root}/${encodeURIComponent(key)}`;
+    const local=desktopCapabilities.get(endpoint.id), remote=desktopCapabilities.get(key);
+    const query=new URLSearchParams();
+    if(local?.fpsSelection&&remote?.fpsSelection){
+      query.set("fps",fps);
+    }
+    if(local?.bitrateSelection&&remote?.bitrateSelection){
+      query.set("bitrateKbps",bitrateKbps);
+    }
+    if(monitor==="all")return `${root}/${encodeURIComponent(key)}${query.size?`?${query}`:""}`;
     const target=key===endpoint.id?root:`${root}/${encodeURIComponent(key)}`;
-    return `${target}/monitors/${encodeURIComponent(monitor)}?resolution=${width}x${height}`;
+    query.set("resolution",`${width}x${height}`);
+    return `${target}/monitors/${encodeURIComponent(monitor)}?${query}`;
   };
   const session=new DesktopSession({bridge,request:controllerSessionRequest(),token:()=>tokens?.access_token || "",notify:notice,platform:deviceRecord(id)?.info.platform,sharedClipboard:!!controller&&!relayMachine&&localId===id,onState:state=>{
     if(session!==desktopSession)return;
@@ -2834,7 +2860,15 @@ async function startDesktop(id,options) {
     if(state.state==="clipboard-text"){if(remoteClipboard?.controller===id)remoteClipboard=undefined;return;}
     desktopStats={...desktopStats,...state};
     if(state.state==="pointer-lock"){const control=$('[data-action="desktop-pointer-lock"]');if(control){control.setAttribute("aria-pressed",String(state.locked));control.innerHTML=`${icon("mouse")}${state.locked?"Release mouse lock":"Lock mouse"}`;}return;}
-    if(state.state==="statistics") {if($("#desktop-performance"))$("#desktop-performance").textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}${state.processingMs===undefined?"":`, Browser processing ${state.processingMs} ms`}`;return;}
+    if(state.state==="statistics") {
+      const performance=$("#desktop-performance");
+      if(performance){
+        performance.dataset.sample=JSON.stringify(state);
+        performance.textContent=`${state.fps} FPS, ${state.mbps} Mbps${state.latency===undefined?"":`, Round trip ${state.latency} ms`}`;
+        performance.title=`Received ${state.receivedFps.toFixed(1)} FPS, decoded ${state.decodedFps.toFixed(1)} FPS${state.processingMs===undefined?"":`, decode p95 ${state.processingMs.toFixed(1)} ms`}${state.drawMs===undefined?"":`, draw p95 ${state.drawMs.toFixed(1)} ms`}`;
+      }
+      return;
+    }
     if(state.state==="upload")return droppedFiles(state.entries || [],state.files).then(({files,folders})=>uploadDesktop(files,folders,id,state.clipboard));
     if($("#desktop-state"))$("#desktop-state").innerHTML=status(state.state==="connected"?"green":["ended","unavailable"].includes(state.state)?"red":"amber","");
     if($("#desktop-connecting")) {
