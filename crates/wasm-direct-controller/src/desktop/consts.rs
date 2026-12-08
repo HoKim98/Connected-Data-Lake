@@ -206,7 +206,10 @@ pub(super) const X264_VIDEO_HIGH_RATE: &[&str] = &[
     "leaky=downstream",
     "!",
     "videoconvert",
-    "n-threads=2",
+    cfg_select! {
+        target_os = "linux" => "n-threads=3",
+        _ => "n-threads=2",
+    },
 ];
 
 /// Keep only the newest frame waiting for the software encoder.
