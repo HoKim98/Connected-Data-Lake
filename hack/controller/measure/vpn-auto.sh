@@ -10,7 +10,6 @@ case "$mode" in --once|--loop|--measure) ;; *) exit 2 ;; esac
 memory=http://memory.hoya.svc.ops.openark
 live=memory/live/conductor
 matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
-report=files/20261207-conductor-vpn-paths/account-vpn-matrix-20261208.tsv
 svg=$live/visuals/vpn-pairs.svg
 log=$live/vpn-auto.log
 relay=${VPN_RELAY_ORIGIN:-https://relay.mobilex.kr}/remote
@@ -335,7 +334,6 @@ DATA
     render || return 1
     stage=matrix-publish
     publish "$matrix" "$work/matrix" "$matrix" || return 1
-    publish "$report" "$work/matrix" "$report" || return 1
     stage=svg-publish
     publish "$svg" "$work/svg" "api/v2/$svg" || return 1
     stage=graph-publish
