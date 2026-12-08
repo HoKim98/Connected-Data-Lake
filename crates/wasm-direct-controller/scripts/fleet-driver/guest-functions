@@ -25,9 +25,12 @@ guest() {
   fi
 }
 ps_guest() {
-  local device=$1 command=$2 encoded
-  encoded=$(printf '%s' "$command" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)
-  guest "$device" "powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded"
+  local device=$1 command=$2 launcher encoded payload
+  launcher='$ErrorActionPreference="Stop"; $body=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); & ([ScriptBlock]::Create($body))'
+  encoded=$(printf '%s' "$launcher" | iconv -f UTF-8 -t UTF-16LE | base64 -w0) || return
+  payload=$(printf '%s' "$command" | base64 -w0) || return
+  timeout 190 bash -c 'source "$1"; guest_ssh "$2" "$3"' _ "${BASH_SOURCE[0]}" "$device" \
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded" <<<"$payload"
 }
 upload_win() {
   local device=$1 path=$2 name=$3 user port identity
