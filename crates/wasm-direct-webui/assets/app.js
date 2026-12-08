@@ -6,7 +6,7 @@ import { controllerHeaders, discoverInstallers, discoverLocal, probeController, 
 const editor = parent !== window && new URLSearchParams(location.search).get("vscode") === "1"
   ? (await import("/assets/editor.js")).editor
   : {active:false};
-const {icon, status, stateOf, capacity, aggregate, gauge, platformName} = presentation;
+const {icon, status, stateOf, capacity, aggregate, gauge, platformName, formatDateTime} = presentation;
 const $ = (selector) => document.querySelector(selector);
 const text = (element,value) => {value=String(value ?? "");if(element.textContent!==value)element.textContent=value;};
 const main = $("#main");
@@ -367,7 +367,7 @@ let fileLocation, fileDirectoryLocation, fileDirectory={path:"",entries:[]}, fil
 // 교시: "상단에 \"원격으로 실행\" 옵션을 기본값으로 활성화해"
 let fileTransfer, remoteClipboard, fileSyncJob, fileSyncTimer;
 let fileSort={key:"name",direction:1}, fileSelection, fileDrag, filePreview, fileInspector=0;
-let fileCollator,fileDate;
+let fileCollator;
 let fileCatalogItems=[],fileRows=[],fileMarkup="",fileMarkupLocation="";
 // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
 let fileRootSort={key:"name",direction:1},fileRootSelection;
@@ -400,7 +400,7 @@ const createFileTable=FileTable=>new FileTable({
     row.tabIndex=0;row.dataset.file=path;if(entry.directory)row.dataset.folder=path;
     row.draggable=fileOnline(fileLocation);row.setAttribute('aria-selected',active);row.classList.toggle('selected',active);
   },
-  render:entry=>{const kind=fileKind(entry);return `<td><span class="file-name"><span class="file-emoji" aria-hidden="true">${kind.emoji}</span><span>${escape(entry.name)}</span></span></td><td>${entry.modified?fileDate.format(entry.modified):"—"}</td><td>${entry.directory || entry.size===null?"—":bytes(entry.size)}</td><td>${escape(kind.label)}</td>`;},
+  render:entry=>{const kind=fileKind(entry);return `<td><span class="file-name"><span class="file-emoji" aria-hidden="true">${kind.emoji}</span><span>${escape(entry.name)}</span></span></td><td>${formatDateTime(entry.modified) || "—"}</td><td>${entry.directory || entry.size===null?"—":bytes(entry.size)}</td><td>${escape(kind.label)}</td>`;},
 });
 const fileKind = entry => {
   if(entry.directory)return {emoji:"📁",label:"Folder"};
@@ -522,7 +522,7 @@ function localControllerNotice() {
 // 교시: "모든 마운트 버튼은 현재 로컬 컨트롤러에 대한 마운트여야 한다."
 const mountController = () => controller && !relayMachine ? localId : "";
 const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "This PC" : "Shared");
-const time = value => value ? new Date(value*1000).toLocaleString("en-US") : "Not surveyed yet";
+const time = value => (value && formatDateTime(value * 1000)) || "Not surveyed yet";
 const snapshot = (id, topology = false) => {
   const registered=record(id)?.snapshot;
   const source=id===localId && local?local:registered;
@@ -2006,8 +2006,7 @@ function openTopologyNode(vertex) {
 const fileColumn=(order,key,label)=>`<th scope="col" aria-sort="${order.key===key?(order.direction===1?"ascending":"descending"):"none"}">${button("file-sort",`${label}<span class="sort-symbol${order.key===key&&order.direction===-1?" descending":""}" aria-hidden="true">${icon("arrow-right")}${order.key!==key?icon("arrow-right"):""}</span>`,"sort-button",`data-id="${key}"`)}</th>`;
 function filesView() {
   // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-  fileCollator ??= new Intl.Collator("en",{numeric:true,sensitivity:"base"});
-  fileDate ??= new Intl.DateTimeFormat("en-US",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"});
+  fileCollator ??= new Intl.Collator(undefined,{numeric:true,sensitivity:"base"});
   // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
   // 교시: "이 익명링크는 파일시스템 공유 초대링크, 원격 데스크톱 초대링크, 권한 요청, 계정 연동 등 다양한 목적으로 사용될 수 있다."
   // 교시: "파일시스템 탭의 루트 디렉토리 화면도 일반 디렉토리처럼 구성해야 한다."
@@ -2048,7 +2047,7 @@ function paintFilePreview(type,url,name,preview=$("#file-preview")) {
 }
 async function inspectAttachment(row,index) {
   const file=row.files[index],kind=fileKind(file),id=`${row.id}/${index}`,channel=modec.channelInfo(row.channel),provider=modec.transport(channel?.identity.transport);
-  openDrawer(file.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(file.name)}</h3><p>${escape(kind.label)}</p></div></div>${presentation.properties([["Size",bytes(file.bytes)],["Date received",new Date(row.receivedAt).toLocaleString("en-US")],["Channels",provider.name],["Sender",modec.senderName(row)]])}<div class="drawer-actions file-actions">${button("modec-save-file",icon("folder")+"Save to filesystem","primary",`data-id="${id}"`)}${button("modec-message",icon("messages-square")+"View conversation","",`data-id="${row.id}"`)}</div>`);
+  openDrawer(file.name,`<div class="file-preview" id="file-preview"><span class="file-hero-emoji" aria-hidden="true">${kind.emoji}</span></div><div class="detail-summary file-summary"><div><h3>${escape(file.name)}</h3><p>${escape(kind.label)}</p></div></div>${presentation.properties([["Size",bytes(file.bytes)],["Date received",formatDateTime(row.receivedAt)],["Channels",provider.name],["Sender",modec.senderName(row)]])}<div class="drawer-actions file-actions">${button("modec-save-file",icon("folder")+"Save to filesystem","primary",`data-id="${id}"`)}${button("modec-message",icon("messages-square")+"View conversation","",`data-id="${row.id}"`)}</div>`);
   const sequence=fileInspector;
   loadFileLocations().catch(()=>{});
   const text=/\.(txt|md|csv|log)$/i.test(file.name)&&file.bytes<=1024*1024;
@@ -2151,7 +2150,7 @@ async function shareResource({destination,name}) {
 }
 // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
 function fileProperties(entry,location,path) {
-  return presentation.properties([["Size",entry.directory?undefined:bytes(entry.size)],["Date modified",entry.modified?new Date(entry.modified).toLocaleString("en-US"):undefined],["Filesystems",location.name],["Location",[location.name,path.split("/").slice(0,-1).join("/")].filter(Boolean).join(" / ")],["Devices",controllerName(location.controller)]]);
+  return presentation.properties([["Size",entry.directory?undefined:bytes(entry.size)],["Date modified",formatDateTime(entry.modified)],["Filesystems",location.name],["Location",[location.name,path.split("/").slice(0,-1).join("/")].filter(Boolean).join(" / ")],["Devices",controllerName(location.controller)]]);
 }
 async function inspectFile(path) {
   const entry=fileEntry(path),location=fileLocation;if(!entry)return;

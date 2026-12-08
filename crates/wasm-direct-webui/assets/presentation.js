@@ -1,5 +1,15 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
 export const icon = name => `<svg class="icon" aria-hidden="true"><use href="#cdl-icon-${escape(name)}"></use></svg>`;
+export function formatDateTime(value) {
+  if (value === null || value === undefined || value === "") return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const year = String(date.getFullYear()).padStart(4, "0");
+  const [month, day, hour, minute] = [
+    date.getMonth() + 1, date.getDate(), date.getHours(), date.getMinutes(),
+  ].map(part => String(part).padStart(2, "0"));
+  return `${year}-${month}-${day} ${hour}:${minute}`;
+}
 // 교시: "영어 사용을 원칙으로 한다."
 export const names = {node:"Node",network:"Network",feature:"Node function",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
 // 교시: "웹사이트 로고, 아이콘, 패널 아이콘 등 대표 심볼은 이 PPT 에 있는 \"Data Pond\" (파란색에 물결표 3개 있는 것) 로 한다."
@@ -8,7 +18,7 @@ export const bytes = value => {
   if (!Number.isFinite(Number(value))) return "—";
   const number = Math.max(0, Number(value));
   const exponent = number < 1024 ? 0 : Math.min(5, Math.floor(Math.log2(number) / 10));
-  return `${(number / 1024 ** exponent).toLocaleString("en-US", {maximumFractionDigits: exponent > 1 ? 1 : 0})} ${["B","KiB","MiB","GiB","TiB","PiB"][exponent]}`;
+  return `${(number / 1024 ** exponent).toLocaleString(undefined, {maximumFractionDigits: exponent > 1 ? 1 : 0})} ${["B","KiB","MiB","GiB","TiB","PiB"][exponent]}`;
 };
 export const percent = (used, total) => total > 0 ? Math.max(0, Math.min(100, used / total * 100)) : null;
 export const platformName = value => ({windows:"Windows",linux:"Linux",macos:"macOS"})[value] || value || "Device";

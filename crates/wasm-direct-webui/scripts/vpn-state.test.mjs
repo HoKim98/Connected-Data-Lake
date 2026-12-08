@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {readdirSync, readFileSync} from "node:fs";
 import {registerHooks} from "node:module";
 import test from "node:test";
-import {escape, mergeWorkspaceControllers, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
+import {details, escape, formatDateTime, icon, mergeWorkspaceControllers, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
 
 const assetImports = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -13,7 +13,53 @@ const assetImports = registerHooks({
   },
 });
 const {AccountWorkspace} = await import("../assets/accounts.js");
+const {ModecWorkspace} = await import("../assets/modec.js");
 assetImports.deregister();
+
+test("console dates use the viewer's time zone and a 24-hour calendar", () => {
+  const originalZone = process.env.TZ;
+  const legacyDate = /\b(?:\d{1,2}\/\d{1,2}\/\d{4}|AM|PM)\b/i;
+  try {
+    for (const [zone, expected] of [
+      ["Asia/Seoul", "2026-12-08 17:52"],
+      ["America/Los_Angeles", "2026-12-08 00:52"],
+      ["Pacific/Honolulu", "2026-12-07 22:52"],
+    ]) {
+      process.env.TZ = zone;
+      const instant = "2026-12-08T08:52:08Z";
+      assert.equal(formatDateTime(instant), expected);
+      assert.equal(formatDateTime(Date.parse(instant)), expected);
+      assert.equal(formatDateTime(new Date(instant)), expected);
+
+      const modec = Object.assign(Object.create(ModecWorkspace.prototype), {
+        channels: [], escape, icon,
+      });
+      const rendered = [
+        details({kind:"node", name:"Device"}, {updated:formatDateTime(instant), color:"green"}),
+        modec.messages([{id:"message", receivedAt:instant, senderName:"Sender", text:"Message"}]),
+        modec.recoveryHistory({retries:[{at:instant, reason:"Retry"}]}),
+      ];
+      for (const html of rendered) {
+        assert.ok(html.includes(expected), html);
+        assert.doesNotMatch(html, legacyDate);
+      }
+    }
+    for (const missing of [null, undefined, "", NaN, "invalid"]) {
+      assert.equal(formatDateTime(missing), "");
+    }
+  } finally {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
+  }
+});
+
+test("console assets use the shared formatter for display dates", () => {
+  const assets = new URL("../assets/", import.meta.url);
+  const legacyFormatter = /\b(?:Intl\.DateTimeFormat|toLocale(?:Date|Time)String|toDateString|toTimeString)\b|\bnew Date\([^\n]*?\)\.toLocaleString\(|["']en-US["']/;
+  for (const file of readdirSync(assets).filter(name => /\.(?:js|html)$/.test(name))) {
+    assert.doesNotMatch(readFileSync(new URL(file, assets), "utf8"), legacyFormatter, file);
+  }
+});
 
 const records = ["first", "second", "hop"].map(id => ({
   info: {id, name: id, machine: id, platform: "linux"},
