@@ -220,17 +220,17 @@ render() {
         replies+=($10!="NA" && $10+0>0)
     }
     END {
-        print "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"510\" height=\"510\" viewBox=\"0 0 510 510\" font-family=\"sans-serif\" font-size=\"11\">"
+        print "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"630\" height=\"550\" viewBox=\"0 0 630 550\" font-family=\"sans-serif\" font-size=\"11\">"
         printf "<text x=\"10\" y=\"18\" font-size=\"14\" font-weight=\"bold\">VPN 쌍 표 (%d/21 측정, 응답 %d)</text>\n", measured, replies
         for (i=1;i<=n;i++) {
-            printf "<text x=\"188\" y=\"%d\" text-anchor=\"end\">%s</text>\n", 205+(i-1)*40,name[i]
-            printf "<text transform=\"translate(%d,185) rotate(-45)\">%s</text>\n", 210+(i-1)*40,name[i]
+            printf "<text x=\"268\" y=\"%d\" text-anchor=\"end\">%s</text>\n", 225+(i-1)*40,name[i]
+            printf "<text transform=\"translate(%d,205) rotate(-45)\">%s</text>\n", 290+(i-1)*40,name[i]
             for (j=1;j<=n;j++)
-                printf "<rect x=\"%d\" y=\"%d\" width=\"40\" height=\"40\" fill=\"%s\" stroke=\"#555\"/>\n", 194+(j-1)*40,190+(i-1)*40,(i==j ? "#ffffff" : color[i,j])
+                printf "<rect x=\"%d\" y=\"%d\" width=\"40\" height=\"40\" fill=\"%s\" stroke=\"#555\"/>\n", 274+(j-1)*40,210+(i-1)*40,(i==j ? "#ffffff" : color[i,j])
         }
-        print "<rect x=\"194\" y=\"480\" width=\"12\" height=\"12\" fill=\"#1e8e3e\"/><text x=\"210\" y=\"490\">응답</text>"
-        print "<rect x=\"254\" y=\"480\" width=\"12\" height=\"12\" fill=\"#d93025\"/><text x=\"270\" y=\"490\">끊김</text>"
-        print "<rect x=\"314\" y=\"480\" width=\"12\" height=\"12\" fill=\"#9aa0a6\"/><text x=\"330\" y=\"490\">미측정</text></svg>"
+        print "<rect x=\"274\" y=\"500\" width=\"12\" height=\"12\" fill=\"#1e8e3e\"/><text x=\"290\" y=\"510\">응답</text>"
+        print "<rect x=\"334\" y=\"500\" width=\"12\" height=\"12\" fill=\"#d93025\"/><text x=\"350\" y=\"510\">끊김</text>"
+        print "<rect x=\"394\" y=\"500\" width=\"12\" height=\"12\" fill=\"#9aa0a6\"/><text x=\"410\" y=\"510\">미측정</text></svg>"
     }' "$work/inventory" "$work/matrix" >"$work/svg"
 }
 
