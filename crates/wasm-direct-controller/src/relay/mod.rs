@@ -487,8 +487,12 @@ impl Relay {
         let carried = Self::carry(wss, LOCAL, &queue, kind, &mut stopped, None);
         let result = match select(work, pin!(carried)).await {
             Either::Left(((), carried)) => {
-                let sent = queue.tx.send(Message::Stop).await;
-                sent.and(carried.await.map(drop))
+                match select(pin!(queue.tx.send(Message::Stop)), carried).await {
+                    Either::Left((sent, carried)) => {
+                        sent.and(carried.await.map(drop))
+                    }
+                    Either::Right((carried, _)) => carried.map(drop),
+                }
             }
             Either::Right((carried, _)) => carried.map(drop),
         };
