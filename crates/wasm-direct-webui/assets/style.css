@@ -585,6 +585,7 @@ h1{font-size:24px}
 .vpn.vpn_direct{--vpn-stroke:var(--green);--vpn-dash:8 3;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 8px,transparent 8px 11px)}
 .vpn.via{--vpn-stroke:var(--amber);--vpn-dash:8 3 2 3;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 8px,transparent 8px 11px,var(--vpn-stroke) 11px 13px,transparent 13px 16px)}
 .vpn.down{--vpn-stroke:var(--red);--vpn-dash:2 4;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 2px,transparent 2px 6px)}
+.vpn.unknown{--vpn-stroke:var(--border-strong);--vpn-dash:3 5;--vpn-legend:repeating-linear-gradient(90deg,var(--vpn-stroke) 0 3px,transparent 3px 8px)}
 .graph-node{cursor:pointer;outline:none;transition:opacity .15s}
 .graph-node-body{fill:var(--surface);stroke:var(--border);stroke-width:1;filter:drop-shadow(0 2px 2px var(--shadow))}
 .graph-node.major .graph-node-body{stroke:var(--accent-line);fill:var(--accent-soft);stroke-width:1.3}

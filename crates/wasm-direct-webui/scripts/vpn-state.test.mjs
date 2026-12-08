@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {topology, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
+import {accountInvitation, productionIssuer, topology, topologyState, vpnLinkLabels, workspaceDevices, WorkspaceInventory} from "../assets/presentation.js";
 
 const records = ["first", "second", "hop"].map(id => ({
   info: {id, name: id, machine: id, platform: "linux"},
@@ -71,6 +71,55 @@ test("an offline registered device remains in the list and its VPN link is down"
   const graph = topology(members, resources);
   assert.ok(graph.vertices.some(vertex => vertex.id === "view:host:second"));
   assert.equal(graph.edges.find(edge => edge.kind === "vpn")?.line, "down");
+});
+
+test("a stale VPN observation retains the pair without reporting a connected route", () => {
+  const [first, second] = records;
+  const graph = topology([first, second], [{
+    id: "vpn-first", controller: "first", kind: "network", details: {
+      observationStale: true, vpn: {peers: [{controller: "second", path: "via"}]},
+    },
+  }]);
+  assert.equal(graph.edges.find(edge => edge.kind === "vpn")?.line, "unknown");
+});
+
+test("unready resources and disconnected graph vertices remain visible", () => {
+  const [first] = records;
+  const controller = {...first, snapshot: {graph: {vertices: [{id: "port", kind: "net_interface", linkUp: false}], edges: []}}};
+  const resources = ["False", "Unknown"].map(status => ({
+    id: status, controller: first.info.id, kind: "node", name: status,
+    details: {status: {conditions: [{type: "Ready", status}]}},
+  }));
+  const graph = topologyState(topology([controller], resources), [controller]);
+  assert.equal(graph.vertices.find(vertex => vertex.id.endsWith("/port"))?.color, "red");
+  assert.equal(graph.vertices.find(vertex => vertex.name === "False")?.color, "red");
+  assert.equal(graph.vertices.find(vertex => vertex.name === "Unknown")?.color, "amber");
+});
+
+test("hardware identity survives a change of active controller", () => {
+  const devices = records.slice(0, 2).map(record => ({
+    ...record, lastSeen: Date.now()/1000, snapshot: {resources: {node: {
+      uuid: "hardware-id", name: record.info.name, machine: record.info.machine, kind: "node",
+      details: {platform: record.info.platform},
+    }}},
+  }));
+  const [first, second] = devices;
+  const graphHost = rows => topology(rows, []).vertices.find(vertex => vertex.kind === "machine");
+  const before = graphHost(devices);
+  const after = graphHost([{...first, stopped: true}, second]);
+  assert.equal(after.id, before.id);
+  assert.equal(after.controller, second.info.id);
+});
+
+test("console invitations require the production issuer and the same subject", () => {
+  const owner = {issuer: productionIssuer, sub: "owner"};
+  const link = account => ({
+    url: `http://127.0.0.1:17832/v1/account/invite/${Buffer.from(JSON.stringify(account)).toString("base64url")}`,
+    go: "https://go.mobilex.kr/invite",
+  });
+  assert.equal(accountInvitation(link(owner), owner), link(owner).go);
+  assert.throws(() => accountInvitation(link({...owner, issuer: "https://auth.mobilex.kr/realms/test"}), owner));
+  assert.throws(() => accountInvitation(link({...owner, sub: "other"}), owner));
 });
 
 test("a later bridge poll supplies VPN links at the same inventory revision", () => {

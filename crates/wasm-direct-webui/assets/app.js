@@ -422,12 +422,13 @@ function localControllerNotice() {
 const mountController = () => controller && !relayMachine ? localId : "";
 const controllerName = id => (deviceRecord(id)?presentation.deviceName(presentation.deviceHost(deviceRecord(id),records())):null) || (id===localId ? localInfo?.name || "This PC" : "Shared");
 const time = value => value ? new Date(value*1000).toLocaleString("en-US") : "Not surveyed yet";
-const snapshot = id => {
+const snapshot = (id, topology = false) => {
   const registered=record(id)?.snapshot;
   const source=id===localId && local?local:registered;
   const vpn=source!==registered?registered?.resources?.[`${id}-vpn`]:undefined;
-  return source?project(`visibleSnapshot:${id}`,[source,vpn],()=>{
+  return source?project(`${topology?"topology":"visible"}Snapshot:${id}`,[source,vpn],()=>{
     const resources={...source.resources,...(vpn?{[vpn.id]:vpn}:{})};
+    if(topology)return {...source,resources};
     return {...source,resources:Object.fromEntries(Object.entries(resources).filter(([,resource])=>presentation.resourceAvailable(resource))),graph:presentation.availableGraph(source.graph,resources)};
   }):undefined;
 };
@@ -445,20 +446,22 @@ function targetController(preferred="") {
 function rawResource(resource) {
   return {id:resource.sourceId || resource.id,uuid:resource.uuid,kind:resource.kind,name:resource.name,group:resource.group || "",namespace:resource.namespace || "default",machine:resource.machine || "",labels:resource.labels || {},details:resource.details || {}};
 }
-function resourceSources() {
-  if(rendering?.resourceSources)return rendering.resourceSources;
+function resourceSources(topology) {
+  const key=topology?"topologySources":"resourceSources";
+  if(rendering?.[key])return rendering[key];
   const sources=[undefined];
-  for(const item of scopedRecords())sources.push(item.info.id,snapshot(item.info.id)?.resources);
-  if(controller && local && !record(localId) && (!selected || selected===localId))sources.push(localId,snapshot(localId)?.resources);
-  if(rendering)rendering.resourceSources=sources;
+  for(const item of scopedRecords())sources.push(item.info.id,snapshot(item.info.id,topology)?.resources);
+  if(controller && local && !record(localId) && (!selected || selected===localId))sources.push(localId,snapshot(localId,topology)?.resources);
+  if(rendering)rendering[key]=sources;
   return sources;
 }
-function resources() {
-  if(rendering?.resources)return rendering.resources;
-  const sources=resourceSources();
+function resources(topology = false) {
+  const key=topology?"topologyResources":"resources";
+  if(rendering?.[key])return rendering[key];
+  const sources=resourceSources(topology);
   // Reuse a projection only while its source rows are the same objects.
   // A new snapshot revision, scope change or local report replaces them.
-  const list=project("resources",sources,()=>{
+  const list=project(key,sources,()=>{
     const items=[],seen=new Set();
     for(let index=1;index<sources.length;index+=2) {
       const id=sources[index];
@@ -471,12 +474,13 @@ function resources() {
       if(!seen.has(resource.id))items.push({...resource,sourceId:resource.id,controller:""});
     }
     // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라."
+    if(topology)return items;
     const controllers=records().map(item=>deviceRecord(item.info.id)),inventory=new Map();
     items.sort((a,b)=>Number(b.controller===localId)-Number(a.controller===localId) || Number(online(b.controller))-Number(online(a.controller)) || (record(b.controller)?.lastSeen || 0)-(record(a.controller)?.lastSeen || 0));
     for(const item of items){const uuid=presentation.resourceUUID(item,controllers);if(!inventory.has(uuid))inventory.set(uuid,item);}
     return [...inventory.values()].map(item=>({...item,name:presentation.resourceName(item)})).sort((a,b)=>a.name.localeCompare(b.name));
   });
-  if(rendering)rendering.resources=list;
+  if(rendering)rendering[key]=list;
   return list;
 }
 function resourceCount() {
@@ -497,10 +501,11 @@ const mounted = () => allMounts().filter(mount=>mount.state==="mounted");
 function graphData(compact=false) {
   const key=compact?"compactGraph":"graph";
   if(rendering?.[key])return rendering[key];
-  const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id), color:online(item.info.id)?"green":"red"}));
-  if (controller && local && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),color:"green"});
-  const inventory=resources(),base=null;
-  const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot?.graph,item.color])];
+  const unavailable=workspaceError?.origin===backendBase && workspaceError.id===localId && workspaceError.owner===accountOwner(tokens);
+  const list = scopedRecords().map(item=>({...deviceRecord(item.info.id), snapshot:snapshot(item.info.id,true), color:unavailable?"amber":online(item.info.id)?"green":"red"}));
+  if (controller && local && !record(localId) && (!selected || selected===localId)) list.push({...deviceRecord(localId),snapshot:snapshot(localId,true),color:"green"});
+  const inventory=resources(true),base=null;
+  const inputs=[inventory,base,...list.flatMap(item=>[item.info.id,item.info.name,item.info.machine,item.info.platform,item.snapshot,item.color])];
   const structure=project(key,inputs,()=>presentation.topology(list,inventory,base,undefined,compact));
   const data=project(`${key}State`,[structure,...list.flatMap(item=>[item.info.id,item.color,item.label])],()=>presentation.topologyState(structure,list));
   if(rendering)rendering[key]=data;
@@ -864,7 +869,12 @@ if(location.pathname==="/"&&sessionStorage.getItem("cdl-login")){const query=new
 // The state of the network of each controller (GET /v1/vpn/state, release
 // 496 on), read beside the workspace at most every 30 s; an earlier
 // controller answers 404 and shows no network.
-const bridgeVpn={states:new Map(),read:0,pending:new Set()};
+let bridgeVpn;
+function vpnCache() {
+  const scope=JSON.stringify([backendBase,localId,accountOwner(tokens)]);
+  if(bridgeVpn?.scope!==scope)bridgeVpn={scope,states:new Map(),read:0,pending:new Set()};
+  return bridgeVpn;
+}
 const vpnPollInterval=30000;
 // The address of a controller in the network of the account, as its
 // controller makes it of its identity (vpn/mod.rs address).
@@ -881,13 +891,17 @@ function vpnRoute(id) {
   return id===localId?"/v1/vpn/state":`/v1/peers/${encodeURIComponent(id)}/v1/vpn/state`;
 }
 function bridgeVpnRead(document) {
+  const bridgeVpn=vpnCache();
   if(Date.now()-bridgeVpn.read<vpnPollInterval)return;
   bridgeVpn.read=Date.now();
   // One read stands for each controller at once, so a controller that answers late gathers no reads.
   for(const id of Object.keys(document.controllers || {})) {
     if(bridgeVpn.pending.has(id))continue;
     bridgeVpn.pending.add(id);
-    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,{state,sampledAt:Date.now()}),()=>bridgeVpn.states.delete(id)).finally(()=>bridgeVpn.pending.delete(id));
+    bridgeRead(vpnRoute(id)).then(state=>bridgeVpn.states.set(id,{state,sampledAt:Date.now()}),()=>{
+      const previous=bridgeVpn.states.get(id);
+      if(previous)previous.stale=true;
+    }).finally(()=>bridgeVpn.pending.delete(id));
   }
 }
 function bridgeDisks(id,document) {
@@ -930,6 +944,7 @@ async function bridge(url,method,body) {
   }
   if(path==="/v1/workspace") {
     const origin=backendBase,source=localId,identity=localInfo;
+    const bridgeVpn=vpnCache();
     const [document,user]=await Promise.all([bridgeRead("/v1/workspace"),bridgeRead("/v1/account").catch(()=>undefined)]);
     // 교시: "물론 로컬 컨트롤러가 있으면 이를 항상 우선한다." A controller
     // without an account, a fresh install among them, stands outside the
@@ -946,15 +961,16 @@ async function bridge(url,method,body) {
       // Each disk of today's telemetry is one resource of the original.
       row.snapshot ??= {revision:0,capturedAt:0};
       if(row.snapshot.capturedAt)row.snapshot.capturedAt=Math.floor(row.snapshot.capturedAt/1000);
-      row.snapshot.resources=Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
-        name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}]));
+      row.snapshot.resources={...Object.fromEntries((row.telemetry?.disks || []).map(disk=>[disk.id,{id:disk.id,uuid:disk.id,kind:"block-device",
+        name:disk.mountPoint || disk.name,machine:row.info.machine,details:{device:disk.name,mountPoint:disk.mountPoint,totalBytes:disk.totalBytes,availableBytes:disk.availableBytes,operations:["copy","compress","extract"]}}])),...row.snapshot.resources};
       // The network of the account of each controller is one network resource of the original.
       const sample=bridgeVpn.states.get(row.info.id);
-      const state=sample && Date.now()-sample.sampledAt<vpnPollInterval*2 ? sample.state : undefined;
+      const state=sample?.state;
       if(state?.address) {
         const id=`${row.info.id}-vpn`;
         row.snapshot.resources[id]={id,uuid:id,kind:"network",name:"VPN",group:"Local network",machine:row.info.machine,
-          details:{linkUp:true,addresses:[`${state.address}/10`],vpn:vpnDetails(state,Object.keys(document.controllers))}};
+          details:{linkUp:true,observationStale:sample.stale || Date.now()-sample.sampledAt>=vpnPollInterval*2,
+            addresses:[`${state.address}/10`],vpn:vpnDetails(state,Object.keys(document.controllers))}};
       }
     }
     bridgeVpnRead(document);
@@ -1034,6 +1050,7 @@ async function bridge(url,method,body) {
   // preshared key by their addresses.
   const vpn=path==="/v1/vpn" && body?.operation==="configure"?{id:localId,options:body.options}:path==="/v1/remote" && body?.operation==="vpn"?{id:body.controller,options:body.body?.options}:undefined;
   if(vpn) {
+    const bridgeVpn=vpnCache();
     const {mtu,keepalive,peers=[]}=vpn.options || {};
     const preshared=peers.filter(peer=>peer.controller && peer.presharedKey).map(peer=>vpnAddress(peer.controller));
     const via=Object.fromEntries(peers.filter(peer=>peer.address && peer.viaAddress).map(peer=>[peer.address,peer.viaAddress]));
@@ -1794,16 +1811,17 @@ function graph() {
   const scope=selected;
   if(view==="topology"&&!topologyViews.has(scope))topologyViews.set(scope,{});
   for(const svg of main.querySelectorAll("#topology,[data-dashboard-graph]")) {
-    const data=graphData(view!=="topology"),key=JSON.stringify(data);
-    let instance=previous.find(graph=>graph.svg===svg && graph.key===key);
+    const data=graphData(view!=="topology");
+    let instance=previous.find(graph=>graph.svg===svg && graph.scope===scope);
     if(!instance) {
+      previous.find(graph=>graph.svg===svg)?.dispose();
       svg.replaceChildren();
       instance=new Topology(svg,data,{
         compact:view!=="topology",state:view==="topology"?topologyViews.get(scope):{},
         open:vertex=>{topologyGraph=instance;openTopologyNode(vertex);},
       });
-      instance.key=key;
-    }
+      instance.scope=scope;
+    }else instance.update(data);
     topologyGraphs.push(instance);topologyGraph ??= instance;
   }
   for(const graph of previous)if(!topologyGraphs.includes(graph))graph.dispose();
@@ -2950,7 +2968,7 @@ function patchMarkup(target,html) {
         if(current.nodeValue!==next.nodeValue)current.nodeValue=next.nodeValue;
       }else if(current.nodeType===Node.ELEMENT_NODE) {
         // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
-        if(current.hasAttribute("data-dashboard-graph") && next.hasAttribute("data-dashboard-graph")){current=following;continue;}
+        if(current.hasAttribute("data-dashboard-graph") && next.hasAttribute("data-dashboard-graph") || current.id==="topology" && next.id==="topology"){current=following;continue;}
         // 교시: "내가 마우스로 움직일 때마다 모든 것이 즉각 보여야 한다."
         const layout=current.hasAttribute("data-dashboard-layout") || current.hasAttribute("data-widget");
         for(const attribute of [...current.attributes])if(!next.hasAttribute(attribute.name) && !(layout && ["style","data-width","data-height"].includes(attribute.name)))current.removeAttribute(attribute.name);
@@ -3056,7 +3074,7 @@ function renderPage(initialLocal) {
   // Keep the scrolled action column in place as native routes refresh.
   const keepRouting=view==="routing" && main.querySelector(".routing-table");
   // 교시: "사용자가 수동으로 추가하거나 갱신하는 기능은 존재할 수 없다."
-  if(keepCatalog || keepInventory || keepDashboard || keepRouting)patchMarkup(main,markup);
+  if(keepCatalog || keepInventory || keepDashboard || keepRouting || view==="topology" && main.querySelector("#topology"))patchMarkup(main,markup);
   else main.innerHTML=markup;
   accountMarkup=accountHTML || "";
   fileMarkup=directoryHTML || "";fileMarkupLocation=directoryLocation;
@@ -3317,10 +3335,14 @@ async function action(name,id) {
   // 교시: "아예 계정에 직접 초대받는 구현도 추가하라." The local controller mints the
   // direct invitation of its account; its go link leaves on the clipboard.
   if(name==="account-invite") {
-    const link=await bridgeRead("/v1/account/invite");
-    const go=link?.go ?? link?.url ?? "";
-    await navigator.clipboard?.writeText(go).catch(()=>{});
-    return notice(`Invitation link copied: ${go}`);
+    const owner=bridgeSignedIn();
+    if(owner?.issuer!==presentation.productionIssuer)throw new Error("Sign in to the mobilex account to invite a device.");
+    const registered=await bridgeRead("/v1/account");
+    if(registered?.issuer!==owner.issuer || registered.sub!==owner.sub)throw new Error("The controller must be registered to this mobilex account.");
+    const link=await bridgeRead("/v1/account/invite","POST",{issuer:owner.issuer,sub:owner.sub});
+    const go=presentation.accountInvitation(link,owner);
+    await navigator.clipboard.writeText(go);
+    return notice("Invitation link copied.");
   }
   // 교시: "컨트롤러 없는 콘솔에 들어가봐라. 설치 명령어 복사하기 버튼이나 다른 운영체제 설치법 버튼 눌러봐라."
   if(name==="installation-platform" && ["windows","macos","linux"].includes(id)){installationPlatform=id;render();return;}

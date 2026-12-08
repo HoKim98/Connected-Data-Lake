@@ -1,3 +1,5 @@
+import {accountInvitation, productionIssuer} from "./presentation.js";
+
 // The page of the Data Pond console: the dashboard of every controller of the
 // account through the local controller, else the installation page of the
 // controller.
@@ -503,10 +505,17 @@ async function settings(controller) {
   // 교시: "아예 계정에 직접 초대받는 구현도 추가하라. 즉, 초대 링크를 받으면
   // 그 즉시 로컬 컨트롤러가 해당 계정에 등록되도록 한다."
   const invite = document.querySelector(".invite");
-  invite.hidden = !user;
+  invite.hidden = user?.issuer !== productionIssuer;
   invite.querySelector("button").onclick = async () => {
-    const link = await request(controller, "/v1/account/invite");
-    invite.querySelector("output").textContent = link?.go ?? link?.url ?? "";
+    const output = invite.querySelector("output");
+    output.textContent = "";
+    try {
+      if (user?.issuer !== productionIssuer) throw new Error("Sign in to the mobilex account to invite a device.");
+      const link = await request(controller, "/v1/account/invite", {issuer: user.issuer, sub: user.sub});
+      output.textContent = accountInvitation(link, user);
+    } catch (error) {
+      output.textContent = error.message;
+    }
   };
   providers(controller, await request(controller, "/v1/account/providers"));
 }

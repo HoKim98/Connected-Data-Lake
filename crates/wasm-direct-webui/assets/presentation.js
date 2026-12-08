@@ -1,4 +1,15 @@
 export const escape = value => String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]);
+export const productionIssuer = "https://auth.mobilex.kr/realms/mobilex";
+
+export function accountInvitation(link, owner) {
+  const url=link?.url;
+  const token=typeof url==="string" && url.match(/^http:\/\/127\.0\.0\.1:17832\/v1\/account\/invite\/([\w-]+)$/)?.[1];
+  if(!token || owner?.issuer!==productionIssuer || !owner.sub)throw new Error("A mobilex account invitation is required.");
+  const bytes=Uint8Array.from(atob(token.replace(/-/g,"+").replace(/_/g,"/")),character=>character.charCodeAt(0));
+  const invitation=JSON.parse(new TextDecoder().decode(bytes));
+  if(invitation.issuer!==owner.issuer || invitation.sub!==owner.sub)throw new Error("The invitation belongs to another account.");
+  return link.go || url;
+}
 export const icon = name => `<svg class="icon" aria-hidden="true"><use href="#cdl-icon-${escape(name)}"></use></svg>`;
 // 교시: "영어 사용을 원칙으로 한다."
 export const names = {node:"Node",network:"Network",kubernetes:"Cluster","storage-class":"Storage class","persistent-volume":"Storage volume","persistent-volume-claim":"Storage claim","block-device":"Disk",cephfs:"CephFS","wasm-direct-fs":"wasm-direct-fs"};
@@ -90,7 +101,7 @@ export function stateOf(resource, connected = true) {
   if (conditions.some(condition => condition.type === "Ready" && condition.status === "False")) return "red";
   if (conditions.some(condition => /Pressure|Unavailable/.test(condition.type) && condition.status === "True")) return "amber";
   if (details.totalBytes > 0 && details.availableBytes / details.totalBytes < .1) return "amber";
-  if (conditions.some(condition => condition.type === "Ready" && condition.status === "Unknown")) return "amber";
+  if (details.observationStale || conditions.some(condition => condition.type === "Ready" && condition.status === "Unknown")) return "amber";
   return "green";
 }
 
@@ -323,6 +334,7 @@ export const vpnLinkLabels = {
   vpn_direct:"VPN 직통",
   via:"경유",
   down:"끊김",
+  unknown:"미확인",
 };
 
 const legacyVpnTransport = {udpDirect:"vpn_direct",disconnected:"down"};
@@ -354,7 +366,11 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
   const hosts=new Map(records.map(record=>[record.info.id,deviceHost(record,records)]));
   // 교시: "토폴로지에 PC 와 DESKTOP-G1FCDN8 가 따로 있는게 정상으로 보이냐?"
   const hostOf=id=>hosts.get(id)?.info.id || id;
-  const ownerOf=id=>id?`view:host:${hostOf(id)}`:root;
+  const ownerOf=id=>{
+    if(!id)return root;
+    const host=hosts.get(id),uuid=host && deviceNode(host)?.uuid;
+    return uuid?`view:host:uuid:${uuid.toLowerCase()}`:`view:host:${hostOf(id)}`;
+  };
   const aliases = new Map(), machines=new Map(), hostnames=new Map(), identities=new Map();
   const alias=(owner,id)=>aliases.get(owner)?.get(id);
   const link=(owner,id,target)=>{
@@ -384,10 +400,12 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
     const key=JSON.stringify([first,second]);
     if(!vpnPairs.has(key))vpnPairs.set(key,{from,to,reports:new Map()});
     const offline=controllers.get(resource.controller).color==="red" || controllers.get(peer.controller).color==="red";
+    const uncertain=resource.details.observationStale || controllers.get(resource.controller).color==="amber" || controllers.get(peer.controller).color==="amber";
     const transport=peer.path ?? peer.transport;
     vpnPairs.get(key).reports.set(resource.controller,offline?"down":
+      uncertain?"unknown":
       Object.hasOwn(legacyVpnTransport,transport)?legacyVpnTransport[transport]:
-      transport ?? (typeof peer.connected==="boolean"?peer.connected?"vpn_direct":"down":undefined));
+      transport ?? (typeof peer.connected==="boolean"?peer.connected?"vpn_direct":"down":"unknown"));
   }
   // Direct links require observations from both peers. Via already reports
   // an authenticated round trip through the selected hop.
@@ -395,8 +413,8 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
   for(const {from,to,reports} of vpnPairs.values()) {
     const transports=[...reports.values()];
     const [first,second]=transports;
-    if(!transports.some(state=>Object.hasOwn(vpnLinkLabels,state)))continue;
-    const state=transports.includes("via")?"via":first===second?first:"down";
+    const state=transports.includes("via")?"via":first===second && Object.hasOwn(vpnLinkLabels,first)?first:
+      transports.includes("down")?"down":transports.length<2 || transports.includes("unknown")?"unknown":"down";
     const key=JSON.stringify([from,to]);
     const previous=hostLinks.get(key);
     if(!previous || previous.state==="down")hostLinks.set(key,{from,to,state});
@@ -474,7 +492,7 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
   };
   for(const {graph,owner,controller} of graphs)for(const vertex of graph?.vertices || []) {
     const id=resolve(owner,vertex.id);
-    add({...vertex,id,controller,host:hostOf(controller),color:controllers.get(controller)?.color || "amber"});
+    add({...vertex,id,controller,host:ownerOf(controller),color:topologyVertexColor(vertex,controllers.get(controller)?.color)});
   }
   for(const {graph,owner} of graphs)for(const edge of graph?.edges || []) {
     const from=resolve(owner,edge.from),to=resolve(owner,edge.to);
@@ -489,7 +507,7 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
       if(!vertex.id.startsWith("view:host:")){vertex.color=color;vertex.name=resourceName(resource);}
       continue;
     }
-    add({id,kind:resource.kind,name:resourceName(resource),resource,controller:resource.controller,host:hostOf(resource.controller),color});
+    add({id,kind:resource.kind,name:resourceName(resource),resource,controller:resource.controller,host:ownerOf(resource.controller),color});
     connect(vertices.has(owner)?owner:root,id,"inventory","Resource surveyed by the device","dashed");
   }
   // A disconnected component still belongs to the controller that discovered
@@ -515,6 +533,12 @@ export function topology(records, resources, base, workspaceName = "Workspace", 
 
 // Keep the discovered edges and resource observations when only a
 // controller's connection signal or display name changes.
+function topologyVertexColor(vertex, connection = "amber") {
+  if(connection==="red" || vertex.present===false || vertex.linkUp===false ||
+    ["down","lowerlayerdown","notpresent","disconnected"].includes(String(vertex.oper_state || "").toLowerCase()))return "red";
+  return connection;
+}
+
 export function topologyState(graph, records) {
   const controllers=new Map(records.map(record=>[record.info.id,record]));
   let vertices;
@@ -522,9 +546,11 @@ export function topologyState(graph, records) {
     const vertex=graph.vertices[index];
     const host=vertex.id.startsWith("view:host:"),record=controllers.get(vertex.controller);
     const name=host&&record?record.label || vertex.resource?.name || deviceName(record):vertex.name;
-    const color=vertex.id==="view:workspace"?vertex.color:host?record?.color:
-      vertex.resource?stateOf(vertex.resource,controllers.get(vertex.resource.controller)?.color!=="red"):
-      vertex.controller?record?.color || "amber":vertex.color;
+    const connection=controllers.get(vertex.resource?.controller || vertex.controller)?.color;
+    const resourceColor=vertex.resource && stateOf(vertex.resource,connection!=="red");
+    const color=vertex.id==="view:workspace"?vertex.color:host?
+      (record?.color==="green" && resourceColor ? resourceColor : record?.color || "amber"):
+      resourceColor==="red"?resourceColor:topologyVertexColor(vertex,resourceColor==="amber" || connection==="amber"?"amber":connection);
     if(color===vertex.color && name===vertex.name)continue;
     vertices ??= graph.vertices.slice();
     vertices[index]=host?{...vertex,color,name}:{...vertex,color};

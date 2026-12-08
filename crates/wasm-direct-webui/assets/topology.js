@@ -14,7 +14,7 @@ const owner = node => node.host || node.controller;
 export function fold(data,expanded) {
   const groups=new Map(),aliases=new Map(),vertices=[];
   const hosts=data.vertices.filter(node=>node.id.startsWith("view:host:"));
-  const owners=new Map(hosts.map(node=>[node.controller,node]));
+  const owners=new Map(hosts.map(node=>[node.id,node]));
   const contained=new Map(hosts.map(node=>[node.id,[]]));
   if(hosts.length>8)for(const node of data.vertices) {
     const host=owners.get(owner(node));
@@ -39,7 +39,7 @@ export function fold(data,expanded) {
   for(const edge of data.edges) {
     const from=aliases.get(edge.from)||edge.from,to=aliases.get(edge.to)||edge.to;
     if(from===to)continue;
-    const key=JSON.stringify([from,to,edge.kind,edge.line,edge.label]);
+    const key=JSON.stringify([from,to,edge.kind,edge.from,edge.to]);
     if(!edges.has(key))edges.set(key,{...edge,from,to});
   }
   return {vertices,edges:[...edges.values()]};
@@ -51,10 +51,9 @@ export function arrange(data, compact = false, aspect = 2) {
   const root = data.vertices.find(node => node.kind === "workspace");
   const hosts = data.vertices.filter(node => node.id.startsWith("view:host:"));
   const groups = new Map(hosts.map(node => [node.id,{node,children:[]}])) ;
-  const owners = new Map(hosts.map(node => [node.controller,node.id]));
   for (const node of data.vertices) {
     if (node === root || groups.has(node.id)) continue;
-    const host = owners.get(owner(node)) || "view:shared";
+    const host = groups.has(owner(node)) ? owner(node) : "view:shared";
     if (!groups.has(host)) groups.set(host,{node:null,children:[]});
     groups.get(host).children.push(node);
   }
@@ -75,7 +74,7 @@ export function arrange(data, compact = false, aspect = 2) {
       if (group.node) positions.set(group.node.id,{x:center,y:top,width:compact?164:260,height:compact?44:68,rail:offset?12:undefined,count:group.node.inventoryCount ?? group.node.children?.length ?? group.children.reduce((sum,node)=>sum+(node.members?.length || 1),0)});
       group.children.sort((a,b)=>(names[a.kind] || a.kind).localeCompare(names[b.kind] || b.kind) || title(a).localeCompare(title(b)));
       if (!compact) group.children.forEach((node,n) => positions.set(node.id,{x:center+(n===group.children.length-1 && n%2===0?0:n%2?124:-124),y:top+100+Math.floor(n/2)*70,width:216,height:52}));
-      regions.push({x:x-12,y:top-48,width:groupWidth+24,height,node:group.node,children:group.children});
+      regions.push({key:group.node?.id || "view:shared",x:x-12,y:top-48,width:groupWidth+24,height,node:group.node,children:group.children});
     });
     top += height + (compact?12:54);
   }
@@ -110,6 +109,11 @@ export class Topology {
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
     this.layout=arrange(this.data,compact);
     this.nodes=new Map();this.edges=[];
+    this.layer=this.element("g",{class:"graph-layer"});
+    this.regionsLayer=this.element("g",{},this.layer);
+    this.edgesLayer=this.element("g",{},this.layer);
+    this.nodesLayer=this.element("g",{},this.layer);
+    this.regions=new Map();
     this.render();this.bind();
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각 반응하고, 모든 창이 즉시 띄워지고, 모든 기능이 바로 수행되고, 모든 권한을 가져야 한다고 했을텐데?"
     this.resize=new ResizeObserver(([entry])=>this.resizeView(entry.contentRect));this.resize.observe(svg);
@@ -117,27 +121,53 @@ export class Topology {
   element(name,attributes,parent=this.svg) {
     const element=document.createElementNS(namespace,name);
     for (const [key,value] of Object.entries(attributes)) element.setAttribute(key,String(value));
-    parent.append(element);return element;
+    parent?.append(element);return element;
+  }
+  update(data) {
+    if(data===this.source)return;
+    this.source=data;
+    this.data=this.compact?data:fold(data,this.state.expanded);
+    this.layout=arrange(this.data,this.compact,this.aspect);
+    this.render();this.resizeView();
   }
   render() {
     const {positions,regions}=this.layout;
-    this.layer=this.element("g",{class:"graph-layer"});
+    const oldRegions=this.regions,oldEdges=new Map(this.edges.map(item=>[item.key,item.path])),oldNodes=this.nodes;
+    this.regions=new Map();this.edges=[];this.nodes=new Map();
     if (!this.compact) for (const region of regions) {
-      this.element("rect",{class:"graph-region",x:region.x,y:region.y,width:region.width,height:region.height,rx:24},this.layer);
+      const rect=oldRegions.get(region.key) || this.element("rect",{class:"graph-region",rx:24},this.regionsLayer);
+      for(const attribute of ["x","y","width","height"])rect.setAttribute(attribute,region[attribute]);
+      this.regions.set(region.key,rect);
     }
+    const edgeCounts=new Map();
     for (const edge of this.data.edges) {
       const from=positions.get(edge.from),to=positions.get(edge.to);
       if (!from || !to) continue;
-      const path=this.element("path",{d:route(from,to),class:`graph-link${edge.kind==="vpn"?` vpn ${edge.line}`:edge.line==="solid"?"":" management"}`,"data-from":edge.from,"data-to":edge.to},this.layer);
-      this.element("title",{},path).textContent=edge.label;
-      this.edges.push({edge,path});
+      const pair=JSON.stringify([edge.from,edge.to,edge.kind]),index=edgeCounts.get(pair) || 0;
+      edgeCounts.set(pair,index+1);
+      const key=`${pair}:${index}`;
+      const path=oldEdges.get(key) || this.element("path",{"data-from":edge.from,"data-to":edge.to},this.edgesLayer);
+      path.setAttribute("d",route(from,to));
+      path.setAttribute("class",`graph-link${edge.kind==="vpn"?` vpn ${edge.line}`:edge.line==="solid"?"":" management"}`);
+      const tooltip=path.firstElementChild || this.element("title",{},path);
+      tooltip.textContent=edge.label;
+      this.edges.push({key,edge,path});oldEdges.delete(key);
     }
     // 교시: "영어 사용을 원칙으로 한다."
     const nodeCount=this.data.vertices.filter(vertex=>vertex.id.startsWith("view:host:")).length;
     for (const vertex of this.data.vertices) {
       const p=positions.get(vertex.id);if(!p)continue;
       const major=vertex.kind==="machine" || vertex.kind==="workspace",color=vertex.color || "amber";
-      const node=this.element("g",{class:`graph-node ${major?"major ":""}${color}`,transform:`translate(${p.x} ${p.y})`,tabindex:0,role:"button","aria-label":`${title(vertex)}, ${stateName(color)}`,"data-node":vertex.id},this.layer);
+      const node=oldNodes.get(vertex.id) || this.element("g",{tabindex:0,role:"button","data-node":vertex.id},this.nodesLayer);
+      node.setAttribute("class",`graph-node ${major?"major ":""}${color}`);
+      node.setAttribute("transform",`translate(${p.x} ${p.y})`);
+      node.setAttribute("aria-label",`${title(vertex)}, ${stateName(color)}`);
+      node.vertex=vertex;
+      this.nodes.set(vertex.id,node);
+      const contentKey=JSON.stringify([p.width,p.height,p.count,major,color,symbol(vertex),title(vertex),vertex.kind,vertex.platform,vertex.members?.length,nodeCount]);
+      if(node.contentKey===contentKey)continue;
+      node.contentKey=contentKey;
+      node.replaceChildren();
       this.element("rect",{class:"graph-node-body",x:-p.width/2,y:-p.height/2,width:p.width,height:p.height,rx:major?12:9},node);
       if(!this.compact)this.element("rect",{class:"graph-node-symbol",x:-p.width/2+12,y:-16,width:32,height:32,rx:8},node);
       const glyph=this.element("svg",{x:-p.width/2+(this.compact?8:19),y:this.compact?-6:-9,width:this.compact?12:18,height:this.compact?12:18,class:"icon","aria-hidden":true},node);
@@ -151,14 +181,10 @@ export class Topology {
       const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${nodeCount} node${nodeCount===1?"":"s"}`:vertex.kind==="machine"?`${platformName(vertex.platform)}, ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
       this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
       this.element("title",{},node).textContent=`${content}, ${caption}, ${stateName(color)}`;
-      const select=()=>{this.highlight(vertex.id);this.open(vertex);};
-      node.addEventListener("click",select);
-      node.addEventListener("keydown",event=>{
-        if(["Enter"," "].includes(event.key)){event.preventDefault();select();}
-        if(event.key==="Escape")this.highlight();
-      });
-      this.nodes.set(vertex.id,node);
     }
+    for(const [key,rect] of oldRegions)if(!this.regions.has(key))rect.remove();
+    for(const path of oldEdges.values())path.remove();
+    for(const [key,node] of oldNodes)if(!this.nodes.has(key))node.remove();
     const search=this.svg.closest(".topology-panel")?.querySelector("[data-graph-search]");
     if(search)search.value=this.state.query || "";
     this.search(this.state.query || "",false);
@@ -181,7 +207,7 @@ export class Topology {
     const layout=arrange(this.data,this.compact,this.aspect);
     if(layout.width!==this.layout.width || layout.height!==this.layout.height) {
       this.layout=layout;
-      this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();
+      this.render();
     }
     const points=ids?.map(id=>this.layout.positions.get(id)).filter(Boolean) || [...this.layout.positions.values()];
     if(!points.length)return;
@@ -215,7 +241,7 @@ export class Topology {
     const vertex=this.data.vertices.find(node=>node.id===id),host=vertex && owner(vertex);
     this.state.expanded.add(id);this.state.touched=false;
     this.data=fold(this.source,this.state.expanded);this.layout=arrange(this.data,this.compact,this.aspect);
-    this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();this.resizeView();
+    this.render();this.resizeView();
     const ids=vertex?.members?vertex.members.map(node=>node.id):this.data.vertices.filter(node=>node.id===id || host&&owner(node)===host).map(node=>node.id);
     if(ids.length) {
       this.fit(ids);
@@ -230,10 +256,22 @@ export class Topology {
   collapse() {
     this.state.expanded.clear();this.state.touched=false;
     this.data=fold(this.source,this.state.expanded);this.layout=arrange(this.data,this.compact,this.aspect);
-    this.svg.replaceChildren();this.nodes.clear();this.edges=[];this.render();this.resizeView();this.highlight();
+    this.render();this.resizeView();this.highlight();
   }
   bind() {
     const options={signal:this.abort.signal};
+    const select=event=>{
+      const node=event.target.closest("[data-node]");
+      if(!node?.vertex)return;
+      if(event.type==="keydown") {
+        if(event.key==="Escape"){this.highlight();return;}
+        if(!["Enter"," "].includes(event.key))return;
+        event.preventDefault();
+      }
+      this.highlight(node.vertex.id);this.open(node.vertex);
+    };
+    this.svg.addEventListener("click",select,options);
+    this.svg.addEventListener("keydown",select,options);
     if(this.compact)return;
     this.svg.addEventListener("wheel",event=>{event.preventDefault();const r=this.svg.getBoundingClientRect();this.zoom(Math.exp(-event.deltaY*.0015),{x:event.clientX-r.left,y:event.clientY-r.top});},{...options,passive:false});
     this.svg.addEventListener("pointerdown",event=>{
