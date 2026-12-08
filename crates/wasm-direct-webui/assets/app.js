@@ -1724,7 +1724,7 @@ async function detect(credentials) {
       }finally {attempt.remote.abort();}
     }
   })();
-  Promise.allSettled([localDiscovery,relayDiscovery]).then(([probe,remote])=>{
+  Promise.allSettled([localDiscovery,relayDiscovery]).then(async ([probe,remote])=>{
     if(attempt.found)return;
     if(remote.status==="rejected"){failed(remote.reason);return;}
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게 하는 것을 포함한다."
