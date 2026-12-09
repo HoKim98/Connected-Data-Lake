@@ -8,6 +8,7 @@ use alloc::{
     boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
 };
 use core::{
+    cell::Cell,
     mem,
     net::{SocketAddr, SocketAddrV4},
     pin::{Pin, pin},
@@ -40,8 +41,8 @@ use crate::{account::Account, identity::Identity};
 use self::consts::{
     ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
     ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, LOOPBACK_WAIT,
-    LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SPACE,
-    SUBJECT, VERIFIED,
+    LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
+    SPACE, SUBJECT, VERIFIED,
 };
 
 /// The requests a session of the relay carries to the local HTTP owner.
@@ -677,12 +678,23 @@ impl Relay {
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
         let tx = queue.tx.detach();
+        let heard = Cell::new(true);
         let receiving = async {
-            let received = Self::receive(&mut receiver, tx).await;
+            let received = Self::receive(&mut receiver, tx, &heard).await;
             tx.send(Message::End(received)).await
         };
         let owning =
             Self::own(&queue.rx, sender, tx, local, kind, stopped, log);
+        // A session that hears nothing of the relay for `SILENCE` ends the
+        // way the end of its receiving half ends it, so the registration
+        // opens again in place of a session the relay no longer carries.
+        let owning = async {
+            let watching = Self::watch(&heard, tx, SILENCE);
+            match select(pin!(owning), pin!(watching)).await {
+                Either::Left((owned, _)) => owned,
+                Either::Right((_, owning)) => owning.await,
+            }
+        };
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -709,18 +721,42 @@ impl Relay {
 
     /// Hands each packet and the payload of each ping of the receiving half
     /// to the owner through `tx`, until the relay sends its closing frame.
+    /// Each of them, the heartbeat of the relay among the packets, sets
+    /// `heard`.
     async fn receive(
         receiver: &mut Receiver,
         tx: TypedTx<Message, RawFd>,
+        heard: &Cell<bool>,
     ) -> Result<()> {
         loop {
-            let ping = async |bytes| tx.send(Message::Ping(bytes)).await;
+            let ping = async |bytes| {
+                heard.set(true);
+                tx.send(Message::Ping(bytes)).await
+            };
             let Some(packet) =
                 receiver.recv_limit(HEADER + CHUNK, ping).await?
             else {
                 return Ok(());
             };
+            heard.set(true);
             tx.send(Message::Packet(packet)).await?;
+        }
+    }
+
+    /// Clears `heard` every `every` and, once a wait of `every` passed with
+    /// `heard` left clear, hands the end of the receiving half with
+    /// `TimedOut` to the owner through `tx`, which ends the session.
+    async fn watch(
+        heard: &Cell<bool>,
+        tx: TypedTx<Message, RawFd>,
+        every: Duration,
+    ) -> Result<()> {
+        loop {
+            time::sleep(every).await?;
+            if !heard.replace(false) {
+                let silent = Err(ErrorKind::TimedOut.into());
+                return tx.send(Message::End(silent)).await;
+            }
         }
     }
 
@@ -1143,13 +1179,20 @@ mod cases {
         cell::Cell,
         future::{poll_fn, ready},
         net::{SocketAddr, SocketAddrV4},
+        pin::pin,
         task::Poll,
+        time::Duration,
     };
 
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, error::ErrorKind,
-        fd::AsRawFd, futures::future::join, serde::BytesSerialize,
+        RuntimeBuilder, builtins,
+        builtins::pipe,
+        default::TryDefault,
+        error::ErrorKind,
+        fd::AsRawFd,
+        futures::future::{Either, join, select},
+        serde::BytesSerialize,
     };
     use wasm_direct_dns::resolver::Resolver;
     use wasm_direct_http::{
@@ -1161,8 +1204,8 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Kind, Relay, bearer,
-        consts::{PORT, RELAY},
+        Kind, Message, Relay, bearer,
+        consts::{PORT, QUEUE, RELAY},
         gated,
     };
 
@@ -1202,6 +1245,41 @@ mod cases {
             .unwrap();
             assert_eq!(attempts.get(), 2);
             assert_eq!(delays.get(), 1);
+        });
+    }
+
+    /// A session that hears the relay within each wait stays, and the first
+    /// wait that passes without a word of the relay ends it with
+    /// `TimedOut`, the end of a session the relay lists but no longer
+    /// carries (DataPond-ARM 624).
+    #[test]
+    fn a_silent_session_ends_to_register_again() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let every = Duration::from_millis(40);
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let heard = Cell::new(true);
+            let talking = async {
+                for _ in 0..6 {
+                    builtins::time::sleep(every / 4).await.unwrap();
+                    heard.set(true);
+                }
+            };
+            let watching = Relay::watch(&heard, queue.tx.detach(), every);
+            match select(pin!(watching), pin!(talking)).await {
+                Either::Left(_) => panic!("a session that hears ended"),
+                Either::Right(((), watching)) => watching.await.unwrap(),
+            }
+            let Message::End(Err(silent)) = queue.rx.next().await.unwrap()
+            else {
+                panic!("a silent session stayed");
+            };
+            assert_eq!(*silent.kind(), ErrorKind::TimedOut);
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
         });
     }
 

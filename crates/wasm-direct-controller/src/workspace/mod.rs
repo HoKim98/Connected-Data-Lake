@@ -48,7 +48,7 @@ use crate::{
     http::Http,
     identity::Identity,
     relay::Relay,
-    settings::{Dashboards, Settings},
+    settings::{Dashboards, Member, Roster, Settings},
     telemetry::{InventoryCache, Telemetry},
 };
 
@@ -690,23 +690,25 @@ impl Workspace {
         // the relay lists its peers. The full document moves the generation
         // so a page watching the local snapshot receives the peers.
         let mut local_only = account.is_some();
-        if account.is_some() {
+        // The keys of the roster the settings file holds for the account.
+        let mut rostered = Vec::new();
+        if let Some(user) = &account {
             let info = identity.info().clone();
-            last = Some(Arc::new(Document {
-                controllers: BTreeMap::from([(
-                    key.clone(),
-                    Controller {
-                        info,
-                        last_seen: generation,
-                        snapshot: SnapshotRef {
-                            revision: u64::MIN,
-                            captured_at: generation,
-                        },
-                        stopped: false,
-                        telemetry: None,
+            let mut controllers = self.roster(user, key, &mut rostered).await;
+            controllers.insert(
+                key.clone(),
+                Controller {
+                    info,
+                    last_seen: generation,
+                    snapshot: SnapshotRef {
+                        revision: u64::MIN,
+                        captured_at: generation,
                     },
-                )]),
-            }));
+                    stopped: false,
+                    telemetry: None,
+                },
+            );
+            last = Some(Arc::new(Document { controllers }));
             let mut document = pin!(Self::document(&trust, &relay, &kept, account.as_ref(), &self.log));
             let document = loop {
                 match select(document.as_mut(), next.as_mut()).await {
@@ -764,6 +766,9 @@ impl Workspace {
                         generation,
                     };
                     answer.send(Ok(view)).await?;
+                }
+                if let Some(user) = &account {
+                    self.keep_roster(user, &document, key, &mut rostered).await;
                 }
                 last = Some(document);
             }
@@ -1003,6 +1008,9 @@ impl Workspace {
                             answer.send(Ok(view)).await?;
                         }
                     }
+                    if let Some(user) = &account {
+                        self.keep_roster(user, &document, key, &mut rostered).await;
+                    }
                     last = Some(document);
                 }
             }
@@ -1024,6 +1032,89 @@ impl Workspace {
                         let _ = log.send(line).await;
                     }
                 }));
+            }
+        }
+    }
+
+    // 교시: "토폴로지는 무슨 새로고침할 때마다 결과가 다르네?"
+    /// The rows of the other controllers the settings file keeps as the
+    /// roster of `user`, each stopped, and their account and keys in
+    /// `rostered`; a roster of another account, or a settings file that
+    /// fails its read, answers no row.
+    async fn roster(
+        &self,
+        user: &User,
+        own: &str,
+        rostered: &mut Vec<String>,
+    ) -> BTreeMap<String, Controller> {
+        let mut rows = BTreeMap::new();
+        let owner = format!("{}#{}", user.issuer, user.sub);
+        let Ok(settings) = Settings::load(&self.settings).await else {
+            return rows;
+        };
+        let Some(roster) = settings.roster.filter(|roster| roster.owner == owner)
+        else {
+            return rows;
+        };
+        for Member { info, last_seen } in roster.members {
+            if info.id == own {
+                continue;
+            }
+            let snapshot = SnapshotRef {
+                revision: u64::MIN,
+                captured_at: last_seen,
+            };
+            let row = Controller {
+                info,
+                last_seen,
+                snapshot,
+                stopped: true,
+                telemetry: None,
+            };
+            rows.insert(row.info.id.clone(), row);
+        }
+        rostered.clear();
+        rostered.push(owner);
+        rostered.extend(rows.keys().cloned());
+        rows
+    }
+
+    /// Keeps the other controllers of `document` as the roster of `user` in
+    /// the settings file once their keys differ from `rostered`, the account
+    /// and the keys the file holds, so a restart finds each of them; a save
+    /// that fails leaves its line in the log and the next document tries
+    /// again.
+    async fn keep_roster(
+        &self,
+        user: &User,
+        document: &Document,
+        own: &str,
+        rostered: &mut Vec<String>,
+    ) {
+        let owner = format!("{}#{}", user.issuer, user.sub);
+        let others = document.controllers.iter().filter(|(id, _)| *id != own);
+        let keys = others.clone().map(|(id, _)| id);
+        if rostered.first() == Some(&owner) && rostered[1..].iter().eq(keys) {
+            return;
+        }
+        let members = others
+            .map(|(_, row)| Member {
+                info: row.info.clone(),
+                last_seen: row.last_seen,
+            })
+            .collect::<Vec<_>>();
+        let keys = members.iter().map(|member| member.info.id.clone());
+        let next = [owner.clone()].into_iter().chain(keys).collect::<Vec<_>>();
+        let saved = async {
+            let mut settings = Settings::load(&self.settings).await?;
+            settings.roster = Some(Roster { owner, members });
+            settings.save(&self.settings).await
+        };
+        match saved.await {
+            Ok(()) => *rostered = next,
+            Err(error) => {
+                let line = format!("failed to keep the workspace roster: {error}");
+                let _ = self.log.send(line).await;
             }
         }
     }
@@ -1356,6 +1447,7 @@ impl Workspace {
 mod cases {
     use alloc::{
         collections::BTreeMap, format, rc::Rc, string::String, sync::Arc,
+        vec::Vec,
     };
     use core::{
         cell::{Cell, RefCell},
@@ -1366,7 +1458,8 @@ mod cases {
     use wasm_direct_core::{
         RuntimeBuilder, builtins, clap::Command, default::TryDefault,
         error::ErrorKind, fd::AsRawFd, future::spawn_local,
-        futures::future::join, path::PathBuf, serde::BytesSerialize,
+        futures::future::join, path::PathBuf,
+        serde::{BytesDeserialize, BytesSerialize},
     };
     use wasm_direct_http::{
         HttpHandle, HttpMethod, HttpRoutePattern, HttpServer, StaticHttpRouter,
@@ -1451,6 +1544,74 @@ mod cases {
         let mut returned = before;
         Workspace::keep_offline(&mut returned, Some(&absent), "own");
         assert!(!returned.controllers["peer"].stopped);
+    }
+
+    /// A member the owner saw stays in the settings file as the roster of
+    /// the account, so the owner that starts next while the member is off
+    /// finds it stopped (624: DataPond-ARM left the topology after every
+    /// controller of the account restarted while it was off); the roster
+    /// of another account finds no member, and a document of the same keys
+    /// leaves the file as it stands.
+    #[test]
+    fn a_member_stays_across_a_restart() {
+        use super::{Controller, ControllerInfo, Document, SnapshotRef};
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let command = Workspace::switch(Command::new(ID));
+            let switches = command.get_matches_from([ID, "--workspace"]);
+            let log = builtins::pipe::pipe2::<String>(ANSWER).await.unwrap();
+            let path = PathBuf::try_from(String::from(".roster-case.json"));
+            let path = path.unwrap();
+            let workspace =
+                Workspace::open(&switches, None, log.tx.detach(), path.clone());
+            let workspace = workspace.await.unwrap().unwrap();
+            let row = |id: &str, last_seen| Controller {
+                info: ControllerInfo {
+                    id: String::from(id),
+                    machine: String::from(id),
+                    name: String::from(id),
+                    platform: Platform::WINDOWS,
+                    arch: Arch::AARCH64,
+                },
+                last_seen,
+                snapshot: SnapshotRef { revision: 3, captured_at: last_seen },
+                stopped: false,
+                telemetry: None,
+            };
+            let claims = br#"{"iss":"issuer","name":"Ho Kim","sub":"a"}"#;
+            let user: User = claims.parse_json_bytes().await.unwrap();
+            let document = Document {
+                controllers: BTreeMap::from([
+                    (String::from("own"), row("own", 200)),
+                    (String::from("arm"), row("arm", 100)),
+                ]),
+            };
+            let mut rostered = Vec::new();
+            workspace.keep_roster(&user, &document, "own", &mut rostered).await;
+            assert_eq!(rostered, ["issuer#a", "arm"]);
+            let saved = wasm_direct_core::fs::read(&path).await.unwrap();
+            workspace.keep_roster(&user, &document, "own", &mut rostered).await;
+            let again = wasm_direct_core::fs::read(&path).await.unwrap();
+            assert_eq!(again, saved);
+
+            let mut started = Vec::new();
+            let rows = workspace.roster(&user, "own", &mut started).await;
+            assert_eq!(started, rostered);
+            let arm = &rows["arm"];
+            assert!(arm.stopped);
+            assert_eq!(arm.last_seen, 100);
+            assert_eq!(arm.info.name, "arm");
+            assert!(!rows.contains_key("own"));
+
+            let other = br#"{"iss":"issuer","name":"Other","sub":"b"}"#;
+            let other: User = other.parse_json_bytes().await.unwrap();
+            let mut none = Vec::new();
+            assert!(workspace.roster(&other, "own", &mut none).await.is_empty());
+            assert!(none.is_empty());
+            builtins::fs::unlink(&path).await.unwrap();
+        });
     }
 
     /// A page asked before the first document takes `200` and the local

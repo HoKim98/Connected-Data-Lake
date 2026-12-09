@@ -124,6 +124,13 @@ pub(super) mod directory {
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
 pub(super) const RETRY: Duration = Duration::from_secs(20);
 
+/// The wait in which a session hears nothing of the relay before it ends as
+/// dead and registers again: three heartbeat periods of the relay
+/// (`HEARTBEAT_SECONDS`, 20 s), so a session the relay lost or answers no
+/// more (DataPond-ARM 624: registered at the relay, every request timed out
+/// while its controller answered locally) opens again within two such waits.
+pub(super) const SILENCE: Duration = Duration::from_secs(60);
+
 /// The mark between the method and the target of a request line (RFC 9112
 /// clause 3).
 pub(super) const SPACE: u8 = b' ';

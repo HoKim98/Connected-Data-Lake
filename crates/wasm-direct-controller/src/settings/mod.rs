@@ -6,7 +6,9 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
-use wasm_direct_console::{provider::Provider, user::User};
+use wasm_direct_console::{
+    controller_info::ControllerInfo, provider::Provider, user::User,
+};
 use wasm_direct_core::{
     error::bail,
     fs::{File, FileOptions},
@@ -25,7 +27,7 @@ use self::consts::{LIMIT, LOG_FILES};
 /// The settings of the controller in the camel case JSON form of its single
 /// settings file of at most 4 KiB; a value the file leaves out takes its
 /// default.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     // 교시: "사용자가 콘솔에 로그인하면, 컨트롤러는 해당 계정에 등록된다. 이
@@ -74,12 +76,41 @@ pub struct Settings {
     /// leaves them out until the first registration.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<Provider>,
+    // 교시: "토폴로지는 무슨 새로고침할 때마다 결과가 다르네?"
+    /// The other controllers of the account the workspace owner saw, so a
+    /// controller of the account that is off when this one starts stands in
+    /// the workspace as stopped in place of leaving it (624: DataPond-ARM
+    /// left the topology after every controller of the account restarted
+    /// while it was off); the file leaves it out until the first document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster: Option<Roster>,
     // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수 있어야 하고"
     /// The options of the network of the account the operator chose on the
     /// console; the file leaves them out until the first choice, and the
     /// VPN owner takes its defaults until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vpn: Option<VpnOptions>,
+}
+
+/// The other controllers of an account the workspace owner saw.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Roster {
+    /// The account: its issuer and its subject, `issuer#subject`.
+    pub owner: String,
+    /// Each other controller: its identity and the millisecond it last
+    /// reported.
+    pub members: Vec<Member>,
+}
+
+/// A controller of the roster.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    /// The identity of the controller and of its machine.
+    pub info: ControllerInfo,
+    /// The millisecond the controller last reported.
+    pub last_seen: i64,
 }
 
 // 교시: "대시보드어디갔냐고"
@@ -148,6 +179,7 @@ impl Default for Settings {
             log_files: LOG_FILES,
             mint: None,
             providers: Vec::new(),
+            roster: None,
             vpn: None,
         }
     }
@@ -174,9 +206,29 @@ impl Settings {
     // 없다."
     /// Writes the settings into the settings file `path` in JSON through one
     /// eDMA open that empties the file and one eDMA write; settings beyond
-    /// 4 KiB leave the file as it stands and answer `FileTooLarge`.
+    /// 4 KiB leave the file as it stands and answer `FileTooLarge`; the
+    /// roster yields first, its member seen longest ago leaving first, so
+    /// the roster never holds back the save of another setting.
     pub async fn save(&self, path: &Path) -> Result<()> {
-        let bytes = self.to_json_bytes().await?;
+        let mut bytes = self.to_json_bytes().await?;
+        if bytes.len() > LIMIT && self.roster.is_some() {
+            let mut trimmed = self.clone();
+            while bytes.len() > LIMIT
+                && let Some(roster) = &mut trimmed.roster
+            {
+                let oldest = roster
+                    .members
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, member)| member.last_seen)
+                    .map(|(at, _)| at);
+                match oldest {
+                    Some(at) => drop(roster.members.remove(at)),
+                    None => trimmed.roster = None,
+                }
+                bytes = trimmed.to_json_bytes().await?;
+            }
+        }
         if bytes.len() > LIMIT {
             bail!(FileTooLarge, "settings of {} bytes", bytes.len());
         }
@@ -215,8 +267,10 @@ mod cases {
         serde::BytesDeserialize,
     };
 
+    use alloc::{format, string::String, vec::Vec};
+
     use super::{
-        Settings,
+        Member, Roster, Settings,
         consts::{LIMIT, LOG_FILES},
     };
 
@@ -309,6 +363,42 @@ mod cases {
             over.account = None;
             let fault = over.save(&absent).await.unwrap_err();
             assert_eq!(*fault.kind(), ErrorKind::NotFound);
+            builtins::fs::unlink(&path).await.unwrap();
+        })
+    }
+
+    /// The roster saves and loads back beside the other settings, and a
+    /// roster past 4 KiB leaves its members seen longest ago, so the save of
+    /// the settings stands within 4 KiB with the newest members.
+    #[test]
+    fn roster_yields_to_the_limit() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        let path = PathBuf::try_from(".roster-settings.json").unwrap();
+        runtime.block_on(async {
+            let mut settings = Settings::load(&path).await.unwrap();
+            let mut members = Vec::new();
+            for at in 0..40_i64 {
+                let info = format!(
+                    r#"{{"arch":"aarch64","id":"{at:036}","machine":"{at:036}","name":"DataPond-ARM-{at}","platform":"windows"}}"#
+                );
+                let info = info.as_bytes().parse_json_bytes().await.unwrap();
+                members.push(Member { info, last_seen: at });
+            }
+            let owner = String::from("issuer#subject");
+            settings.roster = Some(Roster { owner, members });
+            settings.save(&path).await.unwrap();
+            let bytes = fs::read(&path).await.unwrap();
+            assert!(bytes.len() <= LIMIT);
+            let loaded = Settings::load(&path).await.unwrap();
+            let roster = loaded.roster.unwrap();
+            assert!(!roster.members.is_empty());
+            assert!(roster.members.len() < 40);
+            let kept = 40 - roster.members.len();
+            let kept = i64::try_from(kept).unwrap();
+            assert!(roster.members.iter().all(|member| member.last_seen >= kept));
+            assert!(roster.members.iter().any(|member| member.last_seen == 39));
+            assert_eq!(roster.members[0].info.name, format!("DataPond-ARM-{kept}"));
             builtins::fs::unlink(&path).await.unwrap();
         })
     }
