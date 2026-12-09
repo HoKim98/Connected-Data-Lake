@@ -83,6 +83,17 @@ use wasm_direct_tls::trust::Trust;
 /// so the owner that holds the stop of a handover stands named.
 const SLOW: Duration = Duration::from_secs(5);
 
+// 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
+// 하는 것을 포함한다."
+/// The time past `SLOW` after which the end of the controller goes on
+/// without an owner that still stands past its stop, outside Windows: the
+/// relay owner of data-pond-ubuntu stood past the stop of a handover for
+/// good (2026-12-09 14:01 KST), so the owners after it, the VPN owner among
+/// them, never ended, and that controller held the endpoint of the network
+/// of the account and its interface beside its successor.
+#[cfg(not(windows))]
+const PAST: Duration = Duration::from_secs(15);
+
 
 // 교시: "각 서브시스템은 반드시 cfg feature 로 gated 되어야 한다. 즉, 아무런
 // 서브시스템 feature 도 활성화하지 않으면, 컨트롤러는 아무것도 하지 않고 무한히
@@ -1088,7 +1099,25 @@ where
         Either::Right(_) => {
             let line = format!("the {name} owner stands past its stop");
             let _ = log.send(line).await;
-            owned.await
+            cfg_select! {
+                windows => owned.await,
+                _ => {
+                    // The task of the owner runs on detached and ends with
+                    // the process, so the owners after it end in turn.
+                    let past = pin!(time::sleep(PAST));
+                    match select(owned, past).await {
+                        Either::Left((ended, _)) => ended,
+                        Either::Right((slept, _)) => {
+                            let line = format!(
+                                "the end of the controller goes on past the \
+                                 {name} owner"
+                            );
+                            let _ = log.send(line).await;
+                            slept
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1133,4 +1162,41 @@ pub async fn engine() -> Result<()> {
         unsafe { crate::os::windows::ExitProcess(0) }
     }
     ended
+}
+
+#[cfg(all(test, not(windows)))]
+mod cases {
+    use alloc::string::String;
+    use core::future::{pending, ready};
+
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins::pipe, default::TryDefault, result::Result,
+    };
+
+    use super::end;
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// An owner that stands past its stop for good leaves the end of the
+    /// controller going on after `SLOW` and `PAST`, with one line for each,
+    /// so the VPN owner after it ends and frees its endpoint.
+    #[test]
+    fn an_owner_past_its_stop_leaves_the_end_going_on() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let log = pipe::pipe2::<String>(4).await.unwrap();
+            let owner = Some((ready(Ok(())), pending::<Result<()>>()));
+            end(owner, "relay", &log.tx).await.unwrap();
+            let first = log.rx.next().await.unwrap();
+            assert_eq!(first, "the relay owner stands past its stop");
+            let second = log.rx.next().await.unwrap();
+            assert_eq!(
+                second,
+                "the end of the controller goes on past the relay owner"
+            );
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
+        })
+    }
 }
