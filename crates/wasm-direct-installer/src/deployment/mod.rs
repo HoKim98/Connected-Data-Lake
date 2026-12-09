@@ -353,6 +353,14 @@ impl Deployment {
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
         let row = Self::row(FORMAT).await?;
+        // The row of a release rolled back names an older version than the
+        // one deployed (windows-arm64 at 2026-12-09T17:41:59Z: 626 over 628
+        // ended in 0x80073D06 and left the machine without a controller),
+        // so the update deploys from any version as the install does.
+        let options: &AddPackageOptions = unsafe { table(self.options) };
+        answer(unsafe {
+            (options.set_force_update_from_any_version)(self.options, true)
+        })?;
         let added = match Self::download(&row, &path).await {
             Ok(()) => self.deploy(&path, &row.sha256, user).await,
             Err(error) => Err(error),

@@ -1877,8 +1877,16 @@ mod cases {
     use super::consts::FIELDS;
     use super::{
         Row, Update,
-        consts::{ARCH, HOST, KIND, PLATFORM, RUNNING},
+        consts::{ARCH, HOST, KIND, PLATFORM, RELEASE, RUNNING},
     };
+
+    /// The body of a release holds the bundle of macOS of release 628,
+    /// 160,150,884 bytes, which the cap of 64 MiB turned into invalid data
+    /// at each period of Datas-iMac.
+    #[test]
+    fn release_body_holds_the_bundle_of_macos() {
+        const { assert!(RELEASE >= 160_150_884) };
+    }
 
     /// The paths of the controller of the cases.
     fn args() -> Args {

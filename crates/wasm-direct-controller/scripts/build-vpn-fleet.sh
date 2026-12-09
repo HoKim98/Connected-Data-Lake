@@ -11,18 +11,22 @@ case "$scope" in fleet|measure) ;; *) exit 2 ;; esac
 host=datax-u2-1-b
 [[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
 controller=crates/wasm-direct-controller
+# The Windows installers deploy the package of each update, so their source
+# comes from the revision as the controller does (0753f53d4 and 629 reached
+# no published installer while the seed held their source).
+installer=crates/wasm-direct-installer
 darwin_fuse=crates/wasm-direct-fs-driver/src/fuse/darwin.rs
 git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
 # The macOS mount worker and its FUSE readiness API must come from one revision.
-git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs |
+git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$installer/src" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs |
   ssh -o BatchMode=yes "$host" "set -eu
     work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/vpn-fleet.XXXXXX)
     printf '%s\\n' \"\$work\"
     cp -a --reflink=auto '$seed/source' \"\$work/source\"
     mkdir \"\$work/logs\" \"\$work/binaries\"
-    find \"\$work/source/$controller/src\" -depth -delete
+    find \"\$work/source/$controller/src\" \"\$work/source/$installer/src\" -depth -delete
     tar -xf - -C \"\$work\"
-    find \"\$work/source/$controller/src\" -type f -exec touch -- {} +
+    find \"\$work/source/$controller/src\" \"\$work/source/$installer/src\" -type f -exec touch -- {} +
     touch -- \"\$work/source/$controller/Cargo.toml\" \"\$work/source/$darwin_fuse\"
     if test '$scope' = measure; then
       sed -e 's/for arch in x86_64 aarch64/for arch in x86_64/' \

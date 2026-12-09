@@ -478,7 +478,11 @@ impl Relay {
         kind: Kind<'_>,
         work: Pin<&mut impl Future<Output = ()>>,
     ) -> Result<()> {
-        let registered = pin!(Self::local_io(registered, RETRY));
+        // A registration takes `SILENCE` at most, the bound of a silent
+        // session, not `RETRY`: the handshake of DataPond-ARM under TCG
+        // passed 20 s, so its console session ended as timed out every 40 s
+        // from 624 on and the console found the machine on and off.
+        let registered = pin!(Self::local_io(registered, SILENCE));
         let (wss, work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
             Either::Right((wss, work)) => (wss?, work),
@@ -748,12 +752,21 @@ impl Relay {
     }
 
     /// Clears `heard` every `every` and answers `TimedOut` once a wait of
-    /// `every` passed with `heard` left clear; it answers through no pipe,
-    /// so an owner that stopped taking its queue cannot hold it.
+    /// `every` passed with `heard` left clear and a third of `every`, one
+    /// heartbeat of the relay, passed after it with `heard` still clear; it
+    /// answers through no pipe, so an owner that stopped taking its queue
+    /// cannot hold it. The second look lets the receiving half read what
+    /// waited on the socket while the whole loop stood (ubuntu-arm64 628
+    /// under TCG: five sessions ended as timed out within 45 minutes while
+    /// 626 ended none, and each end dropped its VPN pairs).
     async fn watch(heard: &Cell<bool>, every: Duration) -> Result<()> {
         loop {
             time::sleep(every).await?;
-            if !heard.replace(false) {
+            if heard.replace(false) {
+                continue;
+            }
+            time::sleep(every / 3).await?;
+            if !heard.get() {
                 return Err(ErrorKind::TimedOut.into());
             }
         }
@@ -1327,6 +1340,40 @@ mod cases {
             let owned =
                 Relay::watched(ready(Ok(Some(()))), &heard, tx, every);
             assert_eq!(owned.await.unwrap(), Some(()));
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+        });
+    }
+
+    /// A session whose word of the relay comes within a heartbeat after a
+    /// wait that passed silent stays (ubuntu-arm64 628: the loop stood under
+    /// TCG while the heartbeats waited on the socket).
+    #[test]
+    fn a_late_word_keeps_the_session() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let every = Duration::from_millis(90);
+            let heard = Cell::new(true);
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let tx = queue.tx.detach();
+            let stuck =
+                pending::<wasm_direct_core::result::Result<Option<()>>>();
+            let late = async {
+                builtins::time::sleep(every * 2 + every / 6).await.unwrap();
+                heard.set(true);
+                for _ in 0..6 {
+                    builtins::time::sleep(every / 4).await.unwrap();
+                    heard.set(true);
+                }
+            };
+            let watched = Relay::watched(stuck, &heard, tx, every);
+            match select(pin!(watched), pin!(late)).await {
+                Either::Left(_) => panic!("a late word ended the session"),
+                Either::Right(((), _)) => {}
+            }
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
         });

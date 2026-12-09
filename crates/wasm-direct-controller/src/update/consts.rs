@@ -341,10 +341,12 @@ pub(super) const QUEUE: i32 = 1;
 #[cfg(target_os = "linux")]
 pub(super) const QUOTES: [char; 2] = ['"', '\''];
 
-/// The bytes the body of a release holds at most: 64 MiB, above the
-/// 26,260,992 bytes of the largest release the manifest names (Windows
-/// x86_64) and the 16 MiB of `ResponseDecoder::new` of wasm-direct-http.
-pub(super) const RELEASE: usize = 64 << 20;
+/// The bytes the body of a release holds at most: 256 MiB, above the
+/// 160,150,884 bytes of the largest release the manifest names (the bundle
+/// of macOS on release 628, whose body past 64 MiB ended each period of
+/// Datas-iMac in invalid data from release 624 on) and the 16 MiB of
+/// `ResponseDecoder::new` of wasm-direct-http.
+pub(super) const RELEASE: usize = 256 << 20;
 
 /// The release of a distribution whose os-release(5) names none, the one
 /// release of a rolling distribution in `INSTALLERS`.
