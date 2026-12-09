@@ -540,6 +540,12 @@ impl Relay {
                     }
                 }
                 Message::Stop => return Ok(None),
+                // A task an owner left where it stood ends here with its
+                // loopback stream, in place of holding it open (627).
+                Message::Answer(_, _, answer) => {
+                    answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+                }
+                Message::Finish(_, answer) => answer.send(Ok(None)).await?,
                 _ => {}
             }
         }
@@ -692,7 +698,7 @@ impl Relay {
         // (data-pond-ubuntu 626: 807 KB stood unread on the socket of a
         // registered session while every request through the relay timed
         // out).
-        let owning = Self::watched(owning, &heard, SILENCE);
+        let owning = Self::watched(owning, &heard, tx, SILENCE);
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -753,17 +759,34 @@ impl Relay {
         }
     }
 
-    /// The outcome of `owning`, or `TimedOut` once `watch` finds `heard`
-    /// clear through a wait of `every`, `owning` then left where it stands.
+    /// The outcome of `owning`; once `watch` finds `heard` clear through a
+    /// wait of `every`, the end of the receiving half with `TimedOut` goes
+    /// to the owner through `tx` and the owner gets `ENDED` for each of the
+    /// hand and its own end, so an owner that takes its queue shuts its
+    /// local streams and answers its tasks (ubuntu-arm64 627: an owner left
+    /// where it stood kept the loopback streams of its tasks open, and the
+    /// local HTTP owner answered nothing more); an owner that took nothing
+    /// within the bound is left where it stands with `TimedOut` (626).
     async fn watched<T>(
         owning: impl Future<Output = Result<Option<T>>>,
         heard: &Cell<bool>,
+        tx: TypedTx<Message, RawFd>,
         every: Duration,
     ) -> Result<Option<T>> {
+        let mut owning = pin!(owning);
         let watching = Self::watch(heard, every);
-        match select(pin!(owning), pin!(watching)).await {
+        let silent = match select(owning.as_mut(), pin!(watching)).await {
+            Either::Left((owned, _)) => return owned,
+            Either::Right((silent, _)) => silent,
+        };
+        let silent = silent.map(|()| None);
+        let ended = Message::End(Err(ErrorKind::TimedOut.into()));
+        if Self::local_io(tx.send(ended), ENDED).await.is_err() {
+            return silent;
+        }
+        match select(owning, pin!(time::sleep(ENDED))).await {
             Either::Left((owned, _)) => owned,
-            Either::Right((silent, _)) => silent.map(|()| None),
+            Either::Right(_) => silent,
         }
     }
 
@@ -836,7 +859,7 @@ impl Relay {
                         return Ok((None, Some(received)));
                     }
                     Message::Finish(id, answer) => {
-                        tasks -= ONE;
+                        tasks = tasks.saturating_sub(ONE);
                         if streams.remove(&id).is_some() {
                             sender.send(&packet_header(CLOSE, id)).await?;
                         }
@@ -1018,7 +1041,7 @@ impl Relay {
                 }
                 Message::End(outcome) => received = Some(outcome),
                 Message::Finish(_, answer) => {
-                    tasks -= ONE;
+                    tasks = tasks.saturating_sub(ONE);
                     answer.send(Ok(None)).await?;
                 }
                 Message::Packet(_) | Message::Ping(_) | Message::Retry => {}
@@ -1183,7 +1206,7 @@ fn packet<'a>(
 
 #[cfg(test)]
 mod cases {
-    use alloc::{format, string::String};
+    use alloc::{format, string::String, vec::Vec};
     use core::{
         cell::Cell,
         future::{pending, poll_fn, ready},
@@ -1196,6 +1219,7 @@ mod cases {
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
         RuntimeBuilder, builtins,
+        builtins::pipe,
         default::TryDefault,
         error::ErrorKind,
         fd::AsRawFd,
@@ -1212,8 +1236,8 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Kind, Relay, bearer,
-        consts::{PORT, RELAY},
+        Kind, Message, Relay, bearer,
+        consts::{ANSWER, PORT, QUEUE, RELAY},
         gated,
     };
 
@@ -1269,6 +1293,8 @@ mod cases {
         runtime.block_on(async {
             let every = Duration::from_millis(40);
             let heard = Cell::new(true);
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let tx = queue.tx.detach();
             // The owner that stopped taking its queue (626) never answers.
             let stuck =
                 pending::<wasm_direct_core::result::Result<Option<()>>>();
@@ -1278,14 +1304,62 @@ mod cases {
                     heard.set(true);
                 }
             };
-            let watched = Relay::watched(stuck, &heard, every);
+            let watched = Relay::watched(stuck, &heard, tx, every);
             let silent = match select(pin!(watched), pin!(talking)).await {
                 Either::Left(_) => panic!("a session that hears ended"),
                 Either::Right(((), watched)) => watched.await,
             };
             assert_eq!(*silent.unwrap_err().kind(), ErrorKind::TimedOut);
-            let owned = Relay::watched(ready(Ok(Some(()))), &heard, every);
+            // The owner that takes its queue (627) hears the end, shuts what
+            // it holds and answers its own outcome.
+            let shut = Cell::new(false);
+            let taking = async {
+                let Message::End(Err(silent)) = queue.rx.next().await? else {
+                    panic!("a silent session stayed");
+                };
+                assert_eq!(*silent.kind(), ErrorKind::TimedOut);
+                shut.set(true);
+                Err::<Option<()>, _>(silent)
+            };
+            let ended = Relay::watched(taking, &heard, tx, every).await;
+            assert!(shut.get(), "the owner was left where it stood");
+            assert_eq!(*ended.unwrap_err().kind(), ErrorKind::TimedOut);
+            let owned =
+                Relay::watched(ready(Ok(Some(()))), &heard, tx, every);
             assert_eq!(owned.await.unwrap(), Some(()));
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+        });
+    }
+
+    /// The wait between sessions answers each task an owner left where it
+    /// stood, so its loopback stream ends (627).
+    #[test]
+    fn the_wait_answers_the_tasks_left() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let answer = pipe::pipe2(ANSWER).await.unwrap();
+            let tx = queue.tx.detach();
+            let bytes = Vec::from(*b"left");
+            tx.send(Message::Answer(1, bytes, answer.tx.detach()))
+                .await
+                .unwrap();
+            tx.send(Message::Finish(1, answer.tx.detach())).await.unwrap();
+            tx.send(Message::Stop).await.unwrap();
+            let mut hand = false;
+            let waited = Relay::wait(&queue.rx, None, &mut hand).await;
+            assert!(waited.unwrap().is_none());
+            let broken = answer.rx.next().await.unwrap().unwrap_err();
+            assert_eq!(*broken.kind(), ErrorKind::BrokenPipe);
+            assert!(answer.rx.next().await.unwrap().unwrap().is_none());
+            answer.rx.close().await.unwrap();
+            answer.tx.close().await.unwrap();
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
         });
     }
 
