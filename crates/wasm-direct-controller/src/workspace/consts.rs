@@ -88,6 +88,14 @@ pub(super) const TELEMETRY: &str = "/v1/telemetry";
 /// another machine, `peer/consts.rs:22`).
 pub(super) const WAIT: Duration = Duration::from_secs(1);
 
+/// The live peers a starting owner asks at most for the controllers of the
+/// account they list, the first that answers ending the asks.
+pub(super) const LEARN: usize = 3;
+
+/// The time a peer takes at most to answer its workspace through the relay
+/// to a starting owner (12 s answered as 0.1 s at 625 for most peers).
+pub(super) const LEARN_WAIT: Duration = Duration::from_secs(4);
+
 /// Refresh membership even when no console is polling the workspace.
 pub(super) const MEMBERSHIP_REFRESH: Duration = Duration::from_secs(30);
 

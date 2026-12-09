@@ -54,7 +54,7 @@ use crate::{
 
 use self::consts::{
     ANSWER, AUTHORIZATION, BOARDS, CONTENT_TYPE, END, ENV, GET, ID, INFO, JSON,
-    MEMBERSHIP_REFRESH, NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST,
+    LEARN, LEARN_WAIT, MEMBERSHIP_REFRESH, NO_BOARDS, NOTICE_LIMIT, NOTICES, OK, PORT, POST,
     QUEUE, RECORD_BYTES, RECORD_LIMIT, RECORDS, RELAY, REMOTE, ROUTE,
     TELEMETRY, WAIT, WORKSPACE,
 };
@@ -758,6 +758,10 @@ impl Workspace {
                     last.as_deref(),
                     key,
                 );
+                if let Some(user) = &account {
+                    let document = Arc::make_mut(&mut document);
+                    Self::learn(&trust, &relay, user, document, key).await;
+                }
                 local_only = false;
                 generation = generation.wrapping_add(1);
                 for answer in held.drain(..) {
@@ -1116,6 +1120,61 @@ impl Workspace {
                 let line = format!("failed to keep the workspace roster: {error}");
                 let _ = self.log.send(line).await;
             }
+        }
+    }
+
+    /// Asks up to `LEARN` live peers of `document`, one after another, for
+    /// their workspace through the relay and adopts the controllers the
+    /// first that answers lists, so an owner that starts while a controller
+    /// of the account is off learns it from a peer that kept it (625: a
+    /// controller restarted on 625 listed five of the nine).
+    async fn learn(
+        trust: &Trust,
+        relay: &Cell<Option<SocketAddr>>,
+        user: &User,
+        document: &mut Document,
+        own: &str,
+    ) {
+        let Some(address) = relay.get() else {
+            return;
+        };
+        let token = Relay::token(user);
+        let peers = document
+            .controllers
+            .iter()
+            .filter(|(id, row)| *id != own && !row.stopped)
+            .map(|(id, _)| id.clone())
+            .take(LEARN)
+            .collect::<Vec<_>>();
+        for peer in peers {
+            let path = format!("{REMOTE}{peer}{WORKSPACE}");
+            let asked = Self::get(address, trust, &token, &path);
+            let slept = time::sleep(LEARN_WAIT);
+            let answer = match select(pin!(asked), pin!(slept)).await {
+                Either::Left((Ok(answer), _)) if answer.status == OK => answer,
+                _ => continue,
+            };
+            let listed = answer.body.as_slice().parse_json_bytes().await;
+            if let Ok(listed) = listed {
+                Self::adopt(document, listed, own);
+                return;
+            }
+        }
+    }
+
+    /// Adds to `document` each controller of `listed` it lacks, stopped and
+    /// without telemetry, the rows of `document` and the row of `own`
+    /// standing as they are.
+    fn adopt(document: &mut Document, listed: Document, own: &str) {
+        for (id, mut row) in listed.controllers {
+            if id == own || row.info.id != id {
+                continue;
+            }
+            document.controllers.entry(id).or_insert_with(|| {
+                row.stopped = true;
+                row.telemetry = None;
+                row
+            });
         }
     }
 
@@ -1604,6 +1663,24 @@ mod cases {
             assert_eq!(arm.last_seen, 100);
             assert_eq!(arm.info.name, "arm");
             assert!(!rows.contains_key("own"));
+
+            // A starting owner adopts what a peer lists as stopped, its own
+            // rows standing as they are.
+            let mut started = Document {
+                controllers: BTreeMap::from([(String::from("own"), row("own", 300))]),
+            };
+            let listed = Document {
+                controllers: BTreeMap::from([
+                    (String::from("own"), row("own", 1)),
+                    (String::from("arm"), row("arm", 100)),
+                    (String::from("odd"), row("other", 100)),
+                ]),
+            };
+            Workspace::adopt(&mut started, listed, "own");
+            assert_eq!(started.controllers.len(), 2);
+            assert_eq!(started.controllers["own"].last_seen, 300);
+            assert!(!started.controllers["own"].stopped);
+            assert!(started.controllers["arm"].stopped);
 
             let other = br#"{"iss":"issuer","name":"Other","sub":"b"}"#;
             let other: User = other.parse_json_bytes().await.unwrap();
