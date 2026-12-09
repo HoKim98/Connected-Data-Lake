@@ -39,7 +39,7 @@ use wasm_direct_tls::{
 use crate::{account::Account, identity::Identity};
 
 use self::consts::{
-    ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
+    ADMIT_WAIT, ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
     ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, LOOPBACK_WAIT,
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
     SPACE, SUBJECT, VERIFIED,
@@ -685,16 +685,14 @@ impl Relay {
         };
         let owning =
             Self::own(&queue.rx, sender, tx, local, kind, stopped, log);
-        // A session that hears nothing of the relay for `SILENCE` ends the
-        // way the end of its receiving half ends it, so the registration
-        // opens again in place of a session the relay no longer carries.
-        let owning = async {
-            let watching = Self::watch(&heard, tx, SILENCE);
-            match select(pin!(owning), pin!(watching)).await {
-                Either::Left((owned, _)) => owned,
-                Either::Right((_, owning)) => owning.await,
-            }
-        };
+        // A session whose receiving half takes nothing of the relay for
+        // `SILENCE` ends with `TimedOut` and leaves its owner where it
+        // stands, so the registration opens again in place of a session the
+        // relay no longer carries or an owner that stopped taking the queue
+        // (data-pond-ubuntu 626: 807 KB stood unread on the socket of a
+        // registered session while every request through the relay timed
+        // out).
+        let owning = Self::watched(owning, &heard, SILENCE);
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -743,20 +741,29 @@ impl Relay {
         }
     }
 
-    /// Clears `heard` every `every` and, once a wait of `every` passed with
-    /// `heard` left clear, hands the end of the receiving half with
-    /// `TimedOut` to the owner through `tx`, which ends the session.
-    async fn watch(
-        heard: &Cell<bool>,
-        tx: TypedTx<Message, RawFd>,
-        every: Duration,
-    ) -> Result<()> {
+    /// Clears `heard` every `every` and answers `TimedOut` once a wait of
+    /// `every` passed with `heard` left clear; it answers through no pipe,
+    /// so an owner that stopped taking its queue cannot hold it.
+    async fn watch(heard: &Cell<bool>, every: Duration) -> Result<()> {
         loop {
             time::sleep(every).await?;
             if !heard.replace(false) {
-                let silent = Err(ErrorKind::TimedOut.into());
-                return tx.send(Message::End(silent)).await;
+                return Err(ErrorKind::TimedOut.into());
             }
+        }
+    }
+
+    /// The outcome of `owning`, or `TimedOut` once `watch` finds `heard`
+    /// clear through a wait of `every`, `owning` then left where it stands.
+    async fn watched<T>(
+        owning: impl Future<Output = Result<Option<T>>>,
+        heard: &Cell<bool>,
+        every: Duration,
+    ) -> Result<Option<T>> {
+        let watching = Self::watch(heard, every);
+        match select(pin!(owning), pin!(watching)).await {
+            Either::Left((owned, _)) => owned,
+            Either::Right((silent, _)) => silent.map(|()| None),
         }
     }
 
@@ -1046,7 +1053,9 @@ impl Relay {
         if verified.contains_key(token) {
             return Ok(());
         }
-        Account::verify(user, token).await?;
+        // The ask of the issuer stands bound, so a silent issuer leaves the
+        // stream as `CLOSE` in place of holding every stream of the session.
+        Self::local_io(Account::verify(user, token), ADMIT_WAIT).await?;
         verified.insert(String::from(token), now + VERIFIED);
         Ok(())
     }
@@ -1177,7 +1186,7 @@ mod cases {
     use alloc::{format, string::String};
     use core::{
         cell::Cell,
-        future::{poll_fn, ready},
+        future::{pending, poll_fn, ready},
         net::{SocketAddr, SocketAddrV4},
         pin::pin,
         task::Poll,
@@ -1187,7 +1196,6 @@ mod cases {
     use wasm_direct_console::user::User;
     use wasm_direct_core::{
         RuntimeBuilder, builtins,
-        builtins::pipe,
         default::TryDefault,
         error::ErrorKind,
         fd::AsRawFd,
@@ -1204,8 +1212,8 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Kind, Message, Relay, bearer,
-        consts::{PORT, QUEUE, RELAY},
+        Kind, Relay, bearer,
+        consts::{PORT, RELAY},
         gated,
     };
 
@@ -1260,26 +1268,24 @@ mod cases {
             .unwrap();
         runtime.block_on(async {
             let every = Duration::from_millis(40);
-            let queue = pipe::pipe2(QUEUE).await.unwrap();
             let heard = Cell::new(true);
+            // The owner that stopped taking its queue (626) never answers.
+            let stuck =
+                pending::<wasm_direct_core::result::Result<Option<()>>>();
             let talking = async {
                 for _ in 0..6 {
                     builtins::time::sleep(every / 4).await.unwrap();
                     heard.set(true);
                 }
             };
-            let watching = Relay::watch(&heard, queue.tx.detach(), every);
-            match select(pin!(watching), pin!(talking)).await {
+            let watched = Relay::watched(stuck, &heard, every);
+            let silent = match select(pin!(watched), pin!(talking)).await {
                 Either::Left(_) => panic!("a session that hears ended"),
-                Either::Right(((), watching)) => watching.await.unwrap(),
-            }
-            let Message::End(Err(silent)) = queue.rx.next().await.unwrap()
-            else {
-                panic!("a silent session stayed");
+                Either::Right(((), watched)) => watched.await,
             };
-            assert_eq!(*silent.kind(), ErrorKind::TimedOut);
-            queue.rx.close().await.unwrap();
-            queue.tx.close().await.unwrap();
+            assert_eq!(*silent.unwrap_err().kind(), ErrorKind::TimedOut);
+            let owned = Relay::watched(ready(Ok(Some(()))), &heard, every);
+            assert_eq!(owned.await.unwrap(), Some(()));
         });
     }
 

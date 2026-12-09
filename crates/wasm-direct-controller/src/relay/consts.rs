@@ -124,6 +124,11 @@ pub(super) mod directory {
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
 pub(super) const RETRY: Duration = Duration::from_secs(20);
 
+/// The wait the userinfo endpoint of the issuer takes at most to answer an
+/// access token a stream of the session of the subject names, so a silent
+/// issuer holds no session.
+pub(super) const ADMIT_WAIT: Duration = Duration::from_secs(10);
+
 /// The wait in which a session hears nothing of the relay before it ends as
 /// dead and registers again: three heartbeat periods of the relay
 /// (`HEARTBEAT_SECONDS`, 20 s), so a session the relay lost or answers no
