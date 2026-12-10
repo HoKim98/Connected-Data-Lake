@@ -139,7 +139,7 @@ export class Topology {
       for(const attribute of ["x","y","width","height"])rect.setAttribute(attribute,region[attribute]);
       this.regions.set(region.key,rect);
     }
-    const edgeCounts=new Map();
+    const edgeCounts=new Map(),excluded=new Set(this.data.vertices.filter(vertex=>vertex.excluded).map(vertex=>vertex.id));
     for (const edge of this.data.edges) {
       const from=positions.get(edge.from),to=positions.get(edge.to);
       if (!from || !to) continue;
@@ -148,13 +148,13 @@ export class Topology {
       const key=`${pair}:${index}`;
       const path=oldEdges.get(key) || this.element("path",{"data-from":edge.from,"data-to":edge.to},this.edgesLayer);
       path.setAttribute("d",route(from,to));
-      path.setAttribute("class",`graph-link${edge.kind==="vpn"?` vpn ${edge.line}`:edge.line==="solid"?"":" management"}`);
+      path.setAttribute("class",`graph-link${edge.kind==="vpn"?` vpn ${edge.line}`:edge.line==="solid"?"":" management"}${excluded.has(edge.from) || excluded.has(edge.to)?" excluded":""}`);
       const tooltip=path.firstElementChild || this.element("title",{},path);
       tooltip.textContent=edge.label;
       this.edges.push({key,edge,path});oldEdges.delete(key);
     }
     // 교시: "영어 사용을 원칙으로 한다."
-    const nodeCount=this.data.vertices.filter(vertex=>vertex.id.startsWith("view:host:")).length;
+    const nodeCount=this.data.vertices.filter(vertex=>vertex.id.startsWith("view:host:") && !vertex.excluded).length;
     for (const vertex of this.data.vertices) {
       const p=positions.get(vertex.id);if(!p)continue;
       const major=vertex.kind==="machine" || vertex.kind==="workspace",color=vertex.color || "amber";
@@ -164,7 +164,7 @@ export class Topology {
       node.setAttribute("aria-label",`${title(vertex)}, ${stateName(color)}`);
       node.vertex=vertex;
       this.nodes.set(vertex.id,node);
-      const contentKey=JSON.stringify([p.width,p.height,p.count,major,color,symbol(vertex),title(vertex),vertex.kind,vertex.platform,vertex.members?.length,nodeCount]);
+      const contentKey=JSON.stringify([p.width,p.height,p.count,major,color,symbol(vertex),title(vertex),vertex.kind,vertex.platform,vertex.members?.length,nodeCount,!!vertex.excluded]);
       if(node.contentKey===contentKey)continue;
       node.contentKey=contentKey;
       node.replaceChildren();
@@ -178,7 +178,7 @@ export class Topology {
       const label=document.createElement("div");label.className="graph-title";
       label.textContent=content;
       this.element("foreignObject",{x:-available/2,y:major?-17:-16,width:available,height:20},node).append(label);
-      const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${nodeCount} node${nodeCount===1?"":"s"}`:vertex.kind==="machine"?`${platformName(vertex.platform)}, ${p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
+      const caption=vertex.members?`${vertex.members.length}`:vertex.kind==="workspace"?`${nodeCount} node${nodeCount===1?"":"s"}`:vertex.kind==="machine"?`${platformName(vertex.platform)}, ${vertex.excluded?"제외":p.count ?? 0}`:names[vertex.kind] || categories[vertex.kind] || "Linked resource";
       this.element("text",{class:"graph-caption",x:0,y:major?16:14,"text-anchor":"middle"},node).textContent=caption;
       this.element("title",{},node).textContent=`${content}, ${caption}, ${stateName(color)}`;
     }

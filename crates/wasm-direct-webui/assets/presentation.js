@@ -88,7 +88,10 @@ export function filesystemRoots(locations, records, local) {
   return [...roots.values()].map(root=>root.location);
 }
 
-export const stateName = color => ({green:"green",amber:"yellow",red:"red"})[color];
+export const stateName = color => ({green:"green",amber:"yellow",red:"red",gray:"excluded"})[color];
+// 교시: "숫자에서도 맥북은 제외하고 진행" (master 2026-12-10T08:45:05Z)
+// An excluded device stays on the map, gray, and leaves every count.
+export const excludedDevice = name => /macbook/i.test(String(name || ""));
 export const status = (color, label = "") => `<span class="status ${color}" role="status" aria-label="${escape(label || stateName(color))}"><span class="status-dot ${color}" aria-hidden="true"></span>${escape(label)}</span>`;
 
 export function stateOf(resource, connected = true) {
@@ -196,6 +199,8 @@ export function topologyResource(resource, controller) {
 }
 
 export function topologyCounts(data) {
+  const excluded=new Set(data.vertices.filter(node=>node.excluded).map(node=>node.id));
+  data={vertices:data.vertices.filter(node=>!node.excluded),edges:data.edges.filter(edge=>!excluded.has(edge.from) && !excluded.has(edge.to))};
   return {
     machines:data.vertices.filter(node=>node.kind==="machine").length,
     resources:data.vertices.filter(node=>node.kind!=="workspace").length,
@@ -642,11 +647,20 @@ function topologyVertexColor(vertex, connection = "amber") {
 
 export function topologyState(graph, records) {
   const controllers=new Map(records.map(record=>[record.info.id,record]));
+  const hostName=vertex=>{const record=controllers.get(vertex.controller);return record?record.label || vertex.resource?.name || deviceName(record):vertex.name;};
+  const excludedHosts=new Set(graph.vertices.filter(vertex=>vertex.id.startsWith("view:host:") &&
+    (excludedDevice(hostName(vertex)) || excludedDevice(vertex.name))).map(vertex=>vertex.id));
   let vertices;
   for(let index=0;index<graph.vertices.length;index++) {
     const vertex=graph.vertices[index];
     const host=vertex.id.startsWith("view:host:"),record=controllers.get(vertex.controller);
-    const name=host&&record?record.label || vertex.resource?.name || deviceName(record):vertex.name;
+    const name=host?hostName(vertex):vertex.name;
+    if(excludedHosts.has(vertex.id) || excludedHosts.has(vertex.host)) {
+      if(vertex.excluded && vertex.color==="gray" && name===vertex.name)continue;
+      vertices ??= graph.vertices.slice();
+      vertices[index]={...vertex,color:"gray",excluded:true,...(host?{name}:{})};
+      continue;
+    }
     const connection=controllers.get(vertex.resource?.controller || vertex.controller)?.color;
     const resourceColor=vertex.resource && stateOf(vertex.resource,connection!=="red");
     const color=vertex.id==="view:workspace"?vertex.color:host?

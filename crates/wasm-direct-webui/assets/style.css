@@ -67,7 +67,7 @@ body:has(.nav.active:is([data-view='channels'],[data-view='responses'])) :is(mai
   --backdrop: color-mix(in srgb, var(--monokai-black) 65%, transparent);
   --radius: 14px;
   /* 교시: "모든 UI/UX 는 KISS 철학에 맞춰 최소화되어야 한다." */
-  font-family: system-ui, sans-serif;
+  font-family: system-ui, Pretendard, sans-serif;
   font-synthesis: none;
   color: var(--text);
   background: var(--background);
@@ -618,6 +618,9 @@ h1{font-size:24px}
 .graph-node .graph-status{fill:var(--green);stroke:var(--surface);stroke-width:2}
 .graph-node.amber .graph-status{fill:var(--amber)}
 .graph-node.red .graph-status{fill:var(--red)}
+/* 교시: "숫자에서도 맥북은 제외하고 진행" (master 2026-12-10T08:45:05Z) */
+.graph-node.gray .graph-status{fill:var(--border-strong)}.graph-node.gray .graph-node-body{fill:var(--surface-muted);stroke-dasharray:4 3}.graph-node.gray .graph-title,.graph-node.gray .graph-caption{opacity:.7}
+.graph-link.excluded{stroke:var(--border-strong) !important;opacity:.35}
 .graph-node:hover .graph-node-body,.graph-node:focus-visible .graph-node-body,.graph-node.selected .graph-node-body{stroke:var(--accent);stroke-width:2;fill:var(--accent-soft)}
 .graph-node.search-match .graph-node-body{stroke:var(--accent);stroke-width:2.5;fill:var(--accent-soft)}
 .graph-node:hover .graph-status,.graph-node:focus .graph-status{stroke:var(--surface);stroke-width:2}
