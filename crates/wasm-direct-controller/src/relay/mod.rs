@@ -43,7 +43,7 @@ use self::consts::{
     ENDED, ENV, GATE, GATES, HANDSHAKE_BACKSTOP, HANDSHAKE_DOUBLINGS, HEADER, HEX, ID, LINE,
     LOCAL, LOOPBACK_WAIT,
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
-    SPACE, SUBJECT, VERIFIED,
+    SPACE, SUBJECT, TURN, VERIFIED,
 };
 
 /// The requests a session of the relay carries to the local HTTP owner.
@@ -330,6 +330,12 @@ impl Relay {
         let key = &identity.info().id;
         let trust = Trust::open().await?;
         let queue = &self.queue;
+        // One handshake of the owner runs at a time: the TLS computation of
+        // each fills the one thread of the owner under TCG, so the console
+        // and gate handshakes that ran beside the key one ran out of 60 and
+        // 120 s on every round while the key one alone took 26 s
+        // (DataPond-ARM 633), and the bound of each starts at its turn.
+        let turn = Cell::new(false);
         let mut hand = true;
         let mut user = match account {
             Some(user) => Some(user),
@@ -361,8 +367,10 @@ impl Relay {
                         let connected =
                             Self::register(&trust, key, &token, Some(bound));
                         let backstop = bound * HANDSHAKE_BACKSTOP;
-                        Self::bounded_handshake(connected, backstop, &timeouts)
-                            .await
+                        let handshake = Self::bounded_handshake(
+                            connected, backstop, &timeouts,
+                        );
+                        Self::in_turn(&turn, handshake).await
                     },
                     async |error| {
                         let line = format!(
@@ -405,7 +413,8 @@ impl Relay {
                 )
                 .await
             };
-            let carried = self.linked(&trust, key, &at, &links, primary);
+            let carried =
+                self.linked(&trust, &turn, key, &at, &links, primary);
             let carried = carried.await;
             if stopped {
                 return carried.map(drop);
@@ -442,6 +451,7 @@ impl Relay {
     async fn linked<T>(
         &self,
         trust: &Trust,
+        turn: &Cell<bool>,
         key: &str,
         account: &User,
         links: &[User],
@@ -457,7 +467,7 @@ impl Relay {
                 [(link, Kind::Key), (link, Kind::Console(link))]
             }),
         );
-        self.aside(trust, key, &sessions, work).await
+        self.aside(trust, turn, key, &sessions, work).await
     }
 
     /// Carries `work` beside each of `sessions`, an account and the kind of
@@ -467,6 +477,7 @@ impl Relay {
     async fn aside<T>(
         &self,
         trust: &Trust,
+        turn: &Cell<bool>,
         key: &str,
         sessions: &[(&User, Kind<'_>)],
         work: impl Future<Output = Result<T>>,
@@ -474,7 +485,7 @@ impl Relay {
         let Some(((link, kind), rest)) = sessions.split_first() else {
             return work.await;
         };
-        let work = Box::pin(self.aside(trust, key, rest, work));
+        let work = Box::pin(self.aside(trust, turn, key, rest, work));
         let token = match kind {
             Kind::Console(_) => Self::console(link),
             Kind::Gate => Self::gate(link),
@@ -490,8 +501,10 @@ impl Relay {
                 let registered =
                     Self::register(trust, key, &token, Some(bound));
                 if let Err(error) =
-                    Self::registration_round(registered, *kind, work, &timeouts)
-                        .await
+                    Self::registration_round(
+                        registered, turn, *kind, work, &timeouts,
+                    )
+                    .await
                 {
                     let line = format!(
                         "the relay session of {key} under {} ended: {error}",
@@ -531,6 +544,7 @@ impl Relay {
 
     async fn registration_round(
         registered: impl Future<Output = Result<Wss>>,
+        turn: &Cell<bool>,
         kind: Kind<'_>,
         work: Pin<&mut impl Future<Output = ()>>,
         timeouts: &Cell<u32>,
@@ -542,7 +556,8 @@ impl Relay {
         // The registration ends itself at its bound through the shutdown of
         // its descriptor (`register`); this bound stands behind it.
         let bound = Self::handshake_bound(timeouts.get()) * HANDSHAKE_BACKSTOP;
-        let registered = pin!(Self::bounded_handshake(registered, bound, timeouts));
+        let registered = Self::bounded_handshake(registered, bound, timeouts);
+        let registered = pin!(Self::in_turn(turn, registered));
         let (wss, work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
             Either::Right((wss, work)) => (wss?, work),
@@ -801,6 +816,23 @@ impl Relay {
             Err(_) => {}
         }
         registered
+    }
+
+    /// The handshake `handshake` once no other registration of the owner
+    /// holds `turn`, which it holds until it ends or drops, so the TLS
+    /// computation of one handshake takes the thread of the owner alone and
+    /// its bound runs from its turn (DataPond-ARM 633 under TCG: the key
+    /// handshake alone took 26 s while the console and gate ones beside it
+    /// ran out of 60 and 120 s on every round).
+    async fn in_turn<T>(
+        turn: &Cell<bool>,
+        handshake: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        while turn.replace(true) {
+            time::sleep(TURN).await?;
+        }
+        let _held = Held(turn);
+        handshake.await
     }
 
     /// The session of `session`, which passes the requests of `kind`.
@@ -1202,10 +1234,21 @@ impl Relay {
         if *stopped || next.is_some() {
             bound.set(time::sleep(ENDED).fuse());
         }
-        while received.is_none() || tasks > usize::MIN {
+        // The answer tasks hold eDMA works on their loopback streams, so the
+        // bound ends the wait for the closing frame alone and the owner reads
+        // on until each task ends: a task left at the end of the owner drops
+        // with its works in flight once the runtime of the relay worker
+        // drops (DataPond-ARM 633: abort 0xc0000409 in the drop of
+        // `Relay::answer` at the end of the relay worker, at the stop the
+        // package of the release handed it).
+        let mut bounded = false;
+        while (received.is_none() && !bounded) || tasks > usize::MIN {
             let message = match select(pin!(rx.next()), bound.as_mut()).await {
                 Either::Left((message, _)) => message?,
-                Either::Right(_) => break,
+                Either::Right(_) => {
+                    bounded = true;
+                    continue;
+                }
             };
             match message {
                 Message::Account(user) => next = Some(user),
@@ -1323,6 +1366,16 @@ impl Relay {
         let answered = answered.await;
         fd.close().await?;
         answered
+    }
+}
+
+/// The hold of the turn of the handshakes of a relay owner, which a
+/// handshake that ends or drops gives back.
+struct Held<'a>(&'a Cell<bool>);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -1464,6 +1517,49 @@ mod cases {
     /// next one up to four times `SILENCE`, and a refusal leaves the count
     /// where it stands (DataPond-ARM 631: the console and gate handshakes
     /// ran out of 60 s on every round for six hours).
+    /// The handshakes of one owner take turns: one that waits for the turn
+    /// starts after the one that holds it ends, and a handshake dropped
+    /// while it holds the turn gives it back (DataPond-ARM 633: the console
+    /// and gate handshakes beside the key one ran out of their bounds).
+    #[test]
+    fn handshakes_take_turns() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let turn = Cell::new(false);
+            let order = Cell::new(0u32);
+            let first = Relay::in_turn(&turn, async {
+                assert_eq!(order.replace(1), 0);
+                builtins::time::sleep(Duration::from_millis(50)).await?;
+                assert_eq!(order.replace(2), 1);
+                Ok(())
+            });
+            let second = Relay::in_turn(&turn, async {
+                assert_eq!(order.replace(3), 2);
+                Ok(())
+            });
+            let (first, second) = join(first, second).await;
+            first.unwrap();
+            second.unwrap();
+            assert_eq!(order.get(), 3);
+            assert!(!turn.get());
+            {
+                let mut held = pin!(Relay::in_turn(&turn, pending::<
+                    super::Result<()>,
+                >()));
+                poll_fn(|cx| {
+                    assert!(held.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                assert!(turn.get());
+            }
+            assert!(!turn.get());
+        });
+    }
+
     #[test]
     fn a_handshake_past_its_bound_takes_a_longer_one_next() {
         assert_eq!(Relay::handshake_bound(0), SILENCE);
@@ -1519,6 +1615,7 @@ mod cases {
                         ready(Err(ErrorKind::ConnectionRefused.into()));
                     let result = Relay::registration_round(
                         rejected,
+                        &Cell::new(false),
                         Kind::Key,
                         work,
                         &timeouts,

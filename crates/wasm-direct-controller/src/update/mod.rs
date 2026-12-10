@@ -305,6 +305,23 @@ impl Update {
     /// The work of `succeed`.
     #[cfg(target_os = "windows")]
     async fn succeeded(&mut self) {
+        // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
+        // 컨트롤러를 무중단 배포하라."
+        // A release started from its temporary directory whose controller
+        // before it refuses the connection of `precede` ends that controller
+        // through `close` and deploys the package of its release, the way a
+        // controller that answers no stop within `END` does (DataPond-ARM
+        // 632 and 633: the controller before refused 17832, so the release
+        // that followed stood beside it with neither stop nor deployment).
+        if self.predecessor.is_none() {
+            if Self::image().is_ok_and(|executable| {
+                !executable.as_bytes().ends_with(PACKAGED.as_bytes())
+            }) && let Some(line) = self.ended_past().await
+            {
+                let _ = self.log.send(line).await;
+            }
+            return;
+        }
         if let Some(predecessor) = self.predecessor.take() {
             // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
             // 끊기지 않게 하는 것을 포함한다."
@@ -323,12 +340,19 @@ impl Update {
                     }
                     client
                 }
+                // A controller before this one that ends or breaks the
+                // connection ahead of its answer (a crash at its stop among
+                // them) ends through `close` and the deployment follows, so
+                // the handover ends past it.
                 Either::Left((Err(error), _)) => {
                     let line = format!(
                         "failed to stop the controller before this one: \
                          {error}"
                     );
                     let _ = self.log.send(line).await;
+                    if let Some(line) = self.ended_past().await {
+                        let _ = self.log.send(line).await;
+                    }
                     return;
                 }
                 // A controller that answers no stop ends through `close`, and
@@ -383,6 +407,22 @@ impl Update {
             if let Some(line) = line {
                 let _ = self.log.send(line).await;
             }
+        }
+    }
+
+    /// Ends the controllers before this one through `close` and then starts
+    /// `deployed`, for a controller before this one that answered no stop,
+    /// and answers the warning line of either.
+    #[cfg(target_os = "windows")]
+    async fn ended_past(&self) -> Option<String> {
+        match self.close().await {
+            Ok(0) => self.deployed().await,
+            Ok(status) => Some(format!(
+                "the end of the controllers before this one ends in {status}"
+            )),
+            Err(error) => Some(format!(
+                "failed to end the controllers before this one: {error}"
+            )),
         }
     }
 

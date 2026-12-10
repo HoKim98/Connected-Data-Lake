@@ -15,6 +15,7 @@ use core::{
     mem,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -219,8 +220,41 @@ pub struct Workspace {
     follower: Option<TypedTx<User, RawFd>>,
     identity: Identity,
     log: TypedTx<String, RawFd>,
+    open: Arc<AtomicBool>,
     queue: TypedPipe2<Message>,
     settings: PathBuf,
+}
+
+/// A detached sending end of the pipe of the workspace owner that sends
+/// only while the owner keeps that pipe open: the connections of the local
+/// HTTP owner and the VPN and desktop owners outlive the end of the
+/// workspace owner, and a send on the descriptor of its closed pipe lands
+/// on the pipe that took that descriptor next (DataPond-ARM 633: a notice
+/// order sent after the stop landed on the answer pipe of its own request,
+/// which read the order as its answer and copied from 0x8000000000000003 in
+/// `HttpResponseBuilder::body`, 0xc0000005).
+struct Orders {
+    open: Arc<AtomicBool>,
+    tx: TypedTx<Message, RawFd>,
+}
+
+impl Orders {
+    /// Another such sending end of the same pipe.
+    fn detach(&self) -> Self {
+        Self {
+            open: Arc::clone(&self.open),
+            tx: self.tx.detach(),
+        }
+    }
+
+    /// Hands the owner `message`, or answers `Interrupted` once the owner
+    /// closed its pipe.
+    async fn send(&self, message: Message) -> Result<()> {
+        if !self.open.load(Ordering::Acquire) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        self.tx.send(message).await
+    }
 }
 
 impl Workspace {
@@ -254,9 +288,19 @@ impl Workspace {
             follower,
             identity,
             log,
+            open: Arc::new(AtomicBool::new(true)),
             queue,
             settings,
         }))
+    }
+
+    /// A detached sending end of the pipe of the owner for a sender that
+    /// can outlive the owner.
+    fn orders(&self) -> Orders {
+        Orders {
+            open: Arc::clone(&self.open),
+            tx: self.queue.tx.detach(),
+        }
     }
 
     /// Answers a detached sending end of the pipe that takes each new
@@ -273,47 +317,56 @@ impl Workspace {
     where
         S: AsyncFn() -> Result<u32> + Clone + 'static,
     {
-        let requests = self.queue.tx.detach();
+        let requests = self.orders();
         let identity = self.identity.clone();
         let cache = Rc::new(InventoryCache::default());
         http.register(ROUTE, move || {
             let identity = identity.clone();
             let sessions = sessions.clone();
             let cache = Rc::clone(&cache);
+            let requests = requests.detach();
             Some(move |handle| {
                 let identity = identity.clone();
                 let sessions = sessions.clone();
                 let cache = Rc::clone(&cache);
+                let requests = requests.detach();
                 Self::send(handle, requests, async move |mut view| {
                     view.include_local(&identity, sessions, &cache).await;
                     view
                 })
             })
         });
-        let orders = self.queue.tx.detach();
+        let orders = self.orders();
         http.register(NOTICES, move || {
-            Some(move |handle| Self::notices(handle, orders))
+            let orders = orders.detach();
+            Some(move |handle| Self::notices(handle, orders.detach()))
         });
-        let boards = self.queue.tx.detach();
+        let boards = self.orders();
         http.register(BOARDS, move || {
-            Some(move |handle| Self::boards(handle, boards))
+            let boards = boards.detach();
+            Some(move |handle| Self::boards(handle, boards.detach()))
         });
-        let records = self.queue.tx.detach();
+        let records = self.orders();
         http.register(RECORDS, move || {
-            Some(move |handle| Self::records(handle, records))
+            let records = records.detach();
+            Some(move |handle| Self::records(handle, records.detach()))
         })
     }
 
     /// Shares the workspace snapshot with the other controllers of its VPN.
     #[cfg(feature = "vpn")]
     pub(crate) fn register_peer(&self, http: &mut Http) {
-        let requests = self.queue.tx.detach();
+        let requests = self.orders();
         http.register(ROUTE, move || {
-            Some(move |handle: HttpHandle| async move {
-                if *handle.method() != HttpMethod::GET {
-                    return Http::get_only(handle).await;
+            let requests = requests.detach();
+            Some(move |handle: HttpHandle| {
+                let requests = requests.detach();
+                async move {
+                    if *handle.method() != HttpMethod::GET {
+                        return Http::get_only(handle).await;
+                    }
+                    Self::send(handle, requests, async |view| view).await
                 }
-                Self::send(handle, requests, async |view| view).await
             })
         })
     }
@@ -325,7 +378,7 @@ impl Workspace {
     /// status.
     async fn records(
         mut handle: HttpHandle,
-        orders: TypedTx<Message, RawFd>,
+        orders: Orders,
     ) -> Result<HttpResponse> {
         let body = async {
             let Key { key } = handle.query()?;
@@ -351,7 +404,7 @@ impl Workspace {
     /// kept, JSON `null` before the first; a fault answers its status.
     async fn boards(
         mut handle: HttpHandle,
-        orders: TypedTx<Message, RawFd>,
+        orders: Orders,
     ) -> Result<HttpResponse> {
         let body = async {
             let state = match *handle.method() {
@@ -376,7 +429,7 @@ impl Workspace {
     /// list; a fault answers its status.
     async fn notices(
         mut handle: HttpHandle,
-        orders: TypedTx<Message, RawFd>,
+        orders: Orders,
     ) -> Result<HttpResponse> {
         let body = async {
             let order = match *handle.method() {
@@ -404,7 +457,7 @@ impl Workspace {
     /// `orders` and waits on the eDMA recv of a pipe of its own for its
     /// answer.
     async fn order(
-        orders: TypedTx<Message, RawFd>,
+        orders: Orders,
         order: Notice,
     ) -> Result<Vec<u8>> {
         let pipe = pipe::pipe2(ANSWER).await?;
@@ -533,7 +586,7 @@ impl Workspace {
     /// The change of the drives for the mount owner: each call hands the
     /// owner `Drives` through a detached sending end of its pipe.
     pub fn drives(&self) -> impl AsyncFn() -> Result<()> + use<> {
-        let queue = self.queue.tx.detach();
+        let queue = self.orders();
         async move || queue.send(Message::Drives).await
     }
 
@@ -543,7 +596,7 @@ impl Workspace {
     /// owners: each call hands the owner `Change` through a detached sending
     /// end of its pipe, which moves the generation and notices no peer.
     pub fn change(&self) -> impl AsyncFn() -> Result<()> + use<> {
-        let queue = self.queue.tx.detach();
+        let queue = self.orders();
         async move || queue.send(Message::Change).await
     }
 
@@ -610,6 +663,9 @@ impl Workspace {
             Either::Right((_, followed)) => followed.await,
         };
         let closed = closed.and(followed);
+        // The senders that outlive the owner answer `Interrupted` from here
+        // on in place of sending on the descriptors of its closed pipe.
+        self.open.store(false, Ordering::Release);
         let closed = closed.and(self.accounts.rx.close().await);
         let closed = closed.and(self.queue.rx.close().await);
         closed.and(self.queue.tx.close().await)
@@ -1435,7 +1491,7 @@ impl Workspace {
     /// status of its error.
     async fn send<F>(
         handle: HttpHandle,
-        requests: TypedTx<Message, RawFd>,
+        requests: Orders,
         decorate: F,
     ) -> Result<HttpResponse>
     where
@@ -1476,7 +1532,7 @@ impl Workspace {
     /// the owner answers with `ConnectionReset` while it still holds the
     /// request, so the pipe takes exactly one answer either way.
     async fn request(
-        requests: TypedTx<Message, RawFd>,
+        requests: Orders,
         after: Option<i64>,
         client: RawFd,
     ) -> Result<View> {
@@ -2001,7 +2057,7 @@ mod cases {
                 Workspace::open(&switches, None, log.tx.detach(), settings);
             let workspace = workspace.await.unwrap();
             let workspace = workspace.unwrap();
-            let requests = workspace.queue.tx.detach();
+            let requests = workspace.orders();
             let change = workspace.change();
             let stop = workspace.stop();
             let root = builtins::pipe::pipe2(ANSWER).await.unwrap();
@@ -2041,6 +2097,15 @@ mod cases {
                 Ok(view) if view.generation == moved.generation,
             ));
             owner.await.unwrap();
+            // A request after the end of the owner sends nothing on the
+            // descriptor of its closed pipe, which its own answer pipe can
+            // take (DataPond-ARM 633), and answers `Interrupted`.
+            let late = Workspace::request(requests.detach(), None, fd).await;
+            assert!(matches!(
+                late,
+                Err(error) if *error.kind() == ErrorKind::Interrupted,
+            ));
+            change().await.unwrap_err();
             client.close().await.unwrap();
             held.rx.close().await.unwrap();
             held.tx.close().await.unwrap();

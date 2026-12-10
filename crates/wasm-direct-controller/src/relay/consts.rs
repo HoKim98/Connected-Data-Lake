@@ -159,3 +159,7 @@ pub(super) const SUBJECT: char = '#';
 /// of that subject without a new ask, the life of an access token of the
 /// provider (`accessTokenLifespan` of Keycloak, 300 s).
 pub(super) const VERIFIED: i64 = 300_000;
+
+/// The wait between two looks at the turn of the handshakes while another
+/// registration of the owner holds it.
+pub(super) const TURN: Duration = Duration::from_millis(500);
