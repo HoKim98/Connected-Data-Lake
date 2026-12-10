@@ -1,6 +1,6 @@
 //! The identity of a controller and of its machine.
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,13 @@ pub struct ControllerInfo {
     pub name: String,
     /// The operating system of the machine.
     pub platform: Platform,
+    // 교시: "엔티티가 사라지지 않고 새로고침마다 같게"
+    /// The subsystems the controller answered at `GET /v1/info` beside its
+    /// identity, so a workspace record keeps the functions of a machine that
+    /// answers late or not at all (DataPond-ARM 630: its six node functions
+    /// left the topology whenever its own identity missed the read).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subsystems: Vec<String>,
 }
 
 #[cfg(test)]
@@ -65,6 +72,16 @@ mod cases {
                 form.as_bytes().parse_json_bytes().await.unwrap();
             let kinds = (info.arch, info.platform);
             assert_eq!(kinds, (Arch::AARCH64, Platform::LINUX));
+            assert!(info.subsystems.is_empty());
+            let form = concat!(
+                r#"{"arch":"aarch64","id":"a","machine":"b","name":"c","#,
+                r#""platform":"windows","subsystems":["routing","vpn"]}"#,
+            );
+            let info: ControllerInfo =
+                form.as_bytes().parse_json_bytes().await.unwrap();
+            assert_eq!(info.subsystems, ["routing", "vpn"]);
+            let bytes = info.to_json_bytes().await.unwrap();
+            assert_eq!(bytes, form.as_bytes());
             for form in [
                 r#"{"arch":"x86_64","id":"a","machine":"b","name":"c"}"#,
                 concat!(

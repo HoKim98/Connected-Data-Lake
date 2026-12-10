@@ -20,7 +20,7 @@ use wasm_direct_console::user::User;
 use wasm_direct_core::{
     builtins::{clock, pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
-    error::ErrorKind,
+    error::{Error, ErrorKind},
     fd::{AsRawFd, OwnedFd, RawFd},
     future::spawn_local,
     futures::future::{Either, Fuse, FusedFuture, FutureExt, join, select},
@@ -337,30 +337,68 @@ impl Relay {
         let mut stopped = false;
         while let Some(at) = user {
             let stood = at.clone();
-            let carried = async {
+            let mut switched = None;
+            // 교시: "엔티티가 사라지지 않고 새로고침마다 같게"
+            // The sessions beside the key stand while the registration of
+            // the key opens again, so a relay that never answers the
+            // handshake of the key leaves the machine reachable through the
+            // console (DataPond-ARM 630: the key registration timed out
+            // every 80 s from 02:14Z on while the console, gate and linked
+            // sessions never opened, so the console found it red).
+            let primary = async {
                 // The registration of the key takes `SILENCE` at most, as
                 // each registration beside it does, so a handshake the relay
                 // never answers ends as timed out and opens again after
                 // `RETRY` (data-pond-ubuntu and DataPond-ARM 629: after the
                 // session of the key ended, no line came for over an hour
                 // and the relay listed neither machine).
-                let connected = Self::connect(&trust, key, &at);
-                let wss = Self::local_io(connected, SILENCE).await?;
+                let wss = Self::persist(
+                    async || {
+                        let connected = Self::connect(&trust, key, &at);
+                        Self::local_io(connected, SILENCE).await
+                    },
+                    async |error| {
+                        let line = format!(
+                            "the relay session of {key} ended: {error}"
+                        );
+                        let _ = self.log.send(line).await;
+                        spawn_local(Self::retry(queue.tx.detach()));
+                        let next =
+                            Self::wait(&queue.rx, Some(at.clone()), &mut hand)
+                                .await?;
+                        match next {
+                            Some(next) if Self::same(&next, &at) => Ok(true),
+                            Some(next) => {
+                                switched = Some(next);
+                                Ok(false)
+                            }
+                            None => {
+                                stopped = true;
+                                Ok(false)
+                            }
+                        }
+                    },
+                )
+                .await?;
+                let Some(wss) = wss else {
+                    return Ok(switched.take());
+                };
                 if mem::take(&mut hand)
                     && let Some(follower) = &self.follower
                 {
                     follower.send(at.clone()).await?;
                 }
-                let carried = Self::carry(
+                Self::carry(
                     wss,
                     LOCAL,
                     queue,
                     Kind::Key,
                     &mut stopped,
                     Some(&self.log),
-                );
-                self.linked(&trust, key, &at, &links, carried).await
+                )
+                .await
             };
+            let carried = self.linked(&trust, key, &at, &links, primary);
             let carried = carried.await;
             if stopped {
                 return carried.map(drop);
@@ -523,6 +561,31 @@ impl Relay {
             tx.send(Message::Account(user)).await?;
         }
         Ok(())
+    }
+
+    /// Answers the outcome of `attempt` once it succeeds; each failure goes
+    /// to `again`, which answers whether to attempt once more, and a `false`
+    /// answers `None`.
+    async fn persist<T>(
+        mut attempt: impl AsyncFnMut() -> Result<T>,
+        mut again: impl AsyncFnMut(Error) -> Result<bool>,
+    ) -> Result<Option<T>> {
+        loop {
+            match attempt().await {
+                Ok(value) => return Ok(Some(value)),
+                Err(error) => {
+                    if !again(error).await? {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether `next` names the account of `at`: its issuer, its subject and
+    /// its key.
+    fn same(next: &User, at: &User) -> bool {
+        next.issuer == at.issuer && next.sub == at.sub && next.key == at.key
     }
 
     /// Hands the end of the wait of `RETRY` to the relay owner through `tx`.
@@ -1302,6 +1365,59 @@ mod cases {
             .unwrap();
             assert_eq!(attempts.get(), 2);
             assert_eq!(delays.get(), 1);
+        });
+    }
+
+    /// The registration of the key opens again inside the work the sessions
+    /// beside it carry, so a key the relay never answers leaves each of them
+    /// standing through every new attempt (DataPond-ARM 630: no console
+    /// session opened while the key timed out every 80 s), and a stop or a
+    /// new account answers `None`.
+    #[test]
+    fn sessions_beside_stand_while_the_key_registers_again() {
+        use wasm_direct_core::error::Error;
+
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let keys = Cell::new(0);
+            let again = Cell::new(0);
+            let beside = Cell::new(0);
+            let work = async {
+                let opened = Relay::persist(
+                    async || {
+                        keys.set(keys.get() + 1);
+                        if keys.get() < 3 {
+                            return Err(ErrorKind::TimedOut.into());
+                        }
+                        Ok(7)
+                    },
+                    async |error: Error| {
+                        assert_eq!(*error.kind(), ErrorKind::TimedOut);
+                        again.set(again.get() + 1);
+                        Ok(true)
+                    },
+                );
+                assert_eq!(opened.await.unwrap(), Some(7));
+            };
+            Relay::maintain_registration(
+                work,
+                async |work| {
+                    beside.set(beside.get() + 1);
+                    work.await;
+                },
+                || ready(Ok(())),
+            )
+            .await
+            .unwrap();
+            assert_eq!((keys.get(), again.get(), beside.get()), (3, 2, 1));
+            let stopped = Relay::persist(
+                async || Result::<(), Error>::Err(ErrorKind::TimedOut.into()),
+                async |_| Ok(false),
+            );
+            assert!(stopped.await.unwrap().is_none());
         });
     }
 

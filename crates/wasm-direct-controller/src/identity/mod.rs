@@ -68,6 +68,7 @@ impl Identity {
             machine: id,
             name: String::from(host.name()),
             platform: PLATFORM,
+            subsystems: Vec::new(),
         };
         Ok(Self {
             info: Arc::new(info),

@@ -1585,6 +1585,7 @@ mod cases {
                 name: String::from("Peer"),
                 platform: Platform::LINUX,
                 arch: Arch::X86_64,
+                subsystems: Vec::from([String::from("vpn")]),
             },
             last_seen: 100,
             snapshot: SnapshotRef { revision: 7, captured_at: 90 },
@@ -1600,6 +1601,7 @@ mod cases {
         assert!(retained.stopped);
         assert_eq!(retained.last_seen, 100);
         assert_eq!(retained.snapshot.revision, 7);
+        assert_eq!(retained.info.subsystems, ["vpn"]);
         let mut returned = before;
         Workspace::keep_offline(&mut returned, Some(&absent), "own");
         assert!(!returned.controllers["peer"].stopped);
@@ -1633,6 +1635,7 @@ mod cases {
                     name: String::from(id),
                     platform: Platform::WINDOWS,
                     arch: Arch::AARCH64,
+                    subsystems: Vec::new(),
                 },
                 last_seen,
                 snapshot: SnapshotRef { revision: 3, captured_at: last_seen },
