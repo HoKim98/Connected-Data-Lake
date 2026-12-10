@@ -688,10 +688,19 @@ impl Update {
 
     /// Whether this controller runs from the temporary directory
     /// `directory`, a release a controller before it started, in place of
-    /// the executable of its package.
+    /// the executable of its package: the target of the link of procfs
+    /// `EXECUTABLE` names it.
+    // 교시: "결함은 늘 우리 코드 탓" `executable` answers the link
+    // `/proc/self/exe` itself on Linux, which stands inside no temporary
+    // directory, so no release of 641 or 642 deployed its package
+    // (data-pond-ubuntu arm64 ran the executable of 642 from /tmp at
+    // 2026-12-11 08:32 KST beside the package of 640).
     #[cfg(target_os = "linux")]
-    fn temporary(directory: &PathBuf) -> bool {
-        Self::executable().is_ok_and(|executable| {
+    async fn temporary(directory: &PathBuf) -> bool {
+        let Ok(executable) = Self::executable() else {
+            return false;
+        };
+        builtins::fs::read_link(&executable).await.is_ok_and(|executable| {
             Self::within(executable.as_bytes(), directory.as_bytes())
         })
     }
@@ -881,7 +890,7 @@ impl Update {
         // manager before it looked. A release that runs from the temporary
         // directory deploys its package `END` past its start.
         #[cfg(target_os = "linux")]
-        if !preceded && Self::temporary(&self.directory) {
+        if !preceded && Self::temporary(&self.directory).await {
             let ended = pin!(time::sleep(END));
             match select(ended, stopped.as_mut()).await {
                 Either::Left((ended, _)) => {
@@ -2243,6 +2252,28 @@ mod cases {
         let packaged = b"/opt/wasm-direct/bin/wasm-direct-controller";
         assert!(!Update::within(packaged, b"/tmp"));
         assert!(!Update::within(b"/tmpx/wasm-direct-controller-1", b"/tmp"));
+    }
+
+    /// The executable of a controller reads through the link of procfs, so
+    /// a release in the directory of its executable stands temporary there
+    /// and in procfs not (642: `/proc/self/exe` itself stood in no
+    /// temporary directory and no release deployed its package).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_executable_reads_through_the_link_of_procfs() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let link = PathBuf::try_from("/proc/self/exe").unwrap();
+            let path = builtins::fs::read_link(&link).await.unwrap();
+            let bytes = path.as_bytes();
+            let end = bytes.iter().rposition(|byte| *byte == b'/').unwrap();
+            let directory = core::str::from_utf8(&bytes[..end]).unwrap();
+            let directory = PathBuf::try_from(directory).unwrap();
+            assert!(Update::temporary(&directory).await);
+            let procfs = PathBuf::try_from("/proc/self").unwrap();
+            assert!(!Update::temporary(&procfs).await);
+        })
     }
 
     #[cfg(target_os = "linux")]
