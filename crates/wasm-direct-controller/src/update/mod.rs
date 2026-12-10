@@ -657,6 +657,24 @@ impl Update {
         waited
     }
 
+    /// Whether this controller runs from the temporary directory
+    /// `directory`, a release a controller before it started, in place of
+    /// the executable of its package.
+    #[cfg(target_os = "linux")]
+    fn temporary(directory: &PathBuf) -> bool {
+        Self::executable().is_ok_and(|executable| {
+            Self::within(executable.as_bytes(), directory.as_bytes())
+        })
+    }
+
+    /// Whether the path `path` stands inside the directory `directory`.
+    #[cfg(any(target_os = "linux", test))]
+    fn within(path: &[u8], directory: &[u8]) -> bool {
+        let directory = directory.strip_suffix(b"/").unwrap_or(directory);
+        path.strip_prefix(directory)
+            .is_some_and(|rest| rest.first() == Some(&b'/'))
+    }
+
     /// The value of the field `key` of the os-release(5) text `release`,
     /// its quotes left out, or `None` when no line names it.
     #[cfg(target_os = "linux")]
@@ -816,20 +834,6 @@ impl Update {
                                 );
                                 let _ = self.log.send(line).await;
                             }
-                            // 교시: "결함은 늘 우리 코드 탓" On Linux the
-                            // owner of the drives takes the connection of
-                            // `precede`, so a release a controller started
-                            // took no handover here and never deployed its
-                            // package: data-pond-ubuntu x64 held the package
-                            // of 624 under the executable of 639 and arm64
-                            // the one of 631 (2026-12-11 05:40 KST). A
-                            // release a controller started deploys it here.
-                            #[cfg(target_os = "linux")]
-                            if !preceded
-                                && let Some(line) = self.deployed().await
-                            {
-                                let _ = self.log.send(line).await;
-                            }
                         }
                         Either::Right((stopped, _)) => {
                             return stopped.map(drop);
@@ -838,6 +842,27 @@ impl Update {
                 }
             }
             _ => {}
+        }
+        // 교시: "결함은 늘 우리 코드 탓" On Linux the owner of the drives
+        // takes the connection of `precede`, so a release a controller
+        // started took no handover here and never deployed its package:
+        // data-pond-ubuntu x64 held the package of 624 under the executable
+        // of 639 and arm64 the one of 631 (2026-12-11 05:40 KST), and 640
+        // deployed none either, as its parent had ended into the service
+        // manager before it looked. A release that runs from the temporary
+        // directory deploys its package `END` past its start.
+        #[cfg(target_os = "linux")]
+        if !preceded && Self::temporary(&self.directory) {
+            let ended = pin!(time::sleep(END));
+            match select(ended, stopped.as_mut()).await {
+                Either::Left((ended, _)) => {
+                    ended?;
+                    if let Some(line) = self.deployed().await {
+                        let _ = self.log.send(line).await;
+                    }
+                }
+                Either::Right((stopped, _)) => return stopped.map(drop),
+            }
         }
         let own = Self::own().await?;
         let mut successor = (None, String::new());
@@ -2104,6 +2129,18 @@ mod cases {
     /// The fields of an os-release(5) text that choose the package of the
     /// machine: a quoted value reads without its quotes, a bare one as it
     /// stands, and a key no line names answers `None`.
+    /// A release under the temporary directory deploys its package, and the
+    /// executable of the package or a sibling directory does not (640).
+    #[test]
+    fn a_release_of_the_temporary_directory_deploys() {
+        let release = b"/tmp/wasm-direct-controller-1aa13dcbc896d1bb";
+        assert!(Update::within(release, b"/tmp"));
+        assert!(Update::within(release, b"/tmp/"));
+        let packaged = b"/opt/wasm-direct/bin/wasm-direct-controller";
+        assert!(!Update::within(packaged, b"/tmp"));
+        assert!(!Update::within(b"/tmpx/wasm-direct-controller-1", b"/tmp"));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn fields_of_the_distribution() {
