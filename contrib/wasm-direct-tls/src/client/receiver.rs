@@ -48,6 +48,12 @@ impl Receiver {
         }
     }
 
+    /// The TCP descriptor of the connection, for a shutdown that ends the
+    /// eDMA works in flight on it in place of a drop.
+    pub fn as_raw_fd(&self) -> wasm_direct_core::fd::RawFd {
+        self.fd.as_raw_fd()
+    }
+
     /// Closes the descriptor of the connection, the last step of both
     /// halves: the sending half sends its closing alert ahead of it.
     pub async fn close(self) -> Result<()> {

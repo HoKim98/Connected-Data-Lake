@@ -1,6 +1,9 @@
 //! The local HTTP owner of the controller.
 
 mod consts;
+mod watch;
+
+pub use self::watch::Watch;
 
 use alloc::{collections::BTreeMap, format, string::String};
 use core::{

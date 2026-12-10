@@ -46,7 +46,7 @@ use crate::{
 };
 #[cfg(feature = "http")]
 use crate::{
-    http::Http, identity::Identity, stop::Stop, telemetry::Telemetry,
+    http::{Http, Watch}, identity::Identity, stop::Stop, telemetry::Telemetry,
 };
 #[cfg(any(
     all(feature = "tray", windows),
@@ -947,6 +947,35 @@ async fn controller(
                             )
                         }),
                     };
+                    // 교시: "결함은 늘 우리 코드 탓" A controller whose
+                    // local HTTP owner or relay sessions stand answering
+                    // nothing ends to start again (DataPond-ARM 639).
+                    let words: fn() -> Option<u64> = cfg_select! {
+                        feature = "relay" => Relay::relayed,
+                        _ => || None,
+                    };
+                    let watch = match &http {
+                        Some(_) => {
+                            match Watch::open(
+                                root.sender(),
+                                tx.detach(),
+                                words,
+                            )
+                            .await
+                            {
+                                Ok(watch) => Some(watch),
+                                Err(error) => {
+                                    let line = format!(
+                                        "failed to start the watch of the \
+                                         controller: {error}"
+                                    );
+                                    tx.send(line).await?;
+                                    None
+                                }
+                            }
+                        }
+                        None => None,
+                    };
                     let stop = http.as_ref().map(Http::stop);
                     let served = http.map(|http| http.run(root.sender()));
                     let served = OptionFuture::from(served);
@@ -966,6 +995,7 @@ async fn controller(
                     // mount owner.
                     let rooted = async {
                         let outcome = root.run().await;
+                        Watch::stop();
                         let outcome = match &stop {
                             Some(stop) => outcome.and(stop.send(None).await),
                             None => outcome,
@@ -1028,6 +1058,9 @@ async fn controller(
                     let served = join(served, reached);
                     let (outcome, (served, reached)) =
                         join(rooted, served).await;
+                    if let Some(watch) = watch {
+                        watch.close();
+                    }
                     let outcome = outcome.and(served.unwrap_or(Ok(())));
                     outcome.and(reached.unwrap_or(Ok(())))
                 }

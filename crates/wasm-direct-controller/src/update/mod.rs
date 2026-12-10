@@ -19,7 +19,6 @@ use serde::Deserialize;
 use wasm_direct_core::error::Error;
 #[cfg(any(target_os = "linux", test))]
 use wasm_direct_core::fs;
-#[cfg(target_os = "windows")]
 use wasm_direct_core::future::spawn_local;
 use wasm_direct_core::{
     builtins::{self, pipe, process, socket, time},
@@ -746,6 +745,8 @@ impl Update {
     /// end starts `deployed`, whose warning line it writes.
     async fn serve(&mut self, predecessor: Option<OwnedFd>) -> Result<()> {
         let mut stopped = pin!(self.queue.rx.next());
+        #[cfg(target_os = "linux")]
+        let preceded = predecessor.is_some();
         if let Some(predecessor) = predecessor {
             // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로
             // 컨트롤러를 무중단 배포하라."
@@ -813,6 +814,20 @@ impl Update {
                                     "failed to end the controllers apart from \
                                      this one: {error}"
                                 );
+                                let _ = self.log.send(line).await;
+                            }
+                            // 교시: "결함은 늘 우리 코드 탓" On Linux the
+                            // owner of the drives takes the connection of
+                            // `precede`, so a release a controller started
+                            // took no handover here and never deployed its
+                            // package: data-pond-ubuntu x64 held the package
+                            // of 624 under the executable of 639 and arm64
+                            // the one of 631 (2026-12-11 05:40 KST). A
+                            // release a controller started deploys it here.
+                            #[cfg(target_os = "linux")]
+                            if !preceded
+                                && let Some(line) = self.deployed().await
+                            {
                                 let _ = self.log.send(line).await;
                             }
                         }
@@ -1605,11 +1620,14 @@ impl Update {
     /// without the request costs zero wake beyond the period.
     async fn watch(period: Duration) -> Result<()> {
         let started = builtins::clock::wall_clock_now().await?.as_millisecond();
-        let held = async {
+        // 교시: "결함은 늘 우리 코드 탓" The read past `period` was dropped
+        // with its eDMA work in flight; it now runs in a task of its own to
+        // its end, so the bound leaves it in place of dropping it.
+        let held = spawn_local(async move {
             let (resolver, trust) = Self::network().await?;
             let decoder = ResponseDecoder::new();
             Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await
-        };
+        });
         // 교시: "결함은 늘 우리 코드 탓" The held read had no bound, so a
         // connection whose releases pod left without a reset held it for
         // good: both data-pond-ubuntu controllers read no manifest from

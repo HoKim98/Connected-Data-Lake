@@ -5,7 +5,8 @@ mod consts;
 mod directory;
 
 use alloc::{
-    boxed::Box, collections::BTreeMap, format, string::String, vec::Vec,
+    boxed::Box, collections::BTreeMap, format, rc::Rc, string::String,
+    vec::Vec,
 };
 use core::{
     cell::Cell,
@@ -13,6 +14,7 @@ use core::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     pin::{Pin, pin},
     str,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -94,6 +96,13 @@ enum Message {
     /// ends the session.
     Stop,
 }
+
+/// The count of the words of the relay every session of this process took
+/// (`Relay::heard`), read across the threads of the process.
+static HEARD: AtomicU64 = AtomicU64::new(0);
+
+/// Set while the owner holds the sessions of an account (`Relay::relayed`).
+static RELAYING: AtomicBool = AtomicBool::new(false);
 
 /// The answer chunk of a stream that waits for its credit.
 struct Pending {
@@ -349,6 +358,7 @@ impl Relay {
         };
         let mut stopped = false;
         while let Some(at) = user {
+            RELAYING.store(true, Ordering::Release);
             let stood = at.clone();
             let mut switched = None;
             // 교시: "엔티티가 사라지지 않고 새로고침마다 같게"
@@ -488,6 +498,7 @@ impl Relay {
                 links.push(stood);
             }
         }
+        RELAYING.store(false, Ordering::Release);
         Ok(())
     }
 
@@ -840,12 +851,12 @@ impl Relay {
         for (index, ip) in addresses.iter().enumerate() {
             let address = SocketAddrV4::new(*ip, PORT);
             let start = Self::now().await?;
-            let connected = socket::connect_tcp(SocketAddr::V4(address));
             let connected = match pace {
                 Some(pace) => {
-                    Self::local_io(connected, pace.connect_bound()).await
+                    let address = SocketAddr::V4(address);
+                    Self::connect_within(address, pace.connect_bound()).await
                 }
-                None => connected.await,
+                None => socket::connect_tcp(SocketAddr::V4(address)).await,
             };
             let took = Self::since(start).await?.as_millis();
             let place = index + 1;
@@ -923,6 +934,48 @@ impl Relay {
                 Err(ErrorKind::TimedOut.into())
             }
         }
+    }
+
+    // 교시: "결함은 늘 우리 코드 탓" A connect past its bound was dropped in
+    // flight through `local_io`, so its eDMA work completed into freed
+    // memory and the connection it made stood open with no owner.
+    /// The TCP connection to `address` within `bound`: the connect runs in a
+    /// task of its own, so past `bound` it answers timed out at once while
+    /// the connect runs on to its end, and the task closes the connection it
+    /// made then.
+    async fn connect_within(
+        address: SocketAddr,
+        bound: Duration,
+    ) -> Result<OwnedFd> {
+        let late = Rc::new(Cell::new(false));
+        let marked = Rc::clone(&late);
+        let connecting = spawn_local(async move {
+            let connected = socket::connect_tcp(address).await;
+            match connected {
+                Ok(fd) if marked.get() => {
+                    let _ = fd.close().await;
+                    Err(ErrorKind::TimedOut.into())
+                }
+                connected => connected,
+            }
+        });
+        match select(pin!(connecting), pin!(time::sleep(bound))).await {
+            Either::Left((connected, _)) => connected,
+            Either::Right((slept, _)) => {
+                late.set(true);
+                slept?;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+    }
+
+    /// The count of the words the relay sent to every session of this
+    /// process, packets and heartbeats alike, while the owner holds the
+    /// sessions of an account, else `None`, for the watch of the controller
+    /// (`Watch`), which ends a controller whose relay sessions stand silent.
+    pub fn relayed() -> Option<u64> {
+        let relaying = RELAYING.load(Ordering::Acquire);
+        relaying.then(|| HEARD.load(Ordering::Relaxed))
     }
 
     /// The bound of the next registration after `timeouts` registrations in
@@ -1023,6 +1076,7 @@ impl Relay {
         silence: Duration,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
+        let raw = receiver.as_raw_fd();
         let tx = queue.tx.detach();
         let heard = Cell::new(true);
         let receiving = async {
@@ -1038,7 +1092,7 @@ impl Relay {
         // (data-pond-ubuntu 626: 807 KB stood unread on the socket of a
         // registered session while every request through the relay timed
         // out).
-        let owning = Self::watched(owning, &heard, tx, silence);
+        let owning = Self::watched(owning, &heard, tx, silence, Some(raw));
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -1050,11 +1104,18 @@ impl Relay {
             let mut receiving = pin!(receiving);
             match select(receiving.as_mut(), pin!(owning)).await {
                 Either::Left((received, owning)) => (received, owning.await),
+                // 교시: "결함은 늘 우리 코드 탓" The receiving half past
+                // `ENDED` was dropped with its eDMA read in flight; the
+                // socket now shuts down and the read runs to its end.
                 Either::Right((owned, _)) => {
                     let bound = pin!(time::sleep(ENDED));
-                    match select(receiving, bound).await {
+                    match select(receiving.as_mut(), bound).await {
                         Either::Left((received, _)) => (received, owned),
-                        Either::Right((bound, _)) => (bound, owned),
+                        Either::Right((bound, _)) => {
+                            let _ = socket::shutdown(raw).await;
+                            let _ = receiving.await;
+                            (bound, owned)
+                        }
                     }
                 }
             }
@@ -1075,6 +1136,7 @@ impl Relay {
         loop {
             let ping = async |bytes| {
                 heard.set(true);
+                HEARD.fetch_add(1, Ordering::Relaxed);
                 tx.send(Message::Ping(bytes)).await
             };
             let Some(packet) =
@@ -1083,6 +1145,7 @@ impl Relay {
                 return Ok(());
             };
             heard.set(true);
+            HEARD.fetch_add(1, Ordering::Relaxed);
             tx.send(Message::Packet(packet)).await?;
         }
     }
@@ -1121,6 +1184,7 @@ impl Relay {
         heard: &Cell<bool>,
         tx: TypedTx<Message, RawFd>,
         every: Duration,
+        raw: Option<RawFd>,
     ) -> Result<Option<T>> {
         let mut owning = pin!(owning);
         let watching = Self::watch(heard, every);
@@ -1129,13 +1193,33 @@ impl Relay {
             Either::Right((silent, _)) => silent,
         };
         let silent = silent.map(|()| None);
+        // 교시: "결함은 늘 우리 코드 탓" The end of a silent session dropped
+        // the owner with the eDMA works of its relay socket in flight once
+        // it took nothing within `ENDED` (DataPond-ARM 639: every relay
+        // session of the account ended as timed out from 2026-12-11 05:03
+        // KST on, 17 connections to the relay stood in CLOSE_WAIT, and the
+        // controller ended in 0xc0000374 at 05:33 KST). The socket now shuts
+        // down, so each send of the owner ends, the end goes to the owner
+        // from a task of its own, and the owner runs to its end.
         let ended = Message::End(Err(ErrorKind::TimedOut.into()));
-        if Self::local_io(tx.send(ended), ENDED).await.is_err() {
-            return silent;
-        }
-        match select(owning, pin!(time::sleep(ENDED))).await {
+        spawn_local(async move {
+            let _ = tx.send(ended).await;
+        });
+        match select(owning.as_mut(), pin!(time::sleep(ENDED))).await {
             Either::Left((owned, _)) => owned,
-            Either::Right(_) => silent,
+            Either::Right(_) => {
+                let Some(raw) = raw else {
+                    return silent;
+                };
+                let _ = socket::shutdown(raw).await;
+                // An owner that still takes nothing past the shutdown holds
+                // no work on the socket any more and is left where it stands
+                // (626).
+                match select(owning, pin!(time::sleep(ENDED))).await {
+                    Either::Left((owned, _)) => owned.and(silent),
+                    Either::Right(_) => silent,
+                }
+            }
         }
     }
 
@@ -1249,14 +1333,25 @@ impl Relay {
                                         }
                                         _ => {}
                                     }
-                                    let fd = Self::local_io(
-                                        socket::connect_tcp(local),
+                                    // 교시: "결함은 늘 우리 코드 탓" The
+                                    // loopback connect and write past their
+                                    // bounds were dropped in flight, so the
+                                    // connection stood open with no owner
+                                    // and its eDMA work completed into freed
+                                    // memory (DataPond-ARM 639, 2026-12-11
+                                    // 05:25 KST: five loopback connections of
+                                    // the controller to itself established
+                                    // and unread, the listener backlog full,
+                                    // and 0xc0000374 at 05:33 KST).
+                                    let fd = Self::connect_within(
+                                        local,
                                         LOOPBACK_WAIT,
                                     )
                                     .await?;
                                     let raw = fd.as_raw_fd();
-                                    if let Err(error) = Self::local_io(
+                                    if let Err(error) = Self::shut_within(
                                         socket::send_exact(payload, raw),
+                                        raw,
                                         LOOPBACK_WRITE_WAIT,
                                     )
                                     .await
@@ -1298,8 +1393,9 @@ impl Relay {
                             DATA => {
                                 if let Some(stream) = streams.get_mut(&id) {
                                     if let Some(fd) = stream.fd
-                                        && Self::local_io(
+                                        && Self::shut_within(
                                             socket::send_exact(payload, fd),
+                                            fd,
                                             LOOPBACK_WRITE_WAIT,
                                         )
                                         .await
@@ -1913,7 +2009,7 @@ mod cases {
                     heard.set(true);
                 }
             };
-            let watched = Relay::watched(stuck, &heard, tx, every);
+            let watched = Relay::watched(stuck, &heard, tx, every, None);
             let silent = match select(pin!(watched), pin!(talking)).await {
                 Either::Left(_) => panic!("a session that hears ended"),
                 Either::Right(((), watched)) => watched.await,
@@ -1930,11 +2026,11 @@ mod cases {
                 shut.set(true);
                 Err::<Option<()>, _>(silent)
             };
-            let ended = Relay::watched(taking, &heard, tx, every).await;
+            let ended = Relay::watched(taking, &heard, tx, every, None).await;
             assert!(shut.get(), "the owner was left where it stood");
             assert_eq!(*ended.unwrap_err().kind(), ErrorKind::TimedOut);
             let owned =
-                Relay::watched(ready(Ok(Some(()))), &heard, tx, every);
+                Relay::watched(ready(Ok(Some(()))), &heard, tx, every, None);
             assert_eq!(owned.await.unwrap(), Some(()));
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
@@ -1965,7 +2061,7 @@ mod cases {
                     heard.set(true);
                 }
             };
-            let watched = Relay::watched(stuck, &heard, tx, every);
+            let watched = Relay::watched(stuck, &heard, tx, every, None);
             match select(pin!(watched), pin!(late)).await {
                 Either::Left(_) => panic!("a late word ended the session"),
                 Either::Right(((), _)) => {}

@@ -48,6 +48,12 @@ impl Receiver {
         self.client.close().await
     }
 
+    /// The TCP descriptor of the connection, for a shutdown that ends the
+    /// eDMA works in flight on it in place of a drop.
+    pub fn as_raw_fd(&self) -> wasm_direct_core::fd::RawFd {
+        self.client.as_raw_fd()
+    }
+
     /// Receives the payload of the next text or binary message of at most
     /// `limit` bytes, hands the payload of each ping to `pong`, and answers
     /// zero messages once the server sends its closing frame.
