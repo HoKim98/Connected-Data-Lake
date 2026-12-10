@@ -1,0 +1,3 @@
+# The highest package version installed on a machine of the account; raise it
+# with each release that lands (DataPond-VM and DESKTOP-G1FCDN8 MSIX, 12-08).
+2026.11.649.0

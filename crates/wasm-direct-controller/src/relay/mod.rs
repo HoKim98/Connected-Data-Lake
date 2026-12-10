@@ -10,7 +10,7 @@ use alloc::{
 use core::{
     cell::Cell,
     mem,
-    net::{SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     pin::{Pin, pin},
     str,
     time::Duration,
@@ -39,11 +39,12 @@ use wasm_direct_tls::{
 use crate::{account::Account, identity::Identity};
 
 use self::consts::{
-    ADMIT_WAIT, ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
-    ENDED, ENV, GATE, GATES, HANDSHAKE_BACKSTOP, HANDSHAKE_DOUBLINGS, HEADER, HEX, ID, LINE,
+    ADMIT_WAIT, ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONNECT,
+    CONNECT_SPAN, CONSOLE, CREDIT, DATA, ENDED, ENV, GATE, GATES,
+    HANDSHAKE_BACKSTOP, HANDSHAKE_DOUBLINGS, HANDSHAKE_SPAN, HEADER, HEX, ID, LINE,
     LOCAL, LOOPBACK_WAIT,
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
-    SPACE, SUBJECT, TURN, VERIFIED,
+    SILENCE_SPAN, SPACE, SUBJECT, TURN, VERIFIED,
 };
 
 /// The requests a session of the relay carries to the local HTTP owner.
@@ -336,6 +337,11 @@ impl Relay {
         // 120 s on every round while the key one alone took 26 s
         // (DataPond-ARM 633), and the bound of each starts at its turn.
         let turn = Cell::new(false);
+        // 교시: "결함은 늘 우리 코드 탓" The bounds of the registrations and
+        // of a silent session follow the connect and handshake this machine
+        // took (ubuntu-arm64 636: TLS to the relay at p50 600 ms against
+        // 31 ms on x64, nine sessions ended as timed out in 88 minutes).
+        let pace = Pace::default();
         let mut hand = true;
         let mut user = match account {
             Some(user) => Some(user),
@@ -360,61 +366,100 @@ impl Relay {
                 // session of the key ended, no line came for over an hour
                 // and the relay listed neither machine).
                 let timeouts = Cell::new(0);
-                let wss = Self::persist(
-                    async || {
-                        let bound = Self::handshake_bound(timeouts.get());
-                        let token = Self::token(&at);
-                        let connected =
-                            Self::register(&trust, key, &token, Some(bound));
-                        let backstop = bound * HANDSHAKE_BACKSTOP;
-                        let handshake = Self::bounded_handshake(
-                            connected, backstop, &timeouts,
-                        );
-                        Self::in_turn(&turn, handshake).await
-                    },
-                    async |error| {
-                        let line = format!(
-                            "the relay session of {key} ended: {error}"
-                        );
-                        let _ = self.log.send(line).await;
-                        spawn_local(Self::retry(queue.tx.detach()));
-                        let next =
-                            Self::wait(&queue.rx, Some(at.clone()), &mut hand)
-                                .await?;
-                        match next {
-                            Some(next) if Self::same(&next, &at) => Ok(true),
-                            Some(next) => {
-                                switched = Some(next);
-                                Ok(false)
+                // 교시: "재등록 중에도 앞 세션을 유지" A session of the key that
+                // ends registers again at once inside this work, so the
+                // console, gate and linked sessions beside it stand through
+                // the new registration in place of ending with it
+                // (ubuntu-arm64 636: each end of the key session dropped
+                // every session beside it, and the relay answered 000 and
+                // 404 until all of them registered again after `RETRY`).
+                loop {
+                    let wss = Self::persist(
+                        async || {
+                            let bound =
+                                Self::handshake_bound(timeouts.get(), &pace);
+                            let token = Self::token(&at);
+                            let connected = Self::register(
+                                &trust,
+                                key,
+                                &token,
+                                Some(bound),
+                                Some(&pace),
+                                Some(&self.log),
+                            );
+                            let backstop = bound * HANDSHAKE_BACKSTOP;
+                            let handshake = Self::bounded_handshake(
+                                connected, backstop, &timeouts, &pace,
+                            );
+                            Self::in_turn(&turn, handshake).await
+                        },
+                        async |error| {
+                            let line = format!(
+                                "the relay session of {key} ended: {error}"
+                            );
+                            let _ = self.log.send(line).await;
+                            spawn_local(Self::retry(queue.tx.detach()));
+                            let next =
+                                Self::wait(&queue.rx, Some(at.clone()), &mut hand)
+                                    .await?;
+                            match next {
+                                Some(next) if Self::same(&next, &at) => Ok(true),
+                                Some(next) => {
+                                    switched = Some(next);
+                                    Ok(false)
+                                }
+                                None => {
+                                    stopped = true;
+                                    Ok(false)
+                                }
                             }
-                            None => {
-                                stopped = true;
-                                Ok(false)
-                            }
+                        },
+                    )
+                    .await?;
+                    let Some(wss) = wss else {
+                        return Ok(switched.take());
+                    };
+                    if mem::take(&mut hand)
+                        && let Some(follower) = &self.follower
+                    {
+                        follower.send(at.clone()).await?;
+                    }
+                    let carried = Self::carry(
+                        wss,
+                        LOCAL,
+                        queue,
+                        Kind::Key,
+                        &mut stopped,
+                        Some(&self.log),
+                        pace.silence(),
+                    )
+                    .await;
+                    let error: Error = match carried {
+                        Ok(None) if !stopped => ErrorKind::ConnectionReset.into(),
+                        Err(error) if !stopped => error,
+                        carried => return carried,
+                    };
+                    let line = format!(
+                        "the relay session of {key} ended: {error}; it registers \
+                         again while the sessions beside it stand"
+                    );
+                    let _ = self.log.send(line).await;
+                    spawn_local(Self::again(queue.tx.detach()));
+                    match Self::wait(&queue.rx, Some(at.clone()), &mut hand)
+                        .await?
+                    {
+                        Some(next) if Self::same(&next, &at) => {}
+                        Some(next) => return Ok(Some(next)),
+                        None => {
+                            stopped = true;
+                            return Ok(None);
                         }
-                    },
-                )
-                .await?;
-                let Some(wss) = wss else {
-                    return Ok(switched.take());
-                };
-                if mem::take(&mut hand)
-                    && let Some(follower) = &self.follower
-                {
-                    follower.send(at.clone()).await?;
+                    }
                 }
-                Self::carry(
-                    wss,
-                    LOCAL,
-                    queue,
-                    Kind::Key,
-                    &mut stopped,
-                    Some(&self.log),
-                )
-                .await
             };
-            let carried =
-                self.linked(&trust, &turn, key, &at, &links, primary);
+            let carried = self.linked(
+                &trust, &turn, &pace, key, &at, &links, primary,
+            );
             let carried = carried.await;
             if stopped {
                 return carried.map(drop);
@@ -452,6 +497,7 @@ impl Relay {
         &self,
         trust: &Trust,
         turn: &Cell<bool>,
+        pace: &Pace,
         key: &str,
         account: &User,
         links: &[User],
@@ -467,7 +513,7 @@ impl Relay {
                 [(link, Kind::Key), (link, Kind::Console(link))]
             }),
         );
-        self.aside(trust, turn, key, &sessions, work).await
+        self.aside(trust, turn, pace, key, &sessions, work).await
     }
 
     /// Carries `work` beside each of `sessions`, an account and the kind of
@@ -478,6 +524,7 @@ impl Relay {
         &self,
         trust: &Trust,
         turn: &Cell<bool>,
+        pace: &Pace,
         key: &str,
         sessions: &[(&User, Kind<'_>)],
         work: impl Future<Output = Result<T>>,
@@ -485,7 +532,7 @@ impl Relay {
         let Some(((link, kind), rest)) = sessions.split_first() else {
             return work.await;
         };
-        let work = Box::pin(self.aside(trust, turn, key, rest, work));
+        let work = Box::pin(self.aside(trust, turn, pace, key, rest, work));
         let token = match kind {
             Kind::Console(_) => Self::console(link),
             Kind::Gate => Self::gate(link),
@@ -497,12 +544,18 @@ impl Relay {
         Self::maintain_registration(
             worked,
             async |work| {
-                let bound = Self::handshake_bound(timeouts.get());
-                let registered =
-                    Self::register(trust, key, &token, Some(bound));
+                let bound = Self::handshake_bound(timeouts.get(), pace);
+                let registered = Self::register(
+                    trust,
+                    key,
+                    &token,
+                    Some(bound),
+                    Some(pace),
+                    Some(&self.log),
+                );
                 if let Err(error) =
                     Self::registration_round(
-                        registered, turn, *kind, work, &timeouts,
+                        registered, turn, *kind, work, &timeouts, pace,
                     )
                     .await
                 {
@@ -548,6 +601,7 @@ impl Relay {
         kind: Kind<'_>,
         work: Pin<&mut impl Future<Output = ()>>,
         timeouts: &Cell<u32>,
+        pace: &Pace,
     ) -> Result<()> {
         // A registration takes `SILENCE` at most, the bound of a silent
         // session, not `RETRY`: the handshake of DataPond-ARM under TCG
@@ -555,8 +609,10 @@ impl Relay {
         // from 624 on and the console found the machine on and off.
         // The registration ends itself at its bound through the shutdown of
         // its descriptor (`register`); this bound stands behind it.
-        let bound = Self::handshake_bound(timeouts.get()) * HANDSHAKE_BACKSTOP;
-        let registered = Self::bounded_handshake(registered, bound, timeouts);
+        let bound =
+            Self::handshake_bound(timeouts.get(), pace) * HANDSHAKE_BACKSTOP;
+        let registered =
+            Self::bounded_handshake(registered, bound, timeouts, pace);
         let registered = pin!(Self::in_turn(turn, registered));
         let (wss, work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
@@ -564,7 +620,9 @@ impl Relay {
         };
         let queue = pipe::pipe2(QUEUE).await?;
         let mut stopped = false;
-        let carried = Self::carry(wss, LOCAL, &queue, kind, &mut stopped, None);
+        let silence = pace.silence();
+        let carried =
+            Self::carry(wss, LOCAL, &queue, kind, &mut stopped, None, silence);
         let result = match select(work, pin!(carried)).await {
             Either::Left(((), carried)) => {
                 match select(pin!(queue.tx.send(Message::Stop)), carried).await {
@@ -622,6 +680,25 @@ impl Relay {
     async fn retry(tx: TypedTx<Message, RawFd>) -> Result<()> {
         time::sleep(RETRY).await?;
         tx.send(Message::Retry).await
+    }
+
+    /// Hands `Retry` to the relay owner through `tx` at once, after an
+    /// established session of the key ended, so the owner drains what that
+    /// session left on its queue and registers again without `RETRY`.
+    async fn again(tx: TypedTx<Message, RawFd>) -> Result<()> {
+        tx.send(Message::Retry).await
+    }
+
+    /// The milliseconds of the wall clock.
+    async fn now() -> Result<i64> {
+        Ok(clock::wall_clock_now().await?.as_millisecond())
+    }
+
+    /// The time since `start`, the milliseconds of `now`; a clock set back
+    /// answers zero.
+    async fn since(start: i64) -> Result<Duration> {
+        let took = Self::now().await?.saturating_sub(start).max(0);
+        Ok(Duration::from_millis(took as u64))
     }
 
     /// Waits on the eDMA recv of `rx` for the next account, which sets
@@ -709,7 +786,7 @@ impl Relay {
     /// over one TLS connection to the relay; the relay commits the
     /// registration ahead of its 101 answer.
     pub async fn connect(trust: &Trust, key: &str, user: &User) -> Result<Wss> {
-        Self::register(trust, key, &Self::token(user), None).await
+        Self::register(trust, key, &Self::token(user), None, None, None).await
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
@@ -728,19 +805,79 @@ impl Relay {
         key: &str,
         token: &str,
         bound: Option<Duration>,
+        pace: Option<&Pace>,
+        log: Option<&TypedTx<String, RawFd>>,
     ) -> Result<Wss> {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
-        let address = addresses.first().ok_or(ErrorKind::NotFound)?;
-        let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let path = [PATH, key].concat();
         let headers = [(AUTHORIZATION, token)];
-        let fd = socket::connect_tcp(address).await?;
+        let fd = Self::reach(&addresses, pace, log).await?;
         let raw = fd.as_raw_fd();
         let opened = Wss::over(fd, trust, RELAY, &path, &headers);
         match bound {
             Some(bound) => Self::shut_within(opened, raw, bound).await,
             None => opened.await,
         }
+    }
+
+    // 교시: "결함은 늘 우리 코드 탓" The connect took the first address the
+    // resolver answered alone and waited on it without a bound, so a SYN
+    // that met no answer held the registration in SynSent until the bound of
+    // the whole handshake (DataPond-ARM 636: console and gate registrations
+    // ran out of 240 s).
+    /// The TCP connection to `PORT` of the first of `addresses` (the IPv4
+    /// answers of the resolver in its order) that answers: each connect
+    /// takes the bound of `pace` at most, one that fails or runs out of it
+    /// leaves its line in `log` and the next address is tried; the address
+    /// that answered leaves its line once each time it changes.
+    async fn reach(
+        addresses: &[Ipv4Addr],
+        pace: Option<&Pace>,
+        log: Option<&TypedTx<String, RawFd>>,
+    ) -> Result<OwnedFd> {
+        let mut last: Error = ErrorKind::NotFound.into();
+        let count = addresses.len();
+        for (index, ip) in addresses.iter().enumerate() {
+            let address = SocketAddrV4::new(*ip, PORT);
+            let start = Self::now().await?;
+            let connected = socket::connect_tcp(SocketAddr::V4(address));
+            let connected = match pace {
+                Some(pace) => {
+                    Self::local_io(connected, pace.connect_bound()).await
+                }
+                None => connected.await,
+            };
+            let took = Self::since(start).await?.as_millis();
+            let place = index + 1;
+            match connected {
+                Ok(fd) => {
+                    if let Some(pace) = pace {
+                        pace.connect.set(Duration::from_millis(took as u64));
+                        let changed =
+                            pace.address.replace(Some(address)) != Some(address);
+                        if changed && let Some(log) = log {
+                            let line = format!(
+                                "the relay connects at {address} (IPv4 \
+                                 {place} of {count}) in {took} ms"
+                            );
+                            let _ = log.send(line).await;
+                        }
+                    }
+                    return Ok(fd);
+                }
+                Err(error) => {
+                    if let Some(log) = log {
+                        let line = format!(
+                            "the relay connect at {address} (IPv4 {place} of \
+                             {count}) failed in {took} ms: {error}"
+                        );
+                        let _ = log.send(line).await;
+                    }
+                    last = error;
+                }
+            }
+        }
+        Err(last)
     }
 
     /// The work `opened` on the descriptor `raw` within `bound`: past it the
@@ -796,20 +933,30 @@ impl Relay {
     /// console and gate registrations of its account ran out of 60 s every
     /// 80 s for six hours, while a registration under the console token
     /// from the same machine through curl had its 101 within 1 s).
-    fn handshake_bound(timeouts: u32) -> Duration {
-        SILENCE * (1 << timeouts.min(HANDSHAKE_DOUBLINGS))
+    /// Its base is the larger of `SILENCE` and `HANDSHAKE_SPAN` times the
+    /// handshake of `pace`, the one this machine last took.
+    fn handshake_bound(timeouts: u32, pace: &Pace) -> Duration {
+        let base = SILENCE.max(pace.handshake.get() * HANDSHAKE_SPAN);
+        base.min(SILENCE * HANDSHAKE_SPAN)
+            * (1 << timeouts.min(HANDSHAKE_DOUBLINGS))
     }
 
     /// The registration `registered` within `bound`: one that runs out of
-    /// it counts in `timeouts`, and one that stands clears them.
+    /// it counts in `timeouts`, and one that stands clears them and leaves
+    /// the time it took in `pace`.
     async fn bounded_handshake(
         registered: impl Future<Output = Result<Wss>>,
         bound: Duration,
         timeouts: &Cell<u32>,
+        pace: &Pace,
     ) -> Result<Wss> {
+        let start = Self::now().await?;
         let registered = Self::local_io(registered, bound).await;
         match &registered {
-            Ok(_) => timeouts.set(0),
+            Ok(_) => {
+                timeouts.set(0);
+                pace.handshake.set(Self::since(start).await?);
+            }
             Err(error) if *error.kind() == ErrorKind::TimedOut => {
                 timeouts.set(timeouts.get().saturating_add(1));
             }
@@ -851,7 +998,8 @@ impl Relay {
         let mut stopped = false;
         let carried = async {
             let wss = registered.await?;
-            Self::carry(wss, local, &queue, kind, &mut stopped, None).await
+            Self::carry(wss, local, &queue, kind, &mut stopped, None, SILENCE)
+                .await
         };
         let (carried, value) = join(carried, beside).await;
         let closed = queue.rx.close().await;
@@ -872,6 +1020,7 @@ impl Relay {
         kind: Kind<'_>,
         stopped: &mut bool,
         log: Option<&TypedTx<String, RawFd>>,
+        silence: Duration,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
         let tx = queue.tx.detach();
@@ -889,7 +1038,7 @@ impl Relay {
         // (data-pond-ubuntu 626: 807 KB stood unread on the socket of a
         // registered session while every request through the relay timed
         // out).
-        let owning = Self::watched(owning, &heard, tx, SILENCE);
+        let owning = Self::watched(owning, &heard, tx, silence);
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -1369,6 +1518,31 @@ impl Relay {
     }
 }
 
+/// The pace of this machine toward the relay that the bounds of its
+/// registrations and sessions follow: the connect and the handshake of the
+/// last registration that stood, and the address that answered it.
+#[derive(Default)]
+struct Pace {
+    connect: Cell<Duration>,
+    handshake: Cell<Duration>,
+    address: Cell<Option<SocketAddrV4>>,
+}
+
+impl Pace {
+    /// The bound of one connect: the larger of `CONNECT` and `CONNECT_SPAN`
+    /// times the last connect.
+    fn connect_bound(&self) -> Duration {
+        CONNECT.max(self.connect.get() * CONNECT_SPAN)
+    }
+
+    /// The wait in which a session hears nothing of the relay before it ends
+    /// as dead: `SILENCE` and `SILENCE_SPAN` times the last handshake, so a
+    /// machine whose loop runs slow keeps a session the relay still carries.
+    fn silence(&self) -> Duration {
+        SILENCE + self.handshake.get() * SILENCE_SPAN
+    }
+}
+
 /// The hold of the turn of the handshakes of a relay owner, which a
 /// handshake that ends or drops gives back.
 struct Held<'a>(&'a Cell<bool>);
@@ -1462,8 +1636,8 @@ mod cases {
     use crate::{http::Http, identity::Identity};
 
     use super::{
-        Kind, Message, Relay, bearer,
-        consts::{ANSWER, PORT, QUEUE, RELAY, SILENCE},
+        Kind, Message, Pace, Relay, bearer,
+        consts::{ANSWER, CONNECT, HANDSHAKE_SPAN, PORT, QUEUE, RELAY, SILENCE},
         gated,
     };
 
@@ -1562,15 +1736,16 @@ mod cases {
 
     #[test]
     fn a_handshake_past_its_bound_takes_a_longer_one_next() {
-        assert_eq!(Relay::handshake_bound(0), SILENCE);
-        assert_eq!(Relay::handshake_bound(1), SILENCE * 2);
-        assert_eq!(Relay::handshake_bound(2), SILENCE * 4);
-        assert_eq!(Relay::handshake_bound(9), SILENCE * 4);
+        assert_eq!(Relay::handshake_bound(0, &Pace::default()), SILENCE);
+        assert_eq!(Relay::handshake_bound(1, &Pace::default()), SILENCE * 2);
+        assert_eq!(Relay::handshake_bound(2, &Pace::default()), SILENCE * 4);
+        assert_eq!(Relay::handshake_bound(9, &Pace::default()), SILENCE * 4);
         let runtime = RuntimeBuilder::try_default()
             .unwrap()
             .build_local()
             .unwrap();
         runtime.block_on(async {
+            let pace = Pace::default();
             let timeouts = Cell::new(0);
             let bound = Duration::from_millis(10);
             for count in 1..=2 {
@@ -1578,16 +1753,41 @@ mod cases {
                     pending(),
                     bound,
                     &timeouts,
+                    &pace,
                 );
                 let error = silent.await.err().unwrap();
                 assert_eq!(*error.kind(), ErrorKind::TimedOut);
                 assert_eq!(timeouts.get(), count);
             }
             let refused = ready(Err(ErrorKind::ConnectionRefused.into()));
-            let refused = Relay::bounded_handshake(refused, bound, &timeouts);
+            let refused =
+                Relay::bounded_handshake(refused, bound, &timeouts, &pace);
             assert!(refused.await.is_err());
             assert_eq!(timeouts.get(), 2);
         });
+    }
+
+    /// The bounds follow the pace of the machine (ubuntu-arm64 636): a
+    /// handshake of 30 s gives the next registration 120 s and a silent
+    /// session 120 s, a connect of 2 s gives a connect 16 s, a fast machine
+    /// keeps `SILENCE` and `CONNECT`, and no handshake takes the base past
+    /// `HANDSHAKE_SPAN` times `SILENCE`.
+    #[test]
+    fn the_bounds_follow_the_pace_of_the_machine() {
+        let pace = Pace::default();
+        assert_eq!(pace.silence(), SILENCE);
+        assert_eq!(pace.connect_bound(), CONNECT);
+        pace.handshake.set(Duration::from_secs(30));
+        pace.connect.set(Duration::from_secs(2));
+        let bound = Relay::handshake_bound(0, &pace);
+        assert_eq!(bound, Duration::from_secs(120));
+        let bound = Relay::handshake_bound(2, &pace);
+        assert_eq!(bound, Duration::from_secs(480));
+        assert_eq!(pace.silence(), Duration::from_secs(120));
+        assert_eq!(pace.connect_bound(), Duration::from_secs(16));
+        pace.handshake.set(Duration::from_secs(600));
+        let bound = Relay::handshake_bound(0, &pace);
+        assert_eq!(bound, SILENCE * HANDSHAKE_SPAN);
     }
 
     #[test]
@@ -1619,6 +1819,7 @@ mod cases {
                         Kind::Key,
                         work,
                         &timeouts,
+                        &Pace::default(),
                     )
                     .await;
                     assert_eq!(result.is_ok(), attempts.get() == 2);
