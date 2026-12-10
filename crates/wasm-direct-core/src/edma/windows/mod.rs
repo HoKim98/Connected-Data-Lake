@@ -524,8 +524,13 @@ impl LocalSubmissionQueue {
     #[inline]
     fn poll_single(&mut self, port: HANDLE, timeout: u32, native: bool) {
         let mut timeout = timeout;
-        let budget = self.num_running.saturating_sub(self.timers.len()).max(1);
-        for _ in 0..budget {
+        let mut budget =
+            self.num_running.saturating_sub(self.timers.len()).max(1);
+        // A null packet only wakes this thread: it never spends the budget,
+        // or a wake-up left on the local port ahead of a forwarded completion
+        // would hold that completion there while this thread polls the
+        // shared port directly.
+        while budget > 0 {
             let mut bytes = 0;
             let mut key = 0;
             let mut overlapped = core::ptr::null_mut();
@@ -549,6 +554,7 @@ impl LocalSubmissionQueue {
                 }
                 break;
             }
+            budget -= 1;
             let entry = unsafe { &*overlapped.cast::<Entry>() };
             let key = entry.key;
             let ret = if native {
