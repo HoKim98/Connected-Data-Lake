@@ -338,7 +338,14 @@ impl Relay {
         while let Some(at) = user {
             let stood = at.clone();
             let carried = async {
-                let wss = Self::connect(&trust, key, &at).await?;
+                // The registration of the key takes `SILENCE` at most, as
+                // each registration beside it does, so a handshake the relay
+                // never answers ends as timed out and opens again after
+                // `RETRY` (data-pond-ubuntu and DataPond-ARM 629: after the
+                // session of the key ended, no line came for over an hour
+                // and the relay listed neither machine).
+                let connected = Self::connect(&trust, key, &at);
+                let wss = Self::local_io(connected, SILENCE).await?;
                 if mem::take(&mut hand)
                     && let Some(follower) = &self.follower
                 {
@@ -890,9 +897,14 @@ impl Relay {
                         let id = u64::from_le_bytes(*id);
                         match kind {
                             OPEN => {
-                                if let Some(log) = log {
-                                    let _ = log.send(format!("relay request received stream={id}")).await;
-                                }
+                                // A stream leaves no line of its own: the
+                                // relay worker of DataPond-ARM sent one per
+                                // stream across threads into the log pipe of
+                                // 64 lines, and in a burst of the console
+                                // (629: 539 lines in 11 minutes, 32 within a
+                                // second) the log, the relay worker and the
+                                // loopback listener all stood waiting from
+                                // 20:37:17Z on.
                                 let opened = async {
                                     match passes {
                                         Kind::Gate if !gated(payload) => {

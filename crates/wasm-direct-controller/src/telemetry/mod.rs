@@ -3,15 +3,17 @@
 mod consts;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
-use core::cell::RefCell;
+use core::{cell::RefCell, pin::pin};
 
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins,
+    builtins::{self, time},
     error::ErrorKind,
     future::spawn_local,
-    futures::future::{FutureExt, LocalBoxFuture, Shared, join},
+    futures::future::{
+        Either, FutureExt, LocalBoxFuture, Shared, join, select,
+    },
     result::Result,
     serde::BytesSerialize,
 };
@@ -20,8 +22,8 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use crate::http::Http;
 
 use self::consts::{
-    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE,
-    USAGE_STALE_LIMIT,
+    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_JOIN_WAIT,
+    USAGE_MAX_AGE, USAGE_STALE_LIMIT,
 };
 
 cfg_select! {
@@ -55,8 +57,13 @@ impl UsageCache {
                 return Ok(sample);
             }
             // An expired sample needs fresh rates. Join the collector so a
-            // delayed poll does not replace a complete sample with memory.
-            if let Some(sample) = self.refresh().await {
+            // delayed poll does not replace a complete sample with memory,
+            // for `USAGE_JOIN_WAIT` at most.
+            let refresh = pin!(self.refresh());
+            let bound = pin!(time::sleep(USAGE_JOIN_WAIT));
+            if let Either::Left((Some(sample), _)) =
+                select(refresh, bound).await
+            {
                 return Ok(sample);
             }
         } else {
@@ -883,11 +890,17 @@ mod cases {
     use alloc::{rc::Rc, string::String, vec::Vec};
     use core::net::SocketAddr;
 
-    use wasm_direct_capacity::{capacity::Capacity, volume::Volume};
+    use wasm_direct_capacity::{
+        capacity::Capacity, usage::Usage, volume::Volume,
+    };
     use wasm_direct_console::sample::Sample;
     use wasm_direct_core::{
-        RuntimeBuilder, builtins, default::TryDefault, error::ErrorKind,
-        fd::AsRawFd, futures::future::join, result::Result,
+        RuntimeBuilder, builtins,
+        default::TryDefault,
+        error::ErrorKind,
+        fd::AsRawFd,
+        futures::future::{self, FutureExt, join},
+        result::Result,
         serde::BytesDeserialize,
     };
     use wasm_direct_http::{
@@ -895,8 +908,8 @@ mod cases {
     };
 
     use super::{
-        InventoryCache, Telemetry, UsageCache,
-        consts::{ROUTE, SESSIONS},
+        InventoryCache, Telemetry, UsageCache, UsageSample,
+        consts::{ROUTE, SESSIONS, USAGE_JOIN_WAIT, USAGE_STALE_LIMIT},
     };
 
     cfg_select! {
@@ -916,6 +929,35 @@ mod cases {
         let answer = (response.status(), kind, response.body().await?);
         client.close().await?;
         Ok(answer)
+    }
+
+    /// Requests for an expired sample whose collector never ends each answer
+    /// memory once `USAGE_JOIN_WAIT` passed, in place of joining the
+    /// collector for good (data-pond-ubuntu 629: 1,965 requests stood on one
+    /// collector).
+    #[test]
+    fn an_expired_sample_joins_the_collector_for_a_bound() {
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let start = builtins::clock::wall_clock_now().await.unwrap();
+            let start = start.as_millisecond();
+            let usage = Rc::new(Usage::memory_snapshot().await.unwrap());
+            let cache = Rc::new(UsageCache::default());
+            let expired = start - USAGE_STALE_LIMIT - 1;
+            cache.latest.replace(Some((expired, usage)));
+            let never = future::pending::<Option<UsageSample>>();
+            cache.refreshing.replace(Some(never.boxed_local().shared()));
+            let readers = (0..32).map(|_| cache.read());
+            let read = future::join_all(readers).await;
+            let end = builtins::clock::wall_clock_now().await.unwrap();
+            let waited = end.as_millisecond() - start;
+            let bound = USAGE_JOIN_WAIT.as_millis() as i64;
+            assert!((bound..bound + 2_000).contains(&waited), "{waited}");
+            for sample in read {
+                assert!(sample.unwrap().0 >= start);
+            }
+        });
     }
 
     #[test]
