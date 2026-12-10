@@ -1610,7 +1610,20 @@ impl Update {
             let decoder = ResponseDecoder::new();
             Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await
         };
-        match held.await {
+        // 교시: "결함은 늘 우리 코드 탓" The held read had no bound, so a
+        // connection whose releases pod left without a reset held it for
+        // good: both data-pond-ubuntu controllers read no manifest from
+        // 2026-12-10 22:35 KST on and took none of 637, 635 and 638 while
+        // the Windows controllers did. It now ends at `period`, as a fault.
+        let held = pin!(held);
+        let bound = pin!(time::sleep(period));
+        let held = match select(held, bound).await {
+            Either::Left((held, _)) => held,
+            Either::Right((bound, _)) => {
+                return bound.map(drop);
+            }
+        };
+        match held {
             Ok(response)
                 if response.status == OK || response.status == NO_CONTENT =>
             {
