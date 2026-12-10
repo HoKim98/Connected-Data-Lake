@@ -14,7 +14,7 @@ use wasm_direct_core::{
     builtins,
     digest::{Context, SHA256},
     error::{ErrorKind, bail},
-    fd::{AsRawFd, RawFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     primitive::{Primitive, U64Primitive},
     result::Result,
 };
@@ -61,6 +61,43 @@ impl Client {
         authorities: &[Vec<u8>],
     ) -> Result<Self> {
         let fd = builtins::socket::connect_tcp(address).await?;
+        Self::over(fd, host, authorities).await
+    }
+
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+    // 없다."
+    /// Completes the handshake of `connect` over the connected TCP
+    /// descriptor `fd`, so its owner may end the handshake through
+    /// `builtins::socket::shutdown` of the descriptor in place of dropping
+    /// the eDMA works in flight; a handshake that fails closes `fd` through
+    /// eDMA ahead of its answer.
+    pub async fn over(
+        fd: OwnedFd,
+        host: &str,
+        authorities: &[Vec<u8>],
+    ) -> Result<Self> {
+        let raw = fd.as_raw_fd();
+        match Self::handshake(raw, host, authorities).await {
+            Ok((sending, receiving)) => {
+                let sender = Sender::new(raw, sending);
+                let receiver = Receiver::new(fd, receiving);
+                Ok(Self { receiver, sender })
+            }
+            Err(error) => {
+                let _ = fd.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// The handshake of `over` on the descriptor `fd`: answers the record
+    /// protection of the application data the client sends and of the
+    /// application data it receives.
+    async fn handshake(
+        fd: RawFd,
+        host: &str,
+        authorities: &[Vec<u8>],
+    ) -> Result<(Record, Record)> {
         let hello = Hello::new(host).await?;
         let length = hello.len().try_to_u16().ok_or(ErrorKind::InvalidInput)?;
         let record = [
@@ -70,11 +107,11 @@ impl Client {
             &hello,
         ]
         .concat();
-        builtins::socket::send_exact(record, fd.as_raw_fd()).await?;
+        builtins::socket::send_exact(record, fd).await?;
         let mut transcript = Context::new(&SHA256);
         transcript.update(&hello);
         let mut reader = Reader {
-            fd: fd.as_raw_fd(),
+            fd,
             pending: Vec::new(),
             record: None,
         };
@@ -157,7 +194,7 @@ impl Client {
             let contents = [&[count][..], &context, &[u8::MIN; U24]].concat();
             let certificate = handshake(CERTIFICATE, &contents);
             let record = sender.seal(HANDSHAKE, &certificate)?;
-            builtins::socket::send_exact(record, fd.as_raw_fd()).await?;
+            builtins::socket::send_exact(record, fd).await?;
             transcript.update(&certificate);
         }
         let key: [u8; SECRET] = Schedule::expand(&client, FINISHED_LABEL)?;
@@ -165,10 +202,8 @@ impl Client {
         let tag = sign(&Key::new(HMAC_SHA256, &key), summary.as_ref());
         let record =
             sender.seal(HANDSHAKE, &handshake(FINISHED, tag.as_ref()))?;
-        builtins::socket::send_exact(record, fd.as_raw_fd()).await?;
-        let sender = Sender::new(fd.as_raw_fd(), Record::new(&application)?);
-        let receiver = Receiver::new(fd, Record::new(&receiver)?);
-        Ok(Self { receiver, sender })
+        builtins::socket::send_exact(record, fd).await?;
+        Ok((Record::new(&application)?, Record::new(&receiver)?))
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는

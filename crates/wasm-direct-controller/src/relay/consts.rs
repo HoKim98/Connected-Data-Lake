@@ -140,6 +140,10 @@ pub(super) const SILENCE: Duration = Duration::from_secs(60);
 /// registrations in a row ran out of theirs: four times `SILENCE`.
 pub(super) const HANDSHAKE_DOUBLINGS: u32 = 2;
 
+/// The multiple of its bound after which a registration that its shutdown
+/// at the bound did not end is dropped all the same.
+pub(super) const HANDSHAKE_BACKSTOP: u32 = 2;
+
 /// The mark between the method and the target of a request line (RFC 9112
 /// clause 3).
 pub(super) const SPACE: u8 = b' ';

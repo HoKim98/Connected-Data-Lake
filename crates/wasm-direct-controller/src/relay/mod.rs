@@ -40,7 +40,7 @@ use crate::{account::Account, identity::Identity};
 
 use self::consts::{
     ADMIT_WAIT, ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
-    ENDED, ENV, GATE, GATES, HANDSHAKE_DOUBLINGS, HEADER, HEX, ID, LINE,
+    ENDED, ENV, GATE, GATES, HANDSHAKE_BACKSTOP, HANDSHAKE_DOUBLINGS, HEADER, HEX, ID, LINE,
     LOCAL, LOOPBACK_WAIT,
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
     SPACE, SUBJECT, VERIFIED,
@@ -356,9 +356,12 @@ impl Relay {
                 let timeouts = Cell::new(0);
                 let wss = Self::persist(
                     async || {
-                        let connected = Self::connect(&trust, key, &at);
                         let bound = Self::handshake_bound(timeouts.get());
-                        Self::bounded_handshake(connected, bound, &timeouts)
+                        let token = Self::token(&at);
+                        let connected =
+                            Self::register(&trust, key, &token, Some(bound));
+                        let backstop = bound * HANDSHAKE_BACKSTOP;
+                        Self::bounded_handshake(connected, backstop, &timeouts)
                             .await
                     },
                     async |error| {
@@ -483,7 +486,9 @@ impl Relay {
         Self::maintain_registration(
             worked,
             async |work| {
-                let registered = Self::register(trust, key, &token);
+                let bound = Self::handshake_bound(timeouts.get());
+                let registered =
+                    Self::register(trust, key, &token, Some(bound));
                 if let Err(error) =
                     Self::registration_round(registered, *kind, work, &timeouts)
                         .await
@@ -534,7 +539,9 @@ impl Relay {
         // session, not `RETRY`: the handshake of DataPond-ARM under TCG
         // passed 20 s, so its console session ended as timed out every 40 s
         // from 624 on and the console found the machine on and off.
-        let bound = Self::handshake_bound(timeouts.get());
+        // The registration ends itself at its bound through the shutdown of
+        // its descriptor (`register`); this bound stands behind it.
+        let bound = Self::handshake_bound(timeouts.get()) * HANDSHAKE_BACKSTOP;
         let registered = pin!(Self::bounded_handshake(registered, bound, timeouts));
         let (wss, work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
@@ -687,18 +694,58 @@ impl Relay {
     /// over one TLS connection to the relay; the relay commits the
     /// registration ahead of its 101 answer.
     pub async fn connect(trust: &Trust, key: &str, user: &User) -> Result<Wss> {
-        Self::register(trust, key, &Self::token(user)).await
+        Self::register(trust, key, &Self::token(user), None).await
     }
 
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+    // 없다."
     /// Registers the controller under `token` and the key `key` over one TLS
-    /// connection to the relay, the form of `connect`.
-    async fn register(trust: &Trust, key: &str, token: &str) -> Result<Wss> {
+    /// connection to the relay, the form of `connect`. A handshake past
+    /// `bound` ends through `socket::shutdown` of its descriptor, so its eDMA
+    /// works in flight end at the end of the stream and the handshake runs
+    /// to its failure in place of being dropped, and answers timed out
+    /// (DataPond-ARM 632 under TCG: once its console and gate handshakes
+    /// were dropped at their bound, five TLS connections to the relay stood
+    /// established and every later registration of the two ran out of 60,
+    /// 120 and 240 s, while curl.exe on the machine registered within 1 s).
+    async fn register(
+        trust: &Trust,
+        key: &str,
+        token: &str,
+        bound: Option<Duration>,
+    ) -> Result<Wss> {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
         let path = [PATH, key].concat();
         let headers = [(AUTHORIZATION, token)];
-        Wss::connect(address, trust, RELAY, &path, &headers).await
+        let fd = socket::connect_tcp(address).await?;
+        let raw = fd.as_raw_fd();
+        let opened = Wss::over(fd, trust, RELAY, &path, &headers);
+        match bound {
+            Some(bound) => Self::shut_within(opened, raw, bound).await,
+            None => opened.await,
+        }
+    }
+
+    /// The work `opened` on the descriptor `raw` within `bound`: past it the
+    /// descriptor shuts down through eDMA and `opened` runs on to its end,
+    /// so no eDMA work of it is dropped in flight, and answers timed out.
+    async fn shut_within<T>(
+        opened: impl Future<Output = Result<T>>,
+        raw: RawFd,
+        bound: Duration,
+    ) -> Result<T> {
+        let mut opened = pin!(opened);
+        match select(opened.as_mut(), pin!(time::sleep(bound))).await {
+            Either::Left((opened, _)) => opened,
+            Either::Right((slept, _)) => {
+                slept?;
+                let _ = socket::shutdown(raw).await;
+                let _ = opened.await;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
     }
 
     /// Carries the streams of the registration `wss` to the local HTTP owner
@@ -1336,7 +1383,7 @@ mod cases {
     use core::{
         cell::Cell,
         future::{pending, poll_fn, ready},
-        net::{SocketAddr, SocketAddrV4},
+        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
         pin::pin,
         task::Poll,
         time::Duration,
@@ -1366,6 +1413,52 @@ mod cases {
         consts::{ANSWER, PORT, QUEUE, RELAY, SILENCE},
         gated,
     };
+
+    /// A handshake whose server never answers ends at its bound through the
+    /// shutdown of its descriptor: its eDMA read runs to the end of the
+    /// stream in place of being dropped in flight, the answer is timed out,
+    /// and the server reads the end of the stream (DataPond-ARM 632: dropped
+    /// handshakes left five connections to the relay established).
+    #[test]
+    fn a_handshake_past_its_bound_ends_its_read_through_a_shutdown() {
+        /// The address of the silent server of the case.
+        const SILENT: SocketAddr =
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_341));
+
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = builtins::socket::bind_tcp(SILENT).await.unwrap();
+            builtins::socket::listen(listener.as_raw_fd(), 1)
+                .await
+                .unwrap();
+            let fd = builtins::socket::connect_tcp(SILENT).await.unwrap();
+            let server = builtins::socket::accept(listener.as_raw_fd());
+            let server = server.await.unwrap();
+            let raw = fd.as_raw_fd();
+            let read = Cell::new(false);
+            let opened = async {
+                let mut bytes = Vec::<u8>::new();
+                let got = builtins::socket::recv(raw, &mut bytes, 16, true);
+                let got = got.await;
+                read.set(true);
+                got.map(drop)
+            };
+            let bound = Duration::from_millis(50);
+            let ended = Relay::shut_within(opened, raw, bound).await;
+            assert_eq!(*ended.err().unwrap().kind(), ErrorKind::TimedOut);
+            assert!(read.get());
+            let mut bytes = Vec::<u8>::new();
+            let peer = server.as_raw_fd();
+            let got = builtins::socket::recv(peer, &mut bytes, 16, true);
+            assert_eq!(got.await.unwrap(), 0);
+            fd.close().await.unwrap();
+            server.close().await.unwrap();
+            listener.close().await.unwrap();
+        });
+    }
 
     /// A registration that runs out of its bound doubles the bound of the
     /// next one up to four times `SILENCE`, and a refusal leaves the count

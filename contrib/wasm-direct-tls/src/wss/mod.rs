@@ -8,7 +8,7 @@ pub mod sender;
 use alloc::vec::Vec;
 use core::net::SocketAddr;
 
-use wasm_direct_core::{builtins, error::bail, result::Result};
+use wasm_direct_core::{builtins, error::bail, fd::OwnedFd, result::Result};
 use wasm_direct_http::base64::{Engine, engine::general_purpose};
 
 use crate::client::Client;
@@ -49,6 +49,40 @@ impl Wss {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<Self> {
+        let fd = builtins::socket::connect_tcp(address).await?;
+        Self::over(fd, authorities, host, path, headers).await
+    }
+
+    // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
+    // 없다."
+    /// The opening handshake of `connect` over the connected TCP descriptor
+    /// `fd` through `Client::over`, so its owner may end a handshake past
+    /// its bound through `builtins::socket::shutdown` of the descriptor in
+    /// place of dropping the eDMA works in flight.
+    pub async fn over(
+        fd: OwnedFd,
+        authorities: &[Vec<u8>],
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Self> {
+        let mut client = Client::over(fd, host, authorities).await?;
+        let pending = Self::open(&mut client, host, path, headers).await?;
+        let (receiver, sender) = client.split();
+        let receiver = Receiver::new(receiver, pending);
+        let sender = Sender::new(sender);
+        Ok(Self { receiver, sender })
+    }
+
+    /// Sends the opening handshake of `path` under `host` with the header
+    /// lines `headers` through `client` and answers the bytes past the 101
+    /// answer of the server.
+    async fn open(
+        client: &mut Client,
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>> {
         let mut nonce = [0; NONCE];
         builtins::clock::fill_random(&mut nonce).await?;
         // 교시: "wasm-direct-core, wasm-direct-http 를 쓰지 않고 니놈
@@ -60,7 +94,6 @@ impl Wss {
             head.extend([*name, SEPARATOR, *value, CRLF]);
         }
         head.push_str(CRLF);
-        let mut client = Client::connect(address, host, authorities).await?;
         client.send(head.as_bytes()).await?;
         let mut pending = Vec::new();
         let end = loop {
@@ -77,10 +110,7 @@ impl Wss {
             bail!(InvalidData, "an opening handshake answered outside 101");
         }
         pending.drain(..end);
-        let (receiver, sender) = client.split();
-        let receiver = Receiver::new(receiver, pending);
-        let sender = Sender::new(sender);
-        Ok(Self { receiver, sender })
+        Ok(pending)
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는

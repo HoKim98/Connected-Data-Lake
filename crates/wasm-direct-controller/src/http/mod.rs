@@ -3,13 +3,16 @@
 mod consts;
 
 use alloc::{collections::BTreeMap, format, string::String};
-use core::{net::SocketAddr, pin::pin};
+use core::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    pin::pin,
+};
 
 use wasm_direct_core::{
     builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{Error, ErrorKind},
-    fd::{AsRawFd, RawFd},
+    fd::{AsRawFd, OwnedFd, RawFd},
     futures::future::{Either, select},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -51,6 +54,7 @@ type Server = HttpServer<StaticHttpRouter<&'static str>>;
 /// connection end or of a shutdown hands one line to the log owner through
 /// its detached sender.
 pub struct Http {
+    address: SocketAddr,
     log: TypedTx<String, RawFd>,
     queue: TypedPipe2<Option<RawFd>>,
     server: Server,
@@ -96,7 +100,12 @@ impl Http {
         let server =
             HttpServer::bind_with_router(address, BACKLOG, router).await?;
         let queue = pipe::pipe2(QUEUE).await?;
-        let mut http = Self { log, queue, server };
+        let mut http = Self {
+            address,
+            log,
+            queue,
+            server,
+        };
         http.route(ABSENT, EVERY, || Some(Self::absent));
         Ok(http)
     }
@@ -247,11 +256,31 @@ impl Http {
     /// through `root`; a failure of the listening socket reaches the root
     /// owner at once, so the root owner sends the stops.
     pub async fn run(self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
-        let Self { log, queue, server } = self;
-        let outcome = Self::serve(server, &queue, &root, &log).await;
+        let Self {
+            address,
+            log,
+            queue,
+            server,
+        } = self;
+        let outcome = Self::serve(server, address, &queue, &root, &log).await;
         let closed = queue.rx.close().await;
         let closed = closed.and(queue.tx.close().await);
         root.send(outcome.and(closed)).await
+    }
+
+    /// The address a connection of the owner itself reaches the listening
+    /// socket at `address` through: the loopback address of its family in
+    /// place of an unspecified one.
+    fn wake(address: SocketAddr) -> SocketAddr {
+        match address.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), address.port())
+            }
+            IpAddr::V6(ip) if ip.is_unspecified() => {
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), address.port())
+            }
+            _ => address,
+        }
     }
 
     // 교시: "동기화나 lock 이 필요한 모든 작업은 lock 이 아니라
@@ -274,31 +303,83 @@ impl Http {
     /// accept its client reset or aborted, hand one line to the log owner
     /// through `log`, and the owner serves on.
     async fn serve(
-        server: Server,
+        mut server: Server,
+        address: SocketAddr,
         queue: &TypedPipe2<Option<RawFd>>,
         root: &TypedTx<Result<()>, RawFd>,
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
-        let mut listening = Some(server);
         // Keep a lone connection inline until a second needs the map.
-        let mut lone = None;
-        let mut live = BTreeMap::new();
+        let mut lone: Option<(RawFd, OwnedFd)> = None;
+        let mut live = BTreeMap::<RawFd, OwnedFd>::new();
         let mut stopped = false;
         let mut ending = false;
         let mut ordered = pin!(queue.rx.next());
-        loop {
-            let event = match &mut listening {
-                Some(server) => {
-                    let accepted = pin!(server.accept());
-                    match select(accepted, ordered.as_mut()).await {
-                        Either::Left((accepted, _)) => Either::Left(accepted),
-                        Either::Right((order, _)) => Either::Right(order),
+        // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
+        // 끊기지 않게 하는 것을 포함한다."
+        // One accept stands in flight from the bind to the close of the
+        // listening socket and is never dropped while it waits, as the read
+        // of the pipe is not: an accept dropped each time a connection ended
+        // left its eDMA accept behind (DataPond-ARM 632 under TCG: from
+        // 18:43 KST on 107 connections stood established at 17832 with zero
+        // accepted and new ones were refused, while the owner ran on). The
+        // accept stays pinned across the orders of the pipe, which need no
+        // server, as the link owner of wasm-direct-kv keeps its accept
+        // (`owner.rs:201-245`), and a new one starts only after it ends.
+        let ended = loop {
+            let accepted = {
+                let mut accepting = pin!(server.accept());
+                loop {
+                    match select(accepting.as_mut(), ordered.as_mut()).await {
+                        Either::Left((accepted, _)) => break Some(accepted),
+                        Either::Right((order, _)) => match order? {
+                            Some(id) => {
+                                let fd = match &lone {
+                                    Some((key, _)) if *key == id => {
+                                        lone.take().map(|(_, fd)| fd)
+                                    }
+                                    _ => live.remove(&id),
+                                };
+                                if let Some(fd) = fd {
+                                    fd.close().await?;
+                                }
+                                ordered.set(queue.rx.next());
+                            }
+                            None => {
+                                stopped = true;
+                                ordered.set(queue.rx.next());
+                                // The accept in flight ends on a connection
+                                // of the owner itself ahead of the close, as
+                                // the link owner of wasm-direct-kv ends its
+                                // accept (`owner.rs:215-229`); the accepted
+                                // connection closes unserved.
+                                let wake = Self::wake(address);
+                                match socket::connect_tcp(wake).await {
+                                    Ok(woke) => {
+                                        let accepted = accepting.as_mut().await;
+                                        let closed = woke.close().await;
+                                        if let Ok(Some(fd)) = accepted {
+                                            fd.close().await?;
+                                        }
+                                        closed?;
+                                    }
+                                    Err(error) => {
+                                        let line = format!(
+                                            "failed to wake the accept: \
+                                             {error}"
+                                        );
+                                        let _ = log.send(line).await;
+                                    }
+                                }
+                                break None;
+                            }
+                        },
                     }
                 }
-                None => Either::Right(ordered.as_mut().await),
             };
-            match (event, &listening) {
-                (Either::Left(Ok(Some(fd))), Some(server)) => {
+            match accepted {
+                None => break None,
+                Some(Ok(Some(fd))) => {
                     let id = fd.as_raw_fd();
                     let handled = server.handle_raw_many(id);
                     let (queue, log) = (queue.tx.detach(), log.detach());
@@ -319,13 +400,11 @@ impl Http {
                         live.insert(id, fd);
                     }
                 }
-                // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
-                // 끊기지 않게 하는 것을 포함한다."
                 // A connection its client reset or aborted ahead of its
                 // accept names that connection alone, so the owner accepts
                 // on, as `handle_multishot` of wasm-direct-http does
                 // (`server.rs:2122-2126`).
-                (Either::Left(Err(error)), Some(_))
+                Some(Err(error))
                     if matches!(
                         *error.kind(),
                         ErrorKind::ConnectionAborted
@@ -336,52 +415,47 @@ impl Http {
                         format!("failed to accept a connection: {error}");
                     let _ = log.send(line).await;
                 }
-                (Either::Left(accepted), _) => {
-                    if let Some(server) = listening.take() {
-                        let closed = server.close().await;
-                        root.send(accepted.map(drop).and(closed)).await?;
+                Some(accepted) => break Some(accepted.map(drop)),
+            }
+        };
+        let closed = server.close().await;
+        match ended {
+            Some(accepted) => root.send(accepted.and(closed)).await?,
+            None => closed?,
+        }
+        loop {
+            match ordered.as_mut().await? {
+                Some(id) => {
+                    let fd = match &lone {
+                        Some((key, _)) if *key == id => {
+                            lone.take().map(|(_, fd)| fd)
+                        }
+                        _ => live.remove(&id),
+                    };
+                    if let Some(fd) = fd {
+                        fd.close().await?;
                     }
                 }
-                (Either::Right(order), _) => {
-                    match order? {
-                        Some(id) => {
-                            let fd = match &lone {
-                                Some((key, _)) if *key == id => {
-                                    lone.take().map(|(_, fd)| fd)
-                                }
-                                _ => live.remove(&id),
-                            };
-                            if let Some(fd) = fd {
-                                fd.close().await?;
-                            }
-                        }
-                        None if !stopped => {
-                            stopped = true;
-                            if let Some(server) = listening.take() {
-                                server.close().await?;
-                            }
-                        }
-                        None => {
-                            ending = true;
-                            let lone = lone.iter().map(|(_, fd)| fd);
-                            for fd in lone.chain(live.values()) {
-                                let shut = socket::shutdown(fd.as_raw_fd());
-                                if let Err(error) = shut.await {
-                                    let line = format!(
-                                        "failed to shut a connection down: \
+                None if !stopped => stopped = true,
+                None => {
+                    ending = true;
+                    let lone = lone.iter().map(|(_, fd)| fd);
+                    for fd in lone.chain(live.values()) {
+                        let shut = socket::shutdown(fd.as_raw_fd());
+                        if let Err(error) = shut.await {
+                            let line = format!(
+                                "failed to shut a connection down: \
                                          {error}"
-                                    );
-                                    let _ = log.send(line).await;
-                                }
-                            }
+                            );
+                            let _ = log.send(line).await;
                         }
                     }
-                    if ending && lone.is_none() && live.is_empty() {
-                        break Ok(());
-                    }
-                    ordered.set(queue.rx.next());
                 }
             }
+            if ending && lone.is_none() && live.is_empty() {
+                break Ok(());
+            }
+            ordered.set(queue.rx.next());
         }
     }
 }
@@ -649,6 +723,66 @@ mod cases {
             assert_eq!(closed.unwrap(), (200, headers.clone()));
             assert_eq!(gone.unwrap(), (404, headers.clone()));
             assert_eq!(fault.unwrap(), (400, headers));
+        })
+    }
+
+    // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
+    // 않게 하는 것을 포함한다."
+    /// Two clients at a time open, ask and close `ROUNDS` times, so the end
+    /// of one connection reaches the owner while its accept waits for the
+    /// next (DataPond-ARM 632: 107 connections established at 17832 and
+    /// none accepted); every connection takes its answer, and the two stops
+    /// end the accept still waiting at the close.
+    #[test]
+    fn connections_that_end_while_the_accept_waits_are_each_served() {
+        /// A second address of the cases, so they run side by side.
+        const SPARE: SocketAddr = SocketAddr::new(LOOPBACK, 17_340);
+        /// The rounds of two connections each.
+        const ROUNDS: usize = 64;
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let log: TypedPipe2<String> = pipe::pipe2(64).await.unwrap();
+            let mut http = Http::listen(SPARE, log.tx.detach()).await.unwrap();
+            http.register("^/v1/info$", || {
+                Some(|handle: HttpHandle| async move {
+                    Http::ok(handle).await?.body(b"info".to_vec()).await
+                })
+            });
+            let stop = http.stop();
+            let queue: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
+            let asked = spawn_local(async move {
+                let one = async || -> Result<(u16, Vec<u8>)> {
+                    let mut client = HttpClient::connect(SPARE).await?;
+                    let request = client.get("/v1/info");
+                    let response = request.send().await?.response().await?;
+                    let status = response.status();
+                    let body = response.body().await?;
+                    client.close().await?;
+                    Ok((status, body))
+                };
+                let mut answers = Vec::new();
+                for _ in 0..ROUNDS {
+                    let (first, second) = join(one(), one()).await;
+                    answers.extend([first?, second?]);
+                }
+                stop.send(None).await?;
+                stop.send(None).await?;
+                Result::Ok(answers)
+            });
+            let served = http.run(queue.tx.detach());
+            let (served, asked) = join(served, asked).await;
+            served.unwrap();
+            assert!(queue.rx.next().await.unwrap().is_ok());
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
+            let answers = asked.unwrap();
+            assert_eq!(answers.len(), ROUNDS * 2);
+            let info = (200, b"info".to_vec());
+            assert!(answers.iter().all(|answer| *answer == info));
         })
     }
 }
