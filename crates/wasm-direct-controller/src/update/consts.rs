@@ -91,6 +91,16 @@ pub(super) const DOWNLOADS: &str = "/downloads/";
 /// controller after its stop: 120 s.
 pub(super) const END: Duration = Duration::from_secs(120);
 
+/// The longest read of the manifest, the installers table or the bytes of a
+/// release or a package over one connection, past which the read answers
+/// `TimedOut` and its work runs on in a task of its own: 120 s.
+pub(super) const FETCHED: Duration = Duration::from_secs(120);
+
+/// The tries of the deployment of the package of a release whose read timed
+/// out, `RETRY` apart: 3.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) const DEPLOYS: u32 = 3;
+
 /// The switches of `TASKKILL`: the force that ends a process at once, and the
 /// switch ahead of each filter of the processes it ends.
 #[cfg(target_os = "windows")]

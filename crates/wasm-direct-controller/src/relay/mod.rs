@@ -48,6 +48,11 @@ use self::consts::{
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
     SILENCE_SPAN, SPACE, SUBJECT, TURN, VERIFIED,
 };
+#[cfg(feature = "workspace")]
+use self::consts::{
+    LISTED, LISTED_MISSES, LISTED_WAIT,
+    directory::{DIRECTORY, GET, OK},
+};
 
 /// The requests a session of the relay carries to the local HTTP owner.
 #[derive(Clone, Copy)]
@@ -434,6 +439,19 @@ impl Relay {
                     {
                         follower.send(at.clone()).await?;
                     }
+                    // 교시: "결함은 늘 우리 코드 탓" The relay answered 404
+                    // for the key of data-pond-ubuntu arm64 from 2026-12-11
+                    // 07:45 KST on while its session of the key stood
+                    // established and heard every heartbeat, so no end came
+                    // and no registration opened again (641). The session
+                    // now reads the directory of the relay and ends to
+                    // register again once the key stands unlisted.
+                    let unlisted = cfg_select! {
+                        feature = "workspace" => {
+                            Self::unlisted(&trust, &at, key)
+                        }
+                        _ => core::future::pending(),
+                    };
                     let carried = Self::carry(
                         wss,
                         LOCAL,
@@ -442,6 +460,7 @@ impl Relay {
                         &mut stopped,
                         Some(&self.log),
                         pace.silence(),
+                        unlisted,
                     )
                     .await;
                     let error: Error = match carried {
@@ -633,7 +652,16 @@ impl Relay {
         let mut stopped = false;
         let silence = pace.silence();
         let carried =
-            Self::carry(wss, LOCAL, &queue, kind, &mut stopped, None, silence);
+            Self::carry(
+                wss,
+                LOCAL,
+                &queue,
+                kind,
+                &mut stopped,
+                None,
+                silence,
+                core::future::pending(),
+            );
         let result = match select(work, pin!(carried)).await {
             Either::Left(((), carried)) => {
                 match select(pin!(queue.tx.send(Message::Stop)), carried).await {
@@ -1051,8 +1079,17 @@ impl Relay {
         let mut stopped = false;
         let carried = async {
             let wss = registered.await?;
-            Self::carry(wss, local, &queue, kind, &mut stopped, None, SILENCE)
-                .await
+            Self::carry(
+                wss,
+                local,
+                &queue,
+                kind,
+                &mut stopped,
+                None,
+                SILENCE,
+                core::future::pending(),
+            )
+            .await
         };
         let (carried, value) = join(carried, beside).await;
         let closed = queue.rx.close().await;
@@ -1074,6 +1111,7 @@ impl Relay {
         stopped: &mut bool,
         log: Option<&TypedTx<String, RawFd>>,
         silence: Duration,
+        unlisted: impl Future<Output = Result<()>>,
     ) -> Result<Option<User>> {
         let (mut receiver, sender) = wss.split();
         let raw = receiver.as_raw_fd();
@@ -1092,7 +1130,8 @@ impl Relay {
         // (data-pond-ubuntu 626: 807 KB stood unread on the socket of a
         // registered session while every request through the relay timed
         // out).
-        let owning = Self::watched(owning, &heard, tx, silence, Some(raw));
+        let owning =
+            Self::watched(owning, &heard, tx, silence, Some(raw), unlisted);
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -1171,6 +1210,61 @@ impl Relay {
         }
     }
 
+    // 교시: "결함은 늘 우리 코드 탓"
+    /// Answers `NotFound` once the directory of the relay under the token
+    /// of `user` names no `key` on `LISTED_MISSES` reads in a row, `LISTED`
+    /// apart, so the session of that key ends and registers again; a read
+    /// that fails or runs past `LISTED_WAIT` counts neither way and runs on
+    /// in a task of its own to its end, its eDMA work left in place.
+    #[cfg(feature = "workspace")]
+    async fn unlisted(trust: &Trust, user: &User, key: &str) -> Result<()> {
+        let mut misses = 0;
+        loop {
+            time::sleep(LISTED).await?;
+            let (authorities, token) = (trust.to_vec(), Self::token(user));
+            let read = spawn_local(async move {
+                let addresses = Resolver::open().await?.resolve(RELAY).await?;
+                let address = addresses.first().ok_or(ErrorKind::NotFound)?;
+                let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
+                let headers = [(AUTHORIZATION, token.as_str())];
+                let request = HttpRequest {
+                    method: GET,
+                    host: RELAY,
+                    path: DIRECTORY,
+                    headers: &headers,
+                    body: &[],
+                };
+                Response::fetch(address, &authorities, request).await
+            });
+            let bound = time::sleep(LISTED_WAIT);
+            let read = match select(pin!(read), pin!(bound)).await {
+                Either::Left((read, _)) => read,
+                Either::Right(_) => continue,
+            };
+            if let Ok(response) = read
+                && response.status == OK
+            {
+                misses = Self::missed(&response.body, key, misses);
+                if misses >= LISTED_MISSES {
+                    return Err(ErrorKind::NotFound.into());
+                }
+            }
+        }
+    }
+
+    /// The reads in a row whose directory `body` names no `key`, past
+    /// `misses` before it: one more for a body without it, none for a body
+    /// that names it.
+    #[cfg(any(feature = "workspace", test))]
+    fn missed(body: &[u8], key: &str, misses: u32) -> u32 {
+        let key = key.as_bytes();
+        if !key.is_empty() && body.windows(key.len()).any(|word| word == key) {
+            0
+        } else {
+            misses + 1
+        }
+    }
+
     /// The outcome of `owning`; once `watch` finds `heard` clear through a
     /// wait of `every`, the end of the receiving half with `TimedOut` goes
     /// to the owner through `tx` and the owner gets `ENDED` for each of the
@@ -1185,9 +1279,16 @@ impl Relay {
         tx: TypedTx<Message, RawFd>,
         every: Duration,
         raw: Option<RawFd>,
+        unlisted: impl Future<Output = Result<()>>,
     ) -> Result<Option<T>> {
         let mut owning = pin!(owning);
-        let watching = Self::watch(heard, every);
+        // A session the relay no longer lists ends as a silent one does.
+        let watching = async {
+            let watch = pin!(Self::watch(heard, every));
+            match select(watch, pin!(unlisted)).await {
+                Either::Left((ended, _)) | Either::Right((ended, _)) => ended,
+            }
+        };
         let silent = match select(owning.as_mut(), pin!(watching)).await {
             Either::Left((owned, _)) => return owned,
             Either::Right((silent, _)) => silent,
@@ -1791,6 +1892,21 @@ mod cases {
     /// starts after the one that holds it ends, and a handshake dropped
     /// while it holds the turn gives it back (DataPond-ARM 633: the console
     /// and gate handshakes beside the key one ran out of their bounds).
+    /// A directory without the key counts one more miss, one that names it
+    /// clears the count (642: the relay answered 404 for the key of
+    /// data-pond-ubuntu arm64 while its session stood).
+    #[test]
+    fn a_directory_without_the_key_counts_a_miss() {
+        let key = "d8fa13fb-ffeb-47b9-97b0-c128b7af190d";
+        let listed = format!("[\"{key}\",\"5d6d430f-21fd-40e4-a771-f99031823062\"]");
+        let unlisted = "[\"5d6d430f-21fd-40e4-a771-f99031823062\"]";
+        assert_eq!(Relay::missed(unlisted.as_bytes(), key, 0), 1);
+        assert_eq!(Relay::missed(unlisted.as_bytes(), key, 1), 2);
+        assert_eq!(Relay::missed(listed.as_bytes(), key, 1), 0);
+        assert_eq!(Relay::missed(b"[]", key, 0), 1);
+        assert_eq!(Relay::missed(b"[]", "", 0), 1);
+    }
+
     #[test]
     fn handshakes_take_turns() {
         let runtime = RuntimeBuilder::try_default()
@@ -2009,7 +2125,8 @@ mod cases {
                     heard.set(true);
                 }
             };
-            let watched = Relay::watched(stuck, &heard, tx, every, None);
+            let watched =
+                Relay::watched(stuck, &heard, tx, every, None, pending());
             let silent = match select(pin!(watched), pin!(talking)).await {
                 Either::Left(_) => panic!("a session that hears ended"),
                 Either::Right(((), watched)) => watched.await,
@@ -2026,11 +2143,13 @@ mod cases {
                 shut.set(true);
                 Err::<Option<()>, _>(silent)
             };
-            let ended = Relay::watched(taking, &heard, tx, every, None).await;
+            let ended =
+                Relay::watched(taking, &heard, tx, every, None, pending());
+            let ended = ended.await;
             assert!(shut.get(), "the owner was left where it stood");
             assert_eq!(*ended.unwrap_err().kind(), ErrorKind::TimedOut);
             let owned =
-                Relay::watched(ready(Ok(Some(()))), &heard, tx, every, None);
+                Relay::watched(ready(Ok(Some(()))), &heard, tx, every, None, pending());
             assert_eq!(owned.await.unwrap(), Some(()));
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
@@ -2061,7 +2180,8 @@ mod cases {
                     heard.set(true);
                 }
             };
-            let watched = Relay::watched(stuck, &heard, tx, every, None);
+            let watched =
+                Relay::watched(stuck, &heard, tx, every, None, pending());
             match select(pin!(watched), pin!(late)).await {
                 Either::Left(_) => panic!("a late word ended the session"),
                 Either::Right(((), _)) => {}

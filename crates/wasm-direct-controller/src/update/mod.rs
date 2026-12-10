@@ -70,7 +70,7 @@ use self::consts::{
 };
 use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
-    DIRECTORY_ID, DISABLE_ID, END, ENV,
+    DIRECTORY_ID, DISABLE_ID, END, ENV, FETCHED,
     GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, NO_CONTENT, OK, PERIOD,
     PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RETRY, RUNNING,
     SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
@@ -94,6 +94,8 @@ use self::consts::{
 };
 #[cfg(any(target_os = "windows", test))]
 use self::consts::RESTART_DEFINITION;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use self::consts::DEPLOYS;
 #[cfg(all(feature = "vpn", target_os = "windows"))]
 use {crate::os::windows::GetCurrentProcessId, self::consts::PROCESS};
 
@@ -462,17 +464,44 @@ impl Update {
     /// `deploy` and answers its warning line: none for a status of 0, else
     /// the status of `schtasks` on Windows or of `systemd-run` on Linux, or
     /// the fault of its start.
+    // 교시: "결함은 늘 우리 코드 탓" A read of the installers table or the
+    // package that timed out tries again `RETRY` apart, up to `DEPLOYS`, so
+    // a release of the temporary directory still deploys its package.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     async fn deployed(&self) -> Option<String> {
-        match self.deploy().await {
-            Ok(0) => None,
-            Ok(status) => Some(format!(
-                "the deployment of the package of the controller ends in \
-                 {status}"
-            )),
-            Err(error) => Some(format!(
-                "failed to deploy the package of the controller: {error}"
-            )),
+        let mut tries = DEPLOYS;
+        loop {
+            match self.deploy().await {
+                Ok(0) => return None,
+                Ok(status) => {
+                    return Some(format!(
+                        "the deployment of the package of the controller \
+                         ends in {status}"
+                    ));
+                }
+                Err(error)
+                    if tries > 1 && *error.kind() == ErrorKind::TimedOut =>
+                {
+                    tries -= 1;
+                    let line = format!(
+                        "failed to deploy the package of the controller: \
+                         {error}; it tries again"
+                    );
+                    let _ = self.log.send(line).await;
+                    if let Err(error) = time::sleep(RETRY).await {
+                        return Some(format!(
+                            "failed to deploy the package of the controller: \
+                             {error}"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    return Some(format!(
+                        "failed to deploy the package of the controller: \
+                         {error}"
+                    ));
+                }
+            }
         }
     }
 
@@ -1636,6 +1665,47 @@ impl Update {
         Response::fetch_into(address, trust, request, decoder).await
     }
 
+    // 교시: "결함은 늘 우리 코드 탓" The reads of the manifest, the installers
+    // table and the bytes of a release had no bound, so one connection the
+    // releases front left without an answer held the update owner for good:
+    // DESKTOP-G1FCDN8 read no release on 640 from 06:51 to 07:45 KST, until
+    // the releases pod that held its read ended, and both data-pond-ubuntu
+    // ran the executable of 641 for 28 min without the deployment of its
+    // package (2026-12-11 07:50 KST), while one of six reads of the
+    // installers table answered nothing in 15 s. The read now
+    // runs in a task of its own to its end and answers `TimedOut` at
+    // `FETCHED`, so the bound leaves its eDMA work in place of dropping it.
+    /// The read of `fetch_at` bounded by `within`, `FETCHED` outside the
+    /// cases.
+    async fn bounded(
+        address: SocketAddr,
+        trust: &Trust,
+        host: &str,
+        path: &str,
+        decoder: ResponseDecoder,
+        within: Duration,
+    ) -> Result<Response> {
+        let authorities = trust.to_vec();
+        let (host, path) = (String::from(host), String::from(path));
+        let held = pin!(spawn_local(async move {
+            let request = HttpRequest {
+                method: GET,
+                host: &host,
+                path: &path,
+                headers: &[],
+                body: &[],
+            };
+            Response::fetch_into(address, &authorities, request, decoder).await
+        }));
+        let bound = pin!(time::sleep(within));
+        match select(held, bound).await {
+            Either::Left((held, _)) => held,
+            Either::Right((bound, _)) => {
+                bound.and(Err(ErrorKind::TimedOut.into()))
+            }
+        }
+    }
+
     // 교시(master 2026-12-01 20:42 KST): "끝나지도 않았는데 배포 주기 참 길다?"
     /// Waits for a new release: one held request to the front of the
     /// releases that answers `OK` when a release stands new in its manifest
@@ -1715,8 +1785,10 @@ impl Update {
 
     async fn manifest(resolver: &Resolver, trust: &Trust) -> Result<Vec<Row>> {
         let decoder = ResponseDecoder::new();
+        let address = Self::address(resolver, HOST).await?;
         let response =
-            Self::fetch(resolver, trust, HOST, MANIFEST, decoder).await?;
+            Self::bounded(address, trust, HOST, MANIFEST, decoder, FETCHED);
+        let response = response.await?;
         if response.status != OK {
             return Err(ErrorKind::InvalidData.into());
         }
@@ -1740,7 +1812,8 @@ impl Update {
     ) -> Result<Response> {
         let address = Self::address(resolver, host).await?;
         let decoder = || ResponseDecoder::with_body_capacity(RELEASE);
-        let response = Self::fetch_at(address, trust, host, path, decoder());
+        let response =
+            Self::bounded(address, trust, host, path, decoder(), FETCHED);
         let mut response = response.await?;
         if response.status == TEMPORARY_REDIRECT {
             let mut headers = response.headers.iter();
@@ -1749,7 +1822,8 @@ impl Update {
             let url = place.strip_prefix(SCHEME);
             let path = url.and_then(|url| url.strip_prefix(host));
             let path = path.unwrap_or(place);
-            let moved = Self::fetch_at(address, trust, host, path, decoder());
+            let moved =
+                Self::bounded(address, trust, host, path, decoder(), FETCHED);
             response = moved.await?;
         }
         Ok(response)
@@ -2105,6 +2179,36 @@ mod cases {
             settings: PathBuf::try_from("/settings.json").unwrap(),
             logs: PathBuf::try_from("/logs").unwrap(),
         }
+    }
+
+    /// A read whose front accepts the connection and answers nothing ends at
+    /// its bound as `TimedOut` in place of holding the update owner for good
+    /// (642: both data-pond-ubuntu ran the executable of 641 for 28 min
+    /// without the deployment of its package).
+    #[test]
+    fn a_read_the_front_leaves_unanswered_ends_at_its_bound() {
+        /// The address of the silent front of the case.
+        const SILENT: SocketAddr = SocketAddr::V4(
+            core::net::SocketAddrV4::new(core::net::Ipv4Addr::LOCALHOST, 17_342),
+        );
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let listener = builtins::socket::bind_tcp(SILENT).await.unwrap();
+            builtins::socket::listen(listener.as_raw_fd(), 1)
+                .await
+                .unwrap();
+            let trust = Trust::open().await.unwrap();
+            let decoder = wasm_direct_http::wire::ResponseDecoder::new();
+            let bound = Duration::from_millis(200);
+            let read =
+                Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
+            let read = read.await;
+            let kind = *read.err().unwrap().kind();
+            assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
+            listener.close().await.unwrap();
+        });
     }
 
     /// A manifest whose rows name a later platform, leave out the

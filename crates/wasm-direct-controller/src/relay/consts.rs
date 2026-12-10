@@ -124,6 +124,20 @@ pub(super) mod directory {
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
 pub(super) const RETRY: Duration = Duration::from_secs(20);
 
+/// The period of the read of the directory of the relay by a session of the
+/// key, which asks whether the relay still lists the key it carries: 120 s.
+#[cfg(feature = "workspace")]
+pub(super) const LISTED: Duration = Duration::from_secs(120);
+
+/// The longest read of the directory of `LISTED`: 20 s.
+#[cfg(feature = "workspace")]
+pub(super) const LISTED_WAIT: Duration = Duration::from_secs(20);
+
+/// The reads in a row of `LISTED` that answer the directory without the key
+/// before the session of the key ends to register again: 2.
+#[cfg(feature = "workspace")]
+pub(super) const LISTED_MISSES: u32 = 2;
+
 /// The wait the userinfo endpoint of the issuer takes at most to answer an
 /// access token a stream of the session of the subject names, so a silent
 /// issuer holds no session.
