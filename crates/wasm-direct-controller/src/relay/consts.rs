@@ -136,6 +136,10 @@ pub(super) const ADMIT_WAIT: Duration = Duration::from_secs(10);
 /// while its controller answered locally) opens again within two such waits.
 pub(super) const SILENCE: Duration = Duration::from_secs(60);
 
+/// The doublings of `SILENCE` a registration bound takes at most after
+/// registrations in a row ran out of theirs: four times `SILENCE`.
+pub(super) const HANDSHAKE_DOUBLINGS: u32 = 2;
+
 /// The mark between the method and the target of a request line (RFC 9112
 /// clause 3).
 pub(super) const SPACE: u8 = b' ';

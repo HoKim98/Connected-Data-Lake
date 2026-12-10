@@ -3,17 +3,15 @@
 mod consts;
 
 use alloc::{rc::Rc, string::String, vec::Vec};
-use core::{cell::RefCell, pin::pin};
+use core::cell::RefCell;
 
 use wasm_direct_capacity::{capacity::Capacity, usage::Usage, volume::Volume};
 use wasm_direct_console::{disk::Disk, sample::Sample, traffic::Traffic};
 use wasm_direct_core::{
-    builtins::{self, time},
+    builtins,
     error::ErrorKind,
     future::spawn_local,
-    futures::future::{
-        Either, FutureExt, LocalBoxFuture, Shared, join, select,
-    },
+    futures::future::{FutureExt, LocalBoxFuture, Shared, join},
     result::Result,
     serde::BytesSerialize,
 };
@@ -22,8 +20,8 @@ use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 use crate::http::Http;
 
 use self::consts::{
-    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_JOIN_WAIT,
-    USAGE_MAX_AGE, USAGE_STALE_LIMIT,
+    CONTENT_TYPE, JSON, ROUTE, ROUTING, SESSIONS, USAGE_MAX_AGE,
+    USAGE_STALE_LIMIT,
 };
 
 cfg_select! {
@@ -47,29 +45,23 @@ impl UsageCache {
     async fn read(self: &Rc<Self>) -> Result<UsageSample> {
         let now = builtins::clock::wall_clock_now().await?.as_millisecond();
         let latest = self.latest.borrow().clone();
-        if let Some(sample) = latest {
-            if let Some(age) = now.checked_sub(sample.0)
-                && (0..USAGE_STALE_LIMIT).contains(&age)
-            {
-                if age >= USAGE_MAX_AGE {
-                    drop(self.refresh());
-                }
-                return Ok(sample);
+        if let Some(sample) = latest
+            && let Some(age) = now.checked_sub(sample.0)
+            && (0..USAGE_STALE_LIMIT).contains(&age)
+        {
+            if age >= USAGE_MAX_AGE {
+                drop(self.refresh());
             }
-            // An expired sample needs fresh rates. Join the collector so a
-            // delayed poll does not replace a complete sample with memory,
-            // for `USAGE_JOIN_WAIT` at most.
-            let refresh = pin!(self.refresh());
-            let bound = pin!(time::sleep(USAGE_JOIN_WAIT));
-            if let Either::Left((Some(sample), _)) =
-                select(refresh, bound).await
-            {
-                return Ok(sample);
-            }
-        } else {
-            // Keep the first request responsive while collecting rates.
-            drop(self.refresh());
+            return Ok(sample);
         }
+        // An expired sample or none answers memory at once while the
+        // collector reads fresh rates for the next request; no request
+        // joins the collector, since each eDMA wake of a shared collector
+        // wakes every request that joined it (DataPond-ARM 631 under TCG:
+        // the main thread held one core, and its user samples stood most
+        // in `Shared::poll`, `Notifier::wake_by_ref`, the waker slab and
+        // the waker clone of this collector).
+        drop(self.refresh());
         Ok((now, Rc::new(Usage::memory_snapshot().await?)))
     }
 
@@ -909,7 +901,7 @@ mod cases {
 
     use super::{
         InventoryCache, Telemetry, UsageCache, UsageSample,
-        consts::{ROUTE, SESSIONS, USAGE_JOIN_WAIT, USAGE_STALE_LIMIT},
+        consts::{ROUTE, SESSIONS, USAGE_STALE_LIMIT},
     };
 
     cfg_select! {
@@ -932,11 +924,11 @@ mod cases {
     }
 
     /// Requests for an expired sample whose collector never ends each answer
-    /// memory once `USAGE_JOIN_WAIT` passed, in place of joining the
-    /// collector for good (data-pond-ubuntu 629: 1,965 requests stood on one
-    /// collector).
+    /// memory at once, in place of joining the collector (data-pond-ubuntu
+    /// 629: 1,965 requests stood on one collector; DataPond-ARM 631: the
+    /// wakes of the joined requests held the main thread).
     #[test]
-    fn an_expired_sample_joins_the_collector_for_a_bound() {
+    fn an_expired_sample_answers_memory_at_once() {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
@@ -952,8 +944,8 @@ mod cases {
             let read = future::join_all(readers).await;
             let end = builtins::clock::wall_clock_now().await.unwrap();
             let waited = end.as_millisecond() - start;
-            let bound = USAGE_JOIN_WAIT.as_millis() as i64;
-            assert!((bound..bound + 2_000).contains(&waited), "{waited}");
+            assert!(waited < 1_000, "{waited}");
+            assert!(cache.refreshing.borrow().is_some());
             for sample in read {
                 assert!(sample.unwrap().0 >= start);
             }

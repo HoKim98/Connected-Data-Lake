@@ -21,15 +21,6 @@ pub(super) const USAGE_MAX_AGE: i64 = 500;
 /// can display the previous rates while a new sample is collected.
 pub(super) const USAGE_STALE_LIMIT: i64 = 20_000;
 
-/// The longest a request for an expired sample joins the collector, four
-/// times the longest interval of a usage read (one second on Windows);
-/// past it the request answers memory, so the waiters of the collector stay
-/// a few (data-pond-ubuntu 629 under TCG: 1,965 requests joined one
-/// collector, each eDMA poll of it woke all of them, the owner spun in
-/// `Notifier::wake_by_ref` and the VPN, workspace and relay owners stood).
-pub(super) const USAGE_JOIN_WAIT: core::time::Duration =
-    core::time::Duration::from_secs(4);
-
 cfg_select! {
     target_os = "linux" => {
         /// The radix of the addresses of `/proc/net/route`.

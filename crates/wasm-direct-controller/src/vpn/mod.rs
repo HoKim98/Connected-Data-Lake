@@ -2342,22 +2342,15 @@ impl Vpn {
     }
 
     /// The key of the controller whose machine stands at `address` in the
-    /// network among the keys the relay lists under the token of `user`;
-    /// zero such keys answer not found.
-    async fn key(
-        trust: &Trust,
-        user: &User,
-        address: Ipv4Addr,
-        discovered: Option<String>,
-    ) -> Result<String> {
-        if let Some(key) = discovered {
-            return Ok(key);
-        }
-        let keys = Relay::keys(trust, user).await?;
-        let mut keys = keys.into_iter();
-        let at = |key: &String| Self::id(key).map(Self::address);
-        let key = keys.find(|key| at(key) == Some(address));
-        Ok(key.ok_or(ErrorKind::NotFound)?)
+    /// network, the one the last listing of the account named for it; an
+    /// address that listing left out answers not found at once, and the
+    /// failed pair reads the listing again through `public`, one read at a
+    /// time, in place of a listing of the relay for each rendezvous
+    /// (DataPond-ARM 631 under TCG: each listing took TLS handshakes on the
+    /// main thread, and a destination outside the account asked again after
+    /// each retry).
+    fn key(discovered: Option<String>) -> Result<String> {
+        Ok(discovered.ok_or(ErrorKind::NotFound)?)
     }
 
     async fn next_exchange<F: Future>(
@@ -2465,7 +2458,7 @@ impl Vpn {
         wanted: bool,
     ) -> Result<Box<Pair>> {
         let exchange = async {
-            let key = Self::key(trust, &user, destination, discovered).await?;
+            let key = Self::key(discovered)?;
             let (private, own) = Pair::generate()?;
             let record = Peer {
                 address,

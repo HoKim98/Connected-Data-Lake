@@ -40,7 +40,8 @@ use crate::{account::Account, identity::Identity};
 
 use self::consts::{
     ADMIT_WAIT, ANSWER, AUTHORIZATION, BEARER, CHUNK, CHUNKS, CLOSE, CONSOLE, CREDIT, DATA,
-    ENDED, ENV, GATE, GATES, HEADER, HEX, ID, LINE, LOCAL, LOOPBACK_WAIT,
+    ENDED, ENV, GATE, GATES, HANDSHAKE_DOUBLINGS, HEADER, HEX, ID, LINE,
+    LOCAL, LOOPBACK_WAIT,
     LOOPBACK_WRITE_WAIT, ONE, OPEN, PATH, PORT, QUEUE, RELAY, RETRY, SILENCE,
     SPACE, SUBJECT, VERIFIED,
 };
@@ -352,10 +353,13 @@ impl Relay {
                 // `RETRY` (data-pond-ubuntu and DataPond-ARM 629: after the
                 // session of the key ended, no line came for over an hour
                 // and the relay listed neither machine).
+                let timeouts = Cell::new(0);
                 let wss = Self::persist(
                     async || {
                         let connected = Self::connect(&trust, key, &at);
-                        Self::local_io(connected, SILENCE).await
+                        let bound = Self::handshake_bound(timeouts.get());
+                        Self::bounded_handshake(connected, bound, &timeouts)
+                            .await
                     },
                     async |error| {
                         let line = format!(
@@ -475,12 +479,14 @@ impl Relay {
         };
         let mut value = None;
         let worked = async { value = Some(work.await) };
+        let timeouts = Cell::new(0);
         Self::maintain_registration(
             worked,
             async |work| {
                 let registered = Self::register(trust, key, &token);
                 if let Err(error) =
-                    Self::registration_round(registered, *kind, work).await
+                    Self::registration_round(registered, *kind, work, &timeouts)
+                        .await
                 {
                     let line = format!(
                         "the relay session of {key} under {} ended: {error}",
@@ -522,12 +528,14 @@ impl Relay {
         registered: impl Future<Output = Result<Wss>>,
         kind: Kind<'_>,
         work: Pin<&mut impl Future<Output = ()>>,
+        timeouts: &Cell<u32>,
     ) -> Result<()> {
         // A registration takes `SILENCE` at most, the bound of a silent
         // session, not `RETRY`: the handshake of DataPond-ARM under TCG
         // passed 20 s, so its console session ended as timed out every 40 s
         // from 624 on and the console found the machine on and off.
-        let registered = pin!(Self::local_io(registered, SILENCE));
+        let bound = Self::handshake_bound(timeouts.get());
+        let registered = pin!(Self::bounded_handshake(registered, bound, timeouts));
         let (wss, work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
             Either::Right((wss, work)) => (wss?, work),
@@ -716,6 +724,36 @@ impl Relay {
                 Err(ErrorKind::TimedOut.into())
             }
         }
+    }
+
+    /// The bound of the next registration after `timeouts` registrations in
+    /// a row ran out of theirs: `SILENCE`, doubled for each such run up to
+    /// `HANDSHAKE_DOUBLINGS` times, so a machine whose handshake takes past
+    /// `SILENCE` registers on a later round in place of none (DataPond-ARM
+    /// 631 under TCG: its key registered 47 s after the start, and the
+    /// console and gate registrations of its account ran out of 60 s every
+    /// 80 s for six hours, while a registration under the console token
+    /// from the same machine through curl had its 101 within 1 s).
+    fn handshake_bound(timeouts: u32) -> Duration {
+        SILENCE * (1 << timeouts.min(HANDSHAKE_DOUBLINGS))
+    }
+
+    /// The registration `registered` within `bound`: one that runs out of
+    /// it counts in `timeouts`, and one that stands clears them.
+    async fn bounded_handshake(
+        registered: impl Future<Output = Result<Wss>>,
+        bound: Duration,
+        timeouts: &Cell<u32>,
+    ) -> Result<Wss> {
+        let registered = Self::local_io(registered, bound).await;
+        match &registered {
+            Ok(_) => timeouts.set(0),
+            Err(error) if *error.kind() == ErrorKind::TimedOut => {
+                timeouts.set(timeouts.get().saturating_add(1));
+            }
+            Err(_) => {}
+        }
+        registered
     }
 
     /// The session of `session`, which passes the requests of `kind`.
@@ -1325,9 +1363,43 @@ mod cases {
 
     use super::{
         Kind, Message, Relay, bearer,
-        consts::{ANSWER, PORT, QUEUE, RELAY},
+        consts::{ANSWER, PORT, QUEUE, RELAY, SILENCE},
         gated,
     };
+
+    /// A registration that runs out of its bound doubles the bound of the
+    /// next one up to four times `SILENCE`, and a refusal leaves the count
+    /// where it stands (DataPond-ARM 631: the console and gate handshakes
+    /// ran out of 60 s on every round for six hours).
+    #[test]
+    fn a_handshake_past_its_bound_takes_a_longer_one_next() {
+        assert_eq!(Relay::handshake_bound(0), SILENCE);
+        assert_eq!(Relay::handshake_bound(1), SILENCE * 2);
+        assert_eq!(Relay::handshake_bound(2), SILENCE * 4);
+        assert_eq!(Relay::handshake_bound(9), SILENCE * 4);
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let timeouts = Cell::new(0);
+            let bound = Duration::from_millis(10);
+            for count in 1..=2 {
+                let silent = Relay::bounded_handshake(
+                    pending(),
+                    bound,
+                    &timeouts,
+                );
+                let error = silent.await.err().unwrap();
+                assert_eq!(*error.kind(), ErrorKind::TimedOut);
+                assert_eq!(timeouts.get(), count);
+            }
+            let refused = ready(Err(ErrorKind::ConnectionRefused.into()));
+            let refused = Relay::bounded_handshake(refused, bound, &timeouts);
+            assert!(refused.await.is_err());
+            assert_eq!(timeouts.get(), 2);
+        });
+    }
 
     #[test]
     fn auxiliary_registration_retries_while_primary_is_running() {
@@ -1338,6 +1410,7 @@ mod cases {
         runtime.block_on(async {
             let attempts = Cell::new(0);
             let delays = Cell::new(0);
+            let timeouts = Cell::new(0);
             let primary = poll_fn(|_| {
                 if attempts.get() == 2 {
                     Poll::Ready(())
@@ -1351,9 +1424,13 @@ mod cases {
                     attempts.set(attempts.get() + 1);
                     let rejected =
                         ready(Err(ErrorKind::ConnectionRefused.into()));
-                    let result =
-                        Relay::registration_round(rejected, Kind::Key, work)
-                            .await;
+                    let result = Relay::registration_round(
+                        rejected,
+                        Kind::Key,
+                        work,
+                        &timeouts,
+                    )
+                    .await;
                     assert_eq!(result.is_ok(), attempts.get() == 2);
                 },
                 || {
