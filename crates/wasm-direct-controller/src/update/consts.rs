@@ -359,6 +359,49 @@ pub(super) const ROLLING: &str = "rolling";
 #[cfg(target_os = "windows")]
 pub(super) const RUN: [&str; 3] = ["/Run", "/TN", "DataPond-Update"];
 
+/// The arguments of `SCHTASKS` ahead of the file of the definition of the
+/// task that starts the packaged controller again after it crashes, which
+/// replaces the task of that name.
+#[cfg(target_os = "windows")]
+pub(super) const RESTART: [&str; 5] =
+    ["/Create", "/F", "/TN", "DataPond-Restart", "/XML"];
+
+/// The file in the temporary directory that holds the definition of the task
+/// of `RESTART` until `SCHTASKS` registers it.
+#[cfg(target_os = "windows")]
+pub(super) const RESTART_FILE: &str = "DataPond-Restart.xml";
+
+/// The definition of the task of `RESTART` in three parts, ahead of the
+/// target of the shell, after it and at the end: a hidden task of the
+/// account that registers it, at its least run level, which the
+/// `Application Error` event 1000 of the packaged image fires 30 s later and
+/// which starts the application of the package through the shell, as the
+/// installer starts it after a deployment; in UTF-16 behind its byte order
+/// mark.
+#[cfg(any(target_os = "windows", test))]
+pub(super) const RESTART_DEFINITION: [&str; 3] = [
+    "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task \
+     version=\"1.4\" \
+     xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
+     <Triggers><EventTrigger><Enabled>true</Enabled><Subscription>\
+     &lt;QueryList&gt;&lt;Query Id=\"0\" Path=\"Application\"&gt;&lt;\
+     Select Path=\"Application\"&gt;*[System[Provider[@Name='Application \
+     Error'] and (EventID=1000)]] and *[EventData[Data=\
+     'wasm-direct-controller.exe']]&lt;/Select&gt;&lt;/Query&gt;&lt;\
+     /QueryList&gt;</Subscription><Delay>PT30S</Delay></EventTrigger>\
+     </Triggers><Principals><Principal id=\"Controller\"><LogonType>\
+     InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>\
+     </Principal></Principals><Settings><MultipleInstancesPolicy>\
+     IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>\
+     false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false\
+     </StopIfGoingOnBatteries><Enabled>true</Enabled><Hidden>true\
+     </Hidden><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\
+     <Actions Context=\"Controller\"><Exec><Command>\
+     C:\\Windows\\explorer.exe</Command><Arguments>shell:AppsFolder\\",
+    "!DataPond",
+    "</Arguments></Exec></Actions></Task>",
+];
+
 /// The program that starts the package manager in a transient unit of the
 /// system manager, outside the unit of the controller.
 #[cfg(target_os = "linux")]

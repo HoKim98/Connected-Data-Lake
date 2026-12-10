@@ -19,6 +19,8 @@ use serde::Deserialize;
 use wasm_direct_core::error::Error;
 #[cfg(any(target_os = "linux", test))]
 use wasm_direct_core::fs;
+#[cfg(target_os = "windows")]
+use wasm_direct_core::future::spawn_local;
 use wasm_direct_core::{
     builtins::{self, pipe, process, socket, time},
     clap::{
@@ -88,9 +90,11 @@ use self::consts::{
 };
 #[cfg(target_os = "windows")]
 use self::consts::{
-    CONTROLLERS, ENDING, OTHER, PACKAGED, PAGE, RUN, SCHTASKS, SEPARATOR,
-    STARTED, TASKKILL,
+    CONTROLLERS, ENDING, OTHER, PACKAGED, PAGE, RESTART, RESTART_FILE, RUN,
+    SCHTASKS, SEPARATOR, STARTED, TASKKILL,
 };
+#[cfg(any(target_os = "windows", test))]
+use self::consts::RESTART_DEFINITION;
 #[cfg(all(feature = "vpn", target_os = "windows"))]
 use {crate::os::windows::GetCurrentProcessId, self::consts::PROCESS};
 
@@ -501,6 +505,85 @@ impl Update {
         waited
     }
 
+    // 교시: "결함은 늘 우리 코드 탓" The packaged controller of DataPond-ARM
+    // ended at 2026-12-11 01:20:01 KST (0xc0000409 in ntdll, 635) and no
+    // controller ran again: the start task of the package runs at the logon
+    // alone and the updater lives in the controller that ended, so the
+    // machine stood without a controller and every pair of it dropped.
+    /// Registers the task of `RESTART` through `registered` and hands a
+    /// status past 0 or a fault of it as one warning line to `log`.
+    #[cfg(target_os = "windows")]
+    async fn restart(
+        directory: PathBuf,
+        log: TypedTx<String, RawFd>,
+    ) -> Result<()> {
+        let line = match Self::registered(&directory).await {
+            Ok(0) => return Ok(()),
+            Ok(status) => {
+                format!("the registration of the restart task ends in {status}")
+            }
+            Err(error) => {
+                format!("failed to register the restart task: {error}")
+            }
+        };
+        log.send(line).await
+    }
+
+    /// Registers, for a packaged controller, the task of `RESTART` through
+    /// the `schtasks` of Windows started by the eDMA process start of
+    /// wasm-direct-core in the temporary directory `directory`, whose crash
+    /// event starts the application of the package again through the
+    /// shell, and answers the status of `schtasks`; an unpackaged controller
+    /// registers none and answers 0.
+    #[cfg(target_os = "windows")]
+    async fn registered(directory: &PathBuf) -> Result<i32> {
+        let image = Self::image()?;
+        let image = core::str::from_utf8(image.as_bytes())?;
+        let Some(definition) = Self::restart_definition(image) else {
+            return Ok(0);
+        };
+        let bytes = definition.encode_utf16().flat_map(u16::to_le_bytes);
+        let bytes: Vec<u8> = bytes.collect();
+        let path = directory.join(RESTART_FILE);
+        let options = FileOptions::default().create().truncate();
+        let options = options.no_follow().write_only();
+        let file = File::open(&path, options).await?;
+        let written = file.write_all(&bytes).await;
+        let closed = file.close().await;
+        if written? != bytes.len().to_u64() {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        closed?;
+        let file = core::str::from_utf8(path.as_bytes())?;
+        let [create, force, name, task, xml] = RESTART;
+        let arguments = [create, force, name, task, xml, file];
+        let id = process::spawn(SCHTASKS, &arguments, directory, CLOSED, CLOSED);
+        let id = id.await?;
+        let waited = process::wait(id, STARTED).await;
+        process::release(id).await?;
+        let unlinked = builtins::fs::unlink(&path).await;
+        let status = waited?;
+        unlinked.map(|()| status)
+    }
+
+    /// The definition of the task of `RESTART` for the packaged image
+    /// `image` (the directory of its package under WindowsApps, named
+    /// `<name>_<version>_<arch>_<resource>_<publisher>`), whose shell target
+    /// is the application of the package family `<name>_<publisher>`;
+    /// another image answers `None`.
+    #[cfg(any(target_os = "windows", test))]
+    fn restart_definition(image: &str) -> Option<String> {
+        let directory = image.strip_suffix(r"\wasm-direct-controller.exe")?;
+        let full = directory.rsplit('\\').next()?;
+        let (name, _) = full.split_once('_')?;
+        let (_, publisher) = full.rsplit_once('_')?;
+        if name.is_empty() || publisher.is_empty() {
+            return None;
+        }
+        let [head, application, end] = RESTART_DEFINITION;
+        Some([head, name, "_", publisher, application, end].concat())
+    }
+
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
     // 무중단 배포하라." and "설치는 winget, deb, yum 등 패키징 방식만
     // 허용한다. 예외는 없다." The own update hands over the binary alone, so
@@ -623,6 +706,10 @@ impl Update {
     /// root owner through `root`, and the owner then waits for its stop, so
     /// the stop lands on an open pipe.
     pub async fn run(mut self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
+        // The registration of the restart task runs beside the owner, so the
+        // more than 30 s of `schtasks` in DataPond-ARM holds no handover.
+        #[cfg(target_os = "windows")]
+        spawn_local(Self::restart(self.directory.clone(), self.log.detach()));
         let predecessor = self.predecessor.take();
         let outcome = self.serve(predecessor).await;
         if outcome.is_err() {
@@ -1926,6 +2013,34 @@ mod cases {
     #[test]
     fn release_body_holds_the_bundle_of_macos() {
         const { assert!(RELEASE >= 160_150_884) };
+    }
+
+    /// The packaged image of DataPond-ARM 635 that ended at 2026-12-11
+    /// 01:20:01 KST names the shell target of its package family in the
+    /// restart task, whose trigger takes the crash of that image alone; an
+    /// image of a temporary directory or outside a package names none.
+    #[test]
+    fn a_crash_of_the_packaged_controller_starts_it_again() {
+        let image = r"C:\Program Files\WindowsApps\HoKim.DataPond.Local_2026.11.635.0_arm64__mdmymqgspe4ht\wasm-direct-controller.exe";
+        let definition = Update::restart_definition(image).unwrap();
+        let target =
+            r"<Arguments>shell:AppsFolder\HoKim.DataPond.Local_mdmymqgspe4ht!DataPond</Arguments>";
+        assert!(definition.contains(target));
+        assert!(definition.contains(
+            "*[System[Provider[@Name='Application Error'] and (EventID=1000)]] \
+             and *[EventData[Data='wasm-direct-controller.exe']]"
+        ));
+        assert!(definition.contains(
+            "<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege\
+             </RunLevel>"
+        ));
+        assert!(definition.contains("<Delay>PT30S</Delay>"));
+        assert!(definition.starts_with('\u{feff}'));
+        assert!(definition.ends_with("</Task>"));
+        let temporary = r"C:\Users\CONTRO~1\AppData\Local\Temp\wasm-direct-controller-a16747cd.exe";
+        assert!(Update::restart_definition(temporary).is_none());
+        let loose = r"C:\Tools\wasm-direct-controller.exe";
+        assert!(Update::restart_definition(loose).is_none());
     }
 
     /// The paths of the controller of the cases.
