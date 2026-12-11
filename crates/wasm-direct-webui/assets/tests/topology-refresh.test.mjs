@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {mergeVpnPeers, mergeWorkspaceControllers, topology, topologyCounts, workspaceDevices, workspacePeerIds, workspacePrincipal} from "../presentation.js";
+import {mergeVpnPeers, mergeWorkspaceControllers, topology, topologyCounts, topologyState, workspaceDevices, workspacePeerIds, workspacePrincipal} from "../presentation.js";
 import {waitForSignal} from "../requests.js";
 
 const identity = (id, subsystems) => ({id, name:"shared-hostname", machine:id, platform:"linux", subsystems});
@@ -81,4 +81,17 @@ test("an account peer missing from live discovery remains eligible for refresh",
   const rows = mergeWorkspaceControllers([reply("active",primary),reply("retained",{retained:recovered})],cached);
   assert.equal(rows.retained.stopped,false);
   assert.equal(topologyCounts(topology(workspaceDevices(rows),[])).nodeFunctions,3);
+});
+
+test("every machine is drawn and counted alike, whatever its name or platform", () => {
+  const named = (id, name, platform) => ({info:{id, name, machine:id, platform, subsystems:["inventory"]}, label:name});
+  const rows = {one:named("one","Owner-MacBook-Pro.local","macos"), two:named("two","owner-desktop","windows"), three:named("three","owner-server","linux")};
+  const graph = topologyState(topology(workspaceDevices(rows), []), Object.values(rows));
+  const machines = graph.vertices.filter(node=>node.kind==="machine");
+  assert.equal(machines.length, 3);
+  for (const node of machines) {
+    assert.equal(node.excluded, undefined);
+    assert.notEqual(node.color, "gray");
+  }
+  assert.equal(topologyCounts(graph).machines, 3);
 });
