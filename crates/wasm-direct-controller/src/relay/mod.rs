@@ -10,6 +10,7 @@ use alloc::{
 };
 use core::{
     cell::Cell,
+    convert::Infallible,
     mem,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     pin::{Pin, pin},
@@ -1196,6 +1197,23 @@ impl Relay {
                         log,
                         format!("the relay owner of the key ended: {ended}"),
                     );
+                    // 교시: "결함은 늘 우리 코드 탓" The owner no longer
+                    // takes the queue, so a receiving half that hands it a
+                    // frame or its end waited on the full pipe without end,
+                    // past the shutdown of its socket, and the session never
+                    // opened again (data-pond-ubuntu arm64 645: the owner of
+                    // the key ended at 08:54:10Z, no line came after it, and
+                    // the watch restarted the controller at 09:05:43Z with
+                    // the accept loop at 0); the queue now drains while the
+                    // receiving half runs to its end.
+                    let mut drain = pin!(Self::drain(&queue.rx));
+                    let mut receiving = pin!(async {
+                        match select(receiving.as_mut(), drain.as_mut()).await
+                        {
+                            Either::Left((received, _)) => received,
+                            Either::Right((never, _)) => match never {},
+                        }
+                    });
                     let bound = pin!(time::sleep(ENDED));
                     match select(receiving.as_mut(), bound).await {
                         Either::Left((received, _)) => (received, owned),
@@ -1422,6 +1440,14 @@ impl Relay {
                 }
             }
         }
+    }
+
+    /// Takes each message of the queue `rx` of an owner that ended and
+    /// leaves it, so no sender waits on a full pipe; a queue that fails
+    /// leaves the drain standing without end.
+    async fn drain(rx: &TypedRx<Message>) -> Infallible {
+        while rx.next().await.is_ok() {}
+        core::future::pending().await
     }
 
     // 교시: "모든 기능이 바로 수행되고" and "모든 I/O 와 프로세스 작업은 오직
