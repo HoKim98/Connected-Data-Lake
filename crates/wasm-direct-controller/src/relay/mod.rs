@@ -450,10 +450,23 @@ impl Relay {
                     // names stands told apart from one that ended (642).
                     let line = format!("the relay session of {key} stands");
                     let _ = self.log.send(line).await;
+                    // 교시: "결함은 늘 우리 코드 탓" The key session waited
+                    // on the hand of its account to the workspace owner,
+                    // which hands it on to the VPN owner, ahead of carrying
+                    // its first word, so a follower that took nothing held
+                    // the key off the relay (data-pond-ubuntu arm64 643,
+                    // 2026-12-11 10:40:45 KST: "the relay session ...
+                    // stands", then no word of the key for 16 minutes until
+                    // the watch ended the controller, whose relay owner then
+                    // stood past its stop). The hand now runs in a task of
+                    // its own beside the session.
                     if mem::take(&mut hand)
                         && let Some(follower) = &self.follower
                     {
-                        follower.send(at.clone()).await?;
+                        let (follower, at) = (follower.detach(), at.clone());
+                        spawn_local(async move {
+                            let _ = follower.send(at).await;
+                        });
                     }
                     // 교시: "결함은 늘 우리 코드 탓" The relay answered 404
                     // for the key of data-pond-ubuntu arm64 from 2026-12-11
