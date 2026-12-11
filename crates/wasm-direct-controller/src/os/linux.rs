@@ -3,21 +3,6 @@
 #[cfg(feature = "desktop")]
 use core::ffi::c_void;
 
-// libvpx's optional active-map encoder is loaded at runtime so installations
-// without that native ABI keep their existing GStreamer encoders.
-#[cfg(all(feature = "desktop", target_arch = "aarch64"))]
-unsafe extern "C" {
-    pub(crate) unsafe fn dlopen(
-        name: *const core::ffi::c_char,
-        flags: i32,
-    ) -> *mut c_void;
-    pub(crate) unsafe fn dlsym(
-        handle: *mut c_void,
-        name: *const core::ffi::c_char,
-    ) -> *mut c_void;
-    pub(crate) unsafe fn dlclose(handle: *mut c_void) -> i32;
-}
-
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다." and "반드시 사용해야만 하는 OS-의존성
 // 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히

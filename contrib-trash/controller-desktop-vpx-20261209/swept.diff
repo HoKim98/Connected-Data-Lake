@@ -1,0 +1,314 @@
+commit 9730febfa08b29b5849e854cbebccb819d9e5296
+Author: Ho Kim <ho.kim@ulagbulag.io>
+Date:   Fri Dec 11 08:07:26 2026 +0000
+
+    fix: read the folder of programs, the system directory, the temporary directory and the folder of the GStreamer runtime from the system of each machine (ProgramFiles, SystemRoot, TEMP, the known folder of programs, GetSystemWindowsDirectoryW) in place of the volume C: written in the settings, logs, tray, update, archiver, export, capture and hosts paths, so a Windows installed on any volume works (master 2026-12-11T06:56:26Z: drive volumes are hardcoded too)
+    
+    Signed-off-by: Ho Kim <ho.kim@ulagbulag.io>
+
+diff --git a/crates/wasm-direct-controller/src/desktop/mod.rs b/crates/wasm-direct-controller/src/desktop/mod.rs
+index 318be3974..352c4aae4 100644
+--- a/crates/wasm-direct-controller/src/desktop/mod.rs
++++ b/crates/wasm-direct-controller/src/desktop/mod.rs
+@@ -2,6 +2,12 @@
+ 
+ mod consts;
+ mod monitor;
++#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
++mod tiles;
++#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++mod vpx;
++#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++mod vpx_abi;
+ 
+ cfg_select! {
+     target_os = "linux" => {
+@@ -873,6 +879,15 @@ impl Desktop {
+         for (index, (source, codec, conversion, input, encoder, parser)) in
+             first.into_iter().chain(alternatives)
+         {
++            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++            if encoder.contains(&"x264enc")
++                && let Ok(process) = self
++                    .start_tiles(&head, serial, monitor, fps, bitrate_kbps)
++                    .await
++            {
++                *previous = Some(index);
++                return Ok(process);
++            }
+             #[cfg(all(
+                 any(target_os = "linux", windows),
+                 target_arch = "x86_64"
+@@ -948,7 +963,7 @@ impl Desktop {
+                 let order =
+                     Order::Frame(serial, video(codec, sequence, payload));
+                 sequence = sequence.wrapping_add(1);
+-                order
++                Ok(order)
+             };
+             result = self
+                 .launch(
+@@ -973,6 +988,74 @@ impl Desktop {
+         result
+     }
+ 
++    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    async fn start_tiles(
++        &self,
++        head: &[String],
++        serial: u64,
++        monitor: Option<&Monitor>,
++        fps: u8,
++        bitrate_kbps: u32,
++    ) -> Result<u64> {
++        let monitors;
++        let monitor = match monitor {
++            Some(monitor) => monitor,
++            None => {
++                monitors = monitor::list(
++                    self.display.as_deref(),
++                    self.authority.as_deref(),
++                )
++                .await?;
++                let [monitor] = monitors.as_slice() else {
++                    // The default capture of several displays is the whole
++                    // root.
++                    return Err(ErrorKind::Unsupported.into());
++                };
++                monitor
++            }
++        };
++        let Resolution { width, height } =
++            monitor.encoded_size().ok_or(ErrorKind::Unsupported)?;
++        let mut encoder = vpx::Encoder::new(width, height, fps, bitrate_kbps)
++            .ok_or(ErrorKind::Unsupported)?;
++        let source = monitor.source();
++        let rate = format!("video/x-raw,format=BGRx,framerate={fps}/1");
++        let size = format!(
++            "video/x-raw,format=BGRx,width={width},height={height},pixel-aspect-ratio=1/1"
++        );
++        let conversion = [
++            "videoscale",
++            "add-borders=false",
++            "!",
++            size.as_str(),
++        ];
++        let elements = SOURCE
++            .iter()
++            .copied()
++            .chain(source.iter().map(String::as_str))
++            .chain(["!", rate.as_str(), "!"])
++            .chain(consts::VIDEO_ENCODE_QUEUE.iter().copied())
++            .chain(conversion)
++            .chain(VIDEO_MUX.iter().copied())
++            .chain(SINK);
++        let mut sequence = 0_u32;
++        let frame = move |raw: &[u8]| {
++            let payload = encoder.encode(raw).ok_or(ErrorKind::InvalidData)?;
++            let order =
++                Order::Frame(serial, video(Codec::Vp8, sequence, payload));
++            sequence = sequence.wrapping_add(1);
++            Ok(order)
++        };
++        self.launch(
++            head,
++            elements,
++            frame,
++            move || Order::Ended(serial),
++            Some(consts::X264_START),
++        )
++        .await
++    }
++
+     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
+     // HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
+     /// Starts the sound pipeline of the screen for the viewers who hear it,
+@@ -985,8 +1068,14 @@ impl Desktop {
+             let head = sound_head().await?;
+             let elements = SOUND_SOURCE.iter().chain(&SOUND_ENCODE);
+             let elements = elements.chain(&SINK).copied();
+-            self.launch(&head, elements, sound, || Order::Hushed, None)
+-                .await
++            self.launch(
++                &head,
++                elements,
++                |payload| Ok(sound(payload)),
++                || Order::Hushed,
++                None,
++            )
++            .await
+         };
+         match started.await {
+             Ok(process) => Some((process, false)),
+@@ -1006,7 +1095,7 @@ impl Desktop {
+         &self,
+         head: &[String],
+         elements: impl Iterator<Item = &'a str>,
+-        part: impl FnMut(&[u8]) -> Order + 'static,
++        mut part: impl FnMut(&[u8]) -> Result<Order> + 'static,
+         ended: impl FnOnce() -> Order + 'static,
+         video_timeout: Option<core::time::Duration>,
+     ) -> Result<u64> {
+@@ -1025,13 +1114,19 @@ impl Desktop {
+         let ready = async {
+             let stream = socket::accept(listener.as_raw_fd()).await?;
+             let mut bytes = Vec::new();
+-            if video_timeout.is_some() {
++            let first = if video_timeout.is_some() {
+                 let mut bounds = None;
+-                read_part(stream.as_raw_fd(), &mut bytes, &mut bounds)
+-                    .await?
+-                    .ok_or(ErrorKind::InvalidData)?;
+-            }
+-            Ok((stream, bytes))
++                let (start, end) =
++                    read_part(stream.as_raw_fd(), &mut bytes, &mut bounds)
++                        .await?
++                        .ok_or(ErrorKind::InvalidData)?;
++                let first = part(&bytes[start..end])?;
++                bytes.drain(..end);
++                Some(first)
++            } else {
++                None
++            };
++            Ok((stream, bytes, first))
+         };
+         let accepted = {
+             let deadline = time::sleep(video_timeout.unwrap_or(START));
+@@ -1041,7 +1136,7 @@ impl Desktop {
+             }
+         };
+         drop(listener);
+-        let (stream, bytes) = match accepted {
++        let (stream, bytes, first) = match accepted {
+             Ok(ready) => ready,
+             Err(error) => {
+                 release(&mut Some((process, false))).await;
+@@ -1049,7 +1144,7 @@ impl Desktop {
+             }
+         };
+         let queue = self.queue.tx.detach();
+-        drop(spawn_local(read(stream, bytes, queue, part, ended)));
++        drop(spawn_local(read(stream, bytes, queue, first, part, ended)));
+         Ok(process)
+     }
+ 
+@@ -2503,7 +2598,18 @@ async fn spawn_pipeline(arguments: &[&str]) -> Result<u64> {
+             return Ok(process);
+         }
+     }
+-    process::spawn(LAUNCH, arguments, WORKING, CLOSED, CLOSED).await
++    // 교시: "단하나의하드코딩도용납안한다" The runtime stands in the folder of
++    // programs the machine names, on whatever volume it installed to.
++    cfg_select! {
++        windows => {
++            let programs =
++                known_folder(&crate::os::windows::FOLDERID_PROGRAM_FILES);
++            let programs = programs.ok_or(ErrorKind::NotFound)?;
++            let launch = format!(r"{programs}\{LAUNCH}");
++            process::spawn(&launch, arguments, WORKING, CLOSED, CLOSED).await
++        }
++        _ => process::spawn(LAUNCH, arguments, WORKING, CLOSED, CLOSED).await,
++    }
+ }
+ 
+ /// The loopback listener of a capture pipeline on the first free port of
+@@ -2576,25 +2682,28 @@ async fn read(
+     stream: OwnedFd,
+     mut bytes: Vec<u8>,
+     queue: TypedTx<Option<Order>, RawFd>,
+-    mut part: impl FnMut(&[u8]) -> Order,
++    first: Option<Order>,
++    mut part: impl FnMut(&[u8]) -> Result<Order>,
+     ended: impl FnOnce() -> Order,
+ ) -> Result<()> {
+-    let mut bounds = None;
+-    let read = loop {
+-        match read_part(stream.as_raw_fd(), &mut bytes, &mut bounds).await {
+-            Ok(Some((start, end))) => {
+-                let order = part(&bytes[start..end]);
+-                bytes.drain(..end);
+-                if let Err(error) = queue.send(Some(order)).await {
+-                    break Err(error);
+-                }
+-            }
+-            Ok(None) => break Ok(()),
+-            Err(error) => break Err(error),
++    let read = async {
++        if let Some(order) = first {
++            queue.send(Some(order)).await?;
+         }
+-    };
++        let mut bounds = None;
++        while let Some((start, end)) =
++            read_part(stream.as_raw_fd(), &mut bytes, &mut bounds).await?
++        {
++            let order = part(&bytes[start..end])?;
++            bytes.drain(..end);
++            queue.send(Some(order)).await?;
++        }
++        Ok(())
++    }
++    .await;
+     drop(stream);
+-    read.and(queue.send(Some(ended())).await)
++    let stopped = queue.send(Some(ended())).await;
++    read.and(stopped)
+ }
+ 
+ async fn read_part(
+diff --git a/crates/wasm-direct-controller/src/desktop/monitor.rs b/crates/wasm-direct-controller/src/desktop/monitor.rs
+index 3aec3631a..206b6581f 100644
+--- a/crates/wasm-direct-controller/src/desktop/monitor.rs
++++ b/crates/wasm-direct-controller/src/desktop/monitor.rs
+@@ -81,6 +81,24 @@ impl Monitor {
+         self.resolution
+     }
+ 
++    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
++    pub(super) fn encoded_size(&self) -> Option<Resolution> {
++        self.resolution.or_else(|| {
++            Some(Resolution {
++                width: u16::try_from(self.capture_width).ok().filter(
++                    |width| {
++                        (2..=4096).contains(width) && width.is_multiple_of(2)
++                    },
++                )?,
++                height: u16::try_from(self.capture_height).ok().filter(
++                    |height| {
++                        (2..=4096).contains(height) && height.is_multiple_of(2)
++                    },
++                )?,
++            })
++        })
++    }
++
+     pub(super) fn source(&self) -> Vec<String> {
+         cfg_select! {
+             target_os = "linux" => alloc::vec![
+diff --git a/crates/wasm-direct-controller/src/os/linux.rs b/crates/wasm-direct-controller/src/os/linux.rs
+index 544abad05..b96702c30 100644
+--- a/crates/wasm-direct-controller/src/os/linux.rs
++++ b/crates/wasm-direct-controller/src/os/linux.rs
+@@ -3,6 +3,21 @@
+ #[cfg(feature = "desktop")]
+ use core::ffi::c_void;
+ 
++// libvpx's optional active-map encoder is loaded at runtime so installations
++// without that native ABI keep their existing GStreamer encoders.
++#[cfg(all(feature = "desktop", target_arch = "aarch64"))]
++unsafe extern "C" {
++    pub(crate) unsafe fn dlopen(
++        name: *const core::ffi::c_char,
++        flags: i32,
++    ) -> *mut c_void;
++    pub(crate) unsafe fn dlsym(
++        handle: *mut c_void,
++        name: *const core::ffi::c_char,
++    ) -> *mut c_void;
++    pub(crate) unsafe fn dlclose(handle: *mut c_void) -> i32;
++}
++
+ // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
+ // 버전을 확인해 무중단 롤아웃을 한다." and "반드시 사용해야만 하는 OS-의존성
+ // 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히

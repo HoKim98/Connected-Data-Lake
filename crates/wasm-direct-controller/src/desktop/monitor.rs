@@ -81,24 +81,6 @@ impl Monitor {
         self.resolution
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    pub(super) fn encoded_size(&self) -> Option<Resolution> {
-        self.resolution.or_else(|| {
-            Some(Resolution {
-                width: u16::try_from(self.capture_width).ok().filter(
-                    |width| {
-                        (2..=4096).contains(width) && width.is_multiple_of(2)
-                    },
-                )?,
-                height: u16::try_from(self.capture_height).ok().filter(
-                    |height| {
-                        (2..=4096).contains(height) && height.is_multiple_of(2)
-                    },
-                )?,
-            })
-        })
-    }
-
     pub(super) fn source(&self) -> Vec<String> {
         cfg_select! {
             target_os = "linux" => alloc::vec![

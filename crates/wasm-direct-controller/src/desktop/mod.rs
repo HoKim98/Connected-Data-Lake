@@ -2,12 +2,6 @@
 
 mod consts;
 mod monitor;
-#[cfg(any(test, all(target_os = "linux", target_arch = "aarch64")))]
-mod tiles;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-mod vpx;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-mod vpx_abi;
 
 cfg_select! {
     target_os = "linux" => {
@@ -879,15 +873,6 @@ impl Desktop {
         for (index, (source, codec, conversion, input, encoder, parser)) in
             first.into_iter().chain(alternatives)
         {
-            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-            if encoder.contains(&"x264enc")
-                && let Ok(process) = self
-                    .start_tiles(&head, serial, monitor, fps, bitrate_kbps)
-                    .await
-            {
-                *previous = Some(index);
-                return Ok(process);
-            }
             #[cfg(all(
                 any(target_os = "linux", windows),
                 target_arch = "x86_64"
@@ -963,7 +948,7 @@ impl Desktop {
                 let order =
                     Order::Frame(serial, video(codec, sequence, payload));
                 sequence = sequence.wrapping_add(1);
-                Ok(order)
+                order
             };
             result = self
                 .launch(
@@ -988,74 +973,6 @@ impl Desktop {
         result
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    async fn start_tiles(
-        &self,
-        head: &[String],
-        serial: u64,
-        monitor: Option<&Monitor>,
-        fps: u8,
-        bitrate_kbps: u32,
-    ) -> Result<u64> {
-        let monitors;
-        let monitor = match monitor {
-            Some(monitor) => monitor,
-            None => {
-                monitors = monitor::list(
-                    self.display.as_deref(),
-                    self.authority.as_deref(),
-                )
-                .await?;
-                let [monitor] = monitors.as_slice() else {
-                    // The default capture of several displays is the whole
-                    // root.
-                    return Err(ErrorKind::Unsupported.into());
-                };
-                monitor
-            }
-        };
-        let Resolution { width, height } =
-            monitor.encoded_size().ok_or(ErrorKind::Unsupported)?;
-        let mut encoder = vpx::Encoder::new(width, height, fps, bitrate_kbps)
-            .ok_or(ErrorKind::Unsupported)?;
-        let source = monitor.source();
-        let rate = format!("video/x-raw,format=BGRx,framerate={fps}/1");
-        let size = format!(
-            "video/x-raw,format=BGRx,width={width},height={height},pixel-aspect-ratio=1/1"
-        );
-        let conversion = [
-            "videoscale",
-            "add-borders=false",
-            "!",
-            size.as_str(),
-        ];
-        let elements = SOURCE
-            .iter()
-            .copied()
-            .chain(source.iter().map(String::as_str))
-            .chain(["!", rate.as_str(), "!"])
-            .chain(consts::VIDEO_ENCODE_QUEUE.iter().copied())
-            .chain(conversion)
-            .chain(VIDEO_MUX.iter().copied())
-            .chain(SINK);
-        let mut sequence = 0_u32;
-        let frame = move |raw: &[u8]| {
-            let payload = encoder.encode(raw).ok_or(ErrorKind::InvalidData)?;
-            let order =
-                Order::Frame(serial, video(Codec::Vp8, sequence, payload));
-            sequence = sequence.wrapping_add(1);
-            Ok(order)
-        };
-        self.launch(
-            head,
-            elements,
-            frame,
-            move || Order::Ended(serial),
-            Some(consts::X264_START),
-        )
-        .await
-    }
-
     // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와
     // HTTP 프로토콜 상에서 통신하는 것을 원칙으로 한다."
     /// Starts the sound pipeline of the screen for the viewers who hear it,
@@ -1068,14 +985,8 @@ impl Desktop {
             let head = sound_head().await?;
             let elements = SOUND_SOURCE.iter().chain(&SOUND_ENCODE);
             let elements = elements.chain(&SINK).copied();
-            self.launch(
-                &head,
-                elements,
-                |payload| Ok(sound(payload)),
-                || Order::Hushed,
-                None,
-            )
-            .await
+            self.launch(&head, elements, sound, || Order::Hushed, None)
+                .await
         };
         match started.await {
             Ok(process) => Some((process, false)),
@@ -1095,7 +1006,7 @@ impl Desktop {
         &self,
         head: &[String],
         elements: impl Iterator<Item = &'a str>,
-        mut part: impl FnMut(&[u8]) -> Result<Order> + 'static,
+        part: impl FnMut(&[u8]) -> Order + 'static,
         ended: impl FnOnce() -> Order + 'static,
         video_timeout: Option<core::time::Duration>,
     ) -> Result<u64> {
@@ -1114,19 +1025,13 @@ impl Desktop {
         let ready = async {
             let stream = socket::accept(listener.as_raw_fd()).await?;
             let mut bytes = Vec::new();
-            let first = if video_timeout.is_some() {
+            if video_timeout.is_some() {
                 let mut bounds = None;
-                let (start, end) =
-                    read_part(stream.as_raw_fd(), &mut bytes, &mut bounds)
-                        .await?
-                        .ok_or(ErrorKind::InvalidData)?;
-                let first = part(&bytes[start..end])?;
-                bytes.drain(..end);
-                Some(first)
-            } else {
-                None
-            };
-            Ok((stream, bytes, first))
+                read_part(stream.as_raw_fd(), &mut bytes, &mut bounds)
+                    .await?
+                    .ok_or(ErrorKind::InvalidData)?;
+            }
+            Ok((stream, bytes))
         };
         let accepted = {
             let deadline = time::sleep(video_timeout.unwrap_or(START));
@@ -1136,7 +1041,7 @@ impl Desktop {
             }
         };
         drop(listener);
-        let (stream, bytes, first) = match accepted {
+        let (stream, bytes) = match accepted {
             Ok(ready) => ready,
             Err(error) => {
                 release(&mut Some((process, false))).await;
@@ -1144,7 +1049,7 @@ impl Desktop {
             }
         };
         let queue = self.queue.tx.detach();
-        drop(spawn_local(read(stream, bytes, queue, first, part, ended)));
+        drop(spawn_local(read(stream, bytes, queue, part, ended)));
         Ok(process)
     }
 
@@ -2682,28 +2587,25 @@ async fn read(
     stream: OwnedFd,
     mut bytes: Vec<u8>,
     queue: TypedTx<Option<Order>, RawFd>,
-    first: Option<Order>,
-    mut part: impl FnMut(&[u8]) -> Result<Order>,
+    mut part: impl FnMut(&[u8]) -> Order,
     ended: impl FnOnce() -> Order,
 ) -> Result<()> {
-    let read = async {
-        if let Some(order) = first {
-            queue.send(Some(order)).await?;
+    let mut bounds = None;
+    let read = loop {
+        match read_part(stream.as_raw_fd(), &mut bytes, &mut bounds).await {
+            Ok(Some((start, end))) => {
+                let order = part(&bytes[start..end]);
+                bytes.drain(..end);
+                if let Err(error) = queue.send(Some(order)).await {
+                    break Err(error);
+                }
+            }
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
         }
-        let mut bounds = None;
-        while let Some((start, end)) =
-            read_part(stream.as_raw_fd(), &mut bytes, &mut bounds).await?
-        {
-            let order = part(&bytes[start..end])?;
-            bytes.drain(..end);
-            queue.send(Some(order)).await?;
-        }
-        Ok(())
-    }
-    .await;
+    };
     drop(stream);
-    let stopped = queue.send(Some(ended())).await;
-    read.and(stopped)
+    read.and(queue.send(Some(ended())).await)
 }
 
 async fn read_part(
