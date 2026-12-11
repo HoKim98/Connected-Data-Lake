@@ -166,10 +166,11 @@ impl Watch {
             } else {
                 continue;
             };
-            let (accepted, stage) = super::Http::progress();
+            let (accepted, held, stage) = super::Http::progress();
             let line = format!(
                 "the controller ends to start again: {cause} (watch of {} s, \
-                 {accepted} connections accepted, the accept loop at {stage})",
+                 {accepted} connections accepted, {held} held, the accept \
+                 loop at {stage})",
                 EVERY.as_secs()
             );
             spawn_local(async move {

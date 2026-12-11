@@ -477,7 +477,7 @@ impl Relay {
                     // register again once the key stands unlisted.
                     let unlisted = cfg_select! {
                         feature = "workspace" => {
-                            Self::unlisted(&trust, &at, key)
+                            Self::unlisted(&trust, &at, key, &self.log)
                         }
                         _ => core::future::pending(),
                     };
@@ -501,7 +501,7 @@ impl Relay {
                         "the relay session of {key} ended: {error}; it registers \
                          again while the sessions beside it stand"
                     );
-                    let _ = self.log.send(line).await;
+                    Self::note(Some(&self.log), line);
                     spawn_local(Self::again(queue.tx.detach()));
                     match Self::wait(&queue.rx, Some(at.clone()), &mut hand)
                         .await?
@@ -1184,12 +1184,31 @@ impl Relay {
                 // `ENDED` was dropped with its eDMA read in flight; the
                 // socket now shuts down and the read runs to its end.
                 Either::Right((owned, _)) => {
+                    // The session of the key names each stage of its end
+                    // from a task of its own, so a stage that stands shows
+                    // in the log without the line holding it (644).
+                    let ended = match &owned {
+                        Ok(Some(_)) => String::from("a new account"),
+                        Ok(None) => String::from("its end"),
+                        Err(error) => format!("{error}"),
+                    };
+                    Self::note(
+                        log,
+                        format!("the relay owner of the key ended: {ended}"),
+                    );
                     let bound = pin!(time::sleep(ENDED));
                     match select(receiving.as_mut(), bound).await {
                         Either::Left((received, _)) => (received, owned),
                         Either::Right((bound, _)) => {
                             let _ = socket::shutdown(raw).await;
                             let _ = receiving.await;
+                            Self::note(
+                                log,
+                                String::from(
+                                    "the receiving half of the key ended past \
+                                     its shutdown",
+                                ),
+                            );
                             (bound, owned)
                         }
                     }
@@ -1198,6 +1217,17 @@ impl Relay {
         };
         let closed = receiver.close().await;
         received.and(closed).and(owned)
+    }
+
+    /// Hands `line` to the log owner through `log`, when there is one, from a
+    /// task of its own, so a log owner that takes nothing holds no session.
+    fn note(log: Option<&TypedTx<String, RawFd>>, line: String) {
+        if let Some(log) = log {
+            let log = log.detach();
+            spawn_local(async move {
+                let _ = log.send(line).await;
+            });
+        }
     }
 
     /// Hands each packet and the payload of each ping of the receiving half
@@ -1261,8 +1291,20 @@ impl Relay {
     /// that fails or runs past `LISTED_WAIT` counts neither way and runs on
     /// in a task of its own to its end, its eDMA work left in place.
     #[cfg(feature = "workspace")]
-    async fn unlisted(trust: &Trust, user: &User, key: &str) -> Result<()> {
+    async fn unlisted(
+        trust: &Trust,
+        user: &User,
+        key: &str,
+        log: &TypedTx<String, RawFd>,
+    ) -> Result<()> {
         let mut misses = 0;
+        // 교시: "결함은 늘 우리 코드 탓" The relay answered 404 for the key
+        // of data-pond-ubuntu arm64 from each start of 644 on (2026-12-11
+        // 05:11, 05:42, 06:02 and 06:14 KST) while its session of the key
+        // stood past both bounds of `LISTED` and of its silence with no
+        // line; each outcome of the read now leaves one line when it
+        // changes, from a task of its own, so no line holds the session.
+        let mut told = String::new();
         loop {
             time::sleep(LISTED).await?;
             let (authorities, token) = (trust.to_vec(), Self::token(user));
@@ -1282,16 +1324,30 @@ impl Relay {
             });
             let bound = time::sleep(LISTED_WAIT);
             let read = match select(pin!(read), pin!(bound)).await {
-                Either::Left((read, _)) => read,
-                Either::Right(_) => continue,
+                Either::Left((read, _)) => Some(read),
+                Either::Right(_) => None,
             };
-            if let Ok(response) = read
-                && response.status == OK
-            {
-                misses = Self::missed(&response.body, key, misses);
-                if misses >= LISTED_MISSES {
-                    return Err(ErrorKind::NotFound.into());
+            let outcome = match &read {
+                None => String::from("ran out of its bound"),
+                Some(Err(error)) => format!("failed: {error}"),
+                Some(Ok(response)) if response.status != OK => {
+                    format!("answered {}", response.status)
                 }
+                Some(Ok(response)) => {
+                    misses = Self::missed(&response.body, key, misses);
+                    format!("missed the key {misses} times in a row")
+                }
+            };
+            if outcome != told {
+                let line = format!("the relay directory read {outcome}");
+                let log = log.detach();
+                spawn_local(async move {
+                    let _ = log.send(line).await;
+                });
+                told = outcome;
+            }
+            if misses >= LISTED_MISSES {
+                return Err(ErrorKind::NotFound.into());
             }
         }
     }

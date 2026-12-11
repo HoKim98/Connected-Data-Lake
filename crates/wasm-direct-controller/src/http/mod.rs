@@ -5,8 +5,15 @@ mod watch;
 
 pub use self::watch::Watch;
 
-use alloc::{collections::BTreeMap, format, string::String};
+use alloc::{
+    collections::BTreeSet,
+    format,
+    rc::Rc,
+    string::String,
+    vec::Vec,
+};
 use core::{
+    cell::{Cell, RefCell},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::pin,
     sync::atomic::{AtomicU8, AtomicU64, Ordering},
@@ -16,7 +23,7 @@ use wasm_direct_core::{
     builtins::{pipe, socket},
     clap::{Arg, ArgAction, ArgMatches, Command},
     error::{Error, ErrorKind},
-    fd::{AsRawFd, OwnedFd, RawFd},
+    fd::{AsRawFd, RawFd},
     futures::future::{Either, select},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
@@ -46,9 +53,13 @@ type Server = HttpServer<StaticHttpRouter<&'static str>>;
 /// connections of 127.0.0.1:17832 stood established and none accepted,
 /// while the thread of the owner waited on its port with a bound of 1 s).
 static ACCEPTED: AtomicU64 = AtomicU64::new(0);
+/// The accepted connections the HTTP owners of the process closed since its
+/// start, so the line of the watch names the connections still held.
+static CLOSED: AtomicU64 = AtomicU64::new(0);
 /// The await the accept loop of an HTTP owner stands at: `0` the accept and
-/// the orders, `1` the close of an ended connection, `2` the line of a
-/// failed accept, `3` the connection that wakes the accept at the stop.
+/// the orders, `2` the line of a failed accept, `3` the connection that
+/// wakes the accept at the stop; each work closes its own connection, so
+/// `1`, the close of an ended connection by the owner, no longer comes.
 static STAGE: AtomicU8 = AtomicU8::new(0);
 
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
@@ -138,11 +149,13 @@ impl Http {
     }
 
     /// The connections the HTTP owners of the process accepted since its
-    /// start and the await their accept loop last stood at (`STAGE`), for
-    /// the line of the watch.
-    pub(crate) fn progress() -> (u64, u8) {
+    /// start, those of them still held unclosed and the await their accept
+    /// loop last stood at (`STAGE`), for the line of the watch.
+    pub(crate) fn progress() -> (u64, u64, u8) {
+        let closed = CLOSED.load(Ordering::Relaxed);
         let accepted = ACCEPTED.load(Ordering::Relaxed);
-        (accepted, STAGE.load(Ordering::Relaxed))
+        let held = accepted.saturating_sub(closed);
+        (accepted, held, STAGE.load(Ordering::Relaxed))
     }
 
     // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를
@@ -314,18 +327,19 @@ impl Http {
     // 포함된다."
     /// Accepts each connection of `server` beside the read of the pipe
     /// `queue` and serves it in a work of its own through
-    /// `HttpServer::handle_raw_many`, the work handing its descriptor back on
-    /// `queue` as its last act and the owner closing the socket on that
-    /// message, as `handle_spawned` of wasm-direct-http closes it after
-    /// `handle_many` (`server.rs:1790-1840`); the first stop closes the
-    /// listening socket, and the second shuts down each connection still
-    /// live through `builtins::socket::shutdown`, so the eDMA read of its
-    /// work ends at the end of the stream and the work ends; the owner reads
-    /// its pipe on until the last work hands its descriptor back. The read
-    /// of the pipe waits beside every accept, so each read runs to its
-    /// completion. A fault of a connection end or of a shutdown, and an
-    /// accept its client reset or aborted, hand one line to the log owner
-    /// through `log`, and the owner serves on.
+    /// `HttpServer::handle_raw_many`, the work closing its socket as its last
+    /// act, as `handle_spawned` of wasm-direct-http closes it after
+    /// `handle_many` (`server.rs:1790-1840`), and leaving the set of the
+    /// connections the owner holds ahead of that close; the first stop
+    /// closes the listening socket, and the second shuts down each
+    /// connection still held through `builtins::socket::shutdown`, so the
+    /// eDMA read of its work ends at the end of the stream and the work
+    /// ends; past the second stop each work hands its descriptor back on
+    /// `queue` once it closed it, and the owner reads its pipe on until the
+    /// set stands empty. The read of the pipe waits beside every accept, so
+    /// each read runs to its completion. A fault of a connection end or of a
+    /// shutdown, and an accept its client reset or aborted, hand one line to
+    /// the log owner through `log`, and the owner serves on.
     async fn serve(
         mut server: Server,
         address: SocketAddr,
@@ -333,11 +347,22 @@ impl Http {
         root: &TypedTx<Result<()>, RawFd>,
         log: &TypedTx<String, RawFd>,
     ) -> Result<()> {
-        // Keep a lone connection inline until a second needs the map.
-        let mut lone: Option<(RawFd, OwnedFd)> = None;
-        let mut live = BTreeMap::<RawFd, OwnedFd>::new();
+        // 교시: "결함은 늘 우리 코드 탓" Each work handed its descriptor
+        // back through the pipe for the owner to close, so once the pipe
+        // stood the owner closed no connection while it accepted and served
+        // on (DataPond-ARM 644: from 2026-12-11 13:4x KST on each of 4,553
+        // connections of 127.0.0.1:17832 stood in CLOSE_WAIT, 47 a minute,
+        // and a request the owner could not parse took no end in 8.8 s
+        // against 70 ms on DataPond-VM). The work now closes its own socket,
+        // and the set of the works, on the thread of the owner alone, names
+        // the connections the second stop shuts down.
+        let held = Rc::new(RefCell::new(BTreeSet::<RawFd>::new()));
         let mut stopped = false;
-        let mut ending = false;
+        let ending = Rc::new(Cell::new(false));
+        // The descriptors the works past the second stop are yet to hand
+        // back, so the owner ends after the last of them in place of
+        // closing the pipe under its sender.
+        let told = Rc::new(Cell::new(0_usize));
         let mut ordered = pin!(queue.rx.next());
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
@@ -357,20 +382,9 @@ impl Http {
                     match select(accepting.as_mut(), ordered.as_mut()).await {
                         Either::Left((accepted, _)) => break Some(accepted),
                         Either::Right((order, _)) => match order? {
-                            Some(id) => {
-                                let fd = match &lone {
-                                    Some((key, _)) if *key == id => {
-                                        lone.take().map(|(_, fd)| fd)
-                                    }
-                                    _ => live.remove(&id),
-                                };
-                                if let Some(fd) = fd {
-                                    STAGE.store(1, Ordering::Relaxed);
-                                    fd.close().await?;
-                                    STAGE.store(0, Ordering::Relaxed);
-                                }
-                                ordered.set(queue.rx.next());
-                            }
+                            // A work hands its descriptor back past the
+                            // second stop alone.
+                            Some(_) => ordered.set(queue.rx.next()),
                             None => {
                                 stopped = true;
                                 STAGE.store(3, Ordering::Relaxed);
@@ -409,24 +423,34 @@ impl Http {
                 Some(Ok(Some(fd))) => {
                     ACCEPTED.fetch_add(1, Ordering::Relaxed);
                     let id = fd.as_raw_fd();
+                    held.borrow_mut().insert(id);
                     let handled = server.handle_raw_many(id);
                     let (queue, log) = (queue.tx.detach(), log.detach());
+                    let (held, ending, told) =
+                        (Rc::clone(&held), Rc::clone(&ending), Rc::clone(&told));
                     runtime::spawn_local(async move {
                         handled.await;
-                        if let Err(error) = queue.send(Some(id)).await {
+                        // The descriptor leaves the set ahead of its close,
+                        // so the second stop never shuts down a descriptor
+                        // closed here, whose number the system may hand on.
+                        held.borrow_mut().remove(&id);
+                        let tell = ending.get();
+                        if tell {
+                            told.set(told.get() + 1);
+                        }
+                        CLOSED.fetch_add(1, Ordering::Relaxed);
+                        if let Err(error) = fd.close().await {
+                            let line =
+                                format!("failed to end a connection: {error}");
+                            let _ = log.send(line).await;
+                        }
+                        if tell && let Err(error) = queue.send(Some(id)).await
+                        {
                             let line =
                                 format!("failed to end a connection: {error}");
                             let _ = log.send(line).await;
                         }
                     });
-                    if let Some((previous_id, previous_fd)) = lone.take() {
-                        live.insert(previous_id, previous_fd);
-                    }
-                    if live.is_empty() {
-                        lone = Some((id, fd));
-                    } else {
-                        live.insert(id, fd);
-                    }
                 }
                 // A connection its client reset or aborted ahead of its
                 // accept names that connection alone, so the owner accepts
@@ -455,24 +479,19 @@ impl Http {
         }
         loop {
             match ordered.as_mut().await? {
-                Some(id) => {
-                    let fd = match &lone {
-                        Some((key, _)) if *key == id => {
-                            lone.take().map(|(_, fd)| fd)
-                        }
-                        _ => live.remove(&id),
-                    };
-                    if let Some(fd) = fd {
-                        fd.close().await?;
-                    }
-                }
+                Some(_) => told.set(told.get().saturating_sub(1)),
                 None if !stopped => stopped = true,
                 None => {
-                    ending = true;
-                    let lone = lone.iter().map(|(_, fd)| fd);
-                    for fd in lone.chain(live.values()) {
-                        let shut = socket::shutdown(fd.as_raw_fd());
-                        if let Err(error) = shut.await {
+                    ending.set(true);
+                    // The set is read whole ahead of the shutdowns, as a
+                    // work that ends during one leaves it.
+                    let live: Vec<RawFd> =
+                        held.borrow().iter().copied().collect();
+                    for raw in live {
+                        if !held.borrow().contains(&raw) {
+                            continue;
+                        }
+                        if let Err(error) = socket::shutdown(raw).await {
                             let line = format!(
                                 "failed to shut a connection down: \
                                          {error}"
@@ -482,7 +501,7 @@ impl Http {
                     }
                 }
             }
-            if ending && lone.is_none() && live.is_empty() {
+            if ending.get() && held.borrow().is_empty() && told.get() == 0 {
                 break Ok(());
             }
             ordered.set(queue.rx.next());
@@ -493,11 +512,16 @@ impl Http {
 #[cfg(test)]
 mod cases {
     use alloc::{string::String, vec::Vec};
-    use core::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use alloc::rc::Rc;
+    use core::{
+        cell::Cell,
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        time::Duration,
+    };
 
     use wasm_direct_core::{
         RuntimeBuilder,
-        builtins::{pipe, socket},
+        builtins::{self, pipe, socket},
         clap::Command,
         default::TryDefault,
         error::ErrorKind,
@@ -773,7 +797,7 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let (before, _) = Http::progress();
+            let (before, _, _) = Http::progress();
             let log: TypedPipe2<String> = pipe::pipe2(64).await.unwrap();
             let mut http = Http::listen(SPARE, log.tx.detach()).await.unwrap();
             http.register("^/v1/info$", || {
@@ -815,8 +839,80 @@ mod cases {
             let info = (200, b"info".to_vec());
             assert!(answers.iter().all(|answer| *answer == info));
             // Each accepted connection counts for the line of the watch.
-            let (after, _) = Http::progress();
+            let (after, _, _) = Http::progress();
             assert!(after - before >= (ROUNDS * 2) as u64);
+        })
+    }
+
+    // 교시: "결함은 늘 우리 코드 탓"
+    /// A client that sends the head of the relay and ends its connection
+    /// ahead of the answer, by a shutdown and a close as the relay ends a
+    /// stream its page left (DataPond-ARM 644: 2,113 connections of
+    /// 127.0.0.1:17832 stood in CLOSE_WAIT under the controller), or by a
+    /// close alone, leaves no connection held by the owner.
+    #[test]
+    fn connections_their_client_ends_ahead_of_the_answer_are_closed() {
+        /// A third address of the cases, so they run side by side.
+        const LEFT: SocketAddr = SocketAddr::new(LOOPBACK, 17_341);
+        /// The connections of each kind.
+        const ROUNDS: usize = 32;
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let log: TypedPipe2<String> = pipe::pipe2(64).await.unwrap();
+            let mut http = Http::listen(LEFT, log.tx.detach()).await.unwrap();
+            http.register("^/v1/info$", || {
+                Some(|handle: HttpHandle| async move {
+                    Http::ok(handle).await?.body(b"info".to_vec()).await
+                })
+            });
+            let stop = http.stop();
+            let queue: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
+            let rounds = Rc::new(Cell::new(0_usize));
+            let counted = Rc::clone(&rounds);
+            let asked = spawn_local(async move {
+                let request = HttpRequest {
+                    method: "GET",
+                    host: "127.0.0.1",
+                    path: "/v1/info",
+                    headers: &[],
+                    body: &[],
+                };
+                let bytes = wire::encode(request)?;
+                for round in 0..ROUNDS * 2 {
+                    let fd = socket::connect_tcp(LEFT).await?;
+                    socket::send_exact(bytes.clone(), fd.as_raw_fd()).await?;
+                    if round % 2 == 0 {
+                        socket::shutdown(fd.as_raw_fd()).await?;
+                    }
+                    fd.close().await?;
+                    counted.set(round + 1);
+                }
+                let mut held = u64::MAX;
+                for _ in 0..60 {
+                    builtins::time::sleep(Duration::from_millis(50)).await?;
+                    held = Http::progress().1;
+                    if held == 0 {
+                        break;
+                    }
+                }
+                // The second stop shuts down each connection still held, so
+                // the owner ends whatever the count it names.
+                stop.send(None).await?;
+                stop.send(None).await?;
+                Result::Ok(held)
+            });
+            let served = http.run(queue.tx.detach());
+            let (served, asked) = join(served, asked).await;
+            served.unwrap();
+            assert_eq!(rounds.get(), ROUNDS * 2);
+            assert_eq!(asked.unwrap(), 0, "connections the owner still holds");
+            assert!(queue.rx.next().await.unwrap().is_ok());
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+            log.rx.close().await.unwrap();
+            log.tx.close().await.unwrap();
         })
     }
 }
