@@ -1,7 +1,7 @@
 //! The watch of the local HTTP owner and the relay sessions of the
 //! controller, on a thread of its own.
 
-use alloc::{format, rc::Rc, string::String};
+use alloc::{boxed::Box, format, rc::Rc, string::String};
 use core::{
     cell::Cell,
     net::SocketAddr,
@@ -63,6 +63,9 @@ const SILENT: u32 = 10;
 /// The wait of a controller that hands its end to the root owner for that
 /// end, past which the watch ends the process: 60 s.
 const ENDING: Duration = Duration::from_secs(60);
+/// The wait the line of the end takes to reach the log owner ahead of the
+/// end of the process: 3 s.
+const LINE: Duration = Duration::from_secs(3);
 
 /// The step of each wait of the watch, at which it looks for the stop of the
 /// controller: 1 s.
@@ -92,11 +95,12 @@ struct Watched {
 /// session of the key; `MISSES` asks in a row without the answer 200, or
 /// `SILENT` asks in a row with an account whose sessions, or whose session
 /// of the key alone, took no word, end the controller to start again.
-/// On Linux and macOS the end goes to the root owner first, so the process
-/// ends with the fault and its service manager starts it again, and a
-/// process that still stands `ENDING` past it ends at once; on Windows the
-/// process ends at once, a crash of its image, whose restart task starts
-/// the package again.
+/// Its line goes to the log owner `LINE` ahead of the end. On Linux and
+/// macOS the end goes to the root owner first, and the process ends through
+/// `end` with SIGABRT `ENDING` past it whatever the stop of the owners, a
+/// failure its service manager starts again; on Windows the process ends at
+/// once through `end`, a crash of its image, whose restart task starts the
+/// package again.
 pub struct Watch {
     pool: ThreadPool<Watched>,
 }
@@ -147,7 +151,8 @@ impl Watch {
             if Self::pause(EVERY).await? {
                 return Ok(());
             }
-            misses = if Self::ask().await { 0 } else { misses + 1 };
+            let asked = Self::ask(LOCAL, ASK).await;
+            misses = if asked { 0 } else { misses + 1 };
             let words = relayed();
             (silent, unkeyed) = Self::silences(words, last, silent, unkeyed);
             last = words;
@@ -161,22 +166,61 @@ impl Watch {
             } else {
                 continue;
             };
+            let (accepted, stage) = super::Http::progress();
             let line = format!(
-                "the controller ends to start again: {cause} (watch of {} s)",
+                "the controller ends to start again: {cause} (watch of {} s, \
+                 {accepted} connections accepted, the accept loop at {stage})",
                 EVERY.as_secs()
             );
             spawn_local(async move {
                 let _ = log.send(line).await;
             });
+            time::sleep(LINE).await?;
+            // 교시: "결함은 늘 우리 코드 탓" The end the watch handed the
+            // root owner marked the stop of the watch itself, so the watch
+            // let go while the end of the owners stood (data-pond-ubuntu
+            // arm64 643: the watch ended the controller at 2026-12-11
+            // 10:56:45 KST and the process stood on past the stop of its
+            // relay owner); once it decides, the watch ends the process
+            // `ENDING` past the hand whatever the stop.
             if cfg!(not(windows)) {
                 spawn_local(async move {
                     let _ = root.send(Err(ErrorKind::TimedOut.into())).await;
                 });
-                if Self::pause(ENDING).await? {
-                    return Ok(());
+                time::sleep(ENDING).await?;
+            }
+            Self::end()
+        }
+    }
+
+    // 교시: "결함은 늘 우리 코드 탓"
+    /// Ends the process as a fault, so its service manager or the restart
+    /// task of its package starts it again: `panic!` unwinds in the release
+    /// build and ended the thread of the watch alone (DataPond-ARM 643: its
+    /// local HTTP owner accepted nothing from 2026-12-11 11:04 KST on while
+    /// the process stood past 12:00 KST).
+    fn end() -> ! {
+        cfg_select! {
+            windows => {
+                // SAFETY: the call takes no record and no context and never
+                // answers.
+                unsafe {
+                    crate::os::windows::RaiseFailFastException(
+                        core::ptr::null(),
+                        core::ptr::null(),
+                        0,
+                    )
                 }
             }
-            panic!("the controller stands stalled: {cause}");
+            target_os = "linux" => {
+                // SAFETY: abort(3) never answers.
+                unsafe { crate::os::linux::abort() }
+            }
+            target_os = "macos" => {
+                // SAFETY: abort(3) never answers.
+                unsafe { crate::os::macos::abort() }
+            }
+            _ => panic!("the controller stands stalled"),
         }
     }
 
@@ -214,11 +258,12 @@ impl Watch {
         Ok(STOPPING.load(Ordering::Acquire))
     }
 
-    /// Asks the local HTTP owner for `/v1/info` within `ASK` for the connect
-    /// and `ASK` for the answer, and answers whether it answered 200; every
-    /// eDMA work of the ask runs to its end.
-    async fn ask() -> bool {
-        let Ok(fd) = Self::connect_within(LOCAL, ASK).await else {
+    /// Asks the HTTP owner at `address` for `/v1/info` within `bound` for
+    /// the connect and `bound` for the answer, and answers whether it
+    /// answered 200; every eDMA work of the ask runs to its end, but on
+    /// Windows one past its bound, which stands where it is.
+    async fn ask(address: SocketAddr, bound: Duration) -> bool {
+        let Ok(fd) = Self::connect_within(address, bound).await else {
             return false;
         };
         let raw = fd.as_raw_fd();
@@ -228,7 +273,29 @@ impl Watch {
             socket::recv(raw, &mut answer, PAGE, true).await?;
             Ok::<_, Error>(answer.starts_with(ANSWERED))
         };
-        let answered = Self::shut_within(asked, raw, ASK).await;
+        // 교시: "결함은 늘 우리 코드 탓" On Windows the shutdown of a
+        // connection leaves its read in flight while the other end takes
+        // nothing: a read on a loopback connection the listener never
+        // accepted stood unanswered 8 s past `Shutdown(Both)` and answered
+        // at once past the close (DataPond-ARM, 2026-12-11 12:0x KST), so
+        // the ask past `ASK` that waited for its read stood for good, and
+        // the watch with it. There the ask past its bound leaves its work
+        // and its descriptor where they stand, as a miss.
+        let mut asked = Box::pin(asked);
+        let bound = pin!(time::sleep(bound));
+        let answered = match select(asked.as_mut(), bound).await {
+            Either::Left((answered, _)) => answered,
+            Either::Right(_) if cfg!(windows) => {
+                let _ = socket::shutdown(raw).await;
+                core::mem::forget((asked, fd));
+                return false;
+            }
+            Either::Right(_) => {
+                let _ = socket::shutdown(raw).await;
+                let _ = asked.await;
+                Err(ErrorKind::TimedOut.into())
+            }
+        };
         let closed = fd.close().await;
         matches!(answered, Ok(true)) && closed.is_ok()
     }
@@ -261,31 +328,39 @@ impl Watch {
             }
         }
     }
-
-    /// The work `opened` on the descriptor `raw` within `bound`, the form of
-    /// `Relay::shut_within`: past it the descriptor shuts down and `opened`
-    /// runs on to its end, and it answers timed out.
-    async fn shut_within<T>(
-        opened: impl Future<Output = Result<T>>,
-        raw: RawFd,
-        bound: Duration,
-    ) -> Result<T> {
-        let mut opened = pin!(opened);
-        match select(opened.as_mut(), pin!(time::sleep(bound))).await {
-            Either::Left((opened, _)) => opened,
-            Either::Right((slept, _)) => {
-                slept?;
-                let _ = socket::shutdown(raw).await;
-                let _ = opened.await;
-                Err(ErrorKind::TimedOut.into())
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod cases {
+    use core::{
+        net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+        time::Duration,
+    };
+    use wasm_direct_core::{
+        RuntimeBuilder, builtins::socket, default::TryDefault, fd::AsRawFd,
+    };
+
     use super::Watch;
+
+    /// An ask of an HTTP owner whose listener holds its connection and
+    /// never accepts it ends past its bound as a miss, so the watch counts
+    /// on (DataPond-ARM 643: 110 connections of 127.0.0.1:17832 stood
+    /// established and unaccepted from 2026-12-11 11:04 KST on while the
+    /// process stood past 12:00 KST).
+    #[test]
+    fn an_ask_its_listener_never_accepts_ends_as_a_miss() {
+        const UNACCEPTED: SocketAddr =
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17_356));
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let listener = socket::bind_tcp(UNACCEPTED).await.unwrap();
+            socket::listen(listener.as_raw_fd(), 1).await.unwrap();
+            let bound = Duration::from_secs(1);
+            assert!(!Watch::ask(UNACCEPTED, bound).await);
+            listener.close().await.unwrap();
+        })
+    }
 
     /// The session of the key that takes no word counts its own run while
     /// the sessions beside it hear (data-pond-ubuntu arm64 642: the relay

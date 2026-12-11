@@ -1555,6 +1555,22 @@ impl Relay {
                             }
                             CLOSE => {
                                 let stream = streams.remove(&id);
+                                // 교시: "결함은 늘 우리 코드 탓" A stream
+                                // the client closed left its loopback
+                                // connection open, so its answer task read
+                                // on until the local HTTP owner answered
+                                // (DataPond-ARM 643: from 2026-12-11 11:04
+                                // KST on 108 loopback streams of the relay
+                                // worker stood reading, and the worker
+                                // polled its port with a zero wait on 367
+                                // of 400 samples at 97% of a core); the
+                                // connection now shuts down, so a local
+                                // owner that serves ends it at once.
+                                if let Some(fd) =
+                                    stream.as_ref().and_then(|stream| stream.fd)
+                                {
+                                    let _ = socket::shutdown(fd).await;
+                                }
                                 if let Some(Pending { answer, .. }) =
                                     stream.and_then(|stream| stream.pending)
                                 {

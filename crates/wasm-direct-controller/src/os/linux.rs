@@ -127,3 +127,21 @@ unsafe extern "C" {
         length: u32,
     ) -> i32;
 }
+
+// 교시: "결함은 늘 우리 코드 탓"
+//
+// Ground: the watch of the controller ends a controller whose local HTTP
+// owner or relay sessions stand answering nothing, and its unit starts it
+// again on a failure alone (`Restart=on-failure`). The watch handed the end
+// to the root owner, whose end marked the stop of the watch, so the watch
+// let go once the end of the owners stood (data-pond-ubuntu arm64 643: the
+// watch ended the controller at 2026-12-11 10:56:45 KST, the relay owner
+// then stood past its stop, and the process stood without its key in the
+// relay); its `panic!` unwinds in the release build and ends its thread
+// alone. wasm-direct-core offers zero works that end a process; abort(3)
+// ends it with SIGABRT, a failure of the unit.
+#[cfg(feature = "http")]
+unsafe extern "C" {
+    /// Ends the process at once with SIGABRT (abort(3)).
+    pub(crate) unsafe fn abort() -> !;
+}

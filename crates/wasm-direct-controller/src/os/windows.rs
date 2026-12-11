@@ -204,6 +204,31 @@ unsafe extern "system" {
     pub(crate) unsafe fn ExitProcess(code: u32) -> !;
 }
 
+// 교시: "결함은 늘 우리 코드 탓"
+//
+// Ground: the watch of the controller ends a controller whose local HTTP
+// owner or relay sessions stand answering nothing, and the restart task of
+// the package starts it again on the `Application Error` event 1000 of its
+// image alone (update/consts.rs). The watch ended through `panic!`, whose
+// release build unwinds (the release profile sets no `panic = "abort"`), so
+// it ended the thread of the watch alone: DataPond-ARM 643 stood from
+// 2026-12-11 11:06 KST on with 110 connections of 127.0.0.1:17832 never
+// accepted and its process alive past 12:00 KST. wasm-direct-core offers
+// zero works that end a process; RaiseFailFastException ends it at once
+// past every handler and reports it to Windows Error Reporting, the event
+// the restart task takes.
+#[cfg(feature = "http")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Ends the process at once as a crash of its image, past every
+    /// exception handler (RaiseFailFastException).
+    pub(crate) unsafe fn RaiseFailFastException(
+        record: *const core::ffi::c_void,
+        context: *const core::ffi::c_void,
+        flags: u32,
+    ) -> !;
+}
+
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
 // 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
 // 순서대로 두어야 한다. About 창 등 트레이 일체를 영어로 작성한다." and "반드시

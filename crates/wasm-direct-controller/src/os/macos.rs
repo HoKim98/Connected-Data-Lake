@@ -776,3 +776,19 @@ unsafe extern "C" {
         gid: *mut u32,
     ) -> *const c_void;
 }
+
+// 교시: "결함은 늘 우리 코드 탓"
+//
+// Ground: the watch of the controller ends a controller whose local HTTP
+// owner or relay sessions stand answering nothing, and launchd starts it
+// again on an exit that is no success alone (`KeepAlive` with
+// `SuccessfulExit` false). Its `panic!` unwinds in the release build and
+// ends the thread of the watch alone, and the end it handed the root owner
+// marked the stop of the watch (data-pond-ubuntu arm64 643).
+// wasm-direct-core offers zero works that end a process; abort(3) ends it
+// with SIGABRT.
+#[cfg(feature = "http")]
+unsafe extern "C" {
+    /// Ends the process at once with SIGABRT (abort(3)).
+    pub(crate) unsafe fn abort() -> !;
+}

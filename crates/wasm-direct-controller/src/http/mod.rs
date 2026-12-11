@@ -9,6 +9,7 @@ use alloc::{collections::BTreeMap, format, string::String};
 use core::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     pin::pin,
+    sync::atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
 use wasm_direct_core::{
@@ -37,6 +38,18 @@ use self::consts::{
 
 /// The server of the owner and its routes, keyed by their patterns.
 type Server = HttpServer<StaticHttpRouter<&'static str>>;
+
+// 교시: "결함은 늘 우리 코드 탓"
+/// The connections the HTTP owners of the process accepted since its start,
+/// for the line of the watch that ends a controller whose local HTTP owner
+/// answers nothing (DataPond-ARM 643: from 2026-12-11 11:04:03 KST on 110
+/// connections of 127.0.0.1:17832 stood established and none accepted,
+/// while the thread of the owner waited on its port with a bound of 1 s).
+static ACCEPTED: AtomicU64 = AtomicU64::new(0);
+/// The await the accept loop of an HTTP owner stands at: `0` the accept and
+/// the orders, `1` the close of an ended connection, `2` the line of a
+/// failed accept, `3` the connection that wakes the accept at the stop.
+static STAGE: AtomicU8 = AtomicU8::new(0);
 
 // 교시: "원격 데스크톱이든, 파일시스템 조회든, 무엇이든 로컬 컨트롤러와 HTTP
 // 프로토콜 상에서 통신하는 것을 원칙으로 한다. 다시 말해, 모든 백엔드 기능 또한
@@ -122,6 +135,14 @@ impl Http {
     #[inline]
     pub fn stop(&self) -> TypedTx<Option<RawFd>, RawFd> {
         self.queue.tx.detach()
+    }
+
+    /// The connections the HTTP owners of the process accepted since its
+    /// start and the await their accept loop last stood at (`STAGE`), for
+    /// the line of the watch.
+    pub(crate) fn progress() -> (u64, u8) {
+        let accepted = ACCEPTED.load(Ordering::Relaxed);
+        (accepted, STAGE.load(Ordering::Relaxed))
     }
 
     // 교시: "로컬이든 원격이든 리소스에 대한 모든 접근은 로컬 컨트롤러를
@@ -344,12 +365,15 @@ impl Http {
                                     _ => live.remove(&id),
                                 };
                                 if let Some(fd) = fd {
+                                    STAGE.store(1, Ordering::Relaxed);
                                     fd.close().await?;
+                                    STAGE.store(0, Ordering::Relaxed);
                                 }
                                 ordered.set(queue.rx.next());
                             }
                             None => {
                                 stopped = true;
+                                STAGE.store(3, Ordering::Relaxed);
                                 ordered.set(queue.rx.next());
                                 // The accept in flight ends on a connection
                                 // of the owner itself ahead of the close, as
@@ -383,6 +407,7 @@ impl Http {
             match accepted {
                 None => break None,
                 Some(Ok(Some(fd))) => {
+                    ACCEPTED.fetch_add(1, Ordering::Relaxed);
                     let id = fd.as_raw_fd();
                     let handled = server.handle_raw_many(id);
                     let (queue, log) = (queue.tx.detach(), log.detach());
@@ -416,7 +441,9 @@ impl Http {
                 {
                     let line =
                         format!("failed to accept a connection: {error}");
+                    STAGE.store(2, Ordering::Relaxed);
                     let _ = log.send(line).await;
+                    STAGE.store(0, Ordering::Relaxed);
                 }
                 Some(accepted) => break Some(accepted.map(drop)),
             }
@@ -746,6 +773,7 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
+            let (before, _) = Http::progress();
             let log: TypedPipe2<String> = pipe::pipe2(64).await.unwrap();
             let mut http = Http::listen(SPARE, log.tx.detach()).await.unwrap();
             http.register("^/v1/info$", || {
@@ -786,6 +814,9 @@ mod cases {
             assert_eq!(answers.len(), ROUNDS * 2);
             let info = (200, b"info".to_vec());
             assert!(answers.iter().all(|answer| *answer == info));
+            // Each accepted connection counts for the line of the watch.
+            let (after, _) = Http::progress();
+            assert!(after - before >= (ROUNDS * 2) as u64);
         })
     }
 }
