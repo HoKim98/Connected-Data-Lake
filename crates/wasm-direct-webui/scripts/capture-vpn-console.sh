@@ -3,8 +3,11 @@ set -euo pipefail
 driver=${1:?Pass the prepared KVM capture driver}
 out=${2:?Pass a new capture directory inside the checkout}
 mode=${3:?Pass production or staging}
-device=${4:-desktop-h-preview}
 root=$(git rev-parse --show-toplevel)
+# The physical device of the fleet comes from MEMORY (site.sh).
+. "$root/hack/controller/measure/site.sh"
+trap cdl_site_close EXIT
+device=${4:-$(cdl_fleet_where kind physical)}
 out=$(realpath -m "$out")
 [[ $out == "$root/"* ]]
 [[ $mode == production || $mode == staging ]]

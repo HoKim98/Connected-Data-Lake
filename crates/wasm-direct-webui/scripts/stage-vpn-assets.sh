@@ -13,8 +13,10 @@ mkdir -- "$output"
 namespace=vine
 production=wasm-direct-console-frontend-accounts
 staging=wasm-direct-console-staging
-origin=https://console.mobilex.kr
-host=datax-u2-1-b
+# The console origin, the builder and its paths come from MEMORY (site.sh).
+. "$(git rev-parse --show-toplevel)/hack/controller/measure/site.sh"
+origin=${CDL_CONSOLE_ORIGIN:?}
+host=${CDL_BUILDER:?}
 asset_root=crates/wasm-direct-webui/assets
 assets=(app.js presentation.js style.css topology.js)
 
@@ -41,7 +43,7 @@ printf 'FROM %s\nCOPY --chmod=0755 %s/ /assets/\n' "$base" "$asset_root" >"$outp
 digest=$(
   tar -C "$output/context" -cf - Containerfile "$asset_root" |
     ssh -o BatchMode=yes "$host" "set -eu
-      work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/console-vpn.XXXXXX)
+      work=\$(mktemp -d '${CDL_BUILD_ROOT:?}'/conductor/console-vpn.XXXXXX)
       trap 'rm -rf -- \"\$work\"' EXIT
       tar -xf - -C \"\$work\"
       buildah bud --pull=missing -t '$tag' \"\$work\" >&2
@@ -65,6 +67,7 @@ patch_image "$previous" "$reference"
 restore() {
   local status=$?
   trap - EXIT
+  cdl_site_close
   if (( status != 0 )); then
     patch_image "$reference" "$previous"
     kubectl -n "$namespace" rollout status deployment/"$staging" --timeout=180s

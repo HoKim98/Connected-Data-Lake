@@ -114,16 +114,21 @@ test("legacy connectivity alone cannot identify the observed VPN path", () => {
 });
 
 test("621 can read a connected pair with an additive path", () => {
+  // Addresses and the port are made for each run, never written in the case.
+  const octet = () => 1 + Math.floor(Math.random() * 254);
+  const first = `100.${64 + Math.floor(Math.random() * 64)}.${octet()}.${octet()}`;
+  const second = `100.${64 + Math.floor(Math.random() * 64)}.${octet()}.${octet()}`;
+  const endpoint = `${octet()}.${octet()}.${octet()}.${octet()}:${1024 + Math.floor(Math.random() * 60000)}`;
   const peers = [
-    {address: "100.64.0.2", connected: true, endpoint: "192.168.1.2:17833", presharedKey: false, transport: "udpDirect", path: "l3_direct"},
-    {address: "100.64.0.3", connected: false, endpoint: null, presharedKey: true, transport: "disconnected", path: "down"},
+    {address: first, connected: true, endpoint, presharedKey: false, transport: "udpDirect", path: "l3_direct"},
+    {address: second, connected: false, endpoint: null, presharedKey: true, transport: "disconnected", path: "down"},
   ];
   // The 621 bridge projects these fields and its topology selects connected peers.
   const mapped = peers.map(({address, endpoint, connected, presharedKey}) => ({
     controller: address, address, endpoint: endpoint || "", connected, presharedKey,
   }));
   assert.deepEqual(mapped.filter(peer => peer.connected), [{
-    controller: "100.64.0.2", address: "100.64.0.2", endpoint: "192.168.1.2:17833",
+    controller: first, address: first, endpoint,
     connected: true, presharedKey: false,
   }]);
   assert.equal(mapped[1].endpoint, "");
@@ -234,7 +239,9 @@ test("console and controller production source contain no fixed login or machine
     new URL("../assets/", import.meta.url),
     new URL("../../wasm-direct-controller/src/", import.meta.url),
   ];
-  const forbidden = /auth\.mobilex\.kr|\/realms\/[\w-]+|ho[ .]kim|ho\.kim@|DESKTOP-G1FCDN8/i;
+  // Shapes, not names: an issuer host, a realm path, a dotted personal mail
+  // name and the default name Windows gives a machine.
+  const forbidden = /\bauth\.[\w-]+\.[a-z]{2,}\b|\/realms\/[\w-]+|\b[a-z]{2,}\.[a-z]{2,}@|\bDESKTOP-[A-Z0-9]{7}\b/;
   const matches = [];
   for (const root of roots) {
     for (const file of readdirSync(root, {recursive: true})) {

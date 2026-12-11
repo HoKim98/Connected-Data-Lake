@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
-origin=http://memory.hoya.svc.ops.openark
-folder=memory/live/conductor/files/${VPN_ARCHIVE_FOLDER:-20261207-conductor-kumho-register}
+# The MEMORY origin comes from site.sh and the folder from the caller.
+. "$(git rev-parse --show-toplevel)/hack/controller/measure/site.sh"
+trap cdl_site_close EXIT
+origin=$CDL_MEMORY_ORIGIN
+folder=memory/live/conductor/files/${VPN_ARCHIVE_FOLDER:?Set VPN_ARCHIVE_FOLDER to the dataset folder}
 (( $# > 0 ))
 for path in "$@"; do
   name=${path##*/}

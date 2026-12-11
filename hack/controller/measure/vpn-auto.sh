@@ -415,7 +415,9 @@ DATA
                 kind[($10==$23 ? $10 : "mixed")]++
         }
         END {
-            if (n!=directions) exit 1
+            # Publish the pairs measured this cycle even when a source is
+            # unreachable, so one down node does not drop the whole direct
+            # matrix; the count of measured directions tells the shortfall.
             routes=kind["l3_direct"]+kind["vpn_direct"]+kind["via"]+kind["mixed"]
             print length(reply),routes,measured,kind["l3_direct"]+0,kind["vpn_direct"]+0,kind["via"]+0,kind["mixed"]+0
         }' "$work/matrix") || return 1
