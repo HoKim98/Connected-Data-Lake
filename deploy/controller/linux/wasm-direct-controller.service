@@ -19,7 +19,11 @@ Environment=GST_REGISTRY_UPDATE=no
 Environment=GST_REGISTRY_FORK=no
 Environment=GST_DEBUG_NO_COLOR=1
 Environment=ORC_CODE=backup
-Restart=on-failure
+# 교시: "결함은 늘 우리 코드 탓" Every end of the resident that no stop of
+# the service asked for starts it again, a clean end included: under
+# on-failure the controller of the Kumho Linux machine ended cleanly at
+# 2026-12-10 02:31 KST and stood stopped, out of the account and the VPN.
+Restart=always
 RestartSec=3
 KillMode=control-group
 # 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를

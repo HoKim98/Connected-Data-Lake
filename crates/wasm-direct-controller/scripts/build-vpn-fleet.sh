@@ -21,7 +21,7 @@ installer=crates/wasm-direct-installer
 darwin_fuse=crates/wasm-direct-fs-driver/src/fuse/darwin.rs
 git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
 # The macOS mount worker and its FUSE readiness API must come from one revision.
-git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$installer/src" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs contrib/staging/wasm-direct-dns/src |
+git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$installer/src" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs contrib/staging/wasm-direct-dns/src deploy/controller/linux |
   ssh -o BatchMode=yes "$host" "set -eu
     export CDL_BUILD_ROOT='$CDL_BUILD_ROOT' CDL_CONTROLLER_TARGET='${CDL_CONTROLLER_TARGET:?}'
     work=\$(mktemp -d \"\$CDL_BUILD_ROOT/conductor/vpn-fleet.XXXXXX\")
