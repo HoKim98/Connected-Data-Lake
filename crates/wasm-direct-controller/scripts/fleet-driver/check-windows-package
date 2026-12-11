@@ -4,20 +4,23 @@ d=$(cd "$(dirname "$0")" && pwd)
 source "$d/guest-functions"
 node=$1
 version=$2
-arch=x86_64
-if [[ $node == windows-arm64 ]]; then arch=aarch64; fi
+# The architecture of the device comes from MEMORY (site.sh), and the version
+# and digest the package must hold come from the manifest of the release.
+arch=$(cdl_fleet arch "$node")
 case "$version" in
  633) manifest=$d/manifest.633.json;;
  621) manifest=$d/public-621.json;;
 esac
-expected=$(jq -er --arg arch "$arch" '.[] | select(.platform=="windows" and .arch==$arch and .kind=="wasm-direct-controller") | .sha256' "$manifest")
-[[ $expected =~ ^[a-f0-9]{64}$ ]]
+entry='.[] | select(.platform=="windows" and .arch==$arch and .kind=="wasm-direct-controller")'
+expected=$(jq -er --arg arch "$arch" "$entry | .sha256" "$manifest")
+full=$(jq -er --arg arch "$arch" "$entry | .version" "$manifest")
+[[ $expected =~ ^[a-f0-9]{64}$ && $full =~ ^[0-9]+(\.[0-9]+){3}$ ]]
 ps_guest "$node" '
 $ErrorActionPreference="Stop"
 $ProgressPreference="SilentlyContinue"
 if (Get-ScheduledTask -TaskName Conductor633Switch -ErrorAction SilentlyContinue) { throw "Switch task still present" }
 $pkg=Get-AppxPackage -Name HoKim.DataPond.Local
-if ("$($pkg.Version)" -ne "2026.11.'"$version"'.0") { throw "Unexpected installed package version" }
+if ("$($pkg.Version)" -ne "'"$full"'") { throw "Unexpected installed package version" }
 $exe=Join-Path $pkg.InstallLocation "wasm-direct-controller.exe"
 if ((Get-FileHash -LiteralPath $exe).Hash -ne "'"$expected"'") { throw "Unexpected installed binary hash" }
 $listener=netstat.exe -ano -p TCP | Select-String "127\.0\.0\.1:17832\s+\S+\s+LISTENING\s+(\d+)\s*$" | Select-Object -First 1

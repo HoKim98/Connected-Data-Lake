@@ -16,6 +16,8 @@ if [[ $platform != windows ]]; then
     guest_ssh "$device" 'umask 077; cat > /tmp/conductor-633-gate/switch' <"$d/switch-$platform"
 else
     read -r msixsha msixurl < <(line msix)
+    # The version the package of the release holds comes from its manifest.
+    full=$(jq -er 'map(.version)|unique|if length==1 then .[0] else error end' "$d/manifest.origin.json")
     ps_guest "$device" '
 $ProgressPreference="SilentlyContinue"; $ErrorActionPreference="Stop"
 $old=Join-Path $env:USERPROFILE "Desktop\Agents\conductor-631-gate"
@@ -43,7 +45,7 @@ $trial=Join-Path $dir "trial.msix"
 if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $trial).Hash -ne "'"$msixsha"'") { throw "Staging MSIX SHA-256 mismatch or transfer failure" }
 $script=Get-Content -LiteralPath (Join-Path $old "switch.ps1") -Raw
 $script=$script.Replace("Conductor631Switch","Conductor633Switch")
-$script=$script.Replace("2026.11.631.0","2026.11.633.0")
+$script=$script.Replace("2026.11.631.0","'"$full"'")
 $save="[IO.File]::WriteAllText(`$state,`$argsText)"
 if (!$script.Contains($save)) { throw "Rollback argument snapshot not found in switch driver" }
 $script=$script.Replace($save,"if ([string]`$pkg.Version -eq `"2026.11.621.0`") { $save }")

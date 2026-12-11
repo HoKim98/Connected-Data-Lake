@@ -17,7 +17,9 @@ printf '%s\n' "$old" >"$d/staging-before"
 curl -fsS --max-time 15 -H 'X-Data-Pond-Staging: rebuild' -H 'Cache-Control: no-cache' \
   "$url" >"$d/staging-before.json"
 ssh -o BatchMode=yes "$host" "cat '$lane/store/downloads/manifest.json'" >"$d/manifest.origin.json"
-jq -e 'length==12 and all(.[];.version=="2026.11.633.0")' "$d/manifest.origin.json" >/dev/null
+# Every entry holds the one version of the release, whatever year and month
+# the version script numbered it under.
+jq -e 'length==12 and (map(.version)|unique|length==1) and (.[0].version|test("^[0-9]+\\.[0-9]+\\.633\\.0$"))' "$d/manifest.origin.json" >/dev/null
 ssh -o BatchMode=yes "$host" sh -s -- "$lane" "$repo:633" <<'REMOTE'
 set -eu
 lane=$1
