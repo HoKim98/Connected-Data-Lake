@@ -17,8 +17,12 @@ log=$live/vpn-auto.log
 relay=${VPN_RELAY_ORIGIN:-https://relay.mobilex.kr}/remote
 master=2026-12-07T12:21:12Z
 lane=vpn-auto
-# These are existing SSH transports, independent of the account device names.
-transports=${VPN_PROBE_TRANSPORTS:-'vm:ubuntu vm:ubuntu-arm64 vm:windows vm:windows-arm64 vm:macos ssh:desktop-h-preview'}
+# No device, host or transport is written here (master 2026-12-11T06:49:50Z): discover reads both lists
+# from MEMORY each cycle, one entry a line; VPN_EXCLUDE, VPN_PROBE_TRANSPORTS and VPN_VM_HOST override them.
+exclude_list=$live/vpn-exclude.txt
+transport_list=$live/vpn-transports.txt
+vm_host_list=$live/vpn-vm-host.txt
+vm_host=
 work=$(mktemp -d /dev/shm/conductor-vpn-auto.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
@@ -40,8 +44,9 @@ publish() {
 }
 guest() {
     case "$1" in
-        vm:ubuntu|vm:ubuntu-arm64|vm:windows|vm:windows-arm64|vm:macos)
-            timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 datax-u2-1-b \
+        vm:*)
+            [ -n "$vm_host" ] || return 1
+            timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 -- "$vm_host" \
                 "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh ${1#vm:} '$2'"
             ;;
         ssh:*)
@@ -76,9 +81,28 @@ read_state() {
 }
 
 discover() {
+    if [ -n "${VPN_EXCLUDE+set}" ]; then
+        EXCLUDE=$VPN_EXCLUDE
+    else
+        get "api/v2/$exclude_list" "$work/exclude" || return 1
+        EXCLUDE=$(tr -s '\r\n\t' '   ' <"$work/exclude")
+    fi
+    if [ -n "${VPN_PROBE_TRANSPORTS:-}" ]; then
+        transports=$VPN_PROBE_TRANSPORTS
+    else
+        get "api/v2/$transport_list" "$work/transports" || return 1
+        transports=$(tr -s '\r\n\t' '   ' <"$work/transports")
+    fi
+    [ -n "$transports" ] || return 1
+    if [ -n "${VPN_VM_HOST:-}" ]; then
+        vm_host=$VPN_VM_HOST
+    else
+        get "api/v2/$vm_host_list" "$work/vm-host" || return 1
+        vm_host=$(tr -d ' \r\n\t' <"$work/vm-host")
+    fi
     # Probe /v1/info on each transport before trusting it as a measurement source.
     for transport in $transports; do
-        case "$transport" in *[!a-zA-Z0-9:._-]*|*spark*) continue ;; esac
+        case "$transport" in *[!a-zA-Z0-9:._-]*) continue ;; esac
         (
             if guest "$transport" 'curl -fsS --max-time 5 http://127.0.0.1:17832/v1/info' >"$work/info-$transport" 2>"$work/source-error-$transport"; then
                 jq -er --arg transport "$transport" '[.controllerId,$transport] | @tsv' \
@@ -144,12 +168,8 @@ discover() {
     fi
     jq -er --slurpfile cached "$work/cached" --slurpfile seeds "$work/remote" '
       . as $current | $seeds[0] as $active |
-      # Keep the existing eight-device graph comparable during registration churn.
-      (if ($cached[0] | length)==8 then
-          $cached[0] | with_entries(.value = ($current[.key] // .value))
-       else
-          ($cached[0] + $current) | select(length==8 and ($active - keys | length)==0)
-       end) | to_entries[] |
+      # Every account device seen now or before (offline included), no fixed count.
+      ($cached[0] + $current) | select(($active - keys | length)==0) | to_entries[] |
       select(.key | test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")) |
       [.key, ((.value.info.name // .key) | gsub("[[:cntrl:]]"; " ")), .value.info.platform,
        (if .key as $id | $active | index($id) then "registered" else "offline_roster" end),
@@ -157,7 +177,9 @@ discover() {
        (if .value.stopped==null then "NA" else .value.stopped end)] | @tsv
     ' "$work/current" >"$work/devices" || return 1
     count=$(wc -l <"$work/devices")
-    [ "$count" -eq 8 ] || return 1
+    [ "$count" -ge 2 ] || return 1
+    awk -F "$tab" -v ex="$EXCLUDE" 'BEGIN {n = split(ex, e, " "); for (i = 1; i <= n; i++) skip[e[i]] = 1} !($1 in skip) && !($2 in skip)' "$work/devices" >"$work/devices-kept" && mv "$work/devices-kept" "$work/devices" || return 1
+    count=$(wc -l <"$work/devices")
     read_state before
 
     : >"$work/inventory"
@@ -296,8 +318,8 @@ update_visuals() {
     stamp=$1
     response=$2
     get "api/v2/$visuals" "$work/visuals-old" || return 1
-    awk -F '\t' -v OFS='\t' -v stamp="$stamp" -v response="$response" \
-        '{print} END {print "VPN 쌍 표", stamp, "lane-vpn-auto", "memory/live/conductor/visuals/vpn-pairs.svg", "VPN 응답 쌍 " response "/28"}' \
+    awk -F '\t' -v OFS='\t' -v stamp="$stamp" -v response="$response" -v pairs="$pairs" \
+        '{print} END {print "VPN 쌍 표", stamp, "lane-vpn-auto", "memory/live/conductor/visuals/vpn-pairs.svg", "VPN 응답 쌍 " response "/" pairs}' \
         "$work/visuals-old" >"$work/visuals-new" || return 1
     put "$visuals" "$work/visuals-new" || return 1
     get "api/v2/$visuals" "$work/visuals-readback" || return 1
@@ -310,7 +332,7 @@ update_diary_log() {
     response=$3
     route=$4
     get "api/v2/$diary_log" "$work/diary-old" || return 1
-    line="- $stamp vpn-auto: 잰 방향 $measured/56, 응답 $response/28, 경로 확인 $route"
+    line="- $stamp vpn-auto: 잰 방향 $measured/$directions, 응답 $response/$pairs, 경로 확인 $route"
     {
         printf '%s\n' "$line"
         cat "$work/diary-old"
