@@ -7,7 +7,7 @@ key=${CDL_VM_ROOT:?}/${CDL_MAC_VM:?}/identity
 macuser=${CDL_VM_USER:?}
 macport=$(tr '\0' '\n' < "/proc/$(cat "$CDL_VM_ROOT/$CDL_MAC_VM/qemu.pid")/cmdline" | sed -n 's/.*hostfwd=tcp:127\.0\.0\.1:\([0-9][0-9]*\)-:22.*/\1/p' | head -n 1)
 work=${lane##*/}-release-bundle
-mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p "$macport" "$macuser@127.0.0.1""$1"; }
+mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p "$macport" "$macuser@127.0.0.1" "$1"; }
 for arch in aarch64; do
   binary="$lane/binaries/$arch-apple-darwin"
   test "$(cat "$lane/logs/$arch-apple-darwin.status")" = 0
