@@ -46,7 +46,7 @@ use self::consts::HANDLE_FLAGS;
 use self::consts::{
     ABOUT, ABOUT_TEXT, ASSETS_ID, BACKSLASH, CLOSED, CONSOLE, ENV, EXPLORER,
     ICON, ID, MENU, NAME, NAME_UNITS, OPEN, PNG, QUEUE, REPLIES, SIZES, STOP,
-    SYSTEM, SYSTEM_ENV, SYSTEM_ID, TASKBAR, THREADS,
+    SYSTEM_ENV, SYSTEM_ID, TASKBAR, THREADS,
 };
 
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
@@ -92,8 +92,7 @@ impl Tray {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let system = Arg::new(SYSTEM_ID)
             .long(SYSTEM_ID)
-            .env(SYSTEM_ENV)
-            .default_value(SYSTEM);
+            .env(SYSTEM_ENV);
         let assets = Arg::new(ASSETS_ID).long(ASSETS_ID);
         command.arg(switch).arg(system).arg(assets)
     }
@@ -109,7 +108,7 @@ impl Tray {
             return Ok(None);
         }
         let system = switches.get_one::<String>(SYSTEM_ID);
-        let system = String::from(system.map_or(SYSTEM, String::as_str));
+        let system = system.cloned().unwrap_or_default();
         let assets = switches.get_one::<String>(ASSETS_ID).cloned();
         let queue = pipe::pipe2(QUEUE).await?;
         Ok(Some(Self {
@@ -506,8 +505,13 @@ impl Tray {
     /// Shows the console in the browser of the desktop: the shell of
     /// Windows in `system` starts with the console as its one argument
     /// through the process start of wasm-direct-core, and its handle leaves
-    /// at once, since the shell hands the address to the browser and ends.
+    /// at once, since the shell hands the address to the browser and ends;
+    /// a system directory the system named none of answers `NotFound`, in
+    /// place of a volume written here (교시: "단하나의하드코딩도용납안한다").
     async fn console(system: &str) -> Result<()> {
+        if system.is_empty() {
+            return Err(ErrorKind::NotFound.into());
+        }
         let explorer = format!("{system}{BACKSLASH}{EXPLORER}");
         let id = process::spawn(&explorer, &[CONSOLE], system, CLOSED, CLOSED);
         process::release(id.await?).await

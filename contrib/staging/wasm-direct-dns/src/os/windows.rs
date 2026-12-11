@@ -30,6 +30,26 @@ unsafe extern "system" {
     ) -> u32;
 }
 
+// 교시: "단하나의하드코딩도용납안한다" Ground: the hosts file stands under the
+// system directory of Windows, on the volume and in the folder the machine
+// installed to, so no path written here holds it. wasm-direct-core offers no
+// work that names the system directory (its builtins are clock, epipe, fs,
+// fs_stream, pipe, process, process_pipe, socket, socket_stream, stdio and
+// time), and this library takes no environment of its caller, so the one
+// call of kernel32 that answers it in the process takes the work, once for
+// each `Resolver::open`.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// Writes the system directory of the machine in UTF-16, without its
+    /// NUL, into `buffer` of `size` units and answers its length, or answers
+    /// the size it needs, or zero for a fault (GetSystemWindowsDirectoryW of
+    /// sysinfoapi.h).
+    pub(crate) unsafe fn GetSystemWindowsDirectoryW(
+        buffer: *mut u16,
+        size: u32,
+    ) -> u32;
+}
+
 /// One entry of a list of IPv4 addresses in text (`IP_ADDR_STRING` of
 /// iptypes.h).
 #[repr(C)]

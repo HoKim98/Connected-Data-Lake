@@ -10,10 +10,11 @@ pub(super) const FORMER_COMMANDS: [&str; 2] = ["activate", "daemon"];
 pub(super) const FORMER_IDS: [&str; 4] =
     ["adopt", "config", "state", "subsystem"];
 
-/// The directory of the log files of the controller on its platform.
+/// The directory of the log files of the controller on its platform, on
+/// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const LOGS: &str = cfg_select! {
     target_os = "macos" => "/Library/Logs/Data Pond",
-    windows => "C:\\Program Files\\wasm-direct\\Data Pond\\logs",
+    windows => "wasm-direct\\Data Pond\\logs",
     _ => "/var/log/wasm-direct-controller",
 };
 
@@ -57,12 +58,25 @@ pub(super) const SERVICE: &[&str] = cfg_select! {
     ],
 };
 
-/// The single JSON settings file of the controller on its platform.
+/// The environment value of the folder of programs a default path of the
+/// platform stands under, with its separator: `ProgramFiles` on Windows,
+/// which the system sets in every process on whatever volume it installed
+/// to, and none on Linux and macOS, whose default paths stand whole.
+pub(super) const PROGRAMS: Option<(&str, char)> = cfg_select! {
+    windows => Some(("ProgramFiles", '\\')),
+    _ => None,
+};
+
+/// The argument of the folder of programs, `--programs`.
+pub(super) const PROGRAMS_ID: &str = "programs";
+
+/// The single JSON settings file of the controller on its platform, on
+/// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const SETTINGS: &str = cfg_select! {
     target_os = "macos" => {
         "/Library/Application Support/Data Pond/settings.json"
     }
-    windows => "C:\\Program Files\\wasm-direct\\Data Pond\\settings.json",
+    windows => "wasm-direct\\Data Pond\\settings.json",
     _ => "/var/lib/wasm-direct-controller/settings.json",
 };
 

@@ -72,10 +72,6 @@ pub(super) const SIZES: [i32; 14] =
 /// The menu item "Stop", its identifier.
 pub(super) const STOP: usize = 3;
 
-/// The system directory of Windows where its environment value stands
-/// absent.
-pub(super) const SYSTEM: &str = "C:\\Windows";
-
 /// The environment value that names the system directory of Windows.
 pub(super) const SYSTEM_ENV: &str = "SystemRoot";
 

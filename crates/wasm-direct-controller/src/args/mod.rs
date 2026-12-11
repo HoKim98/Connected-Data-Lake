@@ -2,17 +2,17 @@
 
 mod consts;
 
-use alloc::string::String;
+use alloc::{format, string::String};
 
 use wasm_direct_core::{
-    clap::{Arg, ArgMatches, Command},
+    clap::{Arg, ArgMatches, Command, parser::ValueSource},
     path::PathBuf,
     result::Result,
 };
 
 use self::consts::{
-    FORMER_COMMANDS, FORMER_IDS, LOGS, LOGS_ENV, LOGS_ID, NAME, SERVICE,
-    SETTINGS, SETTINGS_ENV, SETTINGS_ID,
+    FORMER_COMMANDS, FORMER_IDS, LOGS, LOGS_ENV, LOGS_ID, NAME, PROGRAMS,
+    PROGRAMS_ID, SERVICE, SETTINGS, SETTINGS_ENV, SETTINGS_ID,
 };
 
 // 교시: "모든 환경변수와 CLI 인자는 Clap 을 통해서 받아야만 한다. std::env
@@ -70,18 +70,33 @@ impl Args {
             .env(LOGS_ENV)
             .default_value(LOGS);
         let former = FORMER_IDS.map(|id| Arg::new(id).long(id));
+        let programs = PROGRAMS
+            .map(|(env, _)| Arg::new(PROGRAMS_ID).long(PROGRAMS_ID).env(env));
         Command::new(NAME)
             .arg(settings)
             .arg(logs)
+            .args(programs)
             .args(former)
             .subcommands(FORMER_COMMANDS.map(Command::new))
     }
 
-    /// Takes the paths out of the answer `matches` of Clap.
+    // 교시: "단하나의하드코딩도용납안한다" A default path of Windows stands
+    // under the folder of programs the system names, on whatever volume it
+    // installed to, in place of a volume written here.
+    /// Takes the paths out of the answer `matches` of Clap, each default one
+    /// under the folder of programs of the platform where it names one.
     fn of(matches: &mut ArgMatches) -> Result<Self> {
+        let programs = PROGRAMS.zip(matches.remove_one::<String>(PROGRAMS_ID));
         let mut take = |id| {
+            let default =
+                matches.value_source(id) == Some(ValueSource::DefaultValue);
             let value = matches.remove_one::<String>(id).unwrap_or_default();
-            PathBuf::try_from(value)
+            match programs.as_ref() {
+                Some(((_, separator), folder)) if default => {
+                    PathBuf::try_from(format!("{folder}{separator}{value}"))
+                }
+                _ => PathBuf::try_from(value),
+            }
         };
         Ok(Self {
             settings: take(SETTINGS_ID)?,

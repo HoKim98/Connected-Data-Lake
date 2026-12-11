@@ -212,26 +212,55 @@ cfg_select! {
     }
 }
 
+// 교시: "단하나의하드코딩도용납안한다" The system directory and the temporary
+// directory of Windows stand on whatever volume it installed to, so both come
+// from the environment values the system sets in every process.
 cfg_select! {
     windows => {
-        /// The archiver of the system: bsdtar of Windows, which reads TAR
-        /// under gzip, bzip2 and xz, ZIP and 7z.
-        pub(super) const ARCHIVER_PROGRAM: &str =
-            "C:\\Windows\\System32\\tar.exe";
+        /// The archiver of the system under its system directory: bsdtar of
+        /// Windows, which reads TAR under gzip, bzip2 and xz, ZIP and 7z.
+        pub(super) const ARCHIVER_PROGRAM: &str = "System32\\tar.exe";
 
-        /// The head of the name of a packed folder of an export in the
-        /// temporary folder of Windows.
-        pub(super) const TEMPORARY: &str =
-            "C:\\Windows\\Temp\\data-pond-export-";
+        /// The separator of the paths of the platform.
+        pub(super) const SEPARATOR: char = '\\';
+
+        /// The environment value that names the system directory, and its
+        /// default: none, as Windows names it in every process.
+        pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
+            (Some("SystemRoot"), None);
+
+        /// The environment value that names the temporary directory, and its
+        /// default: none, as Windows names it in every process.
+        pub(super) const TEMPORARY_DIRECTORY: (&str, Option<&str>) =
+            ("TEMP", None);
     }
     _ => {
-        /// The archiver of the system: GNU tar on Linux, which reads TAR
-        /// under gzip, bzip2, xz and zstd through their programs, and bsdtar
-        /// on macOS, which also reads ZIP and 7z.
-        pub(super) const ARCHIVER_PROGRAM: &str = "/usr/bin/tar";
+        /// The archiver of the system under its root: GNU tar on Linux,
+        /// which reads TAR under gzip, bzip2, xz and zstd through their
+        /// programs, and bsdtar on macOS, which also reads ZIP and 7z.
+        pub(super) const ARCHIVER_PROGRAM: &str = "usr/bin/tar";
 
-        /// The head of the name of a packed folder of an export in the
-        /// temporary folder of the system.
-        pub(super) const TEMPORARY: &str = "/tmp/data-pond-export-";
+        /// The separator of the paths of the platform.
+        pub(super) const SEPARATOR: char = '/';
+
+        /// The environment value that names the system directory, and its
+        /// default: none and the root, as POSIX roots its programs there.
+        pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
+            (None, Some(""));
+
+        /// The environment value that names the temporary directory, and its
+        /// default: `TMPDIR` and `/tmp` of POSIX.
+        pub(super) const TEMPORARY_DIRECTORY: (&str, Option<&str>) =
+            ("TMPDIR", Some("/tmp"));
     }
 }
+
+/// The argument of the system directory, `--filesystem-system`.
+pub(super) const SYSTEM_ID: &str = "filesystem-system";
+
+/// The head of the name of a packed folder of an export in the temporary
+/// directory.
+pub(super) const TEMPORARY: &str = "data-pond-export-";
+
+/// The argument of the temporary directory, `--filesystem-temporary`.
+pub(super) const TEMPORARY_ID: &str = "filesystem-temporary";

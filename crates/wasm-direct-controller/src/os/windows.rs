@@ -907,6 +907,16 @@ cfg_select! {
             data4: [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41],
         };
 
+        /// The folder of programs of the machine, on whatever volume it
+        /// installed to (FOLDERID_ProgramFiles,
+        /// 905E63B6-C1BF-494E-B29C-65B732D3D21A).
+        pub(crate) const FOLDERID_PROGRAM_FILES: Guid = Guid {
+            data1: 0x905E_63B6,
+            data2: 0xC1BF,
+            data3: 0x494E,
+            data4: [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A],
+        };
+
         /// The user's Local AppData folder (FOLDERID_LocalAppData).
         pub(crate) const FOLDERID_LOCAL_APP_DATA: Guid = Guid {
             data1: 0xF1B3_2785,

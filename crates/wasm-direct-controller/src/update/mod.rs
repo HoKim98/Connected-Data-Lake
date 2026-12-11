@@ -261,7 +261,8 @@ impl Update {
             _ => Self::arguments(args, switches),
         };
         let directory = switches.get_one::<String>(DIRECTORY_ID);
-        let directory = directory.map_or(DIRECTORY, String::as_str);
+        let directory = directory.map(String::as_str).or(DIRECTORY);
+        let directory = directory.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::try_from(directory)?;
         let period = switches.get_one::<u64>(PERIOD_ID).copied();
         let period = Duration::from_secs(period.unwrap_or_default());

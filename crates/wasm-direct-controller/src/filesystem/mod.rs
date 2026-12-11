@@ -3,7 +3,7 @@
 mod consts;
 mod encoding;
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::{ops::Range, pin::pin, str, time};
 
 use serde::{Deserialize, Serialize};
@@ -26,9 +26,19 @@ use self::consts::{
     ARCHIVER_WAIT, BLOCK, BUFFER, CHANGE, CLOSED, CONTENT_TYPE, DECOMPRESS,
     DECOMPRESSORS, DIRECTORY, DOTS, ENV, EXPORT, EXPORT_ARCHIVE, FILE,
     FILE_OLD, FOREIGN, HEX, ID, JSON, KIND, MAGIC, NAME, OCTAL, OPEN, PACK,
-    PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE, SIZE,
-    SLASH, STATS, TAR, TEMPORARY, USTAR, WORKING,
+    PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE,
+    SEPARATOR, SIZE, SLASH, STATS, SYSTEM, SYSTEM_ID, TAR, TEMPORARY,
+    TEMPORARY_DIRECTORY, TEMPORARY_ID, USTAR, WORKING,
 };
+
+/// The places of the system the archiver work takes, each under a directory
+/// the system names: the archiver program and the head of the name of a
+/// packed folder of an export.
+#[derive(Clone, Copy)]
+struct Places {
+    archiver: &'static str,
+    temporary: &'static str,
+}
 
 /// The query of a request: the directory it lists or the file it opens.
 #[derive(Deserialize)]
@@ -101,7 +111,31 @@ impl Filesystem {
     /// command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
-        command.arg(switch)
+        let (system_env, system) = SYSTEM;
+        let system = Arg::new(SYSTEM_ID)
+            .long(SYSTEM_ID)
+            .env(system_env)
+            .default_value(system);
+        let (temporary_env, temporary) = TEMPORARY_DIRECTORY;
+        let temporary = Arg::new(TEMPORARY_ID)
+            .long(TEMPORARY_ID)
+            .env(temporary_env)
+            .default_value(temporary);
+        command.arg(switch).arg(system).arg(temporary)
+    }
+
+    /// The places of the system under the system directory and the
+    /// temporary directory `switches` names, once for the process; a
+    /// directory the system named none of answers `None`.
+    fn places(switches: &ArgMatches) -> Option<Places> {
+        let under = |id: &str, tail: &str| -> Option<&'static str> {
+            let folder = switches.get_one::<String>(id)?;
+            Some(format!("{folder}{SEPARATOR}{tail}").leak())
+        };
+        Some(Places {
+            archiver: under(SYSTEM_ID, ARCHIVER_PROGRAM)?,
+            temporary: under(TEMPORARY_ID, TEMPORARY)?,
+        })
     }
 
     // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
@@ -116,6 +150,7 @@ impl Filesystem {
         R: AsyncFn(PathBuf) -> Result<PathBuf> + Copy + 'static,
     {
         if switches.get_flag(ID) {
+            let places = Self::places(switches);
             http.register(ROUTE, move || {
                 Some(move |handle| Self::send(handle, reach))
             });
@@ -123,7 +158,7 @@ impl Filesystem {
                 Some(move |handle| Self::open(handle, reach))
             });
             http.register(CHANGE, move || {
-                Some(move |handle| Self::changed(handle, reach))
+                Some(move |handle| Self::changed(handle, reach, places))
             });
             http.register(PART, move || {
                 Some(move |handle| Self::part(handle, reach))
@@ -132,7 +167,7 @@ impl Filesystem {
                 Some(move |handle| Self::export(handle, reach))
             });
             http.register(EXPORT_ARCHIVE, move || {
-                Some(move |handle| Self::archive(handle, reach))
+                Some(move |handle| Self::archive(handle, reach, places))
             })
         }
     }
@@ -150,6 +185,7 @@ impl Filesystem {
     async fn changed<R>(
         mut handle: HttpHandle,
         reach: R,
+        places: Option<Places>,
     ) -> Result<HttpResponse>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
@@ -174,7 +210,8 @@ impl Filesystem {
                 Op::Delete => Self::remove(path).await?,
                 Op::Extract => {
                     let to = reach(to.ok_or(ErrorKind::InvalidInput)?).await?;
-                    Self::extract(path, &to).await?;
+                    let places = places.ok_or(ErrorKind::NotFound)?;
+                    Self::extract(path, &to, places.archiver).await?;
                     Self::own(&to).await;
                 }
                 Op::Put => {
@@ -275,16 +312,27 @@ impl Filesystem {
     /// (`ARCHIVER_PROGRAM -c -z -f <file> -C <folder> <name>`) into a file of
     /// `TEMPORARY` that leaves once the answer ends; an archiver that fails
     /// answers `InvalidData`.
-    async fn archive<R>(handle: HttpHandle, reach: R) -> Result<HttpResponse>
+    async fn archive<R>(
+        handle: HttpHandle,
+        reach: R,
+        places: Option<Places>,
+    ) -> Result<HttpResponse>
     where
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
+        let Some(Places {
+            archiver,
+            temporary,
+        }) = places
+        else {
+            return Http::fault(handle, ErrorKind::NotFound.into()).await;
+        };
         let mut random = [u8::MIN; PACKED_RANDOM];
         if let Err(error) = builtins::clock::fill_random(&mut random).await {
             return Http::fault(handle, error).await;
         }
         let random = u64::from_ne_bytes(random);
-        let packed = alloc::format!("{TEMPORARY}{random:016x}{PACKED}");
+        let packed = format!("{temporary}{random:016x}{PACKED}");
         let packed = match PathBuf::try_from(packed) {
             Ok(packed) => packed,
             Err(error) => return Http::fault(handle, error).await,
@@ -303,7 +351,7 @@ impl Filesystem {
                 folder,
                 name.as_str(),
             ];
-            Self::run(ARCHIVER_PROGRAM, &arguments, CLOSED).await?;
+            Self::run(archiver, &arguments, CLOSED).await?;
             File::open(&packed, FileOptions::default().read_only()).await
         };
         let file = file.await;
@@ -458,7 +506,11 @@ impl Filesystem {
     /// `DECOMPRESSORS` into the file of its name without that tail, each
     /// started by the process work of wasm-direct-core; an archiver or a
     /// decompressor that fails answers `InvalidData`.
-    async fn extract(path: PathBuf, to: &PathBuf) -> Result<()> {
+    async fn extract(
+        path: PathBuf,
+        to: &PathBuf,
+        archiver: &str,
+    ) -> Result<()> {
         let (archive, folder): (&str, &str) = (&path, to);
         let lower = archive.to_ascii_lowercase();
         if lower.ends_with(TAR) {
@@ -479,7 +531,7 @@ impl Filesystem {
             Some((program, single)) => {
                 Self::run(program, &decompressing, single).await
             }
-            None => Self::run(ARCHIVER_PROGRAM, &arguments, CLOSED).await,
+            None => Self::run(archiver, &arguments, CLOSED).await,
         }
     }
 
@@ -896,7 +948,7 @@ mod cases {
                 .unwrap();
             let change = HttpRoutePattern::from_static(CHANGE);
             server.register(CHANGE, change, || {
-                Some(|handle| Filesystem::changed(handle, reach))
+                Some(|handle| Filesystem::changed(handle, reach, None))
             });
             let open = HttpRoutePattern::from_static(OPEN);
             server.register(OPEN, open, || {

@@ -64,10 +64,12 @@ pub(super) const CONTROLLERS: &str = cfg_select! {
 pub(super) const DIGEST_PART: usize = 64 << 10;
 
 /// The temporary directory the release that follows lands in where its
-/// environment value stands absent.
-pub(super) const DIRECTORY: &str = cfg_select! {
-    windows => "C:\\Windows\\Temp",
-    _ => "/tmp",
+/// environment value stands absent: `/tmp` of POSIX on Linux and macOS, and
+/// none on Windows, whose system names it in `TEMP` of every process on
+/// whatever volume it installed to.
+pub(super) const DIRECTORY: Option<&str> = cfg_select! {
+    windows => None,
+    _ => Some("/tmp"),
 };
 
 /// The environment value that names the temporary directory of the

@@ -45,7 +45,7 @@ impl Resolver {
         if servers.is_empty() {
             bail!(NotFound, "zero IPv4 name servers");
         }
-        let hosts = match fs::read(&PathBuf::try_new(HOSTS)?).await {
+        let hosts = match fs::read(&Self::hosts()?).await {
             Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
             hosts => hosts?,
         };
@@ -137,11 +137,37 @@ cfg_select! {
 
         use wasm_direct_core::primitive::Primitive;
 
-        use crate::os::windows::{FixedInfo, GetNetworkParams};
+        use alloc::string::String;
 
-        use self::consts::{BUFFER_OVERFLOW, FILLED, WORD};
+        use crate::os::windows::{
+            FixedInfo, GetNetworkParams, GetSystemWindowsDirectoryW,
+        };
+
+        use self::consts::{BUFFER_OVERFLOW, FILLED, SYSTEM, WORD};
 
         impl Resolver {
+            /// Answers the hosts file under the system directory of the
+            /// machine, which `GetSystemWindowsDirectoryW` names.
+            fn hosts() -> Result<PathBuf> {
+                let mut units = [u16::MIN; SYSTEM];
+                let size = u32::try_from(units.len()).unwrap_or(u32::MAX);
+                // SAFETY: The buffer holds `size` units.
+                let len = unsafe {
+                    GetSystemWindowsDirectoryW(units.as_mut_ptr(), size)
+                };
+                let Some(units) = units.get(..len.to_usize_or_max()) else {
+                    bail!(NotFound, "system directory, length {len}");
+                };
+                if units.is_empty() {
+                    bail!(NotFound, "system directory, length {len}");
+                }
+                let mut path: String = char::decode_utf16(units.iter().copied())
+                    .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect();
+                path.push_str(HOSTS);
+                PathBuf::try_from(path)
+            }
+
             /// Answers the IPv4 DNS servers of the machine through two
             /// calls of `GetNetworkParams`, the first for the length of its
             /// buffer.
@@ -182,6 +208,11 @@ cfg_select! {
         use self::consts::{NAMESERVER, RESOLV_CONF};
 
         impl Resolver {
+            /// Answers the hosts file of the machine.
+            fn hosts() -> Result<PathBuf> {
+                PathBuf::try_new(HOSTS)
+            }
+
             /// Answers the IPv4 name servers of the `nameserver` lines of
             /// `/etc/resolv.conf` through one eDMA read of the whole file.
             async fn machine() -> Result<Vec<SocketAddr>> {

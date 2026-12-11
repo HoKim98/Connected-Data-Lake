@@ -605,14 +605,16 @@ cfg_select! {
             target_arch = "aarch64" => {
                 /// The program of a capture pipeline, of the official
                 /// GStreamer runtime for Arm64, which the package of the
-                /// controller holds under `msvc_arm64`.
-                pub(super) const LAUNCH: &str = "C:\\Program Files\\gstreamer\\1.0\\msvc_arm64\\bin\\gst-launch-1.0.exe";
+                /// controller holds under `msvc_arm64` in the folder of
+                /// programs of the machine.
+                pub(super) const LAUNCH: &str = "gstreamer\\1.0\\msvc_arm64\\bin\\gst-launch-1.0.exe";
             }
             _ => {
                 /// The program of a capture pipeline, of the official
                 /// GStreamer runtime for x64, which the package of the
-                /// controller holds under `msvc_x86_64`.
-                pub(super) const LAUNCH: &str = "C:\\Program Files\\gstreamer\\1.0\\msvc_x86_64\\bin\\gst-launch-1.0.exe";
+                /// controller holds under `msvc_x86_64` in the folder of
+                /// programs of the machine.
+                pub(super) const LAUNCH: &str = "gstreamer\\1.0\\msvc_x86_64\\bin\\gst-launch-1.0.exe";
             }
         }
 
