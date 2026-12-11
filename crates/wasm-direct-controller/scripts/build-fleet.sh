@@ -12,13 +12,16 @@ dir=$(realpath -m "$dir")
 [[ $dir == "$root/"* ]]
 seed=${VPN_FLEET_SEED:-$root/$fleet/fleet-driver}
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
-remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
+# The seed, the builder and its paths come from MEMORY (site.sh).
+. "$root/hack/controller/measure/site.sh"
+trap cdl_site_close EXIT
+remote_seed=${VPN_FLEET_REMOTE_SEED:-${CDL_REMOTE_SEED:?}}
 
 mkdir -- "$dir"
 build_status=0
 bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$dir/build.log" || build_status=$?
 remote_work=$(head -n 1 "$dir/build.log")
-if [[ $remote_work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]; then
+if [[ $remote_work =~ ^${CDL_BUILD_ROOT:?}/conductor/vpn-fleet\.[[:alnum:]]+$ ]]; then
   printf '%s\n' "$remote_work"
 else
   build_status=1

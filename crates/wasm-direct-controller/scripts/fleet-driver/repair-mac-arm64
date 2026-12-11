@@ -1,14 +1,18 @@
 set -eu
 lane=$1
 prior=$2
-key=/mnt/build/connected-data-lake/target/controller-vm/macos15/identity
+# The macOS VM, its account and its root come from the caller (site.sh); the
+# forwarded SSH port is read from the command line of the running VM.
+key=${CDL_VM_ROOT:?}/${CDL_MAC_VM:?}/identity
+macuser=${CDL_VM_USER:?}
+macport=$(tr '\0' '\n' < "/proc/$(cat "$CDL_VM_ROOT/$CDL_MAC_VM/qemu.pid")/cmdline" | sed -n 's/.*hostfwd=tcp:127\.0\.0\.1:\([0-9][0-9]*\)-:22.*/\1/p' | head -n 1)
 work=${lane##*/}-release-bundle
-mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p 22262 controller@127.0.0.1 "$1"; }
+mac() { timeout 210 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -p "$macport" "$macuser@127.0.0.1""$1"; }
 for arch in aarch64; do
   binary="$lane/binaries/$arch-apple-darwin"
   test "$(cat "$lane/logs/$arch-apple-darwin.status")" = 0
   digest=$(sha256sum "$binary" | cut -d ' ' -f 1)
-  scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -P 22262 "$binary" "controller@127.0.0.1:$work/bin-$arch/wasm-direct-controller"
+  scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=12 -i "$key" -P "$macport" "$binary" "$macuser@127.0.0.1:$work/bin-$arch/wasm-direct-controller"
   mac "set -eu; cd ~/$work; printf '%s  %s\n' '$digest' bin-$arch/wasm-direct-controller | shasum -a 256 -c -; chmod 755 bin-$arch/wasm-direct-controller; sh source/hack/controller/package-macos.sh --env-file ~/env --bin bin-$arch --out package-$arch --version 2026.11.633.0 --release 15 --arch $arch --gstreamer-runtime ~/gstreamer-1.0-1.28.8-universal.pkg" > "$lane/logs/package-macos-bundle-$arch.log" 2>&1 </dev/null
   pkg_dir="$lane/packages/macos-$arch-bundle"
   mkdir "$pkg_dir"

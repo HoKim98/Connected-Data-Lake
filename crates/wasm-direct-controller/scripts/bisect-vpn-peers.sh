@@ -9,11 +9,13 @@ bad=$(git rev-parse --verify "${2:?Pass the verified 647 commit}^{commit}")
 [[ $# == 2 && $good != "$bad" ]]
 git merge-base --is-ancestor "$good" "$bad"
 
-host=datax-u2-1-b
+# The builder, its paths and the MEMORY origin come from site.sh.
+. "$root/hack/controller/measure/site.sh"
+host=${CDL_BUILDER:?}
 seed=${VPN_FLEET_SEED:-$root/$fleet/fleet-driver}
-remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
-[[ $remote_seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
-memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+remote_seed=${VPN_FLEET_REMOTE_SEED:-${CDL_REMOTE_SEED:?}}
+[[ $remote_seed =~ ^${CDL_BUILD_ROOT:?}/conductor/[[:alnum:]._-]+$ ]]
+memory=${VPN_MEMORY_ORIGIN:-$CDL_MEMORY_ORIGIN}
 destination=memory/live/conductor/files/20261207-conductor-vpn-paths/bisect-peers.tsv
 
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
@@ -39,6 +41,7 @@ publish() {
 cleanup() {
   local status=$?
   trap - EXIT
+  cdl_site_close
   if (( status )); then
     printf '%s\tFAILED\t-\t-\t%s\n' "$revision" "$status" >>"$output"
     for log in "$scratch"/{build,stage}.log; do
@@ -69,7 +72,7 @@ trial() {
   printf '%s build %s as %s\n' "$(TZ=Asia/Seoul date +'%F %T KST')" "$revision" "$version"
   bash "$fleet/build-fleet.sh" "$revision" "$version" "$dir-build" >"$scratch/build.log" 2>&1 || status=$?
   remote_work=$(head -n 1 "$scratch/build.log")
-  if [[ ! $remote_work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]; then
+  if [[ ! $remote_work =~ ^$CDL_BUILD_ROOT/conductor/vpn-fleet\.[[:alnum:]]+$ ]]; then
     remote_work=
     return 1
   fi

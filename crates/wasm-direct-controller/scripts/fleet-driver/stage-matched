@@ -3,14 +3,11 @@ set -eu
 d=$(cd "$(dirname "$0")" && pwd)
 source "$d/guest-functions"
 device=$1
-case "$device" in
-    "${VPN_RD_LINUX_SSH:-ubuntu}") platform=linux; arch=x86_64;;
-    ubuntu) platform=linux; arch=x86_64;;
-    ubuntu-arm64) platform=linux; arch=aarch64;;
-    macos) platform=macos; arch=x86_64;;
-    windows|desktop-h-preview) platform=windows; arch=x86_64;;
-    windows-arm64) platform=windows; arch=aarch64;;
-esac
+if [[ $device == "${VPN_RD_LINUX_SSH:-}" ]]; then
+    platform=linux; arch=$(guest "$device" 'uname -m')
+else
+    platform=$(cdl_fleet platform "$device"); arch=$(cdl_fleet arch "$device")
+fi
 line() { awk -F '\t' -v p="$platform" -v a="$arch" -v f="$1" '$1==p && $2==a && $3==f{print $4,$5}' "$d/artifact-plan.tsv"; }
 read -r binsha binurl < <(line binary)
 if [[ $platform != windows ]]; then

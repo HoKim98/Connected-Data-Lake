@@ -61,16 +61,19 @@ exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
 flock -n 9
 scratch=$(mktemp -d "$root/.vpn-bisect.XXXXXX")
 output=$scratch/bisect.tsv
-memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+# The MEMORY origin, the builder and its paths come from site.sh.
+. "$root/hack/controller/measure/site.sh"
+memory=${VPN_MEMORY_ORIGIN:-$CDL_MEMORY_ORIGIN}
 destination=memory/live/conductor/files/20261207-conductor-vpn-paths/bisect.tsv
 if [[ ${VPN_FLEET_MEASURE_ONLY:-0} == 1 ]]; then
   destination=${destination%/*}/637-peers.tsv
 fi
-host=datax-u2-1-b
+host=${CDL_BUILDER:?}
 remote_work=
 cleanup() {
   local status=$?
   trap - EXIT
+  cdl_site_close
   if (( status )); then
     printf '%s\tFAILED\t-\t-\t%s\n' "${revision:-$upper}" "$status" >>"$output"
     for log in "$scratch"/{build,package,stage}.log; do
@@ -102,7 +105,7 @@ trial() {
   build_status=0
   bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" >"$scratch/build.log" || build_status=$?
   remote_work=$(head -n 1 "$scratch/build.log")
-  [[ $remote_work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]] || {
+  [[ $remote_work =~ ^${CDL_BUILD_ROOT:?}/conductor/vpn-fleet\.[[:alnum:]]+$ ]] || {
     remote_work=
     return 1
   }

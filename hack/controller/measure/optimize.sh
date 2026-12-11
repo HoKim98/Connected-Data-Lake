@@ -11,21 +11,27 @@ export LC_ALL=C
 
 device=${1:?Supply a device name}
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-vm_host=${VM_HOST-datax-u2-1-b}
+# The builder, the origins, the VMs and the devices come from MEMORY (site.sh);
+# no device, host or origin is written here (master 2026-12-11T06:49:50Z).
+. "$here/site.sh"
+vm_host=${VM_HOST-${CDL_BUILDER:?}}
 table="$here/features.tsv"
-release=https://get.mobilex.kr
-console=https://console.mobilex.kr
+release=${CDL_RELEASE_ORIGIN:?}
+console=${CDL_CONSOLE_ORIGIN:?}
 minimum=2026.11.590.0
+kind=$(cdl_fleet kind "$device")
+vm_folder=$(cdl_fleet identity "$device")
+vm_user=$(cdl_fleet user "$device")
 
 guest() {
-    if [ "$device" = desktop-h-preview ]; then
+    if [ "$kind" = physical ]; then
         ssh -o BatchMode=yes -o ConnectTimeout=15 "$device" "$1"
     elif [ -n "$vm_host" ]; then
         escaped=$(printf '%s' "$1" | sed "s/'/'\\\\''/g")
         ssh -o BatchMode=yes -o ConnectTimeout=15 "$vm_host" \
-            "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh '$device' '$escaped'"
+            "CDL_VM_ROOT='$CDL_BUILD_ROOT/controller-vm' CDL_VM_USER='$vm_user' sh '$CDL_BUILD_WORKTREE/hack/controller/measure/vm.sh' '$vm_folder' '$escaped'"
     else
-        sh "$here/vm.sh" "$device" "$1"
+        CDL_VM_ROOT=$CDL_BUILD_ROOT/controller-vm CDL_VM_USER=$vm_user sh "$here/vm.sh" "$vm_folder" "$1"
     fi
 }
 
@@ -33,17 +39,18 @@ encode() {
     iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n'
 }
 
-case "$device" in
-    ubuntu) platform=linux arch=x86_64 installer=wasm-direct-installer-linux-ubuntu-26.04-amd64.deb ;;
-    ubuntu-arm64) platform=linux arch=aarch64 installer=wasm-direct-installer-linux-ubuntu-26.04-arm64.deb ;;
-    macos) platform=macos arch=x86_64 installer=wasm-direct-installer-macos-x86_64.pkg ;;
-    windows|desktop-h-preview) platform=windows arch=x86_64 installer=wasm-direct-installer-windows-11-x86_64.exe ;;
-    windows-arm64) platform=windows arch=aarch64 installer=wasm-direct-installer-windows-11-aarch64.exe ;;
+platform=$(cdl_fleet platform "$device")
+arch=$(cdl_fleet arch "$device")
+# The installer a device takes follows its own OS release and architecture.
+case "$platform" in
+    linux) installer=wasm-direct-installer-linux-$(guest '. /etc/os-release && printf "%s-%s" "$ID" "$VERSION_ID"')-$(guest 'dpkg --print-architecture').deb ;;
+    macos) installer=wasm-direct-installer-macos-$arch.pkg ;;
+    windows) installer=wasm-direct-installer-windows-11-$arch.exe ;;
     *) printf 'Unknown device: %s\n' "$device" >&2; exit 2 ;;
 esac
 
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "$work"; cdl_site_close' EXIT
 trap 'exit 130' HUP INT TERM
 if [ -n "${MEASURE_IDS-}" ]; then
     awk -F '\t' -v ids="$MEASURE_IDS" '
@@ -60,12 +67,12 @@ if [ -n "${MANIFEST-}" ]; then
 else
     curl -fsS --max-time 15 "$release/downloads/manifest.json" -o "$work/manifest"
 fi
-jq -er --arg platform "$platform" --arg arch "$arch" --arg minimum "$minimum" '
+jq -er --arg platform "$platform" --arg arch "$arch" --arg minimum "$minimum" --arg release "$release" '
     def version: split(".") | map(tonumber);
     [.[] | select(.kind == "wasm-direct-controller" and .platform == $platform and .arch == $arch)
       | select((.version | version) >= ($minimum | version))
       | select(.sha256 | test("^[a-f0-9]{64}$"))
-      | select(.url == ("https://get.mobilex.kr/downloads/blobs/" + .sha256 + ".blob"))]
+      | select(.url == ($release + "/downloads/blobs/" + .sha256 + ".blob"))]
     | sort_by(.version | version) | last | [.version,.sha256,.url] | @tsv
 ' "$work/manifest" > "$work/release"
 tab=$(printf '\t')
@@ -111,7 +118,7 @@ if [ "$pid" -gt 0 ]; then
 fi
 printf 'identity\t%s\t%s\n' "$pid" "${hash%% *}"
 fixture=$(mktemp -d) || exit
-trap 'rm -rf "$fixture"' EXIT
+trap 'rm -rf "$fixture" "$work"; cdl_site_close' EXIT
 dd if=/dev/zero of="$fixture/sample.bin" bs=1048576 count=1 2>/dev/null || exit
 printf 'conductor' | dd of="$fixture/sample.bin" bs=1 seek=4096 conv=notrunc 2>/dev/null || exit
 dd if="$fixture/sample.bin" of="$fixture/part.bin" bs=4096 skip=1 count=1 2>/dev/null || exit
@@ -139,7 +146,7 @@ while IFS="$tab" read -r id mode url; do
         body=/dev/null
         expected_body=
         case "$mode" in
-            options) set -- -X OPTIONS -H 'Origin: https://console.mobilex.kr' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' "$@" ;;
+            options) set -- -X OPTIONS -H "Origin: $console" -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' "$@" ;;
             home) set -- --get --data-urlencode "path=$HOME" "$@" ;;
             download) deadline=45; set -- --location "$@" ;;
             blob) deadline=45 ;;
@@ -196,7 +203,7 @@ RESIDENT
 }
 
 windows_body() {
-    printf "\$expected = '%s'\n\$sampleResident = %s\n" "$sha" "$resident"
+    printf "\$expected = '%s'\n\$sampleResident = %s\n\$consoleOrigin = '%s'\n" "$sha" "$resident" "$console"
     cat <<'WINDOWS'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -247,7 +254,7 @@ foreach ($line in ($requests -split '\r?\n' | Where-Object { $_ })) {
     $body = 'NUL'
     $expectedBody = ''
     switch ($mode) {
-        'options' { $arguments += @('-X', 'OPTIONS', '-H', 'Origin: https://console.mobilex.kr', '-H', 'Access-Control-Request-Method: POST', '-H', 'Access-Control-Request-Headers: content-type') }
+        'options' { $arguments += @('-X', 'OPTIONS', '-H', "Origin: $consoleOrigin", '-H', 'Access-Control-Request-Method: POST', '-H', 'Access-Control-Request-Headers: content-type') }
         'home' { $arguments += @('--get', '--data-urlencode', "path=$env:USERPROFILE") }
         'download' { $deadline = 45; $arguments += '--location' }
         'blob' { $deadline = 45 }
@@ -300,7 +307,7 @@ physical_probe() {
             return 1
         fi
     }
-    trap 'status=$?; cleanup || status=1; rm -rf -- "$work"; exit "$status"' EXIT
+    trap 'status=$?; cleanup || status=1; rm -rf -- "$work"; cdl_site_close; exit "$status"' EXIT
     setup=$(printf '%s\n' "$prefix New-Item -ItemType Directory \$root | Out-Null; foreach (\$name in @('probe.ps1','runner.ps1')) { [IO.File]::WriteAllBytes((Join-Path \$root \$name), [Convert]::FromBase64String([Console]::ReadLine())) }; \$a=New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory \$root -Argument '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $action'; \$p=New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive; Register-ScheduledTask -TaskName '$task' -Action \$a -Principal \$p | Out-Null; Start-ScheduledTask -TaskName '$task'" | encode)
     {
         { printf '\357\273\277$physical = $true\n'; windows_body; } | base64 | tr -d '\n'
@@ -339,13 +346,13 @@ WINDOWS
 }
 
 status=0
-case "$device" in
-    windows|windows-arm64)
+case "$kind:$platform" in
+    vm:windows)
         bootstrap=$(printf "%s\n" '$script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())); & ([ScriptBlock]::Create($script))' | encode)
         command="powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $bootstrap"
         { windows_body | base64 | tr -d '\n'; printf '\n'; } |
             guest "$command" > "$work/raw" || status=$? ;;
-    desktop-h-preview) physical_probe > "$work/raw" || status=$? ;;
+    physical:*) physical_probe > "$work/raw" || status=$? ;;
     *) unix_probe > "$work/raw" || status=$? ;;
 esac
 

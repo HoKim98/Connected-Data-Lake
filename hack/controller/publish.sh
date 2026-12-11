@@ -43,7 +43,7 @@ if [ -f "$CDL_ENV_FILE" ]; then
     CDL_ENV_FILE=$(CDPATH= cd -- "$(dirname -- "$CDL_ENV_FILE")" && pwd)/$(basename -- "$CDL_ENV_FILE")
     . "$CDL_ENV_FILE"
 fi
-CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-https://get.mobilex.kr}}
+CDL_ORIGIN=${CDL_ORIGIN:-${WASM_DIRECT_RELEASE_ORIGIN:-}}
 
 case "$CDL_ORIGIN" in
     https://*) ;;
@@ -212,6 +212,9 @@ while IFS= read -r CDL_LINE || [ -n "$CDL_LINE" ]; do
     case "$CDL_LINE" in
         "CDL_INDEX='__INSTALLER_INDEX__'")
             printf "CDL_INDEX='%s/downloads/installers.tsv'\n" "$CDL_ORIGIN"
+            ;;
+        "CDL_ORIGIN='__RELEASE_ORIGIN__'")
+            printf "CDL_ORIGIN='%s'\n" "$CDL_ORIGIN"
             ;;
         *) printf '%s\n' "$CDL_LINE" ;;
     esac

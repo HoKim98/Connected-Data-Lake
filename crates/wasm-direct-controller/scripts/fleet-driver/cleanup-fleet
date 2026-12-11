@@ -3,11 +3,13 @@ set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
 source "$d/guest-functions"
 clean_one() {
- case "$1" in
-  "${VPN_RD_LINUX_SSH:-ubuntu}"|ubuntu|ubuntu-arm64|macos)
+ local platform=linux
+ [[ $1 == "${VPN_RD_LINUX_SSH:-}" ]] || platform=$(cdl_fleet platform "$1")
+ case "$platform" in
+  linux|macos)
    guest "$1" 'set -eu; w=/tmp/conductor-633-gate; test -d "$w" || exit 0; if ps -eo args | grep -q "^/tmp/conductor-633-gate/candidate"; then exit 3; fi; rm -f "$w/candidate" "$w/candidate.next" "$w/switch" "$w/trial.plist"; rmdir "$w"; test ! -e "$w"'
    ;;
-  windows|windows-arm64|desktop-h-preview)
+  windows)
    ps_guest "$1" '
 $ErrorActionPreference="Stop"
 $ProgressPreference="SilentlyContinue"
@@ -26,7 +28,7 @@ if ((Test-Path -LiteralPath $dir) -or (Get-ScheduledTask -TaskName Conductor633S
    ;;
  esac
 }
-nodes=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+mapfile -t nodes < <(cdl_fleet alias)
 pids=()
 for node in "${nodes[@]}"; do
  clean_one "$node" > "$d/cleanup-$node.log" 2>&1 &

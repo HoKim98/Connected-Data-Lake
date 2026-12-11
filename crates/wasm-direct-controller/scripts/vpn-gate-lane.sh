@@ -2,7 +2,9 @@
 set -euo pipefail
 master=${VPN_GATE_MASTER:-2026-12-07T07:34:15Z}
 lane=${VPN_GATE_LANE:-552}
-memory=http://memory.hoya.svc.ops.openark
+# The MEMORY origin comes from site.sh.
+. "$(git rev-parse --show-toplevel)/hack/controller/measure/site.sh"
+memory=$CDL_MEMORY_ORIGIN
 path=memory/live/conductor/lanes.md
 job=${VPN_GATE_JOB_PID:-$$}
 [[ $job =~ ^[1-9][0-9]*$ ]]

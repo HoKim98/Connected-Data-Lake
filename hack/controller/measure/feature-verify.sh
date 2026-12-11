@@ -5,11 +5,21 @@ export TZ=Asia/Seoul
 export LC_ALL=C
 umask 077
 
-base=http://memory.hoya.svc.ops.openark
+# The MEMORY origin, the builder, the VMs and the devices left out come from
+# MEMORY (site.sh, memory/live/conductor/feature-excluded.txt, one fleet alias
+# a line); no device or host is written here (master 2026-12-11T06:49:50Z).
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/site.sh"
+trap cdl_site_close EXIT
+base=$CDL_MEMORY_ORIGIN
 files=$base/api/v2/files/20261208-conductor-feature-verify
 live=live/conductor
-vm_host=${VM_HOST-datax-u2-1-b}
-excluded=${FEATURE_EXCLUDED_DEVICES-'ubuntu windows desktop-h-preview'}
+vm_host=${VM_HOST-${CDL_BUILDER:?}}
+physical=$(cdl_fleet_where kind physical)
+if [[ -z ${FEATURE_EXCLUDED_DEVICES+set} ]]; then
+    FEATURE_EXCLUDED_DEVICES=$(curl -q -fsS --max-time 12 -H 'X-Player: conductor' \
+        "$base/api/v2/memory/$live/feature-excluded.txt" | tr -s '\r\n\t' '   ')
+fi
+excluded=$FEATURE_EXCLUDED_DEVICES
 work=${1:?Supply a private runtime directory}
 mkdir -p "$work"
 exec 9>"$work/lock"
@@ -48,11 +58,11 @@ probe_for() {
 }
 guest() {
     local device=$1 command=$2
-    if [[ $device == desktop-h-preview ]]; then
+    if [[ $device == "$physical" ]]; then
         timeout -k 2 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$device" "$command"
     else
         timeout -k 2 15 ssh -o BatchMode=yes -o ConnectTimeout=5 "$vm_host" \
-            "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh '$device' '$command'"
+            "CDL_VM_ROOT='$CDL_BUILD_ROOT/controller-vm' CDL_VM_USER='$(cdl_fleet user "$device")' sh '$CDL_BUILD_WORKTREE/hack/controller/measure/vm.sh' '$(cdl_fleet identity "$device")' '$command'"
     fi
 }
 graphs() {
@@ -103,10 +113,7 @@ cp visual.tsv deferred.tsv
 while IFS="$tab" read -r device row scope feature class original; do
     [[ $row =~ ^[0-9]+$ ]] || continue
     source_line="$device$tab$row$tab$scope$tab$feature$tab$class$tab$original"
-    case "$device" in
-        ubuntu|ubuntu-arm64|macos|windows|windows-arm64|desktop-h-preview) ;;
-        *) exit 2 ;;
-    esac
+    [[ -n $(cdl_fleet alias "$device") ]] || exit 2
     case "$scope:$feature:$original" in
         화면:*|콘솔\ 메뉴·동작:*|시스템\ 메뉴:*|원격\ 데스크톱:*|*화면\ 확인:*|*1080p\ 미검증*)
             printf '%s\t육안 판정 필요\n' "$source_line" >> visual.tsv
@@ -138,7 +145,7 @@ while IFS="$tab" read -r device row scope feature class original probe; do
     ' results.tsv; then continue; fi
     read -r kind endpoint <<< "$probe"
     curl_cmd=curl
-    case "$device" in windows*|desktop-h-preview) curl_cmd=curl.exe ;; esac
+    [[ $(cdl_fleet platform "$device") != windows ]] || curl_cmd=curl.exe
     command="$curl_cmd -sS --max-time 8 -w \"\\n%{http_code}:%{time_total}\" http://127.0.0.1:17832$endpoint"
     rc=0
     guest "$device" "$command" </dev/null > response 2> probe.err || rc=$?

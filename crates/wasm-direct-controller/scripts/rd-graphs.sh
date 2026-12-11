@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export PATH=/usr/bin:/bin
-origin=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+# The MEMORY origin comes from the pod (MEMORY_SERVICE_HOST) as site.sh reads it.
+origin=${VPN_MEMORY_ORIGIN:-${CDL_MEMORY_ORIGIN:-http://${MEMORY_SERVICE_HOST:?}:${MEMORY_SERVICE_PORT:?}}}
 base=memory/live/conductor
 dataset=$base/files/20261208-conductor-remote-desktop
 graph=$base/graphs.tsv

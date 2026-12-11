@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
-root=/mnt/build/connected-data-lake/target/conductor
+root=${CDL_BUILD_ROOT:?}/conductor
 lane=$1; shift
 old="$root/out574-windows"
-export PATH="$old/tools:$PATH" WASM_DIRECT_MSIX_IDENTITY=HoKim.DataPond.Local WASM_DIRECT_RELEASE_ORIGIN=https://get.mobilex.kr
+# The identity and origin of the packages come from the caller (site.sh).
+export PATH="$old/tools:$PATH" WASM_DIRECT_MSIX_IDENTITY="${WASM_DIRECT_MSIX_IDENTITY:?}" WASM_DIRECT_RELEASE_ORIGIN="${WASM_DIRECT_RELEASE_ORIGIN:?}"
 version=2026.11.633.0
 for arch in "$@"; do
     base="$lane/packages/windows-$arch"

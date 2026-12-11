@@ -1,7 +1,13 @@
-builder=datax-u2-1-b
-vmroot=/mnt/build/connected-data-lake/target/controller-vm
-vm=/mnt/build/worktrees/conductor/hack/controller/measure/vm.sh
-physical=desktop-h-preview
+# Hosts, paths and devices come from MEMORY through site.sh (no hardcoding).
+. "${CDL_SITE:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/hack/controller/measure/site.sh}"
+builder=${CDL_BUILDER:?}
+vmroot=${CDL_BUILD_ROOT:?}/controller-vm
+physical=$(cdl_fleet_where kind physical)
+# The command line that runs a command in the VM of a fleet alias.
+vm() {
+  printf 'CDL_VM_ROOT=%q CDL_VM_USER=%q sh %q %q' "$vmroot" "$(cdl_fleet user "$1")" \
+    "${CDL_BUILD_WORKTREE:?}/hack/controller/measure/vm.sh" "$(cdl_fleet identity "$1")"
+}
 guest_ssh() {
   local device=$1 command=$2
   if [[ $device == "${VPN_RD_LINUX_SSH:-}" || $device == "$physical" ]]; then
@@ -9,7 +15,7 @@ guest_ssh() {
   else
     local quoted
     printf -v quoted '%q' "$command"
-    ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$builder" "sh $vm $device $quoted"
+    ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$builder" "$(vm "$device") $quoted"
   fi
 }
 guest() {
@@ -21,7 +27,7 @@ guest() {
   else
     local quoted
     printf -v quoted '%q' "$command"
-    timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$builder" "sh $vm $device $quoted"
+    timeout 190 ssh -nT -o BatchMode=yes -o ConnectTimeout=10 "$builder" "$(vm "$device") $quoted"
   fi
 }
 ps_guest() {
@@ -35,14 +41,14 @@ ps_guest() {
 }
 upload_win() {
   local device=$1 path=$2 name=$3 user port identity
+  # A relative scp path lands in the home folder of the account, wherever
+  # its drive and profile stand.
   if [[ $device == "$physical" ]]; then
-    timeout 240 scp -O -q -o BatchMode=yes -o ConnectTimeout=10 "$path" "$physical:C:/Users/user/Desktop/Agents/lane530-gate/$name"
+    timeout 240 scp -O -q -o BatchMode=yes -o ConnectTimeout=10 "$path" "$physical:${CDL_AGENTS_DIR:?}/lane530-gate/$name"
   else
-    case "$device" in
-      windows) port=22261; identity=windows11 ;;
-      windows-arm64) port=22263; identity=windows11-arm64 ;;
-    esac
-    user=controller
-    timeout 240 ssh -o BatchMode=yes "$builder" "scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15 -i '$vmroot/$identity/identity' -P '$port' '$path' '$user@127.0.0.1:C:/Users/$user/Desktop/Agents/lane530-gate/$name'"
+    port=$(cdl_fleet port "$device")
+    identity=$(cdl_fleet identity "$device")
+    user=$(cdl_fleet user "$device")
+    timeout 240 ssh -o BatchMode=yes "$builder" "scp -O -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=15 -i '$vmroot/$identity/identity' -P '$port' '$path' '$user@127.0.0.1:$CDL_AGENTS_DIR/lane530-gate/$name'"
   fi
 }

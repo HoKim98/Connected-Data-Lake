@@ -9,7 +9,8 @@ set -f
 umask 077
 
 # The one-line entry a user runs as `curl -fL https://get.mobilex.kr | sh`.
-CDL_ORIGIN=https://get.mobilex.kr
+# publish.sh writes the release origin it publishes under in place of this mark.
+CDL_ORIGIN='__RELEASE_ORIGIN__'
 
 CDL_RELEASE=
 CDL_DISTRIBUTION=

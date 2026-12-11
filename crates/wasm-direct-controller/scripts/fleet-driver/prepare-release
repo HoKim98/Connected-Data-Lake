@@ -1,4 +1,5 @@
-root=/mnt/build/connected-data-lake/target/conductor
+# The build root and the release origin come from the caller (site.sh).
+root=${CDL_BUILD_ROOT:?}/conductor
 lane=$1
 old="$root/lane365/final/catalog"
 pkg="$lane/packages"
@@ -50,7 +51,7 @@ for arch in x86_64 aarch64; do
         test "$(dpkg-deb -f "$deb" Architecture)" = "$native"
     done
 done
-sh "$source/hack/controller/publish.sh" --origin https://get.mobilex.kr --out "$out" --source "$in/installers" --releases "$in/downloads" --importer /mnt/build/cdl-scratch/b24/importer-rebuild > "$lane/publish-store.log" 2>&1
+sh "$source/hack/controller/publish.sh" --origin "${WASM_DIRECT_RELEASE_ORIGIN:?}" --out "$out" --source "$in/installers" --releases "$in/downloads" --importer "${CDL_STORE_IMPORTER:?}" > "$lane/publish-store.log" 2>&1
 jq -e 'length==4' "$out/downloads/installer.json" >/dev/null
 jq -e '.[] | select(.kind=="wasm-direct-controller-bundle") | .sha256' "$out/downloads/manifest.json" >/dev/null
 jq -e . "$out/downloads/winget.json" >/dev/null

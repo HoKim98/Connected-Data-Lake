@@ -4,27 +4,27 @@ set -o pipefail
 d=$1
 mode=$2
 round=$3
-vm=/mnt/build/worktrees/conductor/hack/controller/measure/vm.sh
-if ! key=$(ssh -o BatchMode=yes -o ConnectTimeout=8 datax-u2-1-b "timeout 15 sh $vm ubuntu 'curl -fsSm 8 http://127.0.0.1:17832/v1/account'" | jq -er '.key | select(length>0)'); then
-  key=$(ssh -o BatchMode=yes -o ConnectTimeout=8 datax-u2-1-b "timeout 15 sh $vm ubuntu-arm64 'curl -fsSm 8 http://127.0.0.1:17832/v1/account'" | jq -er '.key | select(length>0)')
-fi
+# The devices, their ids, the builder and the relay come from MEMORY (site.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/guest-functions"
+key=
+for linux in $(cdl_fleet_where platform linux); do
+  [[ $(cdl_fleet kind "$linux") == vm ]] || continue
+  if key=$(timeout 15 bash -c 'source "$1"; guest_ssh "$2" "curl -fsSm 8 http://127.0.0.1:17832/v1/account"' _ \
+      "$(dirname "${BASH_SOURCE[0]}")/guest-functions" "$linux" | jq -er '.key | select(length>0)'); then
+    break
+  fi
+done
+[[ -n $key ]]
 stamp=$(date -u +%FT%TZ)
 query() {
   local device=$1 id=$2 path=$3 prefix="$d/$mode-$round-$1" result
-  result=$(printf 'Authorization: Bearer %s\n' "$key" | curl -sS --max-time 22 -H @- -o "$prefix.$path.json" -w '%{http_code}\t%{time_total}' "https://relay.mobilex.kr/remote/$id/v1/${path/vpn/vpn\/state}" 2>"$prefix.$path.err") || :
+  result=$(printf 'Authorization: Bearer %s\n' "$key" | curl -sS --max-time 22 -H @- -o "$prefix.$path.json" -w '%{http_code}\t%{time_total}' "${CDL_RELAY_ORIGIN:?}/remote/$id/v1/${path/vpn/vpn\/state}" 2>"$prefix.$path.err") || :
   printf '%s\n' "$result" > "$prefix.$path.result"
 }
 while read -r device id; do
   query "$device" "$id" info &
   query "$device" "$id" vpn &
-done <<'DEVICES'
-ubuntu-x64 5d6d430f-21fd-40e4-a771-f99031823062
-ubuntu-arm64 d8fa13fb-ffeb-47b9-97b0-c128b7af190d
-macos c3d511b7-3573-53df-b20d-38cd1fcc0651
-windows-x64 8dbb10cc-2526-4f3a-b042-89c90c89db36
-windows-arm64 b1f6a450-606f-41b0-b501-d94503e3ef5f
-desktop-h-preview c1a2a8bf-f64d-4aa3-8019-d185c41219cc
-DEVICES
+done < <(paste <(cdl_fleet label) <(cdl_fleet id))
 wait
 for file in "$d/$mode-$round-"*.info.result; do
   prefix=${file%.info.result}

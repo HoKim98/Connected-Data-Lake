@@ -5,9 +5,12 @@ set -euo pipefail
 out=$1
 operation=$2
 port=19665
-origin=https://console.mobilex.kr
-wire=${GATE_WEBSOCAT:-/tmp/conductor-366.jcQnUU/websocat}
-device=desktop-h-preview
+# The console origin and the physical device come from MEMORY (site.sh).
+. "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)/hack/controller/measure/site.sh"
+origin=${CDL_CONSOLE_ORIGIN:?}
+wire=${GATE_WEBSOCAT:?Set the websocat program}
+device=$(cdl_fleet_where kind physical)
+device_id=$(cdl_fleet id "$device")
 kind=physical
 mode=production
 mkdir -p "$out"
@@ -40,7 +43,7 @@ PS
 }
 trap 'cleanup > "$out/$mode-cleanup.log" 2>&1' EXIT
 trap 'exit 130' HUP INT TERM
-    ps_guest <<'PS'
+    sed "s#@CONSOLE_ORIGIN@#$origin#" <<'PS' | ps_guest
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 $dir=Join-Path $env:USERPROFILE 'Desktop\Agents\lane596-gate-browser'
@@ -48,7 +51,7 @@ if (Test-Path -LiteralPath $dir) { throw 'Existing test profile' }
 $chrome=Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
 if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") {$chrome=Join-Path ${env:ProgramFiles(x86)} "Microsoft\Edge\Application\msedge.exe"}
 if (!(Test-Path -LiteralPath $chrome)) { throw 'Chrome executable unavailable' }
-$args='--remote-debugging-port=9768 --disable-quic --disable-http2 --no-first-run --no-default-browser-check --renderer-process-limit=2 --kiosk --app=https://console.mobilex.kr/topology --user-data-dir="'+$dir+'"'
+$args='--remote-debugging-port=9768 --disable-quic --disable-http2 --no-first-run --no-default-browser-check --renderer-process-limit=2 --kiosk --app=@CONSOLE_ORIGIN@/topology --user-data-dir="'+$dir+'"'
 $a=New-ScheduledTaskAction -Execute $chrome -Argument $args
 $p=New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive
 Register-ScheduledTask -TaskName Conductor596GateBrowser -Action $a -Principal $p | Out-Null
@@ -105,12 +108,12 @@ case "$operation" in
     cdp_value 'document.querySelector("svg.topology .graph-node") ? document.querySelectorAll("svg.topology path.graph-link.vpn").length : null'
     ;;
   fps)
-    request Page.navigate '{"url":"https://console.mobilex.kr/desktop"}' >/dev/null
+    request Page.navigate "$(jq -nc --arg url "$origin/desktop" '{url:$url}')" >/dev/null
     for fps in 60 120; do
       cdp_value '(() => {
         const button = document.querySelector(document.querySelector("#desktop-performance")
           ? "[data-action=desktop-settings]"
-          : "[data-action=desktop-connect][data-id=c1a2a8bf-f64d-4aa3-8019-d185c41219cc]");
+          : "[data-action=desktop-connect][data-id='"$device_id"']");
         if (!button || button.disabled) return null;
         button.click();
         return true;

@@ -7,14 +7,20 @@ fleet=crates/wasm-direct-controller/scripts
 seed=$root/$fleet/fleet-driver
 revision=$(git rev-parse --verify "${VPN_RD_REVISION:-HEAD}^{commit}")
 source_base=${VPN_FLEET_SOURCE_BASE:-699469acdaa}
-remote_seed=${VPN_FLEET_REMOTE_SEED:-/mnt/build/connected-data-lake/target/conductor/lane633.6M0eEY}
-memory=${VPN_MEMORY_ORIGIN:-http://memory.hoya.svc.ops.openark}
+# The seed, the MEMORY origin, the builder paths and the devices come from
+# MEMORY (site.sh); a host the site reserves (CDL_RESERVED_HOSTS, a glob)
+# never takes a measurement.
+. "$root/hack/controller/measure/site.sh"
+remote_seed=${VPN_FLEET_REMOTE_SEED:-${CDL_REMOTE_SEED:?}}
+memory=${VPN_MEMORY_ORIGIN:-$CDL_MEMORY_ORIGIN}
 release=${VPN_RD_RELEASE:-643}
 case "$release" in 643|644|646|647) ;; *) exit 2 ;; esac
-linux=${1:-ubuntu}
-[[ $# -le 1 && $linux =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && ${linux,,} != *spark* && $linux != desktop-h-preview ]]
+physical=$(cdl_fleet_where kind physical)
+first_linux=$(comm -12 <(cdl_fleet_where platform linux | sort) <(cdl_fleet_where kind vm | sort) | head -n 1)
+linux=${1:-$first_linux}
+[[ $# -le 1 && $linux =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ && ${linux,,} != ${CDL_RESERVED_HOSTS:?} && $linux != "$physical" ]]
 export VPN_RD_LINUX_SSH=
-if [[ $linux != ubuntu ]]; then export VPN_RD_LINUX_SSH=$linux; fi
+if [[ -z $(cdl_fleet alias "$linux") ]]; then export VPN_RD_LINUX_SSH=$linux; fi
 export VPN_RD_RELEASE=$release
 destination=memory/live/conductor/files/20261207-conductor-vpn-paths/rd-measure-$release.tsv
 exec 9>"$(git rev-parse --git-common-dir)/vpn-fleet.lock"
@@ -23,7 +29,7 @@ scratch=$(mktemp -d "$root/.rd-measure.XXXXXX")
 out=$scratch/driver
 mkdir "$out"
 output=$scratch/rd-measure.tsv
-devices=("$linux" desktop-h-preview)
+devices=("$linux" "$physical")
 remote_work=
 prepared=0
 switched=0
@@ -37,9 +43,17 @@ for script in guest-functions stage-matched switch-fleet switch-linux check-wind
   sed "s/633/$release/g" "$seed/$script" >"$out/$script"
 done
 # Only these two endpoints receive the locally transferred trial packages.
-for script in switch-fleet cleanup-fleet; do
-  sed -i "s/(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)/($linux desktop-h-preview)/" "$out/$script"
-done
+# The driver copies read a fleet of these two devices alone.
+{
+  grep '^#' "$CDL_FLEET"
+  awk -F '\t' -v p="$physical" '$1 == p' "$CDL_FLEET"
+  if [[ -n $VPN_RD_LINUX_SSH ]]; then
+    printf '%s\t%s\tlinux\t%s\tssh\t-\t-\t-\t-\n' "$linux" "$linux" "$(ssh -o BatchMode=yes "$linux" uname -m)"
+  else
+    awk -F '\t' -v l="$linux" '$1 == l' "$CDL_FLEET"
+  fi
+} >"$out/fleet.tsv"
+export CDL_FLEET=$out/fleet.tsv
 sed -i '/^if \[\[ \$platform != windows \]\]; then/,/^else$/s@curl -fSs .* -o \([^;]*\); @test -s \1; @' "$out/stage-matched"
 sed -i '/^& curl.exe /d;s/\$LASTEXITCODE -or (Get-FileHash/(Get-FileHash/' "$out/stage-matched"
 sed -i 's/--relay --share/--relay --no-update --share/' "$out/switch-linux"
@@ -52,7 +66,7 @@ linux_command() {
 
 windows_command() {
   local command=${1//conductor-643-gate/conductor-$release-gate}
-  ps_guest desktop-h-preview "${command//Conductor643/Conductor$release}"
+  ps_guest $physical "${command//Conductor643/Conductor$release}"
 }
 
 stop_pattern() {
@@ -173,6 +187,7 @@ throw "Interactive Windows pattern failed to start"
 cleanup() {
   local result=$?
   trap - EXIT
+  cdl_site_close
   if (( result == 0 )) && [[ $step != complete ]]; then result=1; fi
   if (( result )); then
     printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\tfailed:%s:%s\n' "$revision" "$step" "$result" >>"$output"
@@ -185,7 +200,7 @@ cleanup() {
     wait "$windows_tunnel" 2>/dev/null || :
   fi
   stop_pattern "$linux" || result=1
-  stop_pattern desktop-h-preview || result=1
+  stop_pattern $physical || result=1
   if (( switched )); then
     if bash "$out/switch-fleet" 621 rollback && bash "$out/switch-fleet" 621 baseline; then
       printf '%s\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t621-verified\n' "$revision" >>"$output"
@@ -228,7 +243,7 @@ step=build
 build_status=0
 bash "$fleet/build-vpn-fleet.sh" "$source_base" "$revision" "$remote_seed" measure >"$scratch/build.log" 2>&1 || build_status=$?
 build_dir=$(head -n 1 "$scratch/build.log")
-[[ $build_dir =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
+[[ $build_dir =~ ^$CDL_BUILD_ROOT/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
 remote_work=$build_dir
 (( build_status == 0 ))
 tail -n 8 "$scratch/build.log"
@@ -239,7 +254,7 @@ scp -q -o BatchMode=yes "$seed/rd-pattern-windows.rs" "$builder:$remote_work/inp
 ssh -nT -o BatchMode=yes "$builder" "set -eu
 cd '$remote_work/input-pattern'
 export PATH=/home/h/.cargo/bin:/usr/bin:/bin
-sdk=/mnt/build/connected-data-lake/target/windows-sdk/sdk/Lib/10.0.26100.0
+sdk=$CDL_BUILD_ROOT/windows-sdk/sdk/Lib/10.0.26100.0
 export RUSTFLAGS=\"-C linker=/usr/bin/lld-link-21 -L native=\$sdk/um/x64 -C link-arg=/ENTRY:mainCRTStartup -C link-arg=/SUBSYSTEM:WINDOWS\"
 printf '%s\\n' '[package]' 'name = \"rd-pattern-windows\"' 'version = \"0.1.0\"' 'edition = \"2024\"' '[[bin]]' 'name = \"rd-pattern-windows\"' 'path = \"pattern.rs\"' '[profile.release]' 'panic = \"abort\"' > Cargo.toml
 cargo rustc --offline --release --target x86_64-pc-windows-msvc -Zbuild-std=core,panic_abort -- -C link-arg=/NODEFAULTLIB:msvcrt" >"$scratch/pattern-build.log" 2>&1
@@ -270,7 +285,7 @@ step=baseline
 linux_621=$(jq -er '.[]|select(.platform=="linux" and .arch=="x86_64" and .kind=="wasm-direct-controller")|.sha256' "$out/public-621.json")
 [[ $linux_621 =~ ^[a-f0-9]{64}$ ]]
 guest "$linux" "p=\$(systemctl show -p MainPID --value wasm-direct-controller); test \$p -gt 0 && printf '%s  /proc/%s/exe\\n' '$linux_621' \$p | sudo -n sha256sum -c --status -"
-bash "$out/check-windows-package" desktop-h-preview 621
+bash "$out/check-windows-package" $physical 621
 linux_command 'test ! -e /tmp/conductor-643-gate && command -v socat && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority xdotool getmouselocation --shell >/dev/null'
 windows_command '
 $ErrorActionPreference="Stop"
@@ -292,8 +307,8 @@ fi
 windows_command '
 $ErrorActionPreference="Stop"
 New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "Desktop\Agents\conductor-643-gate") | Out-Null'
-scp -q -o BatchMode=yes "$scratch/trial.msix" "desktop-h-preview:Desktop/Agents/conductor-$release-gate/trial.msix"
-scp -q -o BatchMode=yes "$scratch/input-pattern.exe" "desktop-h-preview:Desktop/Agents/conductor-$release-gate/input-pattern.exe"
+scp -q -o BatchMode=yes "$scratch/trial.msix" "$physical:$CDL_AGENTS_DIR/conductor-$release-gate/trial.msix"
+scp -q -o BatchMode=yes "$scratch/input-pattern.exe" "$physical:$CDL_AGENTS_DIR/conductor-$release-gate/input-pattern.exe"
 for device in "${devices[@]}"; do
   bash "$out/stage-matched" "$device" >"$out/stage-$device.log" 2>&1
 done
@@ -319,7 +334,7 @@ step=verify-windows-trial
 # Match its verified image digest to the manifest and its PID to the live listener.
 windows_sha=$(awk -F '\t' '$1 == "windows" && $3 == "binary" {print $4}' "$out/artifact-plan.tsv")
 [[ $windows_sha =~ ^[a-f0-9]{64}$ ]]
-verified=$(tr -d '\r' <"$out/switch-$release-measure-desktop-h-preview.log" |
+verified=$(tr -d '\r' <"$out/switch-$release-measure-$physical.log" |
   sed -nE "s/^verified version=2026\.11\.$release\.0 pid=([0-9]+) digest=$windows_sha id=([0-9a-f-]+) .*$/\1\t\2/Ip")
 IFS=$'\t' read -r verified_pid verified_id <<<"$verified"
 [[ $verified_pid =~ ^[0-9]+$ && $verified_id =~ ^[0-9a-f-]+$ ]]
@@ -335,7 +350,7 @@ step=connect
 # Each request enters the source machine's controller and traverses its peer route.
 windows_port=17868
 ssh -nNT -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
-  -L "127.0.0.1:$windows_port:127.0.0.1:17832" desktop-h-preview &
+  -L "127.0.0.1:$windows_port:127.0.0.1:17832" $physical &
 windows_tunnel=$!
 linux_id=$(guest "$linux" 'curl -fsS http://127.0.0.1:17832/v1/info' | jq -er .controllerId)
 windows_id=$(windows_command '(Invoke-RestMethod http://127.0.0.1:17832/v1/info).controllerId' | tr -d '\r')
@@ -418,7 +433,7 @@ gate_failed=0
 measure_input() {
   local source=$1 target=$2 path=$3 decoder pid stats count median
   local option=--input-trace tag counter sent observed
-  if [[ $target == desktop-h-preview ]]; then option=--pointer-trace; fi
+  if [[ $target == $physical ]]; then option=--pointer-trace; fi
   local video_in=$scratch/$source-$target.h264 pixels_out=$scratch/$source-$target.gray
   if decoder=$(command -v ffmpeg); then
     mkfifo "$video_in" "$pixels_out"
@@ -484,7 +499,7 @@ measure() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t%s:target-%s\n' \
       "$revision" "$source" "$target" "$fps" "$average" "$frames" "$low" "$status" "$effective" >>"$output"
   done
-  if [[ $target == desktop-h-preview ]]; then
+  if [[ $target == $physical ]]; then
     stop_pattern "$target"
     start_pattern "$target" input
   fi
@@ -523,12 +538,12 @@ measure() {
 }
 
 step=measure-windows
-measure "$linux" desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
+measure "$linux" $physical "$windows_id" "$scratch/windows-monitor.json.tsv"
 step=measure-ubuntu
-measure desktop-h-preview "$linux" "$linux_id" "$scratch/linux-monitor.json.tsv"
+measure $physical "$linux" "$linux_id" "$scratch/linux-monitor.json.tsv"
 step=measure-local
 measure "$linux" "$linux" "$linux_id" "$scratch/linux-monitor.json.tsv"
-measure desktop-h-preview desktop-h-preview "$windows_id" "$scratch/windows-monitor.json.tsv"
+measure $physical $physical "$windows_id" "$scratch/windows-monitor.json.tsv"
 step=performance-gate
 (( gate_failed == 0 ))
 step=complete

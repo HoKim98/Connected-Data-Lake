@@ -11,7 +11,7 @@ CDL_PACKAGE=
 CDL_RELEASE=
 CDL_OUTPUT=
 CDL_PUBLISHER=
-CDL_ORIGIN=https://get.mobilex.kr
+CDL_ORIGIN=${WASM_DIRECT_RELEASE_ORIGIN:-}
 CDL_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || { printf 'Missing value: %s\n' "$1" >&2; exit 2; }
@@ -28,8 +28,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -s "$CDL_BOOTSTRAP" ] && [ -s "$CDL_PACKAGE" ] && [ -s "$CDL_RELEASE" ] \
-    && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] \
-    || { printf 'Required: --bootstrap --package --release --output --publisher\n' >&2; exit 2; }
+    && [ -n "$CDL_OUTPUT" ] && [ -n "$CDL_PUBLISHER" ] && [ -n "$CDL_ORIGIN" ] \
+    || { printf 'Required: --bootstrap --package --release --output --publisher --origin\n' >&2; exit 2; }
 # 교시: "운영체제의 경우, x86_64, aarch64(Mac M1+ 포함) 의 두 주요 아키텍처를 반드시 지원한다."
 case "$(basename -- "$CDL_OUTPUT")" in
     wasm-direct-installer-windows-11-x86_64.exe) CDL_ARCHITECTURE=x64 ;;

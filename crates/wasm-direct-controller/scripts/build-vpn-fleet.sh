@@ -8,8 +8,11 @@ revision=${2:?Pass the controller revision}
 seed=${3:?Pass the prepared fleet build directory on the build host}
 scope=${4:-fleet}
 case "$scope" in fleet|measure) ;; *) exit 2 ;; esac
-host=datax-u2-1-b
-[[ $seed =~ ^/mnt/build/connected-data-lake/target/conductor/[[:alnum:]._-]+$ ]]
+# The builder and its paths come from MEMORY (site.sh).
+. "$(git rev-parse --show-toplevel)/hack/controller/measure/site.sh"
+trap cdl_site_close EXIT
+host=${CDL_BUILDER:?}
+[[ $seed =~ ^${CDL_BUILD_ROOT:?}/conductor/[[:alnum:]._-]+$ ]]
 controller=crates/wasm-direct-controller
 # The Windows installers deploy the package of each update, so their source
 # comes from the revision as the controller does (0753f53d4 and 629 reached
@@ -20,7 +23,8 @@ git diff --quiet "$base" "$revision" -- Cargo.toml Cargo.lock
 # The macOS mount worker and its FUSE readiness API must come from one revision.
 git archive --prefix=source/ "$revision" -- "$controller/src" "$controller/Cargo.toml" "$installer/src" "$darwin_fuse" contrib/wasm-direct-x11/src/desktop.rs |
   ssh -o BatchMode=yes "$host" "set -eu
-    work=\$(mktemp -d /mnt/build/connected-data-lake/target/conductor/vpn-fleet.XXXXXX)
+    export CDL_BUILD_ROOT='$CDL_BUILD_ROOT' CDL_CONTROLLER_TARGET='${CDL_CONTROLLER_TARGET:?}'
+    work=\$(mktemp -d \"\$CDL_BUILD_ROOT/conductor/vpn-fleet.XXXXXX\")
     printf '%s\\n' \"\$work\"
     cp -a --reflink=auto '$seed/source' \"\$work/source\"
     mkdir \"\$work/logs\" \"\$work/binaries\"

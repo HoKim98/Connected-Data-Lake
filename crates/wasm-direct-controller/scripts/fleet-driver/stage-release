@@ -2,12 +2,15 @@
 set -euo pipefail
 d=$(cd "$(dirname "$0")" && pwd)
 lane=$(cat "$d/remote-path")
-host=datax-u2-1-b
-repo=harbor.mobilex.kr/library/wasm-direct-console-staging-downloads
+source "$d/guest-functions"
+host=$CDL_BUILDER
 deployment=wasm-direct-console-staging-releases
-url=https://get.mobilex.kr/downloads/manifest.json
+url=${CDL_RELEASE_ORIGIN:?}/downloads/manifest.json
 deployment_json=$(kubectl -n vine get deploy "$deployment" -o json)
 old=$(jq -er '.spec.template.spec.volumes[]|select(.name=="public")|.image.reference' <<<"$deployment_json")
+# The repository of the staging downloads is the one the deployment runs.
+repo=${old%@*}
+repo=${repo%:*}
 index=$(jq -er '.spec.template.spec.volumes|map(.name)|index("public")' <<<"$deployment_json")
 volume_path="/spec/template/spec/volumes/$index/image/reference"
 printf '%s\n' "$old" >"$d/staging-before"

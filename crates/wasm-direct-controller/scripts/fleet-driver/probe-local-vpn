@@ -11,8 +11,8 @@ probe() {
   local format='\n%{http_code}\t%{time_total}\n'
   local url=http://127.0.0.1:17832/v1/vpn/state
   for attempt in 1 2 3; do
-    case "$node" in
-      windows|windows-arm64|desktop-h-preview)
+    case "$(cdl_fleet platform "$node")" in
+      windows)
         response=$(ps_guest "$node" "& curl.exe -sS --max-time 12 -w '$format' '$url'; exit \$LASTEXITCODE" |
           tr -d '\r') || response=
         ;;
@@ -35,12 +35,5 @@ probe() {
 
 while read -r node name; do
   probe "$node" "$name" &
-done <<'DEVICES'
-ubuntu ubuntu-x64
-ubuntu-arm64 ubuntu-arm64
-macos macos
-windows windows-x64
-windows-arm64 windows-arm64
-desktop-h-preview desktop-h-preview
-DEVICES
+done < <(paste <(cdl_fleet alias) <(cdl_fleet label))
 wait

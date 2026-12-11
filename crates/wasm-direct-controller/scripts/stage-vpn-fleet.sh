@@ -8,7 +8,10 @@ out=${4:?Pass a new gate directory inside the checkout}
 root=$(git rev-parse --show-toplevel)
 out=$(realpath -m "$out")
 [[ $out == "$root/"* && $candidate =~ ^[0-9]+$ && $candidate != 621 ]]
-[[ $work =~ ^/mnt/build/connected-data-lake/target/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
+# The builder paths and the devices come from MEMORY (site.sh).
+. "$root/hack/controller/measure/site.sh"
+[[ $work =~ ^${CDL_BUILD_ROOT:?}/conductor/vpn-fleet\.[[:alnum:]]+$ ]]
+physical=$(cdl_fleet_where kind physical)
 mkdir -- "$out"
 export VPN_GATE_OUTPUT="$out"
 
@@ -19,12 +22,13 @@ for script in guest-functions stage-matched stage-release restore-stage switch-f
 done
 cp -- "$seed/public-621.json" "$out/public-621.json"
 printf '%s\n' "$work" >"$out/remote-path"
-devices=(ubuntu ubuntu-arm64 macos windows windows-arm64 desktop-h-preview)
+mapfile -t devices < <(cdl_fleet alias)
 switched=0
 prepared=0
 cleanup() {
   local result=$?
   trap - EXIT
+  cdl_site_close
   if (( switched )); then
     bash "$out/switch-fleet" 621 rollback >"$out/rollback.tsv" || result=1
   fi
@@ -63,9 +67,9 @@ if [[ -n ${VPN_GATE_BISECT_REVISION:-} ]]; then
   switched=1
   bash "$out/switch-fleet" "$candidate" bisect | tee "$out/switch-$candidate-bisect.tsv"
   if ! bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" bisect "$VPN_GATE_BISECT_OUTPUT"; then
-    read -r desktop_status _ <"$out/$candidate-bisect-desktop-h-preview.vpn.result"
+    read -r desktop_status _ <"$out/$candidate-bisect-$physical.vpn.result"
     [[ $desktop_status == 404 ]]
-    awk -F '\t' '$1 != 200 {failed++} END {exit !(NR==6 && failed==1)}' "$out/$candidate-bisect-"*.vpn.result
+    awk -F '\t' -v n="${#devices[@]}" '$1 != 200 {failed++} END {exit !(NR==n && failed==1)}' "$out/$candidate-bisect-"*.vpn.result
     printf '%s\tRETRY_DESKTOP\t-\t-\t-\n' "$VPN_GATE_BISECT_REVISION" >>"$VPN_GATE_BISECT_OUTPUT"
     VPN_GATE_RESTART_DESKTOP=1 bash "$out/switch-fleet" "$candidate" retry | tee "$out/switch-$candidate-retry.tsv"
     bash "$measure" --measure "$VPN_GATE_BISECT_REVISION" "$out" "$candidate" retry "$VPN_GATE_BISECT_OUTPUT"

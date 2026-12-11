@@ -1,8 +1,10 @@
 set -eu
 lane=$1
 cd "$lane/source"
-export PATH=/home/h/.cargo/bin:/usr/bin:/bin
-root=/mnt/build/connected-data-lake/target
+export PATH=$HOME/.cargo/bin:/usr/bin:/bin
+# The build root and the cargo target come from the caller (site.sh).
+root=${CDL_BUILD_ROOT:?}
+: "${CDL_CONTROLLER_TARGET:?}"
 export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 for arch in x86_64 aarch64; do
@@ -25,11 +27,11 @@ for arch in x86_64 aarch64; do
   export "CARGO_TARGET_${upper}_APPLE_DARWIN_RUSTFLAGS=-Clink-arg=--target=$apple -Clink-arg=-isysroot -Clink-arg=$mac -Clink-arg=-fuse-ld=lld"
   for spec in "$arch-apple-darwin" "$arch-pc-windows-msvc" "$arch-unknown-linux-gnu"; do
     case "$spec" in
-      *apple*) target=/mnt/build/cdl-controller-target/rebuild; suffix=;;
-      x86_64-pc-windows-msvc) target=/mnt/build/cdl-controller-target/rebuild; suffix=.exe;;
-      *windows*) target=/mnt/build/cdl-controller-target/rebuild-windows; suffix=.exe;;
-      x86_64-unknown-linux-gnu) target=/mnt/build/cdl-controller-target/rebuild; suffix=;;
-      *) target=/mnt/build/cdl-controller-target/rebuild-windows; suffix=;;
+      *apple*) target=$CDL_CONTROLLER_TARGET; suffix=;;
+      x86_64-pc-windows-msvc) target=$CDL_CONTROLLER_TARGET; suffix=.exe;;
+      *windows*) target=$CDL_CONTROLLER_TARGET-windows; suffix=.exe;;
+      x86_64-unknown-linux-gnu) target=$CDL_CONTROLLER_TARGET; suffix=;;
+      *) target=$CDL_CONTROLLER_TARGET-windows; suffix=;;
     esac
     (
       status=0

@@ -4,11 +4,7 @@ d=$1
 device=$2
 mode=$3
 source "$d/guest-functions"
-case "$device" in
-  desktop-h-preview) console_user=user ;;
-  windows|windows-arm64) console_user=controller ;;
-  *) exit 2 ;;
-esac
+[[ $(cdl_fleet platform "$device") == windows ]] || exit 2
 ps_guest "$device" '$ProgressPreference="SilentlyContinue"; $console=(Get-CimInstance Win32_ComputerSystem).UserName; if (!$console -or ($console.Split([char]92)[-1] -ne $env:USERNAME)) { exit 2 }'
 ps_guest "$device" '
 $ErrorActionPreference="Stop"
@@ -23,9 +19,9 @@ try { Start-ScheduledTask -TaskName Conductor633Switch } catch { schtasks.exe /d
 '
 attempts=24
 delay=3
-case "$device" in
-  windows-arm64|desktop-h-preview) attempts=60; delay=8 ;;
-esac
+if [[ $(cdl_fleet arch "$device") != x86_64 || $(cdl_fleet kind "$device") == physical ]]; then
+  attempts=60; delay=8
+fi
 for ((n=0; n<attempts; n++)); do
   result=$(guest "$device" "type %USERPROFILE%\\Desktop\\Agents\\conductor-633-gate\\$mode.log" 2>/dev/null | tr -d '\r') || result=
   if grep -Eq '^(verified|error) ' <<<"$result" || grep -q '^error=' <<<"$result"; then

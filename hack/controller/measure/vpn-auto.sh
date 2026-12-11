@@ -7,14 +7,16 @@ umask 077
 
 mode=${1:---once}
 case "$mode" in --once|--loop|--measure) ;; *) exit 2 ;; esac
-memory=http://memory.hoya.svc.ops.openark
+# The MEMORY origin, the relay origin and the VM folders come from site.sh.
+. "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/site.sh"
+memory=$CDL_MEMORY_ORIGIN
 live=memory/live/conductor
 matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
 svg=$live/visuals/vpn-pairs.svg
 visuals=$live/visuals.tsv
 diary_log=$live/log.md
 log=$live/vpn-auto.log
-relay=${VPN_RELAY_ORIGIN:-https://relay.mobilex.kr}/remote
+relay=${VPN_RELAY_ORIGIN:-${CDL_RELAY_ORIGIN:?}}/remote
 master=2026-12-07T12:21:12Z
 lane=vpn-auto
 # No device, host or transport is written here (master 2026-12-11T06:49:50Z): discover reads both lists
@@ -24,7 +26,7 @@ transport_list=$live/vpn-transports.txt
 vm_host_list=$live/vpn-vm-host.txt
 vm_host=
 work=$(mktemp -d /dev/shm/conductor-vpn-auto.XXXXXX)
-trap 'rm -rf -- "$work"' EXIT
+trap 'rm -rf -- "$work"; cdl_site_close' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Hold the tmpfs lock for the process lifetime.
@@ -47,7 +49,7 @@ guest() {
         vm:*)
             [ -n "$vm_host" ] || return 1
             timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 -- "$vm_host" \
-                "sh /mnt/build/worktrees/conductor/hack/controller/measure/vm.sh ${1#vm:} '$2'"
+                "CDL_VM_ROOT='$CDL_BUILD_ROOT/controller-vm' CDL_VM_USER='$(cdl_fleet user "${1#vm:}")' sh '$CDL_BUILD_WORKTREE/hack/controller/measure/vm.sh' '$(cdl_fleet identity "${1#vm:}")' '$2'"
             ;;
         ssh:*)
             timeout 23 ssh -nT -o BatchMode=yes -o ConnectTimeout=6 -- "${1#ssh:}" "$2"
