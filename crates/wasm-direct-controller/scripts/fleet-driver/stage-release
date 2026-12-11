@@ -26,6 +26,9 @@ lane=$1
 image=$2
 test "$(cat "$lane/build.status")" = 0
 cd "$lane/store"
+# The releases deployments mount the download statistics there, and the
+# read-only image volume must already hold the mount point.
+mkdir -p public/releases/stats
 buildah bud -f "$lane/source/deploy/Containerfile.controller-releases" -t "$image" . >"$lane/image-build.log" 2>&1
 buildah push --digestfile "$lane/image.digest" "$image" "docker://$image" >"$lane/image-push.log" 2>&1
 REMOTE
