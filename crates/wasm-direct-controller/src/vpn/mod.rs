@@ -760,6 +760,7 @@ impl Vpn {
                     keepalive: KEEPALIVE,
                     mtu: MTU,
                     preshared: Vec::new(),
+                    stun: None,
                 }),
                 port,
                 queue,
