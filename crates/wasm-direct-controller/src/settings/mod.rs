@@ -3,7 +3,7 @@
 mod consts;
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use core::net::Ipv4Addr;
+use core::net::{Ipv4Addr, SocketAddrV4};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_console::{
@@ -166,6 +166,12 @@ pub struct VpnOptions {
     /// hops.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub via: BTreeMap<Ipv4Addr, Ipv4Addr>,
+    /// The STUN server whose binding response gives this machine the public
+    /// reflexive address of its own UDP endpoint, which it advertises so a
+    /// peer behind a different translation punches the mapping the endpoint
+    /// itself opened, in place of the private address the relay gateway saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stun: Option<SocketAddrV4>,
 }
 
 impl Default for Settings {

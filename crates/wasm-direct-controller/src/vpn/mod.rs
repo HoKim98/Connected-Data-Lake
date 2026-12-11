@@ -61,7 +61,10 @@ use self::consts::{
     NOOP, OFFSET_AT, PACKET, PAIRS, PATH, PEERS, PORT, POST, PREFIX, PROTOCOL,
     PROTOCOL_AT, PUBLIC_ADDRESS_WAIT, PUNCH, QUEUE, REACHED, REMOTE,
     RENDEZVOUS_WAIT, REOPENS, ROUTE, SEGMENT, SENDER, SOURCE, SPARE, STALE,
-    STATE, SYN, TCP, VERSION, WORD,
+    STATE, STUN_ATTRIBUTE_BYTES, STUN_BINDING_REQUEST, STUN_BINDING_SUCCESS,
+    STUN_COOKIE, STUN_HEADER_BYTES, STUN_IPV4_ADDRESS_BYTES, STUN_IPV4_FAMILY,
+    STUN_RESPONSE_BYTES, STUN_WAIT, STUN_XOR_MAPPED_ADDRESS, SYN, TCP, VERSION,
+    WORD,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
@@ -1234,6 +1237,22 @@ impl Vpn {
         if options.keepalive > u16::MIN {
             keepalive.set(Self::keepalive(options.keepalive).fuse());
         }
+        // 교시: "홀펀칭하라" The external mapping of the endpoint, from a STUN
+        // Binding over it before the receive loop takes its datagrams, stays
+        // for this serve and rides every record so a peer behind another
+        // translation punches it; absent a STUN server the records carry the
+        // addresses they did before, with no exchange.
+        let reflexive = match options.stun {
+            Some(server) => match self.reflexive(server).await {
+                Ok(reflexive) => Some(reflexive),
+                Err(error) => {
+                    let line = format!("STUN over {server} failed: {error}");
+                    let _ = self.log.send(line).await;
+                    None
+                }
+            },
+            None => None,
+        };
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let mut known = BTreeSet::new();
         for handed in self.handed.iter().cloned() {
@@ -1292,6 +1311,7 @@ impl Vpn {
                         self.address,
                         public,
                         self.port,
+                        reflexive,
                         destination,
                         keys.get(&destination).cloned(),
                         options.preshared.contains(&destination),
@@ -1423,6 +1443,7 @@ impl Vpn {
                                     &mut peers,
                                     peer,
                                     public,
+                                    reflexive,
                                     &mut sealed,
                                     wanted,
                                 )
@@ -2288,10 +2309,11 @@ impl Vpn {
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
         peer: Peer,
         public: Option<Ipv4Addr>,
+        reflexive: Option<SocketAddrV4>,
         sealed: &mut Vec<u8>,
         wanted: bool,
     ) -> Result<Peer> {
-        let endpoints = Self::endpoints(public, self.port).await?;
+        let endpoints = Self::endpoints(public, self.port, reflexive).await?;
         let (private, key) = Pair::generate()?;
         let preshared = match peer.preshared {
             None if wanted => Some(Pair::preshared()?),
@@ -2315,18 +2337,28 @@ impl Vpn {
         })
     }
 
-    /// The endpoints of this machine at `port`, the port of its endpoint: at
-    /// `public`, the address the gateway in front of the relay saw it at,
-    /// else at every address of the machine, then at each IPv4 address of
-    /// its interfaces outside the loopback and the network of the account.
+    /// The endpoints of this machine at `port`, the port of its endpoint:
+    /// at `reflexive`, the external mapping a STUN Binding over the endpoint
+    /// itself saw, which a peer behind another translation punches in place
+    /// of the private port the relay gateway assumed; at `public`, the
+    /// address the gateway in front of the relay saw it at; else at every
+    /// address of the machine, then at each IPv4 address of its interfaces
+    /// outside the loopback and the network of the account.
     async fn endpoints(
         public: Option<Ipv4Addr>,
         port: u16,
+        reflexive: Option<SocketAddrV4>,
     ) -> Result<Vec<SocketAddrV4>> {
         let public = public.unwrap_or(Ipv4Addr::UNSPECIFIED);
         let interfaces = Self::interfaces().await?;
-        let mut endpoints = Vec::with_capacity(interfaces.len() + 1);
-        endpoints.push(SocketAddrV4::new(public, port));
+        let mut endpoints = Vec::with_capacity(interfaces.len() + 2);
+        if let Some(reflexive) = reflexive {
+            endpoints.push(reflexive);
+        }
+        let seen = SocketAddrV4::new(public, port);
+        if !endpoints.contains(&seen) {
+            endpoints.push(seen);
+        }
         for address in interfaces {
             let endpoint = SocketAddrV4::new(address, port);
             let inside =
@@ -2339,6 +2371,98 @@ impl Vpn {
             }
         }
         Ok(endpoints)
+    }
+
+    // 교시: "홀펀칭하라고새끼야" "relay는장식이냐" (2026-12-11T20:17Z): the
+    // relay coordinates the rendezvous, and a STUN Binding over the data
+    // socket itself finds the external mapping of its own UDP endpoint, so a
+    // peer behind another translation punches that mapping in place of the
+    // private port 51820 the relay gateway assumed.
+    /// The external mapping of this machine's own endpoint socket from one
+    /// STUN Binding exchange (RFC 8489 clause 5) with `server` over that very
+    /// socket, retransmitted while `STUN_WAIT` has not elapsed so one lost
+    /// datagram does not lose the mapping; its transaction identifier binds
+    /// the response to this request, copied minimally from the exchange of
+    /// contrib/wasm-direct-vpn.
+    async fn reflexive(&self, server: SocketAddrV4) -> Result<SocketAddrV4> {
+        let mut request = [0; STUN_HEADER_BYTES];
+        request[..2].copy_from_slice(&STUN_BINDING_REQUEST);
+        request[4..8].copy_from_slice(&STUN_COOKIE);
+        clock::fill_random(&mut request[8..]).await?;
+        let fd = self.endpoint.as_raw_fd();
+        let exchange = async {
+            let mut datagram = Vec::with_capacity(STUN_RESPONSE_BYTES as usize);
+            loop {
+                self.transmit(server, &request);
+                datagram.clear();
+                match socket::recv_from(fd, &mut datagram, STUN_RESPONSE_BYTES)
+                    .await
+                {
+                    Ok((_, SocketAddr::V4(from)))
+                        if from == server
+                            && datagram.len() >= STUN_HEADER_BYTES
+                            && datagram[8..STUN_HEADER_BYTES]
+                                == request[8..STUN_HEADER_BYTES] =>
+                    {
+                        return Self::decode_reflexive(&datagram);
+                    }
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            *error.kind(),
+                            ErrorKind::ConnectionReset
+                                | ErrorKind::Other
+                                | ErrorKind::WouldBlock
+                                | ErrorKind::Interrupted
+                        ) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        };
+        match select(pin!(exchange), pin!(time::sleep(STUN_WAIT))).await {
+            Either::Left((reflexive, _)) => reflexive,
+            Either::Right((elapsed, _)) => {
+                elapsed?;
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+    }
+
+    /// The XOR-MAPPED-ADDRESS of a STUN Binding success response (RFC 8489
+    /// clause 14.2): the address of the first IPv4 XOR-MAPPED-ADDRESS, each
+    /// of its bytes exclusive-ored with the magic cookie, copied minimally
+    /// from the decode of contrib/wasm-direct-vpn.
+    fn decode_reflexive(packet: &[u8]) -> Result<SocketAddrV4> {
+        if packet[..2] != STUN_BINDING_SUCCESS || packet[4..8] != STUN_COOKIE {
+            bail!(InvalidData, "invalid STUN Binding response");
+        }
+        let mut at = STUN_HEADER_BYTES;
+        while at + STUN_ATTRIBUTE_BYTES <= packet.len() {
+            let kind = u16::from_be_bytes([packet[at], packet[at + 1]]);
+            let size = usize::from(u16::from_be_bytes([
+                packet[at + 2],
+                packet[at + 3],
+            ]));
+            at += STUN_ATTRIBUTE_BYTES;
+            if at + size > packet.len() {
+                bail!(InvalidData, "invalid STUN attribute size");
+            }
+            if kind == STUN_XOR_MAPPED_ADDRESS
+                && size == STUN_IPV4_ADDRESS_BYTES
+                && packet[at + 1] == STUN_IPV4_FAMILY
+            {
+                let port = u16::from_be_bytes([
+                    packet[at + 2] ^ STUN_COOKIE[0],
+                    packet[at + 3] ^ STUN_COOKIE[1],
+                ]);
+                let ip = Ipv4Addr::from(core::array::from_fn::<_, 4, _>(|i| {
+                    packet[at + 4 + i] ^ STUN_COOKIE[i]
+                }));
+                return Ok(SocketAddrV4::new(ip, port));
+            }
+            at += (size + STUN_ATTRIBUTE_BYTES - 1) & !(STUN_ATTRIBUTE_BYTES - 1);
+        }
+        Err(ErrorKind::InvalidData.into())
     }
 
     /// The key of the controller whose machine stands at `address` in the
@@ -2453,6 +2577,7 @@ impl Vpn {
         address: Ipv4Addr,
         public: Option<Ipv4Addr>,
         port: u16,
+        reflexive: Option<SocketAddrV4>,
         destination: Ipv4Addr,
         discovered: Option<String>,
         wanted: bool,
@@ -2462,7 +2587,7 @@ impl Vpn {
             let (private, own) = Pair::generate()?;
             let record = Peer {
                 address,
-                endpoints: Self::endpoints(public, port).await?,
+                endpoints: Self::endpoints(public, port, reflexive).await?,
                 key: own,
                 preshared: wanted.then(Pair::preshared).transpose()?,
             };

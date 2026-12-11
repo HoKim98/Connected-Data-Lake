@@ -156,6 +156,32 @@ pub(super) const PEERS: u16 = 17_832;
 /// WireGuard.
 pub(super) const PORT: u16 = 51_820;
 
+// 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
+// 을 뚫어 사용하라고 했다." The reflexive address of the endpoint comes from a
+// STUN Binding over the endpoint itself (RFC 8489 clause 5), copied minimally
+// from contrib/wasm-direct-vpn/src/stun.rs, so a peer behind another
+// translation punches the mapping this endpoint opened.
+/// The bytes of a STUN message header (RFC 8489 clause 5).
+pub(super) const STUN_HEADER_BYTES: usize = 20;
+/// The most bytes one STUN Binding response takes.
+pub(super) const STUN_RESPONSE_BYTES: u64 = 2_048;
+/// The method and class bytes of a STUN Binding request.
+pub(super) const STUN_BINDING_REQUEST: [u8; 2] = [0, 1];
+/// The method and class bytes of a STUN Binding success response.
+pub(super) const STUN_BINDING_SUCCESS: [u8; 2] = [1, 1];
+/// The magic cookie of a STUN message (RFC 8489 clause 5).
+pub(super) const STUN_COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
+/// The attribute type of XOR-MAPPED-ADDRESS (RFC 8489 clause 14.2).
+pub(super) const STUN_XOR_MAPPED_ADDRESS: u16 = 0x20;
+/// The bytes of a STUN attribute header, the alignment of its value.
+pub(super) const STUN_ATTRIBUTE_BYTES: usize = 4;
+/// The bytes of an IPv4 XOR-MAPPED-ADDRESS value.
+pub(super) const STUN_IPV4_ADDRESS_BYTES: usize = 8;
+/// The family byte of an IPv4 STUN address.
+pub(super) const STUN_IPV4_FAMILY: u8 = 1;
+/// The seconds one STUN Binding exchange waits for its response.
+pub(super) const STUN_WAIT: Duration = Duration::from_secs(2);
+
 /// The method of each request to the relay that hands it a record.
 pub(super) const POST: &str = "POST";
 
