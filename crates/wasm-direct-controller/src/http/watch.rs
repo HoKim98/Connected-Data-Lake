@@ -79,7 +79,7 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 struct Watched {
     root: TypedTx<Result<()>, RawFd>,
     log: TypedTx<String, RawFd>,
-    relayed: fn() -> Option<u64>,
+    relayed: fn() -> Option<[u64; 2]>,
 }
 
 // 교시: "결함은 늘 우리 코드 탓" The packaged controller of DataPond-ARM 639
@@ -88,9 +88,10 @@ struct Watched {
 // nothing, while the restart task of the package answers a crash alone.
 /// The watch of the controller: a thread of its own asks the local HTTP
 /// owner for `/v1/info` every `EVERY` past `GRACE` and counts the asks of
-/// `relayed`, the words of the relay sessions of an account; `MISSES` asks
-/// in a row without the answer 200, or `SILENT` asks in a row with an
-/// account whose sessions took no word, end the controller to start again.
+/// `relayed`, the words of the relay sessions of an account and of its
+/// session of the key; `MISSES` asks in a row without the answer 200, or
+/// `SILENT` asks in a row with an account whose sessions, or whose session
+/// of the key alone, took no word, end the controller to start again.
 /// On Linux and macOS the end goes to the root owner first, so the process
 /// ends with the fault and its service manager starts it again, and a
 /// process that still stands `ENDING` past it ends at once; on Windows the
@@ -103,12 +104,13 @@ pub struct Watch {
 impl Watch {
     /// Starts the watch on a thread of its own, the end of the controller
     /// going to the root owner through `root`, its line to the log owner
-    /// through `log`, and the words of the relay sessions read through
-    /// `relayed`, which answers `None` while no account stands.
+    /// through `log`, and the words of the relay sessions and of the session
+    /// of the key read through `relayed`, which answers `None` while no
+    /// account stands.
     pub async fn open(
         root: TypedTx<Result<()>, RawFd>,
         log: TypedTx<String, RawFd>,
-        relayed: fn() -> Option<u64>,
+        relayed: fn() -> Option<[u64; 2]>,
     ) -> Result<Self> {
         let pool = PoolBuilder {
             cpu_affinity: false,
@@ -139,22 +141,23 @@ impl Watch {
         }
         let mut misses = 0;
         let mut silent = 0;
-        let mut last = None;
+        let mut unkeyed = 0;
+        let mut last: Option<[u64; 2]> = None;
         loop {
             if Self::pause(EVERY).await? {
                 return Ok(());
             }
             misses = if Self::ask().await { 0 } else { misses + 1 };
             let words = relayed();
-            silent = match (words, last) {
-                (Some(words), Some(before)) if words == before => silent + 1,
-                _ => 0,
-            };
+            (silent, unkeyed) = Self::silences(words, last, silent, unkeyed);
             last = words;
             let cause = if misses >= MISSES {
                 "the local HTTP owner answered none of the last asks"
             } else if silent >= SILENT {
                 "the relay sessions of the account took no word"
+            } else if unkeyed >= SILENT {
+                "the relay session of the key took no word while the \
+                 sessions beside it heard"
             } else {
                 continue;
             };
@@ -174,6 +177,26 @@ impl Watch {
                 }
             }
             panic!("the controller stands stalled: {cause}");
+        }
+    }
+
+    /// The asks in a row through which every relay session took no word and
+    /// through which the session of the key took none, from `words`, the
+    /// counts of `Relay::words` at this ask, `last`, those of the ask before
+    /// it, and the runs `silent` and `unkeyed` before it; an ask without an
+    /// account clears both.
+    fn silences(
+        words: Option<[u64; 2]>,
+        last: Option<[u64; 2]>,
+        silent: u32,
+        unkeyed: u32,
+    ) -> (u32, u32) {
+        match (words, last) {
+            (Some([all, key]), Some([all_before, key_before])) => (
+                if all == all_before { silent + 1 } else { 0 },
+                if key == key_before { unkeyed + 1 } else { 0 },
+            ),
+            _ => (0, 0),
         }
     }
 
@@ -257,5 +280,24 @@ impl Watch {
                 Err(ErrorKind::TimedOut.into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cases {
+    use super::Watch;
+
+    /// The session of the key that takes no word counts its own run while
+    /// the sessions beside it hear (data-pond-ubuntu arm64 642: the relay
+    /// answered 404 for the key from 2026-12-11 09:28 KST on while the
+    /// console, gate and linked sessions heard), and an ask without an
+    /// account clears both runs.
+    #[test]
+    fn the_session_of_the_key_counts_its_own_silence() {
+        assert_eq!(Watch::silences(Some([5, 2]), Some([3, 2]), 0, 4), (0, 5));
+        assert_eq!(Watch::silences(Some([5, 2]), Some([5, 2]), 1, 1), (2, 2));
+        assert_eq!(Watch::silences(Some([6, 3]), Some([5, 2]), 3, 3), (0, 0));
+        assert_eq!(Watch::silences(None, Some([5, 2]), 3, 3), (0, 0));
+        assert_eq!(Watch::silences(Some([5, 2]), None, 3, 3), (0, 0));
     }
 }

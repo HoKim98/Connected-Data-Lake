@@ -950,8 +950,8 @@ async fn controller(
                     // 교시: "결함은 늘 우리 코드 탓" A controller whose
                     // local HTTP owner or relay sessions stand answering
                     // nothing ends to start again (DataPond-ARM 639).
-                    let words: fn() -> Option<u64> = cfg_select! {
-                        feature = "relay" => Relay::relayed,
+                    let words: fn() -> Option<[u64; 2]> = cfg_select! {
+                        feature = "relay" => Relay::words,
                         _ => || None,
                     };
                     let watch = match &http {

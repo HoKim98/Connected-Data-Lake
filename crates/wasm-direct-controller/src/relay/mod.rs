@@ -106,6 +106,17 @@ enum Message {
 /// (`Relay::heard`), read across the threads of the process.
 static HEARD: AtomicU64 = AtomicU64::new(0);
 
+// 교시: "결함은 늘 우리 코드 탓" The session of the key of data-pond-ubuntu
+// arm64 stood gone from 2026-12-11 09:28 KST on under the 642 executable
+// (the relay answered 404 for the key and listed it under neither token of
+// the account while the console and gate sessions of the account and both
+// sessions of its linked account stood registered and heard), and no line
+// came: the watch of the controller read `HEARD`, which the sessions beside
+// the key kept counting.
+/// The count of the words of the relay the session of the key of the
+/// account took (`Relay::keyed`), read across the threads of the process.
+static KEYED: AtomicU64 = AtomicU64::new(0);
+
 /// Set while the owner holds the sessions of an account (`Relay::relayed`).
 static RELAYING: AtomicBool = AtomicBool::new(false);
 
@@ -434,6 +445,11 @@ impl Relay {
                     let Some(wss) = wss else {
                         return Ok(switched.take());
                     };
+                    // The registration of the key leaves its line as its
+                    // end does, so a session of the key the log never
+                    // names stands told apart from one that ended (642).
+                    let line = format!("the relay session of {key} stands");
+                    let _ = self.log.send(line).await;
                     if mem::take(&mut hand)
                         && let Some(follower) = &self.follower
                     {
@@ -997,13 +1013,18 @@ impl Relay {
         }
     }
 
-    /// The count of the words the relay sent to every session of this
-    /// process, packets and heartbeats alike, while the owner holds the
-    /// sessions of an account, else `None`, for the watch of the controller
-    /// (`Watch`), which ends a controller whose relay sessions stand silent.
-    pub fn relayed() -> Option<u64> {
+    /// The counts of the words the relay sent, packets and heartbeats alike,
+    /// to every session of this process and to the session of the key of
+    /// the account, `HEARD` and
+    /// `KEYED`, while the owner holds the sessions of an account, else
+    /// `None`, for the watch of the controller (`Watch`), which ends a
+    /// controller whose sessions, or whose session of the key alone, stand
+    /// silent.
+    pub fn words() -> Option<[u64; 2]> {
         let relaying = RELAYING.load(Ordering::Acquire);
-        relaying.then(|| HEARD.load(Ordering::Relaxed))
+        relaying.then(|| {
+            [HEARD.load(Ordering::Relaxed), KEYED.load(Ordering::Relaxed)]
+        })
     }
 
     /// The bound of the next registration after `timeouts` registrations in
@@ -1117,8 +1138,11 @@ impl Relay {
         let raw = receiver.as_raw_fd();
         let tx = queue.tx.detach();
         let heard = Cell::new(true);
+        // The session of the key of the account alone takes the log.
+        let keyed = log.is_some();
         let receiving = async {
-            let received = Self::receive(&mut receiver, tx, &heard).await;
+            let received =
+                Self::receive(&mut receiver, tx, &heard, keyed).await;
             tx.send(Message::End(received)).await
         };
         let owning =
@@ -1166,16 +1190,24 @@ impl Relay {
     /// Hands each packet and the payload of each ping of the receiving half
     /// to the owner through `tx`, until the relay sends its closing frame.
     /// Each of them, the heartbeat of the relay among the packets, sets
-    /// `heard`.
+    /// `heard`, and counts in `KEYED` too for the session of the key of the
+    /// account, `keyed`.
     async fn receive(
         receiver: &mut Receiver,
         tx: TypedTx<Message, RawFd>,
         heard: &Cell<bool>,
+        keyed: bool,
     ) -> Result<()> {
+        let word = || {
+            heard.set(true);
+            HEARD.fetch_add(1, Ordering::Relaxed);
+            if keyed {
+                KEYED.fetch_add(1, Ordering::Relaxed);
+            }
+        };
         loop {
             let ping = async |bytes| {
-                heard.set(true);
-                HEARD.fetch_add(1, Ordering::Relaxed);
+                word();
                 tx.send(Message::Ping(bytes)).await
             };
             let Some(packet) =
@@ -1183,8 +1215,7 @@ impl Relay {
             else {
                 return Ok(());
             };
-            heard.set(true);
-            HEARD.fetch_add(1, Ordering::Relaxed);
+            word();
             tx.send(Message::Packet(packet)).await?;
         }
     }

@@ -72,8 +72,8 @@ use self::consts::{
     ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
     DIRECTORY_ID, DISABLE_ID, END, ENV, FETCHED,
     GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, NO_CONTENT, OK, PERIOD,
-    PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, RELEASE, RETRY, RUNNING,
-    SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
+    PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, READ_STEP, RELEASE, RETRY,
+    RUNNING, SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use self::consts::{
@@ -139,6 +139,28 @@ struct Row {
 /// successor, which holds the update owner from ending that successor
 /// while it takes the device and the pairs of this one.
 static HANDING: AtomicBool = AtomicBool::new(false);
+
+// 교시: "결함은 늘 우리 코드 탓" Each read of `bounded` past `FETCHED` ran on
+// in its task while the owner started the next read 60 s later, so the
+// reads of DataPond-ARM under TCG stood one beside another on the thread of
+// the owner (2026-12-11 09:21 to 09:53 KST: "failed to take the release
+// that follows the controller: timed out" six times, the main thread of the
+// controller at 2132 s of CPU in 43 minutes, six TLS connections to the
+// address of the relay and the releases, and every request through the
+// relay took 6 to 48 s against 0.5 s locally).
+/// Whether a read of `bounded` runs, the one past its bound included; the
+/// next read starts once it ends.
+static READING: AtomicBool = AtomicBool::new(false);
+
+/// The hold of `READING` by the read in flight, which gives it back at the
+/// end of that read or once its task drops.
+struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.store(false, Ordering::Release);
+    }
+}
 
 /// The update owner of the controller: it names its own release by the
 /// SHA-256 of the executable it runs, reads the manifest of the releases at
@@ -1694,9 +1716,21 @@ impl Update {
         decoder: ResponseDecoder,
         within: Duration,
     ) -> Result<Response> {
+        // A read starts once the read before it ended, and the wait for it
+        // counts in `within`, so no read stands beside another (`READING`).
+        let mut waited = Duration::ZERO;
+        while READING.swap(true, Ordering::AcqRel) {
+            if waited >= within {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            time::sleep(READ_STEP).await?;
+            waited += READ_STEP;
+        }
+        let reading = Reading;
         let authorities = trust.to_vec();
         let (host, path) = (String::from(host), String::from(path));
         let held = pin!(spawn_local(async move {
+            let _reading = reading;
             let request = HttpRequest {
                 method: GET,
                 host: &host,
@@ -1706,7 +1740,7 @@ impl Update {
             };
             Response::fetch_into(address, &authorities, request, decoder).await
         }));
-        let bound = pin!(time::sleep(within));
+        let bound = pin!(time::sleep(within.saturating_sub(waited)));
         match select(held, bound).await {
             Either::Left((held, _)) => held,
             Either::Right((bound, _)) => {
@@ -2141,8 +2175,10 @@ mod cases {
     use super::consts::EXECUTABLE_MODE;
     #[cfg(target_os = "linux")]
     use super::consts::FIELDS;
+    use core::sync::atomic::Ordering;
+
     use super::{
-        Row, Update,
+        READING, Row, Update,
         consts::{ARCH, HOST, KIND, PLATFORM, RELEASE, RUNNING},
     };
 
@@ -2215,6 +2251,40 @@ mod cases {
                 Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
             let read = read.await;
             let kind = *read.err().unwrap().kind();
+            assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
+            listener.close().await.unwrap();
+        });
+    }
+
+    /// A read while the read before it runs on past its bound waits for it
+    /// and answers `TimedOut` at its own bound in place of standing beside
+    /// it (DataPond-ARM 642: six reads past their bound in 32 minutes).
+    #[test]
+    fn a_read_waits_for_the_read_before_it() {
+        /// The address of the silent front of the case.
+        const SILENT: SocketAddr = SocketAddr::V4(
+            core::net::SocketAddrV4::new(core::net::Ipv4Addr::LOCALHOST, 17_343),
+        );
+
+        let builder = RuntimeBuilder::try_default().unwrap();
+        let runtime = builder.build_local().unwrap();
+        runtime.block_on(async {
+            let listener = builtins::socket::bind_tcp(SILENT).await.unwrap();
+            builtins::socket::listen(listener.as_raw_fd(), 4)
+                .await
+                .unwrap();
+            let trust = Trust::open().await.unwrap();
+            let bound = Duration::from_millis(200);
+            let decoder = wasm_direct_http::wire::ResponseDecoder::new();
+            let first =
+                Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
+            let kind = *first.await.err().unwrap().kind();
+            assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
+            assert!(READING.load(Ordering::Acquire));
+            let decoder = wasm_direct_http::wire::ResponseDecoder::new();
+            let second =
+                Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
+            let kind = *second.await.err().unwrap().kind();
             assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
             listener.close().await.unwrap();
         });

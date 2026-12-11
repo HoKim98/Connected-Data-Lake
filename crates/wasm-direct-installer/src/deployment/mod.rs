@@ -46,7 +46,8 @@ use crate::{
 
 use self::consts::{
     APPLICATION, APPS, ARCH, BODY, CLOSED, COMPLETED, COMPLETION_IDS,
-    CONTROLLER, CREATE, DEFINITION, DELETE, ENDING, EXPLORER, EXTENSION,
+    CONTROLLER, CREATE, DEFINITION, DELETE, DOWNLOADS, ENDING, EXPLORER,
+    EXTENSION,
     FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS, ICACLS, KEPT,
     KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
     MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
@@ -352,7 +353,6 @@ impl Deployment {
         };
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
-        let row = Self::row(FORMAT).await?;
         // The row of a release rolled back names an older version than the
         // one deployed (windows-arm64 at 2026-12-09T17:41:59Z: 626 over 628
         // ended in 0x80073D06 and left the machine without a controller),
@@ -361,8 +361,31 @@ impl Deployment {
         answer(unsafe {
             (options.set_force_update_from_any_version)(self.options, true)
         })?;
-        let added = match Self::download(&row, &path).await {
-            Ok(()) => self.deploy(&path, &row.sha256, user).await,
+        // 교시: "결함은 늘 우리 코드 탓" The task of DataPond-VM ended in 1 at
+        // 2026-12-11 08:31 KST with no deployment of the package: the
+        // releases rolled out 642 from 08:30:48 to 08:31:51 KST, the pod of
+        // 641 and the one of 642 answering side by side, and the row and
+        // the package each took one read of the front, so a row of one pod
+        // met a package the other pod lacked. The row and the package are
+        // read again together, up to `DOWNLOADS` times.
+        let mut tries = DOWNLOADS;
+        let read = loop {
+            let read = async {
+                let row = Self::row(FORMAT).await?;
+                Self::download(&row, &path).await?;
+                Result::Ok(row)
+            };
+            match read.await {
+                Ok(row) => break Ok(row),
+                Err(error) if tries <= 1 => break Err(error),
+                Err(error) => {
+                    warn!("failed to read the package: {error}; it reads again");
+                    tries -= 1;
+                }
+            }
+        };
+        let added = match read {
+            Ok(row) => self.deploy(&path, &row.sha256, user).await,
             Err(error) => Err(error),
         };
         let unlinked = builtins::fs::unlink(&path).await;

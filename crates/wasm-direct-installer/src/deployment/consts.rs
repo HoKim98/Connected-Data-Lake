@@ -95,6 +95,11 @@ pub(super) const FILTER: &str = "/fi";
 /// The format of the row of the package in the manifest of the releases.
 pub(super) const FORMAT: &str = "msix";
 
+/// The reads of the row and the package of an update before it answers the
+/// fault of the last one, each a new connection to the front of the
+/// releases, so a rollout whose pods answer side by side passes: 8.
+pub(super) const DOWNLOADS: u32 = 8;
+
 /// The format of the row of the installer in the manifest of the releases,
 /// which each update keeps at `KEPT_PROGRAM`.
 pub(super) const FORMAT_KEPT: &str = "exe";

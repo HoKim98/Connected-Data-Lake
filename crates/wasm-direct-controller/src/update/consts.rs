@@ -96,6 +96,10 @@ pub(super) const END: Duration = Duration::from_secs(120);
 /// `TimedOut` and its work runs on in a task of its own: 120 s.
 pub(super) const FETCHED: Duration = Duration::from_secs(120);
 
+/// The step of the wait of a read of `FETCHED` for the read before it,
+/// which still runs past its own bound: 1 s.
+pub(super) const READ_STEP: Duration = Duration::from_secs(1);
+
 /// The tries of the deployment of the package of a release whose read timed
 /// out, `RETRY` apart: 3.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
