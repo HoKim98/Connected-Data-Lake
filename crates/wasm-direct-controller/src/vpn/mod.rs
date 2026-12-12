@@ -76,6 +76,8 @@ const VIA_REPLY: u8 = 5;
 const RENDEZVOUS_BATCH: usize = 4;
 const PUNCH_ROUNDS: u8 = 4;
 const PUNCH_INTERVAL: Duration = Duration::from_secs(1);
+const ECHO_ROUTE: &str = "^/v1/vpn/echo$";
+const SERVICE_UNAVAILABLE: u16 = 503;
 
 #[cfg(windows)]
 #[path = "os/windows.rs"]
@@ -935,7 +937,7 @@ impl Vpn {
             Some(move |handle| Self::pairs(handle, queue))
         });
         let queue = self.queue.tx.detach();
-        http.register("^/v1/vpn/echo$", move || {
+        http.register(ECHO_ROUTE, move || {
             Some(move |handle| Self::echo(handle, queue))
         });
         let queue = self.queue.tx.detach();
@@ -946,6 +948,15 @@ impl Vpn {
 
     /// Exposes startup diagnostics on local HTTP when the VPN owner is absent.
     pub fn register_down(http: &mut Http, stage: &'static str) {
+        http.register(ECHO_ROUTE, || {
+            Some(|handle: HttpHandle| async move {
+                if *handle.method() != HttpMethod::POST {
+                    return Http::fault(handle, ErrorKind::Unsupported.into())
+                        .await;
+                }
+                Http::start(handle, SERVICE_UNAVAILABLE).await?.send().await
+            })
+        });
         http.register(STATE, move || {
             Some(move |handle: HttpHandle| async move {
                 if *handle.method() == HttpMethod::POST {
@@ -2967,6 +2978,13 @@ impl Vpn {
         };
         let body = match body.await {
             Ok(body) => body,
+            // The direct path can disappear between state sampling and echo.
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                return Http::start(handle, SERVICE_UNAVAILABLE)
+                    .await?
+                    .send()
+                    .await;
+            }
             Err(error) => return Http::fault(handle, error).await,
         };
         let mut response = Http::ok(handle).await?;
