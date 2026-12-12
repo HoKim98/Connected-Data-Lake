@@ -273,8 +273,10 @@ render() {
     FNR>1 {
         a=$11; b=$12
         via=($10=="via")
-        color[a,b]=(view=="via" ? (via ? "#1967d2" : "#9aa0a6") :
-            ($26!="yes" || $9=="NA" ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025"))
+        if (view=="via")
+            color[a,b]=(via ? "#1967d2" : "#9aa0a6")
+        else
+            color[a,b]=($26!="yes" || $8+0==0 ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025")
         if (via) via_pairs[(a<b ? a SUBSEP b : b SUBSEP a)]=1
         measured+=($26=="yes" && $8==3)
         if ($26=="yes" && $8==3 && $9+0>0) replies[(a<b ? a SUBSEP b : b SUBSEP a)]=1
@@ -352,19 +354,8 @@ update_diary_log() {
         cat "$work/diary-old"
     } >"$work/diary-new" || return 1
     awk -v day="${stamp% *}" '
-        $0 ~ "^- " day " .*vpn-auto:" {n++}
-        {line[NR]=$0}
-        END {
-            drop=n>20 ? n-20 : 0
-            seen=0
-            for (i=1;i<=NR;i++) {
-                if (line[i] ~ "^- " day " .*vpn-auto:") {
-                    seen++
-                    if (seen<=drop) continue
-                }
-                print line[i]
-            }
-        }
+        $0 ~ "^- " day " .*vpn-auto:" && ++seen>20 {next}
+        {print}
     ' "$work/diary-new" >"$work/diary-capped" || return 1
     put "$diary_log" "$work/diary-capped" || return 1
     get "api/v2/$diary_log" "$work/diary-readback" || return 1
