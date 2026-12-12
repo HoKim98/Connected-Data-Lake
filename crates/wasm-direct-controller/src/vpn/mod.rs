@@ -518,6 +518,8 @@ enum Event {
     /// The address the gateway in front of the relay saw this machine at,
     /// beside the addresses of the other machines of the account.
     Public(Result<(Option<Ipv4Addr>, BTreeMap<Ipv4Addr, String>)>),
+    /// The account's relay registrations are due for another lookup.
+    Discover(Result<()>),
     /// The pair agreed with the peer at an address through the relay.
     Pair(Ipv4Addr, Result<Box<Pair>>),
     /// The peer may be asked again after giving its inbound request a turn.
@@ -1322,6 +1324,7 @@ impl Vpn {
         let mut received = pin!(Self::receive(&self.endpoint, Vec::new()));
         let mut ordered = pin!(self.queue.rx.next());
         let mut found = pin!(Fuse::terminated());
+        let mut discover = pin!(Fuse::terminated());
         let mut asked = FuturesUnordered::new();
         let mut retrying = BTreeSet::new();
         let mut retries = FuturesUnordered::new();
@@ -1391,7 +1394,10 @@ impl Vpn {
                 let sources = select(read.as_mut(), received.as_mut());
                 let exchanged = pin!(Self::next_exchange(&mut asked));
                 let retry = pin!(Self::next_exchange(&mut retries));
-                let asks = select(found.as_mut(), exchanged);
+                let asks = select(
+                    select(found.as_mut(), discover.as_mut()),
+                    exchanged,
+                );
                 let timed = select(asks, select(keepalive.as_mut(), retry));
                 let echo = pin!(Self::next_exchange(&mut echo_ticks));
                 match select(
@@ -1432,9 +1438,19 @@ impl Vpn {
                             _,
                         )) => Event::Datagram(at),
                         Either::Right((
-                            Either::Left((Either::Left((at, _)), _)),
+                            Either::Left((
+                                Either::Left((Either::Left((at, _)), _)),
+                                _,
+                            )),
                             _,
                         )) => Event::Public(at),
+                        Either::Right((
+                            Either::Left((
+                                Either::Left((Either::Right((at, _)), _)),
+                                _,
+                            )),
+                            _,
+                        )) => Event::Discover(at),
                         Either::Right((
                             Either::Left((
                                 Either::Right(((destination, at), _)),
@@ -1544,6 +1560,7 @@ impl Vpn {
                             }
                             let ask =
                                 Self::public(trust, user.clone(), self.address);
+                            discover.set(Fuse::terminated());
                             found.set(ask.fuse());
                             account = Some(user);
                         }
@@ -1798,6 +1815,9 @@ impl Vpn {
                     ordered.set(self.queue.rx.next());
                 }
                 Event::Public(found) => {
+                    // Refresh account membership even with UDP keepalives
+                    // disabled. A controller can register after this one.
+                    discover.set(Self::keepalive(KEEPALIVE).fuse());
                     if let Ok((address, machines)) = found {
                         public = address.or(public);
                         known.extend(machines.keys().copied());
@@ -1811,6 +1831,15 @@ impl Vpn {
                         discovered.append(&mut others);
                         others = discovered;
                         keys = machines;
+                    }
+                }
+                Event::Discover(at) => {
+                    at?;
+                    if let Some(user) = &account {
+                        found.set(
+                            Self::public(trust, user.clone(), self.address)
+                                .fuse(),
+                        );
                     }
                 }
                 Event::Pair(destination, agreed) => {
@@ -1830,6 +1859,7 @@ impl Vpn {
                         if let Some(user) = &account
                             && found.is_terminated()
                         {
+                            discover.set(Fuse::terminated());
                             found.set(
                                 Self::public(trust, user.clone(), self.address)
                                     .fuse(),
@@ -1985,16 +2015,6 @@ impl Vpn {
                             || pair.punches_left > 0
                             || pair.sent < STALE
                     });
-                    // Discover newly registered controllers even while
-                    // existing pairs and pending rendezvous are healthy.
-                    if let Some(user) = &account
-                        && found.is_terminated()
-                    {
-                        found.set(
-                            Self::public(&trust, user.clone(), self.address)
-                                .fuse(),
-                        );
-                    }
                     for pair in peers.values_mut() {
                         self.signal(pair, PUNCH, None, &mut sealed);
                     }
