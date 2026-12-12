@@ -166,10 +166,12 @@ pub struct VpnOptions {
     /// hops.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub via: BTreeMap<Ipv4Addr, Ipv4Addr>,
-    /// The STUN server whose binding response gives this machine the public
-    /// reflexive address of its own UDP endpoint, which it advertises so a
-    /// peer behind a different translation punches the mapping the endpoint
-    /// itself opened, in place of the private address the relay gateway saw.
+    /// The STUN server that reports the VPN socket's server-reflexive IPv4
+    /// address and port in a Binding success response. The controller
+    /// advertises the mapping as a candidate during rendezvous. After a
+    /// direct datagram authenticates, the controller can adopt its observed
+    /// source as the peer endpoint, following the peer-reflexive principle
+    /// in [ICE, RFC 8445 §7.3.1.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stun: Option<SocketAddrV4>,
 }

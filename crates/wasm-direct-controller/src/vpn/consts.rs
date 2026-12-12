@@ -157,10 +157,11 @@ pub(super) const PEERS: u16 = 17_832;
 pub(super) const PORT: u16 = 51_820;
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
-// 을 뚫어 사용하라고 했다." The reflexive address of the endpoint comes from a
-// STUN Binding over the endpoint itself (RFC 8489 clause 5), copied minimally
-// from contrib/wasm-direct-vpn/src/stun.rs, so a peer behind another
-// translation punches the mapping this endpoint opened.
+// 을 뚫어 사용하라고 했다." The STUN Binding uses the VPN UDP socket itself.
+// Its XOR-MAPPED-ADDRESS is advertised first as a server-reflexive candidate
+// for the peer to punch (RFC 8489 §14.2 and ICE, RFC 8445 §5.1.1.2).
+// https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2
+// https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2
 /// The bytes of a STUN message header (RFC 8489 clause 5).
 pub(super) const STUN_HEADER_BYTES: usize = 20;
 /// The method and class bytes of a STUN Binding request.
@@ -198,6 +199,9 @@ pub(super) const PROTOCOL: &str = "ChaCha20-Poly1305";
 
 /// The kind of the control packet each side of a pair sends to each
 /// endpoint of the other, naming the endpoint it goes to.
+/// Both sides send overlapping rounds during rendezvous so their NAT
+/// mappings can admit the other's datagrams. See [Ford, Srisuresh, and
+/// Kegel, USENIX ATC 2005, §3.4](https://bford.info/pub/net/p2pnat/).
 pub(super) const PUNCH: u8 = 0;
 
 /// The protocol in an IPv4 header (RFC 791 clause 3.1).
