@@ -74,6 +74,8 @@ const FORWARDED_PACKET: u8 = 3;
 const VIA_PROBE: u8 = 4;
 const VIA_REPLY: u8 = 5;
 const RENDEZVOUS_BATCH: usize = 4;
+const PUNCH_ROUNDS: u8 = 4;
+const PUNCH_INTERVAL: Duration = Duration::from_secs(1);
 
 #[cfg(windows)]
 #[path = "os/windows.rs"]
@@ -132,6 +134,7 @@ struct Pair {
     highest: u64,
     key: LessSafeKey,
     preshared: bool,
+    punches_left: u8,
     /// The agreed bytes of `key`, which a handover hands the successor.
     #[cfg(windows)]
     secret: [u8; KEY],
@@ -338,6 +341,7 @@ impl Pair {
             highest: u64::MIN,
             key: LessSafeKey::new(key),
             preshared,
+            punches_left: 0,
             #[cfg(windows)]
             secret,
             sent: u64::MIN,
@@ -517,6 +521,7 @@ enum Event {
     /// The peer may be asked again after giving its inbound request a turn.
     Retry(Ipv4Addr),
     Echo(Ipv4Addr),
+    Punch(Result<()>),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
     Stun(Result<()>),
@@ -1311,6 +1316,7 @@ impl Vpn {
         let mut retries = FuturesUnordered::new();
         let mut echoes: BTreeMap<Ipv4Addr, PendingEcho> = BTreeMap::new();
         let mut echo_ticks = FuturesUnordered::new();
+        let mut punch_tick = pin!(Fuse::terminated());
         let mut notifying = pin!(Fuse::terminated());
         let mut notify_pending = false;
         if let Some(user) = &account {
@@ -1334,6 +1340,11 @@ impl Vpn {
             }
         }
         loop {
+            if punch_tick.is_terminated()
+                && peers.values().any(|pair| pair.punches_left > 0)
+            {
+                punch_tick.set(time::sleep(PUNCH_INTERVAL).fuse());
+            }
             if notify_pending
                 && notifying.is_terminated()
                 && let Some(changed) = changed
@@ -1375,7 +1386,7 @@ impl Vpn {
                 match select(
                     select(
                         select(notifying.as_mut(), stun_tick.as_mut()),
-                        echo,
+                        select(echo, punch_tick.as_mut()),
                     ),
                     select(select(ordered.as_mut(), sources), timed),
                 )
@@ -1389,9 +1400,14 @@ impl Vpn {
                         Either::Left((Either::Right((result, _)), _)),
                         _,
                     )) => Event::Stun(result),
-                    Either::Left((Either::Right((peer, _)), _)) => {
-                        Event::Echo(peer)
-                    }
+                    Either::Left((
+                        Either::Right((Either::Left((peer, _)), _)),
+                        _,
+                    )) => Event::Echo(peer),
+                    Either::Left((
+                        Either::Right((Either::Right((result, _)), _)),
+                        _,
+                    )) => Event::Punch(result),
                     Either::Right((event, _)) => match event {
                         Either::Left((Either::Left((at, _)), _)) => {
                             Event::Message(at)
@@ -1811,7 +1827,7 @@ impl Vpn {
                     }
                     if let Ok(mut pair) = agreed {
                         known.insert(destination);
-                        self.signal(&mut pair, PUNCH, None, &mut sealed);
+                        self.start_punching(&mut pair, &mut sealed);
                         peers.insert(destination, *pair);
                         if let Some((mut datagram, from)) = held {
                             self.take(
@@ -1841,6 +1857,15 @@ impl Vpn {
                         ::wasm_direct_core::tracing::debug!(
                             "failed to hand the change of the pairs: {error}"
                         );
+                    }
+                }
+                Event::Punch(result) => {
+                    result?;
+                    for pair in
+                        peers.values_mut().filter(|pair| pair.punches_left > 0)
+                    {
+                        self.signal(pair, PUNCH, None, &mut sealed);
+                        pair.punches_left -= 1;
                     }
                 }
                 Event::Echo(peer) => {
@@ -1946,6 +1971,7 @@ impl Vpn {
                         now.is_none()
                             || pair.live_endpoint(now).is_some()
                             || options.via.contains_key(address)
+                            || pair.punches_left > 0
                             || pair.sent < STALE
                     });
                     // Discover newly registered controllers even while
@@ -2211,6 +2237,7 @@ impl Vpn {
         if let (Some(pair), SocketAddr::V4(from)) =
             (peers.get_mut(&sender), from)
         {
+            pair.punches_left = 0;
             if pair.endpoints.contains(&from)
                 && Self::on_link(subnets, *from.ip())
             {
@@ -2476,6 +2503,13 @@ impl Vpn {
         }
     }
 
+    fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {
+        // The responder's first punch can arrive before the initiator has
+        // finished the relay exchange and opened its UDP mapping.
+        self.signal(pair, PUNCH, None, sealed);
+        pair.punches_left = PUNCH_ROUNDS - 1;
+    }
+
     /// Takes the control packet `packet` of the peer of `pair`: a punch,
     /// which names the endpoint of this machine it reached, is answered to
     /// each endpoint of the peer naming that endpoint. The authenticated
@@ -2573,7 +2607,7 @@ impl Vpn {
             peer.endpoints,
             preshared.as_ref(),
         )?;
-        self.signal(&mut pair, PUNCH, None, sealed);
+        self.start_punching(&mut pair, sealed);
         peers.insert(peer.address, pair);
         Ok(Peer {
             address: self.address,
