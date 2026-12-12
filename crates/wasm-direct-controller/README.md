@@ -86,6 +86,10 @@ The account relay exchanges endpoint candidates between peers. Each peer
 refreshes its server-reflexive address from the STUN Binding response received
 on its VPN UDP socket. This uses the `XOR-MAPPED-ADDRESS` defined in [RFC 8489,
 §14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
+STUN retries continue after an unavailable server even with peer keepalives
+disabled. The controller gathers server-reflexive candidates using
+[RFC 8445, §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2)
+and restarts unfinished direct checks when it observes a new candidate.
 
 Both peers send direct UDP punches to the advertised candidates. They retry
 within a bounded window to overlap the NAT mappings while the rendezvous
@@ -104,6 +108,9 @@ On Linux, reproduce the exchange with two controller VPN owners behind
 separate iptables NATs and a local HTTP and STUN relay fixture. Build the
 controller library tests with the `vpn` feature, then use the executable
 printed by Cargo.
+
+Set `CONTROLLER_NAT_RELAY_DELAY` and `CONTROLLER_NAT_PROBE_SECONDS` to delay
+startup of the local relay and STUN server and extend the direct-path check.
 
 ```sh
 cargo test -p wasm-direct-controller --features vpn --lib --no-run

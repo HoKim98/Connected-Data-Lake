@@ -1514,6 +1514,26 @@ impl Vpn {
                     }) {
                         if let Ok(endpoint) = Self::decode_reflexive(&datagram)
                         {
+                            // Retry unfinished checks when a server-reflexive
+                            // candidate becomes available (RFC 8445 §5.1.1.2).
+                            if reflexive != Some(endpoint)
+                                && let Some(now) = Self::now().await
+                            {
+                                peers.retain(|address, pair| {
+                                    if pair.live_endpoint(Some(now)).is_some()
+                                        || options.via.contains_key(address)
+                                        || !keys.contains_key(address)
+                                    {
+                                        return true;
+                                    }
+                                    if !others.contains(address) {
+                                        others.push(*address);
+                                    }
+                                    false
+                                });
+                                notify_pending |=
+                                    peers.len() != before && changed.is_some();
+                            }
                             reflexive = Some(endpoint);
                             binding = None;
                             stun_ready = true;
@@ -1985,6 +2005,7 @@ impl Vpn {
                                     "STUN request failed: {error}"
                                 );
                                 stun_ready = true;
+                                stun_tick.set(time::sleep(STUN_WAIT).fuse());
                                 continue;
                             }
                         }
@@ -1994,6 +2015,8 @@ impl Vpn {
                     if request.attempts == ATTEMPTS {
                         binding = None;
                         stun_ready = true;
+                        // STUN can recover even when peer keepalives are off.
+                        stun_tick.set(time::sleep(STUN_WAIT).fuse());
                         ::wasm_direct_core::tracing::debug!(
                             "STUN binding timed out"
                         );

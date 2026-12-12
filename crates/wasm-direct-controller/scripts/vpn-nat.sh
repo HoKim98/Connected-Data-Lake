@@ -3,6 +3,8 @@
 # Arguments: controller lib test executable, writable evidence directory,
 # four IPv4 /24 network prefixes in dotted three-octet form (two LANs,
 # two transit links), and the two translated UDP ports.
+# Set CONTROLLER_NAT_RELAY_DELAY and CONTROLLER_NAT_PROBE_SECONDS to exercise
+# a relay and STUN server that start after the controllers.
 set -euo pipefail
 
 if [[ ${1:-} != --isolated ]]; then
@@ -103,8 +105,14 @@ jq -n --arg listen "$relay" --arg stun "$stun" \
 
 export CONTROLLER_NAT_RELAY="$relay"
 case_name=vpn::nat_case::controller_nat
-CONTROLLER_NAT_CONFIG="$evidence/relay.json" "$test_bin" --exact "$case_name" --ignored --nocapture >relay.log 2>&1 &
-relay_pid=$!
+relay_delay=${CONTROLLER_NAT_RELAY_DELAY:-0}
+probe_seconds=${CONTROLLER_NAT_PROBE_SECONDS:-12}
+[[ $relay_delay =~ ^(0|[1-9][0-9]*)$ && $probe_seconds =~ ^[1-9][0-9]*$ ]]
+start_relay() {
+    CONTROLLER_NAT_CONFIG="$evidence/relay.json" "$test_bin" --exact "$case_name" --ignored --nocapture >relay.log 2>&1 &
+    relay_pid=$!
+}
+if (( relay_delay == 0 )); then start_relay; fi
 for side in a b; do
     (
         cd "$side"
@@ -124,10 +132,21 @@ done
 a=$(jq -er .address a/before.json)
 b=$(jq -er .address b/before.json)
 [[ $a != "$b" ]]
+if (( relay_delay > 0 )); then
+    if in_ns node-a ping -n -c 1 -w 1 "$b" >a/without-relay.log; then exit 1; fi
+    grep -F '1 packets transmitted, 0 received' a/without-relay.log
+    sleep "$relay_delay"
+    start_relay
+    for attempt in {1..12}; do
+        if curl --noproxy '*' -fsS --max-time 1 "http://$relay/remote" >relay-ready.json 2>/dev/null; then break; fi
+        sleep 1
+    done
+    jq -e 'type=="array" and length==2' relay-ready.json
+fi
 # Trigger both owners together, then check that each chose the translated port.
-in_ns node-a ping -n -c 18 -i 0.5 -w 12 "$b" >a/warmup.log &
+in_ns node-a ping -n -c 18 -i 0.5 -w "$probe_seconds" "$b" >a/warmup.log &
 warm_a=$!
-in_ns node-b ping -n -c 18 -i 0.5 -w 12 "$a" >b/warmup.log &
+in_ns node-b ping -n -c 18 -i 0.5 -w "$probe_seconds" "$a" >b/warmup.log &
 warm_b=$!
 warm_ok=0
 wait "$warm_a" || warm_ok=1
