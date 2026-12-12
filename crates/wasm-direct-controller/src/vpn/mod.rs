@@ -517,6 +517,8 @@ enum Event {
     Retry(Ipv4Addr),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
+    /// The workspace received a change to the pair count.
+    Changed(Result<()>),
 }
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
@@ -1275,6 +1277,8 @@ impl Vpn {
         let mut asked = FuturesUnordered::new();
         let mut retrying = BTreeSet::new();
         let mut retries = FuturesUnordered::new();
+        let mut notifying = pin!(Fuse::terminated());
+        let mut notify_pending = false;
         if let Some(user) = &account {
             let user = user.clone();
             found.set(Self::public(trust, user, self.address).fuse());
@@ -1296,6 +1300,13 @@ impl Vpn {
             }
         }
         loop {
+            if notify_pending
+                && notifying.is_terminated()
+                && let Some(changed) = changed
+            {
+                notify_pending = false;
+                notifying.set(changed().fuse());
+            }
             others.retain(|peer| {
                 !peers.contains_key(peer)
                     && !asking.contains_key(peer)
@@ -1326,37 +1337,45 @@ impl Vpn {
                 let retry = pin!(Self::next_exchange(&mut retries));
                 let asks = select(found.as_mut(), exchanged);
                 let timed = select(asks, select(keepalive.as_mut(), retry));
-                match select(select(ordered.as_mut(), sources), timed).await {
-                    Either::Left((Either::Left((at, _)), _)) => {
-                        Event::Message(at)
-                    }
-                    Either::Left((
-                        Either::Right((Either::Left((at, _)), _)),
-                        _,
-                    )) => Event::Packet(at),
-                    Either::Left((
-                        Either::Right((Either::Right((at, _)), _)),
-                        _,
-                    )) => Event::Datagram(at),
-                    Either::Right((
-                        Either::Left((Either::Left((at, _)), _)),
-                        _,
-                    )) => Event::Public(at),
-                    Either::Right((
+                match select(
+                    notifying.as_mut(),
+                    select(select(ordered.as_mut(), sources), timed),
+                )
+                .await
+                {
+                    Either::Left((result, _)) => Event::Changed(result),
+                    Either::Right((event, _)) => match event {
+                        Either::Left((Either::Left((at, _)), _)) => {
+                            Event::Message(at)
+                        }
                         Either::Left((
-                            Either::Right(((destination, at), _)),
+                            Either::Right((Either::Left((at, _)), _)),
                             _,
-                        )),
-                        _,
-                    )) => Event::Pair(destination, at),
-                    Either::Right((
-                        Either::Right((Either::Left((at, _)), _)),
-                        _,
-                    )) => Event::Keepalive(at),
-                    Either::Right((
-                        Either::Right((Either::Right((at, _)), _)),
-                        _,
-                    )) => Event::Retry(at),
+                        )) => Event::Packet(at),
+                        Either::Left((
+                            Either::Right((Either::Right((at, _)), _)),
+                            _,
+                        )) => Event::Datagram(at),
+                        Either::Right((
+                            Either::Left((Either::Left((at, _)), _)),
+                            _,
+                        )) => Event::Public(at),
+                        Either::Right((
+                            Either::Left((
+                                Either::Right(((destination, at), _)),
+                                _,
+                            )),
+                            _,
+                        )) => Event::Pair(destination, at),
+                        Either::Right((
+                            Either::Right((Either::Left((at, _)), _)),
+                            _,
+                        )) => Event::Keepalive(at),
+                        Either::Right((
+                            Either::Right((Either::Right((at, _)), _)),
+                            _,
+                        )) => Event::Retry(at),
+                    },
                 }
             };
             let before = peers.len();
@@ -1688,6 +1707,13 @@ impl Vpn {
                         others.insert(0, destination);
                     }
                 }
+                Event::Changed(result) => {
+                    if let Err(error) = result {
+                        ::wasm_direct_core::tracing::debug!(
+                            "failed to hand the change of the pairs: {error}"
+                        );
+                    }
+                }
                 // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
                 // 연결되어있어야 한다."
                 // Each pair punches its peer again, which holds the mapping
@@ -1703,13 +1729,13 @@ impl Vpn {
                         }
                     }
                     self.probe_via(&mut peers, &options, &mut sealed).await;
-                    // A pair whose peer never answered a punch carries no
-                    // traffic; it leaves, and the keys of the account are
-                    // read again so the peer gets its record requested anew.
+                    // Refresh the rendezvous for a peer that never answered
+                    // or whose authenticated endpoint has gone stale. Its NAT
+                    // may have changed the address advertised by the old pair.
                     let now = Self::now().await;
                     peers.retain(|address, pair| {
-                        pair.endpoint.is_some()
-                            || pair.lan_endpoint(now).is_some()
+                        now.is_none()
+                            || pair.live_endpoint(now).is_some()
                             || options.via.contains_key(address)
                             || pair.sent < STALE
                     });
@@ -1734,14 +1760,9 @@ impl Vpn {
             // 끊기지 않게 하는 것을 포함한다."
             if peers.len() != before {
                 self.probe_via(&mut peers, &options, &mut sealed).await;
-            }
-            if peers.len() != before
-                && let Some(changed) = changed
-                && let Err(error) = changed().await
-            {
-                let line =
-                    format!("failed to hand the change of the pairs: {error}");
-                let _ = self.log.send(line).await;
+                // The workspace queue can back up while it refreshes. Keep
+                // the VPN owner answering requests during that notification.
+                notify_pending = changed.is_some();
             }
         }
     }
@@ -2230,8 +2251,8 @@ impl Vpn {
 
     /// Takes the control packet `packet` of the peer of `pair`: a punch,
     /// which names the endpoint of this machine it reached, is answered to
-    /// each endpoint of the peer naming that endpoint; the first answer
-    /// names the endpoint of the peer that the packets of the pair go to.
+    /// each endpoint of the peer naming that endpoint. The authenticated
+    /// datagram's source is recorded by `take` as the peer's endpoint.
     fn control(&self, pair: &mut Pair, packet: &[u8], sealed: &mut Vec<u8>) {
         let Ok([kind, first, second, third, fourth, high, low]) =
             <[u8; CONTROL]>::try_from(packet)
@@ -2240,12 +2261,8 @@ impl Vpn {
         };
         let address = Ipv4Addr::new(first, second, third, fourth);
         let at = SocketAddrV4::new(address, u16::from_be_bytes([high, low]));
-        match kind {
-            PUNCH => self.signal(pair, REACHED, Some(at), sealed),
-            REACHED => {
-                pair.endpoint.get_or_insert(at);
-            }
-            _ => {}
+        if kind == PUNCH {
+            self.signal(pair, REACHED, Some(at), sealed);
         }
     }
 
@@ -2394,7 +2411,6 @@ impl Vpn {
         let exchange = async {
             let mut datagram = Vec::with_capacity(STUN_RESPONSE_BYTES as usize);
             loop {
-                self.transmit(server, &request);
                 datagram.clear();
                 match socket::recv_from(fd, &mut datagram, STUN_RESPONSE_BYTES)
                     .await
@@ -2420,11 +2436,25 @@ impl Vpn {
                 }
             }
         };
-        match select(pin!(exchange), pin!(time::sleep(STUN_WAIT))).await {
-            Either::Left((reflexive, _)) => reflexive,
-            Either::Right((elapsed, _)) => {
-                elapsed?;
-                Err(ErrorKind::TimedOut.into())
+        let mut exchange = pin!(exchange);
+        let mut deadline = pin!(time::sleep(STUN_WAIT));
+        let mut interval = STUN_WAIT / 4;
+        self.transmit(server, &request);
+        loop {
+            let retry = pin!(time::sleep(interval));
+            match select(exchange.as_mut(), select(deadline.as_mut(), retry))
+                .await
+            {
+                Either::Left((reflexive, _)) => return reflexive,
+                Either::Right((Either::Left((elapsed, _)), _)) => {
+                    elapsed?;
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                Either::Right((Either::Right((elapsed, _)), _)) => {
+                    elapsed?;
+                    self.transmit(server, &request);
+                    interval *= 2;
+                }
             }
         }
     }
@@ -2461,7 +2491,8 @@ impl Vpn {
                 }));
                 return Ok(SocketAddrV4::new(ip, port));
             }
-            at += (size + STUN_ATTRIBUTE_BYTES - 1) & !(STUN_ATTRIBUTE_BYTES - 1);
+            at +=
+                (size + STUN_ATTRIBUTE_BYTES - 1) & !(STUN_ATTRIBUTE_BYTES - 1);
         }
         Err(ErrorKind::InvalidData.into())
     }
