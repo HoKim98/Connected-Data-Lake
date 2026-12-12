@@ -225,6 +225,15 @@ path_observation() {
     ' "$work/state-$1"
 }
 
+stable_direct() {
+    jq -es --arg ip "$2" '
+        map([.peers[]? | select(.address==$ip and .connected==true and
+            .path=="vpn_direct" and .via==null) | .endpoint |
+            select(type=="string" and length>0)][0]) |
+        length==2 and .[0]!=null and .[0]==.[1]
+    ' "$work/before-state-$1" "$work/state-$1" >/dev/null
+}
+
 measure_source() {
     a=$1
     IFS="$tab" read -r id_a name_a os_a ip_a transport membership last_seen stopped <<DATA
@@ -274,9 +283,9 @@ render() {
     FNR==NR {name[++n]=$2; id[n]=$1; duplicate[$2]++; next}
     FNR>1 {
         a=$11; b=$12
-        color[a,b]=($9=="NA" ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025")
+        color[a,b]=($26!="yes" || $9=="NA" ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025")
         measured+=($8==3)
-        if ($8==3 && $9+0>0) replies[(a<b ? a SUBSEP b : b SUBSEP a)]=1
+        if ($26=="yes" && $8==3 && $9+0>0) replies[(a<b ? a SUBSEP b : b SUBSEP a)]=1
     }
     END {
         print "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"760\" height=\"575\" viewBox=\"0 0 760 575\" font-family=\"sans-serif\" font-size=\"11\">"
@@ -362,6 +371,9 @@ update_diary_log() {
 cycle() {
     stage=inventory
     discover || return 1
+    for state in "$work"/state-*; do
+        cp "$state" "$work/before-${state##*/}" || return 1
+    done
     stage=icmp
     for a in $(seq "$count"); do
         measure_source "$a" &
@@ -371,7 +383,7 @@ cycle() {
     read_state after
     rm -f "$work/auth"
     stamp=$(now)
-    printf 'time_kst\tsource\ttarget\tsource_id\ttarget_id\tsource_vpn_ip\ttarget_vpn_ip\ticmp_sent\ticmp_replies\tpeer_path\tsource_index\ttarget_index\tcommand\tmeasurement_error\tsource_platform\tsource_transport\tsource_inventory\tsource_last_seen_ms\tsource_stopped\tsource_relay_vpn_state_http\tsource_last_seen_kst\tsource_relay_error\ttarget_peer_path\tsource_path_evidence\ttarget_path_evidence\n' >"$work/matrix"
+    printf 'time_kst\tsource\ttarget\tsource_id\ttarget_id\tsource_vpn_ip\ttarget_vpn_ip\ticmp_sent\ticmp_replies\tpeer_path\tsource_index\ttarget_index\tcommand\tmeasurement_error\tsource_platform\tsource_transport\tsource_inventory\tsource_last_seen_ms\tsource_stopped\tsource_relay_vpn_state_http\tsource_last_seen_kst\tsource_relay_error\ttarget_peer_path\tsource_path_evidence\ttarget_path_evidence\tstable_vpn_direct\n' >"$work/matrix"
     for ping in "$work"/ping-*; do
         suffix=${ping##*/ping-}
         a=${suffix%-*}
@@ -397,10 +409,15 @@ DATA
         fi
         relay_error=$(awk 'NF {gsub(/[[:cntrl:]]/, " "); print substr($0, 1, 250); exit}' "$work/state-error-$id_a")
         status=$(cat "$work/state-status-$id_a")
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        stable=no
+        if [ "$path_a" = vpn_direct ] && [ "$path_b" = vpn_direct ] &&
+            stable_direct "$id_a" "$ip_b" && stable_direct "$id_b" "$ip_a"; then
+            stable=yes
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$stamp" "$name_a" "$name_b" "$id_a" "$id_b" "$ip_a" "$ip_b" "$sent" "$replies" "$path_a" "$a" "$b" \
             "$(ping_command "$os_a" "$ip_b")" "$error" "$os_a" "$transport" "$roster_a" "$last_seen" "$stopped" "$status" "$seen" "${relay_error:--}" \
-            "$path_b" "$evidence_a" "$evidence_b" >>"$work/matrix"
+            "$path_b" "$evidence_a" "$evidence_b" "$stable" >>"$work/matrix"
     done
     directions=$((count * (count - 1)))
     pairs=$((directions / 2))
@@ -410,18 +427,15 @@ DATA
             a=$11; b=$12
             key=(a<b ? a SUBSEP b : b SUBSEP a)
             measured+=($8==3)
-            if ($8==3 && $9+0>0) reply[key]=1
-            if (a<b && $10!="NA" && $23!="NA")
-                kind[($10==$23 ? $10 : "mixed")]++
+            if ($26=="yes") {
+                direct[key]=1
+                if ($8==3 && $9+0>0) reply[key]=1
+            }
         }
         END {
-            # Publish the pairs measured this cycle even when a source is
-            # unreachable, so one down node does not drop the whole direct
-            # matrix; the count of measured directions tells the shortfall.
-            routes=kind["l3_direct"]+kind["vpn_direct"]+kind["via"]+kind["mixed"]
-            print length(reply),routes,measured,kind["l3_direct"]+0,kind["vpn_direct"]+0,kind["via"]+0,kind["mixed"]+0
+            print length(reply),length(direct),measured
         }' "$work/matrix") || return 1
-    read -r response route measured l3 vpn via mixed <<DATA
+    read -r response route measured <<DATA
 $counts
 DATA
     if [ "$mode" = --measure ]; then
@@ -440,8 +454,8 @@ DATA
     update_visuals "$stamp" "$response" || return 1
     stage=diary-log-publish
     update_diary_log "$stamp" "$measured" "$response" "$route" || return 1
-    printf '응답 %s/%s, 경로 확인 %s/%s (L3 %s, VPN %s, 중계 %s, 혼합 %s), ICMP 측정 %s/%s\n' \
-        "$response" "$pairs" "$route" "$pairs" "$l3" "$vpn" "$via" "$mixed" "$measured" "$directions"
+    printf '홀펀칭 응답 %s/%s, 직접 경로 확인 %s/%s, ICMP 측정 %s/%s\n' \
+        "$response" "$pairs" "$route" "$pairs" "$measured" "$directions"
 }
 
 update_lane() {

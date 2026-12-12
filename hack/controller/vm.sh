@@ -16,6 +16,9 @@ CDL_PORT=22260
 CDL_OS=ubuntu
 CDL_DISPLAY=1
 CDL_HTTP_PORT=0
+CDL_VPN_BIND=${CDL_VM_VPN_BIND:-}
+CDL_VPN_HOST_PORT=${CDL_VM_VPN_HOST_PORT:-}
+CDL_VPN_GUEST_PORT=${CDL_VM_VPN_GUEST_PORT:-}
 CDL_ARCH=$(uname -m)
 CDL_LAN="socket,id=lan,mcast=239.192.77.1:47700,localaddr=127.0.0.1"
 while [ "$#" -gt 0 ]; do
@@ -26,11 +29,28 @@ while [ "$#" -gt 0 ]; do
         --os) CDL_OS=$2 ;;
         --display) CDL_DISPLAY=$2 ;;
         --http-port) CDL_HTTP_PORT=$2 ;;
+        --vpn-bind) CDL_VPN_BIND=$2 ;;
+        --vpn-host-port) CDL_VPN_HOST_PORT=$2 ;;
+        --vpn-guest-port) CDL_VPN_GUEST_PORT=$2 ;;
         --arch) CDL_ARCH=$2 ;;
         *) fail "Unknown argument: $1" ;;
     esac
     shift 2
 done
+if [ -z "$CDL_VPN_BIND$CDL_VPN_HOST_PORT$CDL_VPN_GUEST_PORT" ] &&
+    [ -n "$CDL_ROOT" ] && [ -f "$CDL_ROOT/vpn-forward.tsv" ]; then
+    read -r CDL_VPN_BIND CDL_VPN_HOST_PORT CDL_VPN_GUEST_PORT < "$CDL_ROOT/vpn-forward.tsv" ||
+        fail 'Read the VPN bind address, host port, and guest port from vpn-forward.tsv.'
+fi
+CDL_VPN_FORWARD=
+if [ -n "$CDL_VPN_BIND$CDL_VPN_HOST_PORT$CDL_VPN_GUEST_PORT" ]; then
+    case "$CDL_VPN_BIND" in ''|*[!0-9.]*) fail 'Supply the host IPv4 address for the VPN UDP forward.' ;; esac
+    for port in "$CDL_VPN_HOST_PORT" "$CDL_VPN_GUEST_PORT"; do
+        case "$port" in ''|*[!0-9]*) fail 'Invalid VPN UDP port.' ;; esac
+        [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail 'Invalid VPN UDP port.'
+    done
+    CDL_VPN_FORWARD=",hostfwd=udp:$CDL_VPN_BIND:$CDL_VPN_HOST_PORT-:$CDL_VPN_GUEST_PORT"
+fi
 [ "$CDL_OS" = ubuntu ] || {
     [ -d "$CDL_ROOT" ] || fail 'Supply the native guest image directory.'
     CDL_ROOT=$(CDPATH= cd -- "$CDL_ROOT" && pwd -P)
@@ -56,7 +76,7 @@ done
         -device ich9-ahci,id=sata \
         -drive "id=system,if=none,file=$CDL_ROOT/guest.qcow2,format=qcow2" \
         -device "$CDL_DISK,drive=system" \
-        -netdev "user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22,hostfwd=tcp:10.38.36.88:$CDL_PORT-:22" \
+        -netdev "user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22,hostfwd=tcp:10.38.36.88:$CDL_PORT-:22$CDL_VPN_FORWARD" \
         -netdev "$CDL_LAN" \
         -vnc "10.38.36.88:$CDL_DISPLAY,password=on,websocket=$((6080 + CDL_DISPLAY))" \
         -display none -serial "file:$CDL_ROOT/serial.log" -monitor none \
@@ -182,7 +202,7 @@ case "$CDL_QEMU" in
         ;;
     *) fail 'Use an x86_64 or aarch64 VM host.' ;;
 esac
-CDL_NETWORK="user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22"
+CDL_NETWORK="user,id=network,hostfwd=tcp:127.0.0.1:$CDL_PORT-:22$CDL_VPN_FORWARD"
 if [ "$CDL_HTTP_PORT" != 0 ]; then
     case "$CDL_HTTP_PORT" in ''|*[!0-9]*) fail 'Invalid HTTP port.' ;; esac
     [ "$CDL_HTTP_PORT" -ge 1024 ] && [ "$CDL_HTTP_PORT" -le 65535 ] || fail 'Invalid HTTP port.'
