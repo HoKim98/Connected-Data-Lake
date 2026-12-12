@@ -26,6 +26,52 @@ unsafe extern "C" {
     feature = "filesystem"
 ))]
 use core::ffi::c_char;
+
+/// Directory identifiers from Darwin's sysdir.h, in the local domain.
+#[repr(u32)]
+pub(crate) enum LocalDirectory {
+    #[cfg(feature = "update")]
+    Applications = 1,
+    Library = 5,
+    ApplicationSupport = 14,
+}
+
+// Darwin resolves the machine-wide search paths through sysdir(3). The
+// filesystem builtins need a path supplied by the caller.
+unsafe extern "C" {
+    fn sysdir_start_search_path_enumeration(directory: u32, domain: u32)
+    -> u32;
+    fn sysdir_get_next_search_path_enumeration(
+        state: u32,
+        path: *mut core::ffi::c_char,
+    ) -> u32;
+}
+
+pub(crate) fn local_directory(
+    directory: LocalDirectory,
+) -> wasm_direct_core::result::Result<wasm_direct_core::path::PathBuf> {
+    use wasm_direct_core::{error::ErrorKind, path::PathBuf};
+
+    const LOCAL_DOMAIN: u32 = 1 << 1;
+    const MAXPATHLEN: usize = 1024;
+    let mut path = [0; MAXPATHLEN];
+    // SAFETY: Both numbers come from sysdir.h, and sysdir requires a
+    // writable MAXPATHLEN-byte buffer for the result.
+    let found = unsafe {
+        let state = sysdir_start_search_path_enumeration(
+            directory as u32,
+            LOCAL_DOMAIN,
+        );
+        sysdir_get_next_search_path_enumeration(state, path.as_mut_ptr().cast())
+    };
+    if found == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let path = core::ffi::CStr::from_bytes_until_nul(&path)
+        .map_err(|_| ErrorKind::InvalidFilename)?;
+    PathBuf::try_from(path.to_str()?)
+}
+
 #[cfg(any(feature = "desktop", feature = "tray", feature = "mount"))]
 use core::ffi::c_void;
 #[cfg(feature = "tray")]

@@ -13,7 +13,7 @@ pub(super) const FORMER_IDS: [&str; 4] =
 /// The directory of the log files of the controller on its platform, on
 /// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const LOGS: &str = cfg_select! {
-    target_os = "macos" => "/Library/Logs/Data Pond",
+    target_os = "macos" => "Logs/Data Pond",
     windows => "wasm-direct\\Data Pond\\logs",
     _ => "/var/log/wasm-direct-controller",
 };
@@ -73,9 +73,7 @@ pub(super) const PROGRAMS_ID: &str = "programs";
 /// The single JSON settings file of the controller on its platform, on
 /// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const SETTINGS: &str = cfg_select! {
-    target_os = "macos" => {
-        "/Library/Application Support/Data Pond/settings.json"
-    }
+    target_os = "macos" => "Data Pond/settings.json",
     windows => "wasm-direct\\Data Pond\\settings.json",
     _ => "/var/lib/wasm-direct-controller/settings.json",
 };
@@ -85,3 +83,15 @@ pub(super) const SETTINGS_ENV: &str = "WASM_DIRECT_CONTROLLER_SETTINGS";
 
 /// The argument of the settings file, `--settings`.
 pub(super) const SETTINGS_ID: &str = "settings";
+
+/// Directories exported to the service by systemd.exec(5).
+#[cfg(target_os = "linux")]
+pub(super) const SERVICE_DIRECTORIES: [(&str, &str, &str, &str); 2] = [
+    (
+        SETTINGS_ID,
+        "state-directory",
+        "STATE_DIRECTORY",
+        "settings.json",
+    ),
+    (LOGS_ID, "logs-directory", "LOGS_DIRECTORY", ""),
+];

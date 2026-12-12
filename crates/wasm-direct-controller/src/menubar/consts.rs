@@ -83,8 +83,7 @@ pub(super) const FINISH: &CStr = c"finishLaunching";
 /// The icon of the menu bar where the package installs it
 /// (`hack/controller/package-macos.sh`), one path for every release that
 /// follows, wherever its executable lands.
-pub(super) const ICON: &str =
-    "/Library/Application Support/Data Pond/bin/data-pond.png";
+pub(super) const ICON: &str = "Data Pond/bin/data-pond.png";
 
 /// The switch of the subsystem, `--tray`.
 pub(super) const ID: &str = "tray";

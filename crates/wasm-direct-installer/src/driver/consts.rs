@@ -77,13 +77,13 @@ pub(super) const INSTALLED: [i32; 3] = [0, 259, 3010];
 pub(super) const NAME: &str = "name=DataPond";
 
 /// The program of Windows that sets the rules of its firewall.
-pub(super) const NETSH: &str = r"C:\Windows\System32\netsh.exe";
+pub(super) const NETSH: &str = "netsh.exe";
 
 /// The UTF-16 units of the longest path of a package.
 pub(super) const PATH: usize = 32_768;
 
 /// The program of Windows that adds a driver to the driver store.
-pub(super) const PNPUTIL: &str = r"C:\Windows\System32\pnputil.exe";
+pub(super) const PNPUTIL: &str = "pnputil.exe";
 
 /// The replies the worker of the WinFsp install hands back: the one code
 /// its installation ends in.
@@ -127,6 +127,3 @@ pub(super) const WAITS: usize = 5;
 
 /// The Windows Installer package of WinFsp inside the package.
 pub(super) const WINFSP: &str = "winfsp.msi";
-
-/// The working directory of each program of a driver.
-pub(super) const WORKING: &str = r"C:\";

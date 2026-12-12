@@ -17,7 +17,6 @@ use wasm_direct_core::{
     default::TryDefault,
     fd::RawFd,
     fs,
-    path::PathBuf,
     pipe::TypedTx,
     result::Result,
     thread::pool::{PoolBuilder, ThreadArgs},
@@ -208,7 +207,10 @@ impl MenuBar {
 
     /// Reads the icon of the menu bar where the package installs it.
     async fn icon() -> Result<Vec<u8>> {
-        let path = PathBuf::try_from(ICON)?;
+        use crate::os::macos::{LocalDirectory, local_directory};
+
+        let path =
+            local_directory(LocalDirectory::ApplicationSupport)?.join(ICON);
         fs::read(&path).await
     }
 

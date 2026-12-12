@@ -23,13 +23,13 @@ use wasm_direct_core::{
 
 use crate::os::windows::{
     ConvertInterfaceAliasToLuid, GetStagedPackagePathByFullName,
-    INSTALLUILEVEL_NONE, MsiInstallProductW, MsiSetInternalUI,
+    INSTALLUILEVEL_NONE, MsiInstallProductW, MsiSetInternalUI, system_directory,
 };
 
 use self::consts::{
     ADAPTER, ADDING, ALLOW, CLOSED, COPIES, CREATING, DELETE, DOTS, DRIVER,
     ENDPOINT, GSTREAMER, INSTALLED, NETSH, PATH, PNPUTIL, REPLIES, RUNNING,
-    TAPCTL, THREADS, WAIT, WAITS, WINFSP, WORKING,
+    TAPCTL, THREADS, WAIT, WAITS, WINFSP,
 };
 
 // 교시: "사용자 입장에선 패키지 설치 혹은 설치 스크립트 외엔 다른 설치 과정이
@@ -76,10 +76,12 @@ impl Driver {
     /// outside the package from starting a program of the package directory
     /// (`Access is denied`, DataPond-ARM, release 409).
     pub async fn install(&self, directory: &str) -> Result<()> {
+        let system = system_directory()?;
+        let pnputil = system.join(PNPUTIL);
         self.winfsp().await?;
         let driver = format!(r"{}\{DRIVER}", self.root);
         let [add, install] = ADDING;
-        Self::run(PNPUTIL, &[add, &driver, install]).await?;
+        Self::run(&pnputil, &[add, &driver, install], &system).await?;
         // 교시: "사용자 입장에선 컨트롤러 설치 때 자동 업데이트에 동의한 것으로
         // 간주하여, 사용자 입장에서 그 어떠한 창도 띄우지 않아야 한다."
         self.rules().await?;
@@ -104,7 +106,7 @@ impl Driver {
             written?;
         }
         let tapctl = format!(r"{directory}\{TAPCTL}");
-        let created = Self::run(&tapctl, &CREATING).await;
+        let created = Self::run(&tapctl, &CREATING, &system).await;
         for copy in copies {
             builtins::fs::unlink(&copy).await?;
         }
@@ -115,9 +117,11 @@ impl Driver {
     /// endpoint of the VPN owner: delete, then allow, so an update of a
     /// machine installed before the rules existed repairs it.
     pub async fn rules(&self) -> Result<()> {
-        Self::code(NETSH, &DELETE).await?;
-        Self::run(NETSH, &ALLOW).await?;
-        Self::run(NETSH, &ENDPOINT).await
+        let system = system_directory()?;
+        let netsh = system.join(NETSH);
+        Self::code(&netsh, &DELETE, &system).await?;
+        Self::run(&netsh, &ALLOW, &system).await?;
+        Self::run(&netsh, &ENDPOINT, &system).await
     }
 
     // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지
@@ -157,9 +161,13 @@ impl Driver {
     /// Starts `program` with `arguments` through one eDMA process start and
     /// answers the exit code it ends in, waiting again while the status of
     /// its process reads running after a wait that ends unanswered.
-    async fn code(program: &str, arguments: &[&str]) -> Result<i32> {
+    async fn code(
+        program: &str,
+        arguments: &[&str],
+        working: &str,
+    ) -> Result<i32> {
         let id =
-            process::spawn(program, arguments, WORKING, CLOSED, CLOSED).await?;
+            process::spawn(program, arguments, working, CLOSED, CLOSED).await?;
         let mut waited = process::wait(id, WAIT).await;
         for _ in 1..WAITS {
             if waited.is_ok() || process::status(id).await? != RUNNING {
@@ -173,8 +181,12 @@ impl Driver {
 
     /// Starts `program` with `arguments` and answers once it ends with an
     /// exit code of a done installation.
-    async fn run(program: &str, arguments: &[&str]) -> Result<()> {
-        let code = Self::code(program, arguments).await?;
+    async fn run(
+        program: &str,
+        arguments: &[&str],
+        working: &str,
+    ) -> Result<()> {
+        let code = Self::code(program, arguments, working).await?;
         if !INSTALLED.contains(&code) {
             bail!(Other, "{program} ends in {code}");
         }
@@ -279,7 +291,9 @@ mod cases {
             for _ in 0..2 {
                 driver.install(COPIED).await.unwrap();
             }
-            assert_eq!(Driver::code(NETSH, &SHOW).await.unwrap(), 0);
+            let system = system_directory().unwrap();
+            let netsh = system.join(NETSH);
+            assert_eq!(Driver::code(&netsh, &SHOW, &system).await.unwrap(), 0);
         });
         let alias = ADAPTER.encode_utf16().chain([0]).collect::<Vec<_>>();
         let mut luid = 0;

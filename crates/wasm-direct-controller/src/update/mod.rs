@@ -1324,8 +1324,12 @@ impl Update {
         let rows = Self::manifest(&resolver, &trust).await?;
         cfg_select! {
             target_os = "macos" => {
-                let bundled = Self::executable()?.as_bytes()
-                    == APP_EXECUTABLE.as_bytes();
+                use crate::os::macos::{LocalDirectory, local_directory};
+
+                let installed = local_directory(LocalDirectory::Applications)?
+                    .join(APP_EXECUTABLE);
+                let bundled =
+                    Self::executable()?.as_bytes() == installed.as_bytes();
                 if let Some(package) = Self::row(&rows, "", APP_PACKAGE) {
                     if bundled && package.controller_sha256 == own {
                         return Ok(None);

@@ -72,12 +72,20 @@ impl Args {
         let former = FORMER_IDS.map(|id| Arg::new(id).long(id));
         let programs = PROGRAMS
             .map(|(env, _)| Arg::new(PROGRAMS_ID).long(PROGRAMS_ID).env(env));
-        Command::new(NAME)
+        let command = Command::new(NAME)
             .arg(settings)
             .arg(logs)
             .args(programs)
             .args(former)
-            .subcommands(FORMER_COMMANDS.map(Command::new))
+            .subcommands(FORMER_COMMANDS.map(Command::new));
+        cfg_select! {
+            target_os = "linux" => {
+                command.args(consts::SERVICE_DIRECTORIES.map(
+                    |(_, id, env, _)| Arg::new(id).long(id).env(env).hide(true),
+                ))
+            }
+            _ => command,
+        }
     }
 
     // 교시: "단하나의하드코딩도용납안한다" A default path of Windows stands
@@ -86,13 +94,43 @@ impl Args {
     /// Takes the paths out of the answer `matches` of Clap, each default one
     /// under the folder of programs of the platform where it names one.
     fn of(matches: &mut ArgMatches) -> Result<Self> {
-        let programs = PROGRAMS.zip(matches.remove_one::<String>(PROGRAMS_ID));
+        let programs = PROGRAMS.and_then(|(_, separator)| {
+            matches
+                .remove_one::<String>(PROGRAMS_ID)
+                .map(|folder| (separator, folder))
+        });
         let mut take = |id| {
             let default =
                 matches.value_source(id) == Some(ValueSource::DefaultValue);
             let value = matches.remove_one::<String>(id).unwrap_or_default();
+            #[cfg(target_os = "linux")]
+            if let Some((_, directory, _, name)) = consts::SERVICE_DIRECTORIES
+                .iter()
+                .find(|(argument, _, _, _)| *argument == id)
+                && let Some(path) = matches.remove_one::<String>(*directory)
+                && let Some(path) = path.split(':').next()
+                && default
+                && path.starts_with('/')
+            {
+                let path = PathBuf::try_from(path)?;
+                return Ok(if name.is_empty() {
+                    path
+                } else {
+                    path.join(*name)
+                });
+            }
+            #[cfg(target_os = "macos")]
+            if default {
+                use crate::os::macos::{LocalDirectory, local_directory};
+
+                let directory = match id {
+                    SETTINGS_ID => LocalDirectory::ApplicationSupport,
+                    _ => LocalDirectory::Library,
+                };
+                return Ok(local_directory(directory)?.join(value.as_str()));
+            }
             match programs.as_ref() {
-                Some(((_, separator), folder)) if default => {
+                Some((separator, folder)) if default => {
                     PathBuf::try_from(format!("{folder}{separator}{value}"))
                 }
                 _ => PathBuf::try_from(value),
@@ -114,6 +152,29 @@ mod cases {
         consts::{LOGS, NAME, SERVICE, SETTINGS},
     };
 
+    fn default_paths(args: &Args) {
+        #[cfg(target_os = "macos")]
+        {
+            use crate::os::macos::{LocalDirectory, local_directory};
+
+            assert_eq!(
+                args.settings,
+                local_directory(LocalDirectory::ApplicationSupport)
+                    .unwrap()
+                    .join(SETTINGS),
+            );
+            assert_eq!(
+                args.logs,
+                local_directory(LocalDirectory::Library).unwrap().join(LOGS),
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(args.settings.ends_with(SETTINGS));
+            assert!(args.logs.ends_with(LOGS));
+        }
+    }
+
     /// The paths of the platform stand by default, each argument takes the
     /// place of its default, an argument outside the set or without its
     /// value ends the parse, and a switch a subsystem owner adds stays in the
@@ -125,7 +186,7 @@ mod cases {
             matches.map(|mut matches| Args::of(&mut matches).unwrap())
         };
         let args = parse(&[NAME]).unwrap();
-        assert_eq!((&**args.settings, &**args.logs), (SETTINGS, LOGS));
+        default_paths(&args);
         let given = [
             NAME,
             "--settings",
@@ -143,7 +204,7 @@ mod cases {
         let mut matches = command.try_get_matches_from([NAME, "--http"]);
         let matches = matches.as_mut().unwrap();
         let args = Args::of(matches).unwrap();
-        assert_eq!(&**args.settings, SETTINGS);
+        default_paths(&args);
         assert!(matches.get_flag("http"));
     }
 
@@ -182,12 +243,36 @@ mod cases {
             let given = command.clone().try_get_matches_from(given).unwrap();
             let mut matches = Args::service(command.clone(), given);
             let args = Args::of(&mut matches).unwrap();
-            assert_eq!((&**args.settings, &**args.logs), (SETTINGS, LOGS));
+            default_paths(&args);
             let mut ids = SERVICE[1..].iter().map(|id| &id[2..]);
             assert!(ids.all(|id| matches.get_flag(id)));
         }
         let given = command.clone().try_get_matches_from([NAME, "--http"]);
         let matches = Args::service(command, given.unwrap());
         assert!(matches.get_flag("http") && !matches.get_flag("vpn"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn service_directories_supply_defaults() {
+        let given = [
+            NAME,
+            "--state-directory",
+            "/run/example-state:/run/example-secondary",
+            "--logs-directory",
+            "/run/example-logs",
+        ];
+        let mut matches = Args::command().try_get_matches_from(given).unwrap();
+        let args = Args::of(&mut matches).unwrap();
+        assert_eq!(&**args.settings, "/run/example-state/settings.json");
+        assert_eq!(&**args.logs, "/run/example-logs");
+
+        let mut command = given.to_vec();
+        command.extend(["--settings", "/run/override.json"]);
+        let mut matches =
+            Args::command().try_get_matches_from(command).unwrap();
+        let args = Args::of(&mut matches).unwrap();
+        assert_eq!(&**args.settings, "/run/override.json");
+        assert_eq!(&**args.logs, "/run/example-logs");
     }
 }
