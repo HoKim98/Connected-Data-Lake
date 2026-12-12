@@ -445,7 +445,7 @@ impl Relay {
                         },
                     )
                     .await?;
-                    let Some(wss) = wss else {
+                    let Some((wss, _address)) = wss else {
                         return Ok(switched.take());
                     };
                     // The registration of the key leaves its line as its
@@ -479,9 +479,9 @@ impl Relay {
                     // now reads the directory of the relay and ends to
                     // register again once the key stands unlisted.
                     let unlisted = cfg_select! {
-                        feature = "workspace" => {
-                            Self::unlisted(&trust, &at, key, &self.log)
-                        }
+                        feature = "workspace" => Self::unlisted(
+                            _address, &trust, &at, key, &self.log,
+                        ),
                         _ => core::future::pending(),
                     };
                     let carried = Self::carry(
@@ -617,12 +617,14 @@ impl Relay {
                 );
                 // A linked account's key can disappear from its directory
                 // while its WebSocket still receives heartbeats.
-                let unlisted = async {
+                let unlisted = async |_address| {
                     cfg_select! {
                         feature = "workspace" => {
                             if matches!(kind, Kind::Key) {
-                                return Self::unlisted(trust, link, key, &self.log)
-                                    .await;
+                                return Self::unlisted(
+                                    _address, trust, link, key, &self.log,
+                                )
+                                .await;
                             }
                         }
                         _ => {}
@@ -671,13 +673,13 @@ impl Relay {
     }
 
     async fn registration_round(
-        registered: impl Future<Output = Result<Wss>>,
+        registered: impl Future<Output = Result<(Wss, SocketAddr)>>,
         turn: &Cell<bool>,
         kind: Kind<'_>,
         work: Pin<&mut impl Future<Output = ()>>,
         timeouts: &Cell<u32>,
         pace: &Pace,
-        unlisted: impl Future<Output = Result<()>>,
+        unlisted: impl AsyncFnOnce(SocketAddr) -> Result<()>,
     ) -> Result<()> {
         // A registration takes `SILENCE` at most, the bound of a silent
         // session, not `RETRY`: the handshake of DataPond-ARM under TCG
@@ -690,24 +692,23 @@ impl Relay {
         let registered =
             Self::bounded_handshake(registered, bound, timeouts, pace);
         let registered = pin!(Self::in_turn(turn, registered));
-        let (wss, work) = match select(work, registered).await {
+        let ((wss, address), work) = match select(work, registered).await {
             Either::Left(_) => return Ok(()),
             Either::Right((wss, work)) => (wss?, work),
         };
         let queue = pipe::pipe2(QUEUE).await?;
         let mut stopped = false;
         let silence = pace.silence();
-        let carried =
-            Self::carry(
-                wss,
-                LOCAL,
-                &queue,
-                kind,
-                &mut stopped,
-                None,
-                silence,
-                unlisted,
-            );
+        let carried = Self::carry(
+            wss,
+            LOCAL,
+            &queue,
+            kind,
+            &mut stopped,
+            None,
+            silence,
+            unlisted(address),
+        );
         let result = match select(work, pin!(carried)).await {
             Either::Left(((), carried)) => {
                 match select(pin!(queue.tx.send(Message::Stop)), carried).await {
@@ -871,14 +872,18 @@ impl Relay {
     /// over one TLS connection to the relay; the relay commits the
     /// registration ahead of its 101 answer.
     pub async fn connect(trust: &Trust, key: &str, user: &User) -> Result<Wss> {
-        Self::register(trust, key, &Self::token(user), None, None, None).await
+        let (wss, _) =
+            Self::register(trust, key, &Self::token(user), None, None, None)
+                .await?;
+        Ok(wss)
     }
 
     // 교시: "모든 I/O 와 프로세스 작업은 오직 eDMA 를 통해서만 가능하고, 예외는
     // 없다."
     /// Registers the controller under `token` and the key `key` over one TLS
-    /// connection to the relay, the form of `connect`. A handshake past
-    /// `bound` ends through `socket::shutdown` of its descriptor, so its eDMA
+    /// connection to the relay and returns the address of that connection.
+    /// A handshake past `bound` ends through `socket::shutdown` of its
+    /// descriptor, so its eDMA
     /// works in flight end at the end of the stream and the handshake runs
     /// to its failure in place of being dropped, and answers timed out
     /// (DataPond-ARM 632 under TCG: once its console and gate handshakes
@@ -892,17 +897,18 @@ impl Relay {
         bound: Option<Duration>,
         pace: Option<&Pace>,
         log: Option<&TypedTx<String, RawFd>>,
-    ) -> Result<Wss> {
+    ) -> Result<(Wss, SocketAddr)> {
         let addresses = Resolver::open().await?.resolve(RELAY).await?;
         let path = [PATH, key].concat();
         let headers = [(AUTHORIZATION, token)];
-        let fd = Self::reach(&addresses, pace, log).await?;
+        let (fd, address) = Self::reach(&addresses, pace, log).await?;
         let raw = fd.as_raw_fd();
         let opened = Wss::over(fd, trust, RELAY, &path, &headers);
-        match bound {
+        let wss = match bound {
             Some(bound) => Self::shut_within(opened, raw, bound).await,
             None => opened.await,
-        }
+        }?;
+        Ok((wss, address))
     }
 
     // 교시: "결함은 늘 우리 코드 탓" The connect took the first address the
@@ -919,7 +925,7 @@ impl Relay {
         addresses: &[Ipv4Addr],
         pace: Option<&Pace>,
         log: Option<&TypedTx<String, RawFd>>,
-    ) -> Result<OwnedFd> {
+    ) -> Result<(OwnedFd, SocketAddr)> {
         let mut last: Error = ErrorKind::NotFound.into();
         let count = addresses.len();
         for (index, ip) in addresses.iter().enumerate() {
@@ -948,7 +954,7 @@ impl Relay {
                             Self::note(log, line);
                         }
                     }
-                    return Ok(fd);
+                    return Ok((fd, SocketAddr::V4(address)));
                 }
                 Err(error) => {
                     if log.is_some() {
@@ -1077,11 +1083,11 @@ impl Relay {
     /// it counts in `timeouts`, and one that stands clears them and leaves
     /// the time it took in `pace`.
     async fn bounded_handshake(
-        registered: impl Future<Output = Result<Wss>>,
+        registered: impl Future<Output = Result<(Wss, SocketAddr)>>,
         bound: Duration,
         timeouts: &Cell<u32>,
         pace: &Pace,
-    ) -> Result<Wss> {
+    ) -> Result<(Wss, SocketAddr)> {
         let start = Self::now().await?;
         let registered = Self::local_io(registered, bound).await;
         match &registered {
@@ -1320,12 +1326,15 @@ impl Relay {
 
     // 교시: "결함은 늘 우리 코드 탓"
     /// Answers `NotFound` once the directory of the relay under the token
-    /// of `user` names no `key` on `LISTED_MISSES` reads in a row, `LISTED`
-    /// apart, so the session of that key ends and registers again; a read
+    /// of `user` at the session's relay address names no `key` on
+    /// `LISTED_MISSES` reads in a row, `LISTED` apart. This ties each
+    /// watch to its registration even when DNS lists several addresses.
+    /// The session of that key then ends and registers again. A read
     /// that fails, returns invalid JSON or runs past `LISTED_WAIT` counts
     /// neither way. The request runs in its own task to its end.
     #[cfg(feature = "workspace")]
     async fn unlisted(
+        address: SocketAddr,
         trust: &Trust,
         user: &User,
         key: &str,
@@ -1343,9 +1352,6 @@ impl Relay {
             time::sleep(LISTED).await?;
             let (authorities, token) = (trust.to_vec(), Self::token(user));
             let read = spawn_local(async move {
-                let addresses = Resolver::open().await?.resolve(RELAY).await?;
-                let address = addresses.first().ok_or(ErrorKind::NotFound)?;
-                let address = SocketAddr::V4(SocketAddrV4::new(*address, PORT));
                 let headers = [(AUTHORIZATION, token.as_str())];
                 let request = HttpRequest {
                     method: GET,
@@ -2210,7 +2216,7 @@ mod cases {
                         work,
                         &timeouts,
                         &Pace::default(),
-                        pending(),
+                        async |_| pending().await,
                     )
                     .await;
                     assert_eq!(result.is_ok(), attempts.get() == 2);
