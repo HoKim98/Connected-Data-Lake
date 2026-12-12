@@ -84,7 +84,7 @@ pub(super) const ENDING: [&str; 3] = ["/f", "/t", "/im"];
 
 /// The shell of Windows, which starts an application of a package at the
 /// integrity of the desktop user.
-pub(super) const EXPLORER: &str = r"C:\Windows\explorer.exe";
+pub(super) const EXPLORER: &str = "explorer.exe";
 
 /// The extension of the payload file written beside the program.
 pub(super) const EXTENSION: &str = ".msix";
@@ -112,7 +112,7 @@ pub(super) const GRANT: &str = "/grant";
 
 /// The directory of the settings file and the log files of the controller,
 /// the defaults of its `--settings` and `--logs`.
-pub(super) const HOME: &str = "C:/Program Files/wasm-direct/Data Pond";
+pub(super) const HOME: &str = "Data Pond";
 
 /// The host of the releases, whose manifest names the SHA-256 of the package.
 pub(super) const HOST: &str = "get.mobilex.kr";
@@ -121,29 +121,28 @@ pub(super) const HOST: &str = "get.mobilex.kr";
 pub(super) const HTTPS: &str = "https://";
 
 /// The program of Windows that grants an account rights on a directory.
-pub(super) const ICACLS: &str = r"C:\Windows\System32\icacls.exe";
+pub(super) const ICACLS: &str = "icacls.exe";
 
 /// The directory of the kept installer under Program Files, which the
 /// desktop user reads and never writes.
-pub(super) const KEPT: &str = "C:/Program Files/wasm-direct/Update";
+pub(super) const KEPT: &str = "Update";
+
+/// The installation directory under the Program Files known folder.
+pub(super) const INSTALLATION: &str = "wasm-direct";
 
 /// The installer of a later release, downloaded beside the kept one.
-pub(super) const KEPT_DOWNLOAD: &str =
-    "C:/Program Files/wasm-direct/Update/wasm-direct-installer.download";
+pub(super) const KEPT_DOWNLOAD: &str = "wasm-direct-installer.download";
 
 /// The kept installer, which the task `TASK` runs.
-pub(super) const KEPT_PROGRAM: &str =
-    "C:/Program Files/wasm-direct/Update/wasm-direct-installer.exe";
+pub(super) const KEPT_PROGRAM: &str = "wasm-direct-installer.exe";
 
 /// The kept installer after its removal or its renewal, moved aside while it
 /// runs and ended at the next start of Windows.
-pub(super) const KEPT_REMOVED: &str =
-    "C:/Program Files/wasm-direct/Update/wasm-direct-installer.removed";
+pub(super) const KEPT_REMOVED: &str = "wasm-direct-installer.removed";
 
 /// The file of the definition of each task of `TASKS`, unlinked once
 /// `SCHTASKS` registers it.
-pub(super) const KEPT_TASK: &str =
-    "C:/Program Files/wasm-direct/Update/DataPond-Update.xml";
+pub(super) const KEPT_TASK: &str = "DataPond-Update.xml";
 
 /// The kind of the row of the package in the manifest of the releases: the
 /// MSIX package that the installer deploys.
@@ -233,11 +232,7 @@ pub(super) const RIGHTS: &str = ":(OI)(CI)M";
 pub(super) const SCHEME: &str = "file:///";
 
 /// The program of Windows that registers a task of the task scheduler.
-pub(super) const SCHTASKS: &str = r"C:\Windows\System32\schtasks.exe";
-
-/// The directory where Windows keeps the files of each staged or registered
-/// package, one directory named after the full name of each.
-pub(super) const STAGED: &str = "C:/Program Files/WindowsApps";
+pub(super) const SCHTASKS: &str = "schtasks.exe";
 
 /// The milliseconds a program of Windows that the installer starts takes at
 /// most to end: the shell handing the start of the application over, or
@@ -276,7 +271,7 @@ pub(super) const STEP_UNLINK: &str = "unlink";
 pub(super) const TASK: &str = "DataPond-Update";
 
 /// The program of Windows that ends the processes of an image.
-pub(super) const TASKKILL: &str = r"C:\Windows\System32\taskkill.exe";
+pub(super) const TASKKILL: &str = "taskkill.exe";
 
 /// The tasks the installer keeps, each with the switch of the kept installer
 /// it runs and its triggers: `TASK` started by the update owner, `REMOVAL`
@@ -309,6 +304,3 @@ pub(super) const URI_ID: Guid = Guid(
     0x4fdf,
     [0xa2, 0x18, 0x03, 0x3e, 0x75, 0xb0, 0xc0, 0x84],
 );
-
-/// The working directory of the shell.
-pub(super) const WORKING: &str = r"C:\";

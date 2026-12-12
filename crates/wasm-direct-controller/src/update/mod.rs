@@ -52,6 +52,8 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use crate::args::Args;
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use crate::http::Http;
+#[cfg(target_os = "windows")]
+use crate::os::windows::{system_program, windows_program};
 #[cfg(all(feature = "engine", target_os = "windows"))]
 use crate::resident::Resident;
 
@@ -474,7 +476,8 @@ impl Update {
         let other = format!("{OTHER}{image}");
         let ending = [force, filter, CONTROLLERS, filter, &other];
         let directory = &self.directory;
-        let id = process::spawn(TASKKILL, &ending, directory, CLOSED, CLOSED);
+        let program = system_program(TASKKILL)?;
+        let id = process::spawn(&program, &ending, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, STARTED).await;
         process::release(id).await?;
@@ -549,7 +552,8 @@ impl Update {
             return Ok(0);
         }
         let directory = &self.directory;
-        let id = process::spawn(SCHTASKS, &RUN, directory, CLOSED, CLOSED);
+        let program = system_program(SCHTASKS)?;
+        let id = process::spawn(&program, &RUN, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, STARTED).await;
         process::release(id).await?;
@@ -590,9 +594,11 @@ impl Update {
     async fn registered(directory: &PathBuf) -> Result<i32> {
         let image = Self::image()?;
         let image = core::str::from_utf8(image.as_bytes())?;
-        let Some(definition) = Self::restart_definition(image) else {
+        let explorer = windows_program("explorer.exe")?;
+        let Some(definition) = Self::restart_definition(image, &explorer) else {
             return Ok(0);
         };
+        let program = system_program(SCHTASKS)?;
         let bytes = definition.encode_utf16().flat_map(u16::to_le_bytes);
         let bytes: Vec<u8> = bytes.collect();
         let path = directory.join(RESTART_FILE);
@@ -608,7 +614,8 @@ impl Update {
         let file = core::str::from_utf8(path.as_bytes())?;
         let [create, force, name, task, xml] = RESTART;
         let arguments = [create, force, name, task, xml, file];
-        let id = process::spawn(SCHTASKS, &arguments, directory, CLOSED, CLOSED);
+        let id =
+            process::spawn(&program, &arguments, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, STARTED).await;
         process::release(id).await?;
@@ -623,7 +630,7 @@ impl Update {
     /// is the application of the package family `<name>_<publisher>`;
     /// another image answers `None`.
     #[cfg(any(target_os = "windows", test))]
-    fn restart_definition(image: &str) -> Option<String> {
+    fn restart_definition(image: &str, explorer: &str) -> Option<String> {
         let directory = image.strip_suffix(r"\wasm-direct-controller.exe")?;
         let full = directory.rsplit('\\').next()?;
         let (name, _) = full.split_once('_')?;
@@ -631,8 +638,15 @@ impl Update {
         if name.is_empty() || publisher.is_empty() {
             return None;
         }
-        let [head, application, end] = RESTART_DEFINITION;
-        Some([head, name, "_", publisher, application, end].concat())
+        let [head, arguments, application, end] = RESTART_DEFINITION;
+        let explorer = explorer
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        Some(
+            [head, &explorer, arguments, name, "_", publisher, application, end]
+                .concat(),
+        )
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -2198,7 +2212,11 @@ mod cases {
     #[test]
     fn a_crash_of_the_packaged_controller_starts_it_again() {
         let image = r"C:\Program Files\WindowsApps\HoKim.DataPond.Local_2026.11.635.0_arm64__mdmymqgspe4ht\wasm-direct-controller.exe";
-        let definition = Update::restart_definition(image).unwrap();
+        let explorer = r"E:\System & Tools\explorer.exe";
+        let definition = Update::restart_definition(image, explorer).unwrap();
+        assert!(definition.contains(
+            r"<Command>E:\System &amp; Tools\explorer.exe</Command>"
+        ));
         let target =
             r"<Arguments>shell:AppsFolder\HoKim.DataPond.Local_mdmymqgspe4ht!DataPond</Arguments>";
         assert!(definition.contains(target));
@@ -2214,9 +2232,9 @@ mod cases {
         assert!(definition.starts_with('\u{feff}'));
         assert!(definition.ends_with("</Task>"));
         let temporary = r"C:\Users\CONTRO~1\AppData\Local\Temp\wasm-direct-controller-a16747cd.exe";
-        assert!(Update::restart_definition(temporary).is_none());
+        assert!(Update::restart_definition(temporary, explorer).is_none());
         let loose = r"C:\Tools\wasm-direct-controller.exe";
-        assert!(Update::restart_definition(loose).is_none());
+        assert!(Update::restart_definition(loose, explorer).is_none());
     }
 
     /// The paths of the controller of the cases.

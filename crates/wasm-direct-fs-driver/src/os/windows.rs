@@ -1,5 +1,76 @@
 //! The external items of Windows that `WinFsp` must use.
 
+use alloc::string::String;
+use core::{ffi::c_void, ptr, slice};
+
+use wasm_direct_core::{error::ErrorKind, path::PathBuf, result::Result};
+
+// The shell resolves the registered Program Files (x86) and System folders.
+// The filesystem and process builtins take those paths as input.
+#[repr(C)]
+struct FolderId(u32, u16, u16, [u8; 8]);
+
+const PROGRAM_FILES_X86: FolderId = FolderId(
+    0x7C5A_40EF,
+    0xA0FB,
+    0x4BFC,
+    [0x87, 0x4A, 0xC0, 0xF2, 0xE0, 0xB9, 0xFA, 0x8E],
+);
+const SYSTEM: FolderId = FolderId(
+    0x1AC1_4E77,
+    0x02E7,
+    0x4E5D,
+    [0xB7, 0x44, 0x2E, 0xB1, 0xAE, 0x51, 0x98, 0xB7],
+);
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetKnownFolderPath(
+        id: *const FolderId,
+        flags: u32,
+        token: *mut c_void,
+        path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemFree(path: *mut c_void);
+}
+
+pub(crate) fn program_files_x86() -> Result<PathBuf> {
+    known_folder(&PROGRAM_FILES_X86)
+}
+
+pub(crate) fn system_directory() -> Result<PathBuf> {
+    known_folder(&SYSTEM)
+}
+
+fn known_folder(id: &FolderId) -> Result<PathBuf> {
+    let mut path = ptr::null_mut();
+    // SAFETY: The null token selects the caller and `path` is the output slot.
+    let status =
+        unsafe { SHGetKnownFolderPath(id, 0, ptr::null_mut(), &mut path) };
+    let result = if status < 0 || path.is_null() {
+        Err(ErrorKind::NotFound.into())
+    } else {
+        // SAFETY: On success the shell supplies a NUL-terminated UTF-16 path.
+        let units = unsafe {
+            let mut length = 0;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            slice::from_raw_parts(path, length)
+        };
+        String::from_utf16(units)
+            .map_err(|_| ErrorKind::InvalidFilename.into())
+            .and_then(PathBuf::try_from)
+    };
+    // SAFETY: The shell allocates the output through the task allocator.
+    unsafe { CoTaskMemFree(path.cast()) };
+    result
+}
+
 // 교시: "Windows/Linux 에서의 마운트 빨리 구현해라." and "Windows 에서는 D: 와
 // 같이 드라이브로" and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern
 // import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core

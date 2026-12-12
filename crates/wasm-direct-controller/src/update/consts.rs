@@ -395,7 +395,7 @@ pub(super) const RESTART_FILE: &str = "DataPond-Restart.xml";
 /// installer starts it after a deployment; in UTF-16 behind its byte order
 /// mark.
 #[cfg(any(target_os = "windows", test))]
-pub(super) const RESTART_DEFINITION: [&str; 3] = [
+pub(super) const RESTART_DEFINITION: [&str; 4] = [
     "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-16\"?><Task \
      version=\"1.4\" \
      xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\
@@ -412,8 +412,8 @@ pub(super) const RESTART_DEFINITION: [&str; 3] = [
      false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false\
      </StopIfGoingOnBatteries><Enabled>true</Enabled><Hidden>true\
      </Hidden><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\
-     <Actions Context=\"Controller\"><Exec><Command>\
-     C:\\Windows\\explorer.exe</Command><Arguments>shell:AppsFolder\\",
+     <Actions Context=\"Controller\"><Exec><Command>",
+    "</Command><Arguments>shell:AppsFolder\\",
     "!DataPond",
     "</Arguments></Exec></Actions></Task>",
 ];
@@ -438,7 +438,7 @@ pub(super) const SCHEME: &str = "https://";
 
 /// The program of Windows that starts a task of the task scheduler.
 #[cfg(target_os = "windows")]
-pub(super) const SCHTASKS: &str = r"C:\Windows\System32\schtasks.exe";
+pub(super) const SCHTASKS: &str = "schtasks.exe";
 
 /// The separator of the parts of a path of Windows, ahead of the image of the
 /// executable.
@@ -494,7 +494,7 @@ pub(super) const TAKEOVER: &str = "/var/run/data-pond.sock";
 
 /// The program of Windows that ends the processes its filters name.
 #[cfg(target_os = "windows")]
-pub(super) const TASKKILL: &str = r"C:\Windows\System32\taskkill.exe";
+pub(super) const TASKKILL: &str = "taskkill.exe";
 
 /// The directory of procfs that holds one directory per thread of the
 /// calling process, each with the file `CHILDREN` (proc_pid_task(5)).

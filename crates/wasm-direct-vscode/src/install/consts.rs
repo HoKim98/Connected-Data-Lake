@@ -44,9 +44,6 @@ cfg_select! {
         /// The app execution alias of winget under the local application data
         /// of the user.
         pub(super) const PROGRAM: &str = r"Microsoft\WindowsApps\winget.exe";
-
-        /// The working directory of each command.
-        pub(super) const WORKING: &str = r"C:\";
     }
     _ => {
         /// The arguments of the shell that runs the one-line entry of the

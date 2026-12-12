@@ -6,7 +6,7 @@ pub(super) const DEVICE: &str = r"\\?\GLOBALROOT\Device\WinFsp.Disk";
 
 /// The directory each side-by-side install of WinFsp keeps its driver in,
 /// one `sxs.<identity>` directory per install.
-pub(super) const INSTALLS: &str = "C:/Program Files (x86)/WinFsp/SxS";
+pub(super) const INSTALLS: &str = r"WinFsp\SxS";
 
 /// The name of an install directory ahead of its identity.
 pub(super) const INSTALL: &str = "sxs.";
@@ -19,13 +19,10 @@ pub(super) const SIDE: char = '+';
 pub(super) const SERVICE: &str = "WinFsp";
 
 /// The service control program that starts the driver.
-pub(super) const CONTROL: &str = r"C:\Windows\System32\sc.exe";
+pub(super) const CONTROL: &str = "sc.exe";
 
 /// The command of `CONTROL` that starts a service.
 pub(super) const START: &str = "start";
-
-/// The directory the service control program runs in.
-pub(super) const ROOT: &str = r"C:\";
 
 /// The milliseconds the start of the driver takes at most.
 pub(super) const STARTED: u32 = 10_000;

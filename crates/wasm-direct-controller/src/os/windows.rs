@@ -10,6 +10,53 @@
 ))]
 use core::ffi::c_void;
 
+// Windows supplies the directory of its trusted system executables. The
+// process builtins take a path and do not resolve that system directory.
+#[cfg(feature = "update")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
+    fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
+}
+
+#[cfg(feature = "update")]
+pub(crate) fn system_program(
+    name: &str,
+) -> wasm_direct_core::result::Result<alloc::string::String> {
+    directory_program(GetSystemDirectoryW, name)
+}
+
+#[cfg(feature = "update")]
+pub(crate) fn windows_program(
+    name: &str,
+) -> wasm_direct_core::result::Result<alloc::string::String> {
+    directory_program(GetWindowsDirectoryW, name)
+}
+
+#[cfg(feature = "update")]
+fn directory_program(
+    query: unsafe extern "system" fn(*mut u16, u32) -> u32,
+    name: &str,
+) -> wasm_direct_core::result::Result<alloc::string::String> {
+    use alloc::{format, string::String, vec};
+    use wasm_direct_core::error::ErrorKind;
+
+    // SAFETY: A null buffer and zero capacity query the required size.
+    let capacity = unsafe { query(core::ptr::null_mut(), 0) };
+    if capacity == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut path = vec![0; capacity as usize];
+    // SAFETY: The API writes at most `capacity` UTF-16 units.
+    let length = unsafe { query(path.as_mut_ptr(), capacity) };
+    if length == 0 || length >= capacity {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    let directory = String::from_utf16(&path[..length as usize])
+        .map_err(|_| ErrorKind::InvalidFilename)?;
+    Ok(format!(r"{directory}\{name}"))
+}
+
 // The GStreamer D3D11 source counts displays in DXGI output order. The
 // DXGI factory and User32 expose that ordering and virtual desktop bounds.
 #[cfg(feature = "desktop")]

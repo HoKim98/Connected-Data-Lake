@@ -372,7 +372,7 @@ pub(crate) mod manage {
     /// NPU_COMMIT_NUMBER)`, so the format is the vendor's and the two values
     /// are this driver's own. This driver publishes no vendor version:
     /// `2026.3.1, e28c5c0` names the vendor driver alone.
-    pub const VERSION: &str = "0.1.0, wasm-direct\n";
+    pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), ", wasm-direct\n");
 
     /// The code an absent function or element answers, `-ENODEV`.
     pub const ABSENT: i32 = -19;

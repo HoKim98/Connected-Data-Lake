@@ -12,7 +12,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use self::consts::{COMMANDS, ID, PROGRAM, WAIT, WORKING};
+use self::consts::{COMMANDS, ID, PROGRAM, WAIT};
 
 cfg_select! {
     windows => {
@@ -20,7 +20,9 @@ cfg_select! {
 
         use self::consts::{DATA, LOCAL};
     }
-    _ => {}
+    _ => {
+        use self::consts::WORKING;
+    }
 }
 
 // 교시: "컨트롤러 자동 설치 기능은 컨트롤러 부재를 확인한 경우 사용자에게
@@ -36,6 +38,8 @@ cfg_select! {
 /// next one once the one before it ends.
 pub struct Install {
     program: String,
+    #[cfg(windows)]
+    working: String,
 }
 
 impl Install {
@@ -55,13 +59,20 @@ impl Install {
         if !matches.get_flag(ID) {
             return None;
         }
-        let program = cfg_select! {
+        cfg_select! {
             windows => {
-                format!(r"{}\{PROGRAM}", matches.get_one::<String>(DATA)?)
+                let working = matches.get_one::<String>(DATA)?.clone();
+                if working.is_empty() {
+                    return None;
+                }
+                let base = working.trim_end_matches(['\\', '/']);
+                let program = format!(r"{base}\{PROGRAM}");
+                Some(Self { program, working })
             }
-            _ => String::from(PROGRAM),
-        };
-        Some(Self { program })
+            _ => Some(Self {
+                program: String::from(PROGRAM),
+            }),
+        }
     }
 
     /// Runs each command of the install in turn, each waited in rounds of
@@ -70,12 +81,16 @@ impl Install {
     /// package, answers the install, since the source add of winget answers
     /// 0x8A150019 for a source that stands already.
     pub async fn run(self) -> Result<()> {
+        let working = cfg_select! {
+            windows => self.working.as_str(),
+            _ => WORKING,
+        };
         let mut code = 0;
         for arguments in COMMANDS {
             let id = builtins::process::spawn(
                 &self.program,
                 arguments,
-                WORKING,
+                working,
                 "",
                 "",
             )

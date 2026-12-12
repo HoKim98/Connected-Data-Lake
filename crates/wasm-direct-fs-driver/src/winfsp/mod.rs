@@ -22,7 +22,10 @@ use wasm_direct_fs_websocket::{
 
 use crate::{
     link::Link,
-    os::windows::{DefineDosDeviceW, GetLastError, notify_drive_removed},
+    os::windows::{
+        DefineDosDeviceW, GetLastError, notify_drive_removed, program_files_x86,
+        system_directory,
+    },
 };
 
 use self::consts::{
@@ -42,7 +45,7 @@ use self::consts::{
     NAME, NAME_AT, NAME_SIZE, NANOS, OFFSET_AT, OPENED_AT, OPENED_FLAGS_AT,
     OPENED_INFO_AT, OPENED2_AT, OPTIONS_AT, OVERWRITE, PARAMETERS, PREVIOUS_AT,
     QUERY_DIRECTORY, QUERY_INFORMATION, QUERY_VOLUME_INFORMATION, READ, REMOVE,
-    RENAME, RENAME_EX, REQUESTS, ROOT, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
+    RENAME, RENAME_EX, REQUESTS, SECTOR, SECTOR_AT, SECTORS, SECTORS_AT,
     SERIAL_AT, SERVICE, SET_INFORMATION, SIDE, SIZE_AT, SLASH, START, STARTED,
     STATUS_AT, STOP, STOP0, SUCCESS, TARGET, TICKS, TIMES_AT, TOKEN_AT,
     TRANSACT, UNIT, VALUE_AT, VERSION, VOLUME, VOLUME_NAME, WRITE,
@@ -294,7 +297,9 @@ impl WinFsp {
         service.push(SIDE);
         service.push_str(identity);
         let line = [START, service.as_str()];
-        let id = builtins::process::spawn(CONTROL, &line, ROOT, "", "");
+        let directory = system_directory()?;
+        let control = directory.join(CONTROL);
+        let id = builtins::process::spawn(&**control, &line, &**directory, "", "");
         let id = id.await?;
         let ended = builtins::process::wait(id, STARTED).await;
         builtins::process::release(id).await.and(ended.map(drop))
@@ -304,7 +309,7 @@ impl WinFsp {
     /// largest `sxs.<identity>` directory of `INSTALLS`, whose identity
     /// names its time of install.
     async fn install() -> Result<String> {
-        let installs = PathBuf::try_from(INSTALLS)?;
+        let installs = program_files_x86()?.join(INSTALLS);
         let entries = builtins::fs_stream::listdir(&installs).await?;
         let entries: Vec<_> = entries.try_collect().await?;
         let identity = entries
@@ -313,7 +318,7 @@ impl WinFsp {
             .filter_map(|name| name.strip_prefix(INSTALL))
             .max();
         let Some(identity) = identity else {
-            bail!(NotFound, "WinFsp install under {INSTALLS}");
+            bail!(NotFound, "WinFsp install under {installs}");
         };
         Ok(String::from(identity))
     }

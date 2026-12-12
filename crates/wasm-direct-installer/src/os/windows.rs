@@ -1,12 +1,135 @@
 //! The external items of Windows that the installer must use.
 
-use core::{ffi::c_void, ptr};
+use alloc::{string::String, vec, vec::Vec};
+use core::{ffi::c_void, ptr, slice};
 
-use wasm_direct_core::{error::bail, result::Result};
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    path::PathBuf,
+    result::Result,
+};
 
 use super::consts::{
     E_NOINTERFACE, ERROR_IO_PENDING, OFF_PORT, S_OK, WITHOUT_LIMIT,
 };
+
+// The Windows APIs resolve system and application directories on the installed
+// volumes. The process and filesystem builtins take paths as input.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
+    fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetKnownFolderPath(
+        id: *const Guid,
+        flags: u32,
+        token: *mut c_void,
+        path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemFree(path: *mut c_void);
+}
+
+pub(crate) fn program_files() -> Result<PathBuf> {
+    const PROGRAM_FILES: Guid = Guid(
+        0x905E_63B6,
+        0xC1BF,
+        0x494E,
+        [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A],
+    );
+    let mut path = ptr::null_mut();
+    // SAFETY: `path` is the output slot and the null token selects the caller.
+    let status = unsafe {
+        SHGetKnownFolderPath(&PROGRAM_FILES, 0, ptr::null_mut(), &mut path)
+    };
+    let result = if status < 0 || path.is_null() {
+        Err(ErrorKind::NotFound.into())
+    } else {
+        // SAFETY: A successful lookup returns a NUL-terminated UTF-16 path.
+        let units = unsafe {
+            let mut length = 0;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            slice::from_raw_parts(path, length)
+        };
+        directory_path(units)
+    };
+    // SAFETY: The shell allocates the output using the task allocator.
+    unsafe { CoTaskMemFree(path.cast()) };
+    result
+}
+
+pub(crate) fn system_directory() -> Result<PathBuf> {
+    windows_directory(GetSystemDirectoryW)
+}
+
+pub(crate) fn windows_home() -> Result<PathBuf> {
+    windows_directory(GetWindowsDirectoryW)
+}
+
+fn windows_directory(
+    query: unsafe extern "system" fn(*mut u16, u32) -> u32,
+) -> Result<PathBuf> {
+    // SAFETY: A null path with zero capacity queries the required size.
+    let capacity = unsafe { query(ptr::null_mut(), 0) };
+    if capacity == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut path = vec![0; capacity as usize];
+    // SAFETY: The buffer provides `capacity` writable UTF-16 units.
+    let length = unsafe { query(path.as_mut_ptr(), capacity) };
+    if length == 0 || length >= capacity {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    directory_path(&path[..length as usize])
+}
+
+pub(crate) fn package_directory(full_name: &str) -> Result<PathBuf> {
+    let name: Vec<u16> = full_name.encode_utf16().chain([0]).collect();
+    let mut capacity = 0;
+    // SAFETY: A null path queries the required size for the NUL-terminated
+    // name.
+    let status = unsafe {
+        GetStagedPackagePathByFullName(
+            name.as_ptr(),
+            &mut capacity,
+            ptr::null_mut(),
+        )
+    };
+    if status != ERROR_INSUFFICIENT_BUFFER || capacity == 0 {
+        bail!(NotFound, "the package {full_name}, status {status}");
+    }
+    let mut path = vec![0; capacity as usize];
+    // SAFETY: The buffer holds the number of writable units passed to Windows.
+    let status = unsafe {
+        GetStagedPackagePathByFullName(
+            name.as_ptr(),
+            &mut capacity,
+            path.as_mut_ptr(),
+        )
+    };
+    if status != 0 {
+        bail!(NotFound, "the package {full_name}, status {status}");
+    }
+    let length = capacity.saturating_sub(1) as usize;
+    directory_path(path.get(..length).ok_or(ErrorKind::InvalidFilename)?)
+}
+
+fn directory_path(path: &[u16]) -> Result<PathBuf> {
+    if path.is_empty() {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    let path =
+        String::from_utf16(path).map_err(|_| ErrorKind::InvalidFilename)?;
+    PathBuf::try_from(path)
+}
 
 // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을 원칙으로
 // 한다. 즉, 설치 프로그램은 .msix 프로그램이다. 로컬엔 서명 없는 Winget

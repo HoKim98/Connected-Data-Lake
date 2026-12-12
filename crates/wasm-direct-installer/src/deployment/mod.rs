@@ -39,7 +39,8 @@ use crate::{
         MoveFileExW, PackageManager, PackageManager2, REMOVE_FOR_ALL_USERS,
         RoActivateInstance, RoGetActivationFactory, RoInitialize, Unknown,
         UriFactory, WindowsCreateString, WindowsDeleteString,
-        WindowsGetStringRawBuffer,
+        WindowsGetStringRawBuffer, package_directory, program_files,
+        system_directory, windows_home,
     },
     package::Package,
 };
@@ -47,14 +48,13 @@ use crate::{
 use self::consts::{
     APPLICATION, APPS, ARCH, BODY, CLOSED, COMPLETED, COMPLETION_IDS,
     CONTROLLER, CREATE, DEFINITION, DELETE, DOWNLOADS, ENDING, EXPLORER,
-    EXTENSION,
-    FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS, ICACLS, KEPT,
-    KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
-    MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
-    OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, SCHEME,
-    SCHTASKS, STAGED, START, STEP_DEPLOY, STEP_DRIVERS, STEP_HOME, STEP_KEEP,
-    STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK, TASKKILL, TASKS,
-    TEMPORARY_REDIRECT, URI, URI_ID, WORKING,
+    EXTENSION, FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS,
+    ICACLS, INSTALLATION, KEPT, KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED,
+    KEPT_TASK, KIND, LOCATION, MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED,
+    OK, OPTIONS, OPTIONS_ID, OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID,
+    RESULT_ID, RIGHTS, SCHEME, SCHTASKS, START, STEP_DEPLOY, STEP_DRIVERS,
+    STEP_HOME, STEP_KEEP, STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK,
+    TASKKILL, TASKS, TEMPORARY_REDIRECT, URI, URI_ID,
 };
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind,
@@ -437,23 +437,38 @@ impl Deployment {
     /// answers `InvalidData` and leaves the kept one in place.
     async fn renew() -> Result<()> {
         let row = Self::row(FORMAT_KEPT).await?;
-        let download = PathBuf::try_new(KEPT_DOWNLOAD)?;
+        let directory = Self::kept_directory()?;
+        let download = directory.join(KEPT_DOWNLOAD);
         Self::download(&row, &download).await?;
         if Self::hex(&fs::read(&download).await?) != row.sha256 {
             builtins::fs::unlink(&download).await?;
             bail!(InvalidData, "an installer of another SHA-256 than its row");
         }
-        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
-        builtins::fs::rename(&kept, &PathBuf::try_new(KEPT_REMOVED)?).await?;
+        let kept = directory.join(KEPT_PROGRAM);
+        let removed = directory.join(KEPT_REMOVED);
+        builtins::fs::rename(&kept, &removed).await?;
         builtins::fs::rename(&download, &kept).await?;
-        let path = format!("{}\0", KEPT_REMOVED.replace('/', "\\"));
-        let path: Vec<u16> = path.encode_utf16().collect();
-        let flags = MOVEFILE_DELAY_UNTIL_REBOOT;
-        if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), flags) } == 0 {
-            bail!(
-                PermissionDenied,
-                "the end of {KEPT_REMOVED} at the next start"
-            );
+        Self::remove_at_reboot(&removed)
+    }
+
+    fn kept_directory() -> Result<PathBuf> {
+        Ok(program_files()?.join(INSTALLATION).join(KEPT))
+    }
+
+    fn remove_at_reboot(path: &Path) -> Result<()> {
+        let path = path.replace('/', "\\");
+        let units: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        // SAFETY: The source is NUL-terminated and the null destination
+        // requests removal.
+        if unsafe {
+            MoveFileExW(
+                units.as_ptr(),
+                ptr::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            )
+        } == 0
+        {
+            bail!(PermissionDenied, "the end of {path} at the next start");
         }
         Ok(())
     }
@@ -470,14 +485,19 @@ impl Deployment {
     /// highest run level, whose action runs that copy with the switch of the
     /// task, through `schtasks`.
     async fn keep(program: &PathBuf, user: &str) -> Result<()> {
-        builtins::fs::mkdir(&PathBuf::try_new(KEPT)?, DIR_MODE, true).await?;
-        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
+        let directory = Self::kept_directory()?;
+        builtins::fs::mkdir(&directory, DIR_MODE, true).await?;
+        let kept = directory.join(KEPT_PROGRAM);
         Self::write(&kept, &fs::read(program).await?).await?;
         let [head, principal, command, arguments, silent, end] = DEFINITION;
-        let copy = KEPT_PROGRAM.replace('/', "\\");
-        let path = PathBuf::try_new(KEPT_TASK)?;
+        let copy = kept
+            .replace('/', "\\")
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let path = directory.join(KEPT_TASK);
         let [create, force, name, xml] = CREATE;
-        let file = KEPT_TASK.replace('/', "\\");
+        let file = path.replace('/', "\\");
         for (task, switch, triggers) in TASKS {
             let text = [
                 head, triggers, principal, user, command, &copy, arguments,
@@ -536,25 +556,20 @@ impl Deployment {
         for (task, _, _) in TASKS {
             Self::schtasks(&[delete, force, name, task]).await?;
         }
-        let kept = PathBuf::try_new(KEPT_PROGRAM)?;
-        builtins::fs::rename(&kept, &PathBuf::try_new(KEPT_REMOVED)?).await?;
-        for path in [KEPT_REMOVED, KEPT] {
-            let path = format!("{}\0", path.replace('/', "\\"));
-            let path: Vec<u16> = path.encode_utf16().collect();
-            let flags = MOVEFILE_DELAY_UNTIL_REBOOT;
-            if unsafe { MoveFileExW(path.as_ptr(), ptr::null(), flags) } == 0 {
-                bail!(PermissionDenied, "the end of {KEPT} at the next start");
-            }
-        }
-        Ok(())
+        let directory = Self::kept_directory()?;
+        let kept = directory.join(KEPT_PROGRAM);
+        let removed = directory.join(KEPT_REMOVED);
+        builtins::fs::rename(&kept, &removed).await?;
+        Self::remove_at_reboot(&removed)?;
+        Self::remove_at_reboot(&directory)
     }
 
     // 교시: "Winget 은 Microsoft 공식 MSIX 설치/삭제 절차를 따르는 것을
     // 원칙으로 한다." Windows keeps the files of each earlier release in
-    // `STAGED` once a later one registers (DataPond-VM: 390, 444 and 448
-    // beside 449), so the update removes them through the package manager.
+    // the package store once a later one registers (DataPond-VM: 390, 444 and
+    // 448 beside 449), so the update removes them through the package manager.
     /// Removes for every account each release of the family of `full_name`
-    /// that Windows keeps in `STAGED` beside the ones registered for the
+    /// that Windows keeps beside the current package and checks against the
     /// account of the process.
     async fn clear(&self, full_name: &str) -> Result<()> {
         let (Some((identity, _)), Some((_, publisher))) =
@@ -595,7 +610,9 @@ impl Deployment {
             .split(|unit| *unit == 0)
             .map(String::from_utf16_lossy)
             .collect();
-        let staged = PathBuf::try_new(STAGED)?;
+        let current = package_directory(full_name)?;
+        let staged = current.parent().ok_or(ErrorKind::InvalidFilename)?;
+        let staged = PathBuf::try_new(staged)?;
         let entries = builtins::fs_stream::listdir(&staged).await?;
         let entries: Vec<_> = entries.try_collect().await?;
         let (head, tail) = (format!("{identity}_"), format!("_{publisher}"));
@@ -645,8 +662,11 @@ impl Deployment {
     /// process start of wasm-direct-core; a status other than 0 answers a
     /// fault.
     async fn schtasks(arguments: &[&str]) -> Result<()> {
-        let id = process::spawn(SCHTASKS, arguments, WORKING, CLOSED, CLOSED)
-            .await?;
+        let directory = system_directory()?;
+        let program = directory.join(SCHTASKS);
+        let id =
+            process::spawn(&**program, arguments, &**directory, CLOSED, CLOSED)
+                .await?;
         let waited = process::wait(id, START).await;
         process::release(id).await?;
         let status = waited?;
@@ -788,8 +808,16 @@ impl Deployment {
             bail!(InvalidData, "a package named {full_name}");
         };
         let target = format!("{APPS}{name}_{publisher}!{APPLICATION}");
-        let id = process::spawn(EXPLORER, &[&target], WORKING, CLOSED, CLOSED)
-            .await?;
+        let directory = windows_home()?;
+        let program = directory.join(EXPLORER);
+        let id = process::spawn(
+            &**program,
+            &[&target],
+            &**directory,
+            CLOSED,
+            CLOSED,
+        )
+        .await?;
         let waited = process::wait(id, START).await;
         process::release(id).await?;
         waited.map(drop)
@@ -807,8 +835,16 @@ impl Deployment {
         let [force, tree, name] = ENDING;
         let owner = format!("{OWNER}{user}");
         let arguments = [force, tree, FILTER, &owner, name, image];
-        let id = process::spawn(TASKKILL, &arguments, WORKING, CLOSED, CLOSED)
-            .await?;
+        let directory = system_directory()?;
+        let program = directory.join(TASKKILL);
+        let id = process::spawn(
+            &**program,
+            &arguments,
+            &**directory,
+            CLOSED,
+            CLOSED,
+        )
+        .await?;
         let waited = process::wait(id, START).await;
         process::release(id).await?;
         waited.map(drop)
@@ -823,11 +859,20 @@ impl Deployment {
     /// the change of what it holds through the `icacls` of Windows, started
     /// by the eDMA process start of wasm-direct-core.
     async fn home(user: &str) -> Result<()> {
-        builtins::fs::mkdir(&PathBuf::try_new(HOME)?, DIR_MODE, true).await?;
+        let home = program_files()?.join(INSTALLATION).join(HOME);
+        builtins::fs::mkdir(&home, DIR_MODE, true).await?;
         let rights = format!("{user}{RIGHTS}");
-        let arguments = [HOME, GRANT, &rights];
-        let id =
-            process::spawn(ICACLS, &arguments, WORKING, CLOSED, CLOSED).await?;
+        let arguments = [&**home, GRANT, &rights];
+        let directory = system_directory()?;
+        let program = directory.join(ICACLS);
+        let id = process::spawn(
+            &**program,
+            &arguments,
+            &**directory,
+            CLOSED,
+            CLOSED,
+        )
+        .await?;
         let waited = process::wait(id, START).await;
         process::release(id).await?;
         waited.map(drop)
