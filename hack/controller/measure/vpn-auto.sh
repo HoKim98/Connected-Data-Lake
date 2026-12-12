@@ -13,6 +13,7 @@ memory=$CDL_MEMORY_ORIGIN
 live=memory/live/conductor
 matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
 svg=$live/visuals/vpn-pairs.svg
+via_svg=$live/visuals/vpn-via-pairs.svg
 visuals=$live/visuals.tsv
 diary_log=$live/log.md
 log=$live/vpn-auto.log
@@ -64,14 +65,14 @@ read_state() {
             status=$(curl -sS --max-time 12 -H @"$work/auth" -w '%{http_code}' \
                 "$relay/$id/v1/vpn/state" -o "$work/state-$id" 2>"$work/state-error-$id") || :
             printf '%s\n' "${status:-000}" >"$work/state-status-$id"
-            if [ -n "$transport" ] &&
+            if [ "$status" = 200 ] &&
+                jq -e 'type=="object" and (.peers | type=="array")' "$work/state-$id" >/dev/null 2>&1; then
+                printf 'relay\n' >"$work/state-source-$id"
+            elif [ -n "$transport" ] &&
                 guest "$transport" 'curl -fsS --max-time 5 http://127.0.0.1:17832/v1/vpn/state' >"$work/local-state-$id" 2>/dev/null &&
                 jq -e 'type=="object" and (.peers | type=="array")' "$work/local-state-$id" >/dev/null; then
                 mv "$work/local-state-$id" "$work/state-$id"
                 printf 'local\n' >"$work/state-source-$id"
-            elif [ "$status" = 200 ] &&
-                jq -e 'type=="object" and (.peers | type=="array")' "$work/state-$id" >/dev/null 2>&1; then
-                printf 'relay\n' >"$work/state-source-$id"
             else
                 printf '{}\n' >"$work/state-$id"
                 printf 'unavailable\n' >"$work/state-source-$id"
@@ -198,14 +199,6 @@ discover() {
     awk -F '\t' 'seen[$4]++ {exit 1}' "$work/inventory"
 }
 
-ping_command() {
-    case "$1" in
-        linux) printf 'LC_ALL=C ping -n -c 3 -W 1 %s' "$2" ;;
-        macos) printf 'LC_ALL=C /sbin/ping -n -c 3 -W 1000 %s' "$2" ;;
-        windows) printf 'ping.exe -n 3 -w 1000 %s' "$2" ;;
-    esac
-}
-
 path_observation() {
     state_source=$(cat "$work/state-source-$1")
     jq -r --arg ip "$2" --arg source "$state_source" '
@@ -240,42 +233,38 @@ measure_source() {
 $(sed -n "${a}p" "$work/inventory")
 DATA
     b=0
-    if [ "$transport" = - ]; then
-        printf 'ICMP source unavailable\t%s\t%s\n' "$name_a" "$id_a" >"$work/warn-source-$a"
-    fi
     while IFS="$tab" read -r id_b name_b os_b ip_b rest; do
         b=$((b + 1))
         [ "$a" -ne "$b" ] || continue
-        command=$(ping_command "$os_a" "$ip_b")
         result=$work/probe-$a-$b
         sent=NA
         replies=NA
         error=-
-        if [ "$transport" != - ] && [ -n "$command" ]; then
-            rc=0
-            guest "$transport" "$command" >"$result" 2>&1 || rc=$?
-            case "$os_a" in
-                windows) replies=$(awk 'tolower($0) ~ /ttl=/ {n++}
-                    /= 3, [^=]*= [0-3],/ {complete=1}
-                    END {print (complete && n<4 ? n+0 : "NA")}' "$result") ;;
-                *) replies=$(awk '/^3 packets transmitted, [0-3] (packets )?received/ {print $4; ok=1}
-                    END {if (!ok) print "NA"}' "$result") ;;
-            esac
-            if [ "$replies" = NA ]; then
-                detail=$(awk 'NF {gsub(/[[:cntrl:]]/, " "); print substr($0, 1, 250); exit}' "$result")
-                error="exit=$rc ${detail:-ICMP summary missing}"
+        if [ "$(path_observation "$id_a" "$ip_b" | cut -f1)" = vpn_direct ] &&
+            [ "$(path_observation "$id_b" "$ip_a" | cut -f1)" = vpn_direct ]; then
+            status=$(curl -sS --max-time 12 -H @"$work/auth" -H 'Content-Type: application/json' \
+                --data-binary "\"$ip_b\"" -w '%{http_code}' -o "$result" \
+                "$relay/$id_a/v1/vpn/echo" 2>/dev/null) || status=000
+            if [ "$status" = 200 ]; then
+                if counts=$(jq -er '[.sent, .replies] | select(all(.[]; type=="number" and .>=0 and floor==.) and .[0]<=3 and .[1]<=.[0]) | @tsv' "$result"); then
+                    IFS="$tab" read -r sent replies <<DATA
+$counts
+DATA
+                else
+                    error="Invalid relay ICMP counts"
+                fi
             else
-                sent=3
+                error="Relay ICMP HTTP $status"
             fi
         else
-            error="No account-matched SSH source; relay HTTP $(cat "$work/state-status-$id_a")"
+            error="Bidirectional VPN direct path unavailable before probe"
         fi
         printf '%s\t%s\t%s\n' "$sent" "$replies" "$error" >"$work/ping-$a-$b"
     done <"$work/inventory"
 }
 
 render() {
-    awk -F '\t' '
+    awk -F '\t' -v view="$1" '
     function xml(s) {
         gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
         return s
@@ -283,13 +272,20 @@ render() {
     FNR==NR {name[++n]=$2; id[n]=$1; duplicate[$2]++; next}
     FNR>1 {
         a=$11; b=$12
-        color[a,b]=($26!="yes" || $9=="NA" ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025")
-        measured+=($8==3)
+        via=($10=="via")
+        color[a,b]=(view=="via" ? (via ? "#1967d2" : "#9aa0a6") :
+            ($26!="yes" || $9=="NA" ? "#9aa0a6" : $9+0 ? "#1e8e3e" : "#d93025"))
+        if (via) via_pairs[(a<b ? a SUBSEP b : b SUBSEP a)]=1
+        measured+=($26=="yes" && $8==3)
         if ($26=="yes" && $8==3 && $9+0>0) replies[(a<b ? a SUBSEP b : b SUBSEP a)]=1
     }
     END {
         print "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"760\" height=\"575\" viewBox=\"0 0 760 575\" font-family=\"sans-serif\" font-size=\"11\">"
-        printf "<text x=\"10\" y=\"18\" font-size=\"14\" font-weight=\"bold\">VPN 방향 표 (%d/%d 측정, 응답 %d쌍)</text>\n", measured, n*(n-1), length(replies)
+        if (view=="via")
+            title=sprintf("VPN 경유 경로 (%d/%d쌍 관측)", length(via_pairs), n*(n-1)/2)
+        else
+            title=sprintf("VPN 홀펀칭 방향 표 (%d/%d 측정, 응답 %d쌍)", measured, n*(n-1), length(replies))
+        printf "<text x=\"10\" y=\"18\" font-size=\"14\" font-weight=\"bold\">%s</text>\n", title
         print "<text x=\"10\" y=\"38\">행은 출발지, 열은 목적지</text>"
         for (i=1;i<=n;i++) {
             label=xml(name[i] (duplicate[name[i]]>1 ? " (" substr(id[i],1,8) ")" : ""))
@@ -298,10 +294,14 @@ render() {
             for (j=1;j<=n;j++)
                 printf "<rect x=\"%d\" y=\"%d\" width=\"40\" height=\"40\" fill=\"%s\" stroke=\"#555\"/>\n", 274+(j-1)*40,210+(i-1)*40,(i==j ? "#ffffff" : color[i,j])
         }
-        print "<rect x=\"274\" y=\"545\" width=\"12\" height=\"12\" fill=\"#1e8e3e\"/><text x=\"290\" y=\"555\">응답</text>"
-        print "<rect x=\"334\" y=\"545\" width=\"12\" height=\"12\" fill=\"#d93025\"/><text x=\"350\" y=\"555\">끊김</text>"
-        print "<rect x=\"394\" y=\"545\" width=\"12\" height=\"12\" fill=\"#9aa0a6\"/><text x=\"410\" y=\"555\">미측정</text></svg>"
-    }' "$work/inventory" "$work/matrix" >"$work/svg"
+        if (view=="via") {
+            print "<rect x=\"274\" y=\"545\" width=\"12\" height=\"12\" fill=\"#1967d2\"/><text x=\"290\" y=\"555\">경유 관측</text>"
+        } else {
+            print "<rect x=\"274\" y=\"545\" width=\"12\" height=\"12\" fill=\"#1e8e3e\"/><text x=\"290\" y=\"555\">응답</text>"
+            print "<rect x=\"334\" y=\"545\" width=\"12\" height=\"12\" fill=\"#d93025\"/><text x=\"350\" y=\"555\">무응답</text>"
+        }
+        print "<rect x=\"394\" y=\"545\" width=\"12\" height=\"12\" fill=\"#9aa0a6\"/><text x=\"410\" y=\"555\">미확인</text></svg>"
+    }' "$work/inventory" "$work/matrix"
 }
 
 update_graph() {
@@ -329,8 +329,11 @@ update_visuals() {
     stamp=$1
     response=$2
     get "api/v2/$visuals" "$work/visuals-old" || return 1
-    awk -F '\t' -v OFS='\t' -v stamp="$stamp" -v response="$response" -v pairs="$pairs" \
-        '{print} END {print "VPN 쌍 표", stamp, "lane-vpn-auto", "memory/live/conductor/visuals/vpn-pairs.svg", "VPN 응답 쌍 " response "/" pairs}' \
+    awk -F '\t' -v OFS='\t' -v stamp="$stamp" -v response="$response" -v pairs="$pairs" -v svg="$svg" -v via_svg="$via_svg" \
+        '$4!=via_svg {print} END {
+            print "VPN 쌍 표", stamp, "lane-vpn-auto", svg, "VPN 응답 쌍 " response "/" pairs
+            print "VPN 경유 쌍 표", stamp, "lane-vpn-auto", via_svg, "VPN 경유 경로 관측"
+        }' \
         "$work/visuals-old" >"$work/visuals-new" || return 1
     put "$visuals" "$work/visuals-new" || return 1
     get "api/v2/$visuals" "$work/visuals-readback" || return 1
@@ -416,7 +419,7 @@ DATA
         fi
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$stamp" "$name_a" "$name_b" "$id_a" "$id_b" "$ip_a" "$ip_b" "$sent" "$replies" "$path_a" "$a" "$b" \
-            "$(ping_command "$os_a" "$ip_b")" "$error" "$os_a" "$transport" "$roster_a" "$last_seen" "$stopped" "$status" "$seen" "${relay_error:--}" \
+            "relay POST /v1/vpn/echo" "$error" "$os_a" "$transport" "$roster_a" "$last_seen" "$stopped" "$status" "$seen" "${relay_error:--}" \
             "$path_b" "$evidence_a" "$evidence_b" "$stable" >>"$work/matrix"
     done
     directions=$((count * (count - 1)))
@@ -443,11 +446,12 @@ DATA
         return
     fi
     stage=svg-render
-    render || return 1
+    render direct >"$work/svg" && render via >"$work/via-svg" || return 1
     stage=matrix-publish
     publish "$matrix" "$work/matrix" "$matrix" || return 1
     stage=svg-publish
     publish "$svg" "$work/svg" "api/v2/$svg" || return 1
+    publish "$via_svg" "$work/via-svg" "api/v2/$via_svg" || return 1
     stage=graph-publish
     update_graph "$response" "$route" "$pairs" || return 1
     stage=visuals-history-publish

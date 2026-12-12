@@ -1,6 +1,7 @@
 //! The virtual private network of the account.
 
 mod consts;
+mod echo;
 
 use alloc::{
     boxed::Box,
@@ -426,6 +427,7 @@ enum Message {
     /// The sending end of the pipe that takes the count of the pairs of this
     /// machine in JSON.
     Pairs(TypedTx<Result<Vec<u8>>, RawFd>),
+    Echo(Ipv4Addr, TypedTx<Result<Vec<u8>>, RawFd>),
     /// The record of a peer, beside the sending end of the pipe that takes
     /// the record of this machine in JSON.
     Request(Peer, TypedTx<Result<Vec<u8>>, RawFd>),
@@ -514,11 +516,18 @@ enum Event {
     Pair(Ipv4Addr, Result<Box<Pair>>),
     /// The peer may be asked again after giving its inbound request a turn.
     Retry(Ipv4Addr),
+    Echo(Ipv4Addr),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
     Stun(Result<()>),
     /// The workspace received a change to the pair count.
     Changed(Result<()>),
+}
+
+struct PendingEcho {
+    echo: echo::Echo,
+    endpoint: SocketAddrV4,
+    answer: TypedTx<Result<Vec<u8>>, RawFd>,
 }
 
 struct StunBinding {
@@ -921,6 +930,10 @@ impl Vpn {
             Some(move |handle| Self::pairs(handle, queue))
         });
         let queue = self.queue.tx.detach();
+        http.register("^/v1/vpn/echo$", move || {
+            Some(move |handle| Self::echo(handle, queue))
+        });
+        let queue = self.queue.tx.detach();
         http.register(STATE, move || {
             Some(move |handle| Self::state(handle, queue))
         })
@@ -1268,6 +1281,9 @@ impl Vpn {
         }
         let mut reflexive = None;
         let mut binding = None;
+        // Exchange candidates after the first binding result or timeout so
+        // the initial punches can target the translated UDP port.
+        let mut stun_ready = options.stun.is_none();
         let mut stun_tick = pin!(Fuse::terminated());
         if options.stun.is_some() {
             stun_tick.set(time::sleep(Duration::ZERO).fuse());
@@ -1293,6 +1309,8 @@ impl Vpn {
         let mut asked = FuturesUnordered::new();
         let mut retrying = BTreeSet::new();
         let mut retries = FuturesUnordered::new();
+        let mut echoes: BTreeMap<Ipv4Addr, PendingEcho> = BTreeMap::new();
+        let mut echo_ticks = FuturesUnordered::new();
         let mut notifying = pin!(Fuse::terminated());
         let mut notify_pending = false;
         if let Some(user) = &account {
@@ -1328,7 +1346,7 @@ impl Vpn {
                     && !asking.contains_key(peer)
                     && !retrying.contains(peer)
             });
-            if let Some(user) = &account {
+            if stun_ready && let Some(user) = &account {
                 while asked.len() < RENDEZVOUS_BATCH
                     && let Some(destination) = others.pop()
                 {
@@ -1353,17 +1371,26 @@ impl Vpn {
                 let retry = pin!(Self::next_exchange(&mut retries));
                 let asks = select(found.as_mut(), exchanged);
                 let timed = select(asks, select(keepalive.as_mut(), retry));
+                let echo = pin!(Self::next_exchange(&mut echo_ticks));
                 match select(
-                    select(notifying.as_mut(), stun_tick.as_mut()),
+                    select(
+                        select(notifying.as_mut(), stun_tick.as_mut()),
+                        echo,
+                    ),
                     select(select(ordered.as_mut(), sources), timed),
                 )
                 .await
                 {
-                    Either::Left((Either::Left((result, _)), _)) => {
-                        Event::Changed(result)
-                    }
-                    Either::Left((Either::Right((result, _)), _)) => {
-                        Event::Stun(result)
+                    Either::Left((
+                        Either::Left((Either::Left((result, _)), _)),
+                        _,
+                    )) => Event::Changed(result),
+                    Either::Left((
+                        Either::Left((Either::Right((result, _)), _)),
+                        _,
+                    )) => Event::Stun(result),
+                    Either::Left((Either::Right((peer, _)), _)) => {
+                        Event::Echo(peer)
                     }
                     Either::Right((event, _)) => match event {
                         Either::Left((Either::Left((at, _)), _)) => {
@@ -1427,6 +1454,7 @@ impl Vpn {
                         {
                             reflexive = Some(endpoint);
                             binding = None;
+                            stun_ready = true;
                             stun_tick.set(Fuse::terminated());
                         }
                         received.set(Self::receive(&self.endpoint, datagram));
@@ -1440,6 +1468,7 @@ impl Vpn {
                             &mut datagram,
                             from,
                             &mut sealed,
+                            &mut echoes,
                         )
                         .await?;
                     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우,
@@ -1477,6 +1506,14 @@ impl Vpn {
                                 retries.clear();
                                 retrying.clear();
                                 keys.clear();
+                                echo_ticks.clear();
+                                for (_, probe) in core::mem::take(&mut echoes) {
+                                    Self::reply(
+                                        probe.answer,
+                                        Err(ErrorKind::Interrupted.into()),
+                                    )
+                                    .await;
+                                }
                             }
                             let ask =
                                 Self::public(trust, user.clone(), self.address);
@@ -1489,7 +1526,7 @@ impl Vpn {
                                 && self.address < peer.address;
                             let wanted =
                                 options.preshared.contains(&peer.address);
-                            let own = if crossing {
+                            let own = if crossing || !stun_ready {
                                 Err(Error::from(ErrorKind::ResourceBusy))
                             } else {
                                 self.agree(
@@ -1514,6 +1551,51 @@ impl Vpn {
                         Message::Pairs(answer) => {
                             let count = peers.len().to_json_bytes().await;
                             Self::reply(answer, count).await;
+                        }
+                        Message::Echo(peer, answer) => {
+                            let now = Self::now().await;
+                            let endpoint = peers
+                                .get(&peer)
+                                .filter(|pair| {
+                                    !options.via.contains_key(&peer)
+                                        && pair.lan_endpoint(now).is_none()
+                                })
+                                .and_then(|pair| pair.live_endpoint(now));
+                            if echoes.contains_key(&peer) {
+                                Self::reply(
+                                    answer,
+                                    Err(ErrorKind::ResourceBusy.into()),
+                                )
+                                .await;
+                            } else if let Some(endpoint) = endpoint {
+                                let mut echo = echo::Echo::default();
+                                match clock::fill_random(&mut echo.token).await
+                                {
+                                    Ok(()) => {
+                                        echoes.insert(
+                                            peer,
+                                            PendingEcho {
+                                                echo,
+                                                endpoint,
+                                                answer,
+                                            },
+                                        );
+                                        echo_ticks.push(Self::echo_after(
+                                            peer,
+                                            Duration::ZERO,
+                                        ));
+                                    }
+                                    Err(error) => {
+                                        Self::reply(answer, Err(error)).await
+                                    }
+                                }
+                            } else {
+                                Self::reply(
+                                    answer,
+                                    Err(ErrorKind::NotFound.into()),
+                                )
+                                .await;
+                            }
                         }
                         // 교시: "암호화 등 각종 옵션은 모두 사용자가 선택할 수
                         // 있어야 하고"
@@ -1543,6 +1625,7 @@ impl Vpn {
                                         if options.stun != chosen.stun {
                                             reflexive = None;
                                             binding = None;
+                                            stun_ready = chosen.stun.is_none();
                                             stun_tick.set(
                                                 if chosen.stun.is_some() {
                                                     time::sleep(Duration::ZERO)
@@ -1738,6 +1821,7 @@ impl Vpn {
                                 &mut datagram,
                                 from,
                                 &mut sealed,
+                                &mut echoes,
                             )
                             .await?;
                         }
@@ -1759,12 +1843,52 @@ impl Vpn {
                         );
                     }
                 }
+                Event::Echo(peer) => {
+                    if let Some(mut probe) = echoes.remove(&peer) {
+                        let now = Self::now().await;
+                        let pair = peers.get_mut(&peer).filter(|pair| {
+                            !options.via.contains_key(&peer)
+                                && pair.lan_endpoint(now).is_none()
+                                && pair.live_endpoint(now)
+                                    == Some(probe.endpoint)
+                        });
+                        if let Some(pair) = pair {
+                            if probe.echo.attempts < echo::COUNT {
+                                let packet =
+                                    probe.echo.packet(self.address, peer);
+                                let sent = pair
+                                    .seal(self.address, &packet, &mut sealed)
+                                    .is_ok()
+                                    && self.transmit(probe.endpoint, &sealed);
+                                probe.echo.attempted(sent);
+                                echoes.insert(peer, probe);
+                                echo_ticks.push(Self::echo_after(
+                                    peer,
+                                    Duration::from_secs(1),
+                                ));
+                            } else {
+                                Self::reply(
+                                    probe.answer,
+                                    probe.echo.counts().to_json_bytes().await,
+                                )
+                                .await;
+                            }
+                        } else {
+                            Self::reply(
+                                probe.answer,
+                                Err(ErrorKind::NotFound.into()),
+                            )
+                            .await;
+                        }
+                    }
+                }
                 Event::Stun(result) => {
                     if let Err(error) = result {
                         ::wasm_direct_core::tracing::debug!(
                             "STUN timer failed: {error}"
                         );
                         binding = None;
+                        stun_ready = true;
                         continue;
                     }
                     let Some(server) = options.stun else { continue };
@@ -1775,6 +1899,7 @@ impl Vpn {
                                 ::wasm_direct_core::tracing::debug!(
                                     "STUN request failed: {error}"
                                 );
+                                stun_ready = true;
                                 continue;
                             }
                         }
@@ -1783,6 +1908,7 @@ impl Vpn {
                     const ATTEMPTS: u8 = 4;
                     if request.attempts == ATTEMPTS {
                         binding = None;
+                        stun_ready = true;
                         ::wasm_direct_core::tracing::debug!(
                             "STUN binding timed out"
                         );
@@ -2018,6 +2144,11 @@ impl Vpn {
         time::sleep(Duration::from_secs(u64::from(seconds))).await
     }
 
+    async fn echo_after(peer: Ipv4Addr, delay: Duration) -> Ipv4Addr {
+        let _ = time::sleep(delay).await;
+        peer
+    }
+
     /// Reads the next packet of the interface into `packet` through one
     /// eDMA read and answers it.
     async fn read(tun: &Tun, mut packet: Vec<u8>) -> Result<Vec<u8>> {
@@ -2071,6 +2202,7 @@ impl Vpn {
         datagram: &mut [u8],
         from: SocketAddr,
         sealed: &mut Vec<u8>,
+        echoes: &mut BTreeMap<Ipv4Addr, PendingEcho>,
     ) -> Result<bool> {
         let Some((sender, packet)) = Self::enter(peers, datagram) else {
             return Ok(false);
@@ -2141,7 +2273,17 @@ impl Vpn {
                 }
             }
             _ if Self::at(packet, SOURCE) == Some(sender) => {
-                self.tun.send(packet).await?
+                // Forwarded packets take the separate envelope arm above.
+                // Observe an echo only on the direct socket used to send it.
+                let measured = Self::at(packet, DESTINATION)
+                    == Some(self.address)
+                    && echoes.get_mut(&sender).is_some_and(|probe| {
+                        from == SocketAddr::V4(probe.endpoint)
+                            && probe.echo.receive(packet)
+                    });
+                if !measured {
+                    self.tun.send(packet).await?;
+                }
             }
             _ => {
                 if let Some(pair) = peers.get_mut(&sender) {
@@ -2286,7 +2428,9 @@ impl Vpn {
             return;
         }
         match lan.or(pair.endpoint) {
-            Some(endpoint) => self.transmit(endpoint, sealed),
+            Some(endpoint) => {
+                self.transmit(endpoint, sealed);
+            }
             None => {
                 for endpoint in &pair.endpoints {
                     self.transmit(*endpoint, sealed);
@@ -2353,7 +2497,7 @@ impl Vpn {
     /// `endpoint`; a send the socket holds no room for drops the datagram as
     /// a full ring of a network controller drops a frame, and any other
     /// failure of the send writes one warning line.
-    fn transmit(&self, endpoint: SocketAddrV4, sealed: &[u8]) {
+    fn transmit(&self, endpoint: SocketAddrV4, sealed: &[u8]) -> bool {
         let mut to = [0; ADDRESS];
         to[..2].copy_from_slice(&FAMILY);
         to[2..4].copy_from_slice(&endpoint.port().to_be_bytes());
@@ -2397,6 +2541,7 @@ impl Vpn {
                 );
             }
         }
+        sent >= 0
     }
 
     /// Agrees the key of the pair of the record `peer` of a peer with a key
@@ -2764,6 +2909,27 @@ impl Vpn {
         queue: TypedTx<Message, RawFd>,
     ) -> Result<HttpResponse> {
         let body = match Self::ask(queue, Message::Pairs).await {
+            Ok(body) => body,
+            Err(error) => return Http::fault(handle, error).await,
+        };
+        let mut response = Http::ok(handle).await?;
+        response.append_header(CONTENT_TYPE, JSON);
+        response.body(body).await
+    }
+
+    async fn echo(
+        mut handle: HttpHandle,
+        queue: TypedTx<Message, RawFd>,
+    ) -> Result<HttpResponse> {
+        if *handle.method() != HttpMethod::POST {
+            return Http::fault(handle, ErrorKind::Unsupported.into()).await;
+        }
+        let body = async {
+            let peer: Ipv4Addr =
+                handle.body().await?.parse_json_bytes().await?;
+            Self::ask(queue, |answer| Message::Echo(peer, answer)).await
+        };
+        let body = match body.await {
             Ok(body) => body,
             Err(error) => return Http::fault(handle, error).await,
         };
