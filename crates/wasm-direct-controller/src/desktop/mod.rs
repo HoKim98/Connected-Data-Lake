@@ -888,8 +888,10 @@ impl Desktop {
                 conversion
             };
             let encoder_args = encoder.iter().map(|&arg| {
-                #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-                if queued_x264 && arg == "threads=2" {
+                // Four sliced x264 workers improve the 120 FPS software
+                // pipeline on Windows x64.
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                if queued_x264 && fps > 60 && arg == "threads=2" {
                     return "threads=4";
                 }
                 arg
