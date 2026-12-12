@@ -100,13 +100,12 @@ enum Path {
 
 fn path(kind: &str, evidence: &str) -> Result<Path, &'static str> {
     match (kind, evidence) {
-        (
-            "via",
-            "relay:path"
-            | "local:path"
-            | "relay:connected=true;via"
-            | "local:connected=true;via",
-        ) => Ok(Path::Via),
+        ("via", "relay:path" | "local:path") => Ok(Path::Via),
+        // The legacy fallback records a configured hop. Only an explicit
+        // path certifies that the controller received a via probe reply.
+        ("via", "relay:connected=true;via" | "local:connected=true;via") => {
+            Ok(Path::Unobserved)
+        }
         ("l3_direct" | "vpn_direct", "relay:path" | "local:path") => {
             Ok(Path::Direct)
         }
