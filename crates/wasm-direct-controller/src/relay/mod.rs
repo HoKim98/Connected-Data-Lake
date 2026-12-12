@@ -532,7 +532,7 @@ impl Relay {
                 Err(error) => {
                     let line =
                         format!("the relay session of {key} ended: {error}");
-                    let _ = self.log.send(line).await;
+                    Self::note(Some(&self.log), line);
                     spawn_local(Self::retry(queue.tx.detach()));
                     Self::wait(&queue.rx, Some(at), &mut hand).await?
                 }
@@ -938,23 +938,23 @@ impl Relay {
                         pace.connect.set(Duration::from_millis(took as u64));
                         let changed =
                             pace.address.replace(Some(address)) != Some(address);
-                        if changed && let Some(log) = log {
+                        if changed && log.is_some() {
                             let line = format!(
                                 "the relay connects at {address} (IPv4 \
                                  {place} of {count}) in {took} ms"
                             );
-                            let _ = log.send(line).await;
+                            Self::note(log, line);
                         }
                     }
                     return Ok(fd);
                 }
                 Err(error) => {
-                    if let Some(log) = log {
+                    if log.is_some() {
                         let line = format!(
                             "the relay connect at {address} (IPv4 {place} of \
                              {count}) failed in {took} ms: {error}"
                         );
-                        let _ = log.send(line).await;
+                        Self::note(log, line);
                     }
                     last = error;
                 }
@@ -1499,10 +1499,8 @@ impl Relay {
         log: Option<&TypedTx<String, RawFd>>,
     ) -> Result<Option<User>> {
         let log = log.filter(|_| cfg!(all(windows, target_arch = "aarch64")));
-        if let Some(log) = log {
-            let _ = log
-                .send(String::from("relay account session established"))
-                .await;
+        if log.is_some() {
+            Self::note(log, String::from("relay account session established"));
         }
         let mut first_ping = true;
         let mut streams = BTreeMap::<u64, Stream>::new();
@@ -1605,8 +1603,11 @@ impl Relay {
                                 let fd = match opened.await {
                                     Ok(fd) => fd,
                                     Err(error) => {
-                                        if let Some(log) = log {
-                                            let _ = log.send(format!("relay request stream={id} failed: {error}")).await;
+                                        if log.is_some() {
+                                            Self::note(
+                                                log,
+                                                format!("relay request stream={id} failed: {error}"),
+                                            );
                                         }
                                         let close = packet_header(CLOSE, id);
                                         sender.send(&close).await?;
@@ -1698,8 +1699,11 @@ impl Relay {
                     }
                     Message::Ping(bytes) => {
                         sender.pong(&bytes).await?;
-                        if mem::take(&mut first_ping) && let Some(log) = log {
-                            let _ = log.send(String::from("relay keepalive acknowledged")).await;
+                        if mem::take(&mut first_ping) && log.is_some() {
+                            Self::note(
+                                log,
+                                String::from("relay keepalive acknowledged"),
+                            );
                         }
                     }
                     Message::Retry => {}
