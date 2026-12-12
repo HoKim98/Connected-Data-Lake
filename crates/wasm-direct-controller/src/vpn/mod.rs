@@ -79,6 +79,25 @@ const PUNCH_INTERVAL: Duration = Duration::from_secs(1);
 const ECHO_ROUTE: &str = "^/v1/vpn/echo$";
 const SERVICE_UNAVAILABLE: u16 = 503;
 
+#[cfg(all(test, target_os = "linux"))]
+mod nat_case;
+
+enum RelayReply {
+    Live(wasm_direct_tls::response::Response),
+    #[cfg(all(test, target_os = "linux"))]
+    Fixture(u16, Vec<u8>),
+}
+
+impl RelayReply {
+    fn parts(&self) -> (u16, &[u8]) {
+        match self {
+            Self::Live(response) => (response.status, &response.body),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::Fixture(status, body) => (*status, body),
+        }
+    }
+}
+
 #[cfg(windows)]
 #[path = "os/windows.rs"]
 mod windows_socket;
@@ -2773,6 +2792,16 @@ impl Vpn {
         user: User,
         address: Ipv4Addr,
     ) -> Result<(Option<Ipv4Addr>, BTreeMap<Ipv4Addr, String>)> {
+        #[cfg(all(test, target_os = "linux"))]
+        let keys = if let Some(relay) = nat_case::relay_address() {
+            let (status, body) =
+                nat_case::http(relay, GET, "/remote", &[]).await?;
+            Self::rendezvous_status(status)?;
+            body.as_slice().parse_json_bytes().await?
+        } else {
+            Relay::keys(trust, &user).await?
+        };
+        #[cfg(not(all(test, target_os = "linux")))]
         let keys = Relay::keys(trust, &user).await?;
         let mut key = None;
         let mut others = BTreeMap::new();
@@ -2791,15 +2820,17 @@ impl Vpn {
         };
         let observed = async {
             let path = format!("{REMOTE}{key}{PATH}");
-            let answer = Relay::fetch(trust, &user, GET, &path, &[]).await?;
-            if answer.status != 200 {
+            let response =
+                Self::relay_request(trust, &user, GET, &path, &[]).await?;
+            let (status, body) = response.parts();
+            if status != 200 {
                 bail!(
                     InvalidData,
                     "VPN address lookup returned HTTP {}",
-                    answer.status
+                    status
                 );
             }
-            answer.body.as_slice().parse_json_bytes().await
+            body.parse_json_bytes().await
         };
         Ok(Self::with_public_address(
             others,
@@ -2852,10 +2883,11 @@ impl Vpn {
             };
             let record = record.to_json_bytes().await?;
             let path = format!("{REMOTE}{key}{PATH}");
-            let answer =
-                Relay::fetch(trust, &user, POST, &path, &record).await?;
-            Self::rendezvous_status(answer.status)?;
-            let peer: Peer = answer.body.as_slice().parse_json_bytes().await?;
+            let response =
+                Self::relay_request(trust, &user, POST, &path, &record).await?;
+            let (status, body) = response.parts();
+            Self::rendezvous_status(status)?;
+            let peer: Peer = body.parse_json_bytes().await?;
             if peer.address != destination {
                 bail!(InvalidData, "VPN rendezvous returned a different peer");
             }
@@ -2871,6 +2903,24 @@ impl Vpn {
                 Err(ErrorKind::TimedOut.into())
             }
         }
+    }
+
+    async fn relay_request(
+        trust: &Trust,
+        user: &User,
+        method: &str,
+        path: &str,
+        body: &[u8],
+    ) -> Result<RelayReply> {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(relay) = nat_case::relay_address() {
+            let (status, body) =
+                nat_case::http(relay, method, path, body).await?;
+            return Ok(RelayReply::Fixture(status, body));
+        }
+        Relay::fetch(trust, user, method, path, body)
+            .await
+            .map(RelayReply::Live)
     }
 
     fn rendezvous_status(status: u16) -> Result<()> {

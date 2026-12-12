@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Run the controller VPN owners against a local HTTP/STUN relay fixture.
+# Arguments: controller lib test executable, writable evidence directory,
+# four IPv4 /24 network prefixes in dotted three-octet form (two LANs,
+# two transit links), and the two translated UDP ports.
+set -euo pipefail
+
+if [[ ${1:-} != --isolated ]]; then
+    if (( $# != 8 )); then
+        printf 'Usage: %s TEST_BIN EVIDENCE LAN_A LAN_B TRANSIT_A TRANSIT_B UDP_A UDP_B\n' "$0" >&2
+        exit 2
+    fi
+    test_bin=$(realpath "$1")
+    evidence=$(realpath "$2")
+    shift 2
+    device_dir=$(mktemp -d)
+    mkdir "$device_dir/net"
+    cleanup_devices() {
+        local device
+        for device in net/tun null zero random urandom; do
+            if [[ -e $device_dir/$device ]]; then sudo -n unlink "$device_dir/$device"; fi
+        done
+        rmdir "$device_dir/net" "$device_dir"
+    }
+    trap cleanup_devices EXIT
+    sudo -n mknod -m 666 "$device_dir/net/tun" c 10 200
+    sudo -n mknod -m 666 "$device_dir/null" c 1 3
+    sudo -n mknod -m 666 "$device_dir/zero" c 1 5
+    sudo -n mknod -m 666 "$device_dir/random" c 1 8
+    sudo -n mknod -m 666 "$device_dir/urandom" c 1 9
+    timeout --kill-after=5s 115s unshare --user --map-root-user --mount --net --pid --fork --kill-child \
+        bash "$0" --isolated "$test_bin" "$evidence" "$device_dir" "$@"
+    exit
+fi
+shift
+test_bin=$1 evidence=$2 device_dir=$3 lan_a=$4 lan_b=$5 transit_a=$6 transit_b=$7 udp_a=$8 udp_b=$9
+cd "$evidence"
+mount -t tmpfs tmpfs /run
+mount --bind "$device_dir" /dev
+ip link set lo up
+[[ $(cat /proc/sys/net/ipv4/ip_forward) == 1 ]] || sysctl -w net.ipv4.ip_forward=1
+
+in_ns() { nsenter --net="/run/netns/$1" "${@:2}"; }
+
+attach_router() {
+    local side=$1 lan=$2 transit=$3 external_port=$4
+    local node="node-$side" nat="nat-$side" uplink="uplink-$side"
+    ip netns add "$node"
+    ip netns add "$nat"
+    ip link add name "$uplink" type veth peer name public netns "$nat"
+    ip link add name lan netns "$nat" type veth peer name private netns "$node"
+    ip addr add "$transit.1/24" dev "$uplink"
+    ip link set "$uplink" up
+    in_ns "$nat" ip addr add "$transit.2/24" dev public
+    in_ns "$nat" ip addr add "$lan.1/24" dev lan
+    in_ns "$nat" ip link set public up
+    in_ns "$nat" ip link set lan up
+    in_ns "$nat" ip link set lo up
+    in_ns "$nat" ip route add default via "$transit.1"
+    [[ $(in_ns "$nat" cat /proc/sys/net/ipv4/ip_forward) == 1 ]] || in_ns "$nat" sysctl -w net.ipv4.ip_forward=1
+    in_ns "$node" ip addr add "$lan.2/24" dev private
+    in_ns "$node" ip link set private up
+    in_ns "$node" ip link set lo up
+    in_ns "$node" ip route add default via "$lan.1"
+    in_ns "$nat" iptables -P FORWARD DROP
+    # A punch without an outbound mapping must not create a local flow at
+    # the router's public address. Established reverse NAT enters FORWARD.
+    in_ns "$nat" iptables -A INPUT -i public -p udp -j DROP
+    in_ns "$nat" iptables -A FORWARD -i lan -o public -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT
+    in_ns "$nat" iptables -A FORWARD -i public -o lan -m conntrack --ctstate ESTABLISHED -j ACCEPT
+    # Only test control HTTP gets a TCP forward. UDP opens through outbound punches.
+    in_ns "$nat" iptables -t nat -A PREROUTING -i public -p tcp --dport "$http_port" \
+        -j DNAT --to-destination "$lan.2:$http_port"
+    in_ns "$nat" iptables -A FORWARD -i public -o lan -p tcp --dport "$http_port" \
+        -m conntrack --ctstate NEW -j ACCEPT
+    in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp \
+        -j SNAT --to-source "$transit.2:$external_port"
+    in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p tcp -j MASQUERADE
+    # Prevent host candidates from bypassing either translator.
+    iptables -A FORWARD -d "$lan.0/24" -j DROP
+}
+
+# Use the start of the namespace ephemeral-port range for the fixture listeners.
+read -r http_port < /proc/sys/net/ipv4/ip_local_port_range
+http_port=${http_port%%[[:space:]]*}
+stun_port=$((http_port + 1))
+attach_router a "$lan_a" "$transit_a" "$udp_a"
+attach_router b "$lan_b" "$transit_b" "$udp_b"
+
+relay="$transit_a.1:$http_port"
+stun="$transit_a.1:$stun_port"
+for side in a b; do
+    mkdir -p "$side"
+    tr -d '-' </proc/sys/kernel/random/uuid >"$side/machine-id"
+    jq -n --arg listen "0.0.0.0:$http_port" --arg stun "$stun" --arg account "${evidence##*/}" \
+        '{role:"node",$listen,$stun,$account}' >"$side/config.json"
+done
+id_a=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' a/machine-id)
+id_b=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' b/machine-id)
+jq -n --arg listen "$relay" --arg stun "$stun" \
+    --arg a "$id_a" --arg b "$id_b" --arg pa "$transit_a.2:$http_port" --arg pb "$transit_b.2:$http_port" \
+    '{role:"relay",$listen,$stun,peers:{($a):$pa,($b):$pb}}' >relay.json
+
+export CONTROLLER_NAT_RELAY="$relay"
+case_name=vpn::nat_case::controller_nat
+CONTROLLER_NAT_CONFIG="$evidence/relay.json" "$test_bin" --exact "$case_name" --ignored --nocapture >relay.log 2>&1 &
+relay_pid=$!
+for side in a b; do
+    (
+        cd "$side"
+        export CONTROLLER_NAT_CONFIG="$PWD/config.json"
+        in_ns "node-$side" unshare --mount bash -ec '
+            mount --bind "$PWD/machine-id" /etc/machine-id
+            exec "$@"
+        ' bash "$test_bin" --exact "$case_name" --ignored --nocapture
+    ) >"$side/controller.log" 2>&1 &
+done
+
+state() { in_ns "node-$1" curl --noproxy '*' -fsS -H 'Connection: close' --max-time 1 "http://127.0.0.1:$http_port/v1/vpn/state"; }
+for attempt in {1..15}; do
+    if state a >a/before.json 2>/dev/null && state b >b/before.json 2>/dev/null; then break; fi
+    sleep 1
+done
+a=$(jq -er .address a/before.json)
+b=$(jq -er .address b/before.json)
+[[ $a != "$b" ]]
+# Trigger both owners together, then check that each chose the translated port.
+in_ns node-a ping -n -c 18 -i 0.5 -w 12 "$b" >a/warmup.log &
+warm_a=$!
+in_ns node-b ping -n -c 18 -i 0.5 -w 12 "$a" >b/warmup.log &
+warm_b=$!
+warm_ok=0
+wait "$warm_a" || warm_ok=1
+wait "$warm_b" || warm_ok=1
+for side in a b; do
+    in_ns "nat-$side" iptables -t nat -nvL >"$side/nat-counters"
+    in_ns "nat-$side" iptables -nvL >"$side/filter-counters"
+    in_ns "node-$side" ip -s link >"$side/links"
+done
+direct() {
+    jq -e --arg address "$2" --arg endpoint "$3" \
+        'any(.peers[]; .address==$address and .connected and .path=="vpn_direct" and .endpoint==$endpoint and .via==null)' "$1"
+}
+state a >a/direct.json
+state b >b/direct.json
+(( warm_ok == 0 ))
+direct a/direct.json "$b" "$transit_b.2:$udp_b"
+direct b/direct.json "$a" "$transit_a.2:$udp_a"
+for side in a b; do
+    if [[ $side == a ]]; then key=$id_a peer=$b; else key=$id_b peer=$a; fi
+    curl --noproxy '*' -fsS --max-time 8 -H 'Content-Type: application/json' \
+        --data-binary "\"$peer\"" "http://$relay/remote/$key/v1/vpn/echo" >"$side/echo.json"
+    jq -e '.sent == 3 and .replies == 3' "$side/echo.json"
+done
+kill -KILL "$relay_pid"
+wait "$relay_pid" 2>/dev/null || [[ $? == 137 ]]
+in_ns node-a ping -n -c 3 -w 5 "$b" >a/direct-icmp.log &
+icmp_a=$!
+in_ns node-b ping -n -c 3 -w 5 "$a" >b/direct-icmp.log &
+icmp_b=$!
+wait "$icmp_a"
+wait "$icmp_b"
+for side in a b; do
+    grep -F '3 packets transmitted, 3 received' "$side/direct-icmp.log"
+    in_ns "nat-$side" iptables -t nat -nvL >"$side/nat-counters"
+    in_ns "nat-$side" iptables -nvL >"$side/filter-counters"
+done

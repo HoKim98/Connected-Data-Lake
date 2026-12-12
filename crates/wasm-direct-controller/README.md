@@ -100,6 +100,28 @@ path and returns the actual `sent` and `replies` counts. The endpoint returns
 HTTP 503 when the VPN or its direct path is unavailable. The measurement counts
 only pairs with a stable bidirectional direct path and a recorded ICMP reply.
 
+On Linux, reproduce the exchange with two controller VPN owners behind
+separate iptables NATs and a local HTTP and STUN relay fixture. Build the
+controller library tests with the `vpn` feature, then use the executable
+printed by Cargo.
+
+```sh
+cargo test -p wasm-direct-controller --features vpn --lib --no-run
+evidence=$(mktemp -d)
+crates/wasm-direct-controller/scripts/vpn-nat.sh "$test_bin" "$evidence" \
+    10.1.1 10.1.2 192.0.2 198.51.100 49001 49002
+```
+
+Set `test_bin` to the absolute test executable path before running the
+script. The four address prefixes and two translated ports belong to the
+isolated topology. The script uses a temporary TUN device node created with
+`sudo -n` and removes it when the test exits. It checks both translated
+endpoints, counts three ICMP responses in each direction through the relay's
+command path, then stops the relay and checks three further ICMP responses
+in each direction on the established direct path. The fixture supplies its
+own peer directory. Account registration, relay heartbeats and the fleet's
+delivery path require separate verification.
+
 ## The wasm-direct-core parts it carries out
 
 | wasm-direct-core part                                                         | Where                                                   |
