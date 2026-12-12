@@ -5,6 +5,7 @@
 # two transit links), and the two translated UDP ports.
 # Set CONTROLLER_NAT_RELAY_DELAY and CONTROLLER_NAT_PROBE_SECONDS to exercise
 # a relay and STUN server that start after the controllers.
+# Set CONTROLLER_NAT_CHECK_REFRESH=1 to observe STUN after initial success.
 set -euo pipefail
 
 if [[ ${1:-} != --isolated ]]; then
@@ -171,6 +172,22 @@ for side in a b; do
         --data-binary "\"$peer\"" "http://$relay/remote/$key/v1/vpn/echo" >"$side/echo.json"
     jq -e '.sent == 3 and .replies == 3' "$side/echo.json"
 done
+if [[ ${CONTROLLER_NAT_CHECK_REFRESH:-0} == 1 ]]; then
+    for side in a b; do
+        iptables -A INPUT -i "uplink-$side" -d "${stun%:*}" \
+            -p udp --dport "$stun_port" -j ACCEPT
+    done
+    for attempt in {1..30}; do
+        iptables -nvxL INPUT >stun-refresh.tsv
+        if awk '$3 == "ACCEPT" && $1 > 0 { refreshed++ }
+                END { exit !(refreshed == 2) }' stun-refresh.tsv; then
+            break
+        fi
+        sleep 1
+    done
+    awk '$3 == "ACCEPT" && $1 > 0 { refreshed++ }
+         END { exit !(refreshed == 2) }' stun-refresh.tsv
+fi
 kill -KILL "$relay_pid"
 wait "$relay_pid" 2>/dev/null || [[ $? == 137 ]]
 in_ns node-a ping -n -c 3 -w 5 "$b" >a/direct-icmp.log &

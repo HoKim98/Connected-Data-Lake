@@ -1537,7 +1537,15 @@ impl Vpn {
                             reflexive = Some(endpoint);
                             binding = None;
                             stun_ready = true;
-                            stun_tick.set(Fuse::terminated());
+                            // Refresh the server-reflexive binding while the
+                            // account can discover new peers, even when peer
+                            // keepalives are disabled (RFC 8445 §5.1.1.4).
+                            stun_tick.set(
+                                time::sleep(Duration::from_secs(u64::from(
+                                    KEEPALIVE,
+                                )))
+                                .fuse(),
+                            );
                         }
                         received.set(Self::receive(&self.endpoint, datagram));
                         continue;

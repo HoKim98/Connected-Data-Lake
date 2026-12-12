@@ -87,7 +87,10 @@ refreshes its server-reflexive address from the STUN Binding response received
 on its VPN UDP socket. This uses the `XOR-MAPPED-ADDRESS` defined in [RFC 8489,
 §14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
 STUN retries continue after an unavailable server even with peer keepalives
-disabled. The controller gathers server-reflexive candidates using
+disabled. After a successful binding, the VPN socket refreshes the binding
+independently of peer keepalives, following
+[RFC 8445, §5.1.1.4](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.4).
+The controller gathers server-reflexive candidates using
 [RFC 8445, §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2)
 and restarts unfinished direct checks when it observes a new candidate.
 
