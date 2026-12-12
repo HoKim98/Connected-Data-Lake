@@ -676,20 +676,29 @@ impl Desktop {
                         continue;
                     };
                     let viewers = &mut feed.viewers;
-                    let last = viewers.len().saturating_sub(1);
-                    kept.reserve(viewers.len());
-                    for (at, (id, viewer)) in viewers.drain(..).enumerate() {
-                        // The last viewer takes the picture itself, so one
-                        // viewer, the usual case, costs no copy of it.
-                        let picture = match at == last {
-                            true => core::mem::take(&mut frame),
-                            false => frame.clone(),
-                        };
-                        if viewer.send(picture).await.is_ok() {
-                            kept.push((id, viewer));
+                    if let [(_, viewer)] = viewers.as_slice() {
+                        // The usual case needs neither a frame copy nor a
+                        // rebuild of the viewer list and session count.
+                        if viewer.send(frame).await.is_ok() {
+                            continue;
                         }
+                        viewers.clear();
+                    } else {
+                        let last = viewers.len().saturating_sub(1);
+                        kept.reserve(viewers.len());
+                        for (at, (id, viewer)) in viewers.drain(..).enumerate()
+                        {
+                            // The last viewer takes ownership of the frame.
+                            let picture = match at == last {
+                                true => core::mem::take(&mut frame),
+                                false => frame.clone(),
+                            };
+                            if viewer.send(picture).await.is_ok() {
+                                kept.push((id, viewer));
+                            }
+                        }
+                        core::mem::swap(viewers, &mut kept);
                     }
-                    core::mem::swap(viewers, &mut kept);
                     if viewers.is_empty() {
                         end(&mut feed.capture).await;
                     }
