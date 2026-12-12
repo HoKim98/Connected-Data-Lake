@@ -2639,9 +2639,16 @@ async fn read_part(
 fn video(codec: Codec, sequence: u32, payload: &[u8]) -> Vec<u8> {
     let key = match codec {
         Codec::Vp8 => payload[0] & 1 == 0,
-        Codec::Avc => payload
-            .windows(4)
-            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5),
+        // A picture's slices agree on IDR status. In particular, stop at
+        // the first non-IDR slice instead of scanning its compressed data.
+        Codec::Avc => {
+            payload
+                .windows(4)
+                .filter(|nal| nal[..3] == [0, 0, 1])
+                .map(|nal| nal[3] & 0x1f)
+                .find(|kind| matches!(kind, 1..=5))
+                == Some(5)
+        }
     };
     let mut frame = Vec::with_capacity(7 + payload.len());
     frame.extend_from_slice(&[VIDEO, codec as u8, u8::from(key)]);
