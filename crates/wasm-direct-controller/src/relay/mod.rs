@@ -424,7 +424,7 @@ impl Relay {
                             let line = format!(
                                 "the relay session of {key} ended: {error}"
                             );
-                            let _ = self.log.send(line).await;
+                            Self::note(Some(&self.log), line);
                             spawn_local(Self::retry(queue.tx.detach()));
                             let next =
                                 Self::wait(&queue.rx, Some(at.clone()), &mut hand)
@@ -450,7 +450,7 @@ impl Relay {
                     // end does, so a session of the key the log never
                     // names stands told apart from one that ended (642).
                     let line = format!("the relay session of {key} stands");
-                    let _ = self.log.send(line).await;
+                    Self::note(Some(&self.log), line);
                     // 교시: "결함은 늘 우리 코드 탓" The key session waited
                     // on the hand of its account to the workspace owner,
                     // which hands it on to the VPN owner, ahead of carrying
@@ -613,17 +613,30 @@ impl Relay {
                     Some(pace),
                     Some(&self.log),
                 );
-                if let Err(error) =
-                    Self::registration_round(
-                        registered, turn, *kind, work, &timeouts, pace,
-                    )
-                    .await
+                // A linked account's key can disappear from its directory
+                // while its WebSocket still receives heartbeats.
+                let unlisted = async {
+                    cfg_select! {
+                        feature = "workspace" => {
+                            if matches!(kind, Kind::Key) {
+                                return Self::unlisted(trust, link, key, &self.log)
+                                    .await;
+                            }
+                        }
+                        _ => {}
+                    }
+                    core::future::pending().await
+                };
+                if let Err(error) = Self::registration_round(
+                    registered, turn, *kind, work, &timeouts, pace, unlisted,
+                )
+                .await
                 {
                     let line = format!(
                         "the relay session of {key} under {} ended: {error}",
                         link.sub
                     );
-                    let _ = self.log.send(line).await;
+                    Self::note(Some(&self.log), line);
                 }
             },
             || time::sleep(RETRY),
@@ -662,6 +675,7 @@ impl Relay {
         work: Pin<&mut impl Future<Output = ()>>,
         timeouts: &Cell<u32>,
         pace: &Pace,
+        unlisted: impl Future<Output = Result<()>>,
     ) -> Result<()> {
         // A registration takes `SILENCE` at most, the bound of a silent
         // session, not `RETRY`: the handshake of DataPond-ARM under TCG
@@ -690,7 +704,7 @@ impl Relay {
                 &mut stopped,
                 None,
                 silence,
-                core::future::pending(),
+                unlisted,
             );
         let result = match select(work, pin!(carried)).await {
             Either::Left(((), carried)) => {
@@ -2174,6 +2188,7 @@ mod cases {
                         work,
                         &timeouts,
                         &Pace::default(),
+                        pending(),
                     )
                     .await;
                     assert_eq!(result.is_ok(), attempts.get() == 2);
