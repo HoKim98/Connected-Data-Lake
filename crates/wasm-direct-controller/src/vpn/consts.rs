@@ -163,8 +163,6 @@ pub(super) const PORT: u16 = 51_820;
 // translation punches the mapping this endpoint opened.
 /// The bytes of a STUN message header (RFC 8489 clause 5).
 pub(super) const STUN_HEADER_BYTES: usize = 20;
-/// The most bytes one STUN Binding response takes.
-pub(super) const STUN_RESPONSE_BYTES: u64 = 2_048;
 /// The method and class bytes of a STUN Binding request.
 pub(super) const STUN_BINDING_REQUEST: [u8; 2] = [0, 1];
 /// The method and class bytes of a STUN Binding success response.

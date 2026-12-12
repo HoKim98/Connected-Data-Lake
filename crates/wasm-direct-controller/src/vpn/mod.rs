@@ -63,8 +63,7 @@ use self::consts::{
     RENDEZVOUS_WAIT, REOPENS, ROUTE, SEGMENT, SENDER, SOURCE, SPARE, STALE,
     STATE, STUN_ATTRIBUTE_BYTES, STUN_BINDING_REQUEST, STUN_BINDING_SUCCESS,
     STUN_COOKIE, STUN_HEADER_BYTES, STUN_IPV4_ADDRESS_BYTES, STUN_IPV4_FAMILY,
-    STUN_RESPONSE_BYTES, STUN_WAIT, STUN_XOR_MAPPED_ADDRESS, SYN, TCP, VERSION,
-    WORD,
+    STUN_WAIT, STUN_XOR_MAPPED_ADDRESS, SYN, TCP, VERSION, WORD,
 };
 #[cfg(target_os = "windows")]
 use self::consts::{WAKE, WAKES, WOKEN};
@@ -517,8 +516,35 @@ enum Event {
     Retry(Ipv4Addr),
     /// The end of the seconds between two keepalives of each pair.
     Keepalive(Result<()>),
+    Stun(Result<()>),
     /// The workspace received a change to the pair count.
     Changed(Result<()>),
+}
+
+struct StunBinding {
+    server: SocketAddrV4,
+    request: [u8; STUN_HEADER_BYTES],
+    attempts: u8,
+}
+
+impl StunBinding {
+    async fn new(server: SocketAddrV4) -> Result<Self> {
+        let mut request = [0; STUN_HEADER_BYTES];
+        request[..2].copy_from_slice(&STUN_BINDING_REQUEST);
+        request[4..8].copy_from_slice(&STUN_COOKIE);
+        clock::fill_random(&mut request[8..]).await?;
+        Ok(Self {
+            server,
+            request,
+            attempts: 0,
+        })
+    }
+
+    fn matches(&self, from: SocketAddr, reply: &[u8]) -> bool {
+        from == SocketAddr::V4(self.server)
+            && reply.get(8..STUN_HEADER_BYTES)
+                == Some(&self.request[8..STUN_HEADER_BYTES])
+    }
 }
 
 // 교시: "원격 리소스 간 직접 연결이 불가능한 경우, 반드시 홀펀칭해 고성능 VPN
@@ -1240,22 +1266,12 @@ impl Vpn {
         if options.keepalive > u16::MIN {
             keepalive.set(Self::keepalive(options.keepalive).fuse());
         }
-        // 교시: "홀펀칭하라" The external mapping of the endpoint, from a STUN
-        // Binding over it before the receive loop takes its datagrams, stays
-        // for this serve and rides every record so a peer behind another
-        // translation punches it; absent a STUN server the records carry the
-        // addresses they did before, with no exchange.
-        let reflexive = match options.stun {
-            Some(server) => match self.reflexive(server).await {
-                Ok(reflexive) => Some(reflexive),
-                Err(error) => {
-                    let line = format!("STUN over {server} failed: {error}");
-                    let _ = self.log.send(line).await;
-                    None
-                }
-            },
-            None => None,
-        };
+        let mut reflexive = None;
+        let mut binding = None;
+        let mut stun_tick = pin!(Fuse::terminated());
+        if options.stun.is_some() {
+            stun_tick.set(time::sleep(Duration::ZERO).fuse());
+        }
         let (mut peers, mut public) = (BTreeMap::new(), None);
         let mut known = BTreeSet::new();
         for handed in self.handed.iter().cloned() {
@@ -1338,12 +1354,17 @@ impl Vpn {
                 let asks = select(found.as_mut(), exchanged);
                 let timed = select(asks, select(keepalive.as_mut(), retry));
                 match select(
-                    notifying.as_mut(),
+                    select(notifying.as_mut(), stun_tick.as_mut()),
                     select(select(ordered.as_mut(), sources), timed),
                 )
                 .await
                 {
-                    Either::Left((result, _)) => Event::Changed(result),
+                    Either::Left((Either::Left((result, _)), _)) => {
+                        Event::Changed(result)
+                    }
+                    Either::Left((Either::Right((result, _)), _)) => {
+                        Event::Stun(result)
+                    }
                     Either::Right((event, _)) => match event {
                         Either::Left((Either::Left((at, _)), _)) => {
                             Event::Message(at)
@@ -1399,6 +1420,18 @@ impl Vpn {
                 }
                 Event::Datagram(datagram) => {
                     let (mut datagram, from) = datagram?;
+                    if binding.as_ref().is_some_and(|request: &StunBinding| {
+                        request.matches(from, &datagram)
+                    }) {
+                        if let Ok(endpoint) = Self::decode_reflexive(&datagram)
+                        {
+                            reflexive = Some(endpoint);
+                            binding = None;
+                            stun_tick.set(Fuse::terminated());
+                        }
+                        received.set(Self::receive(&self.endpoint, datagram));
+                        continue;
+                    }
                     let taken = self
                         .take(
                             &mut peers,
@@ -1506,6 +1539,18 @@ impl Vpn {
                                                 pair.via_seen = None;
                                                 pair.via_probe = None;
                                             }
+                                        }
+                                        if options.stun != chosen.stun {
+                                            reflexive = None;
+                                            binding = None;
+                                            stun_tick.set(
+                                                if chosen.stun.is_some() {
+                                                    time::sleep(Duration::ZERO)
+                                                        .fuse()
+                                                } else {
+                                                    Fuse::terminated()
+                                                },
+                                            );
                                         }
                                         options = chosen;
                                         seconds
@@ -1714,12 +1759,50 @@ impl Vpn {
                         );
                     }
                 }
+                Event::Stun(result) => {
+                    if let Err(error) = result {
+                        ::wasm_direct_core::tracing::debug!(
+                            "STUN timer failed: {error}"
+                        );
+                        binding = None;
+                        continue;
+                    }
+                    let Some(server) = options.stun else { continue };
+                    if binding.is_none() {
+                        match StunBinding::new(server).await {
+                            Ok(request) => binding = Some(request),
+                            Err(error) => {
+                                ::wasm_direct_core::tracing::debug!(
+                                    "STUN request failed: {error}"
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                    let request = binding.as_mut().unwrap();
+                    const ATTEMPTS: u8 = 4;
+                    if request.attempts == ATTEMPTS {
+                        binding = None;
+                        ::wasm_direct_core::tracing::debug!(
+                            "STUN binding timed out"
+                        );
+                    } else {
+                        self.transmit(request.server, &request.request);
+                        request.attempts += 1;
+                        stun_tick.set(
+                            time::sleep(STUN_WAIT / u32::from(ATTEMPTS)).fuse(),
+                        );
+                    }
+                }
                 // 교시: "사용자가 직접 종료하거나 장소를 떠나기 전까진 반드시
                 // 연결되어있어야 한다."
                 // Each pair punches its peer again, which holds the mapping
                 // of each address translation between them open.
                 Event::Keepalive(at) => {
                     at?;
+                    if options.stun.is_some() && stun_tick.is_terminated() {
+                        stun_tick.set(time::sleep(Duration::ZERO).fuse());
+                    }
                     if let Ok(current) = Self::subnets().await {
                         subnets = current;
                         for pair in peers.values_mut() {
@@ -2389,74 +2472,6 @@ impl Vpn {
             }
         }
         Ok(endpoints)
-    }
-
-    // 교시: "홀펀칭하라고새끼야" "relay는장식이냐" (2026-12-11T20:17Z): the
-    // relay coordinates the rendezvous, and a STUN Binding over the data
-    // socket itself finds the external mapping of its own UDP endpoint, so a
-    // peer behind another translation punches that mapping in place of the
-    // private port 51820 the relay gateway assumed.
-    /// The external mapping of this machine's own endpoint socket from one
-    /// STUN Binding exchange (RFC 8489 clause 5) with `server` over that very
-    /// socket, retransmitted while `STUN_WAIT` has not elapsed so one lost
-    /// datagram does not lose the mapping; its transaction identifier binds
-    /// the response to this request, copied minimally from the exchange of
-    /// contrib/wasm-direct-vpn.
-    async fn reflexive(&self, server: SocketAddrV4) -> Result<SocketAddrV4> {
-        let mut request = [0; STUN_HEADER_BYTES];
-        request[..2].copy_from_slice(&STUN_BINDING_REQUEST);
-        request[4..8].copy_from_slice(&STUN_COOKIE);
-        clock::fill_random(&mut request[8..]).await?;
-        let fd = self.endpoint.as_raw_fd();
-        let exchange = async {
-            let mut datagram = Vec::with_capacity(STUN_RESPONSE_BYTES as usize);
-            loop {
-                datagram.clear();
-                match socket::recv_from(fd, &mut datagram, STUN_RESPONSE_BYTES)
-                    .await
-                {
-                    Ok((_, SocketAddr::V4(from)))
-                        if from == server
-                            && datagram.len() >= STUN_HEADER_BYTES
-                            && datagram[8..STUN_HEADER_BYTES]
-                                == request[8..STUN_HEADER_BYTES] =>
-                    {
-                        return Self::decode_reflexive(&datagram);
-                    }
-                    Ok(_) => {}
-                    Err(error)
-                        if matches!(
-                            *error.kind(),
-                            ErrorKind::ConnectionReset
-                                | ErrorKind::Other
-                                | ErrorKind::WouldBlock
-                                | ErrorKind::Interrupted
-                        ) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-        };
-        let mut exchange = pin!(exchange);
-        let mut deadline = pin!(time::sleep(STUN_WAIT));
-        let mut interval = STUN_WAIT / 4;
-        self.transmit(server, &request);
-        loop {
-            let retry = pin!(time::sleep(interval));
-            match select(exchange.as_mut(), select(deadline.as_mut(), retry))
-                .await
-            {
-                Either::Left((reflexive, _)) => return reflexive,
-                Either::Right((Either::Left((elapsed, _)), _)) => {
-                    elapsed?;
-                    return Err(ErrorKind::TimedOut.into());
-                }
-                Either::Right((Either::Right((elapsed, _)), _)) => {
-                    elapsed?;
-                    self.transmit(server, &request);
-                    interval *= 2;
-                }
-            }
-        }
     }
 
     /// The XOR-MAPPED-ADDRESS of a STUN Binding success response (RFC 8489
