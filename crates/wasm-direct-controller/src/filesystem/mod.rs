@@ -128,13 +128,23 @@ impl Filesystem {
     /// temporary directory `switches` names, once for the process; a
     /// directory the system named none of answers `None`.
     fn places(switches: &ArgMatches) -> Option<Places> {
-        let under = |id: &str, tail: &str| -> Option<&'static str> {
-            let folder = switches.get_one::<String>(id)?;
-            Some(format!("{folder}{SEPARATOR}{tail}").leak())
+        let under = |folder: &str, tail: &str| -> &'static str {
+            let folder = folder.trim_end_matches(SEPARATOR);
+            format!("{folder}{SEPARATOR}{tail}").leak()
         };
+        let system = switches.get_one::<String>(SYSTEM_ID)?;
+        let temporary =
+            switches.get_one::<String>(TEMPORARY_ID).map(String::as_str);
+        #[cfg(target_os = "macos")]
+        let darwin_directory = temporary
+            .is_none()
+            .then(crate::os::macos::temporary_directory)
+            .flatten();
+        #[cfg(target_os = "macos")]
+        let temporary = temporary.or(darwin_directory.as_deref());
         Some(Places {
-            archiver: under(SYSTEM_ID, ARCHIVER_PROGRAM)?,
-            temporary: under(TEMPORARY_ID, TEMPORARY)?,
+            archiver: under(system, ARCHIVER_PROGRAM),
+            temporary: under(temporary?, TEMPORARY),
         })
     }
 

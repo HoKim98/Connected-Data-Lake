@@ -262,8 +262,16 @@ impl Update {
             }
             _ => Self::arguments(args, switches),
         };
-        let directory = switches.get_one::<String>(DIRECTORY_ID);
-        let directory = directory.map(String::as_str).or(DIRECTORY);
+        let directory =
+            switches.get_one::<String>(DIRECTORY_ID).map(String::as_str);
+        #[cfg(target_os = "macos")]
+        let darwin_directory = if directory.is_none() {
+            crate::os::macos::temporary_directory()
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let directory = directory.or(darwin_directory.as_deref());
         let directory = directory.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::try_from(directory)?;
         let period = switches.get_one::<u64>(PERIOD_ID).copied();
@@ -668,7 +676,13 @@ impl Update {
     /// and a distribution with no row answers `NotFound`.
     #[cfg(target_os = "linux")]
     async fn deploy(&self) -> Result<i32> {
-        let release = fs::read(&PathBuf::try_from(OS_RELEASE)?).await?;
+        let [administrator, vendor] = OS_RELEASE;
+        let release = match fs::read(&PathBuf::try_from(administrator)?).await {
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                fs::read(&PathBuf::try_from(vendor)?).await?
+            }
+            result => result?,
+        };
         let release = core::str::from_utf8(&release)?;
         let [id, like, version] = FIELDS.map(|key| Self::field(release, key));
         let version = version.unwrap_or(ROLLING);

@@ -22,7 +22,8 @@ unsafe extern "C" {
     feature = "desktop",
     feature = "tray",
     feature = "update",
-    feature = "mount"
+    feature = "mount",
+    feature = "filesystem"
 ))]
 use core::ffi::c_char;
 #[cfg(any(feature = "desktop", feature = "tray", feature = "mount"))]
@@ -33,6 +34,35 @@ use core::{
     ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
+
+// Darwin determines the private temporary directory for the effective user.
+// The filesystem builtins take a path and cannot query this directory.
+#[cfg(any(feature = "filesystem", feature = "update"))]
+unsafe extern "C" {
+    fn confstr(name: i32, buffer: *mut c_char, capacity: usize) -> usize;
+}
+
+#[cfg(any(feature = "filesystem", feature = "update"))]
+pub(crate) fn temporary_directory() -> Option<alloc::string::String> {
+    const DARWIN_USER_TEMP_DIR: i32 = 65_537;
+    // SAFETY: A null buffer with zero capacity asks for the size with NUL.
+    let capacity =
+        unsafe { confstr(DARWIN_USER_TEMP_DIR, core::ptr::null_mut(), 0) };
+    if capacity <= 1 {
+        return None;
+    }
+    let mut buffer = alloc::vec![0; capacity];
+    // SAFETY: The buffer is writable for its declared capacity.
+    let length = unsafe {
+        confstr(DARWIN_USER_TEMP_DIR, buffer.as_mut_ptr().cast(), capacity)
+    };
+    if length <= 1 || length > capacity {
+        return None;
+    }
+    let path = core::ffi::CStr::from_bytes_with_nul(&buffer[..length]).ok()?;
+    let path = path.to_str().ok()?;
+    path.starts_with('/').then(|| alloc::string::String::from(path))
+}
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에

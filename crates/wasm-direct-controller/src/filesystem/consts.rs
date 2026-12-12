@@ -248,10 +248,13 @@ cfg_select! {
         pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
             (None, Some(""));
 
-        /// The environment value that names the temporary directory, and its
-        /// default: `TMPDIR` and `/tmp` of POSIX.
+        /// An explicit temporary directory from the environment. On macOS
+        /// the fallback is the account's private directory from Darwin.
         pub(super) const TEMPORARY_DIRECTORY: (&str, Option<&str>) =
-            ("TMPDIR", Some("/tmp"));
+            ("TMPDIR", cfg_select! {
+                target_os = "macos" => None,
+                _ => Some("/tmp"),
+            });
     }
 }
 

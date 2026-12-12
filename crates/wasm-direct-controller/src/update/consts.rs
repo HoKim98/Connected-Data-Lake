@@ -63,13 +63,11 @@ pub(super) const CONTROLLERS: &str = cfg_select! {
 /// controller: 64 KiB.
 pub(super) const DIGEST_PART: usize = 64 << 10;
 
-/// The temporary directory the release that follows lands in where its
-/// environment value stands absent: `/tmp` of POSIX on Linux and macOS, and
-/// none on Windows, whose system names it in `TEMP` of every process on
-/// whatever volume it installed to.
+/// The Linux fallback when the environment names no temporary directory.
+/// Windows supplies it through TEMP and Darwin can look it up for the user.
 pub(super) const DIRECTORY: Option<&str> = cfg_select! {
-    windows => None,
-    _ => Some("/tmp"),
+    target_os = "linux" => Some("/tmp"),
+    _ => None,
 };
 
 /// The environment value that names the temporary directory of the
@@ -286,9 +284,9 @@ pub(super) const NOTIFY_ID: &str = "update-notify-socket";
 /// The status of a whole answer (RFC 9110 clause 15.3.1).
 pub(super) const OK: u16 = 200;
 
-/// The file of the distribution of the machine (os-release(5)).
+/// The administrator and vendor files, in precedence order (os-release(5)).
 #[cfg(target_os = "linux")]
-pub(super) const OS_RELEASE: &str = "/etc/os-release";
+pub(super) const OS_RELEASE: [&str; 2] = ["/etc/os-release", "/usr/lib/os-release"];
 
 /// The filter of `TASKKILL` ahead of the image of this controller: the
 /// processes of every other image.
