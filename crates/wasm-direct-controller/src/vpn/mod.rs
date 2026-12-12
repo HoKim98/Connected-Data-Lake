@@ -2263,13 +2263,13 @@ impl Vpn {
     // VPN 을 뚫어 사용하라고 했다."
     /// Takes the datagram `datagram` that came from `from` when it opens
     /// under the key of its pair in `peers`, and answers whether it opened:
-    /// the sender of each opened datagram of a pair is the endpoint the
-    /// address translation in front of the peer holds open (RFC 8445 clause
-    /// 7.3.1.3), so a peer that moves to another port, as the successor of a
-    /// handover does at 51821, takes the packets of its pair there at once,
-    /// an IPv4 packet from the address of its sender enters the interface
-    /// through one eDMA write, and any other packet is a control packet of
-    /// the pair.
+    /// an advertised on-link source is recorded as a LAN endpoint. Other
+    /// authenticated IPv4 sources update the peer endpoint, applying the
+    /// peer-reflexive principle in
+    /// [ICE, RFC 8445 §7.3.1.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3).
+    /// This lets traffic follow a peer that changes ports during handover.
+    /// An IPv4 packet from the address of its sender enters the interface
+    /// through one eDMA write. Other packets are control packets of the pair.
     async fn take(
         &self,
         peers: &mut BTreeMap<Ipv4Addr, Pair>,
@@ -2553,11 +2553,11 @@ impl Vpn {
         }
     }
 
+    /// Sends PUNCH messages directly to the peer's candidate endpoints.
+    /// Both peers send from their VPN UDP socket and retry so the NAT
+    /// mappings can be open at the same time, following
+    /// [Ford, Srisuresh, and Kegel, USENIX ATC 2005, §3.4](https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000).
     fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {
-        // Ford, Srisuresh, and Kegel, "Peer-to-Peer Communication Across
-        // Network Address Translators" (USENIX ATC 2005), section 3.4:
-        // both peers send directly to open their NAT mappings. Retry while
-        // the initiator finishes the rendezvous so the two sends overlap.
         self.signal(pair, PUNCH, None, sealed);
         pair.punches_left = PUNCH_ROUNDS - 1;
     }
@@ -2669,13 +2669,13 @@ impl Vpn {
         })
     }
 
-    /// The endpoints of this machine at `port`, the port of its endpoint:
-    /// at `reflexive`, the external mapping a STUN Binding over the endpoint
-    /// itself saw, which a peer behind another translation punches in place
-    /// of the private port the relay gateway assumed; at `public`, the
-    /// address the gateway in front of the relay saw it at; else at every
-    /// address of the machine, then at each IPv4 address of its interfaces
-    /// outside the loopback and the network of the account.
+    /// Builds the advertised endpoint list. A STUN Binding sent from the
+    /// VPN UDP socket yields `reflexive`, its mapped address and port and
+    /// the first candidate when available, following
+    /// [ICE, RFC 8445 §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2).
+    /// The list also includes the relay-observed `public` address (or the
+    /// unspecified address) and the non-loopback IPv4 interface addresses
+    /// outside the account network, all at the local `port`.
     async fn endpoints(
         public: Option<Ipv4Addr>,
         port: u16,
@@ -2705,10 +2705,11 @@ impl Vpn {
         Ok(endpoints)
     }
 
-    /// The XOR-MAPPED-ADDRESS of a STUN Binding success response (RFC 8489
-    /// clause 14.2): the address of the first IPv4 XOR-MAPPED-ADDRESS, each
-    /// of its bytes exclusive-ored with the magic cookie, copied minimally
-    /// from the decode of contrib/wasm-direct-vpn.
+    /// Decodes the first IPv4 XOR-MAPPED-ADDRESS in a STUN Binding success
+    /// response as specified in
+    /// [STUN, RFC 8489 §14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
+    /// The port uses the high 16 bits of the magic cookie and the address
+    /// uses all 32 bits. Adapted from the decoder in contrib/wasm-direct-vpn.
     fn decode_reflexive(packet: &[u8]) -> Result<SocketAddrV4> {
         if packet[..2] != STUN_BINDING_SUCCESS || packet[4..8] != STUN_COOKIE {
             bail!(InvalidData, "invalid STUN Binding response");
