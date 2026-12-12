@@ -2504,8 +2504,10 @@ impl Vpn {
     }
 
     fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {
-        // The responder's first punch can arrive before the initiator has
-        // finished the relay exchange and opened its UDP mapping.
+        // Ford, Srisuresh, and Kegel, "Peer-to-Peer Communication Across
+        // Network Address Translators" (USENIX ATC 2005), section 3.4:
+        // both peers send directly to open their NAT mappings. Retry while
+        // the initiator finishes the rendezvous so the two sends overlap.
         self.signal(pair, PUNCH, None, sealed);
         pair.punches_left = PUNCH_ROUNDS - 1;
     }
