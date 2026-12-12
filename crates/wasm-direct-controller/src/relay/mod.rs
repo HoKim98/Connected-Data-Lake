@@ -20,6 +20,8 @@ use core::{
 };
 
 use wasm_direct_console::user::User;
+#[cfg(any(feature = "workspace", test))]
+use wasm_direct_core::serde::BytesDeserialize;
 use wasm_direct_core::{
     builtins::{clock, pipe, socket, time},
     clap::{Arg, ArgAction, ArgMatches, Command},
@@ -1320,8 +1322,8 @@ impl Relay {
     /// Answers `NotFound` once the directory of the relay under the token
     /// of `user` names no `key` on `LISTED_MISSES` reads in a row, `LISTED`
     /// apart, so the session of that key ends and registers again; a read
-    /// that fails or runs past `LISTED_WAIT` counts neither way and runs on
-    /// in a task of its own to its end, its eDMA work left in place.
+    /// that fails, returns invalid JSON or runs past `LISTED_WAIT` counts
+    /// neither way. The request runs in its own task to its end.
     #[cfg(feature = "workspace")]
     async fn unlisted(
         trust: &Trust,
@@ -1366,8 +1368,13 @@ impl Relay {
                     format!("answered {}", response.status)
                 }
                 Some(Ok(response)) => {
-                    misses = Self::missed(&response.body, key, misses);
-                    format!("missed the key {misses} times in a row")
+                    match Self::missed(&response.body, key, misses).await {
+                        Ok(count) => {
+                            misses = count;
+                            format!("missed the key {misses} times in a row")
+                        }
+                        Err(error) => format!("invalid directory: {error}"),
+                    }
                 }
             };
             if outcome != told {
@@ -1388,13 +1395,10 @@ impl Relay {
     /// `misses` before it: one more for a body without it, none for a body
     /// that names it.
     #[cfg(any(feature = "workspace", test))]
-    fn missed(body: &[u8], key: &str, misses: u32) -> u32 {
-        let key = key.as_bytes();
-        if !key.is_empty() && body.windows(key.len()).any(|word| word == key) {
-            0
-        } else {
-            misses + 1
-        }
+    async fn missed(body: &[u8], key: &str, misses: u32) -> Result<u32> {
+        let keys: Vec<String> = body.parse_json_bytes().await?;
+        let listed = !key.is_empty() && keys.iter().any(|entry| entry == key);
+        Ok(if listed { 0 } else { misses + 1 })
     }
 
     /// The outcome of `owning`; once `watch` finds `heard` clear through a
@@ -2058,13 +2062,27 @@ mod cases {
     #[test]
     fn a_directory_without_the_key_counts_a_miss() {
         let key = "d8fa13fb-ffeb-47b9-97b0-c128b7af190d";
-        let listed = format!("[\"{key}\",\"5d6d430f-21fd-40e4-a771-f99031823062\"]");
+        let listed = format!("[\"{key}\"]");
         let unlisted = "[\"5d6d430f-21fd-40e4-a771-f99031823062\"]";
-        assert_eq!(Relay::missed(unlisted.as_bytes(), key, 0), 1);
-        assert_eq!(Relay::missed(unlisted.as_bytes(), key, 1), 2);
-        assert_eq!(Relay::missed(listed.as_bytes(), key, 1), 0);
-        assert_eq!(Relay::missed(b"[]", key, 0), 1);
-        assert_eq!(Relay::missed(b"[]", "", 0), 1);
+        let embedded = format!("[\"{key}-other\"]");
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            for (body, count, expected) in [
+                (unlisted, 0, 1),
+                (unlisted, 1, 2),
+                (&listed, 1, 0),
+                (&embedded, 1, 2),
+                ("[]", 0, 1),
+            ] {
+                let count =
+                    Relay::missed(body.as_bytes(), key, count).await.unwrap();
+                assert_eq!(count, expected);
+            }
+            assert!(Relay::missed(b"{}", key, 1).await.is_err());
+        });
     }
 
     #[test]
