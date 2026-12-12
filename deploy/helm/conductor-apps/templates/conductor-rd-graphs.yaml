@@ -7,6 +7,9 @@ metadata:
     conductor-rd-graphs/source-revision: "34410f67b"
     helm.sh/resource-policy: keep
 spec:
+  {{- if .Values.conductorRdGraphsSuspend }}
+  suspend: true
+  {{- end }}
   schedule: "8-59/10 * * * *"
   timeZone: Asia/Seoul
   concurrencyPolicy: Forbid
