@@ -687,6 +687,15 @@ mod cases {
                     Http::fault(handle, ErrorKind::InvalidInput.into()).await
                 })
             });
+            #[cfg(all(
+                feature = "vpn",
+                any(
+                    target_os = "linux",
+                    target_os = "macos",
+                    target_os = "windows"
+                )
+            ))]
+            crate::vpn::Vpn::register_down(&mut http, "disabled");
             let stop = http.stop();
             let queue: TypedPipe2<Result<()>> = pipe::pipe2(1).await.unwrap();
             // The requests run as a task of their own, so the scheduler
@@ -714,9 +723,27 @@ mod cases {
                     (closed, gone, wired("GET", "/v1/fault", CONSOLE).await)
                 };
                 let asked = join(join(fetched, preflights), closes).await;
+                #[cfg(all(
+                    feature = "vpn",
+                    any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "windows"
+                    )
+                ))]
+                let echo = wired("POST", "/v1/vpn/echo", CONSOLE).await;
                 let kept = kept(info).await?;
                 stop.send(None).await?;
                 stop.send(None).await?;
+                #[cfg(all(
+                    feature = "vpn",
+                    any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "windows"
+                    )
+                ))]
+                assert_eq!(echo?.0, 503);
                 Result::Ok((asked, kept))
             });
             let served = http.run(queue.tx.detach());
