@@ -80,6 +80,26 @@ The feature `workspace` builds the workspace owner beside the relay owner: the o
 
 The binary parses its arguments with the switch of each built subsystem, loads its settings, opens its log with `logFiles` of the settings, opens the root owner, starts each subsystem whose switch stands, each subsystem owner but the local HTTP owner as a task of its own through `spawn_local` (the local HTTP owner stays in the work that bound its socket), and runs the root owner beside the log owner. When the root owner answers, the local HTTP owner takes its stop and closes its listening socket, and then the account, relay, share and workspace owners each take their stop in that order, the order in which each hands accounts to the next, and the binary awaits the end of each task before it hands the stop to the next. When the root owner answers an error, the error lands in the log as its last line; the sending end closes, the log closes its file, and the controller ends with the outcome of the root owner.
 
+## Direct VPN connections
+
+The account relay exchanges endpoint candidates between peers. Each peer
+refreshes its server-reflexive address from the STUN Binding response received
+on its VPN UDP socket. This uses the `XOR-MAPPED-ADDRESS` defined in [RFC 8489,
+§14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
+
+Both peers send direct UDP punches to the advertised candidates. They retry
+within a bounded window to overlap the NAT mappings while the rendezvous
+finishes. The controller adopts the source of an authenticated direct UDP
+datagram as the peer endpoint. See [Ford, Srisuresh, and Kegel, §3.4](https://bford.info/pub/net/p2pnat/)
+for overlapping punches and [RFC 8445, §7.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3)
+for checks on incoming candidates.
+
+`POST /v1/vpn/echo` accepts a peer VPN IPv4 address through the account relay.
+The source controller sends ICMP Echo Requests over the established direct VPN
+path and returns the actual `sent` and `replies` counts. The endpoint returns
+HTTP 503 when the VPN or its direct path is unavailable. The measurement counts
+only pairs with a stable bidirectional direct path and a recorded ICMP reply.
+
 ## The wasm-direct-core parts it carries out
 
 | wasm-direct-core part                                                         | Where                                                   |
