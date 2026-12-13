@@ -15,7 +15,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-const LIBRARY: &CStr = c"/usr/local/lib/libfuse.2.dylib";
+const LIBRARY: &CStr = c"libfuse.2.dylib";
 const PROGRAM: &CStr = c"data-pond";
 const OPTIONS: &CStr = c"backend=fskit,fsname=Data Pond,volname=Data Pond";
 const SESSION_OPTIONS: &CStr = c"big_writes,max_write=131072";
@@ -115,7 +115,8 @@ impl Library {
     fn open() -> Result<Self> {
         // Disk Arbitration can call into macFUSE after a volume detaches.
         // Keep its code mapped until the process exits.
-        // SAFETY: the path is a static C string.
+        // Let dyld locate the installed library for the FUSE 2 ABI.
+        // SAFETY: the library name is a static C string.
         let handle =
             unsafe { dlopen(LIBRARY.as_ptr(), RTLD_NOW | RTLD_NODELETE) };
         NonNull::new(handle)
