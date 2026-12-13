@@ -16,8 +16,7 @@ use wasm_direct_core::{
 };
 
 const LIBRARY_PATH: &CStr = c"MACFUSE_LIBRARY_PATH";
-const PROGRAM: &CStr = c"data-pond";
-const OPTIONS: &CStr = c"backend=fskit,fsname=Data Pond,volname=Data Pond";
+const OPTIONS: &CStr = c"backend=fskit";
 const SESSION_OPTIONS: &CStr = c"big_writes,max_write=131072";
 const RTLD_NOW: c_int = 2;
 const RTLD_NODELETE: c_int = 0x80;
@@ -28,6 +27,9 @@ const ENOENT: c_int = 2;
 #[link(name = "System")]
 unsafe extern "C" {
     fn getenv(name: *const c_char) -> *const c_char;
+    // libfuse expects argv[0]. The kernel C library exposes the current
+    // process name; the guest process operations have no equivalent query.
+    fn getprogname() -> *const c_char;
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
@@ -173,6 +175,12 @@ pub(crate) struct Channel {
 impl Channel {
     pub(crate) fn open(point: &str) -> Result<Self> {
         let point = PathBuf::try_from(point)?;
+        // SAFETY: the process name is a C string owned by libSystem. The
+        // process does not change its name and libfuse copies its arguments.
+        let program = unsafe { getprogname() };
+        if program.is_null() {
+            bail!(NotFound, "macOS did not report the mount worker name");
+        }
         let library = Library::open()?;
         macro_rules! resolve {
             ($name:literal, $signature:ty) => {{
@@ -197,7 +205,7 @@ impl Channel {
             .store(library.symbol(c"fuse_req_userdata")?, Ordering::Release);
 
         let mut items = [
-            PROGRAM.as_ptr().cast_mut(),
+            program.cast_mut(),
             c"-o".as_ptr().cast_mut(),
             SESSION_OPTIONS.as_ptr().cast_mut(),
             ptr::null_mut(),
@@ -227,7 +235,7 @@ impl Channel {
         let session = NonNull::new(session).ok_or(ErrorKind::Other)?;
 
         let mut items = [
-            PROGRAM.as_ptr().cast_mut(),
+            program.cast_mut(),
             c"-o".as_ptr().cast_mut(),
             OPTIONS.as_ptr().cast_mut(),
             ptr::null_mut(),
