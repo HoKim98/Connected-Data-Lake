@@ -2,7 +2,9 @@
 
 mod consts;
 
-use alloc::{format, string::String};
+#[cfg(windows)]
+use alloc::format;
+use alloc::string::String;
 
 use wasm_direct_core::{
     clap::{Arg, ArgMatches, Command, parser::ValueSource},
@@ -122,11 +124,17 @@ impl Args {
         let mut settings_directory = None;
         #[cfg(not(target_os = "linux"))]
         let settings_directory = None;
-        let programs = PROGRAMS.and_then(|(_, separator)| {
-            matches
-                .remove_one::<String>(PROGRAMS_ID)
-                .map(|folder| (separator, folder))
-        });
+        #[cfg(windows)]
+        let programs = match matches.remove_one::<String>(PROGRAMS_ID) {
+            Some(folder) => Some(folder),
+            None if [SETTINGS_ID, LOGS_ID].iter().any(|id| {
+                matches.value_source(id) == Some(ValueSource::DefaultValue)
+            }) =>
+            {
+                Some(crate::os::windows::program_files()?)
+            }
+            None => None,
+        };
         let mut take = |id| {
             let default =
                 matches.value_source(id) == Some(ValueSource::DefaultValue);
@@ -163,12 +171,15 @@ impl Args {
                 };
                 return Ok(local_directory(directory)?.join(value.as_str()));
             }
-            match programs.as_ref() {
-                Some((separator, folder)) if default => {
-                    PathBuf::try_from(format!("{folder}{separator}{value}"))
-                }
-                _ => PathBuf::try_from(value),
+            #[cfg(windows)]
+            if let (true, Some((_, separator)), Some(folder)) =
+                (default, PROGRAMS, programs.as_deref())
+            {
+                return PathBuf::try_from(format!(
+                    "{folder}{separator}{value}"
+                ));
             }
+            PathBuf::try_from(value)
         };
         let args = Self {
             settings: take(SETTINGS_ID)?,

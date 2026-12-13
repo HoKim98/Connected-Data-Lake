@@ -65,7 +65,7 @@ pub mod notifier;
         feature = "desktop",
         any(target_os = "linux", target_os = "macos", windows)
     ),
-    target_os = "macos",
+    any(target_os = "macos", windows),
     all(feature = "http", any(target_os = "linux", windows)),
     all(feature = "tray", any(target_os = "linux", windows)),
     all(feature = "filesystem", target_os = "linux"),

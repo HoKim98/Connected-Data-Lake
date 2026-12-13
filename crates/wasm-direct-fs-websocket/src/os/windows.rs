@@ -2,6 +2,38 @@
 
 use core::ffi::c_void;
 
+#[cfg(test)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
+}
+
+/// The filesystem test reads the volume Windows is installed on. The
+/// filesystem builtins need that volume's path as input.
+#[cfg(test)]
+pub(crate) fn system_volume()
+-> wasm_direct_core::result::Result<alloc::string::String> {
+    use wasm_direct_core::error::ErrorKind;
+
+    // SAFETY: The null buffer queries the size including the terminator.
+    let capacity = unsafe { GetWindowsDirectoryW(core::ptr::null_mut(), 0) };
+    if capacity == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut path = alloc::vec![0; capacity as usize];
+    // SAFETY: The buffer provides capacity writable UTF-16 units.
+    let length = unsafe { GetWindowsDirectoryW(path.as_mut_ptr(), capacity) };
+    if length < 3 || length >= capacity {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    let letter =
+        u8::try_from(path[0]).map_err(|_| ErrorKind::InvalidFilename)?;
+    if !letter.is_ascii_alphabetic() || path[1] != u16::from(b':') {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    Ok(alloc::format!("{}:/", char::from(letter)))
+}
+
 // 교시: "당연히 브라우저에서 '마운트'를 누르고 읽기/쓰기가 잘 작동되는지
 // 검증해야 하며" and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern
 // import 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core

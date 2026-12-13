@@ -2257,9 +2257,11 @@ mod cases {
             /// `ResourceBusy`.
             #[test]
             fn shut_entries_of_a_mount() {
+                #[cfg(windows)]
+                let system_volume = crate::os::windows::system_volume().unwrap();
                 let (directory, shut) = cfg_select! {
                     windows => (
-                        "C:/",
+                        system_volume.as_str(),
                         [
                             ("System Volume Information", 0o04),
                             ("pagefile.sys", 0o10),

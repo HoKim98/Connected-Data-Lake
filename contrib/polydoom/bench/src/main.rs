@@ -42,7 +42,7 @@ use wasm_direct_core::{
     tracing::{error, info},
 };
 
-use self::consts::{DEFAULT_OUT, DEFAULT_WAD, W1_ARGS, W2_ARGS};
+use self::consts::{W1_ARGS, W2_ARGS};
 
 /// One polydoom workload as a plain x86_64 executable
 #[derive(Debug, Parser)]
@@ -53,11 +53,11 @@ struct Arguments {
     workload: Workload,
 
     /// The IWAD file
-    #[arg(long, value_name = "PATH", default_value = DEFAULT_WAD)]
+    #[arg(long, value_name = "PATH", env = "POLYDOOM_WAD")]
     wad: PathBuf,
 
     /// The directory of the final frame and the console log
-    #[arg(long, value_name = "PATH", default_value = DEFAULT_OUT)]
+    #[arg(long, value_name = "PATH", env = "POLYDOOM_BENCH_OUT")]
     out: PathBuf,
 
     /// The tic limit of `w1`

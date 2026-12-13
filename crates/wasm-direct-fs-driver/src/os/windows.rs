@@ -46,6 +46,27 @@ pub(crate) fn system_directory() -> Result<PathBuf> {
     known_folder(&SYSTEM)
 }
 
+/// The tests need a free DOS drive letter. Windows reports assigned letters,
+/// including mapped drives that cannot currently be opened.
+#[cfg(test)]
+pub(crate) fn free_drive_letter() -> Result<char> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+
+    // SAFETY: GetLogicalDrives takes no arguments and accesses no Rust memory.
+    let assigned = unsafe { GetLogicalDrives() };
+    if assigned == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    (b'A'..=b'Z')
+        .rev()
+        .find(|&letter| assigned & (1 << (letter - b'A')) == 0)
+        .map(char::from)
+        .ok_or_else(|| ErrorKind::NotFound.into())
+}
+
 fn known_folder(id: &FolderId) -> Result<PathBuf> {
     let mut path = ptr::null_mut();
     // SAFETY: The null token selects the caller and `path` is the output slot.

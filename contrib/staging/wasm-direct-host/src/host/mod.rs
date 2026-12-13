@@ -317,10 +317,12 @@ mod cases {
 
     cfg_select! {
         target_os = "linux" => {
-            use wasm_direct_core::{builtins, error::ErrorKind, path::PathBuf};
+            use wasm_direct_core::{
+                builtins, error::ErrorKind, fs::FileType,
+                futures::TryStreamExt, path::PathBuf,
+            };
 
-            /// The first NVMe controller of a machine that carries one.
-            const FIRST: &str = "/sys/class/nvme/nvme0";
+            use super::consts::NVME;
 
             /// The permanent hardware address of the machine answers 32
             /// digits of a nonzero identity within its low 48 bits, the same
@@ -349,8 +351,24 @@ mod cases {
                 let runtime = builder.build_local().unwrap();
                 runtime.block_on(async {
                     let drives = Host::drives().await;
-                    let first = PathBuf::try_from(FIRST).unwrap();
-                    if builtins::fs::statx(&first).await.is_err() {
+                    let directory = PathBuf::try_from(NVME).unwrap();
+                    let has_controller =
+                        match builtins::fs_stream::listdir(&directory).await {
+                            Ok(entries) => {
+                                let entries: alloc::vec::Vec<_> =
+                                    entries.try_collect().await.unwrap();
+                                entries.iter().any(|entry| {
+                                    matches!(entry.ty(), FileType::Symlink)
+                                })
+                            }
+                            Err(error)
+                                if *error.kind() == ErrorKind::NotFound =>
+                            {
+                                false
+                            }
+                            Err(error) => panic!("{error}"),
+                        };
+                    if !has_controller {
                         let error = drives.unwrap_err();
                         assert_eq!(*error.kind(), ErrorKind::NotFound);
                         return;

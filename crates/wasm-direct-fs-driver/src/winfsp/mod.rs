@@ -893,9 +893,11 @@ impl Files {
 
 #[cfg(test)]
 mod cases {
-    use alloc::{string::String, vec, vec::Vec};
+    use alloc::{format, string::String, vec, vec::Vec};
 
     use wasm_direct_core::{RuntimeBuilder, builtins, default::TryDefault};
+
+    use crate::os::windows::{free_drive_letter, system_directory};
 
     use super::{
         WinFsp,
@@ -909,19 +911,6 @@ mod cases {
     /// (`STATUS_OBJECT_NAME_NOT_FOUND`).
     const NOT_FOUND: u32 = 0xC000_0034;
 
-    /// The drive of the case.
-    const DRIVE: &str = "P:";
-
-    /// The program of the case that opens the root of the drive to read
-    /// its rights, from a process of its own.
-    const PROGRAM: &str = r"C:\Windows\System32\icacls.exe";
-
-    /// The root of the drive of the case.
-    const ROOT: &str = r"P:\";
-
-    /// The working directory of the program of the case.
-    const WORKING: &str = r"C:\";
-
     /// The transacts the case waits through for the first request.
     const ROUNDS: usize = 8;
 
@@ -931,7 +920,7 @@ mod cases {
 
     /// The parameters name their own size first and the serial and the
     /// name of the file system at their offsets, and a volume of the disk
-    /// device opens with its name, takes a drive and closes.
+    /// device opens with its name and closes.
     #[test]
     fn volume_of_the_disk_device() {
         let bytes = WinFsp::parameters(0x5044_4E44);
@@ -948,11 +937,9 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let mut volume = WinFsp::open(0x5044_4E44).await.unwrap();
+            let volume = WinFsp::open(0x5044_4E44).await.unwrap();
             assert!(volume.name().starts_with(r"\Device\Volume{"));
-            let mounted = volume.mount("P:");
             volume.close().await.unwrap();
-            mounted.unwrap();
         })
     }
 
@@ -965,11 +952,31 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
+            let letter = free_drive_letter().unwrap();
+            let drive = format!("{letter}:");
+            let root = format!(r"{drive}\");
+            let system = system_directory().unwrap();
+            let program = system.join("icacls.exe");
             let mut volume = WinFsp::open(0x5044_4E44).await.unwrap();
-            let mounted = volume.mount(DRIVE);
-            let child =
-                builtins::process::spawn(PROGRAM, &[ROOT], WORKING, "", "")
-                    .await;
+            if let Err(error) = volume.mount(&drive) {
+                volume.close().await.unwrap();
+                panic!("could not mount the available drive: {error}");
+            }
+            let child = builtins::process::spawn(
+                &program,
+                &[root.as_str()],
+                &system,
+                "",
+                "",
+            )
+            .await;
+            let id = match child {
+                Ok(id) => id,
+                Err(error) => {
+                    volume.close().await.unwrap();
+                    panic!("could not start icacls: {error}");
+                }
+            };
             let mut requests = vec![0; REQUESTS];
             let mut count = 0;
             for _ in 0..ROUNDS {
@@ -985,11 +992,9 @@ mod cases {
             answer[STATUS_AT..STATUS_AT + 4]
                 .copy_from_slice(&NOT_FOUND.to_le_bytes());
             let sent = volume.transact(&answer, &mut []).await;
-            let id = child.unwrap();
             let ended = builtins::process::wait(id, WAIT).await;
             builtins::process::release(id).await.unwrap();
             volume.close().await.unwrap();
-            mounted.unwrap();
             assert_eq!(sent.unwrap(), 0);
             assert_ne!(ended.unwrap(), 0);
             assert!(count > BUFFER_AT);

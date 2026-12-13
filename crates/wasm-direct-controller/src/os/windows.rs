@@ -1,13 +1,5 @@
 //! The external items of Windows that the controller must use.
 
-#[cfg(any(
-    feature = "desktop",
-    feature = "mount",
-    feature = "resident",
-    feature = "tray",
-    feature = "update",
-    feature = "vpn"
-))]
 use core::ffi::c_void;
 
 // Windows supplies the directory of its trusted system executables. The
@@ -953,8 +945,9 @@ cfg_select! {
 // and the names SHGetKnownFolderPath, RegQueryValueEx and FOLDERID answer
 // zero lines in its sources. The call reads the shell folders of the user
 // once for each viewer that joins.
+// Startup uses that same API when the Program Files override is absent.
 cfg_select! {
-    feature = "desktop" => {
+    windows => {
         /// An identifier of the shell (GUID).
         #[repr(C)]
         pub(crate) struct Guid {
@@ -966,6 +959,7 @@ cfg_select! {
 
         /// The known folder of the desktop of the user (FOLDERID_Desktop,
         /// B4BFCC3A-DB2C-424C-B029-7FE99A87C641).
+        #[cfg(feature = "desktop")]
         pub(crate) const FOLDERID_DESKTOP: Guid = Guid {
             data1: 0xB4BF_CC3A,
             data2: 0xDB2C,
@@ -984,6 +978,7 @@ cfg_select! {
         };
 
         /// The user's Local AppData folder (FOLDERID_LocalAppData).
+        #[cfg(feature = "desktop")]
         pub(crate) const FOLDERID_LOCAL_APP_DATA: Guid = Guid {
             data1: 0xF1B3_2785,
             data2: 0x6FBA,
@@ -1012,6 +1007,41 @@ cfg_select! {
         }
     }
     _ => {}
+}
+
+pub(crate) fn program_files()
+-> wasm_direct_core::result::Result<alloc::string::String> {
+    use alloc::string::String;
+    use core::{ptr, slice};
+    use wasm_direct_core::error::ErrorKind;
+
+    let mut path = ptr::null_mut();
+    // SAFETY: The null token selects the calling user and path is an output
+    // slot.
+    let status = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_PROGRAM_FILES,
+            0,
+            ptr::null_mut(),
+            &mut path,
+        )
+    };
+    let result = if status < 0 || path.is_null() {
+        Err(ErrorKind::NotFound.into())
+    } else {
+        // SAFETY: On success the shell supplies a NUL-terminated UTF-16 path.
+        let units = unsafe {
+            let mut length = 0;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            slice::from_raw_parts(path, length)
+        };
+        String::from_utf16(units).map_err(|_| ErrorKind::InvalidFilename.into())
+    };
+    // SAFETY: The shell allocated the path through the task allocator.
+    unsafe { CoTaskMemFree(path.cast()) };
+    result
 }
 
 // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이 끊기지 않게
