@@ -58,7 +58,10 @@ use crate::http::Http;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::os::system_program;
 #[cfg(target_os = "windows")]
-use crate::os::windows::{current_package, system_program, windows_program};
+use crate::os::windows::{
+    current_package_family, current_package_path, system_program,
+    windows_program,
+};
 #[cfg(all(feature = "engine", target_os = "windows"))]
 use crate::resident::Resident;
 
@@ -93,7 +96,7 @@ use self::consts::{
 };
 #[cfg(target_os = "windows")]
 use self::consts::{
-    CONTROLLERS, ENDING, OTHER, PACKAGED, PAGE, RESTART, RESTART_FILE, RUN,
+    CONTROLLERS, ENDING, OTHER, PAGE, RESTART, RESTART_FILE, RUN,
     SCHTASKS, SEPARATOR, STARTED, TASKKILL,
 };
 #[cfg(any(target_os = "windows", test))]
@@ -365,9 +368,8 @@ impl Update {
         // 632 and 633: the controller before refused 17832, so the release
         // that followed stood beside it with neither stop nor deployment).
         if self.predecessor.is_none() {
-            if Self::image().is_ok_and(|executable| {
-                !executable.as_bytes().ends_with(PACKAGED.as_bytes())
-            }) && let Some(line) = self.ended_past().await
+            if matches!(Self::package_directory(), Ok(None))
+                && let Some(line) = self.ended_past().await
             {
                 let _ = self.log.send(line).await;
             }
@@ -568,8 +570,7 @@ impl Update {
     /// stop; a packaged controller starts none and answers 0.
     #[cfg(target_os = "windows")]
     async fn deploy(&self) -> Result<i32> {
-        let executable = Self::image()?;
-        if executable.as_bytes().ends_with(PACKAGED.as_bytes()) {
+        if Self::package_directory()?.is_some() {
             return Ok(0);
         }
         let directory = &self.directory;
@@ -613,14 +614,12 @@ impl Update {
     /// registers none and answers 0.
     #[cfg(target_os = "windows")]
     async fn registered(directory: &PathBuf) -> Result<i32> {
-        let Some((package, family)) = current_package()? else {
-            return Ok(0);
-        };
-        let image = Self::image()?;
-        let image = core::str::from_utf8(image.as_bytes())?;
-        if !Self::within_windows_package(image, &package) {
+        if Self::package_directory()?.is_none() {
             return Ok(0);
         }
+        let Some(family) = current_package_family()? else {
+            return Ok(0);
+        };
         let explorer = windows_program("explorer.exe")?;
         let definition = Self::restart_definition(&family, &explorer);
         let program = system_program(SCHTASKS)?;
@@ -647,6 +646,17 @@ impl Update {
         let unlinked = builtins::fs::unlink(&path).await;
         let status = waited?;
         unlinked.map(|()| status)
+    }
+
+    /// Returns the AppModel package directory when it contains this image.
+    #[cfg(target_os = "windows")]
+    fn package_directory() -> Result<Option<String>> {
+        let image = Self::image()?;
+        let Some(package) = current_package_path()? else {
+            return Ok(None);
+        };
+        let image = core::str::from_utf8(image.as_bytes())?;
+        Ok(Self::within_windows_package(image, &package).then_some(package))
     }
 
     /// An unpacked update launched by the controller can inherit its
@@ -1702,14 +1712,9 @@ impl Update {
     #[cfg(all(feature = "tray", target_os = "windows"))]
     fn assets(mut arguments: Vec<String>) -> Result<Vec<String>> {
         let assets = format!("{LONG}{ASSETS}");
-        let executable = Self::image()?;
-        let path = executable.as_bytes();
-        let directory = path.strip_suffix(PACKAGED.as_bytes());
-        if let (false, Some(directory)) =
-            (arguments.contains(&assets), directory)
+        if !arguments.contains(&assets)
+            && let Some(directory) = Self::package_directory()?
         {
-            let directory = String::from_utf8(directory.to_vec())
-                .map_err(|_| ErrorKind::InvalidFilename)?;
             arguments.push(assets);
             arguments.push(directory);
         }
@@ -2506,16 +2511,17 @@ mod cases {
             let given = ["controller", "--update", "--update-period", "3600"];
             let switches = command.clone().try_get_matches_from(given);
             let log: TypedPipe2<String> = pipe::pipe2(1).await.unwrap();
+            let args_for_release = args();
             let update =
-                Update::open(&args(), &switches.unwrap(), log.tx.detach())
+                Update::open(&args_for_release, &switches.unwrap(), log.tx.detach())
                     .await;
             let update = update.unwrap().unwrap();
             assert_eq!(update.period.as_secs(), 3600);
             let arguments = [
                 "--settings",
-                "/settings.json",
+                &args_for_release.settings,
                 "--logs",
-                "/logs",
+                &args_for_release.logs,
                 "--update",
                 "--update-period",
                 "3600",

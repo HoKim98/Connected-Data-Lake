@@ -238,15 +238,15 @@ unsafe extern "system" {
 }
 
 #[cfg(feature = "update")]
-pub(crate) fn current_package()
--> wasm_direct_core::result::Result<
-    Option<(alloc::string::String, alloc::string::String)>,
-> {
-    let Some(path) = package_property(GetCurrentPackagePath)? else {
-        return Ok(None);
-    };
-    Ok(package_property(GetCurrentPackageFamilyName)?
-        .map(|family| (path, family)))
+pub(crate) fn current_package_path()
+-> wasm_direct_core::result::Result<Option<alloc::string::String>> {
+    package_property(GetCurrentPackagePath)
+}
+
+#[cfg(feature = "update")]
+pub(crate) fn current_package_family()
+-> wasm_direct_core::result::Result<Option<alloc::string::String>> {
+    package_property(GetCurrentPackageFamilyName)
 }
 
 #[cfg(feature = "update")]

@@ -272,11 +272,6 @@ pub(super) const OS_RELEASE: [&str; 2] = ["/etc/os-release", "/usr/lib/os-releas
 #[cfg(target_os = "windows")]
 pub(super) const OTHER: &str = "IMAGENAME ne ";
 
-/// The end of the path of the executable of a packaged controller on
-/// Windows, the image the package of the installer registers.
-#[cfg(target_os = "windows")]
-pub(super) const PACKAGED: &str = r"\wasm-direct-controller.exe";
-
 /// The bytes of one read of the connection to the controller before this
 /// one on Windows while it ends, and of the children file of a thread in
 /// procfs on Linux, the page the reads of `Mount::take` take.
