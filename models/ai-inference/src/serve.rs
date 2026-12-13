@@ -39,7 +39,12 @@ use core::{
 
 use dynmodel::json::Text;
 use wasm_direct_core::{
-    builtins::clock, error::ErrorKind, futures::stream, path::PathBuf,
+    builtins::{clock, pipe},
+    error::ErrorKind,
+    fd::AsRawFd,
+    fs::{File, FileOptions},
+    futures::stream,
+    path::PathBuf,
     result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse};
@@ -76,10 +81,58 @@ pub mod __private {
 /// the placement the first decoding request makes.
 pub struct Service<M: Model, T: Template> {
     name: &'static str,
-    checkpoint: &'static str,
+    checkpoint: Checkpoint,
     template: T,
     state: AtomicU8,
     held: AtomicPtr<Placement<M, T::Grammar>>,
+}
+
+enum Checkpoint {
+    Directory(&'static str),
+    ModelRoot(Option<&'static str>),
+}
+
+/// Reads the gateway's exec-time environment when its filesystem exposes
+/// procfs.
+async fn account_model_root() -> Option<String> {
+    let path = PathBuf::try_from("/proc/self/environ").ok()?;
+    let file = File::open(&path, FileOptions::default().read_only())
+        .await
+        .ok()?;
+    let read = async {
+        let mut bytes = Vec::new();
+        let mut start = 0;
+        loop {
+            let offset = i64::try_from(bytes.len()).ok()?;
+            let count = pipe::pread(
+                file.fd.as_raw_fd(),
+                offset,
+                &mut bytes,
+                4096,
+                false,
+            )
+            .await
+            .ok()?;
+            let complete = bytes[start..].split_inclusive(|byte| *byte == 0);
+            for entry in complete {
+                let Some(entry) = entry.strip_suffix(&[0]) else {
+                    break;
+                };
+                start += entry.len() + 1;
+                if let Some(root) =
+                    entry.strip_prefix(b"AI_INFERENCE_MODELS_ROOT=")
+                {
+                    return core::str::from_utf8(root).ok().map(String::from);
+                }
+            }
+            if count == 0 {
+                return None;
+            }
+        }
+    }
+    .await;
+    file.close().await.ok()?;
+    read
 }
 
 /// Answers one rejection as the status code and the JSON error body the
@@ -179,6 +232,23 @@ impl<M: Model, T: Template> Service<M, T> {
         checkpoint: &'static str,
         template: T,
     ) -> Self {
+        Self::with_checkpoint(name, Checkpoint::Directory(checkpoint), template)
+    }
+
+    /// The service of `name`, which also names its directory under `root`.
+    pub const fn from_model_root(
+        name: &'static str,
+        root: Option<&'static str>,
+        template: T,
+    ) -> Self {
+        Self::with_checkpoint(name, Checkpoint::ModelRoot(root), template)
+    }
+
+    const fn with_checkpoint(
+        name: &'static str,
+        checkpoint: Checkpoint,
+        template: T,
+    ) -> Self {
         Self {
             name,
             checkpoint,
@@ -189,6 +259,23 @@ impl<M: Model, T: Template> Service<M, T> {
             // APP:456 llm = load_llm_from_args(args, …)
             // CPU: no placement held.
             held: AtomicPtr::new(ptr::null_mut()),
+        }
+    }
+
+    async fn checkpoint_directory(&self) -> Result<PathBuf> {
+        match self.checkpoint {
+            Checkpoint::Directory(directory) => PathBuf::try_from(directory),
+            Checkpoint::ModelRoot(build_root) => {
+                let account_root = account_model_root().await;
+                let root = account_root
+                    .as_deref()
+                    .filter(|root| !root.is_empty())
+                    .or(build_root.filter(|root| !root.is_empty()));
+                match root {
+                    Some(root) => Ok(PathBuf::try_from(root)?.join(self.name)),
+                    None => PathBuf::try_from(self.name),
+                }
+            }
         }
     }
 
@@ -236,7 +323,7 @@ impl<M: Model, T: Template> Service<M, T> {
         }
         // MODELS:14 model: str = args.model
         // CPU: the checkpoint directory path.
-        let placed = match PathBuf::try_from(self.checkpoint) {
+        let placed = match self.checkpoint_directory().await {
             Ok(directory) => {
                 // MODELS:41-56 return LLM(model, fxb=fxb, …)
                 // CPU: the checkpoint read and placed (checkpoint.rs notes).

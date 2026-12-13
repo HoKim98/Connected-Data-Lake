@@ -42,15 +42,18 @@ pub mod tokenizer;
 
 /// Registers the one HTTP handler of a model crate: `POST` on
 /// `^/v1/(chat/)?completions/?$` over `L7/http`, serving `model` under
-/// `name` from the checkpoint directory `checkpoint`, chat requests through
-/// `template` and text completion requests on their prompt as given.
+/// `name` from its checkpoint directory, chat requests through `template`
+/// and text completion requests on their prompt as given. By default the
+/// checkpoint is `name` under the gateway's `AI_INFERENCE_MODELS_ROOT`.
+/// When unset, the guest uses the build account's value or the gateway's
+/// working directory. A build account can supply its selected directory in
+/// `AI_INFERENCE_CHECKPOINT`. An explicit `checkpoint` takes precedence.
 ///
 /// ```ignore
 /// ::cdl_model_ai_inference::serve! {
 ///     model = model::XxxForCausalLM,
 ///     template = ::cdl_model_ai_inference::template::Harmony,
 ///     name = "<organization>/<model>",
-///     checkpoint = "<checkpoint directory>",
 /// }
 /// ```
 ///
@@ -59,8 +62,8 @@ pub mod tokenizer;
 pub macro serve(
     model = $model:ty,
     template = $template:path $({ $($field:tt)* })?,
-    name = $name:literal,
-    checkpoint = $checkpoint:literal $(,)?
+    name = $name:literal
+    $(, checkpoint = $checkpoint:literal)? $(,)?
 ) {
     #[cfg(feature = "export")]
     use $crate::serve::__private::{
@@ -73,10 +76,10 @@ pub macro serve(
     static SERVICE: $crate::serve::Service<$model, Template> =
         // APP:483-484 OpenAIServingCompletion(llm, …), OpenAIServingChat(
         // CPU: the served model's state, built at compile time.
-        $crate::serve::Service::new(
+        $crate::serve_service!(
             $name,
-            $checkpoint,
-            Template { $($($field)*)? },
+            Template { $($($field)*)? }
+            $(, $checkpoint)?
         );
 
     /// The one record `wasm-direct gateway` enters for every request this
@@ -98,4 +101,23 @@ pub macro serve(
         // CPU: the handler; its model calls run as RNGD stages (model.rs).
         SERVICE.handle(handle).await
     }
+}
+
+#[doc(hidden)]
+pub macro serve_service {
+    ($name:literal, $template:expr, $checkpoint:literal) => {
+        $crate::serve::Service::new($name, $checkpoint, $template)
+    },
+    ($name:literal, $template:expr) => {
+        match option_env!("AI_INFERENCE_CHECKPOINT") {
+            Some(directory) if !directory.is_empty() => {
+                $crate::serve::Service::new($name, directory, $template)
+            }
+            _ => $crate::serve::Service::from_model_root(
+                $name,
+                option_env!("AI_INFERENCE_MODELS_ROOT"),
+                $template,
+            ),
+        }
+    },
 }
