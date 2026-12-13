@@ -24,5 +24,4 @@ pub mod model;
     model = model::GptOssForCausalLM,
     template = ::cdl_model_ai_inference::template::Harmony,
     name = "furiosa-ai/gpt-oss-20b",
-    checkpoint = "/mnt/build/models/furiosa-ai/gpt-oss-20b",
 }

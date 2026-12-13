@@ -14,5 +14,4 @@ pub mod model;
     model = model::LlamaForCausalLM,
     template = ::cdl_model_ai_inference::template::Llama3,
     name = "furiosa-ai/Llama-3.1-8B-Instruct-v2026.3",
-    checkpoint = "/mnt/build/models/furiosa-ai/Llama-3.1-8B-Instruct-v2026.3",
 }

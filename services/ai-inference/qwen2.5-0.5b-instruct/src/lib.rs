@@ -26,5 +26,4 @@ pub mod model;
         system: consts::SYSTEM,
     },
     name = "furiosa-ai/Qwen2.5-0.5B-Instruct",
-    checkpoint = "/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct",
 }
