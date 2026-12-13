@@ -29,9 +29,8 @@ pub(crate) const HEADER_LIMIT: usize = 4096;
 /// The store file of the board page.
 pub(crate) const INDEX: &str = "assets/index.html";
 
-/// The Linux LED and network interface class directories.
-pub(crate) const LEDS: &str = "/sys/class/leds";
-pub(crate) const INTERFACES: &str = "/sys/class/net";
+/// The Linux process mount table and the bytes it reads at most.
+pub(crate) const MOUNTINFO: (&str, u64) = ("/proc/self/mountinfo", 1 << 20);
 
 /// The kernel IPv4 routing table and the bytes it reads at most.
 pub(crate) const ROUTES: (&str, u64) = ("/proc/net/route", 65_536);

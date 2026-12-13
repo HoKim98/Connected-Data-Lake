@@ -41,8 +41,8 @@ use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 
 use self::consts::{
     ADDRESS_CHUNK, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS, CPUINFO,
-    HEADER_CHUNK, HEADER_LIMIT, INDEX, INTERFACES, LEDS, LINUX, MEMINFO,
-    NETWORK, OSRELEASE, ROUTES, STORE_ROOT, UPTIME,
+    HEADER_CHUNK, HEADER_LIMIT, INDEX, LINUX, MEMINFO, MOUNTINFO, NETWORK,
+    OSRELEASE, ROUTES, STORE_ROOT, UPTIME,
 };
 
 mod consts;
@@ -161,16 +161,47 @@ fn route_interface(routes: &str) -> Option<&str> {
         .map(|(_, _, interface)| interface)
 }
 
+/// Returns the mount point of a complete sysfs tree visible to this process.
+fn sysfs_mount(mountinfo: &str) -> Option<String> {
+    mountinfo.lines().find_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        if filesystem.split_ascii_whitespace().next()? != "sysfs" {
+            return None;
+        }
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        if fields.next()? != "/" {
+            return None;
+        }
+        let directory = fields.next()?.strip_prefix('/')?;
+        // Decode the escaped backslash last so literal escape text survives.
+        let directory = directory
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\");
+        Some(format!("/{}", directory.trim_end_matches('/')))
+    })
+}
+
+async fn sysfs_root() -> Result<String> {
+    let mounts = read_text(MOUNTINFO).await?;
+    sysfs_mount(&mounts).ok_or_else(|| Error::from_kind(ErrorKind::NotFound))
+}
+
 /// Reads the route table each time so a change of interface is visible.
-async fn network_directory() -> Option<String> {
+async fn network_directory(sysfs: &str) -> Option<String> {
     let routes = read_text(ROUTES).await.ok()?;
-    route_interface(&routes)
-        .map(|interface| format!("{INTERFACES}/{interface}"))
+    let interface = route_interface(&routes)?;
+    Some(format!(
+        "{}/class/net/{interface}",
+        sysfs.trim_end_matches('/')
+    ))
 }
 
 /// Finds the single LED with a kernel trigger, brightness and maximum.
-async fn led_directory() -> Result<String> {
-    let root = PathBuf::try_from(LEDS)?;
+async fn led_directory(sysfs: &str) -> Result<String> {
+    let leds = format!("{}/class/leds", sysfs.trim_end_matches('/'));
+    let root = PathBuf::try_from(leds.as_str())?;
     let mut entries = builtins::fs_stream::listdir(&root).await?;
     let mut selected = None;
     while let Some(entry) = entries.try_next().await? {
@@ -182,7 +213,7 @@ async fn led_directory() -> Result<String> {
         if matches!(name, "." | "..") {
             continue;
         }
-        let directory = format!("{LEDS}/{name}");
+        let directory = format!("{leds}/{name}");
         let trigger = format!("{directory}/trigger");
         let brightness = format!("{directory}/brightness");
         let maximum = format!("{directory}/max_brightness");
@@ -254,15 +285,16 @@ fn memory_kb(content: &str, name: &str) -> Result<u64> {
 
 /// Answers the board status as JSON, with the address the page listens on.
 async fn status(address: SocketAddr) -> Result<String> {
+    let sysfs = sysfs_root().await?;
     let network = async {
-        let directory = network_directory().await?;
+        let directory = network_directory(&sysfs).await?;
         let speed =
             read_text((&format!("{directory}/speed"), 128)).await.ok()?;
         speed.trim().parse::<i32>().ok()
     };
     let (facts, (speed, led)) = join(
         read_texts([CPUINFO, MEMINFO, UPTIME, OSRELEASE]),
-        join(network, led_directory()),
+        join(network, led_directory(&sysfs)),
     )
     .await;
     let [cpu, memory, uptime, kernel] = facts?;
@@ -299,7 +331,10 @@ async fn status(address: SocketAddr) -> Result<String> {
 /// side and `null` for a file the kernel holds back.
 async fn linux() -> String {
     let network = async {
-        let directory = network_directory().await;
+        let directory = match sysfs_root().await {
+            Ok(sysfs) => network_directory(&sysfs).await,
+            Err(_) => None,
+        };
         join_all(NETWORK.map(|(_, attribute)| {
             let directory = directory.as_deref();
             async move {
@@ -341,7 +376,7 @@ async fn linux() -> String {
 
 /// Blinks the LED and restores its trigger and brightness.
 async fn blink() -> Result<String> {
-    let directory = led_directory().await?;
+    let directory = led_directory(&sysfs_root().await?).await?;
     let trigger = format!("{directory}/trigger");
     let level = format!("{directory}/brightness");
     let maximum = format!("{directory}/max_brightness");
