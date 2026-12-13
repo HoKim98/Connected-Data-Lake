@@ -58,7 +58,7 @@ use crate::http::Http;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::os::system_program;
 #[cfg(target_os = "windows")]
-use crate::os::windows::{system_program, windows_program};
+use crate::os::windows::{current_package, system_program, windows_program};
 #[cfg(all(feature = "engine", target_os = "windows"))]
 use crate::resident::Resident;
 
@@ -613,12 +613,16 @@ impl Update {
     /// registers none and answers 0.
     #[cfg(target_os = "windows")]
     async fn registered(directory: &PathBuf) -> Result<i32> {
-        let image = Self::image()?;
-        let image = core::str::from_utf8(image.as_bytes())?;
-        let explorer = windows_program("explorer.exe")?;
-        let Some(definition) = Self::restart_definition(image, &explorer) else {
+        let Some((package, family)) = current_package()? else {
             return Ok(0);
         };
+        let image = Self::image()?;
+        let image = core::str::from_utf8(image.as_bytes())?;
+        if !Self::within_windows_package(image, &package) {
+            return Ok(0);
+        }
+        let explorer = windows_program("explorer.exe")?;
+        let definition = Self::restart_definition(&family, &explorer);
         let program = system_program(SCHTASKS)?;
         let bytes = definition.encode_utf16().flat_map(u16::to_le_bytes);
         let bytes: Vec<u8> = bytes.collect();
@@ -645,29 +649,26 @@ impl Update {
         unlinked.map(|()| status)
     }
 
-    /// The definition of the task of `RESTART` for the packaged image
-    /// `image` (the directory of its package under WindowsApps, named
-    /// `<name>_<version>_<arch>_<resource>_<publisher>`), whose shell target
-    /// is the application of the package family `<name>_<publisher>`;
-    /// another image answers `None`.
+    /// An unpacked update launched by the controller can inherit its
+    /// package identity. The registered image resides in the package root.
     #[cfg(any(target_os = "windows", test))]
-    fn restart_definition(image: &str, explorer: &str) -> Option<String> {
-        let directory = image.strip_suffix(r"\wasm-direct-controller.exe")?;
-        let full = directory.rsplit('\\').next()?;
-        let (name, _) = full.split_once('_')?;
-        let (_, publisher) = full.rsplit_once('_')?;
-        if name.is_empty() || publisher.is_empty() {
-            return None;
-        }
+    fn within_windows_package(image: &str, package: &str) -> bool {
+        image.rsplit_once('\\').is_some_and(|(directory, name)| {
+            name.eq_ignore_ascii_case("wasm-direct-controller.exe")
+                && directory
+                    .eq_ignore_ascii_case(package.trim_end_matches('\\'))
+        })
+    }
+
+    /// The restart task activates the package's full controller application.
+    #[cfg(any(target_os = "windows", test))]
+    fn restart_definition(family: &str, explorer: &str) -> String {
         let [head, arguments, application, end] = RESTART_DEFINITION;
         let explorer = explorer
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;");
-        Some(
-            [head, &explorer, arguments, name, "_", publisher, application, end]
-                .concat(),
-        )
+        [head, &explorer, arguments, family, application, end].concat()
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -2234,20 +2235,21 @@ mod cases {
         const { assert!(RELEASE >= 160_150_884) };
     }
 
-    /// The packaged image of DataPond-ARM 635 that ended at 2026-12-11
-    /// 01:20:01 KST names the shell target of its package family in the
-    /// restart task, whose trigger takes the crash of that image alone; an
-    /// image of a temporary directory or outside a package names none.
+    /// The restart task uses the package family independently of the
+    /// controller's installation directory.
     #[test]
     fn a_crash_of_the_packaged_controller_starts_it_again() {
-        let image = r"C:\Program Files\WindowsApps\HoKim.DataPond.Local_2026.11.635.0_arm64__mdmymqgspe4ht\wasm-direct-controller.exe";
+        let package = r"Z:\Packages\opaque";
+        let image = r"z:\Packages\opaque\wasm-direct-controller.exe";
+        assert!(Update::within_windows_package(image, package));
         let explorer = r"E:\System & Tools\explorer.exe";
-        let definition = Update::restart_definition(image, explorer).unwrap();
+        let family = "Example.Controller_testpublisher";
+        let definition = Update::restart_definition(family, explorer);
         assert!(definition.contains(
             r"<Command>E:\System &amp; Tools\explorer.exe</Command>"
         ));
         let target =
-            r"<Arguments>shell:AppsFolder\HoKim.DataPond.Local_mdmymqgspe4ht!DataPond</Arguments>";
+            r"<Arguments>shell:AppsFolder\Example.Controller_testpublisher!DataPond</Arguments>";
         assert!(definition.contains(target));
         assert!(definition.contains(
             "*[System[Provider[@Name='Application Error'] and (EventID=1000)]] \
@@ -2260,10 +2262,12 @@ mod cases {
         assert!(definition.contains("<Delay>PT30S</Delay>"));
         assert!(definition.starts_with('\u{feff}'));
         assert!(definition.ends_with("</Task>"));
-        let temporary = r"C:\Users\CONTRO~1\AppData\Local\Temp\wasm-direct-controller-a16747cd.exe";
-        assert!(Update::restart_definition(temporary, explorer).is_none());
-        let loose = r"C:\Tools\wasm-direct-controller.exe";
-        assert!(Update::restart_definition(loose, explorer).is_none());
+        let temporary = r"Z:\Temp\wasm-direct-controller-copy.exe";
+        assert!(!Update::within_windows_package(temporary, package));
+        let loose = r"Z:\Packages\opaque-copy\wasm-direct-controller.exe";
+        assert!(!Update::within_windows_package(loose, package));
+        let other = r"Z:\Packages\opaque\other.exe";
+        assert!(!Update::within_windows_package(other, package));
     }
 
     /// The paths of the controller of the cases.

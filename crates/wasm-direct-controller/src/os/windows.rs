@@ -227,6 +227,62 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+// AppModel supplies the installed package directory and family of the
+// current process. Neither the executable path nor a filesystem query
+// identifies the package that Windows assigned to the process.
+#[cfg(feature = "update")]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentPackagePath(length: *mut u32, path: *mut u16) -> i32;
+    fn GetCurrentPackageFamilyName(length: *mut u32, name: *mut u16) -> i32;
+}
+
+#[cfg(feature = "update")]
+pub(crate) fn current_package()
+-> wasm_direct_core::result::Result<
+    Option<(alloc::string::String, alloc::string::String)>,
+> {
+    let Some(path) = package_property(GetCurrentPackagePath)? else {
+        return Ok(None);
+    };
+    Ok(package_property(GetCurrentPackageFamilyName)?
+        .map(|family| (path, family)))
+}
+
+#[cfg(feature = "update")]
+fn package_property(
+    query: unsafe extern "system" fn(*mut u32, *mut u16) -> i32,
+) -> wasm_direct_core::result::Result<Option<alloc::string::String>> {
+    use alloc::{string::String, vec};
+    use wasm_direct_core::error::{ErrorKind, bail};
+
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const APPMODEL_ERROR_NO_PACKAGE: i32 = 15_700;
+    let mut length = 0;
+    // SAFETY: AppModel uses a null output to query the size including NUL.
+    let status = unsafe { query(&mut length, core::ptr::null_mut()) };
+    if status == APPMODEL_ERROR_NO_PACKAGE {
+        return Ok(None);
+    }
+    if status != ERROR_INSUFFICIENT_BUFFER || length == 0 {
+        bail!(Other, "AppModel size query answered {status}");
+    }
+    let mut value = vec![0; length as usize];
+    // SAFETY: The buffer is writable for the supplied UTF-16 capacity.
+    let status = unsafe { query(&mut length, value.as_mut_ptr()) };
+    if status != 0 {
+        bail!(Other, "AppModel property query answered {status}");
+    }
+    let Some([text @ .., 0]) =
+        value.get(..length as usize).filter(|value| value.len() > 1)
+    else {
+        return Err(ErrorKind::InvalidData.into());
+    };
+    Ok(Some(
+        String::from_utf16(text).map_err(|_| ErrorKind::InvalidData)?,
+    ))
+}
+
 // Explorer reads drive verbs from the Windows registry. The file and
 // device-control works cannot register a verb on a fixed WinFsp volume.
 #[cfg(feature = "mount")]
