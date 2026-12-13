@@ -110,7 +110,7 @@ async fn pipe_export(
     pipe(src, dst, chunk_size, pattern).await
 }
 
-/// Filters `Cargo.toml` for `wasm-direct` into `/dev/null`.
+/// Filters `Cargo.toml` for `wasm-direct` and discards the output.
 #[::wasm_direct_core::export(namespace = "scenario", name = "log-filter-bench")]
 async fn pipe_bench() -> Result<()> {
     // filesrc path={path}
@@ -126,16 +126,6 @@ async fn pipe_bench() -> Result<()> {
     // create a pipeline
     let src = build_pipeline(src, "wasm-direct");
 
-    // filesink path={path}
-    let src = AnonymousNodeInstance::call::<builtins::FileSink>(
-        <builtins::FileSink as StaticElement>::Template {
-            create: false,
-            path: "/dev/null".try_into()?,
-            mkdir: false,
-        },
-        [AnonymousNodeInstance::new(src)],
-    );
-
-    // wait
+    // Drain the stream so every stage runs and reports its errors.
     src.map_ok(|_| ()).try_collect().await
 }
