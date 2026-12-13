@@ -15,8 +15,8 @@ use crate::certificate::Certificate;
 /// The certificate authorities the machine trusts for TLS servers, the DER
 /// certificates of its store in store order that `Certificate` reads (keys
 /// of the kinds ring accepts, under any signature): the first certificate
-/// authority bundle set by the Linux process or installed by the OS, and
-/// the `ROOT` system store on Windows.
+/// authority bundle set by the Linux process or installed by the OS, the
+/// system trust anchors on macOS, and the `ROOT` system store on Windows.
 /// `Deref<Target = [Vec<u8>]>` reads them as the `authorities` of a
 /// `Client`.
 pub struct Trust {
@@ -52,6 +52,60 @@ impl Deref for Trust {
 }
 
 cfg_select! {
+    target_os = "macos" => {
+        use core::{ptr, slice};
+
+        use wasm_direct_core::error::bail;
+
+        use crate::os::macos::{
+            CFArrayGetCount, CFArrayGetValueAtIndex, CFDataGetBytePtr,
+            CFDataGetLength, CFRelease, SecCertificateCopyData,
+            SecTrustCopyAnchorCertificates,
+        };
+
+        impl Trust {
+            /// Reads the DER encodings of the system trust anchors.
+            async fn machine() -> Result<Vec<Vec<u8>>> {
+                let mut anchors = ptr::null();
+                // SAFETY: The output slot stays valid for the call. On
+                // success, Security transfers ownership of the array.
+                let status =
+                    unsafe { SecTrustCopyAnchorCertificates(&mut anchors) };
+                if status != 0 || anchors.is_null() {
+                    bail!(
+                        Other,
+                        "could not read the system trust anchors ({status})"
+                    );
+                }
+
+                let mut authorities = Vec::new();
+                // SAFETY: The array stays owned throughout the iteration.
+                // Its entries are Security certificates, and each data
+                // object stays owned until its DER bytes have been copied.
+                unsafe {
+                    for index in 0..CFArrayGetCount(anchors) {
+                        let certificate =
+                            CFArrayGetValueAtIndex(anchors, index);
+                        let data = SecCertificateCopyData(certificate);
+                        if data.is_null() {
+                            continue;
+                        }
+                        let length = CFDataGetLength(data);
+                        let bytes = CFDataGetBytePtr(data);
+                        if length > 0 && !bytes.is_null() {
+                            authorities.push(
+                                slice::from_raw_parts(bytes, length as usize)
+                                    .to_vec(),
+                            );
+                        }
+                        CFRelease(data);
+                    }
+                    CFRelease(anchors);
+                }
+                Ok(authorities)
+            }
+        }
+    }
     windows => {
         use core::{ptr, slice};
 

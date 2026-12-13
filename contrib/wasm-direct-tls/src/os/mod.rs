@@ -2,6 +2,9 @@
 //! use, each defined for its platform alone with its ground.
 
 cfg_select! {
+    target_os = "macos" => {
+        pub(crate) mod macos;
+    }
     windows => {
         pub(crate) mod windows;
     }

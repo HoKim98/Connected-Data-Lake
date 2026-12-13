@@ -14,17 +14,15 @@ cfg_select! {
         /// authorities, `ROOT` in UTF-16 with its NUL (wincrypt.h).
         pub(super) const ROOT: [u16; 5] = [0x52, 0x4f, 0x4f, 0x54, 0];
     }
+    target_os = "macos" => {}
     _ => {
         /// The certificate authority bundles of the machine in the order
-        /// the trust store reads them: the one of macOS; on Linux those of
-        /// Ubuntu and Arch Linux, of Fedora, and of openSUSE.
-        pub(super) const BUNDLES: &[&str] = cfg_select! {
-            target_os = "macos" => &["/etc/ssl/cert.pem"],
-            _ => &[
-                "/etc/ssl/certs/ca-certificates.crt",
-                "/etc/pki/tls/certs/ca-bundle.crt",
-                "/etc/ssl/ca-bundle.pem",
-            ],
-        };
+        /// the trust store reads them: Ubuntu and Arch Linux, Fedora, and
+        /// openSUSE.
+        pub(super) const BUNDLES: &[&str] = &[
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+        ];
     }
 }
