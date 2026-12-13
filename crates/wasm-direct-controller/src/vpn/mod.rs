@@ -8,15 +8,15 @@
 //! relay, and the initiator starts on receipt of that reply. Bounded retries
 //! let the two sides' outbound sends overlap and open a direct path through
 //! their NATs ([RFC 5128 §3.3.1], [Ford, Srisuresh, and Kegel, §3.4]).
-//! The controller applies ICE's incoming-check and peer-reflexive learning
-//! principles to its own PUNCH exchange. It can hold one early datagram
-//! until the peer key arrives and records the authenticated source as the
-//! direct endpoint, even if the source differs from the advertised
-//! server-reflexive candidate ([RFC 8445 §7.3], [RFC 8445 §7.3.1.3]).
+//! The controller adapts ICE connectivity checks ([RFC 8445 §7]) to its
+//! pair-authenticated PUNCH exchange. It can hold one early datagram until
+//! the relay answer supplies the peer key. After authentication, the UDP
+//! source IP and port can become the direct endpoint even if they differ
+//! from the STUN mapping, following [RFC 8445 §7.3.1.3].
 //!
 //! [RFC 8489 §14.2]: https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2
 //! [RFC 8445 §5.1.1.2]: https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2
-//! [RFC 8445 §7.3]: https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3
+//! [RFC 8445 §7]: https://www.rfc-editor.org/rfc/rfc8445.html#section-7
 //! [RFC 8445 §7.3.1.3]: https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3
 //! [RFC 5128 §3.3.1]: https://www.rfc-editor.org/rfc/rfc5128.html#section-3.3.1
 //! [Ford, Srisuresh, and Kegel, §3.4]: https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000
@@ -2636,7 +2636,7 @@ impl Vpn {
     /// send from their VPN UDP socket and retry within a bounded window so
     /// the NAT mappings can be open at the same time. These authenticated
     /// PUNCH messages apply the connectivity-check principle of
-    /// [ICE, RFC 8445 §7.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3)
+    /// [ICE, RFC 8445 §7](https://www.rfc-editor.org/rfc/rfc8445.html#section-7)
     /// and the overlapping UDP hole punching described by
     /// [Ford, Srisuresh, and Kegel, USENIX ATC 2005, §3.4](https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000).
     fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {

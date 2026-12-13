@@ -101,12 +101,20 @@ Directory discovery also retries an initial exchange whose entire punch
 window elapsed without an authenticated packet, independently of peer
 keepalives.
 
-Both peers send direct UDP punches to the advertised candidates. They retry
-within a bounded window to overlap the NAT mappings while the rendezvous
-finishes. The controller adopts the source of an authenticated direct UDP
-datagram as the peer endpoint. See [Ford, Srisuresh, and Kegel, §3.4](https://bford.info/pub/net/p2pnat/)
-for overlapping punches and [RFC 8445, §7.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3)
-for checks on incoming candidates.
+The responder starts sending authenticated UDP `PUNCH` messages to the
+advertised candidates before returning its own candidates over the account
+relay. The initiator starts on receipt of that reply. Bounded retries overlap
+the two peers' outbound sends, allowing both NAT mappings to be open at once.
+The controller adapts ICE connectivity checks to its `PUNCH` exchange. See
+[RFC 8445 §7](https://www.rfc-editor.org/rfc/rfc8445.html#section-7),
+[RFC 5128 §3.3.1](https://www.rfc-editor.org/rfc/rfc5128.html#section-3.3.1),
+and [Ford, Srisuresh, and Kegel, §3.4](https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000).
+
+After authenticating an incoming direct datagram with the pair key, the
+controller can adopt the datagram's source IPv4 address and UDP port as the
+peer endpoint. This address can differ from the server-reflexive candidate
+observed by STUN. The controller applies the peer-reflexive learning principle
+in [RFC 8445 §7.3.1.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3).
 
 `POST /v1/vpn/echo` accepts a peer VPN IPv4 address through the account relay.
 The source controller sends ICMP Echo Requests over the established direct VPN
