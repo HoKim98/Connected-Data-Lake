@@ -89,15 +89,19 @@ impl Args {
             .args(programs)
             .args(former)
             .subcommands(FORMER_COMMANDS.map(Command::new));
-        cfg_select! {
-            target_os = "linux" => command.args(
-                consts::SERVICE_DIRECTORIES
-                    .into_iter()
-                    .chain(consts::ACCOUNT_DIRECTORIES)
-                    .map(|(id, env)| Arg::new(id).long(id).env(env).hide(true)),
-            ),
-            _ => command,
-        }
+        #[cfg(target_os = "linux")]
+        let command =
+            command
+                .args(consts::SERVICE_DIRECTORIES.map(|(id, env)| {
+                    Arg::new(id).long(id).env(env).hide(true)
+                }));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let command =
+            command
+                .args(consts::ACCOUNT_DIRECTORIES.map(|(id, env)| {
+                    Arg::new(id).long(id).env(env).hide(true)
+                }));
+        command
     }
 
     // 교시: "단하나의하드코딩도용납안한다" A default path of Windows stands
@@ -113,16 +117,18 @@ impl Args {
                 path.starts_with('/').then(|| String::from(path))
             })
         });
-        #[cfg(target_os = "linux")]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let (state, logs) = (None::<String>, None::<String>);
+        #[cfg(not(any(windows, target_os = "macos")))]
         let [account_state, account_home] =
             consts::ACCOUNT_DIRECTORIES.map(|(id, _)| {
                 matches
                     .remove_one::<String>(id)
                     .filter(|path| path.starts_with('/'))
             });
-        #[cfg(target_os = "linux")]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let mut settings_directory = None;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos"))]
         let settings_directory = None;
         #[cfg(windows)]
         let programs = match matches.remove_one::<String>(PROGRAMS_ID) {
@@ -139,7 +145,7 @@ impl Args {
             let default =
                 matches.value_source(id) == Some(ValueSource::DefaultValue);
             let value = matches.remove_one::<String>(id).unwrap_or_default();
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(windows, target_os = "macos")))]
             if default {
                 if id == LOGS_ID
                     && let Some(logs) = logs.as_deref()

@@ -13,10 +13,9 @@ pub(super) const FORMER_IDS: [&str; 4] =
 /// The directory of the log files of the controller on its platform, on
 /// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const LOGS: &str = cfg_select! {
-    target_os = "linux" => "logs",
     target_os = "macos" => "Logs/Data Pond",
     windows => "wasm-direct\\Data Pond\\logs",
-    _ => "/var/log/wasm-direct-controller",
+    _ => "logs",
 };
 
 /// The environment value of the directory of the log files.
@@ -74,10 +73,9 @@ pub(super) const PROGRAMS_ID: &str = "programs";
 /// The single JSON settings file of the controller on its platform, on
 /// Windows under the folder of programs `PROGRAMS` names.
 pub(super) const SETTINGS: &str = cfg_select! {
-    target_os = "linux" => "settings.json",
     target_os = "macos" => "Data Pond/settings.json",
     windows => "wasm-direct\\Data Pond\\settings.json",
-    _ => "/var/lib/wasm-direct-controller/settings.json",
+    _ => "settings.json",
 };
 
 /// The environment value of the settings file.
@@ -93,8 +91,8 @@ pub(super) const SERVICE_DIRECTORIES: [(&str, &str); 2] = [
     ("logs-directory", "LOGS_DIRECTORY"),
 ];
 
-/// The account state directory and home reported to a Linux process.
-#[cfg(target_os = "linux")]
+/// The account state directory and home reported to the process.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(super) const ACCOUNT_DIRECTORIES: [(&str, &str); 2] = [
     ("account-state", "XDG_STATE_HOME"),
     ("account-home", "HOME"),
