@@ -200,7 +200,10 @@ download until the updater times out. During the stalled download the
 predecessor must renew its exact-key relay route. The shell then restores
 normal download speed and checks the downloaded SHA, the exit of the
 predecessor, and the successor's relay identity before checking direct VPN
-and ICMP.
+and ICMP. With an earlier release, `CONTROLLER_NAT_UPDATE_FIRST=1` serves
+the candidate at normal speed, verifies the handover, and then tests the
+successor's recovery from a 404 on its exact-key route. Both cases verify
+every registered identity again before stopping the relay.
 
 ## The wasm-direct-core parts it carries out
 

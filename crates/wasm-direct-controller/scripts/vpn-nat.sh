@@ -16,6 +16,7 @@
 # Run these modes separately from the timing and membership cases above.
 # CONTROLLER_NAT_WSS_LAUNCHER starts an isolated relay with TLS. See README.
 # CONTROLLER_NAT_PREDECESSOR_BINARY uses a prior executable for the SHA update.
+# CONTROLLER_NAT_UPDATE_FIRST=1 checks delivery before injecting the route fault.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
@@ -24,6 +25,7 @@ wss_launcher=${CONTROLLER_NAT_WSS_LAUNCHER:-}
 wss_host=${CONTROLLER_NAT_WSS_HOST:-}
 update_binary=${CONTROLLER_NAT_UPDATE_BINARY:-}
 predecessor_binary=${CONTROLLER_NAT_PREDECESSOR_BINARY:-}
+update_first=${CONTROLLER_NAT_UPDATE_FIRST:-0}
 if [[ -n $wss_launcher ]]; then
     [[ -x $wss_launcher && $wss_launcher = /* && $wss_host =~ ^[A-Za-z0-9.-]+$ ]]
     [[ ${CONTROLLER_NAT_MAPPING:-independent} == explicit ]]
@@ -34,6 +36,11 @@ fi
 if [[ -n $predecessor_binary ]]; then
     [[ -n $update_binary && $predecessor_binary = /* && -x $predecessor_binary ]]
 fi
+case "$update_first" in
+    0) ;;
+    1) [[ -n $predecessor_binary ]] ;;
+    *) exit 2 ;;
+esac
 [[ $keepalive =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( keepalive <= 65535 )) || exit 2
 mapping=${CONTROLLER_NAT_MAPPING:-independent}
 case "$mapping" in
@@ -211,7 +218,13 @@ fi
 
 case_name=vpn::nat_case::controller_nat
 relay_delay=${CONTROLLER_NAT_RELAY_DELAY:-0}
-probe_seconds=${CONTROLLER_NAT_PROBE_SECONDS:-12}
+default_probe_seconds=12
+if [[ -n $update_binary ]]; then
+    # After handover the peers rediscover the successor and its UDP port.
+    # The isolated WSS case retains its overall 570-second bound.
+    default_probe_seconds=150
+fi
+probe_seconds=${CONTROLLER_NAT_PROBE_SECONDS:-$default_probe_seconds}
 [[ $relay_delay =~ ^(0|[1-9][0-9]*)$ && $probe_seconds =~ ^[1-9][0-9]*$ ]]
 start_relay() {
     CONTROLLER_NAT_CONFIG="$evidence/relay.json" "$test_bin" --exact "$case_name" --ignored --nocapture >relay.log 2>&1 &
@@ -234,6 +247,39 @@ wss_get() {
 }
 relay_requests() {
     awk -v path="$1" -v status="$2" '$1 == path && $2 == status { count++ } END { print count+0 }' nginx/access.log
+}
+check_registrations() {
+    local directory=$1 node key
+    wss_get /remote -fsS >"$directory" || return 1
+    jq -e --slurpfile expected expected-directory.json 'sort == $expected[0]' "$directory" || return 1
+    for node in "${nodes[@]}"; do
+        key=$(<"$node/id")
+        wss_get "/remote/$key/v1/info" -fsS |
+            jq -e --arg id "$key" '.id == $id' >/dev/null || return 1
+    done
+}
+check_update() {
+    local attempt
+    for ((attempt = 0; attempt < 150; attempt++)); do
+        if [[ -f b/releases/$candidate_name ]]; then break; fi
+        sleep 1
+    done
+    (( attempt < 150 ))
+    # The installed executable can appear before the successor takes over.
+    for ((attempt = 0; attempt < 150; attempt++)); do
+        if ! kill -0 "$predecessor" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    (( attempt < 150 ))
+    printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
+    for ((attempt = 0; attempt < 25; attempt++)); do
+        if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
+            jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < 25 ))
 }
 if [[ -n $wss_launcher ]]; then
     unset CONTROLLER_NAT_RELAY
@@ -338,34 +384,29 @@ if [[ -n $wss_launcher ]]; then
     state a >a/peer-missing.json
     missing_peer=$(state a4 | jq -er .address)
     jq -e --arg peer "$missing_peer" 'all(.peers[]; .address != $peer)' a/peer-missing.json
+    cat "${nodes[@]/%//id}" | jq -Rs 'split("\n") | map(select(length > 0)) | sort' >expected-directory.json
     rm faults/local/*
-    for attempt in {1..70}; do
-        if wss_get /remote -fsS >directory-after.json &&
-            jq -e --argjson count "${#nodes[@]}" 'length == $count' directory-after.json >/dev/null; then
+    for ((attempt = 0; attempt < 70; attempt++)); do
+        if check_registrations directory-after.json >registration-after.log 2>&1; then
             break
         fi
         sleep 1
     done
-    cat "${nodes[@]/%//id}" | jq -Rs 'split("\n") | map(select(length > 0)) | sort' >expected-directory.json
-    jq -e --slurpfile expected expected-directory.json 'sort == $expected[0]' directory-after.json
-    for side in "${nodes[@]}"; do
-        id=$(<"$side/id")
-        wss_get "/remote/$id/v1/info" -fsS |
-            jq -e --arg id "$id" '.id == $id' >/dev/null
-    done
+    (( attempt < 70 ))
     path="/remote/$id_b/v1/info"
     if [[ -n $update_binary ]]; then
         predecessor=$(<b/predecessor.pid)
         (( $(relay_requests /downloads/manifest.json 200) > 0 ))
         [[ ! -e b/releases/$candidate_name ]]
         kill -0 "$predecessor"
-        touch "slow/downloads/$candidate_name"
+        if [[ $update_first == 0 ]]; then touch "slow/downloads/$candidate_name"; fi
         arch=$(uname -m)
         platform=$(uname -s | tr '[:upper:]' '[:lower:]')
         jq -n --arg arch "$arch" --arg platform "$platform" --arg sha "$candidate_sha" \
             --arg url "https://$CONTROLLER_NAT_UPDATE_HOST/downloads/$candidate_name" \
             '[{kind:"wasm-direct-controller",$arch,$platform,sha256:$sha,$url}]' >downloads/manifest.next
         mv downloads/manifest.next downloads/manifest.json
+        if [[ $update_first == 1 ]]; then check_update; fi
     fi
     mkdir -p "faults${path%/*}"
     touch "faults$path"
@@ -388,7 +429,7 @@ if [[ -n $wss_launcher ]]; then
         sleep 1
     done
     (( attempt < 25 ))
-    if [[ -n $update_binary ]]; then
+    if [[ -n $update_binary && $update_first == 0 ]]; then
         # The route renewal runs during the stalled download. The installed
         # executable and its WSS identity must survive the download timeout.
         grep -hF 'failed to take the release that follows the controller: timed out' \
@@ -396,26 +437,7 @@ if [[ -n $wss_launcher ]]; then
         [[ ! -e b/releases/$candidate_name ]]
         kill -0 "$predecessor"
         rm "slow/downloads/$candidate_name"
-        for attempt in {1..150}; do
-            if [[ -f b/releases/$candidate_name ]]; then break; fi
-            sleep 1
-        done
-        (( attempt < 150 ))
-        # Retry time precedes the successor's own handover grace period.
-        for attempt in {1..150}; do
-            if ! kill -0 "$predecessor" 2>/dev/null; then break; fi
-            sleep 1
-        done
-        (( attempt < 150 ))
-        printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
-        for attempt in {1..25}; do
-            if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
-                jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
-                break
-            fi
-            sleep 1
-        done
-        (( attempt < 25 ))
+        check_update
     fi
 fi
 if (( relay_delay > 0 )); then
@@ -588,6 +610,7 @@ if [[ ${CONTROLLER_NAT_CHECK_REFRESH:-0} == 1 ]]; then
          END { exit !(refreshed == 2) }' stun-refresh.tsv
 fi
 if [[ -n $wss_launcher ]]; then
+    check_registrations directory-final.json
     kill -TERM "$relay_pid" "$stun_pid"
     wait "$relay_pid" 2>/dev/null || [[ $? == 143 ]]
     if wss_get /remote -fsS >/dev/null 2>&1; then exit 1; fi
