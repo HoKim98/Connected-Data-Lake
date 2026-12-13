@@ -15,7 +15,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
-const LIBRARY: &CStr = c"libfuse.2.dylib";
+const LIBRARY_PATH: &CStr = c"MACFUSE_LIBRARY_PATH";
+const DEFAULT_LIBRARY: &CStr = c"/usr/local/lib/libfuse.2.dylib";
 const PROGRAM: &CStr = c"data-pond";
 const OPTIONS: &CStr = c"backend=fskit,fsname=Data Pond,volname=Data Pond";
 const SESSION_OPTIONS: &CStr = c"big_writes,max_write=131072";
@@ -27,6 +28,7 @@ const ENOENT: c_int = 2;
 
 #[link(name = "System")]
 unsafe extern "C" {
+    fn getenv(name: *const c_char) -> *const c_char;
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
@@ -115,10 +117,21 @@ impl Library {
     fn open() -> Result<Self> {
         // Disk Arbitration can call into macFUSE after a volume detaches.
         // Keep its code mapped until the process exits.
-        // Let dyld locate the installed library for the FUSE 2 ABI.
-        // SAFETY: the library name is a static C string.
-        let handle =
-            unsafe { dlopen(LIBRARY.as_ptr(), RTLD_NOW | RTLD_NODELETE) };
+        // SAFETY: the variable name is a static C string. The process reads
+        // the startup environment without changing it.
+        let configured = unsafe { getenv(LIBRARY_PATH.as_ptr()) };
+        let path = if configured.is_null() {
+            DEFAULT_LIBRARY
+        } else {
+            // SAFETY: getenv returned a non-null, NUL-terminated value.
+            let path = unsafe { CStr::from_ptr(configured) };
+            if !path.to_bytes().starts_with(b"/") {
+                bail!(InvalidInput, "MACFUSE_LIBRARY_PATH must be absolute");
+            }
+            path
+        };
+        // SAFETY: path is an absolute, NUL-terminated library path.
+        let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_NODELETE) };
         NonNull::new(handle)
             .map(Self)
             .ok_or_else(|| ErrorKind::NotFound.into())
