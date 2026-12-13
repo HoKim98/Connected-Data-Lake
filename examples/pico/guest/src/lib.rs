@@ -3,9 +3,8 @@
 //!
 //! The address to listen on arrives on standard input. The page and the
 //! build facts come from the wasm-direct-fs store under the working
-//! directory, which takes in `assets/` and answers both files once at start;
-//! the kernel and LED files stay in place and wasm-direct-fs reads and
-//! writes them there.
+//! directory, which takes in the two served files from `assets/` at start.
+//! Kernel and LED attributes are accessed in place.
 
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -27,22 +26,23 @@ use wasm_direct_core::{
     error::{Error, ErrorKind},
     export,
     fd::{AsRawFd, OwnedFd, RawFd},
+    fs::{self, File, FileOptions},
     future::yield_now,
     futures::{
         StreamExt, TryStreamExt,
-        future::{Either, join_all, select, try_join_all},
+        future::{Either, join, join_all, select, try_join_all},
         stream::FuturesUnordered,
     },
+    path::PathBuf,
     print::STDIN,
     result::Result,
 };
-use wasm_direct_fs::{Filesystem, read_host, write_host};
+use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 
 use self::consts::{
-    ADDRESS_CHUNK, ASSETS, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS,
-    CPUINFO, HEADER_CHUNK, HEADER_LIMIT, INDEX, LED_BRIGHTNESS,
-    LED_MAX_BRIGHTNESS, LED_TRIGGER, LINK_SPEED, LINUX, MEMINFO, OSRELEASE,
-    STORE_ROOT, UPTIME,
+    ADDRESS_CHUNK, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS, CPUINFO,
+    HEADER_CHUNK, HEADER_LIMIT, INDEX, INTERFACES, LEDS, LINUX, MEMINFO,
+    NETWORK, OSRELEASE, ROUTES, STORE_ROOT, UPTIME,
 };
 
 mod consts;
@@ -79,7 +79,48 @@ fn wide(count: usize) -> u64 {
 
 /// Reads the text file `path` in place, up to `limit` bytes.
 async fn read_text((path, limit): (&str, u64)) -> Result<String> {
-    String::from_utf8(read_host(path, limit).await?).map_err(|_| input_error())
+    let path = PathBuf::try_from(path)?;
+    let file = File::open(&path, FileOptions::default().read_only()).await?;
+    let mut bytes = Vec::new();
+    let read: Result<()> = async {
+        while wide(bytes.len()) < limit {
+            let count = limit - wide(bytes.len());
+            let offset =
+                i64::try_from(bytes.len()).map_err(|_| input_error())?;
+            if builtins::pipe::pread(
+                file.as_raw_fd(),
+                offset,
+                &mut bytes,
+                count,
+                false,
+            )
+            .await?
+                == 0
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let closed = file.close().await;
+    read?;
+    closed?;
+    String::from_utf8(bytes).map_err(|_| input_error())
+}
+
+/// Writes one complete value to an existing sysfs attribute.
+async fn write_host(path: &str, value: &[u8]) -> Result<()> {
+    let path = PathBuf::try_from(path)?;
+    let file = File::open(&path, FileOptions::default().write_only()).await?;
+    let count = wide(value.len());
+    let written =
+        builtins::pipe::pwrite(value, file.as_raw_fd(), 0, count, false).await;
+    let closed = file.close().await;
+    if written? != count {
+        return Err(ErrorKind::WriteZero.into());
+    }
+    closed
 }
 
 /// Reads the text files of `files` side by side, each up to its limit.
@@ -90,6 +131,82 @@ async fn read_texts<const N: usize>(
         .await?
         .try_into()
         .map_err(|_| input_error())
+}
+
+/// Selects an active IPv4 route, preferring the lowest-metric default
+/// route and falling back to a connected interface on isolated networks.
+fn route_interface(routes: &str) -> Option<&str> {
+    const UP: u32 = 0x1;
+    const GATEWAY: u32 = 0x2;
+    const REJECT: u32 = 0x200;
+
+    routes
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let interface = fields.next()?;
+            let destination = u32::from_str_radix(fields.next()?, 16).ok()?;
+            let flags = u32::from_str_radix(fields.nth(1)?, 16).ok()?;
+            let metric = fields.nth(2)?.parse::<u32>().ok()?;
+            let mask = u32::from_str_radix(fields.next()?, 16).ok()?;
+            if flags & (UP | REJECT) != UP {
+                return None;
+            }
+            let default = destination == 0 && mask == 0;
+            (default || flags & GATEWAY == 0)
+                .then_some((!default, metric, interface))
+        })
+        .min()
+        .map(|(_, _, interface)| interface)
+}
+
+/// Reads the route table each time so a change of interface is visible.
+async fn network_directory() -> Option<String> {
+    let routes = read_text(ROUTES).await.ok()?;
+    route_interface(&routes)
+        .map(|interface| format!("{INTERFACES}/{interface}"))
+}
+
+/// Finds the single LED with a kernel trigger, brightness and maximum.
+async fn led_directory() -> Result<String> {
+    let root = PathBuf::try_from(LEDS)?;
+    let mut entries = builtins::fs_stream::listdir(&root).await?;
+    let mut selected = None;
+    while let Some(entry) = entries.try_next().await? {
+        if !entry.is_symlink() && !entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().map_err(|_| input_error())?;
+        let Ok(name) = name.to_str() else { continue };
+        if matches!(name, "." | "..") {
+            continue;
+        }
+        let directory = format!("{LEDS}/{name}");
+        let trigger = format!("{directory}/trigger");
+        let brightness = format!("{directory}/brightness");
+        let maximum = format!("{directory}/max_brightness");
+        let Ok([trigger, brightness, maximum]) =
+            read_texts([(&trigger, 4096), (&brightness, 128), (&maximum, 128)])
+                .await
+        else {
+            continue;
+        };
+        let (Ok(brightness), Ok(maximum)) = (
+            brightness.trim().parse::<u32>(),
+            maximum.trim().parse::<u32>(),
+        ) else {
+            continue;
+        };
+        if maximum == 0 || brightness > maximum || active(&trigger).is_err() {
+            continue;
+        }
+        if selected.is_some() {
+            return Err(Error::from_kind(ErrorKind::InvalidInput));
+        }
+        selected = Some(directory);
+    }
+    selected.ok_or_else(|| Error::from_kind(ErrorKind::NotFound))
 }
 
 /// Quotes `value` as a JSON string.
@@ -137,15 +254,20 @@ fn memory_kb(content: &str, name: &str) -> Result<u64> {
 
 /// Answers the board status as JSON, with the address the page listens on.
 async fn status(address: SocketAddr) -> Result<String> {
-    let [cpu, memory, uptime, kernel, speed, triggers] = read_texts([
-        CPUINFO,
-        MEMINFO,
-        UPTIME,
-        OSRELEASE,
-        LINK_SPEED,
-        LED_TRIGGER,
-    ])
-    .await?;
+    let network = async {
+        let directory = network_directory().await?;
+        let speed =
+            read_text((&format!("{directory}/speed"), 128)).await.ok()?;
+        speed.trim().parse::<i32>().ok()
+    };
+    let (facts, (speed, led)) = join(
+        read_texts([CPUINFO, MEMINFO, UPTIME, OSRELEASE]),
+        join(network, led_directory()),
+    )
+    .await;
+    let [cpu, memory, uptime, kernel] = facts?;
+    let led = led?;
+    let triggers = read_text((&format!("{led}/trigger"), 4096)).await?;
     let cores = cpu
         .lines()
         .filter(|line| {
@@ -159,7 +281,7 @@ async fn status(address: SocketAddr) -> Result<String> {
         .ok_or_else(input_error)?
         .parse()
         .map_err(|_| input_error())?;
-    let speed: i32 = speed.trim().parse().map_err(|_| input_error())?;
+    let speed = speed.unwrap_or(-1);
     Ok(format!(
         "{{\"server\":\"polyasm\",\"cpu_cores\":{},\"mem_total_kb\":{},\"mem_available_kb\":{},\"uptime_seconds\":{},\"kernel\":{},\"ip_address\":{},\"link_speed_mbps\":{},\"led_trigger\":{}}}",
         cores,
@@ -176,17 +298,41 @@ async fn status(address: SocketAddr) -> Result<String> {
 /// Answers a Linux overview of the board as JSON, every file read side by
 /// side and `null` for a file the kernel holds back.
 async fn linux() -> String {
-    let texts = join_all(LINUX.map(|(_, file)| read_text(file))).await;
+    let network = async {
+        let directory = network_directory().await;
+        join_all(NETWORK.map(|(_, attribute)| {
+            let directory = directory.as_deref();
+            async move {
+                let directory = directory?;
+                read_text((&format!("{directory}/{attribute}"), 128))
+                    .await
+                    .ok()
+            }
+        }))
+        .await
+    };
+    let (texts, network) =
+        join(join_all(LINUX.map(|(_, file)| read_text(file))), network).await;
     let mut body = String::from("{");
-    for (index, ((name, _), text)) in LINUX.iter().zip(texts).enumerate() {
+    let fields = LINUX
+        .into_iter()
+        .zip(texts.into_iter().map(Result::ok))
+        .map(|((name, _), text)| (name, text))
+        .chain(
+            NETWORK
+                .into_iter()
+                .zip(network)
+                .map(|((name, _), text)| (name, text)),
+        );
+    for (index, (name, text)) in fields.enumerate() {
         if index > 0 {
             body.push(',');
         }
         body.push_str(&json_string(name));
         body.push(':');
         match text {
-            Ok(text) => body.push_str(&json_string(text.trim())),
-            Err(_) => body.push_str("null"),
+            Some(text) => body.push_str(&json_string(text.trim())),
+            None => body.push_str("null"),
         }
     }
     body.push('}');
@@ -195,14 +341,18 @@ async fn linux() -> String {
 
 /// Blinks the LED and restores its trigger and brightness.
 async fn blink() -> Result<String> {
+    let directory = led_directory().await?;
+    let trigger = format!("{directory}/trigger");
+    let level = format!("{directory}/brightness");
+    let maximum = format!("{directory}/max_brightness");
     let [triggers, brightness, maximum] =
-        read_texts([LED_TRIGGER, LED_BRIGHTNESS, LED_MAX_BRIGHTNESS]).await?;
+        read_texts([(&trigger, 4096), (&level, 128), (&maximum, 128)]).await?;
     let original = active(&triggers)?;
     let blinked: Result<()> = async {
-        write_host(LED_TRIGGER.0, b"none").await?;
+        write_host(&trigger, b"none").await?;
         for _cycle in 0..BLINK_CYCLES {
-            for level in [maximum.trim().as_bytes(), b"0".as_slice()] {
-                write_host(LED_BRIGHTNESS.0, level).await?;
+            for value in [maximum.trim().as_bytes(), b"0".as_slice()] {
+                write_host(&level, value).await?;
                 builtins::time::sleep(BLINK_PHASE).await?;
                 yield_now().await;
             }
@@ -211,8 +361,8 @@ async fn blink() -> Result<String> {
     }
     .await;
     let restored_brightness =
-        write_host(LED_BRIGHTNESS.0, brightness.trim().as_bytes()).await;
-    let restored_trigger = write_host(LED_TRIGGER.0, original.as_bytes()).await;
+        write_host(&level, brightness.trim().as_bytes()).await;
+    let restored_trigger = write_host(&trigger, original.as_bytes()).await;
     blinked?;
     restored_brightness?;
     restored_trigger?;
@@ -431,7 +581,11 @@ async fn listen_address() -> Result<SocketAddr> {
 pub async fn serve() -> Result<()> {
     let address = listen_address().await?;
     let store = Filesystem::new(STORE_ROOT);
-    store.import(ASSETS, ASSETS, &[], false).await?;
+    let writer = Writer::new(STORE_ROOT);
+    for name in [INDEX, BUILD] {
+        let contents = fs::read(&PathBuf::try_from(name)?).await?;
+        writer.write(name, &contents).await?;
+    }
     let assets = Assets {
         page: store.read(INDEX).await?,
         build: store.read(BUILD).await?,
