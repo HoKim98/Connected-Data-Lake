@@ -5,7 +5,7 @@
 //! only the fields of the other polylogy crates, yields a working control
 //! plane rooted at `/run/polylogy`.
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::error::ErrorKind;
@@ -30,7 +30,8 @@ pub struct Config {
     /// The cgroup every polylogy launch nests under.
     pub cgroup_parent: String,
     /// Directories a tool name resolves in, first match first.
-    pub tool_dirs: Vec<String>,
+    /// An omitted value uses the host process's absolute PATH entries.
+    pub tool_dirs: Option<Vec<String>>,
     /// Lease lifetime between renewals.
     pub lease_ttl_secs: u64,
     /// Interval of every readiness poll.
@@ -52,14 +53,7 @@ impl Default for Config {
             procfs: String::from("/proc"),
             cgroup: String::from("/sys/fs/cgroup"),
             cgroup_parent: String::from("polylogy"),
-            tool_dirs: vec![
-                String::from("/usr/local/sbin"),
-                String::from("/usr/local/bin"),
-                String::from("/usr/sbin"),
-                String::from("/usr/bin"),
-                String::from("/sbin"),
-                String::from("/bin"),
-            ],
+            tool_dirs: None,
             lease_ttl_secs: 600,
             poll_ms: 50,
             ready_secs: 60,

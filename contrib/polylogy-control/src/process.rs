@@ -114,13 +114,31 @@ pub async fn resolve(config: &Config, tool: &str) -> Result<String> {
         }
         bail!(NotFound, "tool {tool} is absent or lacks an execute bit");
     }
-    for dir in &config.tool_dirs {
+    let host_dirs;
+    let dirs = match config.tool_dirs.as_deref() {
+        Some(dirs) => dirs,
+        None => {
+            let path = format!("{}/self/environ", config.procfs);
+            let environment = attr::read(&path).await?;
+            host_dirs = environment
+                .split(|byte| *byte == 0)
+                .find_map(|entry| entry.strip_prefix(b"PATH="))
+                .into_iter()
+                .flat_map(|path| path.split(|byte| *byte == b':'))
+                .filter_map(|dir| core::str::from_utf8(dir).ok())
+                .filter(|dir| dir.starts_with('/'))
+                .map(String::from)
+                .collect::<Vec<_>>();
+            &host_dirs
+        }
+    };
+    for dir in dirs {
         let candidate = format!("{dir}/{tool}");
         if executable(&candidate).await {
             return Ok(candidate);
         }
     }
-    bail!(NotFound, "tool {tool} in {:?}", config.tool_dirs)
+    bail!(NotFound, "tool {tool} in {dirs:?}")
 }
 
 /// Spawns an absolute program in `/` with its output under `<state>/proc`.
