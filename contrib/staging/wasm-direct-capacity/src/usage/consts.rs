@@ -27,8 +27,11 @@ cfg_select! {
         /// `/proc/stat` and the lines of `/proc/net/dev` take far less.
         pub(super) const LIMIT: u64 = 16_384;
 
-        /// The loopback interface, whose traffic never leaves the machine.
-        pub(super) const LOOPBACK: &str = "lo";
+        /// Interface flags reported by sysfs (sysfs-class-net).
+        pub(super) const FLAGS: &str = "flags";
+
+        /// IFF_LOOPBACK in Linux's network interface flags.
+        pub(super) const LOOPBACK: u32 = 0x8;
 
         /// The bits per second of one megabit, the unit of the speed of a
         /// link of sysfs.
@@ -48,9 +51,8 @@ cfg_select! {
         /// of the interval into bytes per second.
         pub(super) const PER_SECOND: u64 = 4;
 
-        /// The speed of each link in megabits per second (sysfs-class-net),
-        /// between this head and `SPEED_TAIL`.
-        pub(super) const SPEED_HEAD: &str = "class/net";
+        /// The interface class relative to the sysfs mount.
+        pub(super) const INTERFACES: &str = "class/net";
 
         /// The tail of the path of the speed of a link.
         pub(super) const SPEED_TAIL: &str = "speed";

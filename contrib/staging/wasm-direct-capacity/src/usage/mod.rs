@@ -77,9 +77,9 @@ cfg_select! {
         use wasm_direct_host::mounts::Mounts;
 
         use self::consts::{
-            AVAILABLE, FIELDS, IDLE, INTERVAL, KIB, LIMIT, LOOPBACK, MEGABIT,
-            MEMORY, NET, NET_HEADS, PER_SECOND, SPEED_HEAD, SPEED_TAIL, STAT,
-            STAT_CPU, TRANSMITTED, UNIT, WHOLE,
+            AVAILABLE, FIELDS, FLAGS, IDLE, INTERFACES, INTERVAL, KIB, LIMIT,
+            LOOPBACK, MEGABIT, MEMORY, NET, NET_HEADS, PER_SECOND, SPEED_TAIL,
+            STAT, STAT_CPU, TRANSMITTED, UNIT, WHOLE,
         };
 
         impl Usage {
@@ -99,13 +99,29 @@ cfg_select! {
                 let stat_after = Self::kernel(&stat_file).await?;
                 let net_after = Self::kernel(&net_file).await?;
                 let memory = Self::kernel(&procfs.join(MEMORY)).await?;
-                let networks = Self::traffic(&net, &net_after);
+                let interfaces =
+                    mounts.sysfs().ok().map(|p| p.join(INTERFACES));
+                let mut networks = Vec::new();
                 let mut links = Vec::new();
-                if let Ok(sysfs) = mounts.sysfs() {
-                    let interfaces = sysfs.join(SPEED_HEAD);
-                    for (name, ..) in &networks {
-                        let path = interfaces.join(name).join(SPEED_TAIL);
-                        let speed = Self::kernel(&path).await.ok();
+                for sample in Self::traffic(&net, &net_after) {
+                    let (name, ..) = &sample;
+                    if let Some(interfaces) = &interfaces {
+                        let interface = interfaces.join(name);
+                        let flags =
+                            Self::kernel(&interface.join(FLAGS)).await.ok();
+                        let flags = flags.as_deref().and_then(|flags| {
+                            u32::from_str_radix(
+                                flags.trim().strip_prefix("0x")?,
+                                16,
+                            )
+                            .ok()
+                        });
+                        if flags.is_some_and(|flags| flags & LOOPBACK != 0) {
+                            continue;
+                        }
+                        let speed = Self::kernel(&interface.join(SPEED_TAIL))
+                            .await
+                            .ok();
                         let speed =
                             speed.and_then(|speed| speed.trim().parse().ok());
                         if let Some(speed) =
@@ -117,6 +133,7 @@ cfg_select! {
                             ));
                         }
                     }
+                    networks.push(sample);
                 }
                 Ok(Self {
                     available_memory: Self::available(&memory),
@@ -167,15 +184,12 @@ cfg_select! {
             }
 
             /// The received and the transmitted bytes of each interface of
-            /// `net` but the loopback.
+            /// `net`.
             fn counters(net: &str) -> Vec<(String, u64, u64)> {
                 let lines = net.lines().skip(NET_HEADS);
                 let counter = |line: &str| {
                     let (name, fields) = line.split_once(':')?;
                     let name = name.trim();
-                    if name == LOOPBACK {
-                        return None;
-                    }
                     let mut fields = fields.split_whitespace();
                     let received = fields.next()?.parse().ok()?;
                     let transmitted = fields.nth(TRANSMITTED - 1)?;

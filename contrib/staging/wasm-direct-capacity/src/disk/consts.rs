@@ -33,9 +33,6 @@ pub(super) const HIDDEN: &str = "hidden";
 /// group, a RAID array or a mapped device.
 pub(super) const HOLDERS: &str = "holders";
 
-/// The Linux mount table entry point (proc_pid_mountinfo(5)).
-pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
-
 /// The low bits of an identity that the `CHARACTERS` characters of `CODE`
 /// bits of a serial number fill, above which its namespace identifier
 /// stands.

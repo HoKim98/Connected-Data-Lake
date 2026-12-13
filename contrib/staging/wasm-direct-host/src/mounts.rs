@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use wasm_direct_core::{
     builtins::{fs, pipe},
-    error::{ErrorKind, bail},
+    error::{Error, ErrorKind, bail},
     fd::AsRawFd,
     fs::{File, FileOptions},
     path::PathBuf,
@@ -67,6 +67,13 @@ impl Mounts {
         Self::path(self.roots("sysfs").next(), "sysfs")
     }
 
+    /// Returns the kernel's mount table as UTF-8 for callers that need mount
+    /// sources and device numbers.
+    pub fn text(&self) -> Result<&str> {
+        core::str::from_utf8(&self.0)
+            .map_err(|error| Error::InvalidData(format_args!("{error}")))
+    }
+
     /// Returns the complete device filesystem, including a container's
     /// tmpfs populated with device nodes.
     pub async fn devfs(&self) -> Result<Option<PathBuf>> {
@@ -120,5 +127,26 @@ impl Mounts {
                 .replace("\\012", "\n")
                 .replace("\\134", "\\"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::Mounts;
+
+    #[test]
+    fn sysfs_uses_the_complete_kernel_mount() {
+        let bind = "2 0 0:3 /class/block /block-devices rw - sysfs sysfs rw";
+        let other = "3 0 0:4 / /sys rw - tmpfs tmpfs rw";
+        for entry in [bind, other] {
+            assert!(Mounts(entry.as_bytes().into()).sysfs().is_err());
+        }
+        let table = alloc::format!(
+            "{bind}\n{other}\n1 0 0:3 / /kernel\\040files rw - sysfs sysfs rw"
+        );
+        let mounts = Mounts(table.into_bytes());
+        assert_eq!(mounts.sysfs().unwrap().to_string(), "/kernel files");
     }
 }

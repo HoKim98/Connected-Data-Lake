@@ -11,14 +11,14 @@ use wasm_direct_core::{
     fs::{File, FileOptions},
     futures::TryStreamExt,
     path::PathBuf,
-    primitive::U64Primitive,
     result::Result,
 };
+use wasm_direct_host::mounts::Mounts;
 
 use self::consts::{
     CHARACTERS, CODE, CURRENT, DASH, DASHES, DEVICE_NUMBER, EUI, HIDDEN,
-    HOLDERS, MOUNTINFO, NAMESPACE, NSID, ON, PAGE, PARENT, PCIE, PRINTABLE,
-    RADIX, SECTOR, SERIAL, SIZE, SPACE, TRANSPORT, UUID,
+    HOLDERS, NAMESPACE, NSID, ON, PAGE, PARENT, PCIE, PRINTABLE, RADIX, SECTOR,
+    SERIAL, SIZE, SPACE, TRANSPORT, UUID,
 };
 
 // 교시: "데몬셋 배포 환경에서는 비어있는 디스크에 대한 NVMe-over-WebSocket
@@ -50,9 +50,9 @@ impl Disk {
     /// Reads every empty disk from the sysfs block class visible in the
     /// current mount namespace.
     pub async fn list() -> Result<Vec<Self>> {
-        let mounts = Self::mounts().await?;
-        let class = Self::block_class(&mounts).ok_or(ErrorKind::NotFound)?;
-        let class = PathBuf::try_from(class)?;
+        let table = Mounts::read().await?;
+        let class = table.sysfs()?.join("class/block");
+        let mounts = table.text()?;
         let mounted: BTreeSet<_> = mounts
             .lines()
             .filter_map(|line| line.split_ascii_whitespace().nth(2))
@@ -229,60 +229,14 @@ impl Disk {
         read?;
         Ok(Some(String::from_utf8(text)?))
     }
-
-    /// Resolves the block class through a complete sysfs mount, so the
-    /// links to block devices can reach the sibling `devices` tree.
-    fn block_class(table: &str) -> Option<String> {
-        table.lines().find_map(|line| {
-            let (mount, filesystem) = line.split_once(" - ")?;
-            if filesystem.split_ascii_whitespace().next()? != "sysfs" {
-                return None;
-            }
-            let mut fields = mount.split_ascii_whitespace().skip(3);
-            if fields.next()? != "/" {
-                return None;
-            }
-            let directory = fields
-                .next()?
-                .replace("\\040", " ")
-                .replace("\\011", "\t")
-                .replace("\\012", "\n")
-                .replace("\\134", "\\");
-            Some(format!("{}/class/block", directory.trim_end_matches('/')))
-        })
-    }
-
-    /// Reads the whole mount table through eDMA reads of one page
-    /// each up to the read that answers zero bytes, since its statx size of
-    /// zero leaves each read to its count.
-    async fn mounts() -> Result<String> {
-        let options = FileOptions::default().read_only();
-        let path = PathBuf::try_new(MOUNTINFO)?;
-        let file = File::open(&path, options).await?;
-        let mut text = Vec::new();
-        let mut offset = 0;
-        let nonblock = false;
-        let fd = file.as_raw_fd();
-        let read = loop {
-            match pipe::pread(fd, offset, &mut text, PAGE, nonblock).await {
-                Ok(0) => break Ok(()),
-                Ok(read) => offset += read.to_i64(),
-                Err(error) => break Err(error),
-            }
-        };
-        file.close().await?;
-        read?;
-        Ok(String::from_utf8(text)?)
-    }
 }
 
 #[cfg(test)]
 mod cases {
     use alloc::{string::String, vec::Vec};
 
-    use wasm_direct_core::{
-        RuntimeBuilder, default::TryDefault, path::PathBuf,
-    };
+    use wasm_direct_core::{RuntimeBuilder, default::TryDefault};
+    use wasm_direct_host::mounts::Mounts;
 
     use super::{
         Disk,
@@ -317,27 +271,13 @@ mod cases {
             };
             let again = Disk::list().await.unwrap();
             assert_eq!(names(&again), names(&disks));
-            let table = Disk::mounts().await.unwrap();
-            let class =
-                PathBuf::try_from(Disk::block_class(&table).unwrap()).unwrap();
+            let table = Mounts::read().await.unwrap();
+            let class = table.sysfs().unwrap().join("class/block");
             let entries = Disk::names(&class).await.unwrap();
             assert!(!entries.is_empty());
             let own = |name: &String| name == CURRENT || name == PARENT;
             assert!(!entries.iter().any(own));
         })
-    }
-
-    #[test]
-    fn block_class_uses_the_kernel_mount_path() {
-        let full = "1 0 0:3 / /kernel\\040files rw - sysfs sysfs rw";
-        assert_eq!(
-            Disk::block_class(full).as_deref(),
-            Some("/kernel files/class/block")
-        );
-        let bind = "2 0 0:3 /class/block /block-devices rw - sysfs sysfs rw";
-        assert_eq!(Disk::block_class(bind), None);
-        let other = "3 0 0:4 / /sys rw - tmpfs tmpfs rw";
-        assert_eq!(Disk::block_class(other), None);
     }
 
     /// The `uuid` form and the `eui` form of the kernel answer their 128
