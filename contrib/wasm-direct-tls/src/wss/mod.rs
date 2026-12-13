@@ -66,8 +66,23 @@ impl Wss {
         path: &str,
         headers: &[(&str, &str)],
     ) -> Result<Self> {
+        Self::over_with_rejection(fd, authorities, host, path, headers, |_| {})
+            .await
+    }
+
+    /// Reports the HTTP status of a rejected upgrade without exposing any
+    /// other part of the response.
+    pub async fn over_with_rejection(
+        fd: OwnedFd,
+        authorities: &[Vec<u8>],
+        host: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        rejected: impl FnOnce(u16),
+    ) -> Result<Self> {
         let mut client = Client::over(fd, host, authorities).await?;
-        let pending = Self::open(&mut client, host, path, headers).await?;
+        let pending =
+            Self::open(&mut client, host, path, headers, rejected).await?;
         let (receiver, sender) = client.split();
         let receiver = Receiver::new(receiver, pending);
         let sender = Sender::new(sender);
@@ -82,6 +97,7 @@ impl Wss {
         host: &str,
         path: &str,
         headers: &[(&str, &str)],
+        rejected: impl FnOnce(u16),
     ) -> Result<Vec<u8>> {
         let mut nonce = [0; NONCE];
         builtins::clock::fill_random(&mut nonce).await?;
@@ -107,6 +123,9 @@ impl Wss {
             pending.extend_from_slice(&bytes);
         };
         if !pending.starts_with(SWITCHING) {
+            if let Some(status) = upgrade_status(&pending) {
+                rejected(status);
+            }
             bail!(InvalidData, "an opening handshake answered outside 101");
         }
         pending.drain(..end);
@@ -154,10 +173,24 @@ impl Wss {
     }
 }
 
+fn upgrade_status(head: &[u8]) -> Option<u16> {
+    let version_and_status = head.split(|&byte| byte == b'\r').next()?;
+    let mut fields = version_and_status.splitn(3, |&byte| byte == b' ');
+    let version = fields.next()?;
+    if !matches!(version, b"HTTP/1.0" | b"HTTP/1.1") {
+        return None;
+    }
+    let digits = fields.next()?;
+    if digits.len() != 3 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(digits).ok()?.parse().ok()
+}
+
 #[cfg(test)]
 mod cases {
     use alloc::{vec, vec::Vec};
-    use core::net::SocketAddr;
+    use core::{cell::Cell, net::SocketAddr};
 
     use ring::{
         agreement::{
@@ -479,14 +512,24 @@ mod cases {
                     (0x88, 0x80, vec![]),
                 ]
             );
-            for answer in [
-                b"HTTP/1.1 401 Unauthorized\r\n\r\n".to_vec(),
-                [&upgrade[..], b"\x82\x05abcde"].concat(),
-                [&upgrade[..], b"\x80\x01a"].concat(),
+            for (answer, rejected) in [
+                (b"HTTP/1.1 401 Unauthorized\r\n\r\n".to_vec(), Some(401)),
+                (b"HTTP/1.1 404 Not Found\r\n\r\n".to_vec(), Some(404)),
+                (
+                    b"HTTP/1.1 503 private reason\r\nX-Test: private header\r\n\r\n"
+                        .to_vec(),
+                    Some(503),
+                ),
+                ([&upgrade[..], b"\x82\x05abcde"].concat(), None),
+                ([&upgrade[..], b"\x80\x01a"].concat(), None),
             ] {
+                let reported = Cell::new(None);
                 let client = async {
+                    let fd = socket::connect_tcp(address).await?;
                     let host = "relay.example";
-                    let wss = Wss::connect(address, &roots, host, "/", &[]);
+                    let wss = Wss::over_with_rejection(fd, &roots, host, "/", &[], |status| {
+                        reported.set(Some(status));
+                    });
                     match wss.await {
                         Ok(mut wss) => wss.recv_limit(4).await.map(|_| ()),
                         Err(error) => Err(error),
@@ -500,6 +543,7 @@ mod cases {
                     received
                 };
                 let (client, server) = join(client, server).await;
+                assert_eq!(reported.get(), rejected);
                 let client = client.map_err(|error| *error.kind());
                 assert_eq!(client, Err(ErrorKind::InvalidData));
                 assert!(server.is_err());

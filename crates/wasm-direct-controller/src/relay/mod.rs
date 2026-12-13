@@ -907,7 +907,13 @@ impl Relay {
         let headers = [(AUTHORIZATION, token)];
         let (fd, address) = Self::reach(&addresses, pace, log).await?;
         let raw = fd.as_raw_fd();
-        let opened = Wss::over(fd, trust, RELAY, &path, &headers);
+        let opened =
+            Wss::over_with_rejection(fd, trust, RELAY, &path, &headers, |status| {
+                Self::note(
+                    log,
+                    format!("relay registration of {key} answered HTTP {status}"),
+                );
+            });
         let wss = match bound {
             Some(bound) => Self::shut_within(opened, raw, bound).await,
             None => opened.await,
