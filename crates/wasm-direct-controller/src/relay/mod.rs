@@ -1509,6 +1509,15 @@ impl Relay {
         core::future::pending().await
     }
 
+    /// A reply to a finished local stream can race with its pipe closing.
+    /// Only a failure outside that stream should end the relay session.
+    async fn reply(answer: TypedTx<Answer, RawFd>, value: Answer) -> Result<()> {
+        match answer.send(value).await {
+            Err(error) if *error.kind() == ErrorKind::BrokenPipe => Ok(()),
+            sent => sent,
+        }
+    }
+
     // 교시: "모든 기능이 바로 수행되고" and "모든 I/O 와 프로세스 작업은 오직
     // eDMA 를 통해서만 가능하고, 예외는 없다."
     /// The owner of a session: waits on the eDMA recv of `rx` for each
@@ -1559,7 +1568,7 @@ impl Relay {
                     Message::Answer(id, bytes, answer) => {
                         let Some(stream) = streams.get_mut(&id) else {
                             let broken = Err(ErrorKind::BrokenPipe.into());
-                            answer.send(broken).await?;
+                            Self::reply(answer, broken).await?;
                             continue;
                         };
                         if stream.credits == usize::MIN {
@@ -1570,7 +1579,7 @@ impl Relay {
                         let payload = packet(&mut outgoing, DATA, id, &bytes);
                         let sent =
                             sender.send(payload).await.map(|()| Some(bytes));
-                        answer.send(sent).await?;
+                        Self::reply(answer, sent).await?;
                     }
                     Message::End(received) => {
                         return Ok((None, Some(received)));
@@ -1580,7 +1589,7 @@ impl Relay {
                         if streams.remove(&id).is_some() {
                             sender.send(&packet_header(CLOSE, id)).await?;
                         }
-                        answer.send(Ok(None)).await?;
+                        Self::reply(answer, Ok(None)).await?;
                     }
                     Message::Packet(bytes) => {
                         let Some((&kind, rest)) = bytes.split_first() else {
@@ -1718,7 +1727,7 @@ impl Relay {
                                 {
                                     let broken =
                                         Err(ErrorKind::BrokenPipe.into());
-                                    answer.send(broken).await?;
+                                    Self::reply(answer, broken).await?;
                                 }
                             }
                             CREDIT => {
@@ -1737,7 +1746,7 @@ impl Relay {
                                     .send(payload)
                                     .await
                                     .map(|()| Some(bytes));
-                                answer.send(sent).await?;
+                                Self::reply(answer, sent).await?;
                             }
                             _ => {}
                         }
@@ -1770,7 +1779,7 @@ impl Relay {
                 ended = ended.and(socket::shutdown(fd).await);
             }
             if let Some(Pending { answer, .. }) = stream.pending {
-                answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+                Self::reply(answer, Err(ErrorKind::BrokenPipe.into())).await?;
             }
         }
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
@@ -1804,12 +1813,13 @@ impl Relay {
             match message {
                 Message::Account(user) => next = Some(user),
                 Message::Answer(_, _, answer) => {
-                    answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+                    Self::reply(answer, Err(ErrorKind::BrokenPipe.into()))
+                        .await?;
                 }
                 Message::End(outcome) => received = Some(outcome),
                 Message::Finish(_, answer) => {
                     tasks = tasks.saturating_sub(ONE);
-                    answer.send(Ok(None)).await?;
+                    Self::reply(answer, Ok(None)).await?;
                 }
                 Message::Packet(_) | Message::Ping(_) | Message::Retry => {}
                 Message::Stop => *stopped = true,
@@ -2483,6 +2493,32 @@ mod cases {
             answer.tx.close().await.unwrap();
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_closed_stream_reply_leaves_other_streams_reachable() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let closed = pipe::pipe2(ANSWER).await.unwrap();
+            let open = pipe::pipe2(ANSWER).await.unwrap();
+            closed.rx.close().await.unwrap();
+
+            Relay::reply(closed.tx.detach(), Ok(None)).await.unwrap();
+            Relay::reply(open.tx.detach(), Ok(Some(Vec::from([1]))))
+                .await
+                .unwrap();
+            assert_eq!(
+                open.rx.next().await.unwrap().unwrap(),
+                Some(Vec::from([1]))
+            );
+
+            closed.tx.close().await.unwrap();
+            open.rx.close().await.unwrap();
+            open.tx.close().await.unwrap();
         });
     }
 
