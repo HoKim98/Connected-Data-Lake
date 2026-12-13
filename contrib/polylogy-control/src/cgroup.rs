@@ -10,7 +10,7 @@ use wasm_direct_core::builtins;
 
 use crate::{
     attr,
-    config::Config,
+    config::{Config, Mount},
     consts::cgroup::CONTROLLERS,
     fault::{Result, bail},
     process,
@@ -60,36 +60,12 @@ async fn mount(config: &Config) -> Result<Cow<'_, str>> {
     if !config.cgroup.is_empty() {
         return Ok(Cow::Borrowed(&config.cgroup));
     }
-    let path =
-        format!("{}/self/mountinfo", config.procfs.trim_end_matches('/'));
+    let path = config.proc_path("mountinfo");
     let table = attr::text(&path).await?;
-    let mut mounts = table.lines().filter_map(|line| {
-        let (mount, filesystem) = line.split_once(" - ")?;
-        if filesystem.split_ascii_whitespace().next()? != "cgroup2" {
-            return None;
-        }
-        let mut fields = mount.split_ascii_whitespace().skip(3);
-        let root = fields.next()?;
-        let directory = fields.next().filter(|path| path.starts_with('/'))?;
-        Some((root, directory))
-    });
-    let Some(first) = mounts.next() else {
+    let Some(directory) = Mount::find(&table, "cgroup2") else {
         bail!(NotFound, "No cgroup v2 mount in {path}");
     };
-    // A subtree bind mount can precede the mount of the complete hierarchy.
-    let (_, directory) = if first.0 == "/" {
-        first
-    } else {
-        mounts.find(|(root, _)| *root == "/").unwrap_or(first)
-    };
-    // Decode backslashes last so a literal escape sequence stays literal.
-    Ok(Cow::Owned(
-        directory
-            .replace("\\040", " ")
-            .replace("\\011", "\t")
-            .replace("\\012", "\n")
-            .replace("\\134", "\\"),
-    ))
+    Ok(Cow::Owned(directory))
 }
 
 /// The file/value pairs a group configures.

@@ -18,9 +18,10 @@ use crate::{
 pub struct Config {
     /// Directory of the lease ledger, classes, process output and VM files.
     pub state: String,
-    /// The sysfs mount.
+    /// The sysfs mount. An omitted value uses the kernel mount table.
     pub sysfs: String,
-    /// The devfs mount.
+    /// The device filesystem mount. An omitted value uses the kernel mount
+    /// table, including the device tmpfs used in containers.
     pub devfs: String,
     /// The procfs mount.
     pub procfs: String,
@@ -47,8 +48,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             state: String::new(),
-            sysfs: String::from("/sys"),
-            devfs: String::from("/dev"),
+            sysfs: String::new(),
+            devfs: String::new(),
             procfs: String::from("/proc"),
             cgroup: String::new(),
             cgroup_parent: String::from("polylogy"),
@@ -88,15 +89,38 @@ impl Config {
         Ok(config)
     }
 
-    /// Resolves an omitted state path using the configured procfs mount.
+    /// Resolves omitted filesystem paths using the configured procfs mount.
     pub async fn resolve_host_defaults(&mut self) -> Result<()> {
+        if self.sysfs.is_empty() || self.devfs.is_empty() {
+            let path = self.proc_path("mountinfo");
+            let table = attr::text(&path).await?;
+            if self.sysfs.is_empty() {
+                self.sysfs = Mount::find(&table, "sysfs").ok_or_else(|| {
+                    crate::fault::Fault::new(
+                        ErrorKind::NotFound,
+                        format!("No sysfs mount in {path}"),
+                    )
+                })?;
+            }
+            if self.devfs.is_empty() {
+                self.devfs = device_mount(&table).await.ok_or_else(|| {
+                    crate::fault::Fault::new(
+                        ErrorKind::NotFound,
+                        format!("No device filesystem mount in {path}"),
+                    )
+                })?;
+            }
+        }
         if self.state.is_empty() {
-            let path =
-                format!("{}/self/environ", self.procfs.trim_end_matches('/'));
+            let path = self.proc_path("environ");
             let environment = attr::read(&path).await?;
             self.state = state_from_environment(&environment)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn proc_path(&self, file: &str) -> String {
+        format!("{}/self/{file}", self.procfs.trim_end_matches('/'))
     }
 
     /// The directory of one PCI function.
@@ -118,6 +142,82 @@ impl Config {
     pub fn state_path(&self, name: &str) -> String {
         format!("{}/{name}", self.state)
     }
+}
+
+pub(crate) struct Mount<'a> {
+    id: &'a str,
+    parent: &'a str,
+    root: &'a str,
+    directory: &'a str,
+    filesystem: &'a str,
+}
+
+impl<'a> Mount<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        let mut fields = mount.split_ascii_whitespace();
+        let id = fields.next()?;
+        let parent = fields.next()?;
+        fields.next()?; // Device major:minor.
+        let root = fields.next()?;
+        let directory = fields.next().filter(|path| path.starts_with('/'))?;
+        let filesystem = filesystem.split_ascii_whitespace().next()?;
+        Some(Self {
+            id,
+            parent,
+            root,
+            directory,
+            filesystem,
+        })
+    }
+
+    fn path(&self) -> String {
+        // Decode backslashes last so an escaped backslash stays literal.
+        self.directory
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\")
+    }
+
+    pub(crate) fn find(table: &'a str, filesystem: &str) -> Option<String> {
+        let mut mounts = table
+            .lines()
+            .filter_map(Self::parse)
+            .filter(|mount| mount.filesystem == filesystem);
+        let first = mounts.next()?;
+        let mount = if first.root == "/" {
+            first
+        } else {
+            mounts.find(|mount| mount.root == "/").unwrap_or(first)
+        };
+        Some(mount.path())
+    }
+}
+
+async fn device_mount(table: &str) -> Option<String> {
+    let mounts: Vec<_> = table.lines().filter_map(Mount::parse).collect();
+    // A devpts mount can sit under either devtmpfs or a container's tmpfs.
+    // A visible null device distinguishes the device directory from a
+    // standalone devpts mount under another tmpfs.
+    for pts in mounts
+        .iter()
+        .filter(|mount| mount.filesystem == "devpts" && mount.root == "/")
+    {
+        let device = mounts.iter().find(|mount| {
+            mount.id == pts.parent
+                && matches!(mount.filesystem, "devtmpfs" | "tmpfs")
+        });
+        if let Some(device) = device {
+            let path = device.path();
+            if attr::exists(&format!("{}/null", path.trim_end_matches('/')))
+                .await
+            {
+                return Some(path);
+            }
+        }
+    }
+    Mount::find(table, "devtmpfs")
 }
 
 /// Resolves the node configuration from the service and account environment.
