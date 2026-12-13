@@ -24,7 +24,7 @@ pub struct Config {
     pub devfs: String,
     /// The procfs mount.
     pub procfs: String,
-    /// The cgroup v2 mount.
+    /// The cgroup v2 mount. An omitted value uses the kernel mount table.
     pub cgroup: String,
     /// The cgroup every polylogy launch nests under.
     pub cgroup_parent: String,
@@ -50,7 +50,7 @@ impl Default for Config {
             sysfs: String::from("/sys"),
             devfs: String::from("/dev"),
             procfs: String::from("/proc"),
-            cgroup: String::from("/sys/fs/cgroup"),
+            cgroup: String::new(),
             cgroup_parent: String::from("polylogy"),
             tool_dirs: None,
             lease_ttl_secs: 600,
@@ -122,6 +122,17 @@ impl Config {
 
 /// Resolves the node configuration from the service and account environment.
 pub async fn configuration_path() -> Result<Option<String>> {
+    service_configuration_path("POLYLOGY_CONFIG", "polylogy", "config.json")
+        .await
+}
+
+/// Resolves a configuration file from an explicit service setting, systemd's
+/// configuration directory, or the account's XDG configuration directory.
+pub async fn service_configuration_path(
+    variable: &str,
+    application: &str,
+    file: &str,
+) -> Result<Option<String>> {
     let environment = match attr::read("/proc/self/environ").await {
         Ok(environment) => environment,
         Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -133,21 +144,20 @@ pub async fn configuration_path() -> Result<Option<String>> {
     };
     let directory = environment_value(&environment, "CONFIGURATION_DIRECTORY")
         .and_then(|value| value.split(':').find(|path| path.starts_with('/')));
-    Ok(absolute("POLYLOGY_CONFIG")
+    Ok(absolute(variable)
         .map(String::from)
         .or_else(|| {
-            directory
-                .map(|dir| format!("{}/config.json", dir.trim_end_matches('/')))
+            directory.map(|dir| format!("{}/{file}", dir.trim_end_matches('/')))
         })
         .or_else(|| {
             absolute("XDG_CONFIG_HOME").map(|dir| {
-                format!("{}/polylogy/config.json", dir.trim_end_matches('/'))
+                format!("{}/{application}/{file}", dir.trim_end_matches('/'))
             })
         })
         .or_else(|| {
             absolute("HOME").map(|dir| {
                 format!(
-                    "{}/.config/polylogy/config.json",
+                    "{}/.config/{application}/{file}",
                     dir.trim_end_matches('/')
                 )
             })

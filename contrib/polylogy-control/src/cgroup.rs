@@ -2,7 +2,7 @@
 //! writes with read-back, kill through `cgroup.kill`, remove through
 //! `rmdir`.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use core::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -44,14 +44,52 @@ impl Group {
     }
 
     /// The directory of the group.
-    pub fn dir(&self, config: &Config) -> String {
-        format!("{}/{}", config.cgroup, self.path)
+    pub async fn dir(&self, config: &Config) -> Result<String> {
+        let mount = mount(config).await?;
+        Ok(format!("{}/{}", mount.trim_end_matches('/'), self.path))
     }
 
     /// The controller list `cgexec -g` takes.
     pub fn cgexec_spec(&self) -> String {
         format!("{}:{}", CONTROLLERS.join(","), self.path)
     }
+}
+
+/// Uses the configured mount or the cgroup v2 entry visible to this process.
+async fn mount(config: &Config) -> Result<Cow<'_, str>> {
+    if !config.cgroup.is_empty() {
+        return Ok(Cow::Borrowed(&config.cgroup));
+    }
+    let path =
+        format!("{}/self/mountinfo", config.procfs.trim_end_matches('/'));
+    let table = attr::text(&path).await?;
+    let mut mounts = table.lines().filter_map(|line| {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        if filesystem.split_ascii_whitespace().next()? != "cgroup2" {
+            return None;
+        }
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        let root = fields.next()?;
+        let directory = fields.next().filter(|path| path.starts_with('/'))?;
+        Some((root, directory))
+    });
+    let Some(first) = mounts.next() else {
+        bail!(NotFound, "No cgroup v2 mount in {path}");
+    };
+    // A subtree bind mount can precede the mount of the complete hierarchy.
+    let (_, directory) = if first.0 == "/" {
+        first
+    } else {
+        mounts.find(|(root, _)| *root == "/").unwrap_or(first)
+    };
+    // Decode backslashes last so a literal escape sequence stays literal.
+    Ok(Cow::Owned(
+        directory
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\"),
+    ))
 }
 
 /// The file/value pairs a group configures.
@@ -79,7 +117,7 @@ fn settings(group: &Group) -> Vec<(&'static str, String)> {
 /// setting and reads each back.
 pub async fn create(config: &Config, group: &Group) -> Result<Vec<String>> {
     let mut readings = Vec::new();
-    let mut dir = config.cgroup.clone();
+    let mut dir = String::from(mount(config).await?.trim_end_matches('/'));
     let segments: Vec<&str> = group
         .path
         .split('/')
@@ -108,8 +146,11 @@ pub async fn create(config: &Config, group: &Group) -> Result<Vec<String>> {
 
 /// The process ids inside the group.
 pub async fn procs(config: &Config, group: &Group) -> Result<Vec<u32>> {
-    let text =
-        attr::text(&format!("{}/cgroup.procs", group.dir(config))).await?;
+    read_procs(&group.dir(config).await?).await
+}
+
+async fn read_procs(dir: &str) -> Result<Vec<u32>> {
+    let text = attr::text(&format!("{dir}/cgroup.procs")).await?;
     Ok(text
         .lines()
         .filter_map(|line| line.trim().parse().ok())
@@ -118,18 +159,21 @@ pub async fn procs(config: &Config, group: &Group) -> Result<Vec<u32>> {
 
 /// Kills every process of the group and waits until the group is empty.
 pub async fn kill(config: &Config, group: &Group) -> Result<usize> {
-    let dir = group.dir(config);
-    if !attr::exists(&dir).await {
+    kill_at(config, &group.dir(config).await?).await
+}
+
+async fn kill_at(config: &Config, dir: &str) -> Result<usize> {
+    if !attr::exists(dir).await {
         return Ok(0);
     }
-    let before = procs(config, group).await?.len();
+    let before = read_procs(dir).await?.len();
     if before > 0 {
         attr::write(&format!("{dir}/cgroup.kill"), b"1").await?;
     }
     let start = process::now_ms().await?;
     let limit = i64::try_from(config.ready_secs.saturating_mul(1000))
         .unwrap_or(i64::MAX);
-    while !procs(config, group).await?.is_empty() {
+    while !read_procs(dir).await?.is_empty() {
         if process::now_ms().await?.saturating_sub(start) >= limit {
             bail!(TimedOut, "{dir} keeps processes after cgroup.kill");
         }
@@ -140,10 +184,18 @@ pub async fn kill(config: &Config, group: &Group) -> Result<usize> {
 
 /// Kills and removes the group.
 pub async fn remove(config: &Config, group: &Group) -> Result<()> {
-    let dir = group.dir(config);
+    remove_counted(config, group).await.map(drop)
+}
+
+pub(crate) async fn remove_counted(
+    config: &Config,
+    group: &Group,
+) -> Result<usize> {
+    let dir = group.dir(config).await?;
     if !attr::exists(&dir).await {
-        return Ok(());
+        return Ok(0);
     }
-    kill(config, group).await?;
-    attr::rmdir(&dir).await
+    let killed = kill_at(config, &dir).await?;
+    attr::rmdir(&dir).await?;
+    Ok(killed)
 }

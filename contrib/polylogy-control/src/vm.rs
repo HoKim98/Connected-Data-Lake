@@ -486,13 +486,7 @@ async fn loop_pid(config: &Config, pidfile: &str) -> Result<u32> {
 /// Stops the VM of a lease by killing its cgroup and removes its files.
 pub async fn stop(config: &Config, id: &str) -> Result<usize> {
     let group = group_of(config, id);
-    let killed = if attr::exists(&group.dir(config)).await {
-        let count = cgroup::procs(config, &group).await?.len();
-        cgroup::remove(config, &group).await?;
-        count
-    } else {
-        0
-    };
+    let killed = cgroup::remove_counted(config, &group).await?;
     let files = VmFiles::of(config, id);
     for path in [&files.pidfile, &files.qmp] {
         if let Err(error) = attr::unlink(path).await {
