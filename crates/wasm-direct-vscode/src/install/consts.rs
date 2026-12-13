@@ -51,8 +51,8 @@ cfg_select! {
         pub(super) const COMMANDS: [&[&str]; 1] =
             [&["-c", "curl -fL https://get.mobilex.kr | sh"]];
 
-        /// The Bourne shell of the machine.
-        pub(super) const PROGRAM: &str = "/bin/sh";
+        /// The name of the Bourne shell.
+        pub(super) const PROGRAM: &str = "sh";
 
         /// The working directory of each command.
         pub(super) const WORKING: &str = "/";

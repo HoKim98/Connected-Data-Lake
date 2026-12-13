@@ -81,20 +81,19 @@ impl Install {
     /// package, answers the install, since the source add of winget answers
     /// 0x8A150019 for a source that stands already.
     pub async fn run(self) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let program = system_program(&self.program)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let program = self.program;
         let working = cfg_select! {
             windows => self.working.as_str(),
             _ => WORKING,
         };
         let mut code = 0;
         for arguments in COMMANDS {
-            let id = builtins::process::spawn(
-                &self.program,
-                arguments,
-                working,
-                "",
-                "",
-            )
-            .await?;
+            let id =
+                builtins::process::spawn(&program, arguments, working, "", "")
+                    .await?;
             let waited = loop {
                 match builtins::process::wait(id, WAIT).await {
                     Err(error) if *error.kind() == ErrorKind::TimedOut => {}
@@ -109,6 +108,54 @@ impl Install {
         }
         Ok(())
     }
+}
+
+/// Finds a utility on the operating system's POSIX executable search path.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn system_program(name: &str) -> Result<String> {
+    use alloc::{ffi::CString, format, vec};
+    use core::{
+        ffi::{CStr, c_char, c_int},
+        ptr,
+    };
+
+    const CS_PATH: c_int = cfg_select! {
+        target_os = "macos" => 1,
+        _ => 0,
+    };
+    const X_OK: c_int = 1;
+
+    unsafe extern "C" {
+        fn confstr(name: c_int, buffer: *mut c_char, capacity: usize) -> usize;
+        fn access(path: *const c_char, mode: c_int) -> c_int;
+    }
+
+    // SAFETY: A zero capacity queries the length without writing to a buffer.
+    let capacity = unsafe { confstr(CS_PATH, ptr::null_mut(), 0) };
+    if capacity == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut path = vec![0; capacity];
+    // SAFETY: The buffer has capacity writable bytes.
+    let length =
+        unsafe { confstr(CS_PATH, path.as_mut_ptr().cast(), capacity) };
+    let directories = path
+        .get(..length)
+        .and_then(|bytes| CStr::from_bytes_with_nul(bytes).ok())
+        .and_then(|text| text.to_str().ok())
+        .ok_or(ErrorKind::InvalidData)?;
+    for directory in directories.split(':').filter(|path| path.starts_with('/'))
+    {
+        let program = format!("{directory}/{name}");
+        let Ok(candidate) = CString::new(program.as_str()) else {
+            continue;
+        };
+        // SAFETY: The candidate is a NUL-terminated path.
+        if unsafe { access(candidate.as_ptr(), X_OK) } == 0 {
+            return Ok(program);
+        }
+    }
+    Err(ErrorKind::NotFound.into())
 }
 
 #[cfg(test)]
@@ -175,7 +222,7 @@ mod cases {
         };
         #[cfg(not(windows))]
         let install = Install {
-            program: String::from("/usr/bin/false"),
+            program: String::from("false"),
         };
         let error = runtime.block_on(install.run()).unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::Other);
