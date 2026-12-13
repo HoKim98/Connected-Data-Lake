@@ -8,6 +8,8 @@ extern crate alloc;
 // 경우 그 값을 그대로 사용하고, 그렇지 않다면 식별가능하고 불변하며 고유한
 // 물리적 값들을 활용해 재현가능한 UUID 를 사용하라."
 pub mod host;
+#[cfg(target_os = "linux")]
+pub mod mounts;
 // 교시: "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import 등은 모두
 // 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대
 // 불가능하거나 비용이 비싼 (성능을 해치는) 경우임을 명확히 입증한 다음

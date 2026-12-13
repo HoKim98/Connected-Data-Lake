@@ -35,11 +35,11 @@ cfg_select! {
         pub(super) const MEGABIT: u64 = 1_000_000;
 
         /// The memory of the kernel (proc_meminfo(5)).
-        pub(super) const MEMORY: &str = "/proc/meminfo";
+        pub(super) const MEMORY: &str = "meminfo";
 
         /// The counters of each network interface (proc_net(5)): two lines
         /// of heads, then one line per interface.
-        pub(super) const NET: &str = "/proc/net/dev";
+        pub(super) const NET: &str = "net/dev";
 
         /// The lines of heads of `/proc/net/dev`.
         pub(super) const NET_HEADS: usize = 2;
@@ -50,13 +50,13 @@ cfg_select! {
 
         /// The speed of each link in megabits per second (sysfs-class-net),
         /// between this head and `SPEED_TAIL`.
-        pub(super) const SPEED_HEAD: &str = "/sys/class/net/";
+        pub(super) const SPEED_HEAD: &str = "class/net";
 
         /// The tail of the path of the speed of a link.
-        pub(super) const SPEED_TAIL: &str = "/speed";
+        pub(super) const SPEED_TAIL: &str = "speed";
 
         /// The time of the cores (proc_stat(5)).
-        pub(super) const STAT: &str = "/proc/stat";
+        pub(super) const STAT: &str = "stat";
 
         /// The first word of the line of every core of `/proc/stat`.
         pub(super) const STAT_CPU: &str = "cpu ";

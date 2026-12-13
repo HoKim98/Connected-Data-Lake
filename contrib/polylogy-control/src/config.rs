@@ -191,6 +191,7 @@ pub(crate) struct Mount<'a> {
     parent: &'a str,
     root: &'a str,
     directory: &'a str,
+    options: &'a str,
     filesystem: &'a str,
 }
 
@@ -203,12 +204,14 @@ impl<'a> Mount<'a> {
         fields.next()?; // Device major:minor.
         let root = fields.next()?;
         let directory = fields.next().filter(|path| path.starts_with('/'))?;
+        let options = fields.next()?;
         let filesystem = filesystem.split_ascii_whitespace().next()?;
         Some(Self {
             id,
             parent,
             root,
             directory,
+            options,
             filesystem,
         })
     }
@@ -281,21 +284,23 @@ pub async fn configuration_path() -> Result<Option<String>> {
 }
 
 /// Resolves a configuration file from an explicit service setting, systemd's
-/// configuration directories, or the account and system XDG directories.
+/// configuration directories, account and system XDG directories, or a
+/// read-only configuration file mounted by the service.
 pub async fn service_configuration_path(
     variable: &str,
     application: &str,
     file: &str,
 ) -> Result<Option<String>> {
     let mut host = Config::default();
-    if let Ok(table) = attr::text(&host.proc_path("mountinfo")).await {
-        if let Some(procfs) = Mount::procfs(&table, host.proc_root()) {
+    let mounts = attr::text(&host.proc_path("mountinfo")).await.ok();
+    if let Some(table) = &mounts {
+        if let Some(procfs) = Mount::procfs(table, host.proc_root()) {
             host.procfs = procfs;
         }
     }
     let environment = match attr::read(&host.proc_path("environ")).await {
         Ok(environment) => environment,
-        Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
     let absolute = |name| {
@@ -331,6 +336,24 @@ pub async fn service_configuration_path(
             Err(error) if *error.kind() == ErrorKind::NotFound => {
                 preferred.get_or_insert(path);
             }
+            Err(error) => return Err(error),
+        }
+    }
+    let suffix = format!("/{application}/{file}");
+    let mounted = mounts
+        .iter()
+        .flat_map(|table| table.lines())
+        .filter_map(Mount::parse)
+        .filter(|mount| {
+            mount.root.rsplit('/').next() == Some(file)
+                && mount.options.split(',').any(|option| option == "ro")
+        })
+        .map(|mount| mount.path())
+        .filter(|path| path.ends_with(&suffix));
+    for path in mounted {
+        match attr::metadata(&path).await {
+            Ok(_) => return Ok(Some(path)),
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
     }

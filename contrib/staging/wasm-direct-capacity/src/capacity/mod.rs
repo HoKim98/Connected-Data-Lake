@@ -41,6 +41,7 @@ cfg_select! {
     target_os = "linux" => {
         use alloc::{string::String, vec::Vec};
         use core::{fmt::Display, str::FromStr};
+        use wasm_direct_host::mounts::Mounts;
 
         use wasm_direct_core::{
             builtins::pipe,
@@ -60,18 +61,22 @@ cfg_select! {
             /// CPU list of sysfs and the memory through one eDMA read of the
             /// first line of `/proc/meminfo`.
             async fn machine() -> Result<(u32, u64)> {
-                let cores = Self::kernel(CORES, CORES_LIMIT).await?;
-                let memory = Self::kernel(MEMORY, MEMORY_LIMIT).await?;
+                let mounts = Mounts::read().await?;
+                let cores =
+                    Self::kernel(&mounts.sysfs()?.join(CORES), CORES_LIMIT)
+                        .await?;
+                let memory =
+                    Self::kernel(&mounts.procfs()?.join(MEMORY), MEMORY_LIMIT)
+                        .await?;
                 Ok((Self::cores_of(&cores)?, Self::memory_of(&memory)?))
             }
 
             /// Reads at most `limit` bytes of the kernel file `path` through
             /// one eDMA read, since its statx size, zero for procfs and one
             /// page for sysfs, leaves the read to its count.
-            async fn kernel(path: &str, limit: u64) -> Result<String> {
+            async fn kernel(path: &PathBuf, limit: u64) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(path)?;
-                let file = File::open(&path, options).await?;
+                let file = File::open(path, options).await?;
                 let mut text = Vec::new();
                 let offset = 0;
                 let nonblock = false;

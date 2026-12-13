@@ -27,7 +27,8 @@ impl Usage {
     pub async fn memory_snapshot() -> Result<Self> {
         cfg_select! {
             target_os = "linux" => {
-                let memory = Self::kernel(consts::MEMORY).await?;
+                let procfs = Mounts::read().await?.procfs()?;
+                let memory = Self::kernel(&procfs.join(consts::MEMORY)).await?;
                 Ok(Self {
                     available_memory: Self::available(&memory),
                     ..Self::default()
@@ -73,8 +74,7 @@ cfg_select! {
             fs::{File, FileOptions},
             path::PathBuf,
         };
-
-        use alloc::format;
+        use wasm_direct_host::mounts::Mounts;
 
         use self::consts::{
             AVAILABLE, FIELDS, IDLE, INTERVAL, KIB, LIMIT, LOOPBACK, MEGABIT,
@@ -89,25 +89,33 @@ cfg_select! {
             /// `/proc/meminfo` at its end, and the speed of each link of
             /// sysfs, in megabits per second, where its driver names one.
             pub async fn read() -> Result<Self> {
-                let stat = Self::kernel(STAT).await?;
-                let net = Self::kernel(NET).await?;
+                let mounts = Mounts::read().await?;
+                let procfs = mounts.procfs()?;
+                let stat_file = procfs.join(STAT);
+                let net_file = procfs.join(NET);
+                let stat = Self::kernel(&stat_file).await?;
+                let net = Self::kernel(&net_file).await?;
                 time::sleep(INTERVAL).await?;
-                let stat_after = Self::kernel(STAT).await?;
-                let net_after = Self::kernel(NET).await?;
-                let memory = Self::kernel(MEMORY).await?;
+                let stat_after = Self::kernel(&stat_file).await?;
+                let net_after = Self::kernel(&net_file).await?;
+                let memory = Self::kernel(&procfs.join(MEMORY)).await?;
                 let networks = Self::traffic(&net, &net_after);
                 let mut links = Vec::new();
-                for (name, ..) in &networks {
-                    let path = format!("{SPEED_HEAD}{name}{SPEED_TAIL}");
-                    let speed = Self::kernel(&path).await.ok();
-                    let speed =
-                        speed.and_then(|speed| speed.trim().parse().ok());
-                    if let Some(speed) = speed.filter(|speed: &u64| *speed > 0)
-                    {
-                        links.push((
-                            name.clone(),
-                            speed.saturating_mul(MEGABIT),
-                        ));
+                if let Ok(sysfs) = mounts.sysfs() {
+                    let interfaces = sysfs.join(SPEED_HEAD);
+                    for (name, ..) in &networks {
+                        let path = interfaces.join(name).join(SPEED_TAIL);
+                        let speed = Self::kernel(&path).await.ok();
+                        let speed =
+                            speed.and_then(|speed| speed.trim().parse().ok());
+                        if let Some(speed) =
+                            speed.filter(|speed: &u64| *speed > 0)
+                        {
+                            links.push((
+                                name.clone(),
+                                speed.saturating_mul(MEGABIT),
+                            ));
+                        }
                     }
                 }
                 Ok(Self {
@@ -121,10 +129,9 @@ cfg_select! {
             /// Reads at most `LIMIT` bytes of the kernel file `path` through
             /// one eDMA read, since its statx size, zero for procfs, leaves
             /// the read to its count.
-            async fn kernel(path: &str) -> Result<String> {
+            async fn kernel(path: &PathBuf) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(path)?;
-                let file = File::open(&path, options).await?;
+                let file = File::open(path, options).await?;
                 let mut text = Vec::new();
                 let offset = 0;
                 let nonblock = false;

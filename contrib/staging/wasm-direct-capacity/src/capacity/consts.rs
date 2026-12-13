@@ -4,7 +4,7 @@ cfg_select! {
     target_os = "linux" => {
         /// The online CPUs of the machine, a list of ranges such as
         /// `0-11,24-35` (sysfs-devices-system-cpu).
-        pub(super) const CORES: &str = "/sys/devices/system/cpu/online";
+        pub(super) const CORES: &str = "devices/system/cpu/online";
 
         /// The bytes of a sysfs attribute, at most one page of 4,096 bytes.
         pub(super) const CORES_LIMIT: u64 = 4_096;
@@ -20,7 +20,7 @@ cfg_select! {
 
         /// The memory of the kernel, whose first line holds `MemTotal`
         /// (proc_meminfo(5)).
-        pub(super) const MEMORY: &str = "/proc/meminfo";
+        pub(super) const MEMORY: &str = "meminfo";
 
         /// The bytes of the read of the first line of `/proc/meminfo`:
         /// `MemTotal:`, its blanks, at most 20 digits and ` kB` with the line

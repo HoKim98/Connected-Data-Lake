@@ -54,14 +54,14 @@ cfg_select! {
 
         /// The mounts of the process, one line each: device, mount point,
         /// type, options and two numbers (proc_pid_mounts(5)).
-        pub(super) const MOUNTS: &str = "/proc/self/mounts";
+        pub(super) const MOUNTS: &str = "self/mounts";
 
         /// The notices of a mount and an unmount, FAN_MNT_ATTACH and
         /// FAN_MNT_DETACH of fanotify(7).
         pub(super) const MOUNTS_CHANGED: u64 = 0x0300_0000;
 
         /// The mount namespace of the process.
-        pub(super) const NAMESPACE: &str = "/proc/self/ns/mnt";
+        pub(super) const NAMESPACE: &str = "self/ns/mnt";
 
         /// The opening flags of the files of the notices, reading alone
         /// (O_RDONLY), for a group that names no file.

@@ -65,10 +65,12 @@ cfg_select! {
             path::PathBuf,
         };
 
+        use crate::mounts::Mounts;
+
         use self::consts::{
             ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, HOSTNAME, LIMIT,
-            MACHINE_ID, MOUNTINFO, NETWORK, NVME, PERMANENT, PLACEHOLDERS,
-            PRINTABLE, SERIAL,
+            MACHINE_ID, NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE,
+            SERIAL,
         };
 
         impl Host {
@@ -78,18 +80,20 @@ cfg_select! {
             /// in it, and the host name through the `kernel` read of
             /// `/proc/sys/kernel/hostname`.
             async fn machine() -> Result<(String, String)> {
+                let mounts = Mounts::read().await?;
                 let id = PathBuf::try_new(MACHINE_ID)?;
                 let id = match fs::read_to_string(&id).await {
                     Ok(id) if Self::kept(&id) => id,
-                    Ok(_) => Self::physical().await?,
+                    Ok(_) => Self::physical(&mounts).await?,
                     Err(error)
                         if matches!(error.kind(), ErrorKind::NotFound) =>
                     {
-                        Self::physical().await?
+                        Self::physical(&mounts).await?
                     }
                     Err(error) => return Err(error),
                 };
-                let name = Self::kernel(&PathBuf::try_new(HOSTNAME)?).await?;
+                let name =
+                    Self::kernel(&mounts.procfs()?.join(HOSTNAME)).await?;
                 Ok((id, name))
             }
 
@@ -120,79 +124,14 @@ cfg_select! {
                 Ok(String::from_utf8(data)?)
             }
 
-            /// Finds the root of sysfs in the calling process's mount table.
-            async fn sysfs() -> Result<PathBuf> {
-                let path = PathBuf::try_new(MOUNTINFO)?;
-                let file =
-                    File::open(&path, FileOptions::default().read_only())
-                        .await?;
-                let read: Result<Vec<u8>> = async {
-                    let mut bytes = Vec::new();
-                    loop {
-                        let Ok(offset) = i64::try_from(bytes.len()) else {
-                            bail!(
-                                InvalidData,
-                                "the process mount table is too large"
-                            );
-                        };
-                        if pipe::pread(
-                            file.as_raw_fd(),
-                            offset,
-                            &mut bytes,
-                            4096,
-                            false,
-                        )
-                        .await?
-                            == 0
-                        {
-                            return Ok(bytes);
-                        }
-                    }
-                }
-                .await;
-                let closed = file.close().await;
-                let bytes = read?;
-                closed?;
-                let Some(directory) =
-                    bytes.split(|&byte| byte == b'\n').find_map(|line| {
-                        let (mount, filesystem) = core::str::from_utf8(line)
-                            .ok()?
-                            .split_once(" - ")?;
-                        if filesystem.split_ascii_whitespace().next()?
-                            != "sysfs"
-                        {
-                            return None;
-                        }
-                        let mut fields = mount.split_ascii_whitespace().skip(3);
-                        if fields.next()? != "/" {
-                            return None;
-                        }
-                        fields.next().filter(|path| path.starts_with('/'))
-                    })
-                else {
-                    bail!(
-                        NotFound,
-                        "no complete sysfs mount in the process mount table"
-                    );
-                };
-                // Decode backslashes last to preserve literal escape text.
-                PathBuf::try_from(
-                    directory
-                        .replace("\\040", " ")
-                        .replace("\\011", "\t")
-                        .replace("\\012", "\n")
-                        .replace("\\134", "\\"),
-                )
-            }
-
             /// Answers the 32 hexadecimal digits of the lowest permanent
             /// hardware address among the network interfaces that a
             /// device of the machine carries (a
             /// `device` link and `addr_assign_type` 0, `NET_ADDR_PERM` of
             /// netdevice.h), so the identity stands the same at every start;
             /// a machine with no such interface answers those of `drives`.
-            async fn physical() -> Result<String> {
-                let sysfs = Self::sysfs().await?;
+            async fn physical(mounts: &Mounts) -> Result<String> {
+                let sysfs = mounts.sysfs()?;
                 let directory = sysfs.join(NETWORK);
                 let entries = builtins::fs_stream::listdir(&directory).await?;
                 let entries: Vec<_> = entries.try_collect().await?;

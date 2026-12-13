@@ -27,7 +27,7 @@ cfg_select! {
         pub(super) const EUI48: usize = 12;
 
         /// The host name of the kernel (proc_sys_kernel(5)).
-        pub(super) const HOSTNAME: &str = "/proc/sys/kernel/hostname";
+        pub(super) const HOSTNAME: &str = "sys/kernel/hostname";
 
         /// The bytes of a kernel file the host reads: the host name with its
         /// line end (`HOST_NAME_MAX` of limits.h, 64), beyond the 18 bytes of
@@ -37,9 +37,6 @@ cfg_select! {
         /// The identity of the machine, 32 hexadecimal digits and a line end
         /// that the installation sets (machine-id(5)).
         pub(super) const MACHINE_ID: &str = "/etc/machine-id";
-
-        /// The process mount table (proc_pid_mountinfo(5)).
-        pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
 
         /// The network interfaces relative to the sysfs root (sysfs-class-net).
         pub(super) const NETWORK: &str = "class/net";

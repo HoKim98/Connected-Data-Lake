@@ -115,7 +115,7 @@ cfg_select! {
 
         use crate::os::linux::{fanotify_init, fanotify_mark, statfs};
 
-        use wasm_direct_host::host::Host;
+        use wasm_direct_host::{host::Host, mounts::Mounts};
 
         use self::consts::{
             AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, GROUP, HERE,
@@ -133,7 +133,8 @@ cfg_select! {
             /// that names its controller with `ROOT_MARK`, the same at each
             /// start.
             async fn machine() -> Result<Vec<Self>> {
-                let mounts = Self::text(MOUNTS).await?;
+                let procfs = Mounts::read().await?.procfs()?;
+                let mounts = Self::text(&procfs.join(MOUNTS)).await?;
                 let identities = Self::identities().await?;
                 let mut volumes = Vec::<Self>::new();
                 for line in mounts.lines() {
@@ -203,7 +204,7 @@ cfg_select! {
                 notices: Option<Option<OwnedFd>>,
             ) -> Option<(Result<()>, Option<Option<OwnedFd>>)> {
                 let notices = match notices {
-                    None => Self::notices(),
+                    None => Self::notices().await,
                     Some(Some(notices)) => Ok(notices),
                     Some(None) => future::pending().await,
                 };
@@ -224,8 +225,9 @@ cfg_select! {
 
             /// Opens a notification group of the mounts and unmounts of the
             /// mount namespace of the program (fanotify(7)).
-            fn notices() -> Result<OwnedFd> {
-                let namespace = PathBuf::try_new(NAMESPACE)?;
+            async fn notices() -> Result<OwnedFd> {
+                let procfs = Mounts::read().await?.procfs()?;
+                let namespace = procfs.join(NAMESPACE);
                 // SAFETY: fanotify_init(2) takes two words of flags.
                 let fd = unsafe { fanotify_init(GROUP, NOTICE_FILES) };
                 if fd < 0 {
@@ -324,10 +326,9 @@ cfg_select! {
             /// `/proc/self/mounts`, through eDMA reads of one page each up to
             /// the read that answers zero bytes, since the statx size of zero
             /// of a file of procfs leaves each read to its count.
-            async fn text(path: &str) -> Result<String> {
+            async fn text(path: &PathBuf) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(path)?;
-                let file = File::open(&path, options).await?;
+                let file = File::open(path, options).await?;
                 let mut text = Vec::new();
                 let mut offset = 0;
                 let nonblock = false;
