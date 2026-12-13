@@ -4,7 +4,7 @@
 use alloc::vec::Vec;
 use core::{net::SocketAddr, ops::Deref};
 
-use wasm_direct_core::result::Result;
+use wasm_direct_core::{fd::OwnedFd, result::Result};
 use wasm_direct_http::wire::{
     self, HttpRequest, HttpResponse, ResponseDecoder,
 };
@@ -50,22 +50,54 @@ impl Response {
         address: SocketAddr,
         authorities: &[Vec<u8>],
         request: HttpRequest<'_>,
-        mut decoder: ResponseDecoder,
+        decoder: ResponseDecoder,
     ) -> Result<Self> {
         let host = request.host;
         let bytes = wire::encode(request)?;
-        let mut client = Client::connect(address, host, authorities).await?;
-        client.send(&bytes).await?;
-        let closed = loop {
-            match client.recv().await? {
-                Some(bytes) if decoder.push(&bytes)? => break false,
-                Some(_) => {}
-                None => break true,
+        let client = Client::connect(address, host, authorities).await?;
+        Self::exchange(client, &bytes, decoder).await
+    }
+
+    /// Reads a response over an already connected socket. The caller can
+    /// shut down the socket while the TLS exchange is in flight.
+    pub async fn fetch_over(
+        fd: OwnedFd,
+        authorities: &[Vec<u8>],
+        request: HttpRequest<'_>,
+        decoder: ResponseDecoder,
+    ) -> Result<Self> {
+        let host = request.host;
+        let bytes = match wire::encode(request) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let _ = fd.close().await;
+                return Err(error);
             }
         };
-        client.close().await?;
-        let response = decoder.finish(closed)?;
-        Ok(Self { response })
+        let client = Client::over(fd, host, authorities).await?;
+        Self::exchange(client, &bytes, decoder).await
+    }
+
+    async fn exchange(
+        mut client: Client,
+        bytes: &[u8],
+        mut decoder: ResponseDecoder,
+    ) -> Result<Self> {
+        let result = async {
+            client.send(bytes).await?;
+            loop {
+                match client.recv().await? {
+                    Some(bytes) if decoder.push(&bytes)? => {
+                        break decoder.finish(false);
+                    }
+                    Some(_) => {}
+                    None => break decoder.finish(true),
+                }
+            }
+        }
+        .await;
+        let closed = client.close().await;
+        result.and_then(|response| closed.map(|()| Self { response }))
     }
 }
 

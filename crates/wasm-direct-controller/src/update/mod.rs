@@ -4,10 +4,11 @@ mod consts;
 
 #[cfg(target_os = "windows")]
 use alloc::boxed::Box;
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 #[cfg(target_os = "windows")]
 use core::{future, pin::Pin};
 use core::{
+    cell::Cell,
     net::{SocketAddr, SocketAddrV4},
     pin::pin,
     sync::atomic::{AtomicBool, Ordering},
@@ -149,8 +150,8 @@ static HANDING: AtomicBool = AtomicBool::new(false);
 // controller at 2132 s of CPU in 43 minutes, six TLS connections to the
 // address of the relay and the releases, and every request through the
 // relay took 6 to 48 s against 0.5 s locally).
-/// Whether a read of `bounded` runs, the one past its bound included; the
-/// next read starts once it ends.
+/// Whether a read of `bounded` owns a socket or is connecting. The next
+/// read starts after the current exchange has drained its I/O.
 static READING: AtomicBool = AtomicBool::new(false);
 
 /// The hold of `READING` by the read in flight, which gives it back at the
@@ -1711,50 +1712,15 @@ impl Update {
         Ok(arguments)
     }
 
-    /// Answers the response of `GET` of `path` on `host` over one TLS
-    /// connection to the first IPv4 address the name servers name for it,
-    /// its body read into `decoder`.
-    async fn fetch(
-        resolver: &Resolver,
-        trust: &Trust,
-        host: &str,
-        path: &str,
-        decoder: ResponseDecoder,
-    ) -> Result<Response> {
-        let address = Self::address(resolver, host).await?;
-        Self::fetch_at(address, trust, host, path, decoder).await
-    }
-
+    /// Resolves the first IPv4 address of the release server.
     async fn address(resolver: &Resolver, host: &str) -> Result<SocketAddr> {
         let addresses = resolver.resolve(host).await?;
         let address = addresses.first().ok_or(ErrorKind::NotFound)?;
         Ok(SocketAddr::V4(SocketAddrV4::new(*address, PORT)))
     }
 
-    async fn fetch_at(
-        address: SocketAddr,
-        trust: &Trust,
-        host: &str,
-        path: &str,
-        decoder: ResponseDecoder,
-    ) -> Result<Response> {
-        let request = HttpRequest {
-            method: GET,
-            host,
-            path,
-            headers: &[],
-            body: &[],
-        };
-        Response::fetch_into(address, trust, request, decoder).await
-    }
-
-    // 교시: "결함은 늘 우리 코드 탓" The reads of the manifest, the installers
-    // table and the bytes of a release had no bound, so one connection the
-    // releases front left without an answer held the update owner for good.
-    // The read runs in a task of its own to its end and answers `TimedOut` at
-    // `FETCHED`, so the bound leaves its eDMA work in place of dropping it.
-    /// The read of `fetch_at` bounded by `within`, `FETCHED` outside the
-    /// cases.
+    /// Reads one response within `within`. A stalled TLS exchange releases
+    /// the socket and the read slot before the updater retries the manifest.
     async fn bounded(
         address: SocketAddr,
         trust: &Trust,
@@ -1773,24 +1739,40 @@ impl Update {
             time::sleep(READ_STEP).await?;
             waited += READ_STEP;
         }
-        let reading = Reading;
-        let authorities = trust.to_vec();
-        let (host, path) = (String::from(host), String::from(path));
-        let held = pin!(spawn_local(async move {
-            let _reading = reading;
-            let request = HttpRequest {
-                method: GET,
-                host: &host,
-                path: &path,
-                headers: &[],
-                body: &[],
-            };
-            Response::fetch_into(address, &authorities, request, decoder).await
-        }));
-        let bound = pin!(time::sleep(within.saturating_sub(waited)));
-        match select(held, bound).await {
-            Either::Left((held, _)) => held,
+        let _reading = Reading;
+        let mut bound = pin!(time::sleep(within.saturating_sub(waited)));
+        let expired = Rc::new(Cell::new(false));
+        let late = Rc::clone(&expired);
+        let connecting = spawn_local(async move {
+            let socket = socket::connect_tcp(address).await?;
+            if late.get() {
+                let _ = socket.close().await;
+                return Err(ErrorKind::TimedOut.into());
+            }
+            Ok::<_, wasm_direct_core::error::Error>(socket)
+        });
+        let socket = match select(pin!(connecting), bound.as_mut()).await {
+            Either::Left((connected, _)) => connected?,
             Either::Right((bound, _)) => {
+                expired.set(true);
+                return bound.and(Err(ErrorKind::TimedOut.into()));
+            }
+        };
+        let raw = socket.as_raw_fd();
+        let request = HttpRequest {
+            method: GET,
+            host,
+            path,
+            headers: &[],
+            body: &[],
+        };
+        let mut response =
+            pin!(Response::fetch_over(socket, trust, request, decoder));
+        match select(response.as_mut(), bound).await {
+            Either::Left((response, _)) => response,
+            Either::Right((bound, _)) => {
+                let _ = socket::shutdown(raw).await;
+                let _ = response.await;
                 bound.and(Err(ErrorKind::TimedOut.into()))
             }
         }
@@ -1811,7 +1793,8 @@ impl Update {
         let held = spawn_local(async move {
             let (resolver, trust) = Self::network().await?;
             let decoder = ResponseDecoder::new();
-            Self::fetch(&resolver, &trust, HOST, WATCH, decoder).await
+            let address = Self::address(&resolver, HOST).await?;
+            Self::bounded(address, &trust, HOST, WATCH, decoder, period).await
         });
         // 교시: "결함은 늘 우리 코드 탓" The held read had no bound, so a
         // connection whose releases pod left without a reset held it for
@@ -2317,11 +2300,10 @@ mod cases {
         });
     }
 
-    /// A read while the read before it runs on past its bound waits for it
-    /// and answers `TimedOut` at its own bound in place of standing beside
-    /// it (DataPond-ARM 642: six reads past their bound in 32 minutes).
+    /// A stalled peer must release the read slot even while its listener
+    /// stays open, so the next manifest check can connect.
     #[test]
-    fn a_read_waits_for_the_read_before_it() {
+    fn a_timed_out_read_releases_the_next_manifest_check() {
         /// The address of the silent front of the case.
         const SILENT: SocketAddr = SocketAddr::V4(
             core::net::SocketAddrV4::new(core::net::Ipv4Addr::LOCALHOST, 17_343),
@@ -2341,12 +2323,13 @@ mod cases {
                 Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
             let kind = *first.await.err().unwrap().kind();
             assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
-            assert!(READING.load(Ordering::Acquire));
+            assert!(!READING.load(Ordering::Acquire));
             let decoder = wasm_direct_http::wire::ResponseDecoder::new();
             let second =
                 Update::bounded(SILENT, &trust, HOST, "/", decoder, bound);
             let kind = *second.await.err().unwrap().kind();
             assert_eq!(kind, wasm_direct_core::error::ErrorKind::TimedOut);
+            assert!(!READING.load(Ordering::Acquire));
             listener.close().await.unwrap();
         });
     }
