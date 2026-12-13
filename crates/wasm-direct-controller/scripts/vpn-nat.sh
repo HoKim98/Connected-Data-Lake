@@ -7,7 +7,10 @@
 # a relay and STUN server that start after the controllers.
 # Set CONTROLLER_NAT_CHECK_REFRESH=1 to observe STUN after initial success.
 # Set CONTROLLER_NAT_PUNCH_BLOCK_SECONDS to drop the initial direct punches.
+# Set CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1 to check expiry and recovery.
 set -euo pipefail
+
+idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
 
 if [[ ${1:-} != --isolated ]]; then
     if (( $# != 8 )); then
@@ -32,7 +35,9 @@ if [[ ${1:-} != --isolated ]]; then
     sudo -n mknod -m 666 "$device_dir/zero" c 1 5
     sudo -n mknod -m 666 "$device_dir/random" c 1 8
     sudo -n mknod -m 666 "$device_dir/urandom" c 1 9
-    timeout --kill-after=5s 115s unshare --user --map-root-user --mount --net --pid --fork --kill-child \
+    timeout_seconds=115
+    if [[ $idle_recovery == 1 ]]; then timeout_seconds=180; fi
+    timeout --kill-after=5s "${timeout_seconds}s" unshare --user --map-root-user --mount --net --pid --fork --kill-child \
         bash "$0" --isolated "$test_bin" "$evidence" "$device_dir" "$@"
     exit
 fi
@@ -203,6 +208,28 @@ for side in a b; do
         --data-binary "\"$peer\"" "http://$relay/remote/$key/v1/vpn/echo" >"$side/echo.json"
     jq -e '.sent == 3 and .replies == 3' "$side/echo.json"
 done
+if [[ $idle_recovery == 1 ]]; then
+    # Observe expiry and then renew the pair without sending TUN traffic.
+    for ((attempt = 0; attempt < 125; attempt++)); do
+        state a >a/idle.json
+        state b >b/idle.json
+        if [[ ! -s a/expired.json ]] &&
+            jq -e '.keepalive == 0 and any(.peers[]; .path == "down")' a/idle.json >/dev/null; then
+            cp a/idle.json a/expired.json
+        fi
+        if [[ ! -s b/expired.json ]] &&
+            jq -e '.keepalive == 0 and any(.peers[]; .path == "down")' b/idle.json >/dev/null; then
+            cp b/idle.json b/expired.json
+        fi
+        if [[ -s a/expired.json && -s b/expired.json ]] &&
+            direct a/idle.json "$b" "$transit_b.2:$udp_b" >/dev/null &&
+            direct b/idle.json "$a" "$transit_a.2:$udp_a" >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < 125 ))
+fi
 if [[ ${CONTROLLER_NAT_CHECK_REFRESH:-0} == 1 ]]; then
     for side in a b; do
         iptables -A INPUT -i "uplink-$side" -d "${stun%:*}" \

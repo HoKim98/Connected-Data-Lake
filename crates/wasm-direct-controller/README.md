@@ -120,6 +120,11 @@ Set `CONTROLLER_NAT_PUNCH_BLOCK_SECONDS=7` and
 `CONTROLLER_NAT_PROBE_SECONDS=35` to drop the initial direct punches while
 leaving relay and STUN reachable. The script checks direct recovery with
 zero peer keepalives before sending any ICMP traffic.
+Set `CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1` to wait for both authenticated
+paths to expire with zero peer keepalives and verify that discovery
+reestablishes direct paths before either node sends further ICMP. The
+controller exchanges current candidates again for an expired path, following
+the ICE restart principle in [RFC 8445 §9](https://www.rfc-editor.org/rfc/rfc8445.html#section-9).
 
 ```sh
 cargo test -p wasm-direct-controller --features vpn --lib --no-run
