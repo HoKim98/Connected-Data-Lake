@@ -34,8 +34,8 @@ use wasm_direct_fs_websocket::controller::Controller;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::os::macos::{
-    _NSGetExecutablePath, LocalDirectory, chmod, chown, console_user, geteuid,
-    getpeereid, local_directory, temporary_directory,
+    _NSGetExecutablePath, LocalDirectory, canonical_directory, chmod, chown,
+    console_user, geteuid, getpeereid, local_directory, temporary_directory,
 };
 
 use super::{
@@ -68,13 +68,29 @@ fn mount_directory(privileged: bool) -> Result<PathBuf> {
     PathBuf::try_from(directory.as_str())
 }
 
-fn mount_path(path: &str) -> &str {
-    // Darwin can report the canonical spelling of its /var and /tmp aliases.
-    if path.starts_with("/private/var/") || path.starts_with("/private/tmp/") {
-        &path["/private".len()..]
-    } else {
-        path
+fn mount_tail<'a>(path: &'a str, target: &str) -> Option<&'a str> {
+    let tail = |path: &'a str, target: &str| {
+        path.strip_prefix(target)
+            .filter(|tail| tail.is_empty() || tail.starts_with('/'))
+    };
+    if let Some(relative) = tail(path, target) {
+        return Some(relative);
     }
+
+    let (target_base, target_point) = target
+        .rmatch_indices('/')
+        .map(|(start, _)| target.split_at(start))
+        .find(|(_, point)| point[1..].starts_with(POINT_PREFIX))?;
+    let directory = |base: &str| {
+        canonical_directory(if base.is_empty() { "/" } else { base })
+    };
+    let canonical_target = directory(target_base)?;
+    path.rmatch_indices('/').find_map(|(start, _)| {
+        let (base, point) = path.split_at(start);
+        let relative = tail(point, target_point)?;
+        let canonical_base = directory(base)?;
+        (canonical_base == canonical_target).then_some(relative)
+    })
 }
 
 #[derive(Deserialize)]
@@ -564,24 +580,21 @@ impl Mount {
         path: PathBuf,
         queue: &TypedTx<Option<Order>, RawFd>,
     ) -> Result<PathBuf> {
-        let point = mount_path(&path);
-        if !point
+        if !path
             .split('/')
             .any(|component| component.starts_with(POINT_PREFIX))
         {
             return Ok(path);
         }
         for (drive, root) in Self::list(queue).await? {
-            if let Some(tail) = point.strip_prefix(mount_path(&drive.target)) {
+            if let Some(tail) = mount_tail(&path, &drive.target) {
                 if tail.is_empty() {
                     return PathBuf::try_from(root);
                 }
-                if tail.starts_with('/') {
-                    return PathBuf::try_from(format!(
-                        "{}{tail}",
-                        root.trim_end_matches('/')
-                    ));
-                }
+                return PathBuf::try_from(format!(
+                    "{}{tail}",
+                    root.trim_end_matches('/')
+                ));
             }
         }
         Ok(path)

@@ -92,6 +92,31 @@ pub(crate) fn temporary_directory() -> Option<alloc::string::String> {
         .filter(|path| path.starts_with('/'))
 }
 
+// Darwin resolves directory aliases through realpath(3). Filesystem requests
+// use this on the parent of an FSKit mount to avoid entering the mounted
+// filesystem while translating one of its own paths.
+#[cfg(feature = "mount")]
+pub(crate) fn canonical_directory(path: &str) -> Option<alloc::string::String> {
+    use alloc::{ffi::CString, string::String};
+    use core::ffi::CStr;
+
+    unsafe extern "C" {
+        fn realpath(path: *const c_char, resolved: *mut c_char) -> *mut c_char;
+    }
+
+    const MAXPATHLEN: usize = 1024;
+    let path = CString::new(path).ok()?;
+    let mut resolved = [0; MAXPATHLEN];
+    // SAFETY: The input is NUL-terminated and the buffer has Darwin's
+    // MAXPATHLEN bytes, as required by realpath(3).
+    let result = unsafe { realpath(path.as_ptr(), resolved.as_mut_ptr().cast()) };
+    if result.is_null() {
+        return None;
+    }
+    let resolved = CStr::from_bytes_until_nul(&resolved).ok()?.to_str().ok()?;
+    Some(String::from(resolved))
+}
+
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다. 이때 버전값은 당연하겠지만 콘솔에
 // 하드코딩해선 안 된다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들,
