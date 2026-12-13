@@ -929,19 +929,19 @@ mod cases {
         path::PathBuf,
     };
 
-    use super::Deployment;
+    use super::{Deployment, windows_home};
 
     /// The name of the package file a case writes beside its program.
     const CHANGED: &str = "data-pond-case.msix";
 
     /// A file of every Windows that holds no package.
-    const FILE: &str = "C:/Windows/win.ini";
+    const FILE: &str = "win.ini";
 
     /// An image of no process.
     const NOBODY: &str = "data-pond-case.exe";
 
     /// A path of no file.
-    const NOTHING: &str = "C:/Windows/data-pond-case.msix";
+    const NOTHING: &str = "data-pond-case.msix";
 
     /// An account of no process.
     const SOMEONE: &str = "data-pond-case";
@@ -962,8 +962,9 @@ mod cases {
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
             let deployment = Deployment::open().unwrap();
+            let windows = windows_home().unwrap();
             for path in [FILE, NOTHING] {
-                let path = PathBuf::try_new(path).unwrap();
+                let path = windows.join(path);
                 let fault = deployment.add(&path).await.err().unwrap();
                 assert_eq!(*fault.kind(), ErrorKind::Other);
             }
@@ -979,7 +980,7 @@ mod cases {
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
             let deployment = Deployment::open().unwrap();
-            let file = PathBuf::try_new(FILE).unwrap();
+            let file = windows_home().unwrap().join(FILE);
             let mut bytes = fs::read(&file).await.unwrap();
             let sha256 = Deployment::hex(&bytes);
             let program = Deployment::program().unwrap();

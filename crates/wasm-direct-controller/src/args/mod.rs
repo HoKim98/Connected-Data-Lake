@@ -28,8 +28,6 @@ pub struct Args {
     pub settings: PathBuf,
     /// The directory of the log files of the controller.
     pub logs: PathBuf,
-    #[cfg(target_os = "linux")]
-    pub(crate) settings_directory: Option<PathBuf>,
 }
 
 impl Args {
@@ -41,10 +39,19 @@ impl Args {
     pub fn parse(
         extend: impl FnOnce(Command) -> Command,
     ) -> Result<(Self, ArgMatches)> {
+        let (args, matches, _) = Self::parse_for_engine(extend)?;
+        Ok((args, matches))
+    }
+
+    /// Also returns the account settings directory when startup must create it.
+    pub(crate) fn parse_for_engine(
+        extend: impl FnOnce(Command) -> Command,
+    ) -> Result<(Self, ArgMatches, Option<PathBuf>)> {
         let mut command = extend(Self::command());
         let given = command.get_matches_mut();
         let mut matches = Self::service(command, given);
-        Ok((Self::of(&mut matches)?, matches))
+        let (args, directory) = Self::of(&mut matches)?;
+        Ok((args, matches, directory))
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -96,7 +103,7 @@ impl Args {
     // installed to, in place of a volume written here.
     /// Takes the paths out of the answer `matches` of Clap, each default one
     /// under the folder of programs of the platform where it names one.
-    fn of(matches: &mut ArgMatches) -> Result<Self> {
+    fn of(matches: &mut ArgMatches) -> Result<(Self, Option<PathBuf>)> {
         #[cfg(target_os = "linux")]
         let [state, logs] = consts::SERVICE_DIRECTORIES.map(|(id, _)| {
             matches.remove_one::<String>(id).and_then(|path| {
@@ -113,6 +120,8 @@ impl Args {
             });
         #[cfg(target_os = "linux")]
         let mut settings_directory = None;
+        #[cfg(not(target_os = "linux"))]
+        let settings_directory = None;
         let programs = PROGRAMS.and_then(|(_, separator)| {
             matches
                 .remove_one::<String>(PROGRAMS_ID)
@@ -161,12 +170,11 @@ impl Args {
                 _ => PathBuf::try_from(value),
             }
         };
-        Ok(Self {
+        let args = Self {
             settings: take(SETTINGS_ID)?,
             logs: take(LOGS_ID)?,
-            #[cfg(target_os = "linux")]
-            settings_directory,
-        })
+        };
+        Ok((args, settings_directory))
     }
 }
 
@@ -210,7 +218,7 @@ mod cases {
     fn arguments_of_starts() {
         let parse = |given: &[&str]| {
             let matches = Args::command().try_get_matches_from(given);
-            matches.map(|mut matches| Args::of(&mut matches).unwrap())
+            matches.map(|mut matches| Args::of(&mut matches).unwrap().0)
         };
         let args = parse(&[NAME]).unwrap();
         default_paths(&args);
@@ -230,7 +238,7 @@ mod cases {
         let command = Args::command().arg(switch);
         let mut matches = command.try_get_matches_from([NAME, "--http"]);
         let matches = matches.as_mut().unwrap();
-        let args = Args::of(matches).unwrap();
+        let (args, _) = Args::of(matches).unwrap();
         default_paths(&args);
         assert!(matches.get_flag("http"));
     }
@@ -269,7 +277,7 @@ mod cases {
         for given in starts {
             let given = command.clone().try_get_matches_from(given).unwrap();
             let mut matches = Args::service(command.clone(), given);
-            let args = Args::of(&mut matches).unwrap();
+            let (args, _) = Args::of(&mut matches).unwrap();
             default_paths(&args);
             let mut ids = SERVICE[1..].iter().map(|id| &id[2..]);
             assert!(ids.all(|id| matches.get_flag(id)));
@@ -290,7 +298,7 @@ mod cases {
             "/run/example-logs",
         ];
         let mut matches = Args::command().try_get_matches_from(given).unwrap();
-        let args = Args::of(&mut matches).unwrap();
+        let (args, _) = Args::of(&mut matches).unwrap();
         assert_eq!(&**args.settings, "/run/example-state/settings.json");
         assert_eq!(&**args.logs, "/run/example-logs");
 
@@ -298,7 +306,7 @@ mod cases {
         command.extend(["--settings", "/run/override.json"]);
         let mut matches =
             Args::command().try_get_matches_from(command).unwrap();
-        let args = Args::of(&mut matches).unwrap();
+        let (args, _) = Args::of(&mut matches).unwrap();
         assert_eq!(&**args.settings, "/run/override.json");
         assert_eq!(&**args.logs, "/run/example-logs");
     }
@@ -318,7 +326,7 @@ mod cases {
             "/tmp/example-account",
         ];
         let mut matches = Args::command().try_get_matches_from(given).unwrap();
-        let args = Args::of(&mut matches).unwrap();
+        let (args, settings_directory) = Args::of(&mut matches).unwrap();
         assert_eq!(
             &**args.settings,
             "/tmp/custom-state/wasm-direct-controller/settings.json"
@@ -328,7 +336,7 @@ mod cases {
             "/tmp/custom-state/wasm-direct-controller/logs"
         );
         assert_eq!(
-            args.settings_directory.as_deref().map(|path| &**path),
+            settings_directory.as_deref().map(|path| &**path),
             Some("/tmp/custom-state/wasm-direct-controller")
         );
     }

@@ -154,7 +154,7 @@ pub async fn run() -> Result<()> {
         },
         _ => ::core::convert::identity,
     };
-    let (args, switches) = Args::parse(|command| {
+    let (args, switches, settings_directory) = Args::parse_for_engine(|command| {
         let command = cfg_select! {
             all(feature = "tray", target_os = "linux") => {
                 Notifier::switch(command)
@@ -195,10 +195,9 @@ pub async fn run() -> Result<()> {
         }
         _ => {}
     }
-    #[cfg(target_os = "linux")]
-    if let Some(directory) = &args.settings_directory {
+    if let Some(directory) = settings_directory {
         wasm_direct_core::builtins::fs::mkdir(
-            directory,
+            &directory,
             wasm_direct_core::fs::DIR_MODE,
             true,
         )
