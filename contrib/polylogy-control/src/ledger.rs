@@ -1029,9 +1029,15 @@ pub async fn engines_busy(
     Ok(None)
 }
 
-/// The machine key, `/etc/machine-id`.
+/// The installed machine key. Older installations may keep the same
+/// machine ID in the D-Bus state directory.
 pub async fn machine_id() -> Result<String> {
-    attr::text("/etc/machine-id").await
+    match attr::text("/etc/machine-id").await {
+        Err(error) if *error.kind() == ErrorKind::NotFound => {
+            attr::text("/var/lib/dbus/machine-id").await
+        }
+        result => result,
+    }
 }
 
 /// Milliseconds since the Unix epoch.

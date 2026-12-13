@@ -4,10 +4,6 @@
 /// Specification, Identify Controller SN, bytes 23:04).
 pub(super) const CHARACTERS: usize = 20;
 
-/// The block devices of the machine, one link each, named by the device
-/// (sysfs-block(5)).
-pub(super) const CLASS: &str = "/sys/class/block";
-
 /// The bits of one character of the serial number of a controller.
 pub(super) const CODE: u32 = 6;
 
@@ -21,16 +17,13 @@ pub(super) const DASH: char = '-';
 /// clause 4).
 pub(super) const DASHES: [usize; 4] = [8, 12, 16, 20];
 
-/// The directory of the devices, before the name of each device.
-pub(super) const DEVICE: &str = "/dev/";
+/// The major and minor device numbers reported by sysfs.
+pub(super) const DEVICE_NUMBER: &str = "dev";
 
 /// The IEEE Extended Unique Identifier of a namespace, eight bytes in
 /// hexadecimal apart by spaces (NVMe Base Specification, Identify Namespace
 /// EUI64).
 pub(super) const EUI: &str = "eui";
-
-/// The separator of the fields of a mount line.
-pub(super) const FIELD: char = ' ';
 
 /// The mark of a block device that stands without a node of its own, `1`
 /// for each path of a namespace that its multipath head shows.
@@ -40,9 +33,8 @@ pub(super) const HIDDEN: &str = "hidden";
 /// group, a RAID array or a mapped device.
 pub(super) const HOLDERS: &str = "holders";
 
-/// The mounts of the process, one line each: device, mount point, type,
-/// options and two numbers (proc_pid_mounts(5)).
-pub(super) const MOUNTS: &str = "/proc/self/mounts";
+/// The Linux mount table entry point (proc_pid_mountinfo(5)).
+pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
 
 /// The low bits of an identity that the `CHARACTERS` characters of `CODE`
 /// bits of a serial number fill, above which its namespace identifier
@@ -56,7 +48,7 @@ pub(super) const NSID: &str = "nsid";
 /// The value of `hidden` for a device without a node of its own.
 pub(super) const ON: &str = "1";
 
-/// The bytes of each read of `/proc/self/mounts`, one page.
+/// The bytes of each read of the mount table, one page.
 pub(super) const PAGE: u64 = 4_096;
 
 /// The name of the parent of a directory (path_resolution(7)).
