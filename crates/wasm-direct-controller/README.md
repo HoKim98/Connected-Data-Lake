@@ -190,7 +190,11 @@ whole WSS case is under ten minutes.
 
 Set `CONTROLLER_NAT_UPDATE_BINARY` to a locally built Linux controller with
 the `vpn` and `update` features to include SHA-based delivery in the same
-run. One node starts with an older hash and reads an empty release manifest.
+run. To test delivery from an earlier release, set
+`CONTROLLER_NAT_PREDECESSOR_BINARY` to the absolute path of its executable.
+The fixture records the predecessor SHA and requires it to differ from the
+candidate SHA. By default it gives a copy of the candidate a different SHA.
+One node starts with that predecessor and reads an empty release manifest.
 The fixture then publishes the selected executable and throttles its
 download until the updater times out. During the stalled download the
 predecessor must renew its exact-key relay route. The shell then restores

@@ -15,6 +15,7 @@
 # or explicit for a destination-dependent NAT and an explicit UDP mapping.
 # Run these modes separately from the timing and membership cases above.
 # CONTROLLER_NAT_WSS_LAUNCHER starts an isolated relay with TLS. See README.
+# CONTROLLER_NAT_PREDECESSOR_BINARY uses a prior executable for the SHA update.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
@@ -22,12 +23,16 @@ keepalive=${CONTROLLER_NAT_KEEPALIVE:-0}
 wss_launcher=${CONTROLLER_NAT_WSS_LAUNCHER:-}
 wss_host=${CONTROLLER_NAT_WSS_HOST:-}
 update_binary=${CONTROLLER_NAT_UPDATE_BINARY:-}
+predecessor_binary=${CONTROLLER_NAT_PREDECESSOR_BINARY:-}
 if [[ -n $wss_launcher ]]; then
     [[ -x $wss_launcher && $wss_launcher = /* && $wss_host =~ ^[A-Za-z0-9.-]+$ ]]
     [[ ${CONTROLLER_NAT_MAPPING:-independent} == explicit ]]
 fi
 if [[ -n $update_binary ]]; then
     [[ -n $wss_launcher && $update_binary = /* && -x $update_binary ]]
+fi
+if [[ -n $predecessor_binary ]]; then
+    [[ -n $update_binary && $predecessor_binary = /* && -x $predecessor_binary ]]
 fi
 [[ $keepalive =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( keepalive <= 65535 )) || exit 2
 mapping=${CONTROLLER_NAT_MAPPING:-independent}
@@ -242,11 +247,15 @@ if [[ -n $wss_launcher ]]; then
         printf '%s %s\n' "${transit_a}.1" "$CONTROLLER_NAT_UPDATE_HOST" >>controller-hosts
         mkdir -p downloads slow/downloads b/controller-logs b/releases
         printf '[]\n' >downloads/manifest.json
-        # The appended byte changes the predecessor hash without changing
-        # its Linux executable code or arguments.
-        cp "$update_binary" b/wasm-direct-controller
-        printf '\000' >>b/wasm-direct-controller
         candidate_sha=$(sha256sum "$update_binary" | cut -d ' ' -f1)
+        cp "${predecessor_binary:-$update_binary}" b/wasm-direct-controller
+        if [[ -z $predecessor_binary ]]; then
+            # Change the predecessor hash without changing its Linux code.
+            printf '\000' >>b/wasm-direct-controller
+        fi
+        predecessor_sha=$(sha256sum b/wasm-direct-controller | cut -d ' ' -f1)
+        [[ $predecessor_sha != "$candidate_sha" ]]
+        printf '%s\n' "$predecessor_sha" >b/predecessor.sha256
         candidate_name="wasm-direct-controller-$candidate_sha"
         cp "$update_binary" "downloads/$candidate_name"
         mtu=$(sed -nE 's/.*const MTU: u32 = ([0-9_]+);.*/\1/p' "$script_dir/../src/vpn/consts.rs" | tr -d _)
