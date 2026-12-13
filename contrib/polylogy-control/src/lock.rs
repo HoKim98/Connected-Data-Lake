@@ -164,7 +164,8 @@ pub async fn take(lock: &ExternalLock, config: &Config) -> Result<Held> {
         LockProtocol::Flock => try_flock(&lock.path).await,
         LockProtocol::Mkdir { owner_file } => {
             let owner_file = owner_file.as_deref().unwrap_or(OWNER_FILE);
-            mkdir_lock(&lock.path, owner_file, &config.owner).await
+            let owner = config.lock_owner().await?;
+            mkdir_lock(&lock.path, owner_file, &owner).await
         }
     }
 }

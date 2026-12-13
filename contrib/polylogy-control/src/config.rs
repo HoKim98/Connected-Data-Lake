@@ -40,7 +40,8 @@ pub struct Config {
     pub ready_secs: u64,
     /// Deadline of a tool run.
     pub tool_secs: u64,
-    /// The holder name written into mkdir-protocol locks.
+    /// The holder name written into mkdir-protocol locks. An omitted value
+    /// uses the effective user ID of the process.
     pub owner: String,
 }
 
@@ -58,7 +59,7 @@ impl Default for Config {
             poll_ms: 50,
             ready_secs: 60,
             tool_secs: 120,
-            owner: String::from("polylogy"),
+            owner: String::new(),
         }
     }
 }
@@ -141,6 +142,26 @@ impl Config {
             "/proc"
         } else {
             &self.procfs
+        }
+    }
+
+    pub(crate) async fn lock_owner(&self) -> Result<String> {
+        if !self.owner.is_empty() {
+            return Ok(self.owner.clone());
+        }
+        let status = attr::text(&self.proc_path("status")).await?;
+        let uid = status.lines().find_map(|line| {
+            line.strip_prefix("Uid:")?
+                .split_ascii_whitespace()
+                .nth(1)?
+                .parse::<u32>()
+                .ok()
+        });
+        match uid {
+            Some(uid) => Ok(format!("uid:{uid}")),
+            None => {
+                bail!(InvalidData, "No effective user ID in process status")
+            }
         }
     }
 
