@@ -1,17 +1,16 @@
-//! The node configuration polylogy-control reads from
-//! `/etc/polylogy/config.json`.
+//! The node configuration polylogy-control reads from the service or account.
 //!
-//! Every field carries a default, so an absent file, or a file that holds
-//! only the fields of the other polylogy crates, yields a working control
-//! plane rooted at `/run/polylogy`.
+//! Missing state uses the service environment or the account state directory.
 
 use alloc::{format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::error::ErrorKind;
 
-pub use crate::consts::config::CONFIG_PATH;
-use crate::{attr, fault::Result};
+use crate::{
+    attr,
+    fault::{Result, bail},
+};
 
 /// The control fields of the node configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,7 +46,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            state: String::from("/run/polylogy"),
+            state: String::new(),
             sysfs: String::from("/sys"),
             devfs: String::from("/dev"),
             procfs: String::from("/proc"),
@@ -64,20 +63,40 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Reads [`CONFIG_PATH`], or the defaults when the file is absent.
+    /// Reads the service or account configuration, or uses defaults.
     pub async fn load() -> Result<Self> {
-        Self::load_from(CONFIG_PATH).await
+        match configuration_path().await? {
+            Some(path) => Self::load_from(&path).await,
+            None => {
+                let mut config = Self::default();
+                config.resolve_host_defaults().await?;
+                Ok(config)
+            }
+        }
     }
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        match attr::read(path).await {
-            Ok(bytes) => Ok(::serde_json::from_slice(&bytes)?),
+        let mut config: Self = match attr::read(path).await {
+            Ok(bytes) => ::serde_json::from_slice(&bytes)?,
             Err(error) if *error.kind() == ErrorKind::NotFound => {
-                Ok(Self::default())
+                Self::default()
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        config.resolve_host_defaults().await?;
+        Ok(config)
+    }
+
+    /// Resolves an omitted state path using the configured procfs mount.
+    pub async fn resolve_host_defaults(&mut self) -> Result<()> {
+        if self.state.is_empty() {
+            let path =
+                format!("{}/self/environ", self.procfs.trim_end_matches('/'));
+            let environment = attr::read(&path).await?;
+            self.state = state_from_environment(&environment)?;
         }
+        Ok(())
     }
 
     /// The directory of one PCI function.
@@ -98,5 +117,72 @@ impl Config {
     /// One path under the state directory.
     pub fn state_path(&self, name: &str) -> String {
         format!("{}/{name}", self.state)
+    }
+}
+
+/// Resolves the node configuration from the service and account environment.
+pub async fn configuration_path() -> Result<Option<String>> {
+    let environment = match attr::read("/proc/self/environ").await {
+        Ok(environment) => environment,
+        Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let absolute = |name| {
+        environment_value(&environment, name)
+            .filter(|path| path.starts_with('/'))
+    };
+    let directory = environment_value(&environment, "CONFIGURATION_DIRECTORY")
+        .and_then(|value| value.split(':').find(|path| path.starts_with('/')));
+    Ok(absolute("POLYLOGY_CONFIG")
+        .map(String::from)
+        .or_else(|| {
+            directory
+                .map(|dir| format!("{}/config.json", dir.trim_end_matches('/')))
+        })
+        .or_else(|| {
+            absolute("XDG_CONFIG_HOME").map(|dir| {
+                format!("{}/polylogy/config.json", dir.trim_end_matches('/'))
+            })
+        })
+        .or_else(|| {
+            absolute("HOME").map(|dir| {
+                format!(
+                    "{}/.config/polylogy/config.json",
+                    dir.trim_end_matches('/')
+                )
+            })
+        }))
+}
+
+fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
+    environment.split(|byte| *byte == 0).find_map(|entry| {
+        let (key, value) = core::str::from_utf8(entry).ok()?.split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
+/// Resolves the state directory from the host process's startup environment.
+fn state_from_environment(environment: &[u8]) -> Result<String> {
+    let value = |name| environment_value(environment, name);
+    let absolute = |name| value(name).filter(|path| path.starts_with('/'));
+    let directory =
+        |name| value(name)?.split(':').find(|path| path.starts_with('/'));
+    if let Some(path) = absolute("POLYLOGY_STATE_DIR")
+        .or_else(|| directory("STATE_DIRECTORY"))
+        .or_else(|| directory("RUNTIME_DIRECTORY"))
+    {
+        Ok(String::from(path))
+    } else if let Some(path) = absolute("XDG_STATE_HOME") {
+        Ok(format!("{}/polylogy", path.trim_end_matches('/')))
+    } else if let Some(path) = absolute("HOME") {
+        Ok(format!(
+            "{}/.local/state/polylogy",
+            path.trim_end_matches('/')
+        ))
+    } else {
+        bail!(
+            NotFound,
+            "Polylogy state directory is missing from configuration and environment"
+        )
     }
 }

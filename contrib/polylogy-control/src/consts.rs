@@ -23,11 +23,6 @@ pub(crate) mod cgroup {
         ["cpuset", "cpu", "memory", "pids"];
 }
 
-pub(crate) mod config {
-    /// The configuration file every polylogy crate reads.
-    pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
-}
-
 pub(crate) mod ledger {
     /// The label naming the cgroup of a lease's VM.
     pub const VM_GROUP_LABEL: &str = "polylogy.io/vm-cgroup";
