@@ -12,14 +12,15 @@ use core::ffi::c_void;
 
 // Windows supplies the directory of its trusted system executables. The
 // process builtins take a path and do not resolve that system directory.
-#[cfg(feature = "update")]
+#[cfg(any(feature = "update", all(test, feature = "mount")))]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
+    #[cfg(feature = "update")]
     fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
 }
 
-#[cfg(feature = "update")]
+#[cfg(any(feature = "update", all(test, feature = "mount")))]
 pub(crate) fn system_program(
     name: &str,
 ) -> wasm_direct_core::result::Result<alloc::string::String> {
@@ -33,7 +34,7 @@ pub(crate) fn windows_program(
     directory_program(GetWindowsDirectoryW, name)
 }
 
-#[cfg(feature = "update")]
+#[cfg(any(feature = "update", all(test, feature = "mount")))]
 fn directory_program(
     query: unsafe extern "system" fn(*mut u16, u32) -> u32,
     name: &str,

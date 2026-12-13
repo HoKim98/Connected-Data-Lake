@@ -299,7 +299,7 @@ impl WinFsp {
         let line = [START, service.as_str()];
         let directory = system_directory()?;
         let control = directory.join(CONTROL);
-        let id = builtins::process::spawn(&**control, &line, &**directory, "", "");
+        let id = builtins::process::spawn(&control, &line, &directory, "", "");
         let id = id.await?;
         let ended = builtins::process::wait(id, STARTED).await;
         builtins::process::release(id).await.and(ended.map(drop))
@@ -318,7 +318,7 @@ impl WinFsp {
             .filter_map(|name| name.strip_prefix(INSTALL))
             .max();
         let Some(identity) = identity else {
-            bail!(NotFound, "WinFsp install under {installs}");
+            bail!(NotFound, "WinFsp install under {installs:?}");
         };
         Ok(String::from(identity))
     }

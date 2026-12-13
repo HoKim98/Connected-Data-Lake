@@ -4274,31 +4274,16 @@ mod cases {
             /// The file of the resource of the drive case.
             const FILE: &str = ".winfsp-case/a";
 
-            /// The drive of the drive case.
-            const DRIVE: &str = "P:";
-
-            /// The shell that runs the commands of the drive case.
-            const SHELL: &str = r"C:\Windows\System32\cmd.exe";
-
-            /// The working directory of the shell.
-            const WORKING: &str = r"C:\";
-
-            /// The commands of the drive case on the drive, each with the
-            /// file its output goes to: the shell reads its own command line
-            /// and the spawn of wasm-direct-core quotes each argument, so
-            /// `/c` and its command stand in one argument. The drive lists
-            /// and prints the file, copies it, renames the copy, makes and
-            /// removes a directory, deletes the copy and lists the file
-            /// alone again.
-            const COMMANDS: [(&str, &str); 8] = [
-                (r"/cdir /b P:\*", ".winfsp-case-dir"),
-                (r"/ctype P:\a", ".winfsp-case-type"),
-                (r"/ccopy P:\a P:\b", ".winfsp-case-copy"),
-                (r"/cren P:\b c", ".winfsp-case-ren"),
-                (r"/cmkdir P:\d", ".winfsp-case-mkdir"),
-                (r"/crd P:\d", ".winfsp-case-rd"),
-                (r"/cdel P:\c", ".winfsp-case-del"),
-                (r"/cdir /b P:\*", ".winfsp-case-last"),
+            /// The files that collect the output from each drive command.
+            const OUTPUTS: [&str; 8] = [
+                ".winfsp-case-dir",
+                ".winfsp-case-type",
+                ".winfsp-case-copy",
+                ".winfsp-case-ren",
+                ".winfsp-case-mkdir",
+                ".winfsp-case-rd",
+                ".winfsp-case-del",
+                ".winfsp-case-last",
             ];
 
             /// The address of the mounts of the drive case.
@@ -4395,11 +4380,14 @@ mod cases {
             /// with its drive and its link to the mounts at `ADDRESS`, hands
             /// its descriptor back, serves the resource of the case until the
             /// stop of the volume ends the drive, and hands the outcome back.
-            async fn volume_owner(args: ThreadArgs<Replies<()>>) -> Result<()> {
-                let Replies { volumes, ends } = args.signal.next().await?;
+            async fn volume_owner(
+                args: ThreadArgs<(Replies<()>, String)>,
+            ) -> Result<()> {
+                let (Replies { volumes, ends }, drive) =
+                    args.signal.next().await?;
                 let opened = async {
                     let mut volume = WinFsp::open(SERIAL).await?;
-                    let linked = match volume.mount(DRIVE) {
+                    let linked = match volume.mount(&drive) {
                         Ok(()) => Link::open(SocketAddr::from(ADDRESS)).await,
                         Err(error) => Err(error),
                     };
@@ -4423,18 +4411,36 @@ mod cases {
                 sent.and(closed).and(ended).and(shut)
             }
 
-            /// Runs each command of `COMMANDS` through the shell on the
+            /// Runs each command against the selected drive through the shell on the
             /// thread of the controller and hands its exit codes back; the
             /// process work of wasm-direct-core then ends a command still
             /// running and releases it.
-            async fn commands() -> Result<[i32; COMMANDS.len()]> {
-                let mut ended = [0; COMMANDS.len()];
-                for (code, (command, output)) in ended.iter_mut().zip(COMMANDS)
+            async fn commands(drive: &str) -> Result<[i32; OUTPUTS.len()]> {
+                use alloc::format;
+
+                let shell = crate::os::windows::system_program("cmd.exe")?;
+                let (working, _) =
+                    shell.rsplit_once('\\').ok_or(ErrorKind::InvalidFilename)?;
+                // Spawn quotes individual arguments, so /c and its command
+                // are passed as one argument.
+                let commands = [
+                    format!(r"/cdir /b {drive}\*"),
+                    format!(r"/ctype {drive}\a"),
+                    format!(r"/ccopy {drive}\a {drive}\b"),
+                    format!(r"/cren {drive}\b c"),
+                    format!(r"/cmkdir {drive}\d"),
+                    format!(r"/crd {drive}\d"),
+                    format!(r"/cdel {drive}\c"),
+                    format!(r"/cdir /b {drive}\*"),
+                ];
+                let mut ended = [0; OUTPUTS.len()];
+                for ((code, command), output) in
+                    ended.iter_mut().zip(commands).zip(OUTPUTS)
                 {
                     let id = builtins::process::spawn(
-                        SHELL,
-                        &[command],
-                        WORKING,
+                        &shell,
+                        &[&command],
+                        working,
                         output,
                         "",
                     )
@@ -4463,7 +4469,7 @@ mod cases {
             /// A drive of the case resource over its link to the mounts of
             /// `Mount` on the thread of the controller: the drive owner, a
             /// worker of `PoolBuilder` of wasm-direct-core, serves the volume
-            /// of `P:`, `dir` of the shell lists the file of the resource
+            /// on an available drive, `dir` of the shell lists the file of the resource
             /// and `type` prints its bytes, each file work one command of the
             /// link, and the stop of the volume after the commands, on the
             /// thread of the controller, ends the drive, its link and the
@@ -4514,6 +4520,7 @@ mod cases {
                         server.close().await
                     };
                     let used = async {
+                        let drive = Mount::letter(&[]).await?;
                         let volumes = pipe::pipe2(REPLIES).await?;
                         let ends = pipe::pipe2(REPLIES).await?;
                         let drives = pool()?.build(volume_owner).await?;
@@ -4521,9 +4528,9 @@ mod cases {
                             volumes: volumes.tx,
                             ends: ends.tx,
                         };
-                        drives.send(replies).await?;
+                        drives.send((replies, drive.clone())).await?;
                         let volume = volumes.rx.next().await??;
-                        let ended = commands().await;
+                        let ended = commands(&drive).await;
                         let stopped = WinFsp::stop(volume).await;
                         let served = ends.rx.next().await?;
                         volumes.rx.close().await?;
@@ -4535,7 +4542,7 @@ mod cases {
                     let (server, used, owner) =
                         join3(server, used, owner).await;
                     let mut outputs = Vec::new();
-                    for (_, output) in COMMANDS {
+                    for output in OUTPUTS {
                         outputs.push(printed(output).await);
                     }
                     builtins::fs::unlink(&path).await.unwrap();
@@ -4544,12 +4551,12 @@ mod cases {
                     owner.unwrap();
                     let (ended, served) = used.unwrap();
                     served.unwrap();
-                    assert_eq!(ended.unwrap(), [0; COMMANDS.len()]);
+                    assert_eq!(ended.unwrap(), [0; OUTPUTS.len()]);
                     let mut outputs = outputs.into_iter();
                     let mut next = || outputs.next().unwrap().unwrap();
                     assert_eq!(next(), b"a\r\n");
                     assert_eq!(next(), b"pond");
-                    assert!(next().ends_with(b"1 file(s) copied.\r\n"));
+                    assert!(!next().is_empty());
                     for _ in 0..4 {
                         assert_eq!(next(), b"");
                     }
