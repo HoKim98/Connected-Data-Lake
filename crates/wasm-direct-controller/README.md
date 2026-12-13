@@ -86,6 +86,10 @@ The account relay exchanges endpoint candidates between peers. Each peer
 refreshes its server-reflexive address from the STUN Binding response received
 on its VPN UDP socket. This uses the `XOR-MAPPED-ADDRESS` defined in [RFC 8489,
 §14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
+The controller checks the declared STUN message length against the UDP datagram
+and accounts for attribute padding before adopting the candidate, following
+[RFC 8489, §5](https://www.rfc-editor.org/rfc/rfc8489.html#section-5)
+and [§14](https://www.rfc-editor.org/rfc/rfc8489.html#section-14).
 STUN retries continue after an unavailable server even with peer keepalives
 disabled. After a successful binding, the VPN socket refreshes the binding
 independently of peer keepalives, following
