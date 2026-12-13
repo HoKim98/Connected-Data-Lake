@@ -133,8 +133,6 @@ impl Filesystem {
             format!("{folder}{SEPARATOR}{tail}").leak()
         };
         let system = switches.get_one::<String>(SYSTEM_ID);
-        #[cfg(windows)]
-        let system = Some(system?);
         let temporary =
             switches.get_one::<String>(TEMPORARY_ID).map(String::as_str);
         #[cfg(target_os = "macos")]
@@ -562,6 +560,9 @@ impl Filesystem {
             return PathBuf::try_from(path);
         }
         cfg_select! {
+            windows => {
+                PathBuf::try_from(crate::os::windows::system_program("tar.exe")?)
+            }
             any(target_os = "linux", target_os = "macos") => {
                 crate::os::system_program("tar").await
             }
@@ -1161,8 +1162,8 @@ mod cases {
         })
     }
 
-    /// The junction `C:\Documents and Settings` of every Windows denies the
-    /// listing of its target to every user and still reads as a directory.
+    /// The `Documents and Settings` junction on the Windows system drive
+    /// denies listing its target and still reads as a directory.
     #[cfg(windows)]
     #[test]
     fn junction() {
@@ -1170,7 +1171,9 @@ mod cases {
 
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let root = PathBuf::try_from("C:\\").unwrap();
+        let windows = crate::os::windows::windows_directory().unwrap();
+        let (drive, _) = windows.split_once('\\').unwrap();
+        let root = PathBuf::try_from(format!("{drive}\\")).unwrap();
         let name = "Documents and Settings";
         runtime.block_on(async {
             let entries = builtins::fs_stream::listdir(&root).await.unwrap();

@@ -12,34 +12,53 @@ use core::ffi::c_void;
 
 // Windows supplies the directory of its trusted system executables. The
 // process builtins take a path and do not resolve that system directory.
-#[cfg(any(feature = "update", all(test, feature = "mount")))]
+#[cfg(any(
+    feature = "update",
+    feature = "filesystem",
+    all(test, feature = "mount")
+))]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
-    #[cfg(feature = "update")]
+    #[cfg(any(feature = "update", all(test, feature = "filesystem")))]
     fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
 }
 
-#[cfg(any(feature = "update", all(test, feature = "mount")))]
+#[cfg(any(
+    feature = "update",
+    feature = "filesystem",
+    all(test, feature = "mount")
+))]
 pub(crate) fn system_program(
     name: &str,
 ) -> wasm_direct_core::result::Result<alloc::string::String> {
-    directory_program(GetSystemDirectoryW, name)
+    let directory = directory(GetSystemDirectoryW)?;
+    Ok(alloc::format!(r"{directory}\{name}"))
 }
 
 #[cfg(feature = "update")]
 pub(crate) fn windows_program(
     name: &str,
 ) -> wasm_direct_core::result::Result<alloc::string::String> {
-    directory_program(GetWindowsDirectoryW, name)
+    let directory = directory(GetWindowsDirectoryW)?;
+    Ok(alloc::format!(r"{directory}\{name}"))
 }
 
-#[cfg(any(feature = "update", all(test, feature = "mount")))]
-fn directory_program(
+#[cfg(all(test, feature = "filesystem"))]
+pub(crate) fn windows_directory()
+-> wasm_direct_core::result::Result<alloc::string::String> {
+    directory(GetWindowsDirectoryW)
+}
+
+#[cfg(any(
+    feature = "update",
+    feature = "filesystem",
+    all(test, feature = "mount")
+))]
+fn directory(
     query: unsafe extern "system" fn(*mut u16, u32) -> u32,
-    name: &str,
 ) -> wasm_direct_core::result::Result<alloc::string::String> {
-    use alloc::{format, string::String, vec};
+    use alloc::{string::String, vec};
     use wasm_direct_core::error::ErrorKind;
 
     // SAFETY: A null buffer and zero capacity query the required size.
@@ -53,9 +72,8 @@ fn directory_program(
     if length == 0 || length >= capacity {
         return Err(ErrorKind::InvalidFilename.into());
     }
-    let directory = String::from_utf16(&path[..length as usize])
-        .map_err(|_| ErrorKind::InvalidFilename)?;
-    Ok(format!(r"{directory}\{name}"))
+    String::from_utf16(&path[..length as usize])
+        .map_err(|_| ErrorKind::InvalidFilename.into())
 }
 
 // The GStreamer D3D11 source counts displays in DXGI output order. The

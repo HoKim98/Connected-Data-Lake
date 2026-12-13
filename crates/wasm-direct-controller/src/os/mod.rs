@@ -20,6 +20,7 @@ cfg_select! {
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     any(
+        all(feature = "http", target_os = "linux"),
         feature = "filesystem",
         feature = "mount",
         feature = "tray",
@@ -60,6 +61,7 @@ pub(crate) async fn system_program(
 #[cfg(all(
     any(target_os = "linux", target_os = "macos"),
     any(
+        all(feature = "http", target_os = "linux"),
         feature = "filesystem",
         feature = "mount",
         feature = "tray",

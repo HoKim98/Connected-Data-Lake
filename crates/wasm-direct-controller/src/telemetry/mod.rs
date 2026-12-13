@@ -517,7 +517,8 @@ cfg_select! {
                     arguments.extend(["via", next_hop]);
                 }
                 arguments.extend(["dev", interface, "metric", &metric]);
-                let process = process::spawn("/usr/sbin/ip", &arguments, "/", "", "").await?;
+                let program = crate::os::system_program("ip").await?;
+                let process = process::spawn(&program, &arguments, "/", "", "").await?;
                 let waited = process::wait(process, 3_000).await;
                 if waited.is_err() {
                     let _ = process::terminate(process).await;

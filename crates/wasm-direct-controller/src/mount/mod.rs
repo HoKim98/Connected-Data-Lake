@@ -3771,10 +3771,11 @@ mod cases {
                     let path = PathBuf::try_from(".mount-inherit").unwrap();
                     let file = File::create(&path, false).await.unwrap();
                     let probe = format!("/proc/self/fd/{}", file.as_raw_fd());
-                    let probe = || async {
+                    let test = crate::os::system_program("test").await.unwrap();
+                    let probe = async || {
                         let arguments = ["-e", probe.as_str()];
                         let id = builtins::process::spawn(
-                            "/usr/bin/test",
+                            &test,
                             &arguments,
                             ".",
                             "",

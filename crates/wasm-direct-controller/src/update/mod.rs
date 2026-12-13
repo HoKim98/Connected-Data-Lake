@@ -2592,14 +2592,19 @@ mod cases {
                 Update::open(&args(), &switches.unwrap(), log.tx.detach())
                     .await;
             let update = update.unwrap().unwrap();
-            let (program, line): (&str, &[&str]) = cfg_select! {
+            let (program, line): (PathBuf, &[&str]) = cfg_select! {
                 windows => (
-                    "C:\\Windows\\System32\\PING.EXE",
+                    PathBuf::try_from(
+                        crate::os::windows::system_program("ping.exe").unwrap(),
+                    ).unwrap(),
                     &["-n", "60", "127.0.0.1"],
                 ),
-                _ => ("/bin/sleep", &["60"]),
+                any(target_os = "linux", target_os = "macos") => (
+                    crate::os::system_program("sleep").await.unwrap(),
+                    &["60"],
+                ),
+                _ => (PathBuf::try_from("sleep").unwrap(), &["60"]),
             };
-            let program = PathBuf::try_from(program).unwrap();
             let id = process::spawn(&program, line, &update.directory, "", "");
             let mut successor = (Some(id.await.unwrap()), String::from("60"));
             let release = update.release("", &mut successor);
@@ -2760,7 +2765,7 @@ mod cases {
             let update = update.await.unwrap().unwrap();
             assert!(update.notify);
             let path = update.directory.join(&format!("{KIND}-cases"));
-            let sleep = PathBuf::try_from("/usr/bin/sleep").unwrap();
+            let sleep = crate::os::system_program("sleep").await.unwrap();
             let file = fs::File::create(&path, false).await.unwrap();
             file.write_all(&fs::read(&sleep).await.unwrap())
                 .await

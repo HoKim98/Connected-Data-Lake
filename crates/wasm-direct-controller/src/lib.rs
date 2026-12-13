@@ -66,7 +66,7 @@ pub mod notifier;
         any(target_os = "linux", target_os = "macos", windows)
     ),
     target_os = "macos",
-    all(feature = "http", windows),
+    all(feature = "http", any(target_os = "linux", windows)),
     all(feature = "tray", any(target_os = "linux", windows)),
     all(feature = "filesystem", target_os = "linux"),
     all(feature = "mount", target_os = "linux"),
