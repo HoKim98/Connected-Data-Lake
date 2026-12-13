@@ -1263,6 +1263,7 @@ impl Mount {
 
 cfg_select! {
     target_os = "linux" => {
+        use alloc::string::ToString;
         use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
         use serde::Deserialize;
@@ -1282,6 +1283,7 @@ cfg_select! {
             zerocopy::{FromBytes, IntoBytes},
         };
         use wasm_direct_fs_driver::{fuse::Fuse, link::Link};
+        use wasm_direct_host::mounts::Mounts;
         use wasm_direct_http::HttpClient;
         use wasm_direct_nvme_target::{namespace::Namespace, tcp::Target};
 
@@ -1289,7 +1291,7 @@ cfg_select! {
             ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
             DELETE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
-            NODES, NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
+            NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
             SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
         };
 
@@ -1501,6 +1503,7 @@ cfg_select! {
                 instance: Option<String>,
                 peer: Option<String>,
             ) -> Result<Drive> {
+                let devices = Self::devices().await?;
                 // 교시: "데몬셋 배포 환경에서는 비어있는 디스크에 대한
                 // NVMe-over-WebSocket 검증을 수행해야" An empty disk of
                 // another machine of the account takes its namespace through
@@ -1520,7 +1523,11 @@ cfg_select! {
                         else {
                             bail!(NotFound, "resource {resource}");
                         };
-                        (format!("{NODES}{}", disk.name()), disk.id(), LOCAL)
+                        (
+                            devices.join(disk.name()).to_string(),
+                            disk.id(),
+                            LOCAL,
+                        )
                     }
                 };
                 let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
@@ -1564,7 +1571,7 @@ cfg_select! {
                 };
                 let held = (drive, root, tx);
                 runtime::spawn_local(async move {
-                    let served = (target, link, line, instance);
+                    let served = (target, link, line, instance, devices);
                     let ended =
                         Self::block(served, held, rx, queue, answer).await;
                     if let Err(error) = ended {
@@ -1601,11 +1608,12 @@ cfg_select! {
             /// ahead of the order that ends the drive, and the link and the
             /// pipes close. A fault ahead of the owner goes to `answer`.
             async fn block(
-                (target, (link, route, at), line, instance): (
+                (target, (link, route, at), line, instance, devices): (
                     Target,
                     (Link, String, SocketAddr),
                     String,
                     Option<String>,
+                    PathBuf,
                 ),
                 (mut drive, root, stop): (Drive, String, TypedTx<Result<()>>),
                 rx: TypedRx<Result<()>>,
@@ -1631,10 +1639,14 @@ cfg_select! {
                         let session = pin!(async {
                             let instance = match instance {
                                 Some(instance) => instance,
-                                None => Self::fabrics(&line).await?,
+                                None => {
+                                    Self::fabrics(&devices.join(FABRICS), &line)
+                                        .await?
+                                }
                             };
                             let [head, tail] = NODE;
-                            drive.target = format!("{head}{instance}{tail}");
+                            let name = format!("{head}{instance}{tail}");
+                            drive.target = devices.join(&name).to_string();
                             let open = (drive.clone(), root);
                             let held = async {
                                 queue
@@ -1919,10 +1931,9 @@ cfg_select! {
             /// to the target the line names, and answers the instance of its
             /// controller from the one eDMA read of its answer,
             /// `instance=<N>,cntlid=<M>`.
-            async fn fabrics(line: &str) -> Result<String> {
-                let path = PathBuf::try_new(FABRICS)?;
+            async fn fabrics(path: &PathBuf, line: &str) -> Result<String> {
                 let options = FileOptions::default().read_write();
-                let control = builtins::fs::open_file(&path, options).await?;
+                let control = builtins::fs::open_file(path, options).await?;
                 let fd = control.as_raw_fd();
                 let mut answer = Vec::new();
                 let count = line.len().to_u64();
@@ -1950,8 +1961,8 @@ cfg_select! {
             /// once the host has shut it down and its block device has left.
             async fn delete(instance: &str) -> Result<()> {
                 let [head, tail] = CONTROLLERS;
-                let path =
-                    PathBuf::try_from(format!("{head}{instance}{tail}"))?;
+                let sysfs = Mounts::read().await?.sysfs()?;
+                let path = sysfs.join(&format!("{head}{instance}{tail}"));
                 let options = FileOptions::default().write_only();
                 let control = builtins::fs::open_file(&path, options).await?;
                 let count = DELETE.len().to_u64();
@@ -1992,8 +2003,7 @@ cfg_select! {
                     else {
                         bail!(NotFound, "resource {resource}");
                     };
-                    let node = format!("{NODES}{}", disk.name());
-                    let path = PathBuf::try_from(node.as_str())?;
+                    let path = Self::devices().await?.join(disk.name());
                     Namespace::open(&path, disk.bytes(), disk.id()).await
                 };
                 let mut namespace = match opened.await {
@@ -2127,9 +2137,15 @@ cfg_select! {
                 state: Vec<u8>,
             ) -> Result<()> {
                 let [head, tail] = NODE;
-                let target = drive.target.strip_prefix(head);
-                if let Some(instance) =
-                    target.and_then(|n| n.strip_suffix(tail))
+                let target =
+                    drive.target.rsplit('/').next().unwrap_or_default();
+                if let Some(instance) = target
+                    .strip_prefix(head)
+                    .and_then(|name| name.strip_suffix(tail))
+                    .filter(|digits| {
+                        !digits.is_empty()
+                            && digits.bytes().all(|byte| byte.is_ascii_digit())
+                    })
                 {
                     let queue = self.queue.tx.detach();
                     let instance = Some(String::from(instance));
@@ -2343,8 +2359,8 @@ cfg_select! {
             /// `/proc/self/status` through one eDMA read.
             async fn target(resource: &str) -> Result<(String, [u32; 2])> {
                 let options = FileOptions::default().read_only();
-                let file =
-                    File::open(&PathBuf::try_new(STATUS)?, options).await?;
+                let procfs = Mounts::read().await?.procfs()?;
+                let file = File::open(&procfs.join(STATUS), options).await?;
                 let mut status = Vec::new();
                 let fd = file.as_raw_fd();
                 let read = pipe::pread(fd, 0, &mut status, PAGE, false).await;
@@ -2364,6 +2380,14 @@ cfg_select! {
                     user => format!("{USERS}/{user}/{resource}"),
                 };
                 Ok((target, [user, group]))
+            }
+
+            async fn devices() -> Result<PathBuf> {
+                Mounts::read().await?.devfs().await?.ok_or_else(|| {
+                    Error::NotFound(format_args!(
+                        "no device filesystem in the mount table"
+                    ))
+                })
             }
 
             // 교시: "NVMe-over-WebSocket 과 FS-over-WebSocket 은 로컬에서의

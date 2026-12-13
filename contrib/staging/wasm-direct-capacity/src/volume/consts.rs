@@ -17,9 +17,6 @@ cfg_select! {
         /// statfs`.
         pub(super) const BLOCKS: usize = 2;
 
-        /// The directory of the devices, before the name of each device.
-        pub(super) const DEVICE: &str = "/dev/";
-
         /// The octal escapes of a mount point and the bytes they stand for,
         /// the backslash last (proc_pid_mounts(5)).
         pub(super) const ESCAPES: [(&str, &str); 4] = [
@@ -46,7 +43,7 @@ cfg_select! {
 
         /// The links of the file systems that carry an identity, each named
         /// by its identity and naming its device (udev).
-        pub(super) const IDENTITIES: &str = "/dev/disk/by-uuid";
+        pub(super) const IDENTITIES: &str = "disk/by-uuid";
 
         /// A new mark of a mount namespace, FAN_MARK_ADD with
         /// FAN_MARK_MNTNS of fanotify_mark(2).

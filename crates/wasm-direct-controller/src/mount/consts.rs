@@ -120,7 +120,7 @@ cfg_select! {
         /// The directory of each NVMe controller of the host around its
         /// instance, and the attribute whose write of `DELETE` ends it.
         pub(super) const CONTROLLERS: [&str; 2] =
-            ["/sys/class/nvme/nvme", "/delete_controller"];
+            ["class/nvme/nvme", "/delete_controller"];
 
         /// The name of a directory itself (path_resolution(7)).
         pub(super) const CURRENT: &str = ".";
@@ -135,7 +135,7 @@ cfg_select! {
         pub(super) const DELETE: &[u8] = b"1";
 
         /// The control device of the NVMe over Fabrics host of Linux.
-        pub(super) const FABRICS: &str = "/dev/nvme-fabrics";
+        pub(super) const FABRICS: &str = "nvme-fabrics";
 
         /// The field of the answer of `FABRICS` that names the instance of
         /// the controller it connected.
@@ -151,7 +151,7 @@ cfg_select! {
 
         /// The block device of the first namespace of an NVMe controller of
         /// the host around its instance, `/dev/nvme<N>n1`.
-        pub(super) const NODE: [&str; 2] = ["/dev/nvme", "n1"];
+        pub(super) const NODE: [&str; 2] = ["nvme", "n1"];
 
         /// The head of the Subsystem NQN of each block drive, the UUID form
         /// of the NVM Express Base Specification, the UUID of its resource
@@ -208,9 +208,6 @@ cfg_select! {
         /// NVMe-over-WebSocket, on each HTTP owner that shows the drives.
         pub(super) const NAMESPACE: &str = "^/v1/namespace$";
 
-        /// The directory of the device nodes, before the name of each disk.
-        pub(super) const NODES: &str = "/dev/";
-
         /// The bytes of the read of `/proc/self/status`, one page, which
         /// holds its `Uid:` and `Gid:` lines.
         pub(super) const PAGE: u64 = 4_096;
@@ -237,7 +234,7 @@ cfg_select! {
 
         /// The status of the process, one `Name:` line each
         /// (proc_pid_status(5)).
-        pub(super) const STATUS: &str = "/proc/self/status";
+        pub(super) const STATUS: &str = "self/status";
 
         /// The worker threads of the drive owner of one drive.
         pub(super) const THREADS: usize = 1;

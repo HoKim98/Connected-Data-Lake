@@ -3,8 +3,8 @@
 use alloc::vec::Vec;
 
 use wasm_direct_core::{
-    builtins::pipe,
-    error::bail,
+    builtins::{fs, pipe},
+    error::{ErrorKind, bail},
     fd::AsRawFd,
     fs::{File, FileOptions},
     path::PathBuf,
@@ -65,6 +65,31 @@ impl Mounts {
     /// Returns a complete sysfs mount in the current namespace.
     pub fn sysfs(&self) -> Result<PathBuf> {
         Self::path(self.roots("sysfs").next(), "sysfs")
+    }
+
+    /// Returns the complete device filesystem, including a container's
+    /// tmpfs populated with device nodes.
+    pub async fn devfs(&self) -> Result<Option<PathBuf>> {
+        if let Some(directory) = self.roots("devtmpfs").next() {
+            return Self::path(Some(directory), "devtmpfs").map(Some);
+        }
+        for directory in self.roots("tmpfs") {
+            let directory = Self::path(Some(directory), "tmpfs")?;
+            match fs::statx(&directory.join("null")).await {
+                // S_IFMT and S_IFCHR from the mode returned by statx.
+                Ok(meta) if meta.mode & 0o170000 == 0o020000 => {
+                    return Ok(Some(directory));
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::NotFound | ErrorKind::PermissionDenied
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     fn roots<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a str> {

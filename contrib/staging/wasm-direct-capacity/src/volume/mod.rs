@@ -101,6 +101,7 @@ impl Volume {
 
 cfg_select! {
     target_os = "linux" => {
+        use alloc::string::ToString;
         use core::future;
 
         use wasm_direct_core::{
@@ -118,43 +119,58 @@ cfg_select! {
         use wasm_direct_host::{host::Host, mounts::Mounts};
 
         use self::consts::{
-            AVAILABLE, BLOCKS, DEVICE, ESCAPES, FIELD, FRAGMENT, GROUP, HERE,
+            AVAILABLE, BLOCKS, ESCAPES, FIELD, FRAGMENT, GROUP, HERE,
             IDENTITIES, MARK, MOUNTS, MOUNTS_CHANGED, NAMESPACE, NOTICE_FILES,
             PAGE, RADIX, ROOT, ROOT_MARK, WORDS,
         };
 
         impl Volume {
-            /// Answers the first mount of each device in
-            /// `/proc/self/mounts` that carries an identity in
-            /// `/dev/disk/by-uuid`, with the space statfs(2) answers for its
-            /// mount point; a machine without `/dev/disk/by-uuid`, such as a
-            /// container without udev, answers its root alone, named after
-            /// the source of its mount, under the identity of the machine
-            /// that names its controller with `ROOT_MARK`, the same at each
-            /// start.
+            /// Answers the first mount of each device in the process mount
+            /// table that carries a udev UUID, with the space statfs(2)
+            /// answers for its mount point. A machine without udev answers
+            /// its root alone, named after the source of its mount, under
+            /// the identity of the machine that names its controller with
+            /// `ROOT_MARK`, the same at each start.
             async fn machine() -> Result<Vec<Self>> {
-                let procfs = Mounts::read().await?.procfs()?;
-                let mounts = Self::text(&procfs.join(MOUNTS)).await?;
-                let identities = Self::identities().await?;
+                let table = Mounts::read().await?;
+                let mounts = Self::text(&table.procfs()?.join(MOUNTS)).await?;
+                let devfs = table.devfs().await?;
+                let identities = match &devfs {
+                    Some(devfs) => {
+                        Self::identities(&devfs.join(IDENTITIES)).await?
+                    }
+                    None => Vec::new(),
+                };
+                let prefix = devfs.as_ref().map(|path| {
+                    let path = path.to_string();
+                    format!("{}/", path.trim_end_matches('/'))
+                });
+                let device_name = |path: &str| {
+                    prefix.as_ref().and_then(|prefix| {
+                        path.strip_prefix(prefix.as_str()).map(String::from)
+                    })
+                };
+                let decode = |field: &str| {
+                    ESCAPES.iter().fold(String::from(field), |text, escape| {
+                        text.replace(escape.0, escape.1)
+                    })
+                };
                 let mut volumes = Vec::<Self>::new();
                 for line in mounts.lines() {
                     let mut fields = line.split(FIELD);
-                    let source = fields.next().unwrap_or_default();
-                    let Some(name) = source.strip_prefix(DEVICE) else {
+                    let source = decode(fields.next().unwrap_or_default());
+                    let Some(name) = device_name(&source) else {
                         continue;
                     };
                     if volumes.iter().any(|volume| volume.name == name) {
                         continue;
                     }
-                    let Some(id) = Self::identity(source, &identities).await?
+                    let Some(id) = Self::identity(&source, &identities).await?
                     else {
                         continue;
                     };
-                    let point = String::from(fields.next().unwrap_or_default());
-                    let point = ESCAPES.iter().fold(point, |point, escape| {
-                        point.replace(escape.0, escape.1)
-                    });
-                    volumes.push(Self::spaced(point, String::from(name), id)?);
+                    let point = decode(fields.next().unwrap_or_default());
+                    volumes.push(Self::spaced(point, name, id)?);
                 }
                 // 교시: "DGX Spark 37 등 컨테이너 데스크톱 환경에서도 동작해야
                 // 한다."
@@ -165,10 +181,10 @@ cfg_select! {
                         let source = fields.next()?;
                         (fields.next()? == ROOT).then_some(source)
                     });
-                    let source = source.unwrap_or(ROOT);
-                    let name = source.strip_prefix(DEVICE).unwrap_or(source);
+                    let source = decode(source.unwrap_or(ROOT));
+                    let name = device_name(&source).unwrap_or(source);
                     let point = String::from(ROOT);
-                    volumes.push(Self::spaced(point, String::from(name), id)?);
+                    volumes.push(Self::spaced(point, name, id)?);
                 }
                 Ok(volumes)
             }
@@ -247,14 +263,15 @@ cfg_select! {
                 Ok(notices)
             }
 
-            /// Answers each link of `/dev/disk/by-uuid` as the device it
+            /// Answers each link of the UUID directory as the device it
             /// names and its own name, the identity of the file system of
-            /// that device; a machine without `/dev/disk/by-uuid`, such as a
+            /// that device; a machine without that directory, such as a
             /// container without udev, answers zero links.
-            async fn identities() -> Result<Vec<(String, String)>> {
-                let directory = PathBuf::try_new(IDENTITIES)?;
+            async fn identities(
+                directory: &PathBuf,
+            ) -> Result<Vec<(String, String)>> {
                 let listed =
-                    match builtins::fs_stream::listdir(&directory).await {
+                    match builtins::fs_stream::listdir(directory).await {
                         Ok(entries) => entries.try_collect().await,
                         Err(error) => Err(error),
                     };
