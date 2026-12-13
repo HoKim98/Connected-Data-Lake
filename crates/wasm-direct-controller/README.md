@@ -191,9 +191,12 @@ whole WSS case is under ten minutes.
 Set `CONTROLLER_NAT_UPDATE_BINARY` to a locally built Linux controller with
 the `vpn` and `update` features to include SHA-based delivery in the same
 run. One node starts with an older hash and reads an empty release manifest.
-The fixture then publishes the selected executable. The shell checks the
-downloaded SHA, the exit of the predecessor, and the successor's relay
-identity before checking direct VPN and ICMP.
+The fixture then publishes the selected executable and throttles its
+download until the updater times out. During the stalled download the
+predecessor must renew its exact-key relay route. The shell then restores
+normal download speed and checks the downloaded SHA, the exit of the
+predecessor, and the successor's relay identity before checking direct VPN
+and ICMP.
 
 ## The wasm-direct-core parts it carries out
 

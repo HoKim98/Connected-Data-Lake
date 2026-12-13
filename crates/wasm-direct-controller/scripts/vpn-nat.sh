@@ -240,7 +240,7 @@ if [[ -n $wss_launcher ]]; then
         CONTROLLER_NAT_UPDATE_HOST=$(sed -nE 's/.*const HOST: &str = "([^"]+)".*/\1/p' "$update_source")
         [[ $CONTROLLER_NAT_UPDATE_HOST =~ ^[A-Za-z0-9.-]+$ ]]
         printf '%s %s\n' "${transit_a}.1" "$CONTROLLER_NAT_UPDATE_HOST" >>controller-hosts
-        mkdir -p downloads b/controller-logs b/releases
+        mkdir -p downloads slow/downloads b/controller-logs b/releases
         printf '[]\n' >downloads/manifest.json
         # The appended byte changes the predecessor hash without changing
         # its Linux executable code or arguments.
@@ -348,27 +348,15 @@ if [[ -n $wss_launcher ]]; then
     if [[ -n $update_binary ]]; then
         predecessor=$(<b/predecessor.pid)
         (( $(relay_requests /downloads/manifest.json 200) > 0 ))
-        [[ ! -e b/releases/$candidate_name ]] && kill -0 "$predecessor"
+        [[ ! -e b/releases/$candidate_name ]]
+        kill -0 "$predecessor"
+        touch "slow/downloads/$candidate_name"
         arch=$(uname -m)
         platform=$(uname -s | tr '[:upper:]' '[:lower:]')
         jq -n --arg arch "$arch" --arg platform "$platform" --arg sha "$candidate_sha" \
             --arg url "https://$CONTROLLER_NAT_UPDATE_HOST/downloads/$candidate_name" \
             '[{kind:"wasm-direct-controller",$arch,$platform,sha256:$sha,$url}]' >downloads/manifest.next
         mv downloads/manifest.next downloads/manifest.json
-        for attempt in {1..150}; do
-            if [[ -f b/releases/$candidate_name ]] && ! kill -0 "$predecessor" 2>/dev/null; then break; fi
-            sleep 1
-        done
-        (( attempt < 150 ))
-        printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
-        for attempt in {1..25}; do
-            if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
-                jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
-                break
-            fi
-            sleep 1
-        done
-        (( attempt < 25 ))
     fi
     mkdir -p "faults${path%/*}"
     touch "faults$path"
@@ -391,6 +379,35 @@ if [[ -n $wss_launcher ]]; then
         sleep 1
     done
     (( attempt < 25 ))
+    if [[ -n $update_binary ]]; then
+        # The route renewal runs during the stalled download. The installed
+        # executable and its WSS identity must survive the download timeout.
+        grep -hF 'failed to take the release that follows the controller: timed out' \
+            b/controller-logs/*.log >b/update-timeout.log
+        [[ ! -e b/releases/$candidate_name ]]
+        kill -0 "$predecessor"
+        rm "slow/downloads/$candidate_name"
+        for attempt in {1..150}; do
+            if [[ -f b/releases/$candidate_name ]]; then break; fi
+            sleep 1
+        done
+        (( attempt < 150 ))
+        # Retry time precedes the successor's own handover grace period.
+        for attempt in {1..150}; do
+            if ! kill -0 "$predecessor" 2>/dev/null; then break; fi
+            sleep 1
+        done
+        (( attempt < 150 ))
+        printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
+        for attempt in {1..25}; do
+            if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
+                jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
+                break
+            fi
+            sleep 1
+        done
+        (( attempt < 25 ))
+    fi
 fi
 if (( relay_delay > 0 )); then
     if in_ns node-a ping -n -c 1 -w 1 "$b" >a/without-relay.log; then exit 1; fi

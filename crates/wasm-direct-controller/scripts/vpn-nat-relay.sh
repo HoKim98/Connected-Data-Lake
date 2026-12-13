@@ -79,6 +79,7 @@ http {
         ssl_certificate_key $suite/relay.key;
         location ^~ /downloads/ {
             root $suite;
+            if (-f $suite/slow\$uri) { set \$limit_rate 1; }
             try_files \$uri =404;
         }
         location / {
