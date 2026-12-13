@@ -1563,8 +1563,11 @@ impl Vpn {
                         .await?;
                     // 교시: "원격 리소스 간 직접 연결이 불가능한 경우,
                     // 반드시 홀펀칭해 고성능 VPN 을 뚫어 사용하라고 했다."
-                    // A check of the peer that arrives ahead of the answer
-                    // waits for it (RFC 8445 clause 7.3).
+                    // The responder can punch before the relay answer arrives.
+                    // Hold one early datagram and authenticate it after the
+                    // answer supplies the peer key (see the early check
+                    // handling in RFC 8445 §7.3).
+                    // https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3
                     let sender = datagram.first_chunk::<SENDER>().copied();
                     if !taken
                         && let Some(sender) = sender.map(Ipv4Addr::from)
@@ -2310,8 +2313,9 @@ impl Vpn {
     /// Takes the datagram `datagram` that came from `from` when it opens
     /// under the key of its pair in `peers`, and answers whether it opened:
     /// an advertised on-link source is recorded as a LAN endpoint. Other
-    /// authenticated IPv4 sources update the peer endpoint, applying the
-    /// peer-reflexive principle in
+    /// authenticated IPv4 sources update the peer endpoint with the source
+    /// IP and port, even when the peer advertised a different mapping. This
+    /// applies the peer-reflexive candidate learning principle in
     /// [ICE, RFC 8445 §7.3.1.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3).
     /// This lets traffic follow a peer that changes ports during handover.
     /// An IPv4 packet from the address of its sender enters the interface
@@ -2600,8 +2604,10 @@ impl Vpn {
     }
 
     /// Sends PUNCH messages directly to the peer's candidate endpoints.
-    /// Both peers send from their VPN UDP socket and retry so the NAT
-    /// mappings can be open at the same time, following
+    /// The responder starts before returning its candidates over the account
+    /// relay, and the initiator starts on receipt of those candidates. Both
+    /// send from their VPN UDP socket and retry within a bounded window so
+    /// the NAT mappings can be open at the same time, following
     /// [Ford, Srisuresh, and Kegel, USENIX ATC 2005, §3.4](https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000).
     fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {
         self.signal(pair, PUNCH, None, sealed);
@@ -2715,9 +2721,11 @@ impl Vpn {
         })
     }
 
-    /// Builds the advertised endpoint list. A STUN Binding sent from the
-    /// VPN UDP socket yields `reflexive`, its mapped address and port and
-    /// the first candidate when available, following
+    /// Builds the advertised endpoint list. When available, `reflexive` is
+    /// the first candidate. It is the IPv4 address and UDP port the STUN
+    /// server saw for a Binding request sent from the VPN data socket, as
+    /// reported by [RFC 8489 §14.2](https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2).
+    /// Gathering that server-reflexive candidate follows
     /// [ICE, RFC 8445 §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2).
     /// The list also includes the relay-observed `public` address (or the
     /// unspecified address) and the non-loopback IPv4 interface addresses
