@@ -193,7 +193,45 @@ impl Message {
 
     /// Reads the next signed 32-bit integer of the body.
     pub fn read_int32(&mut self) -> Result<i32> {
-        read_word(&self.body, &mut self.at, self.endian).map(u32::cast_signed)
+        self.read_uint32().map(u32::cast_signed)
+    }
+
+    /// Reads the next unsigned 32-bit integer of the body.
+    pub fn read_uint32(&mut self) -> Result<u32> {
+        read_word(&self.body, &mut self.at, self.endian)
+    }
+
+    /// Reads the signature of a variant and its string value.
+    pub fn read_string_variant(&mut self) -> Result<String> {
+        if read_signature(&self.body, &mut self.at)? != "s" {
+            bail!(InvalidData, "a variant without a string");
+        }
+        self.read_string()
+    }
+
+    /// Reads an array whose elements are D-Bus structures.
+    pub fn read_structures<T>(
+        &mut self,
+        mut read: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let length = self.read_uint32()? as usize;
+        let start = self.at.next_multiple_of(STRUCTURE);
+        let end = start.saturating_add(length);
+        if end > self.body.len() {
+            bail!(InvalidData, "an array cut at {start}");
+        }
+        self.at = start;
+        let mut items = Vec::new();
+        while self.at < end {
+            let start = self.at.next_multiple_of(STRUCTURE);
+            self.at = start;
+            let item = read(self)?;
+            if self.at <= start || self.at > end {
+                bail!(InvalidData, "an invalid array structure at {start}");
+            }
+            items.push(item);
+        }
+        Ok(items)
     }
 
     /// Reads the next string or object path of the body.
@@ -410,6 +448,34 @@ mod cases {
     use wasm_direct_core::error::ErrorKind;
 
     use super::*;
+
+    #[test]
+    fn user_array_advances_by_aligned_structures() {
+        let call = Message::call("a.b", "/a", "a.b.C", "ListUsers", "");
+        let mut reply = call.reply("a(uso)v");
+        reply.array(STRUCTURE, |users| {
+            users.structure().uint32(1).string("a").string("/one");
+            users.structure().uint32(2).string("other").string("/two");
+        });
+        reply.signature("s").string("/runtime");
+        let read = |reply: &mut Message| {
+            let id = reply.read_uint32()?;
+            reply.read_string()?;
+            Ok((id, reply.read_string()?))
+        };
+        assert_eq!(
+            reply.read_structures(read).unwrap(),
+            [(1, String::from("/one")), (2, String::from("/two"))]
+        );
+        assert_eq!(reply.read_string_variant().unwrap(), "/runtime");
+
+        reply.at = 0;
+        reply.body[..WORD].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(
+            *reply.read_structures(read).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
 
     /// A call of a dictionary of variants reads back with every header
     /// field it wrote, a reply and an error name the serial of their call,

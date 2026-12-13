@@ -6,15 +6,11 @@ use alloc::{format, string::String, vec::Vec};
 use core::pin::{Pin, pin};
 
 use wasm_direct_core::{
-    builtins::{fs_stream, pipe, process},
+    builtins::{pipe, process},
     clap::{Arg, ArgAction, ArgMatches, Command},
+    error::{ErrorKind, bail},
     fd::RawFd,
-    fs::FileType,
-    futures::{
-        TryStreamExt,
-        future::{Either, select},
-    },
-    path::PathBuf,
+    futures::future::{Either, select},
     pipe::{TypedPipe2, TypedTx},
     result::Result,
 };
@@ -28,10 +24,15 @@ use self::consts::{
     LABEL, LAYOUT, MACHINE, MATCH, MENU, MENU_INTERFACE, MENU_ITEMS,
     MENU_PROPERTIES, NAME, NOTHING, NOTIFICATIONS, NOTIFY, NOTIFY_SIGNATURE,
     OPEN, OPENER, OWNER_CHANGED, PROPERTIES, QUEUE, QUIET, REGISTER, REPLACES,
-    REVISION, ROOT, RUNNER, RUNNING, SESSION, STOP, STRING, STRUCTURE, SUBMENU,
+    REVISION, ROOT, RUNNER, RUNNING, STOP, STRING, STRUCTURE, SUBMENU,
     SUBSCRIBE, SYSTEM, SYSTEMD, TRUE, UINT32, UNIT, UNKNOWN_METHOD,
-    UNKNOWN_PROPERTY, UPDATE, USER, USERS, VARIANT, WATCHER, WORD, WORKING,
+    UNKNOWN_PROPERTY, UPDATE, USER, VARIANT, WATCHER, WORD, WORKING,
 };
+
+const LOGIN: &str = "org.freedesktop.login1";
+const LOGIN_PATH: &str = "/org/freedesktop/login1";
+const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
+const LOGIN_USER: &str = "org.freedesktop.login1.User";
 
 // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는 트레이
 // 아이콘을 가져야 한다. 트레이 메뉴는 "Open" (콘솔 열기), "About", "Stop" 을
@@ -142,10 +143,10 @@ impl Notifier {
     // 교시: "컨트롤러 프로세스는 반드시 하나여야만 하고, 데스크톱 환경에서는
     // 트레이 아이콘을 가져야 한다."
     /// Serves the item for the one resident of the system, whose environment
-    /// names no session bus: the user managers that run stand in
-    /// `/run/user`, the system bus hands the end of each job of systemd
-    /// (`JobRemoved` after `Subscribe`), and the session bus of one user
-    /// manager takes the item to its end, then the next user manager takes
+    /// names no session bus: logind lists the logged-in users and their
+    /// runtime directories, and the system bus hands the end of each job of
+    /// systemd (`JobRemoved` after `Subscribe`), and the session bus of one
+    /// user manager takes the item to its end, then the next user manager takes
     /// it. Each wait is the eDMA read of one bus or of the stop. A machine
     /// whose system bus stays unopened holds no desktop, so the owner then
     /// waits for its stop alone, and a system bus that ends opens again.
@@ -170,22 +171,24 @@ impl Notifier {
                     return stopped.await.map(drop);
                 }
             };
-            let mut session = Self::running(log).await;
+            let mut session = Self::running(&mut system, log).await;
             let found = loop {
                 if let Some(session) = session.take() {
                     break Ok(session);
                 }
-                let next = pin!(system.next());
-                let read = match select(next, stopped.as_mut()).await {
-                    Either::Left((read, _)) => read,
-                    Either::Right((stopped, _)) => {
-                        break Err(Either::Left(stopped));
-                    }
-                };
+                let read =
+                    match select(pin!(system.next()), stopped.as_mut()).await {
+                        Either::Left((read, _)) => read,
+                        Either::Right((stopped, _)) => {
+                            break Err(Either::Left(stopped));
+                        }
+                    };
                 match read {
                     Ok(mut signal) => {
                         if let Some(user) = started(&mut signal) {
-                            session = Self::user(user, log).await;
+                            session =
+                                Self::started_user(&mut system, user, log)
+                                    .await;
                         }
                     }
                     Err(error) => break Err(Either::Right(error)),
@@ -251,42 +254,86 @@ impl Notifier {
         Ok(bus)
     }
 
-    /// The session bus of the first user manager of `/run/user` that takes
-    /// the item, with the switch of its machine for the opener; each session
-    /// bus that stays unopened hands one line to the log owner through `log`.
-    async fn running(log: &TypedTx<String, RawFd>) -> Option<(Bus, String)> {
-        let directory = PathBuf::try_from(USERS).ok()?;
-        let entries = fs_stream::listdir(&directory).await.ok()?;
-        let entries: Vec<_> = entries.try_collect().await.ok()?;
-        let users = entries
-            .iter()
-            .filter(|entry| matches!(entry.ty(), FileType::Directory))
-            .filter_map(|entry| entry.name().ok()?.to_str().ok()?.parse().ok());
-        for user in users {
-            if let Some(session) = Self::user(user, log).await {
+    /// Finds the first logged-in user whose session bus takes the item.
+    async fn running(
+        system: &mut Bus,
+        log: &TypedTx<String, RawFd>,
+    ) -> Option<(Bus, String)> {
+        let call = Message::call(
+            LOGIN,
+            LOGIN_PATH,
+            LOGIN_MANAGER,
+            "ListUsers",
+            NOTHING,
+        );
+        let mut reply = system.call(&call).await.ok()?;
+        let users = reply
+            .read_structures(|reply| {
+                let user = reply.read_uint32()?;
+                reply.read_string()?;
+                Ok((user, reply.read_string()?))
+            })
+            .ok()?;
+        for (user, path) in users {
+            if let Some(session) = Self::user(system, user, &path, log).await {
                 return Some(session);
             }
         }
         None
     }
 
-    /// The session bus of the user manager of `user` with the item, and the
-    /// switch of its machine for the opener; a session bus that stays
-    /// unopened hands one line to the log owner through `log`.
-    async fn user(
+    async fn started_user(
+        system: &mut Bus,
         user: u32,
         log: &TypedTx<String, RawFd>,
     ) -> Option<(Bus, String)> {
-        let (head, tail) = SESSION;
-        let address = format!("{head}{user}{tail}");
-        match Self::register(&address).await {
+        let mut call =
+            Message::call(LOGIN, LOGIN_PATH, LOGIN_MANAGER, "GetUser", UINT32);
+        call.uint32(user);
+        let path = system.call(&call).await.ok()?.read_string().ok()?;
+        Self::user(system, user, &path, log).await
+    }
+
+    /// Looks up the runtime directory of the logind user before opening its
+    /// bus.
+    async fn user(
+        system: &mut Bus,
+        user: u32,
+        path: &str,
+        log: &TypedTx<String, RawFd>,
+    ) -> Option<(Bus, String)> {
+        let runtime = async {
+            let mut call = Message::call(LOGIN, path, PROPERTIES, GET, "ss");
+            call.string(LOGIN_USER).string("RuntimePath");
+            let directory = system.call(&call).await?.read_string_variant()?;
+            if !directory.starts_with('/') {
+                bail!(
+                    InvalidData,
+                    "the runtime directory of user {user} is not absolute"
+                );
+            }
+            let directory = directory.trim_end_matches('/');
+            let mut address = String::from("unix:path=");
+            use core::fmt::Write;
+            for byte in directory.bytes() {
+                if byte.is_ascii_alphanumeric() || b"/_-.".contains(&byte) {
+                    address.push(char::from(byte));
+                } else {
+                    write!(&mut address, "%{byte:02x}")
+                        .map_err(|_| ErrorKind::InvalidData)?;
+                }
+            }
+            address.push_str("/bus");
+            Self::register(&address).await
+        };
+        match runtime.await {
             Ok(bus) => {
                 let (head, tail) = MACHINE;
                 Some((bus, format!("{head}{user}{tail}")))
             }
             Err(error) => {
                 let line = format!(
-                    "the tray reached no session bus at {address}: {error}"
+                    "the tray reached no session bus for user {user}: {error}"
                 );
                 let _ = log.send(line).await;
                 None

@@ -207,10 +207,6 @@ pub(super) const RUNNER: &str = "systemd-run";
 /// The status of a process of wasm-direct-core that runs.
 pub(super) const RUNNING: i32 = -1;
 
-/// The address of the session bus of a user, its text ahead of the user
-/// and after it.
-pub(super) const SESSION: (&str, &str) = ("unix:path=/run/user/", "/bus");
-
 /// The menu item "Stop", its identifier.
 pub(super) const STOP: i32 = 3;
 
@@ -260,10 +256,6 @@ pub(super) const UPDATE: bool = false;
 
 /// The switch of `systemd-run` for the user manager.
 pub(super) const USER: &str = "--user";
-
-/// The directory of the runtime directories of the users, each named by
-/// its user.
-pub(super) const USERS: &str = "/run/user";
 
 /// The type code of a variant.
 pub(super) const VARIANT: &str = "v";
