@@ -15,8 +15,8 @@ use crate::certificate::Certificate;
 /// The certificate authorities the machine trusts for TLS servers, the DER
 /// certificates of its store in store order that `Certificate` reads (keys
 /// of the kinds ring accepts, under any signature): the first certificate
-/// authority bundle present on Linux and macOS, the `ROOT` system store on
-/// Windows.
+/// authority bundle set by the Linux process or installed by the OS, and
+/// the `ROOT` system store on Windows.
 /// `Deref<Target = [Vec<u8>]>` reads them as the `authorities` of a
 /// `Client`.
 pub struct Trust {
@@ -108,9 +108,14 @@ cfg_select! {
         use self::consts::BUNDLES;
 
         impl Trust {
-            /// Answers the PEM blocks of the first certificate authority
-            /// bundle present, read whole through one eDMA read.
+            /// Reads the bundle configured by the process or the first
+            /// certificate authority bundle installed by the OS.
             async fn machine() -> Result<Vec<Vec<u8>>> {
+                #[cfg(target_os = "linux")]
+                if let Some(bundle) = process_bundle().await? {
+                    let text = fs::read(&bundle).await?;
+                    return Ok(Pem::decode(&text)?.to_vec());
+                }
                 for &bundle in BUNDLES {
                     match fs::read(&PathBuf::try_new(bundle)?).await {
                         Ok(text) => return Ok(Pem::decode(&text)?.to_vec()),
@@ -122,6 +127,57 @@ cfg_select! {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
+    use wasm_direct_core::{
+        builtins::pipe,
+        error::{ErrorKind, bail},
+        fd::AsRawFd,
+        fs::{File, FileOptions},
+        path::PathBuf,
+    };
+
+    let path = PathBuf::try_new("/proc/self/environ")?;
+    let file = match File::open(&path, FileOptions::default().read_only()).await
+    {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                *error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let read = async {
+        let mut bytes = Vec::new();
+        loop {
+            let Ok(offset) = i64::try_from(bytes.len()) else {
+                bail!(InvalidData, "the process environment is too large");
+            };
+            if pipe::pread(file.as_raw_fd(), offset, &mut bytes, 4096, false)
+                .await?
+                == 0
+            {
+                break Ok(bytes);
+            }
+        }
+    }
+    .await;
+    let closed = file.close().await;
+    let environment = read?;
+    closed?;
+    let bundle = environment
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"SSL_CERT_FILE="));
+    bundle
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::try_new)
+        .transpose()
 }
 
 #[cfg(test)]
