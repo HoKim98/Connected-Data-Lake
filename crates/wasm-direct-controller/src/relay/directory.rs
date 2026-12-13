@@ -26,8 +26,8 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use super::{
     Relay,
     consts::{
-        AUTHORIZATION, HEX, PORT, RELAY,
-        directory::{DIRECTORY, DIRECTORY_WAIT, GET, IDENTITY_BATCH, INFO, OK},
+        AUTHORIZATION, HEX, OK, PORT, RELAY,
+        directory::{DIRECTORY, DIRECTORY_WAIT, GET, IDENTITY_BATCH, INFO},
     },
 };
 

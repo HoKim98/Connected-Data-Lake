@@ -54,8 +54,36 @@ use self::consts::{
 #[cfg(feature = "workspace")]
 use self::consts::{
     LISTED, LISTED_MISSES, LISTED_WAIT,
-    directory::{DIRECTORY, GET, OK},
+    directory::{DIRECTORY, GET, INFO},
 };
+#[cfg(any(feature = "workspace", test))]
+use self::consts::{NOT_FOUND, OK};
+
+#[cfg(any(feature = "workspace", test))]
+enum RegistrationCheck {
+    Directory(u16),
+    Unlisted,
+    Route(u16),
+}
+
+#[cfg(any(feature = "workspace", test))]
+impl RegistrationCheck {
+    fn outcome(&self, misses: u32) -> (u32, String) {
+        match *self {
+            Self::Unlisted => (misses + 1, "directory omitted the key".into()),
+            Self::Route(NOT_FOUND) => {
+                (misses + 1, "relay returned HTTP 404 for the key".into())
+            }
+            Self::Route(OK) => (0, "relay forwarded the key".into()),
+            Self::Route(status) => {
+                (misses, format!("route answered HTTP {status}"))
+            }
+            Self::Directory(status) => {
+                (misses, format!("directory answered HTTP {status}"))
+            }
+        }
+    }
+}
 
 /// The requests a session of the relay carries to the local HTTP owner.
 #[derive(Clone, Copy)]
@@ -1347,12 +1375,10 @@ impl Relay {
 
     // 교시: "결함은 늘 우리 코드 탓"
     /// Answers `NotFound` once the directory of the relay under the token
-    /// of `user` at the session's relay address names no `key` on
-    /// `LISTED_MISSES` reads in a row, `LISTED` apart. This ties each
-    /// watch to its registration even when DNS lists several addresses.
-    /// The session of that key then ends and registers again. A read
-    /// that fails, returns invalid JSON or runs past `LISTED_WAIT` counts
-    /// neither way. The request runs in its own task to its end.
+    /// of `user` at the session's relay address omits `key` or the relay
+    /// cannot forward to it on `LISTED_MISSES` checks, `LISTED` apart.
+    /// Failed or timed-out checks leave the previous count. The checks run
+    /// in their own tasks to completion.
     #[cfg(feature = "workspace")]
     async fn unlisted(
         address: SocketAddr,
@@ -1372,16 +1398,36 @@ impl Relay {
         loop {
             time::sleep(LISTED).await?;
             let (authorities, token) = (trust.to_vec(), Self::token(user));
+            let key = String::from(key);
             let read = spawn_local(async move {
                 let headers = [(AUTHORIZATION, token.as_str())];
-                let request = HttpRequest {
+                let request = |path| HttpRequest {
                     method: GET,
                     host: RELAY,
-                    path: DIRECTORY,
+                    path,
                     headers: &headers,
                     body: &[],
                 };
-                Response::fetch(address, &authorities, request).await
+                let response = Response::fetch(
+                    address,
+                    &authorities,
+                    request(DIRECTORY),
+                )
+                .await?;
+                if response.status != OK {
+                    return Ok(RegistrationCheck::Directory(response.status));
+                }
+                if !Self::listed(&response.body, &key).await? {
+                    return Ok(RegistrationCheck::Unlisted);
+                }
+                // The relay commits the exact-key route and the directory
+                // in separate operations. A listed key can still return
+                // 404, preventing peers from reaching its rendezvous.
+                let path = format!("{DIRECTORY}/{key}{INFO}");
+                let response =
+                    Response::fetch(address, &authorities, request(&path))
+                        .await?;
+                Ok::<_, Error>(RegistrationCheck::Route(response.status))
             });
             let bound = time::sleep(LISTED_WAIT);
             let read = match select(pin!(read), pin!(bound)).await {
@@ -1391,21 +1437,14 @@ impl Relay {
             let outcome = match &read {
                 None => String::from("ran out of its bound"),
                 Some(Err(error)) => format!("failed: {error}"),
-                Some(Ok(response)) if response.status != OK => {
-                    format!("answered {}", response.status)
-                }
-                Some(Ok(response)) => {
-                    match Self::missed(&response.body, key, misses).await {
-                        Ok(count) => {
-                            misses = count;
-                            format!("missed the key {misses} times in a row")
-                        }
-                        Err(error) => format!("invalid directory: {error}"),
-                    }
+                Some(Ok(check)) => {
+                    let (count, result) = check.outcome(misses);
+                    misses = count;
+                    format!("{result}, misses: {misses}")
                 }
             };
             if outcome != told {
-                let line = format!("the relay directory read {outcome}");
+                let line = format!("the relay registration check {outcome}");
                 let log = log.detach();
                 spawn_local(async move {
                     let _ = log.send(line).await;
@@ -1418,14 +1457,10 @@ impl Relay {
         }
     }
 
-    /// The reads in a row whose directory `body` names no `key`, past
-    /// `misses` before it: one more for a body without it, none for a body
-    /// that names it.
     #[cfg(any(feature = "workspace", test))]
-    async fn missed(body: &[u8], key: &str, misses: u32) -> Result<u32> {
+    async fn listed(body: &[u8], key: &str) -> Result<bool> {
         let keys: Vec<String> = body.parse_json_bytes().await?;
-        let listed = !key.is_empty() && keys.iter().any(|entry| entry == key);
-        Ok(if listed { 0 } else { misses + 1 })
+        Ok(!key.is_empty() && keys.iter().any(|entry| entry == key))
     }
 
     /// The outcome of `owning`; once `watch` finds `heard` clear through a
@@ -2113,7 +2148,7 @@ mod cases {
     /// clears the count (642: the relay answered 404 for the key of
     /// data-pond-ubuntu arm64 while its session stood).
     #[test]
-    fn a_directory_without_the_key_counts_a_miss() {
+    fn a_directory_contains_only_exact_keys() {
         let key = "d8fa13fb-ffeb-47b9-97b0-c128b7af190d";
         let listed = format!("[\"{key}\"]");
         let unlisted = "[\"5d6d430f-21fd-40e4-a771-f99031823062\"]";
@@ -2123,19 +2158,28 @@ mod cases {
             .build_local()
             .unwrap();
         runtime.block_on(async {
-            for (body, count, expected) in [
-                (unlisted, 0, 1),
-                (unlisted, 1, 2),
-                (&listed, 1, 0),
-                (&embedded, 1, 2),
-                ("[]", 0, 1),
+            for (body, expected) in [
+                (unlisted, false),
+                (&listed, true),
+                (&embedded, false),
+                ("[]", false),
             ] {
-                let count =
-                    Relay::missed(body.as_bytes(), key, count).await.unwrap();
-                assert_eq!(count, expected);
+                let listed = Relay::listed(body.as_bytes(), key).await.unwrap();
+                assert_eq!(listed, expected);
             }
-            assert!(Relay::missed(b"{}", key, 1).await.is_err());
+            assert!(Relay::listed(b"{}", key).await.is_err());
         });
+    }
+
+    #[test]
+    fn a_listed_key_with_a_missing_route_counts_a_miss() {
+        use super::RegistrationCheck;
+
+        assert_eq!(RegistrationCheck::Unlisted.outcome(0).0, 1);
+        assert_eq!(RegistrationCheck::Route(404).outcome(1).0, 2);
+        assert_eq!(RegistrationCheck::Route(200).outcome(1).0, 0);
+        assert_eq!(RegistrationCheck::Route(503).outcome(1).0, 1);
+        assert_eq!(RegistrationCheck::Directory(404).outcome(1).0, 1);
     }
 
     #[test]

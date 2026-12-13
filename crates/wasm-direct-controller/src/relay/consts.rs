@@ -114,18 +114,22 @@ pub(super) mod directory {
     pub(in crate::relay) const DIRECTORY: &str = "/remote";
     pub(in crate::relay) const INFO: &str = "/v1/info";
     pub(in crate::relay) const GET: &str = "GET";
-    pub(in crate::relay) const OK: u16 = 200;
     pub(in crate::relay) const DIRECTORY_WAIT: Duration =
         Duration::from_secs(1);
     pub(in crate::relay) const IDENTITY_BATCH: usize = 8;
 }
 
+#[cfg(any(feature = "workspace", test))]
+pub(super) const OK: u16 = 200;
+
+#[cfg(any(feature = "workspace", test))]
+pub(super) const NOT_FOUND: u16 = 404;
+
 /// The wait ahead of the next registration after a session ends, the
 /// heartbeat period of the relay (`HEARTBEAT_SECONDS`, `src/consts.rs:52`).
 pub(super) const RETRY: Duration = Duration::from_secs(20);
 
-/// The period of the read of the directory of the relay by a session of the
-/// key, which asks whether the relay still lists the key it carries: 120 s.
+/// The period between checks of the directory and the exact-key route: 120 s.
 #[cfg(feature = "workspace")]
 pub(super) const LISTED: Duration = Duration::from_secs(120);
 
@@ -133,8 +137,7 @@ pub(super) const LISTED: Duration = Duration::from_secs(120);
 #[cfg(feature = "workspace")]
 pub(super) const LISTED_WAIT: Duration = Duration::from_secs(20);
 
-/// The reads in a row of `LISTED` that answer the directory without the key
-/// before the session of the key ends to register again: 2.
+/// The failed checks before the session of the key registers again: 2.
 #[cfg(feature = "workspace")]
 pub(super) const LISTED_MISSES: u32 = 2;
 
