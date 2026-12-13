@@ -2301,30 +2301,29 @@ mod cases {
             /// `ResourceBusy`.
             #[test]
             fn shut_entries_of_a_mount() {
-                #[cfg(windows)]
-                let system_volume = crate::os::windows::system_volume().unwrap();
-                let (directory, shut) = cfg_select! {
-                    windows => (
-                        system_volume.as_str(),
-                        [
-                            ("System Volume Information", 0o04),
-                            ("pagefile.sys", 0o10),
-                        ]
-                        .as_slice(),
-                    ),
-                    _ => (
-                        "/proc/1",
-                        [("cwd", 0o12), ("exe", 0o12), ("root", 0o12)]
-                            .as_slice(),
-                    ),
-                };
                 let builder = RuntimeBuilder::try_default().unwrap();
                 let runtime = builder.build_local().unwrap();
                 runtime.block_on(async {
+                    let directory = cfg_select! {
+                        windows => crate::os::windows::system_volume().unwrap(),
+                        _ => {
+                            use wasm_direct_host::mounts::Mounts;
+
+                            let mounts = Mounts::read().await.unwrap();
+                            mounts.procfs().unwrap().join("1")
+                        }
+                    };
+                    let shut: &[(&str, u32)] = cfg_select! {
+                        windows => &[
+                            ("System Volume Information", 0o04),
+                            ("pagefile.sys", 0o10),
+                        ],
+                        _ => &[("cwd", 0o12), ("exe", 0o12), ("root", 0o12)],
+                    };
                     let same =
                         async |path: PathBuf| -> Result<PathBuf> { Ok(path) };
                     let listing =
-                        ask(&same, Command::LIST, directory, 0, 0, &[]).await;
+                        ask(&same, Command::LIST, &directory, 0, 0, &[]).await;
                     let completion = Completion::decode(&listing).unwrap();
                     completion.status().unwrap();
                     let (mut records, mut kinds) =
