@@ -1034,19 +1034,17 @@ pub async fn engines_busy(
 /// mount. Older installations may keep it in the D-Bus state directory.
 pub async fn machine_id() -> Result<String> {
     let installed = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
-    if let Some(id) = attr::text_opt(installed[0]).await? {
-        return Ok(id);
+    for path in installed {
+        if let Some(id) = attr::text_opt(path).await?
+            && valid_machine_id(&id)
+        {
+            return Ok(id);
+        }
     }
-    let missing = match attr::text(installed[1]).await {
-        Err(error) if *error.kind() == ErrorKind::NotFound => error,
-        result => return result,
-    };
     let mut observed = None;
     for path in machine_id_sources(&installed).await? {
         if let Some(id) = attr::text_opt(&path).await? {
-            if id.len() != 32
-                || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
+            if !valid_machine_id(&id) {
                 bail!(InvalidData, "The service machine ID is invalid");
             }
             if observed.as_ref().is_some_and(|previous| previous != &id) {
@@ -1055,7 +1053,17 @@ pub async fn machine_id() -> Result<String> {
             observed = Some(id);
         }
     }
-    observed.ok_or(missing)
+    match observed {
+        Some(id) => Ok(id),
+        None => bail!(NotFound, "No installed or service machine ID"),
+    }
+}
+
+fn valid_machine_id(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && u128::from_str_radix(id, 16)
+            .is_ok_and(|id| !matches!(id, u128::MIN | u128::MAX))
 }
 
 /// Milliseconds since the Unix epoch.
