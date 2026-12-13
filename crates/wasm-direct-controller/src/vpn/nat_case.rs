@@ -118,15 +118,18 @@ fn controller_nat() {
             Config::Relay {
                 listen,
                 stun,
-                peers,
+                directory,
             } => {
                 let mut http = Http::listen(listen, log).await.unwrap();
-                let keys: Vec<_> = peers.keys().cloned().collect();
+                let directory = PathBuf::try_from(directory).unwrap();
+                let listing = directory.clone();
                 http.register("^/remote$", move || {
-                    let keys = keys.clone();
+                    let listing = listing.clone();
                     Some(move |handle| {
-                        let keys = keys.clone();
+                        let listing = listing.clone();
                         async move {
+                            let keys: Vec<_> =
+                                members(&listing).await?.into_keys().collect();
                             Http::ok(handle)
                                 .await?
                                 .body(keys.to_json_bytes().await?)
@@ -135,8 +138,8 @@ fn controller_nat() {
                     })
                 });
                 http.register("^/remote/[^/]+/v1/vpn(?:/echo)?$", move || {
-                    let peers = peers.clone();
-                    Some(move |handle| forward(handle, peers.clone()))
+                    let directory = directory.clone();
+                    Some(move |handle| forward(handle, directory.clone()))
                 });
                 let stun =
                     socket::bind_udp(SocketAddr::V4(stun)).await.unwrap();
@@ -163,20 +166,30 @@ enum Config {
     Relay {
         listen: SocketAddr,
         stun: SocketAddrV4,
-        peers: BTreeMap<String, SocketAddrV4>,
+        directory: String,
     },
+}
+
+async fn members(
+    directory: &PathBuf,
+) -> Result<BTreeMap<String, SocketAddrV4>> {
+    let bytes = wasm_direct_core::fs::read(directory).await?;
+    bytes.as_slice().parse_json_bytes().await
 }
 
 async fn forward(
     mut handle: HttpHandle,
-    peers: BTreeMap<String, SocketAddrV4>,
+    directory: PathBuf,
 ) -> Result<HttpResponse> {
     let (key, path) = handle
         .path()
         .strip_prefix(REMOTE)
         .and_then(|path| path.split_once('/'))
         .ok_or(ErrorKind::InvalidData)?;
-    let target = *peers.get(key).ok_or(ErrorKind::NotFound)?;
+    let peers = members(&directory).await?;
+    let Some(&target) = peers.get(key) else {
+        return Http::start(handle, 404).await?.body(Vec::new()).await;
+    };
     if *handle.method() != HttpMethod::POST {
         return Http::ok(handle)
             .await?

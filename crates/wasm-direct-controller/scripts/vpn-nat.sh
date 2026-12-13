@@ -8,6 +8,7 @@
 # Set CONTROLLER_NAT_CHECK_REFRESH=1 to observe STUN after initial success.
 # Set CONTROLLER_NAT_PUNCH_BLOCK_SECONDS to drop the initial direct punches.
 # Set CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1 to check expiry and recovery.
+# Set CONTROLLER_NAT_LATE_MEMBER=1 to add one peer to an empty relay directory.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
@@ -114,9 +115,18 @@ for side in a b; do
 done
 id_a=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' a/machine-id)
 id_b=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' b/machine-id)
-jq -n --arg listen "$relay" --arg stun "$stun" \
+jq -n --arg listen "$relay" --arg stun "$stun" --arg directory "$evidence/directory.json" \
+    '{role:"relay",$listen,$stun,$directory}' >relay.json
+jq -n \
     --arg a "$id_a" --arg b "$id_b" --arg pa "$transit_a.2:$http_port" --arg pb "$transit_b.2:$http_port" \
-    '{role:"relay",$listen,$stun,peers:{($a):$pa,($b):$pb}}' >relay.json
+    '{($a):$pa,($b):$pb}' >directory-full.json
+late_member=${CONTROLLER_NAT_LATE_MEMBER:-0}
+[[ $late_member == 0 || $late_member == 1 ]]
+if [[ $late_member == 1 ]]; then
+    printf '{}\n' >directory.json
+else
+    cp directory-full.json directory.json
+fi
 
 export CONTROLLER_NAT_RELAY="$relay"
 case_name=vpn::nat_case::controller_nat
@@ -160,7 +170,38 @@ if (( relay_delay > 0 )); then
         if curl --noproxy '*' -fsS --max-time 1 "http://$relay/remote" >relay-ready.json 2>/dev/null; then break; fi
         sleep 1
     done
-    jq -e 'type=="array" and length==2' relay-ready.json
+    jq -e --argjson count "$((2 * (1 - late_member)))" 'type=="array" and length==$count' relay-ready.json
+fi
+if [[ $late_member == 1 ]]; then
+    curl --noproxy '*' -fsS --max-time 2 "http://$relay/remote" >directory-before.json
+    jq -e '. == []' directory-before.json
+    jq -e 'all(.peers[]; .connected == false)' {a,b}/before.json
+    jq --arg member "$id_b" 'del(.[$member])' directory-full.json >directory-next.json
+    mv directory-next.json directory.json
+    curl --noproxy '*' -fsS --max-time 2 "http://$relay/remote" >directory-one.json
+    jq -e --arg a "$id_a" '. == [$a]' directory-one.json
+    missing=$(curl --noproxy '*' -sS --max-time 2 -o /dev/null -w '%{http_code}' \
+        "http://$relay/remote/$id_b/v1/vpn")
+    [[ $missing == 404 ]]
+    printf '%s\n' "$missing" >b/unlisted-http-status
+    if (( punch_block_seconds == 0 )); then
+        directory_wait=${CONTROLLER_NAT_DIRECTORY_WAIT:-40}
+        [[ $directory_wait =~ ^[1-9][0-9]*$ ]]
+        for ((attempt = 0; attempt < directory_wait; attempt++)); do
+            state a >a/after-directory.json
+            state b >b/after-directory.json
+            if direct a/after-directory.json "$b" "$transit_b.2:$udp_b" >/dev/null &&
+                direct b/after-directory.json "$a" "$transit_a.2:$udp_a" >/dev/null; then
+                break
+            fi
+            sleep 1
+        done
+        (( attempt < directory_wait ))
+    fi
+    cp directory-full.json directory-next.json
+    mv directory-next.json directory.json
+    curl --noproxy '*' -fsS --max-time 2 "http://$relay/remote" >directory-after.json
+    jq -e --arg a "$id_a" --arg b "$id_b" '. == ([$a,$b] | sort)' directory-after.json
 fi
 if (( punch_block_seconds > 0 )); then
     sleep "$punch_block_seconds"
