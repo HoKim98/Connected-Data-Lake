@@ -235,8 +235,9 @@ impl MenuBar {
             }
         }
         openers.truncate(kept);
+        let program = crate::os::system_program(OPENER).await?;
         let opener =
-            process::spawn(OPENER, &[CONSOLE], WORKING, CLOSED, CLOSED);
+            process::spawn(&program, &[CONSOLE], WORKING, CLOSED, CLOSED);
         match opener.await {
             Ok(opener) => {
                 openers.push(opener);

@@ -34,7 +34,7 @@ use wasm_direct_fs_websocket::controller::Controller;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::os::macos::{
-    _NSGetExecutablePath, chmod, chown, geteuid, getpeereid, mount_console_user,
+    _NSGetExecutablePath, chmod, chown, console_user, geteuid, getpeereid,
 };
 
 use super::{
@@ -340,7 +340,7 @@ impl Mount {
         ready: &mut Option<TypedTx<Result<()>, RawFd>>,
         mut stop: core::pin::Pin<&mut impl core::future::Future>,
     ) -> Result<()> {
-        let (uid, gid) = mount_console_user().ok_or(ErrorKind::NotFound)?;
+        let (uid, gid) = console_user().ok_or(ErrorKind::NotFound)?;
         let point_path = PathBuf::try_from(point)?;
         let ready_path = PathBuf::try_from(format!("{point}.ready"))?;
         let executable = Self::mount_executable()?;
@@ -363,8 +363,8 @@ impl Mount {
                 point,
                 &ready_path,
             ];
-            let process =
-                process::spawn("/usr/bin/sudo", &args, "/", "", "").await?;
+            let sudo = crate::os::system_program("sudo").await?;
+            let process = process::spawn(&sudo, &args, "/", "", "").await?;
             let start = async {
                 let accept = socket::accept(listener.as_raw_fd());
                 let exit = async {

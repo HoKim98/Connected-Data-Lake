@@ -173,7 +173,7 @@ pub(super) const OBJECT: &str = "o";
 pub(super) const OPEN: i32 = 1;
 
 /// The program that shows the console in the browser of the desktop.
-pub(super) const OPENER: &str = "/usr/bin/xdg-open";
+pub(super) const OPENER: &str = "xdg-open";
 
 /// The signal of the message bus of a new owner of a name.
 pub(super) const OWNER_CHANGED: &str = "NameOwnerChanged";
@@ -202,7 +202,7 @@ pub(super) const ROOT: i32 = 0;
 
 /// The program that starts the opener in the user manager of the user of
 /// the session bus.
-pub(super) const RUNNER: &str = "/usr/bin/systemd-run";
+pub(super) const RUNNER: &str = "systemd-run";
 
 /// The status of a process of wasm-direct-core that runs.
 pub(super) const RUNNING: i32 = -1;

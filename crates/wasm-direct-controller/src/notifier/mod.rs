@@ -492,20 +492,22 @@ impl Notifier {
                 running.push(opener);
             }
         }
-        let opener = match machine {
+        *openers = running;
+        let opener = crate::os::system_program(OPENER).await?;
+        let id = match machine {
             Some(machine) => {
+                let runner = crate::os::system_program(RUNNER).await?;
                 let arguments =
-                    [USER, machine, COLLECT, QUIET, OPENER, CONSOLE];
-                process::spawn(RUNNER, &arguments, WORKING, CLOSED, CLOSED)
-                    .await
+                    [USER, machine, COLLECT, QUIET, &opener, CONSOLE];
+                process::spawn(&runner, &arguments, WORKING, CLOSED, CLOSED)
+                    .await?
             }
             None => {
-                process::spawn(OPENER, &[CONSOLE], WORKING, CLOSED, CLOSED)
-                    .await
+                process::spawn(&opener, &[CONSOLE], WORKING, CLOSED, CLOSED)
+                    .await?
             }
         };
-        running.push(opener?);
-        *openers = running;
+        openers.push(id);
         Ok(())
     }
 }

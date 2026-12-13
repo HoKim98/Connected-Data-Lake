@@ -84,30 +84,10 @@ use core::{
 // Darwin determines the private temporary directory for the effective user.
 // The filesystem builtins take a path and cannot query this directory.
 #[cfg(any(feature = "filesystem", feature = "update"))]
-unsafe extern "C" {
-    fn confstr(name: i32, buffer: *mut c_char, capacity: usize) -> usize;
-}
-
-#[cfg(any(feature = "filesystem", feature = "update"))]
 pub(crate) fn temporary_directory() -> Option<alloc::string::String> {
     const DARWIN_USER_TEMP_DIR: i32 = 65_537;
-    // SAFETY: A null buffer with zero capacity asks for the size with NUL.
-    let capacity =
-        unsafe { confstr(DARWIN_USER_TEMP_DIR, core::ptr::null_mut(), 0) };
-    if capacity <= 1 {
-        return None;
-    }
-    let mut buffer = alloc::vec![0; capacity];
-    // SAFETY: The buffer is writable for its declared capacity.
-    let length = unsafe {
-        confstr(DARWIN_USER_TEMP_DIR, buffer.as_mut_ptr().cast(), capacity)
-    };
-    if length <= 1 || length > capacity {
-        return None;
-    }
-    let path = core::ffi::CStr::from_bytes_with_nul(&buffer[..length]).ok()?;
-    let path = path.to_str().ok()?;
-    path.starts_with('/').then(|| alloc::string::String::from(path))
+    super::configuration_string(DARWIN_USER_TEMP_DIR)
+        .filter(|path| path.starts_with('/'))
 }
 
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
@@ -154,14 +134,17 @@ unsafe extern "C" {
     pub(crate) fn getpeereid(socket: i32, uid: *mut u32, gid: *mut u32) -> i32;
 }
 
-#[cfg(all(feature = "mount", not(feature = "desktop")))]
+#[cfg(all(
+    any(feature = "mount", all(feature = "update", feature = "tray")),
+    not(feature = "desktop")
+))]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub(crate) fn CFRelease(object: *const c_void);
 }
 
-#[cfg(feature = "mount")]
-pub(crate) fn mount_console_user() -> Option<(u32, u32)> {
+#[cfg(any(feature = "mount", all(feature = "update", feature = "tray")))]
+pub(crate) fn console_user() -> Option<(u32, u32)> {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: both outputs take one word, and the returned string belongs
     // to this call if a console user exists.
@@ -842,7 +825,11 @@ cfg_select! {
     _ => {}
 }
 
-#[cfg(any(feature = "desktop", feature = "mount"))]
+#[cfg(any(
+    feature = "desktop",
+    feature = "mount",
+    all(feature = "update", feature = "tray")
+))]
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
     /// The console user's name and credentials, or null at the login window.

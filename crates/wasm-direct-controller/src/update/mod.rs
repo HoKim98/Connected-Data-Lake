@@ -52,6 +52,8 @@ use wasm_direct_tls::{response::Response, trust::Trust};
 use crate::args::Args;
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
 use crate::http::Http;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::os::system_program;
 #[cfg(target_os = "windows")]
 use crate::os::windows::{system_program, windows_program};
 #[cfg(all(feature = "engine", target_os = "windows"))]
@@ -78,10 +80,7 @@ use self::consts::{
     RUNNING, SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-use self::consts::{
-    ASUSER, COMMAND, CONSOLE, HAND, LAUNCHCTL, SESSION, SHELL, TAKEOVER, TRAY,
-    TRUE,
-};
+use self::consts::{ASUSER, HAND, LAUNCHCTL, SESSION, TAKEOVER, TRAY, TRUE};
 #[cfg(target_os = "linux")]
 use self::consts::{
     CHILDREN, DOWNLOADS, EXECUTABLE, FIELDS, INSTALLERS, KILL, KILLED, LINK,
@@ -719,6 +718,8 @@ impl Update {
         });
         let ((_, manager, arguments), sha256, file) =
             row.ok_or(ErrorKind::NotFound)?;
+        let manager = system_program(manager).await?;
+        let runner = system_program(RUNNER).await?;
         let row = Row {
             sha256: String::from(sha256),
             url: format!("{SCHEME}{HOST}{DOWNLOADS}{file}"),
@@ -726,11 +727,11 @@ impl Update {
         };
         let path = self.download(&resolver, &trust, &row, file).await?;
         let mut line = Vec::from(TRANSIENT);
-        line.push(*manager);
+        line.push(&*manager);
         line.extend_from_slice(arguments);
         line.push(&**path);
         let directory = &self.directory;
-        let id = process::spawn(RUNNER, &line, directory, CLOSED, CLOSED);
+        let id = process::spawn(&runner, &line, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, NOTIFIED).await;
         process::release(id).await?;
@@ -1153,8 +1154,9 @@ impl Update {
                 }
                 let line = format!("{MAIN}{child}");
                 let (line, directory) = ([&*line], &self.directory);
+                let notify = system_program(NOTIFY).await?;
                 let id =
-                    process::spawn(NOTIFY, &line, directory, CLOSED, CLOSED);
+                    process::spawn(&notify, &line, directory, CLOSED, CLOSED);
                 let id = id.await?;
                 let waited = process::wait(id, NOTIFIED).await;
                 if waited.is_err() {
@@ -1191,7 +1193,8 @@ impl Update {
         let mut parents = vec![KILLED];
         parents.extend(held.iter().map(String::as_str));
         let (line, directory) = (parents, &self.directory);
-        let id = process::spawn(KILL, &line, directory, CLOSED, CLOSED);
+        let program = system_program(KILL).await?;
+        let id = process::spawn(&program, &line, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, NOTIFIED).await;
         if waited.is_err() {
@@ -1256,7 +1259,8 @@ impl Update {
     #[cfg(target_os = "macos")]
     async fn close(&self) -> Result<()> {
         let (line, directory) = ([KILLED, CONTROLLERS], &self.directory);
-        let id = process::spawn(PKILL, &line, directory, CLOSED, CLOSED);
+        let program = system_program(PKILL).await?;
+        let id = process::spawn(&program, &line, directory, CLOSED, CLOSED);
         let id = id.await?;
         let waited = process::wait(id, NOTIFIED).await;
         if waited.is_err() {
@@ -1405,14 +1409,10 @@ impl Update {
         let file = format!("{APP_PACKAGE}-{}.pkg", package.sha256);
         let path = self.download(resolver, trust, package, &file).await?;
         let args = ["-pkg", &**path, "-target", "/"];
-        let spawned = process::spawn(
-            APP_INSTALLER,
-            &args,
-            &self.directory,
-            CLOSED,
-            CLOSED,
-        )
-        .await;
+        let installer = system_program(APP_INSTALLER).await?;
+        let spawned =
+            process::spawn(&installer, &args, &self.directory, CLOSED, CLOSED)
+                .await;
         let installed: Result<()> = async {
             let id = spawned?;
             let status = process::wait(id, APP_INSTALL_TIMEOUT).await;
@@ -1542,11 +1542,12 @@ impl Update {
     ) -> Result<HttpResponse> {
         let Session { uid } = handle.query()?;
         let (uid, executable) = (format!("{uid}"), Self::executable()?);
+        let launchctl = system_program(LAUNCHCTL).await?;
         if !held {
             let mut line = vec![ASUSER, &*uid, &**executable];
             line.extend(arguments.iter().map(String::as_str));
             let answered = Http::ok(handle).await?.send().await;
-            if let Err(error) = Self::start(LAUNCHCTL, &line, &directory).await
+            if let Err(error) = Self::start(&launchctl, &line, &directory).await
             {
                 let line = format!(
                     "failed to hand the controller into the session: {error}"
@@ -1555,8 +1556,9 @@ impl Update {
             }
             return answered;
         }
-        let line = [ASUSER, &*uid, TRUE];
-        if !Self::start(LAUNCHCTL, &line, &directory).await? {
+        let probe = system_program(TRUE).await?;
+        let line = [ASUSER, &*uid, &*probe];
+        if !Self::start(&launchctl, &line, &directory).await? {
             let takeover = PathBuf::try_from(TAKEOVER)?;
             socket::connect_unix(&takeover).await?.close().await?;
         }
@@ -1601,11 +1603,17 @@ impl Update {
                     return;
                 }
                 let started = async {
+                    let Some((uid, _)) = crate::os::macos::console_user()
+                    else {
+                        return Ok(false);
+                    };
+                    let uid = format!("{uid}");
+                    let launchctl = system_program(LAUNCHCTL).await?;
                     let executable = Self::executable()?;
-                    let mut line = vec![COMMAND, CONSOLE, SHELL, &**executable];
+                    let mut line = vec![ASUSER, &uid, &**executable];
                     line.extend(self.arguments.iter().map(String::as_str));
                     line.push(&tray);
-                    Self::start(SHELL, &line, &self.directory).await
+                    Self::start(&launchctl, &line, &self.directory).await
                 };
                 if let Err(error) = started.await {
                     let line = format!(

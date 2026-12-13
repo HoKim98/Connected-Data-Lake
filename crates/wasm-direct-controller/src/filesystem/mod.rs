@@ -36,7 +36,7 @@ use self::consts::{
 /// packed folder of an export.
 #[derive(Clone, Copy)]
 struct Places {
-    archiver: &'static str,
+    archiver: Option<&'static str>,
     temporary: &'static str,
 }
 
@@ -132,7 +132,9 @@ impl Filesystem {
             let folder = folder.trim_end_matches(SEPARATOR);
             format!("{folder}{SEPARATOR}{tail}").leak()
         };
-        let system = switches.get_one::<String>(SYSTEM_ID)?;
+        let system = switches.get_one::<String>(SYSTEM_ID);
+        #[cfg(windows)]
+        let system = Some(system?);
         let temporary =
             switches.get_one::<String>(TEMPORARY_ID).map(String::as_str);
         #[cfg(target_os = "macos")]
@@ -143,7 +145,7 @@ impl Filesystem {
         #[cfg(target_os = "macos")]
         let temporary = temporary.or(darwin_directory.as_deref());
         Some(Places {
-            archiver: under(system, ARCHIVER_PROGRAM),
+            archiver: system.map(|system| under(system, ARCHIVER_PROGRAM)),
             temporary: under(temporary?, TEMPORARY),
         })
     }
@@ -348,6 +350,7 @@ impl Filesystem {
             Err(error) => return Http::fault(handle, error).await,
         };
         let file = async {
+            let archiver = Self::archiver(archiver).await?;
             let (folder, name) = Self::exported(&handle)?;
             let folder = reach(PathBuf::try_from(folder)?).await?;
             let [create, gzip, file] = PACK;
@@ -361,7 +364,7 @@ impl Filesystem {
                 folder,
                 name.as_str(),
             ];
-            Self::run(archiver, &arguments, CLOSED).await?;
+            Self::run(&archiver, &arguments, CLOSED).await?;
             File::open(&packed, FileOptions::default().read_only()).await
         };
         let file = file.await;
@@ -519,7 +522,7 @@ impl Filesystem {
     async fn extract(
         path: PathBuf,
         to: &PathBuf,
-        archiver: &str,
+        archiver: Option<&str>,
     ) -> Result<()> {
         let (archive, folder): (&str, &str) = (&path, to);
         let lower = archive.to_ascii_lowercase();
@@ -539,9 +542,30 @@ impl Filesystem {
         let decompressing = [decompress, output, archive];
         match &single {
             Some((program, single)) => {
-                Self::run(program, &decompressing, single).await
+                let program = cfg_select! {
+                    any(target_os = "linux", target_os = "macos") => {
+                        crate::os::system_program(program).await?
+                    }
+                    _ => PathBuf::try_from(*program)?,
+                };
+                Self::run(&program, &decompressing, single).await
             }
-            None => Self::run(archiver, &arguments, CLOSED).await,
+            None => {
+                let archiver = Self::archiver(archiver).await?;
+                Self::run(&archiver, &arguments, CLOSED).await
+            }
+        }
+    }
+
+    async fn archiver(override_path: Option<&str>) -> Result<PathBuf> {
+        if let Some(path) = override_path {
+            return PathBuf::try_from(path);
+        }
+        cfg_select! {
+            any(target_os = "linux", target_os = "macos") => {
+                crate::os::system_program("tar").await
+            }
+            _ => Err(ErrorKind::NotFound.into()),
         }
     }
 
@@ -833,26 +857,29 @@ cfg_select! {
                     return;
                 };
                 let target: &str = path;
-                let arguments = cfg_select! {
-                    target_os = "linux" => [
-                        String::from(OWNER_RECURSIVE),
-                        alloc::format!("{OWNER_REFERENCE}{parent}"),
-                        String::from(target),
-                    ],
-                    _ => {
-                        [OWNER_SHELL, OWNER_SCRIPT, OWNER_NAME, parent, target]
-                            .map(String::from)
-                    }
-                };
-                let arguments: Vec<_> =
-                    arguments.iter().map(String::as_str).collect();
                 let owned = async {
+                    let program =
+                        crate::os::system_program(OWNER_PROGRAM).await?;
+                    #[cfg(target_os = "linux")]
+                    let reference = format!("{OWNER_REFERENCE}{parent}");
+                    #[cfg(target_os = "linux")]
+                    let arguments = [OWNER_RECURSIVE, &reference, target];
+                    #[cfg(target_os = "macos")]
+                    let chown = crate::os::system_program("chown").await?;
+                    #[cfg(target_os = "macos")]
+                    let stat = crate::os::system_program("stat").await?;
+                    #[cfg(target_os = "macos")]
+                    let arguments = [
+                        OWNER_SHELL,
+                        OWNER_SCRIPT,
+                        OWNER_NAME,
+                        parent,
+                        target,
+                        &chown,
+                        &stat,
+                    ];
                     let started = process::spawn(
-                        OWNER_PROGRAM,
-                        &arguments,
-                        WORKING,
-                        CLOSED,
-                        CLOSED,
+                        &program, &arguments, WORKING, CLOSED, CLOSED,
                     );
                     let id = started.await?;
                     let waited = process::wait(id, ARCHIVER_WAIT).await;

@@ -134,7 +134,7 @@ pub(super) const OBJECT: (&CStr, &CStr) = (c"NSObject", c"DataPondMenuBar");
 pub(super) const OPEN: i64 = 1;
 
 /// The program that shows the console in the browser of the desktop.
-pub(super) const OPENER: &str = "/usr/bin/open";
+pub(super) const OPENER: &str = "open";
 
 /// The class of the events of AppKit and its method that makes an event
 /// of the application itself.

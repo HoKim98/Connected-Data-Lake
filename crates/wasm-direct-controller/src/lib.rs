@@ -65,9 +65,10 @@ pub mod notifier;
         feature = "desktop",
         any(target_os = "linux", target_os = "macos", windows)
     ),
-    all(feature = "tray", any(target_os = "macos", windows)),
-    all(feature = "filesystem", target_os = "macos"),
-    all(feature = "mount", target_os = "macos"),
+    target_os = "macos",
+    all(feature = "tray", any(target_os = "linux", windows)),
+    all(feature = "filesystem", target_os = "linux"),
+    all(feature = "mount", target_os = "linux"),
     feature = "update",
     feature = "vpn"
 ))]

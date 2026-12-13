@@ -29,20 +29,6 @@ pub(super) const CHILDREN: &str = "children";
 /// the process start of wasm-direct-core leaves the stream closed.
 pub(super) const CLOSED: &str = "";
 
-/// The option of `SHELL` that runs its next argument as the command line
-/// (sh(1)).
-#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const COMMAND: &str = "-c";
-
-/// The command line of `SHELL` through which a launch daemon that took the
-/// stop of the controller before it starts its release with its arguments
-/// inside the gui domain of the console user, whom the owner of
-/// `/dev/console` names (stat(1)); the login window (0) takes zero start.
-#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const CONSOLE: &str = "u=$(/usr/bin/stat -f %u /dev/console) && \
-                                  [ \"$u\" != 0 ] && \
-                                  exec /bin/launchctl asuser \"$u\" \"$@\"";
-
 /// The address of the local HTTP owner of the controller, the
 /// `controllerUrl` of the console, `http://127.0.0.1:17832`, as the `ADDRESS`
 /// of the local HTTP owner names it.
@@ -163,7 +149,7 @@ pub(super) const INSTALLERS: &str = "/downloads/installers.tsv";
 /// The program that sends a signal to each process its arguments name past
 /// the signal (kill(1)).
 #[cfg(target_os = "linux")]
-pub(super) const KILL: &str = "/bin/kill";
+pub(super) const KILL: &str = "kill";
 
 /// The argument of `KILL` ahead of the process ID and of `PKILL` ahead of
 /// its pattern: the signal that ends a process at once and that no process
@@ -205,7 +191,7 @@ pub(super) const WHOLE: &str = "wasm-direct-controller";
 /// The interface of launchd that starts the release of the controller
 /// inside the gui domain of the console user (launchctl(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const LAUNCHCTL: &str = "/bin/launchctl";
+pub(super) const LAUNCHCTL: &str = "launchctl";
 
 /// The link of procfs to the executable of a process (proc_pid_exe(5)).
 #[cfg(target_os = "linux")]
@@ -237,7 +223,7 @@ pub(super) const APP_EXECUTABLE: &str =
 #[cfg(target_os = "macos")]
 pub(super) const APP_PACKAGE: &str = "wasm-direct-controller-bundle";
 #[cfg(target_os = "macos")]
-pub(super) const APP_INSTALLER: &str = "/usr/sbin/installer";
+pub(super) const APP_INSTALLER: &str = "installer";
 #[cfg(target_os = "macos")]
 pub(super) const APP_INSTALL_TIMEOUT: u32 = 120_000;
 
@@ -245,9 +231,9 @@ pub(super) const APP_INSTALL_TIMEOUT: u32 = 120_000;
 /// ahead of the path of the package, the forms of install.sh.
 #[cfg(target_os = "linux")]
 pub(super) const MANAGERS: [(&str, &str, &[&str]); 3] = [
-    ("deb", "/usr/bin/apt-get", &["install", "-y", "--reinstall"]),
-    ("pacman", "/usr/bin/pacman", &["--upgrade", "--noconfirm"]),
-    ("rpm", "/usr/bin/dnf", &["install", "-y"]),
+    ("deb", "apt-get", &["install", "-y", "--reinstall"]),
+    ("pacman", "pacman", &["--upgrade", "--noconfirm"]),
+    ("rpm", "dnf", &["install", "-y"]),
 ];
 
 /// The longest path of the executable of the controller its platform names:
@@ -270,7 +256,7 @@ pub(super) const NOTIFIED: u32 = 5_000;
 /// process, the main process of a unit of `NotifyAccess=main`
 /// (systemd-notify(1)).
 #[cfg(target_os = "linux")]
-pub(super) const NOTIFY: &str = "/usr/bin/systemd-notify";
+pub(super) const NOTIFY: &str = "systemd-notify";
 
 /// The environment value systemd hands a service whose unit takes messages
 /// from it: the path of the socket of those messages (systemd.exec(5)).
@@ -334,7 +320,7 @@ pub(super) const PLATFORM: &str = cfg_select! {
 /// its pattern matches, apart from itself and each process it descends from
 /// (pkill(1), the default without `-a`).
 #[cfg(target_os = "macos")]
-pub(super) const PKILL: &str = "/usr/bin/pkill";
+pub(super) const PKILL: &str = "pkill";
 
 /// The port of HTTPS (RFC 9110 clause 4.2.2).
 pub(super) const PORT: u16 = 443;
@@ -419,7 +405,7 @@ pub(super) const RESTART_DEFINITION: [&str; 4] = [
 /// The program that starts the package manager in a transient unit of the
 /// system manager, outside the unit of the controller.
 #[cfg(target_os = "linux")]
-pub(super) const RUNNER: &str = "/usr/bin/systemd-run";
+pub(super) const RUNNER: &str = "systemd-run";
 
 /// The wait of the update owner before it reads the manifest again after a
 /// read that failed, the network of a controller that just started among
@@ -451,10 +437,6 @@ pub(super) const SESSION: &str = "^/v1/session$";
 /// The argument of the single JSON settings file of the controller, as the
 /// arguments of the controller name it.
 pub(super) const SETTINGS_ID: &str = "settings";
-
-/// The Bourne shell that runs `CONSOLE`, also its `$0` (sh(1)).
-#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const SHELL: &str = "/bin/sh";
 
 /// The milliseconds of the eDMA process wait on `SCHTASKS` `RUN`: 120 s, the
 /// longest single wait that ends with its process (ladder 451), past the
@@ -523,7 +505,7 @@ pub(super) const TRAY: &str = "tray";
 /// with `TRAY` takes: it ends 0 inside the gui domain of a live session and
 /// leaves the controller as the one of that session (true(1)).
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const TRUE: &str = "/usr/bin/true";
+pub(super) const TRUE: &str = "true";
 
 /// The status of `PKILL` that matched zero processes (pkill(1)).
 #[cfg(target_os = "macos")]

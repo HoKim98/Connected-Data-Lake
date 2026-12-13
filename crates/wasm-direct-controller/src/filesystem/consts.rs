@@ -157,7 +157,7 @@ cfg_select! {
         // 가능해야 하며"
         /// The program that hands a path to the owner of another
         /// (chown of coreutils).
-        pub(super) const OWNER_PROGRAM: &str = "/usr/bin/chown";
+        pub(super) const OWNER_PROGRAM: &str = "chown";
 
         // 교시: "파일시스템의 경우 파일 관리, 디렉토리 업로드, 압축 등이
         // 가능해야 하며"
@@ -165,10 +165,10 @@ cfg_select! {
         /// its name: bzip2, gzip, xz and zstd of the dependencies of the
         /// controller packages.
         pub(super) const DECOMPRESSORS: [(&str, &str); 4] = [
-            (".bz2", "/usr/bin/bzip2"),
-            (".gz", "/usr/bin/gzip"),
-            (".xz", "/usr/bin/xz"),
-            (".zst", "/usr/bin/zstd"),
+            (".bz2", "bzip2"),
+            (".gz", "gzip"),
+            (".xz", "xz"),
+            (".zst", "zstd"),
         ];
 
         /// The argument of `OWNER_PROGRAM` that takes everything under a
@@ -184,23 +184,20 @@ cfg_select! {
         // 가능해야 하며"
         /// The decompressor of each single compressed file by the tail of
         /// its name: gzip of macOS, which also reads bzip2 and xz.
-        pub(super) const DECOMPRESSORS: [(&str, &str); 3] = [
-            (".bz2", "/usr/bin/gzip"),
-            (".gz", "/usr/bin/gzip"),
-            (".xz", "/usr/bin/gzip"),
-        ];
+        pub(super) const DECOMPRESSORS: [(&str, &str); 3] =
+            [(".bz2", "gzip"), (".gz", "gzip"), (".xz", "gzip")];
 
         /// The name of the command of `OWNER_SCRIPT`, `$0` of the shell.
         pub(super) const OWNER_NAME: &str = "own";
 
         /// The program that hands a path to the owner of another: the
         /// shell, as chown of BSD takes no reference path.
-        pub(super) const OWNER_PROGRAM: &str = "/bin/sh";
+        pub(super) const OWNER_PROGRAM: &str = "sh";
 
         /// The command of the shell: the owner and the group of the parent
         /// folder `$1` (stat of BSD) handed to the path `$2` and everything
         /// under it (chown -R of BSD).
-        pub(super) const OWNER_SCRIPT: &str = "exec /usr/sbin/chown -R \"$(/usr/bin/stat -f %u:%g \"$1\")\" \"$2\"";
+        pub(super) const OWNER_SCRIPT: &str = "owner=$(\"$4\" -f %u:%g \"$1\") && exec \"$3\" -R \"$owner\" \"$2\"";
 
         /// The argument of the shell ahead of its command.
         pub(super) const OWNER_SHELL: &str = "-c";
@@ -235,7 +232,7 @@ cfg_select! {
             ("TEMP", None);
     }
     _ => {
-        /// The archiver of the system under its root: GNU tar on Linux,
+        /// The archiver under an explicit system root: GNU tar on Linux,
         /// which reads TAR under gzip, bzip2, xz and zstd through their
         /// programs, and bsdtar on macOS, which also reads ZIP and 7z.
         pub(super) const ARCHIVER_PROGRAM: &str = "usr/bin/tar";
@@ -243,10 +240,14 @@ cfg_select! {
         /// The separator of the paths of the platform.
         pub(super) const SEPARATOR: char = '/';
 
-        /// The environment value that names the system directory, and its
-        /// default: none and the root, as POSIX roots its programs there.
-        pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
-            (None, Some(""));
+        /// Linux and macOS resolve the default archiver through the OS.
+        pub(super) const SYSTEM: (Option<&str>, Option<&str>) = (
+            None,
+            cfg_select! {
+                any(target_os = "linux", target_os = "macos") => None,
+                _ => Some(""),
+            },
+        );
 
         /// An explicit temporary directory from the environment. On macOS
         /// the fallback is the account's private directory from Darwin.
