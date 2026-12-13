@@ -169,6 +169,32 @@ in each direction on the established direct path. The fixture supplies its
 own peer directory. Account registration, relay heartbeats and the fleet's
 delivery path require separate verification.
 
+For an isolated account registration test, set `CONTROLLER_NAT_MAPPING=explicit`
+and pass the absolute path of `scripts/vpn-nat-relay.sh` as
+`CONTROLLER_NAT_WSS_LAUNCHER`. Set `CONTROLLER_NAT_WSS_HOST` to the hostname
+from the controller's relay configuration and `CONTROLLER_NAT_RELAY_TOOLS` to
+an absolute directory containing the gateway executable at
+`runtime/bin/wasm-direct`, the relay guest at `modules/wasm_direct_relay.poly`,
+the relay ConfigMap's `args` file, and nginx at `usr/sbin/nginx`. Use a fresh
+evidence directory with an absolute path. The gateway runs with io-uring and
+the relay's normal startup export. The network namespace has no external
+route. The TLS front simulates single-member Kubernetes discovery locally.
+
+The shell checks the directory at 3/8 while five WSS upgrades receive 404,
+then requires 8/8 exact-key identity responses after it removes the rejected
+routes. It also withdraws one controller's exact-key route while the
+directory still lists it and waits for renewal. The existing two-NAT check
+then verifies simultaneous direct connectivity checks before ICMP, followed
+by ICMP in both directions with the relay stopped. The fixed timeout for the
+whole WSS case is under ten minutes.
+
+Set `CONTROLLER_NAT_UPDATE_BINARY` to a locally built Linux controller with
+the `vpn` and `update` features to include SHA-based delivery in the same
+run. One node starts with an older hash and reads an empty release manifest.
+The fixture then publishes the selected executable. The shell checks the
+downloaded SHA, the exit of the predecessor, and the successor's relay
+identity before checking direct VPN and ICMP.
+
 ## The wasm-direct-core parts it carries out
 
 | wasm-direct-core part                                                         | Where                                                   |

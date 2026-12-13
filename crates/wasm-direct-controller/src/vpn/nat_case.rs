@@ -7,6 +7,8 @@ use core::net::{SocketAddr, SocketAddrV4};
 use wasm_direct_core::{RuntimeBuilder, default::TryDefault};
 use wasm_direct_http::HttpClient;
 
+use crate::identity::Identity;
+
 use super::*;
 
 const RELAY_ENV: &str = "CONTROLLER_NAT_RELAY";
@@ -90,6 +92,14 @@ fn controller_nat() {
                 } else {
                     Http::bind(&switches, log.detach()).await.unwrap().unwrap()
                 };
+                if live {
+                    Identity::read()
+                        .await
+                        .unwrap()
+                        .register(&mut http, &switches)
+                        .await
+                        .unwrap();
+                }
                 let mut stage = "initial";
                 let options = VpnOptions {
                     keepalive,
@@ -173,6 +183,12 @@ fn controller_nat() {
                 spawn_local(async move { stun_loop(stun).await.unwrap() });
                 http
             }
+            Config::Stun { listen } => {
+                let stun =
+                    socket::bind_udp(SocketAddr::V4(listen)).await.unwrap();
+                stun_loop(stun).await.unwrap();
+                return;
+            }
         };
         let status = root.tx.detach();
         spawn_local(async move {
@@ -198,6 +214,9 @@ enum Config {
         listen: SocketAddr,
         stun: SocketAddrV4,
         directory: String,
+    },
+    Stun {
+        listen: SocketAddrV4,
     },
 }
 

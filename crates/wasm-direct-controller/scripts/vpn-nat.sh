@@ -14,10 +14,21 @@
 # Set CONTROLLER_NAT_MAPPING=destination for two destination-dependent NATs,
 # or explicit for a destination-dependent NAT and an explicit UDP mapping.
 # Run these modes separately from the timing and membership cases above.
+# CONTROLLER_NAT_WSS_LAUNCHER starts an isolated relay with TLS. See README.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
 keepalive=${CONTROLLER_NAT_KEEPALIVE:-0}
+wss_launcher=${CONTROLLER_NAT_WSS_LAUNCHER:-}
+wss_host=${CONTROLLER_NAT_WSS_HOST:-}
+update_binary=${CONTROLLER_NAT_UPDATE_BINARY:-}
+if [[ -n $wss_launcher ]]; then
+    [[ -x $wss_launcher && $wss_launcher = /* && $wss_host =~ ^[A-Za-z0-9.-]+$ ]]
+    [[ ${CONTROLLER_NAT_MAPPING:-independent} == explicit ]]
+fi
+if [[ -n $update_binary ]]; then
+    [[ -n $wss_launcher && $update_binary = /* && -x $update_binary ]]
+fi
 [[ $keepalive =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( keepalive <= 65535 )) || exit 2
 mapping=${CONTROLLER_NAT_MAPPING:-independent}
 case "$mapping" in
@@ -57,11 +68,17 @@ if [[ ${1:-} != --isolated ]]; then
     sudo -n mknod -m 666 "$device_dir/urandom" c 1 9
     timeout_seconds=115
     if [[ $idle_recovery == 1 ]]; then timeout_seconds=180; fi
-    timeout --kill-after=5s "${timeout_seconds}s" unshare --user --map-root-user --mount --net --pid --fork --kill-child \
+    if [[ -n $wss_launcher ]]; then timeout_seconds=570; fi
+    pid_options=(--pid --fork --kill-child)
+    # The Linux updater discovers its predecessor through procfs. Keep
+    # procfs and getpid() in the same PID namespace on the update case.
+    if [[ -n $update_binary ]]; then pid_options=(); fi
+    timeout --kill-after=5s "${timeout_seconds}s" unshare --user --map-root-user --mount --net "${pid_options[@]}" \
         bash "$0" --isolated "$test_bin" "$evidence" "$device_dir" "$@"
     exit
 fi
 shift
+script_dir=$(dirname "$(realpath "$0")")
 test_bin=$1 evidence=$2 device_dir=$3 lan_a=$4 lan_b=$5 transit_a=$6 transit_b=$7 udp_a=$8 udp_b=$9
 endpoint_a="$transit_a.2:$udp_a"
 endpoint_b="$transit_b.2:$udp_b"
@@ -82,26 +99,35 @@ ip link set lo up
 
 in_ns() { nsenter --net="/run/netns/$1" "${@:2}"; }
 
+attach_node() {
+    local name=$1 side=$2 lan_address=$3
+    local node="node-$name" nat="nat-$side" lan_link="lan-$name"
+    ip netns add "$node"
+    ip link add name "$lan_link" netns "$nat" type veth peer name private netns "$node"
+    in_ns "$nat" ip link set "$lan_link" master lan
+    in_ns "$nat" ip link set "$lan_link" up
+    in_ns "$node" ip addr add "$lan_address/24" dev private
+    in_ns "$node" ip link set private up
+    in_ns "$node" ip link set lo up
+    in_ns "$node" ip route add default via "${lan_address%.*}.1"
+}
+
 attach_router() {
     local side=$1 lan=$2 transit=$3 external_port=$4 peer_transit=$5
-    local node="node-$side" nat="nat-$side" uplink="uplink-$side"
-    ip netns add "$node"
+    local nat="nat-$side" uplink="uplink-$side"
     ip netns add "$nat"
     ip link add name "$uplink" type veth peer name public netns "$nat"
-    ip link add name lan netns "$nat" type veth peer name private netns "$node"
     ip addr add "$transit.1/24" dev "$uplink"
     ip link set "$uplink" up
     in_ns "$nat" ip addr add "$transit.2/24" dev public
+    in_ns "$nat" ip link add name lan type bridge
     in_ns "$nat" ip addr add "$lan.1/24" dev lan
     in_ns "$nat" ip link set public up
     in_ns "$nat" ip link set lan up
     in_ns "$nat" ip link set lo up
     in_ns "$nat" ip route add default via "$transit.1"
     [[ $(in_ns "$nat" cat /proc/sys/net/ipv4/ip_forward) == 1 ]] || in_ns "$nat" sysctl -w net.ipv4.ip_forward=1
-    in_ns "$node" ip addr add "$lan.2/24" dev private
-    in_ns "$node" ip link set private up
-    in_ns "$node" ip link set lo up
-    in_ns "$node" ip route add default via "$lan.1"
+    attach_node "$side" "$side" "$lan.2"
     in_ns "$nat" iptables -P FORWARD DROP
     # A punch without an outbound mapping must not create a local flow at
     # the router's public address. Established reverse NAT enters FORWARD.
@@ -115,11 +141,12 @@ attach_router() {
         -m conntrack --ctstate NEW -j ACCEPT
     # RFC 4787 §4.1: give STUN and peer-bound UDP different public ports.
     if [[ $mapping == destination || ( $mapping == explicit && $side == a ) ]]; then
-        in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp -d "$peer_transit.2" \
+        in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp -s "$lan.2" -d "$peer_transit.2" \
             -j SNAT --to-source "$transit.2:$((external_port + 1))"
     fi
-    in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp \
+    in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp -s "$lan.2" \
         -j SNAT --to-source "$transit.2:$external_port"
+    in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp -j MASQUERADE
     in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p tcp -j MASQUERADE
     # Prevent host candidates from bypassing either translator.
     iptables -A FORWARD -d "$lan.0/24" -j DROP
@@ -132,6 +159,15 @@ stun_port=$((http_port + 1))
 attach_router a "$lan_a" "$transit_a" "$udp_a" "$transit_b"
 attach_router b "$lan_b" "$transit_b" "$udp_b" "$transit_a"
 
+nodes=(a b)
+if [[ -n $wss_launcher ]]; then
+    for index in {3..5}; do
+        attach_node "a$index" a "$lan_a.$index"
+        attach_node "b$index" b "$lan_b.$index"
+        nodes+=("a$index" "b$index")
+    done
+fi
+
 punch_block_seconds=${CONTROLLER_NAT_PUNCH_BLOCK_SECONDS:-0}
 [[ $punch_block_seconds =~ ^(0|[1-9][0-9]*)$ ]]
 filter_punch() {
@@ -142,14 +178,19 @@ if (( punch_block_seconds > 0 )); then filter_punch -A; fi
 
 relay="$transit_a.1:$http_port"
 stun="$transit_a.1:$stun_port"
-for side in a b; do
+account=$(cat /proc/sys/kernel/random/uuid)
+for side in "${nodes[@]}"; do
     mkdir -p "$side"
     tr -d '-' </proc/sys/kernel/random/uuid >"$side/machine-id"
-    jq -n --arg listen "0.0.0.0:$http_port" --arg stun "$stun" --arg account "${evidence##*/}" \
-        --argjson keepalive "$keepalive" '{role:"node",$listen,$stun,$account,$keepalive}' >"$side/config.json"
+    listen="0.0.0.0:$http_port"
+    if [[ -n $wss_launcher ]]; then listen=; fi
+    jq -n --arg listen "$listen" --arg stun "$stun" --arg account "$account" \
+        --argjson keepalive "$keepalive" \
+        '{role:"node",$stun,$account,$keepalive} + (if $listen=="" then {} else {$listen} end)' >"$side/config.json"
+    sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' "$side/machine-id" >"$side/id"
 done
-id_a=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' a/machine-id)
-id_b=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' b/machine-id)
+id_a=$(<a/id)
+id_b=$(<b/id)
 jq -n --arg listen "$relay" --arg stun "$stun" --arg directory "$evidence/directory.json" \
     '{role:"relay",$listen,$stun,$directory}' >relay.json
 jq -n \
@@ -163,7 +204,6 @@ else
     cp directory-full.json directory.json
 fi
 
-export CONTROLLER_NAT_RELAY="$relay"
 case_name=vpn::nat_case::controller_nat
 relay_delay=${CONTROLLER_NAT_RELAY_DELAY:-0}
 probe_seconds=${CONTROLLER_NAT_PROBE_SECONDS:-12}
@@ -172,16 +212,91 @@ start_relay() {
     CONTROLLER_NAT_CONFIG="$evidence/relay.json" "$test_bin" --exact "$case_name" --ignored --nocapture >relay.log 2>&1 &
     relay_pid=$!
 }
-if (( relay_delay == 0 )); then start_relay; fi
-for side in a b; do
+controller_pids=()
+cleanup_case() {
+    for pid in "${controller_pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done
+    if [[ -n ${relay_pid:-} ]]; then kill -TERM "$relay_pid" 2>/dev/null || true; fi
+    if [[ -n ${stun_pid:-} ]]; then kill -TERM "$stun_pid" 2>/dev/null || true; fi
+}
+if [[ -n $update_binary ]]; then
+    trap cleanup_case EXIT
+    trap 'exit 143' TERM
+fi
+wss_get() {
+    curl --noproxy '*' --cacert relay.crt --max-time 2 \
+        --resolve "$wss_host:443:${transit_a}.1" \
+        -H "Authorization: Bearer $account" "${@:2}" "https://$wss_host$1"
+}
+relay_requests() {
+    awk -v path="$1" -v status="$2" '$1 == path && $2 == status { count++ } END { print count+0 }' nginx/access.log
+}
+if [[ -n $wss_launcher ]]; then
+    unset CONTROLLER_NAT_RELAY
+    mkdir -p faults/local faults/remote
+    printf '%s %s\n' "${transit_a}.1" "$wss_host" >controller-hosts
+    if [[ -n $update_binary ]]; then
+        update_source="$script_dir/../src/update/consts.rs"
+        export CONTROLLER_NAT_UPDATE_HOST
+        CONTROLLER_NAT_UPDATE_HOST=$(sed -nE 's/.*const HOST: &str = "([^"]+)".*/\1/p' "$update_source")
+        [[ $CONTROLLER_NAT_UPDATE_HOST =~ ^[A-Za-z0-9.-]+$ ]]
+        printf '%s %s\n' "${transit_a}.1" "$CONTROLLER_NAT_UPDATE_HOST" >>controller-hosts
+        mkdir -p downloads b/controller-logs b/releases
+        printf '[]\n' >downloads/manifest.json
+        # The appended byte changes the predecessor hash without changing
+        # its Linux executable code or arguments.
+        cp "$update_binary" b/wasm-direct-controller
+        printf '\000' >>b/wasm-direct-controller
+        candidate_sha=$(sha256sum "$update_binary" | cut -d ' ' -f1)
+        candidate_name="wasm-direct-controller-$candidate_sha"
+        cp "$update_binary" "downloads/$candidate_name"
+        mtu=$(sed -nE 's/.*const MTU: u32 = ([0-9_]+);.*/\1/p' "$script_dir/../src/vpn/consts.rs" | tr -d _)
+        jq -n --arg key "$account" --arg stun "$stun" --argjson mtu "$mtu" \
+            '{account:{issuer:"",sub:($key+"-console"),key:$key},vpn:{keepalive:0,$mtu,$stun}}' >b/settings.json
+    fi
+    for side in b a4 b4 a5 b5; do touch "faults/local/$(<"$side/id")"; done
+    "$wss_launcher" "$evidence" "${transit_a}.1" "$wss_host" "$http_port" >relay.log 2>&1 &
+    relay_pid=$!
+    jq -n --arg listen "$stun" '{role:"stun",$listen}' >stun.json
+    CONTROLLER_NAT_CONFIG="$evidence/stun.json" "$test_bin" --exact "$case_name" --ignored --nocapture >stun.log 2>&1 &
+    stun_pid=$!
+    for attempt in {1..40}; do
+        if [[ -s relay.crt ]] && wss_get /remote -fsS >relay-ready.json 2>/dev/null; then break; fi
+        sleep 1
+    done
+    jq -e '. == []' relay-ready.json
+    http_port=$(sed -nE 's/.*Ipv4Addr::LOCALHOST, ([0-9_]+).*/\1/p' "$script_dir/../src/http/consts.rs" | tr -d _)
+    [[ $http_port =~ ^[0-9]+$ ]]
+else
+    export CONTROLLER_NAT_RELAY="$relay"
+    if (( relay_delay == 0 )); then start_relay; fi
+fi
+for side in "${nodes[@]}"; do
     (
         cd "$side"
         export CONTROLLER_NAT_CONFIG="$PWD/config.json"
-        in_ns "node-$side" unshare --mount bash -ec '
+        if [[ $side == b && -n $update_binary ]]; then
+            set -- "$PWD/wasm-direct-controller" --update --update-period 15 \
+                --update-directory "$PWD/releases" --relay --http --vpn \
+                --settings "$PWD/settings.json" --logs "$PWD/controller-logs"
+        else
+            set -- "$test_bin" --exact "$case_name" --ignored --nocapture
+        fi
+        namespace="/run/netns/node-$side"
+        runner=(nsenter --net="$namespace")
+        if [[ -n $update_binary ]]; then runner=(setsid "${runner[@]}"); fi
+        exec "${runner[@]}" unshare --mount bash -ec '
             mount --bind "$PWD/machine-id" /etc/machine-id
+            if [[ -s ../controller-hosts ]]; then
+                mount --bind "$PWD/../controller-hosts" /etc/hosts
+                mount --bind "$PWD/../relay.crt" "$(realpath /etc/ssl/certs/ca-certificates.crt)"
+            fi
+            if [[ $1 == "$PWD/wasm-direct-controller" ]]; then
+                printf "%s\n" "$BASHPID" >predecessor.pid
+            fi
             exec "$@"
-        ' bash "$test_bin" --exact "$case_name" --ignored --nocapture
+        ' bash "$@"
     ) >"$side/controller.log" 2>&1 &
+    controller_pids+=("$!")
 done
 
 state() { in_ns "node-$1" curl --noproxy '*' -fsS -H 'Connection: close' --max-time 1 "http://127.0.0.1:$http_port/v1/vpn/state"; }
@@ -192,19 +307,91 @@ done
 a=$(jq -er .address a/before.json)
 b=$(jq -er .address b/before.json)
 [[ $a != "$b" ]]
-if [[ $mapping == explicit ]]; then
-    # Emulate the reachability of a PCP MAP (RFC 6887 §11). Read the
-    # controller's private UDP port from state before installing the mapping.
-    port_b=$(jq -er '.port | select(type == "number" and . > 0 and . <= 65535)' b/before.json)
-    in_ns nat-b iptables -t nat -A PREROUTING -i public -p udp -d "$transit_b.2" --dport "$udp_b" \
-        -j DNAT --to-destination "$lan_b.2:$port_b"
-    in_ns nat-b iptables -A FORWARD -i public -o lan -p udp -d "$lan_b.2" --dport "$port_b" \
-        -m conntrack --ctstate NEW -j ACCEPT
-fi
 direct() {
     jq -e --arg address "$2" --arg endpoint "$3" \
         'any(.peers[]; .address==$address and .connected and .path=="vpn_direct" and .endpoint==$endpoint and .via==null)' "$1"
 }
+if [[ -n $wss_launcher ]]; then
+    for attempt in {1..40}; do
+        if wss_get /remote -fsS >directory-before.json &&
+            jq -e 'length == 3' directory-before.json >/dev/null &&
+            (( $(relay_requests "/local/$id_b" 404) > 0 )); then
+            break
+        fi
+        sleep 1
+    done
+    jq -e --arg id "$id_b" 'length == 3 and index($id) == null' directory-before.json
+    for side in b a4 b4 a5 b5; do
+        (( $(relay_requests "/local/$(<"$side/id")" 404) > 0 ))
+        status=$(wss_get "/remote/$(<"$side/id")/v1/info" -sS -o /dev/null -w '%{http_code}')
+        [[ $status == 404 ]]
+    done
+    state a >a/peer-missing.json
+    missing_peer=$(state a4 | jq -er .address)
+    jq -e --arg peer "$missing_peer" 'all(.peers[]; .address != $peer)' a/peer-missing.json
+    rm faults/local/*
+    for attempt in {1..70}; do
+        if wss_get /remote -fsS >directory-after.json &&
+            jq -e --argjson count "${#nodes[@]}" 'length == $count' directory-after.json >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    cat "${nodes[@]/%//id}" | jq -Rs 'split("\n") | map(select(length > 0)) | sort' >expected-directory.json
+    jq -e --slurpfile expected expected-directory.json 'sort == $expected[0]' directory-after.json
+    for side in "${nodes[@]}"; do
+        id=$(<"$side/id")
+        wss_get "/remote/$id/v1/info" -fsS |
+            jq -e --arg id "$id" '.id == $id' >/dev/null
+    done
+    path="/remote/$id_b/v1/info"
+    if [[ -n $update_binary ]]; then
+        predecessor=$(<b/predecessor.pid)
+        (( $(relay_requests /downloads/manifest.json 200) > 0 ))
+        [[ ! -e b/releases/$candidate_name ]] && kill -0 "$predecessor"
+        arch=$(uname -m)
+        platform=$(uname -s | tr '[:upper:]' '[:lower:]')
+        jq -n --arg arch "$arch" --arg platform "$platform" --arg sha "$candidate_sha" \
+            --arg url "https://$CONTROLLER_NAT_UPDATE_HOST/downloads/$candidate_name" \
+            '[{kind:"wasm-direct-controller",$arch,$platform,sha256:$sha,$url}]' >downloads/manifest.next
+        mv downloads/manifest.next downloads/manifest.json
+        for attempt in {1..150}; do
+            if [[ -f b/releases/$candidate_name ]] && ! kill -0 "$predecessor" 2>/dev/null; then break; fi
+            sleep 1
+        done
+        (( attempt < 150 ))
+        printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
+        for attempt in {1..25}; do
+            if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
+                jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
+                break
+            fi
+            sleep 1
+        done
+        (( attempt < 25 ))
+    fi
+    mkdir -p "faults${path%/*}"
+    touch "faults$path"
+    closed=$(relay_requests "/local/$id_b" 101)
+    [[ $(wss_get "$path" -sS -o /dev/null -w '%{http_code}') == 404 ]]
+    wss_get /remote -fsS | jq -e --arg id "$id_b" 'index($id) != null'
+    # Nginx writes the 101 access entry when a WebSocket closes. The key
+    # session checks its own route even while auxiliary sessions stay open.
+    for attempt in {1..270}; do
+        if (( $(relay_requests "/local/$id_b" 101) > closed )); then break; fi
+        sleep 1
+    done
+    (( attempt < 270 ))
+    rm "faults$path"
+    for attempt in {1..25}; do
+        if wss_get "$path" -fsS >b/renewed.json 2>/dev/null &&
+            jq -e --arg id "$id_b" '.id == $id' b/renewed.json >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < 25 ))
+fi
 if (( relay_delay > 0 )); then
     if in_ns node-a ping -n -c 1 -w 1 "$b" >a/without-relay.log; then exit 1; fi
     grep -F '1 packets transmitted, 0 received' a/without-relay.log
@@ -270,6 +457,14 @@ if (( punch_block_seconds > 0 )); then
     (( attempt < probe_seconds ))
 fi
 if [[ $mapping == explicit ]]; then
+    # Emulate PCP MAP (RFC 6887 §11) for the live socket. A successor can
+    # take the spare port while the predecessor still owns the first one.
+    state b >b/mapping.json
+    port_b=$(jq -er '.port | select(type == "number" and . > 0 and . <= 65535)' b/mapping.json)
+    in_ns nat-b iptables -t nat -A PREROUTING -i public -p udp -d "$transit_b.2" --dport "$udp_b" \
+        -j DNAT --to-destination "$lan_b.2:$port_b"
+    in_ns nat-b iptables -A FORWARD -i public -o lan -p udp -d "$lan_b.2" --dport "$port_b" \
+        -m conntrack --ctstate NEW -j ACCEPT
     # The peer-reflexive port must be learned before the TUN sends ICMP.
     for ((attempt = 0; attempt < probe_seconds; attempt++)); do
         state a >a/pre-icmp.json
@@ -316,8 +511,14 @@ direct a/direct.json "$b" "$endpoint_b"
 direct b/direct.json "$a" "$endpoint_a"
 for side in a b; do
     if [[ $side == a ]]; then key=$id_a peer=$b; else key=$id_b peer=$a; fi
-    curl --noproxy '*' -fsS --max-time 8 -H 'Content-Type: application/json' \
-        --data-binary "\"$peer\"" "http://$relay/remote/$key/v1/vpn/echo" >"$side/echo.json"
+    path="/remote/$key/v1/vpn/echo"
+    if [[ -n $wss_launcher ]]; then
+        wss_get "$path" -fsS --max-time 8 -H 'Content-Type: application/json' \
+            --data-binary "\"$peer\"" >"$side/echo.json"
+    else
+        curl --noproxy '*' -fsS --max-time 8 -H 'Content-Type: application/json' \
+            --data-binary "\"$peer\"" "http://$relay$path" >"$side/echo.json"
+    fi
     jq -e '.sent == 3 and .replies == 3' "$side/echo.json"
 done
 if [[ $idle_recovery == 1 ]]; then
@@ -360,8 +561,14 @@ if [[ ${CONTROLLER_NAT_CHECK_REFRESH:-0} == 1 ]]; then
     awk '$3 == "ACCEPT" && $1 > 0 { refreshed++ }
          END { exit !(refreshed == 2) }' stun-refresh.tsv
 fi
-kill -KILL "$relay_pid"
-wait "$relay_pid" 2>/dev/null || [[ $? == 137 ]]
+if [[ -n $wss_launcher ]]; then
+    kill -TERM "$relay_pid" "$stun_pid"
+    wait "$relay_pid" 2>/dev/null || [[ $? == 143 ]]
+    if wss_get /remote -fsS >/dev/null 2>&1; then exit 1; fi
+else
+    kill -KILL "$relay_pid"
+    wait "$relay_pid" 2>/dev/null || [[ $? == 137 ]]
+fi
 in_ns node-a ping -n -c 3 -w 5 "$b" >a/direct-icmp.log &
 icmp_a=$!
 in_ns node-b ping -n -c 3 -w 5 "$a" >b/direct-icmp.log &
