@@ -240,6 +240,43 @@ impl Fuse {
         })
     }
 
+    /// Checks whether an inherited descriptor points to a FUSE device
+    /// exposed in the current mount namespace.
+    #[cfg(target_os = "linux")]
+    pub async fn is_inherited_device(fd: RawFd) -> Result<bool> {
+        let table = Self::mount_table().await?;
+        let proc_mounts = table.lines().filter_map(|line| {
+            let (mount, filesystem) = line.split_once(" - ")?;
+            if filesystem.split_ascii_whitespace().next()? != "proc" {
+                return None;
+            }
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            if fields.next()? != "/" {
+                return None;
+            }
+            fields.next().map(Self::mount_directory)
+        });
+        for procfs in proc_mounts {
+            let path = PathBuf::try_from(format!(
+                "{}/self/fd/{fd}",
+                procfs.trim_end_matches('/')
+            ))?;
+            if let Ok(target) = builtins::fs::read_link(&path).await {
+                return Ok(Self::device_paths(&table)
+                    .any(|candidate| &**target == candidate.as_str())
+                    && builtins::fs::statx(&target)
+                        .await
+                        .is_ok_and(|metadata| {
+                            matches!(
+                                metadata.ty(),
+                                wasm_direct_core::fs::FileType::CharDevice
+                            )
+                        }));
+            }
+        }
+        Ok(false)
+    }
+
     #[cfg(target_os = "linux")]
     async fn open_device() -> Result<OwnedFd> {
         use wasm_direct_core::fs::FileType;

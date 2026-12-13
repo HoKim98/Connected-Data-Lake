@@ -176,13 +176,6 @@ cfg_select! {
         #[cfg(feature = "update")]
         pub(super) const F_SETFD: i32 = 2;
 
-        /// The directory of the descriptors of the process, each a link to
-        /// the file it names (proc_pid_fd(5)).
-        pub(super) const DESCRIPTORS: &str = "/proc/self/fd";
-
-        /// The device each drive reads and writes (fuse(4)).
-        pub(super) const DEVICE: &str = "/dev/fuse";
-
         /// The head of the line of the group identities of the process, the
         /// real one first (proc_pid_status(5)).
         pub(super) const GID: &str = "Gid:";

@@ -1287,7 +1287,7 @@ cfg_select! {
 
         use self::consts::{
             ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
-            DELETE, DESCRIPTORS, DEVICE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
+            DELETE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
             NODES, NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
             SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
@@ -2108,8 +2108,8 @@ cfg_select! {
             }
 
             /// Adopts `drive` over the volume at `root` with its state
-            /// `state` when `fd`, its /dev/fuse descriptor, reads as
-            /// /dev/fuse under /proc/self/fd: this controller holds it from
+            /// `state` when `fd` points to a FUSE device found in the
+            /// process's mount table: this controller holds it from
             /// its start and opens no /dev/fuse of its own before its first
             /// order ends, so the descriptor is the one of that drive; a
             /// work of the owner of its own serves it through `Fuse::adopt`
@@ -2141,9 +2141,7 @@ cfg_select! {
                     );
                     return attached.await.map(drop);
                 }
-                let device = PathBuf::try_from(format!("{DESCRIPTORS}/{fd}"))?;
-                let held = builtins::fs::read_link(&device).await;
-                if held.ok() != Some(PathBuf::try_from(DEVICE)?) {
+                if !Fuse::is_inherited_device(fd).await? {
                     let point = PathBuf::try_from(drive.target.as_str())?;
                     let unmounted = Fuse::unmount(&drive.target);
                     return unmounted.and(builtins::fs::rmdir(&point).await);
