@@ -1474,6 +1474,8 @@ impl Relay {
                 // no work on the socket any more and is left where it stands
                 // (626).
                 match select(owning, pin!(time::sleep(ENDED))).await {
+                    // A new account can reach the owner during shutdown.
+                    Either::Left((Ok(Some(account)), _)) => Ok(Some(account)),
                     Either::Left((owned, _)) => owned.and(silent),
                     Either::Right(_) => silent,
                 }
@@ -2513,6 +2515,44 @@ mod cases {
             closed.tx.close().await.unwrap();
             open.rx.close().await.unwrap();
             open.tx.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_late_account_change_survives_the_watchdog_shutdown() {
+        use super::consts::ENDED;
+
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let local =
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+            let socket = builtins::socket::bind_udp(local).await.unwrap();
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let heard = Cell::new(true);
+            let owning = async {
+                assert!(matches!(queue.rx.next().await?, Message::End(_)));
+                builtins::time::sleep(ENDED + ENDED / 2).await?;
+                Ok(Some(()))
+            };
+            let missing = ready(Err(ErrorKind::NotFound.into()));
+
+            let next = Relay::watched(
+                owning,
+                &heard,
+                queue.tx.detach(),
+                SILENCE,
+                Some(socket.as_raw_fd()),
+                missing,
+            )
+            .await;
+
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+            socket.close().await.unwrap();
+            assert_eq!(next.unwrap(), Some(()));
         });
     }
 
