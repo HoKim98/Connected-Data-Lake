@@ -89,12 +89,21 @@ pub struct Service<M: Model, T: Template> {
 
 enum Checkpoint {
     Directory(&'static str),
-    ModelRoot(Option<&'static str>),
+    Account {
+        build_directory: Option<&'static str>,
+        build_root: Option<&'static str>,
+    },
+}
+
+#[derive(Default)]
+struct AccountPaths {
+    directory: Option<String>,
+    root: Option<String>,
 }
 
 /// Reads the gateway's exec-time environment when its filesystem exposes
 /// procfs.
-async fn account_model_root() -> Option<String> {
+async fn account_paths() -> Option<AccountPaths> {
     let path = PathBuf::try_from("/proc/self/environ").ok()?;
     let file = File::open(&path, FileOptions::default().read_only())
         .await
@@ -102,6 +111,7 @@ async fn account_model_root() -> Option<String> {
     let read = async {
         let mut bytes = Vec::new();
         let mut start = 0;
+        let mut paths = AccountPaths::default();
         loop {
             let offset = i64::try_from(bytes.len()).ok()?;
             let count = pipe::pread(
@@ -119,14 +129,25 @@ async fn account_model_root() -> Option<String> {
                     break;
                 };
                 start += entry.len() + 1;
-                if let Some(root) =
-                    entry.strip_prefix(b"AI_INFERENCE_MODELS_ROOT=")
+                let Ok(entry) = core::str::from_utf8(entry) else {
+                    continue;
+                };
+                if let Some(directory) = entry
+                    .strip_prefix("AI_INFERENCE_CHECKPOINT=")
+                    .filter(|value| !value.is_empty())
                 {
-                    return core::str::from_utf8(root).ok().map(String::from);
+                    paths.directory = Some(String::from(directory));
+                    return Some(paths);
+                }
+                if let Some(root) = entry
+                    .strip_prefix("AI_INFERENCE_MODELS_ROOT=")
+                    .filter(|value| !value.is_empty())
+                {
+                    paths.root.get_or_insert_with(|| String::from(root));
                 }
             }
             if count == 0 {
-                return None;
+                return Some(paths);
             }
         }
     }
@@ -241,7 +262,25 @@ impl<M: Model, T: Template> Service<M, T> {
         root: Option<&'static str>,
         template: T,
     ) -> Self {
-        Self::with_checkpoint(name, Checkpoint::ModelRoot(root), template)
+        Self::from_account(name, None, root, template)
+    }
+
+    /// The service of `name` with checkpoint paths supplied by its account.
+    #[doc(hidden)]
+    pub const fn from_account(
+        name: &'static str,
+        build_directory: Option<&'static str>,
+        build_root: Option<&'static str>,
+        template: T,
+    ) -> Self {
+        Self::with_checkpoint(
+            name,
+            Checkpoint::Account {
+                build_directory,
+                build_root,
+            },
+            template,
+        )
     }
 
     const fn with_checkpoint(
@@ -265,13 +304,23 @@ impl<M: Model, T: Template> Service<M, T> {
     async fn checkpoint_directory(&self) -> Result<PathBuf> {
         match self.checkpoint {
             Checkpoint::Directory(directory) => PathBuf::try_from(directory),
-            Checkpoint::ModelRoot(build_root) => {
-                let account_root = account_model_root().await;
-                let root = account_root
-                    .as_deref()
-                    .filter(|root| !root.is_empty())
-                    .or(build_root.filter(|root| !root.is_empty()));
-                match root {
+            Checkpoint::Account {
+                build_directory,
+                build_root,
+            } => {
+                let paths = account_paths().await.unwrap_or_default();
+                if let Some(directory) = paths.directory.as_deref() {
+                    return PathBuf::try_from(directory);
+                }
+                if let Some(root) = paths.root.as_deref() {
+                    return Ok(PathBuf::try_from(root)?.join(self.name));
+                }
+                if let Some(directory) =
+                    build_directory.filter(|value| !value.is_empty())
+                {
+                    return PathBuf::try_from(directory);
+                }
+                match build_root.filter(|value| !value.is_empty()) {
                     Some(root) => Ok(PathBuf::try_from(root)?.join(self.name)),
                     None => PathBuf::try_from(self.name),
                 }

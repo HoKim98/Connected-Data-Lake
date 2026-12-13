@@ -44,10 +44,10 @@ pub mod tokenizer;
 /// `^/v1/(chat/)?completions/?$` over `L7/http`, serving `model` under
 /// `name` from its checkpoint directory, chat requests through `template`
 /// and text completion requests on their prompt as given. By default the
-/// checkpoint is `name` under the gateway's `AI_INFERENCE_MODELS_ROOT`.
-/// When unset, the guest uses the build account's value or the gateway's
-/// working directory. A build account can supply its selected directory in
-/// `AI_INFERENCE_CHECKPOINT`. An explicit `checkpoint` takes precedence.
+/// checkpoint is the gateway's `AI_INFERENCE_CHECKPOINT` or `name` under its
+/// `AI_INFERENCE_MODELS_ROOT`. When unset, the guest uses the corresponding
+/// build settings or the gateway's working directory. An explicit
+/// `checkpoint` takes precedence.
 ///
 /// ```ignore
 /// ::cdl_model_ai_inference::serve! {
@@ -109,15 +109,11 @@ pub macro serve_service {
         $crate::serve::Service::new($name, $checkpoint, $template)
     },
     ($name:literal, $template:expr) => {
-        match option_env!("AI_INFERENCE_CHECKPOINT") {
-            Some(directory) if !directory.is_empty() => {
-                $crate::serve::Service::new($name, directory, $template)
-            }
-            _ => $crate::serve::Service::from_model_root(
-                $name,
-                option_env!("AI_INFERENCE_MODELS_ROOT"),
-                $template,
-            ),
-        }
+        $crate::serve::Service::from_account(
+            $name,
+            option_env!("AI_INFERENCE_CHECKPOINT"),
+            option_env!("AI_INFERENCE_MODELS_ROOT"),
+            $template,
+        )
     },
 }
