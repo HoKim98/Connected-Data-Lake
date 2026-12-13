@@ -236,9 +236,9 @@ fn update(
     if unit != "쌍" {
         return Err("Invalid VPN graph unit");
     }
-    if via <= current_value && unknown != 0 {
+    if unknown != 0 {
         return Err(
-            "Incomplete relay evidence for verifying the published count",
+            "Incomplete relay evidence for verifying the total pair count",
         );
     }
     let ending = &row[row.trim_end_matches(['\r', '\n']).len()..];
