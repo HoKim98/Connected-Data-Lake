@@ -5,7 +5,7 @@
 //! `<state>/proc/<id>.{out,err}`, polls `process::status` with
 //! `time::sleep` between polls, and reads both files back.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use core::{fmt::Write, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,25 @@ async fn executable(path: &str) -> bool {
     })
 }
 
+/// Returns configured tool directories or the host's absolute PATH entries.
+pub async fn tool_dirs(config: &Config) -> Result<Cow<'_, [String]>> {
+    if let Some(dirs) = config.tool_dirs.as_deref() {
+        return Ok(Cow::Borrowed(dirs));
+    }
+
+    let environment = attr::read(&config.proc_path("environ")).await?;
+    let dirs = environment
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"PATH="))
+        .into_iter()
+        .flat_map(|path| path.split(|byte| *byte == b':'))
+        .filter_map(|dir| core::str::from_utf8(dir).ok())
+        .filter(|dir| dir.starts_with('/'))
+        .map(String::from)
+        .collect();
+    Ok(Cow::Owned(dirs))
+}
+
 /// Resolves a tool name to an absolute path over the tool directories.
 pub async fn resolve(config: &Config, tool: &str) -> Result<String> {
     if tool.starts_with('/') {
@@ -114,26 +133,9 @@ pub async fn resolve(config: &Config, tool: &str) -> Result<String> {
         }
         bail!(NotFound, "tool {tool} is absent or lacks an execute bit");
     }
-    let host_dirs;
-    let dirs = match config.tool_dirs.as_deref() {
-        Some(dirs) => dirs,
-        None => {
-            let path = format!("{}/self/environ", config.procfs);
-            let environment = attr::read(&path).await?;
-            host_dirs = environment
-                .split(|byte| *byte == 0)
-                .find_map(|entry| entry.strip_prefix(b"PATH="))
-                .into_iter()
-                .flat_map(|path| path.split(|byte| *byte == b':'))
-                .filter_map(|dir| core::str::from_utf8(dir).ok())
-                .filter(|dir| dir.starts_with('/'))
-                .map(String::from)
-                .collect::<Vec<_>>();
-            &host_dirs
-        }
-    };
-    for dir in dirs {
-        let candidate = format!("{dir}/{tool}");
+    let dirs = tool_dirs(config).await?;
+    for dir in dirs.iter() {
+        let candidate = format!("{}/{tool}", dir.trim_end_matches('/'));
         if executable(&candidate).await {
             return Ok(candidate);
         }

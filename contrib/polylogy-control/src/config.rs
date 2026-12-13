@@ -227,7 +227,7 @@ pub async fn configuration_path() -> Result<Option<String>> {
 }
 
 /// Resolves a configuration file from an explicit service setting, systemd's
-/// configuration directory, or the account's XDG configuration directory.
+/// configuration directories, or the account and system XDG directories.
 pub async fn service_configuration_path(
     variable: &str,
     application: &str,
@@ -242,26 +242,39 @@ pub async fn service_configuration_path(
         environment_value(&environment, name)
             .filter(|path| path.starts_with('/'))
     };
-    let directory = environment_value(&environment, "CONFIGURATION_DIRECTORY")
-        .and_then(|value| value.split(':').find(|path| path.starts_with('/')));
-    Ok(absolute(variable)
-        .map(String::from)
-        .or_else(|| {
-            directory.map(|dir| format!("{}/{file}", dir.trim_end_matches('/')))
-        })
-        .or_else(|| {
-            absolute("XDG_CONFIG_HOME").map(|dir| {
-                format!("{}/{application}/{file}", dir.trim_end_matches('/'))
-            })
-        })
-        .or_else(|| {
-            absolute("HOME").map(|dir| {
-                format!(
-                    "{}/.config/{application}/{file}",
-                    dir.trim_end_matches('/')
-                )
-            })
-        }))
+    if let Some(path) = absolute(variable) {
+        return Ok(Some(String::from(path)));
+    }
+    let directories = |name| {
+        environment_value(&environment, name)
+            .into_iter()
+            .flat_map(|value| value.split(':'))
+            .filter(|path| path.starts_with('/'))
+    };
+    let service = directories("CONFIGURATION_DIRECTORY")
+        .map(|dir| format!("{}/{file}", dir.trim_end_matches('/')));
+    let account = absolute("XDG_CONFIG_HOME").map(String::from).or_else(|| {
+        absolute("HOME")
+            .map(|dir| format!("{}/.config", dir.trim_end_matches('/')))
+    });
+    let xdg = account
+        .as_deref()
+        .into_iter()
+        .chain(directories("XDG_CONFIG_DIRS"))
+        .map(|dir| {
+            format!("{}/{application}/{file}", dir.trim_end_matches('/'))
+        });
+    let mut preferred = None;
+    for path in service.chain(xdg) {
+        match attr::metadata(&path).await {
+            Ok(_) => return Ok(Some(path)),
+            Err(error) if *error.kind() == ErrorKind::NotFound => {
+                preferred.get_or_insert(path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(preferred)
 }
 
 fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
