@@ -67,8 +67,8 @@ cfg_select! {
 
         use self::consts::{
             ADDRESS, ASSIGNED, CODE, COLON, DEVICE, EUI48, HOSTNAME, LIMIT,
-            MACHINE_ID, NETWORK, NVME, PERMANENT, PLACEHOLDERS, PRINTABLE,
-            SERIAL,
+            MACHINE_ID, MOUNTINFO, NETWORK, NVME, PERMANENT, PLACEHOLDERS,
+            PRINTABLE, SERIAL,
         };
 
         impl Host {
@@ -120,14 +120,80 @@ cfg_select! {
                 Ok(String::from_utf8(data)?)
             }
 
+            /// Finds the root of sysfs in the calling process's mount table.
+            async fn sysfs() -> Result<PathBuf> {
+                let path = PathBuf::try_new(MOUNTINFO)?;
+                let file =
+                    File::open(&path, FileOptions::default().read_only())
+                        .await?;
+                let read: Result<Vec<u8>> = async {
+                    let mut bytes = Vec::new();
+                    loop {
+                        let Ok(offset) = i64::try_from(bytes.len()) else {
+                            bail!(
+                                InvalidData,
+                                "the process mount table is too large"
+                            );
+                        };
+                        if pipe::pread(
+                            file.as_raw_fd(),
+                            offset,
+                            &mut bytes,
+                            4096,
+                            false,
+                        )
+                        .await?
+                            == 0
+                        {
+                            return Ok(bytes);
+                        }
+                    }
+                }
+                .await;
+                let closed = file.close().await;
+                let bytes = read?;
+                closed?;
+                let Some(directory) =
+                    bytes.split(|&byte| byte == b'\n').find_map(|line| {
+                        let (mount, filesystem) = core::str::from_utf8(line)
+                            .ok()?
+                            .split_once(" - ")?;
+                        if filesystem.split_ascii_whitespace().next()?
+                            != "sysfs"
+                        {
+                            return None;
+                        }
+                        let mut fields = mount.split_ascii_whitespace().skip(3);
+                        if fields.next()? != "/" {
+                            return None;
+                        }
+                        fields.next().filter(|path| path.starts_with('/'))
+                    })
+                else {
+                    bail!(
+                        NotFound,
+                        "no complete sysfs mount in the process mount table"
+                    );
+                };
+                // Decode backslashes last to preserve literal escape text.
+                PathBuf::try_from(
+                    directory
+                        .replace("\\040", " ")
+                        .replace("\\011", "\t")
+                        .replace("\\012", "\n")
+                        .replace("\\134", "\\"),
+                )
+            }
+
             /// Answers the 32 hexadecimal digits of the lowest permanent
-            /// hardware address among the network interfaces of
-            /// `/sys/class/net` that a device of the machine carries (a
+            /// hardware address among the network interfaces that a
+            /// device of the machine carries (a
             /// `device` link and `addr_assign_type` 0, `NET_ADDR_PERM` of
             /// netdevice.h), so the identity stands the same at every start;
             /// a machine with no such interface answers those of `drives`.
             async fn physical() -> Result<String> {
-                let directory = PathBuf::try_new(NETWORK)?;
+                let sysfs = Self::sysfs().await?;
+                let directory = sysfs.join(NETWORK);
                 let entries = builtins::fs_stream::listdir(&directory).await?;
                 let entries: Vec<_> = entries.try_collect().await?;
                 let mut lowest = u64::MAX;
@@ -167,13 +233,13 @@ cfg_select! {
                     }
                 }
                 if lowest == u64::MAX {
-                    return Self::drives().await;
+                    return Self::drives(&sysfs).await;
                 }
                 Ok(format!("{lowest:032x}"))
             }
 
             /// Answers the 32 hexadecimal digits of the lowest serial number
-            /// among the NVMe controllers of `/sys/class/nvme`, which every
+            /// among the NVMe controllers of the sysfs mount, which every
             /// user reads, a container of a bridge network among them: each
             /// character of the trimmed serial, ASCII `PRINTABLE` and the 63
             /// after it with a small letter read as its capital, takes
@@ -182,8 +248,8 @@ cfg_select! {
             /// drive and stands the same at every start; a serial of another
             /// character names no drive, and a machine with no named drive
             /// answers `NotFound`.
-            async fn drives() -> Result<String> {
-                let directory = PathBuf::try_new(NVME)?;
+            async fn drives(sysfs: &PathBuf) -> Result<String> {
+                let directory = sysfs.join(NVME);
                 let entries = builtins::fs_stream::listdir(&directory).await?;
                 let entries: Vec<_> = entries.try_collect().await?;
                 let mut lowest = u128::MAX;

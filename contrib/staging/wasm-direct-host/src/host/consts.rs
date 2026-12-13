@@ -38,11 +38,14 @@ cfg_select! {
         /// that the installation sets (machine-id(5)).
         pub(super) const MACHINE_ID: &str = "/etc/machine-id";
 
-        /// The network interfaces of the machine (sysfs-class-net).
-        pub(super) const NETWORK: &str = "/sys/class/net";
+        /// The process mount table (proc_pid_mountinfo(5)).
+        pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
 
-        /// The NVMe controllers of the machine (sysfs-class-nvme).
-        pub(super) const NVME: &str = "/sys/class/nvme";
+        /// The network interfaces relative to the sysfs root (sysfs-class-net).
+        pub(super) const NETWORK: &str = "class/net";
+
+        /// The NVMe controllers relative to the sysfs root (sysfs-class-nvme).
+        pub(super) const NVME: &str = "class/nvme";
 
         /// The `addr_assign_type` of a permanent address (`NET_ADDR_PERM` of
         /// netdevice.h).
@@ -50,9 +53,7 @@ cfg_select! {
 
         /// The identities of `/etc/machine-id` that name no machine: the null
         /// identity and the all-ones one (`SD_ID128_NULL` and
-        /// `SD_ID128_ALLF` of sd-id128.h), the second the one the image of
-        /// the DGX Spark 37 container desktop carries for every container of
-        /// it.
+        /// `SD_ID128_ALLF` of sd-id128.h).
         pub(super) const PLACEHOLDERS: [u128; 2] = [u128::MIN, u128::MAX];
 
         /// The first character of the six-bit code of a serial number, the
