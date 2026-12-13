@@ -16,7 +16,6 @@ use wasm_direct_core::{
 };
 
 const LIBRARY_PATH: &CStr = c"MACFUSE_LIBRARY_PATH";
-const DEFAULT_LIBRARY: &CStr = c"/usr/local/lib/libfuse.2.dylib";
 const PROGRAM: &CStr = c"data-pond";
 const OPTIONS: &CStr = c"backend=fskit,fsname=Data Pond,volname=Data Pond";
 const SESSION_OPTIONS: &CStr = c"big_writes,max_write=131072";
@@ -120,16 +119,17 @@ impl Library {
         // SAFETY: the variable name is a static C string. The process reads
         // the startup environment without changing it.
         let configured = unsafe { getenv(LIBRARY_PATH.as_ptr()) };
-        let path = if configured.is_null() {
-            DEFAULT_LIBRARY
-        } else {
-            // SAFETY: getenv returned a non-null, NUL-terminated value.
-            let path = unsafe { CStr::from_ptr(configured) };
-            if !path.to_bytes().starts_with(b"/") {
-                bail!(InvalidInput, "MACFUSE_LIBRARY_PATH must be absolute");
-            }
-            path
-        };
+        if configured.is_null() {
+            bail!(
+                NotFound,
+                "set MACFUSE_LIBRARY_PATH to the installed macFUSE library"
+            );
+        }
+        // SAFETY: getenv returned a non-null, NUL-terminated value.
+        let path = unsafe { CStr::from_ptr(configured) };
+        if !path.to_bytes().starts_with(b"/") {
+            bail!(InvalidInput, "MACFUSE_LIBRARY_PATH must be absolute");
+        }
         // SAFETY: path is an absolute, NUL-terminated library path.
         let handle = unsafe { dlopen(path.as_ptr(), RTLD_NOW | RTLD_NODELETE) };
         NonNull::new(handle)
