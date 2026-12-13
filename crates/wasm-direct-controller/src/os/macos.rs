@@ -33,6 +33,8 @@ pub(crate) enum LocalDirectory {
     #[cfg(feature = "update")]
     Applications = 1,
     Library = 5,
+    #[cfg(feature = "mount")]
+    Caches = 13,
     ApplicationSupport = 14,
 }
 
@@ -83,7 +85,7 @@ use core::{
 
 // Darwin determines the private temporary directory for the effective user.
 // The filesystem builtins take a path and cannot query this directory.
-#[cfg(any(feature = "filesystem", feature = "update"))]
+#[cfg(any(feature = "filesystem", feature = "mount", feature = "update"))]
 pub(crate) fn temporary_directory() -> Option<alloc::string::String> {
     const DARWIN_USER_TEMP_DIR: i32 = 65_537;
     super::configuration_string(DARWIN_USER_TEMP_DIR)

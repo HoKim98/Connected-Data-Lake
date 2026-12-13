@@ -34,7 +34,8 @@ use wasm_direct_fs_websocket::controller::Controller;
 use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::os::macos::{
-    _NSGetExecutablePath, chmod, chown, console_user, geteuid, getpeereid,
+    _NSGetExecutablePath, LocalDirectory, chmod, chown, console_user, geteuid,
+    getpeereid, local_directory, temporary_directory,
 };
 
 use super::{
@@ -44,7 +45,7 @@ use super::{
 
 const LOCAL: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 17832));
-const POINT_PREFIX: &str = "/tmp/data-pond-";
+const POINT_PREFIX: &str = "data-pond-";
 const DIRECTORY_MODE: u32 = 0o700;
 const PARENT_MODE: u32 = 0o711;
 const WORKER: &str = "macos-mount-worker";
@@ -56,6 +57,25 @@ const WAIT_INTERVAL: Duration = Duration::from_secs(1);
 const RUNNING: i32 = -1;
 
 static MOUNT_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+
+fn mount_directory(privileged: bool) -> Result<PathBuf> {
+    if privileged {
+        // This directory is traversable by the console account running the
+        // FSKit worker and is writable by the system controller.
+        return local_directory(LocalDirectory::Caches);
+    }
+    let directory = temporary_directory().ok_or(ErrorKind::NotFound)?;
+    PathBuf::try_from(directory.as_str())
+}
+
+fn mount_path(path: &str) -> &str {
+    // Darwin can report the canonical spelling of its /var and /tmp aliases.
+    if path.starts_with("/private/var/") || path.starts_with("/private/tmp/") {
+        &path["/private".len()..]
+    } else {
+        path
+    }
+}
 
 #[derive(Deserialize)]
 struct Query {
@@ -169,20 +189,24 @@ impl Mount {
                 }
             }
         };
-        let location = format!("{POINT_PREFIX}{resource}");
+        // SAFETY: the process credential call takes no pointers.
+        let privileged = unsafe { geteuid() } == 0;
+        let location = mount_directory(privileged)?
+            .join(format!("{POINT_PREFIX}{resource}").as_str());
         // The console user owns the actual FSKit mount point. Its parent
         // belongs to the controller, so the user cannot replace the path
         // while the root service is waiting to unmount it.
-        // SAFETY: the process credential call takes no pointers.
-        let (target, parent) = if unsafe { geteuid() } == 0 {
-            let parent = PathBuf::try_from(location.as_str())?;
+        let (point, parent) = if privileged {
             // FSKit can retain the old path briefly after unmounting.
             let sequence = MOUNT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            (format!("{location}/volume-{sequence}"), Some(parent))
+            (
+                location.join(format!("volume-{sequence}").as_str()),
+                Some(location),
+            )
         } else {
             (location, None)
         };
-        let point = PathBuf::try_from(target.as_str())?;
+        let target = String::from(&**point);
         let mounted = pipe::pipe2(ANSWER).await?;
         let Pipe2 { rx, tx } = pipe::pipe2(STOP).await?;
         let id = rx.as_raw_fd();
@@ -540,15 +564,15 @@ impl Mount {
         path: PathBuf,
         queue: &TypedTx<Option<Order>, RawFd>,
     ) -> Result<PathBuf> {
-        let point = path
-            .strip_prefix("/private")
-            .filter(|point| point.starts_with(POINT_PREFIX))
-            .unwrap_or(&path);
-        if !point.starts_with(POINT_PREFIX) {
+        let point = mount_path(&path);
+        if !point
+            .split('/')
+            .any(|component| component.starts_with(POINT_PREFIX))
+        {
             return Ok(path);
         }
         for (drive, root) in Self::list(queue).await? {
-            if let Some(tail) = point.strip_prefix(drive.target.as_str()) {
+            if let Some(tail) = point.strip_prefix(mount_path(&drive.target)) {
                 if tail.is_empty() {
                     return PathBuf::try_from(root);
                 }

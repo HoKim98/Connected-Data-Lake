@@ -124,12 +124,23 @@ mod cases {
         consts::{ID, PROGRAM},
     };
 
-    /// A program of the machine that ends with a code other than 0 whatever
-    /// its arguments, and installs nothing.
-    const FAILING: &str = cfg_select! {
-        windows => r"C:\Windows\System32\where.exe",
-        _ => "/usr/bin/false",
-    };
+    #[cfg(windows)]
+    fn system_directory() -> String {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
+        }
+
+        // SAFETY: Zero capacity queries the required buffer size.
+        let capacity = unsafe { GetSystemDirectoryW(core::ptr::null_mut(), 0) };
+        assert_ne!(capacity, 0);
+        let mut path = alloc::vec![0; capacity as usize];
+        // SAFETY: The buffer provides capacity writable UTF-16 units.
+        let length =
+            unsafe { GetSystemDirectoryW(path.as_mut_ptr(), capacity) };
+        assert!(length > 0 && length < capacity);
+        String::from_utf16(&path[..length as usize]).unwrap()
+    }
 
     /// The switch of the install on the command line.
     const SWITCH: &str = "--install";
@@ -142,12 +153,29 @@ mod cases {
         let command = Install::switch(Command::new(ID));
         let matches = command.clone().try_get_matches_from([ID]).unwrap();
         assert!(Install::open(&matches).is_none());
+        #[cfg(windows)]
+        let matches = command
+            .try_get_matches_from([
+                ID,
+                SWITCH,
+                "--local-app-data",
+                system_directory().as_str(),
+            ])
+            .unwrap();
+        #[cfg(not(windows))]
         let matches = command.try_get_matches_from([ID, SWITCH]).unwrap();
         assert!(Install::open(&matches).unwrap().program.ends_with(PROGRAM));
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let install = Install {
-            program: String::from(FAILING),
+        let install = cfg_select! {
+            windows => {
+                let working = system_directory();
+                let program = alloc::format!(r"{working}\where.exe");
+                Install { program, working }
+            }
+            _ => Install {
+                program: String::from("/usr/bin/false"),
+            },
         };
         let error = runtime.block_on(install.run()).unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::Other);
