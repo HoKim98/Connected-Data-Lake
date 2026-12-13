@@ -83,6 +83,9 @@ impl Store {
     /// Loads the store under a read lock (reads) or an exclusive lock
     /// (writes).
     pub async fn open(settings: &Settings, exclusive: bool) -> Result<Self> {
+        if settings.state.is_empty() {
+            return Err(wasm_direct_core::error::ErrorKind::NotFound.into());
+        }
         let dir = settings.store_dir();
         io::mkdir(&dir).await?;
         let lock = Lock::take(&format!("{dir}/lock"), exclusive).await?;

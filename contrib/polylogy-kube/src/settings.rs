@@ -16,8 +16,8 @@ pub use crate::consts::settings::CONFIG_PATH;
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     /// The polylogy state directory; the store lives in `<state>/kube`.
-    /// If omitted, the service's `POLYLOGY_STATE_DIR` or systemd state
-    /// directory supplies it.
+    /// If omitted, resolve it from the service environment or the account's
+    /// state directory.
     pub state: String,
     pub kube: Kube,
 }
@@ -25,7 +25,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            state: String::from("/run/polylogy"),
+            state: String::new(),
             kube: Kube::default(),
         }
     }
@@ -140,12 +140,8 @@ impl Settings {
             }
             Err(error) => return Err(error),
         };
-        let state = file.state.unwrap_or_else(|| {
-            Self::service_state(environment)
-                .map_or_else(|| Self::default().state, String::from)
-        });
         let mut settings = Self {
-            state,
+            state: file.state.unwrap_or_default(),
             kube: file.kube,
         };
         settings.apply_kube_environment(environment);
@@ -185,12 +181,29 @@ impl Settings {
 
     /// Resolves missing Kubernetes settings from the startup environment.
     pub async fn resolve_host_defaults(&mut self) {
-        if self.kube.version.is_empty() || self.kube.local_root.is_empty() {
+        if self.state.is_empty()
+            || self.kube.version.is_empty()
+            || self.kube.local_root.is_empty()
+        {
             self.apply_kube_environment(&Self::environment().await);
         }
     }
 
     fn apply_kube_environment(&mut self, environment: &[u8]) {
+        let absolute = |name| Self::absolute(environment, name);
+        if self.state.is_empty() {
+            self.state = if let Some(state) = Self::service_state(environment)
+                .or_else(|| Self::directory(environment, "RUNTIME_DIRECTORY"))
+            {
+                String::from(state)
+            } else if let Some(state) = absolute("XDG_STATE_HOME") {
+                format!("{}/polylogy", state.trim_end_matches('/'))
+            } else if let Some(home) = absolute("HOME") {
+                format!("{}/.local/state/polylogy", home.trim_end_matches('/'))
+            } else {
+                String::new()
+            };
+        }
         if self.kube.version.is_empty() {
             self.kube.version =
                 Self::value(environment, "POLYLOGY_KUBE_VERSION")
@@ -202,7 +215,6 @@ impl Settings {
                     );
         }
         if self.kube.local_root.is_empty() {
-            let absolute = |name| Self::absolute(environment, name);
             self.kube.local_root =
                 if let Some(root) = absolute("POLYLOGY_VOLUME_ROOT") {
                     String::from(root)
