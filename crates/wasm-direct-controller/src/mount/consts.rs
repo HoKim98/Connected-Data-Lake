@@ -219,9 +219,6 @@ cfg_select! {
         /// once.
         pub(super) const REPLIES: i32 = 1;
 
-        /// The runtime tree used by drives handed over from older releases.
-        pub(super) const RUN: &str = "/run";
-
         /// The delimiter of the names of a path (path_resolution(7)).
         pub(super) const SLASH: char = '/';
 

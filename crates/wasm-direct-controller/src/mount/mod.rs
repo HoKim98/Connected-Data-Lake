@@ -1291,7 +1291,7 @@ cfg_select! {
             ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
             DELETE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
-            NQN, PAGE, PARENT, REPLIES, RESOURCE, RUN, SLASH,
+            NQN, PAGE, PARENT, REPLIES, RESOURCE, SLASH,
             SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, WRITE,
         };
 
@@ -1349,7 +1349,6 @@ cfg_select! {
             answers: TypedTx<(Vec<u8>, Result<Lead>)>,
             queue: TypedTx<Option<Order>, RawFd>,
             ends: TypedTx<Result<()>>,
-            runtime: Option<String>,
         }
 
         impl Mount {
@@ -2490,18 +2489,6 @@ cfg_select! {
                 handle: HttpHandle,
                 queue: TypedTx<Option<Order>, RawFd>,
             ) -> Result<HttpResponse> {
-                let runtime = match Mounts::read()
-                    .await
-                    .and_then(|mounts| mounts.procfs())
-                {
-                    Ok(procfs) => {
-                        Self::mount_directory(&procfs).await.ok().flatten()
-                    }
-                    Err(_) => None,
-                };
-                let runtime = runtime.and_then(|directory| {
-                    directory.split(SLASH).nth(1).map(String::from)
-                });
                 let built = async {
                     let asks = pipe::pipe2(ASKS).await?;
                     let answers = pipe::pipe2(ASKS).await?;
@@ -2518,25 +2505,8 @@ cfg_select! {
                 let (pool, asks, answers, ends) = match built.await {
                     Ok(built) => built,
                     Err(error) => {
-                        let answer = async |controller: &mut Controller,
-                                            message: &Rc<Vec<u8>>,
-                                            left: u64,
-                                            completion: &mut Vec<u8>,
-                                            queue: &TypedTx<
-                            Option<Order>,
-                            RawFd,
-                        >| {
-                            Self::answer(
-                                controller,
-                                message,
-                                left,
-                                completion,
-                                queue,
-                                runtime.as_deref(),
-                            )
-                            .await
-                        };
-                        let served = Self::serve(handle, queue, answer).await;
+                        let served =
+                            Self::serve(handle, queue, Self::answer).await;
                         return served.and(Err(error));
                     }
                 };
@@ -2545,7 +2515,6 @@ cfg_select! {
                     answers: answers.tx,
                     queue: queue.detach(),
                     ends: ends.tx,
-                    runtime: runtime.clone(),
                 };
                 let sent = pool.send(far).await;
                 let (asks, answers, ended) = (asks.tx, answers.rx, ends.rx);
@@ -2575,7 +2544,7 @@ cfg_select! {
                         asks.send(None).await?;
                         answers.next().await?.1?;
                     }
-                    Self::answer(controller, message, left, completion, queue, runtime.as_deref())
+                    Self::answer(controller, message, left, completion, queue)
                         .await
                 };
                 let served = Self::serve(handle, queue, answer).await;
@@ -2599,7 +2568,6 @@ cfg_select! {
                     answers,
                     queue,
                     ends,
-                    runtime,
                 } = args.signal.next().await?;
                 let mut controller = Controller::default();
                 let served = async {
@@ -2612,7 +2580,6 @@ cfg_select! {
                                     0,
                                     &mut completion,
                                     &queue,
-                                    runtime.as_deref(),
                                 )
                                 .await;
                                 (completion, answered)
@@ -2658,16 +2625,9 @@ cfg_select! {
                 _: u64,
                 completion: &mut Vec<u8>,
                 queue: &TypedTx<Option<Order>, RawFd>,
-                runtime: Option<&str>,
             ) -> Result<Lead> {
                 let reach = async |path: PathBuf| {
-                    // Handover can still carry a drive created by an
-                    // earlier controller under the system runtime tree.
-                    let run = RUN.trim_start_matches(SLASH);
-                    if !path
-                        .split(SLASH)
-                        .any(|name| name == run || runtime == Some(name))
-                    {
+                    if !path.starts_with(SLASH) {
                         return Ok(path);
                     }
                     let drives = Self::list(queue).await?;
