@@ -167,15 +167,15 @@ mod cases {
         assert!(Install::open(&matches).unwrap().program.ends_with(PROGRAM));
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let install = cfg_select! {
-            windows => {
-                let working = system_directory();
-                let program = alloc::format!(r"{working}\where.exe");
-                Install { program, working }
-            }
-            _ => Install {
-                program: String::from("/usr/bin/false"),
-            },
+        #[cfg(windows)]
+        let install = {
+            let working = system_directory();
+            let program = alloc::format!(r"{working}\where.exe");
+            Install { program, working }
+        };
+        #[cfg(not(windows))]
+        let install = Install {
+            program: String::from("/usr/bin/false"),
         };
         let error = runtime.block_on(install.run()).unwrap_err();
         assert_eq!(*error.kind(), ErrorKind::Other);
