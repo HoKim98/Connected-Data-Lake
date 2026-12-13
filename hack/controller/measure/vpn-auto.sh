@@ -7,8 +7,14 @@ umask 077
 
 mode=${1:---once}
 case "$mode" in --once|--loop|--measure) ;; *) exit 2 ;; esac
+work=$(mktemp -d -t conductor-vpn-auto.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+export TMPDIR="${work%/*}"
 # The MEMORY origin, the relay origin and the VM folders come from site.sh.
 . "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/site.sh"
+trap 'rm -rf -- "$work"; cdl_site_close' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 memory=$CDL_MEMORY_ORIGIN
 live=memory/live/conductor
 matrix=files/20261207-conductor-vpn-paths/account-vpn-matrix-auto.tsv
@@ -26,10 +32,6 @@ exclude_list=$live/vpn-exclude.txt
 transport_list=$live/vpn-transports.txt
 vm_host_list=$live/vpn-vm-host.txt
 vm_host=
-work=$(mktemp -d /dev/shm/conductor-vpn-auto.XXXXXX)
-trap 'rm -rf -- "$work"; cdl_site_close' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 # Hold the tmpfs lock for the process lifetime.
 if [ "$mode" != --measure ]; then
     exec 9>/dev/shm/conductor-vpn-auto.lock
@@ -539,7 +541,7 @@ if [ "$mode" = --loop ]; then
         exit 1
     fi
     # Remove the running row on normal termination.
-    trap 'update_lane remove || printf "%s ERROR lanes.md cleanup\n" "$(now)" >&2; rm -rf -- "$work"' EXIT
+    trap 'update_lane remove || printf "%s ERROR lanes.md cleanup\n" "$(now)" >&2; rm -rf -- "$work"; cdl_site_close' EXIT
     record || :
 fi
 
