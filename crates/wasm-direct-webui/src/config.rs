@@ -14,6 +14,7 @@ use wasm_direct_core::{
 
 const APPLICATION: &str = "wasm-direct-console";
 const FILE: &str = "config.json";
+const PROCFS: &str = "/proc";
 
 async fn read_process_file(path: &str) -> Result<Vec<u8>> {
     let path = PathBuf::try_from(path)?;
@@ -53,6 +54,34 @@ fn value<'a>(environment: &'a [u8], key: &str) -> Option<&'a str> {
     })
 }
 
+fn mount_path(path: &str) -> String {
+    path.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+/// Resolves a full procfs mount, preferring the one that supplied the table.
+fn procfs(table: &[u8]) -> String {
+    let mut mounts = table.split(|byte| *byte == b'\n').filter_map(|line| {
+        let (mount, filesystem) =
+            core::str::from_utf8(line).ok()?.split_once(" - ")?;
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        if filesystem.split_ascii_whitespace().next()? != "proc"
+            || fields.next()? != "/"
+        {
+            return None;
+        }
+        fields.next().filter(|path| path.starts_with('/'))
+    });
+    let first = mounts.next().unwrap_or(PROCFS);
+    if first == PROCFS || mounts.any(|path| path == PROCFS) {
+        String::from(PROCFS)
+    } else {
+        mount_path(first)
+    }
+}
+
 /// Finds read-only configuration files mounted by the service. The chart
 /// mounts the file as a subpath of a volume, with a separate mount entry.
 fn mounted_configurations(table: &[u8]) -> impl Iterator<Item = String> + '_ {
@@ -70,12 +99,7 @@ fn mounted_configurations(table: &[u8]) -> impl Iterator<Item = String> + '_ {
         {
             return None;
         }
-        Some(
-            path.replace("\\040", " ")
-                .replace("\\011", "\t")
-                .replace("\\012", "\n")
-                .replace("\\134", "\\"),
-        )
+        Some(mount_path(path))
     })
 }
 
@@ -93,9 +117,16 @@ async fn read_configurations(
 }
 
 pub(crate) async fn load() -> Result<Config> {
-    let environment = read_process_file("/proc/self/environ")
+    let table = read_process_file(&format!("{PROCFS}/self/mountinfo"))
         .await
         .unwrap_or_default();
+    let root = procfs(&table);
+    let environment = read_process_file(&format!(
+        "{}/self/environ",
+        root.trim_end_matches('/')
+    ))
+    .await
+    .unwrap_or_default();
     let setting = |key| value(&environment, key);
     if let Some(path) =
         setting("WASM_DIRECT_CONSOLE_CONFIG").filter(|path| !path.is_empty())
@@ -131,9 +162,6 @@ pub(crate) async fn load() -> Result<Config> {
         return Ok(config);
     }
 
-    let table = read_process_file("/proc/self/mountinfo")
-        .await
-        .unwrap_or_default();
     if let Some(config) =
         read_configurations(mounted_configurations(&table)).await?
     {
