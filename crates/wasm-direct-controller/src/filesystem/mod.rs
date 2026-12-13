@@ -21,22 +21,24 @@ use wasm_direct_http::{HttpHandle, HttpResponse};
 
 use crate::http::Http;
 
+#[cfg(not(windows))]
+use self::consts::WORKING;
 use self::consts::{
-    ARCHIVER, ARCHIVER_FOLDER, ARCHIVER_PROGRAM, ARCHIVER_ROUNDS,
+    ARCHIVER, ARCHIVER_FOLDER, ARCHIVER_ROUNDS,
     ARCHIVER_WAIT, BLOCK, BUFFER, CHANGE, CLOSED, CONTENT_TYPE, DECOMPRESS,
     DECOMPRESSORS, DIRECTORY, DOTS, ENV, EXPORT, EXPORT_ARCHIVE, FILE,
     FILE_OLD, FOREIGN, HEX, ID, JSON, KIND, MAGIC, NAME, OCTAL, OPEN, PACK,
     PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE,
-    SEPARATOR, SIZE, SLASH, STATS, SYSTEM, SYSTEM_ID, TAR, TEMPORARY,
-    TEMPORARY_ENV, TEMPORARY_ID, USTAR, WORKING,
+    SEPARATOR, SIZE, SLASH, STATS, SYSTEM_ID, TAR, TEMPORARY,
+    TEMPORARY_ENV, TEMPORARY_ID, USTAR,
 };
 
 /// The places of the system the archiver work takes, each under a directory
-/// the system names: the archiver program and the head of the name of a
+/// the system names: the optional system root and the head of the name of a
 /// packed folder of an export.
 #[derive(Clone, Copy)]
 struct Places {
-    archiver: Option<&'static str>,
+    system: Option<&'static str>,
     temporary: &'static str,
 }
 
@@ -111,11 +113,7 @@ impl Filesystem {
     /// command.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
-        let (system_env, system) = SYSTEM;
-        let system = Arg::new(SYSTEM_ID)
-            .long(SYSTEM_ID)
-            .env(system_env)
-            .default_value(system);
+        let system = Arg::new(SYSTEM_ID).long(SYSTEM_ID);
         let temporary = Arg::new(TEMPORARY_ID)
             .long(TEMPORARY_ID)
             .env(TEMPORARY_ENV);
@@ -134,7 +132,9 @@ impl Filesystem {
             let folder = folder.trim_end_matches(SEPARATOR);
             format!("{folder}{SEPARATOR}{tail}").leak()
         };
-        let system = switches.get_one::<String>(SYSTEM_ID);
+        let system = switches
+            .get_one::<String>(SYSTEM_ID)
+            .filter(|path| !path.is_empty());
         let temporary = switches
             .get_one::<String>(TEMPORARY_ID)
             .map(String::as_str)
@@ -171,7 +171,7 @@ impl Filesystem {
         #[cfg(windows)]
         let temporary = temporary.or(windows_directory.as_deref());
         Some(Places {
-            archiver: system.map(|system| under(system, ARCHIVER_PROGRAM)),
+            system: system.map(|path| -> &'static str { path.clone().leak() }),
             temporary: under(temporary?, TEMPORARY),
         })
     }
@@ -249,7 +249,7 @@ impl Filesystem {
                 Op::Extract => {
                     let to = reach(to.ok_or(ErrorKind::InvalidInput)?).await?;
                     let places = places.ok_or(ErrorKind::NotFound)?;
-                    Self::extract(path, &to, places.archiver).await?;
+                    Self::extract(path, &to, places.system).await?;
                     Self::own(&to).await;
                 }
                 Op::Put => {
@@ -347,7 +347,7 @@ impl Filesystem {
     /// Answers `GET /v1/files/export/archive/<name>?path=<folder>` with the
     /// folder `name` of `folder` as TAR under gzip, the archive of the export
     /// of the original controller, which the archiver of the system packs
-    /// (`ARCHIVER_PROGRAM -c -z -f <file> -C <folder> <name>`) into a file of
+    /// (`tar -c -z -f <file> -C <folder> <name>`) into a file of
     /// `TEMPORARY` that leaves once the answer ends; an archiver that fails
     /// answers `InvalidData`.
     async fn archive<R>(
@@ -359,7 +359,7 @@ impl Filesystem {
         R: AsyncFn(PathBuf) -> Result<PathBuf>,
     {
         let Some(Places {
-            archiver,
+            system,
             temporary,
         }) = places
         else {
@@ -376,7 +376,7 @@ impl Filesystem {
             Err(error) => return Http::fault(handle, error).await,
         };
         let file = async {
-            let archiver = Self::archiver(archiver).await?;
+            let archiver = Self::archiver(system).await?;
             let (folder, name) = Self::exported(&handle)?;
             let folder = reach(PathBuf::try_from(folder)?).await?;
             let [create, gzip, file] = PACK;
@@ -539,7 +539,7 @@ impl Filesystem {
     /// Extracts the archive `path` into the new directory `to`: a plain TAR
     /// archive through `untar`, and every other one, such as TAR under bzip2
     /// or xz and 7z, through the archiver of the system in the form the
-    /// original controller took for them (`ARCHIVER_PROGRAM -x -f <archive>
+    /// original controller took for them (`tar -x -f <archive>
     /// -C <folder>`), and a single compressed file, such as one under bzip2
     /// or xz outside TAR, through the decompressor of its tail of
     /// `DECOMPRESSORS` into the file of its name without that tail, each
@@ -548,7 +548,7 @@ impl Filesystem {
     async fn extract(
         path: PathBuf,
         to: &PathBuf,
-        archiver: Option<&str>,
+        system: Option<&str>,
     ) -> Result<()> {
         let (archive, folder): (&str, &str) = (&path, to);
         let lower = archive.to_ascii_lowercase();
@@ -577,24 +577,29 @@ impl Filesystem {
                 Self::run(&program, &decompressing, single).await
             }
             None => {
-                let archiver = Self::archiver(archiver).await?;
+                let archiver = Self::archiver(system).await?;
                 Self::run(&archiver, &arguments, CLOSED).await
             }
         }
     }
 
-    async fn archiver(override_path: Option<&str>) -> Result<PathBuf> {
-        if let Some(path) = override_path {
-            return PathBuf::try_from(path);
-        }
+    async fn archiver(system: Option<&str>) -> Result<PathBuf> {
         cfg_select! {
             windows => {
-                PathBuf::try_from(crate::os::windows::system_program("tar.exe")?)
+                use crate::os::windows;
+                let path = match system {
+                    Some(root) => windows::system_program_in("tar.exe", root)?,
+                    None => windows::system_program("tar.exe")?,
+                };
+                PathBuf::try_from(path)
             }
             any(target_os = "linux", target_os = "macos") => {
-                crate::os::system_program("tar").await
+                crate::os::system_program_in("tar", system).await
             }
-            _ => Err(ErrorKind::NotFound.into()),
+            _ => {
+                let _ = system;
+                Err(ErrorKind::NotFound.into())
+            }
         }
     }
 
@@ -608,8 +613,14 @@ impl Filesystem {
         arguments: &[&str],
         output: &str,
     ) -> Result<()> {
+        #[cfg(windows)]
+        let directory = crate::os::windows::system_windows_directory()?;
+        #[cfg(windows)]
+        let directory = directory.as_str();
+        #[cfg(not(windows))]
+        let directory = WORKING;
         let started =
-            process::spawn(program, arguments, WORKING, output, CLOSED);
+            process::spawn(program, arguments, directory, output, CLOSED);
         let id = started.await?;
         let mut waited = process::wait(id, ARCHIVER_WAIT).await;
         for _ in 1..ARCHIVER_ROUNDS {
@@ -1013,28 +1024,23 @@ mod cases {
             .clone()
             .try_get_matches_from(["controller"])
             .unwrap();
-        assert!(Filesystem::places(&switches).unwrap().archiver.is_none());
+        assert!(Filesystem::places(&switches).unwrap().system.is_none());
         let runtime = RuntimeBuilder::try_default()
             .unwrap()
             .build_local()
             .unwrap();
         let expected = crate::os::windows::system_program("tar.exe").unwrap();
-        runtime.block_on(async {
-            assert_eq!(
-                Filesystem::archiver(None).await.unwrap(),
-                PathBuf::try_from(expected).unwrap()
-            );
-        });
-
-        let root = crate::os::windows::windows_directory().unwrap();
+        let root = crate::os::windows::system_windows_directory().unwrap();
         let switches = command
             .try_get_matches_from(["controller", "--filesystem-system", &root])
             .unwrap();
-        let expected = format!(r"{}\{}", root, super::ARCHIVER_PROGRAM);
-        assert_eq!(
-            Filesystem::places(&switches).unwrap().archiver,
-            Some(expected.as_str()),
-        );
+        let system = Filesystem::places(&switches).unwrap().system;
+        assert_eq!(system, Some(root.as_str()));
+        runtime.block_on(async {
+            let expected = PathBuf::try_from(expected).unwrap();
+            assert_eq!(Filesystem::archiver(None).await.unwrap(), expected);
+            assert_eq!(Filesystem::archiver(system).await.unwrap(), expected);
+        });
     }
 
     /// One entry of a listing as the dashboard reads it.
@@ -1273,7 +1279,7 @@ mod cases {
 
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
-        let windows = crate::os::windows::windows_directory().unwrap();
+        let windows = crate::os::windows::system_windows_directory().unwrap();
         let (drive, _) = windows.split_once('\\').unwrap();
         let root = PathBuf::try_from(format!("{drive}\\")).unwrap();
         let name = "Documents and Settings";

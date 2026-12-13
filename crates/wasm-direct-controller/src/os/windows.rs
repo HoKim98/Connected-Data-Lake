@@ -36,8 +36,10 @@ pub(crate) fn assigned_drive_letters() -> wasm_direct_core::result::Result<u32>
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
-    #[cfg(any(feature = "update", all(test, feature = "filesystem")))]
+    #[cfg(feature = "update")]
     fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
+    #[cfg(feature = "filesystem")]
+    fn GetSystemWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
     #[cfg(any(feature = "update", feature = "filesystem"))]
     fn GetTempPathW(capacity: u32, path: *mut u16) -> u32;
 }
@@ -76,10 +78,30 @@ pub(crate) fn windows_program(
     Ok(alloc::format!(r"{directory}\{name}"))
 }
 
-#[cfg(all(test, feature = "filesystem"))]
-pub(crate) fn windows_directory()
+#[cfg(feature = "filesystem")]
+pub(crate) fn system_windows_directory()
 -> wasm_direct_core::result::Result<alloc::string::String> {
-    directory(GetWindowsDirectoryW)
+    directory(GetSystemWindowsDirectoryW)
+}
+
+#[cfg(feature = "filesystem")]
+pub(crate) fn system_program_in(
+    name: &str,
+    root: &str,
+) -> wasm_direct_core::result::Result<alloc::string::String> {
+    use wasm_direct_core::error::ErrorKind;
+
+    let windows = system_windows_directory()?;
+    let path = system_program(name)?;
+    let windows = windows.trim_end_matches('\\');
+    let (_, suffix) = path
+        .split_at_checked(windows.len())
+        .filter(|(prefix, suffix)| {
+            prefix.eq_ignore_ascii_case(windows) && suffix.starts_with('\\')
+        })
+        .ok_or(ErrorKind::InvalidFilename)?;
+    let root = root.trim_end_matches(['\\', '/']);
+    Ok(alloc::format!("{root}{suffix}"))
 }
 
 #[cfg(any(

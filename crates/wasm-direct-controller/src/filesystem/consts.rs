@@ -148,7 +148,8 @@ pub(super) const TAR: &str = ".tar";
 /// The magic of ustar.
 pub(super) const USTAR: Option<&[u8]> = Some(b"ustar".as_slice());
 
-/// The working directory of the archiver.
+/// The Unix filesystem root is the working directory for archive tools.
+#[cfg(not(windows))]
 pub(super) const WORKING: &str = "/";
 
 cfg_select! {
@@ -213,35 +214,15 @@ cfg_select! {
 // directories are resolved through Windows APIs unless explicitly supplied.
 cfg_select! {
     windows => {
-        /// The archiver under an explicit Windows installation root.
-        pub(super) const ARCHIVER_PROGRAM: &str = "System32\\tar.exe";
-
         /// The separator of the paths of the platform.
         pub(super) const SEPARATOR: char = '\\';
-
-        /// Windows resolves the default archiver through the OS.
-        pub(super) const SYSTEM: (Option<&str>, Option<&str>) = (None, None);
 
         /// The account environment can override the Windows temporary directory.
         pub(super) const TEMPORARY_ENV: &str = "TEMP";
     }
     _ => {
-        /// The archiver under an explicit system root: GNU tar on Linux,
-        /// which reads TAR under gzip, bzip2, xz and zstd through their
-        /// programs, and bsdtar on macOS, which also reads ZIP and 7z.
-        pub(super) const ARCHIVER_PROGRAM: &str = "usr/bin/tar";
-
         /// The separator of the paths of the platform.
         pub(super) const SEPARATOR: char = '/';
-
-        /// Linux and macOS resolve the default archiver through the OS.
-        pub(super) const SYSTEM: (Option<&str>, Option<&str>) = (
-            None,
-            cfg_select! {
-                any(target_os = "linux", target_os = "macos") => None,
-                _ => Some(""),
-            },
-        );
 
         /// The account environment can override the temporary directory.
         pub(super) const TEMPORARY_ENV: &str = "TMPDIR";

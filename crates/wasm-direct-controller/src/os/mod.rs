@@ -30,6 +30,23 @@ cfg_select! {
 pub(crate) async fn system_program(
     name: &str,
 ) -> wasm_direct_core::result::Result<wasm_direct_core::path::PathBuf> {
+    system_program_in(name, None).await
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        all(feature = "http", target_os = "linux"),
+        feature = "filesystem",
+        feature = "mount",
+        feature = "tray",
+        feature = "update"
+    )
+))]
+pub(crate) async fn system_program_in(
+    name: &str,
+    root: Option<&str>,
+) -> wasm_direct_core::result::Result<wasm_direct_core::path::PathBuf> {
     use wasm_direct_core::{
         builtins::fs, error::ErrorKind, fs::FileType, path::PathBuf,
     };
@@ -40,14 +57,25 @@ pub(crate) async fn system_program(
     };
     let directories =
         configuration_string(CS_PATH).ok_or(ErrorKind::NotFound)?;
-    let directories = directories.split(':').filter(|path| path.starts_with('/'));
+    let directories =
+        directories.split(':').filter(|path| path.starts_with('/'));
     // Administrative utilities can live in the sbin sibling of an OS
     // search directory even when confstr lists only its bin directory.
-    let administrative = directories.clone().filter_map(|path| path.strip_suffix("/bin"))
+    let administrative = directories
+        .clone()
+        .filter_map(|path| path.strip_suffix("/bin"))
         .map(|prefix| alloc::format!("{prefix}/sbin"));
-    for directory in directories.map(alloc::borrow::Cow::Borrowed)
-        .chain(administrative.map(alloc::borrow::Cow::Owned)) {
-        let path = PathBuf::try_from(directory.as_ref())?.join(name);
+    let root = root.unwrap_or_default().trim_end_matches('/');
+    for directory in directories
+        .map(alloc::borrow::Cow::Borrowed)
+        .chain(administrative.map(alloc::borrow::Cow::Owned))
+    {
+        let directory = if root.is_empty() {
+            PathBuf::try_from(directory.as_ref())?
+        } else {
+            PathBuf::try_from(alloc::format!("{root}{directory}"))?
+        };
+        let path = directory.join(name);
         if fs::statx(&path)
             .await
             .is_ok_and(|entry| matches!(entry.ty(), FileType::File))
