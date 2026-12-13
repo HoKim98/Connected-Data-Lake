@@ -1349,6 +1349,7 @@ cfg_select! {
             answers: TypedTx<(Vec<u8>, Result<Lead>)>,
             queue: TypedTx<Option<Order>, RawFd>,
             ends: TypedTx<Result<()>>,
+            runtime: Option<String>,
         }
 
         impl Mount {
@@ -2353,10 +2354,8 @@ cfg_select! {
             }
 
             /// The directory of the drive of `resource` and its owner, the
-            /// real user and group of the process: `/run/<UUID>` for the
-            /// superuser and `/run/user/<uid>/<UUID>` for every other user,
-            /// the identities read from the `Uid:` and `Gid:` lines of
-            /// `/proc/self/status` through one eDMA read.
+            /// real user and group of the process. Prefer the runtime
+            /// directory supplied by the service manager or the account.
             async fn target(resource: &str) -> Result<(String, [u32; 2])> {
                 let options = FileOptions::default().read_only();
                 let procfs = Mounts::read().await?.procfs()?;
@@ -2375,11 +2374,79 @@ cfg_select! {
                 let (Some(user), Some(group)) = (real(UID), real(GID)) else {
                     bail!(InvalidData, "a status without its user");
                 };
-                let target = match user {
-                    ROOT => format!("{RUN}/{resource}"),
-                    user => format!("{USERS}/{user}/{resource}"),
+                let target = match Self::runtime_directory(&procfs).await? {
+                    Some(directory) => format!("{directory}/{resource}"),
+                    None if user == ROOT => format!("{RUN}/{resource}"),
+                    None => format!("{USERS}/{user}/{resource}"),
                 };
                 Ok((target, [user, group]))
+            }
+
+            async fn runtime_directory(
+                procfs: &PathBuf,
+            ) -> Result<Option<String>> {
+                let path = procfs.join("self/environ");
+                let options = FileOptions::default().read_only();
+                let file = match File::open(&path, options).await {
+                    Ok(file) => file,
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let mut bytes = Vec::new();
+                let read = async {
+                    loop {
+                        let offset = i64::try_from(bytes.len())
+                            .map_err(|_| ErrorKind::InvalidData)?;
+                        if pipe::pread(
+                            file.as_raw_fd(),
+                            offset,
+                            &mut bytes,
+                            PAGE,
+                            false,
+                        )
+                        .await?
+                            == 0
+                        {
+                            return Ok::<_, Error>(());
+                        }
+                    }
+                }
+                .await;
+                let closed = file.close().await;
+                read.and(closed)?;
+                Ok(Self::runtime_from_environment(&bytes).map(String::from))
+            }
+
+            fn runtime_from_environment(bytes: &[u8]) -> Option<&str> {
+                let value = |name: &str| {
+                    bytes.split(|byte| *byte == 0).find_map(|entry| {
+                        let (key, value) = core::str::from_utf8(entry)
+                            .ok()?
+                            .split_once('=')?;
+                        (key == name).then_some(value)
+                    })
+                };
+                let absolute = |path: &&str| {
+                    path.trim_end_matches(SLASH)
+                        .strip_prefix(SLASH)
+                        .is_some_and(|rest| {
+                            rest.split(SLASH).all(|part| {
+                                !part.is_empty()
+                                    && !matches!(part, CURRENT | PARENT)
+                            })
+                        })
+                };
+                value("RUNTIME_DIRECTORY")
+                    .and_then(|paths| paths.split(':').find(absolute))
+                    .or_else(|| value("XDG_RUNTIME_DIR").filter(absolute))
+                    .map(|path| path.trim_end_matches(SLASH))
             }
 
             async fn devices() -> Result<PathBuf> {
@@ -2409,6 +2476,18 @@ cfg_select! {
                 handle: HttpHandle,
                 queue: TypedTx<Option<Order>, RawFd>,
             ) -> Result<HttpResponse> {
+                let runtime = match Mounts::read()
+                    .await
+                    .and_then(|mounts| mounts.procfs())
+                {
+                    Ok(procfs) => {
+                        Self::runtime_directory(&procfs).await.ok().flatten()
+                    }
+                    Err(_) => None,
+                };
+                let runtime = runtime.and_then(|directory| {
+                    directory.split(SLASH).nth(1).map(String::from)
+                });
                 let built = async {
                     let asks = pipe::pipe2(ASKS).await?;
                     let answers = pipe::pipe2(ASKS).await?;
@@ -2425,8 +2504,25 @@ cfg_select! {
                 let (pool, asks, answers, ends) = match built.await {
                     Ok(built) => built,
                     Err(error) => {
-                        let served =
-                            Self::serve(handle, queue, Self::answer).await;
+                        let answer = async |controller: &mut Controller,
+                                            message: &Rc<Vec<u8>>,
+                                            left: u64,
+                                            completion: &mut Vec<u8>,
+                                            queue: &TypedTx<
+                            Option<Order>,
+                            RawFd,
+                        >| {
+                            Self::answer(
+                                controller,
+                                message,
+                                left,
+                                completion,
+                                queue,
+                                runtime.as_deref(),
+                            )
+                            .await
+                        };
+                        let served = Self::serve(handle, queue, answer).await;
                         return served.and(Err(error));
                     }
                 };
@@ -2435,6 +2531,7 @@ cfg_select! {
                     answers: answers.tx,
                     queue: queue.detach(),
                     ends: ends.tx,
+                    runtime: runtime.clone(),
                 };
                 let sent = pool.send(far).await;
                 let (asks, answers, ended) = (asks.tx, answers.rx, ends.rx);
@@ -2464,7 +2561,7 @@ cfg_select! {
                         asks.send(None).await?;
                         answers.next().await?.1?;
                     }
-                    Self::answer(controller, message, left, completion, queue)
+                    Self::answer(controller, message, left, completion, queue, runtime.as_deref())
                         .await
                 };
                 let served = Self::serve(handle, queue, answer).await;
@@ -2488,6 +2585,7 @@ cfg_select! {
                     answers,
                     queue,
                     ends,
+                    runtime,
                 } = args.signal.next().await?;
                 let mut controller = Controller::default();
                 let served = async {
@@ -2500,6 +2598,7 @@ cfg_select! {
                                     0,
                                     &mut completion,
                                     &queue,
+                                    runtime.as_deref(),
                                 )
                                 .await;
                                 (completion, answered)
@@ -2531,8 +2630,7 @@ cfg_select! {
             // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
             // 반응하고"
             /// Answers the command of `message` into `completion` through
-            /// `Controller`, each path of its work that names the first name
-            /// of `RUN`, the one name every target of a drive holds, placed
+            /// `Controller`, each path through a runtime directory placed
             /// beside the live drives the owner on `queue` answers for it, so
             /// no work of a drive waits on a drive its own runtime serves,
             /// a listing of the directory that holds its own target among
@@ -2546,10 +2644,14 @@ cfg_select! {
                 _: u64,
                 completion: &mut Vec<u8>,
                 queue: &TypedTx<Option<Order>, RawFd>,
+                runtime: Option<&str>,
             ) -> Result<Lead> {
                 let reach = async |path: PathBuf| {
                     let run = RUN.trim_start_matches(SLASH);
-                    if !path.split(SLASH).any(|name| name == run) {
+                    if !path
+                        .split(SLASH)
+                        .any(|name| name == run || runtime == Some(name))
+                    {
                         return Ok(path);
                     }
                     let drives = Self::list(queue).await?;
@@ -3121,6 +3223,7 @@ cfg_select! {
                 };
                 cfg_select! {
                     feature = "vpn" => match crate::vpn::Vpn::peer(key) {
+                        (served, shut)
                         Some(address) => Ok(address),
                         None => bail!(NotFound, "peer {key}"),
                     },
@@ -3223,7 +3326,6 @@ cfg_select! {
                         if !stopped.is_terminated() {
                             let _ = stopped.await; // the stop itself: a closed end
                         }
-                        (served, shut)
                     };
                 let ended = ends.rx.close().await;
                 let closed = rx.close().await;
