@@ -98,6 +98,12 @@ enum Path {
     Unobserved,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Observation<'a> {
+    kind: &'a str,
+    evidence: &'a str,
+}
+
 fn path(kind: &str, evidence: &str) -> Result<Path, &'static str> {
     match (kind, evidence) {
         ("via", "relay:path" | "local:path") => Ok(Path::Via),
@@ -127,12 +133,22 @@ fn count_pairs(matrix: &str) -> Result<(usize, usize, usize), &'static str> {
             .position(|&column| column == name)
             .ok_or("Missing matrix column")
     };
-    let [time, source, target, kind, evidence] = [
+    let [
+        time,
+        source,
+        target,
+        source_kind,
+        source_evidence,
+        target_kind,
+        target_evidence,
+    ] = [
         index("time_kst")?,
         index("source_id")?,
         index("target_id")?,
         index("peer_path")?,
         index("source_path_evidence")?,
+        index("target_peer_path")?,
+        index("target_path_evidence")?,
     ];
     let mut devices = BTreeSet::new();
     let mut pairs = BTreeMap::new();
@@ -153,32 +169,41 @@ fn count_pairs(matrix: &str) -> Result<(usize, usize, usize), &'static str> {
         }
         devices.extend([a, b]);
         let (key, direction) = if a < b { ((a, b), 0) } else { ((b, a), 1) };
-        let paths = pairs.entry(key).or_insert([None; 2]);
-        if paths[direction]
-            .replace(path(fields[kind], fields[evidence])?)
-            .is_some()
-        {
+        let observations = [
+            Observation {
+                kind: fields[source_kind],
+                evidence: fields[source_evidence],
+            },
+            Observation {
+                kind: fields[target_kind],
+                evidence: fields[target_evidence],
+            },
+        ];
+        let rows = pairs.entry(key).or_insert([None; 2]);
+        if rows[direction].replace(observations).is_some() {
             return Err("Duplicate matrix direction");
         }
     }
     let total = devices.len() * devices.len().saturating_sub(1) / 2;
-    if total == 0
-        || pairs.len() != total
-        || pairs.values().any(|paths| paths.contains(&None))
-    {
+    if total == 0 || pairs.len() != total {
         return Err("Incomplete matrix");
     }
-    let via = pairs
-        .values()
-        .filter(|paths| paths.contains(&Some(Path::Via)))
-        .count();
-    let unknown = pairs
-        .values()
-        .filter(|paths| {
-            !paths.contains(&Some(Path::Via))
-                && paths.contains(&Some(Path::Unobserved))
-        })
-        .count();
+    let mut via = 0;
+    let mut unknown = 0;
+    for rows in pairs.into_values() {
+        let [Some([a, b]), Some([reverse_b, reverse_a])] = rows else {
+            return Err("Incomplete matrix");
+        };
+        if a != reverse_a || b != reverse_b {
+            return Err("Inconsistent VPN path evidence for reverse direction");
+        }
+        let paths = [path(a.kind, a.evidence)?, path(b.kind, b.evidence)?];
+        if paths.contains(&Path::Via) {
+            via += 1;
+        } else if paths.contains(&Path::Unobserved) {
+            unknown += 1;
+        }
+    }
     Ok((via, unknown, total))
 }
 
@@ -211,9 +236,9 @@ fn update(
     if unit != "쌍" {
         return Err("Invalid VPN graph unit");
     }
-    if via < current_value && unknown != 0 {
+    if via <= current_value && unknown != 0 {
         return Err(
-            "Incomplete relay evidence for reducing the published count",
+            "Incomplete relay evidence for verifying the published count",
         );
     }
     let ending = &row[row.trim_end_matches(['\r', '\n']).len()..];
