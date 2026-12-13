@@ -1,16 +1,18 @@
 //! The virtual private network of the account.
 //!
-//! The VPN uses the IPv4 address and UDP port in the STUN Binding response's
-//! XOR-MAPPED-ADDRESS as its server-reflexive candidate. The Binding request
-//! uses the same socket as VPN traffic ([RFC 8489 §14.2], [RFC 8445 §5.1.1.2]).
-//! Peers exchange candidates through the account relay and send authenticated
-//! UDP PUNCH rounds from both VPN sockets. The rounds overlap so both NAT
-//! mappings can be open at once ([RFC 5128 §3.3.1],
-//! [Ford, Srisuresh, and Kegel, §3.4]).
+//! The VPN sends STUN Binding requests from its data socket. It advertises
+//! the server-observed IPv4 address and UDP port from XOR-MAPPED-ADDRESS as
+//! a server-reflexive candidate ([RFC 8489 §14.2], [RFC 8445 §5.1.1.2]).
+//! The account relay exchanges candidates and peer keys. The responder
+//! starts sending authenticated UDP PUNCH messages before replying over the
+//! relay, and the initiator starts on receipt of that reply. Bounded retries
+//! let the two sides' outbound sends overlap and open a direct path through
+//! their NATs ([RFC 5128 §3.3.1], [Ford, Srisuresh, and Kegel, §3.4]).
 //! The controller applies ICE's incoming-check and peer-reflexive learning
-//! principles by recording the observed source of an authenticated direct
-//! datagram, even if its NAT mapping differs from the advertised candidate
-//! ([RFC 8445 §7.3], [RFC 8445 §7.3.1.3]).
+//! principles to its own PUNCH exchange. It can hold one early datagram
+//! until the peer key arrives and records the authenticated source as the
+//! direct endpoint, even if the source differs from the advertised
+//! server-reflexive candidate ([RFC 8445 §7.3], [RFC 8445 §7.3.1.3]).
 //!
 //! [RFC 8489 §14.2]: https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2
 //! [RFC 8445 §5.1.1.2]: https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2
