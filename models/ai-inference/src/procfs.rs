@@ -12,8 +12,7 @@ use wasm_direct_core::{
 const BOOTSTRAP: &str = "/proc";
 
 pub(crate) async fn open(entry: &str) -> Option<File> {
-    let mount = mount_point().await;
-    let directory = mount.as_deref().unwrap_or(BOOTSTRAP);
+    let directory = mount_point().await?;
     let path = format!("{}/{entry}", directory.trim_end_matches('/'));
     File::open(
         &PathBuf::try_from(path.as_str()).ok()?,
