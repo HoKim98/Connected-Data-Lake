@@ -26,7 +26,7 @@ pub use crate::consts::ledger::VM_GROUP_LABEL;
 use crate::{
     action::{Action, Outcome},
     attr,
-    config::Config,
+    config::{Config, machine_id_credential},
     fault::{Result, bail},
     kmod, lock,
     pci::{self, Binding, Function},
@@ -1029,15 +1029,26 @@ pub async fn engines_busy(
     Ok(None)
 }
 
-/// The installed machine key. Older installations may keep the same
-/// machine ID in the D-Bus state directory.
+/// The installed machine key. Services without a mounted system machine ID
+/// can receive it through their credential directory. Older installations
+/// may keep the machine ID in the D-Bus state directory.
 pub async fn machine_id() -> Result<String> {
-    match attr::text("/etc/machine-id").await {
-        Err(error) if *error.kind() == ErrorKind::NotFound => {
-            attr::text("/var/lib/dbus/machine-id").await
-        }
-        result => result,
+    if let Some(id) = attr::text_opt("/etc/machine-id").await? {
+        return Ok(id);
     }
+    let installed = match attr::text("/var/lib/dbus/machine-id").await {
+        Err(error) if *error.kind() == ErrorKind::NotFound => error,
+        result => return result,
+    };
+    if let Some(path) = machine_id_credential().await?
+        && let Some(id) = attr::text_opt(&path).await?
+    {
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            bail!(InvalidData, "The service machine-id credential is invalid");
+        }
+        return Ok(id);
+    }
+    Err(installed)
 }
 
 /// Milliseconds since the Unix epoch.

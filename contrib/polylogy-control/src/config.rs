@@ -367,6 +367,21 @@ fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
     })
 }
 
+/// Returns the machine ID credential installed for this service, if any.
+pub(crate) async fn machine_id_credential() -> Result<Option<String>> {
+    let host = Config::default();
+    let environment = match attr::read(&host.proc_path("environ")).await {
+        Ok(environment) => environment,
+        Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(environment_value(&environment, "CREDENTIALS_DIRECTORY")
+        .filter(|directory| directory.starts_with('/'))
+        .map(|directory| {
+            format!("{}/machine-id", directory.trim_end_matches('/'))
+        }))
+}
+
 /// Resolves the state directory from the host process's startup environment.
 fn state_from_environment(environment: &[u8]) -> Result<String> {
     let value = |name| environment_value(environment, name);
