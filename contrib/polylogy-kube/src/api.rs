@@ -294,7 +294,7 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
     } else {
         path.split('/').collect()
     };
-    let release = ctx.settings.kube.version.as_str();
+    let release = ctx.settings.kube.version();
     match segments.as_slice() {
         [] => Ok(Reply::json(
             200,

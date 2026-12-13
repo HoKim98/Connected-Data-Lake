@@ -5,7 +5,7 @@
 //! carries the timings of the control plane. An absent file yields the
 //! defaults.
 
-use alloc::string::String;
+use alloc::{format, string::String};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
@@ -52,16 +52,30 @@ pub struct Kube {
     pub heartbeat_secs: i64,
     /// Milliseconds between two passes of the control-plane work.
     pub reconcile_ms: u64,
-    /// The version `/version` reports as `major.minor.patch`.
+    /// The version `/version` reports. If omitted, take the service's
+    /// `POLYLOGY_KUBE_VERSION` or the package version.
     pub version: String,
     /// The provisioner name of the local volume provisioner.
     pub local_provisioner: String,
-    /// The directory local volumes live under on a node.
+    /// The directory local volumes live under on a node. If omitted, the
+    /// service's `POLYLOGY_VOLUME_ROOT`, systemd state directory, or
+    /// account data directory supplies it.
     pub local_root: String,
     /// The IPv4 range Service cluster IPs come from.
     pub service_cidr: String,
     /// The first and last port a NodePort Service takes.
     pub node_ports: (u16, u16),
+}
+
+impl Kube {
+    /// The configured release, or the release of this build.
+    pub fn version(&self) -> &str {
+        if self.version.is_empty() {
+            env!("CARGO_PKG_VERSION")
+        } else {
+            &self.version
+        }
+    }
 }
 
 impl Default for Kube {
@@ -76,9 +90,9 @@ impl Default for Kube {
             watch_secs: 1800,
             heartbeat_secs: 10,
             reconcile_ms: 1000,
-            version: String::from("1.36.0"),
+            version: String::new(),
             local_provisioner: String::from("polylogy.io/local"),
-            local_root: String::from("/var/lib/polylogy/volumes"),
+            local_root: String::new(),
             service_cidr: String::from("10.96.0.0/12"),
             node_ports: (30000, 32767),
         }
@@ -94,12 +108,65 @@ impl Settings {
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
         let path = PathBuf::try_from(path)?;
-        match fs::read(&path).await {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        let mut settings: Self = match fs::read(&path).await {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if *error.kind() == ErrorKind::NotFound => {
-                Ok(Self::default())
+                Self::default()
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        settings.resolve_host_defaults().await;
+        Ok(settings)
+    }
+
+    /// Resolves missing settings from the service's startup environment.
+    pub async fn resolve_host_defaults(&mut self) {
+        if !self.kube.version.is_empty() && !self.kube.local_root.is_empty() {
+            return;
+        }
+        let environment = crate::io::read("/proc/self/environ")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let value = |name: &str| {
+            environment.split(|byte| *byte == 0).find_map(|entry| {
+                let (key, value) =
+                    core::str::from_utf8(entry).ok()?.split_once('=')?;
+                (key == name).then_some(value)
+            })
+        };
+        if self.kube.version.is_empty() {
+            self.kube.version = value("POLYLOGY_KUBE_VERSION")
+                .map(str::trim)
+                .filter(|version| !version.is_empty())
+                .map_or_else(
+                    || String::from(env!("CARGO_PKG_VERSION")),
+                    String::from,
+                );
+        }
+        if self.kube.local_root.is_empty() {
+            let absolute =
+                |name| value(name).filter(|path| path.starts_with('/'));
+            self.kube.local_root =
+                if let Some(root) = absolute("POLYLOGY_VOLUME_ROOT") {
+                    String::from(root)
+                } else if let Some(state) =
+                    value("STATE_DIRECTORY").and_then(|paths| {
+                        paths.split(':').find(|path| path.starts_with('/'))
+                    })
+                {
+                    format!("{}/volumes", state.trim_end_matches('/'))
+                } else if let Some(data) = absolute("XDG_DATA_HOME") {
+                    format!("{}/polylogy/volumes", data.trim_end_matches('/'))
+                } else if let Some(home) = absolute("HOME") {
+                    format!(
+                        "{}/.local/share/polylogy/volumes",
+                        home.trim_end_matches('/')
+                    )
+                } else {
+                    String::new()
+                };
         }
     }
 

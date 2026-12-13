@@ -70,7 +70,8 @@ async fn host_platform() -> Option<String> {
 
 /// `/version`.
 pub async fn version(text: &str) -> Value {
-    let mut parts = text.split('.');
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let mut parts = text.split(['.', '-', '+']);
     let major = parts.next().unwrap_or("1");
     let minor = parts.next().unwrap_or("0");
     json!({
@@ -80,7 +81,11 @@ pub async fn version(text: &str) -> Value {
         "emulationMinor": minor,
         "minCompatibilityMajor": major,
         "minCompatibilityMinor": minor,
-        "gitVersion": alloc::format!("v{text}+polylogy"),
+        "gitVersion": if text.contains('+') {
+            alloc::format!("v{text}")
+        } else {
+            alloc::format!("v{text}+polylogy")
+        },
         "gitCommit": "",
         "gitTreeState": "clean",
         "buildDate": "",

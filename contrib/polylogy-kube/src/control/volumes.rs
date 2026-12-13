@@ -182,9 +182,11 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
         }
         let name = format!("pvc-{}", json::uid(&claim));
         let root = json::str_at(&class, &["parameters", "root"])
-            .unwrap_or(ctx.settings.kube.local_root.as_str())
-            .trim_end_matches('/')
-            .to_owned();
+            .unwrap_or(ctx.settings.kube.local_root.as_str());
+        if !root.starts_with('/') {
+            continue;
+        }
+        let root = root.trim_end_matches('/');
         let path = format!("{root}/{name}");
         let storage =
             json::at(&claim, &["spec", "resources", "requests", "storage"])
