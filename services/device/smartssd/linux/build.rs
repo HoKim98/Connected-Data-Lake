@@ -2,7 +2,7 @@
 //! Build the Rust Computational Programs mapping entry in native NVMe modules.
 //! Usage: build COMPONENT LINUX_SOURCE HEADERS RUSTC CBINDGEN
 
-use std::{env, fs, io, path::Path, process::Command};
+use std::{env, fs, io, process::Command};
 
 fn run(command: &mut Command) -> io::Result<String> {
     let output = command.output()?;
@@ -30,16 +30,6 @@ fn main() -> io::Result<()> {
     let headers = fs::canonicalize(&args[2])?;
     let rustc = fs::canonicalize(&args[3])?;
     let host = source.join("drivers/nvme/host");
-    let common = fs::read_dir(headers.parent().unwrap())?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| {
-            p.file_name().is_some_and(|n| {
-                n.to_string_lossy()
-                    .starts_with("linux-hwe-7.0-headers-7.0.0-38")
-            })
-        })
-        .expect("matching common headers");
     fs::create_dir_all(host.join("include/linux"))?;
     fs::copy(
         source.join("include/linux/nvme.h"),
@@ -80,12 +70,7 @@ fn main() -> io::Result<()> {
         .arg(config)
         .arg("--output")
         .arg(host.join("sigbpf-exports.h")))?;
-    let bindgen = if Path::new("/usr/bin/bindgen-0.65").exists() {
-        "/usr/bin/bindgen-0.65"
-    } else {
-        "bindgen"
-    };
-    let mut bindings = Command::new(bindgen);
+    let mut bindings = Command::new("bindgen");
     bindings
         .arg(host.join("nvme.h"))
         .args([
@@ -117,19 +102,19 @@ fn main() -> io::Result<()> {
     ] {
         bindings
             .arg("-include")
-            .arg(common.join("include").join(include));
+            .arg(source.join("include").join(include));
     }
     bindings
         .arg("-include")
         .arg(host.join("include/linux/nvme.h"));
     for include in [
-        common.join("arch/x86/include"),
+        source.join("arch/x86/include"),
         headers.join("arch/x86/include/generated"),
-        common.join("include"),
+        source.join("include"),
         headers.join("include"),
-        common.join("arch/x86/include/uapi"),
+        source.join("arch/x86/include/uapi"),
         headers.join("arch/x86/include/generated/uapi"),
-        common.join("include/uapi"),
+        source.join("include/uapi"),
         headers.join("include/generated/uapi"),
     ] {
         bindings.arg("-I").arg(include);
