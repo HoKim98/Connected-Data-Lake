@@ -6,6 +6,7 @@
 # Set CONTROLLER_NAT_RELAY_DELAY and CONTROLLER_NAT_PROBE_SECONDS to exercise
 # a relay and STUN server that start after the controllers.
 # Set CONTROLLER_NAT_CHECK_REFRESH=1 to observe STUN after initial success.
+# Set CONTROLLER_NAT_PUNCH_BLOCK_SECONDS to drop the initial direct punches.
 set -euo pipefail
 
 if [[ ${1:-} != --isolated ]]; then
@@ -90,6 +91,14 @@ stun_port=$((http_port + 1))
 attach_router a "$lan_a" "$transit_a" "$udp_a"
 attach_router b "$lan_b" "$transit_b" "$udp_b"
 
+punch_block_seconds=${CONTROLLER_NAT_PUNCH_BLOCK_SECONDS:-0}
+[[ $punch_block_seconds =~ ^(0|[1-9][0-9]*)$ ]]
+filter_punch() {
+    iptables "$1" FORWARD -i uplink-a -o uplink-b -p udp --dport "$udp_b" -j DROP
+    iptables "$1" FORWARD -i uplink-b -o uplink-a -p udp --dport "$udp_a" -j DROP
+}
+if (( punch_block_seconds > 0 )); then filter_punch -A; fi
+
 relay="$transit_a.1:$http_port"
 stun="$transit_a.1:$stun_port"
 for side in a b; do
@@ -133,6 +142,10 @@ done
 a=$(jq -er .address a/before.json)
 b=$(jq -er .address b/before.json)
 [[ $a != "$b" ]]
+direct() {
+    jq -e --arg address "$2" --arg endpoint "$3" \
+        'any(.peers[]; .address==$address and .connected and .path=="vpn_direct" and .endpoint==$endpoint and .via==null)' "$1"
+}
 if (( relay_delay > 0 )); then
     if in_ns node-a ping -n -c 1 -w 1 "$b" >a/without-relay.log; then exit 1; fi
     grep -F '1 packets transmitted, 0 received' a/without-relay.log
@@ -143,6 +156,28 @@ if (( relay_delay > 0 )); then
         sleep 1
     done
     jq -e 'type=="array" and length==2' relay-ready.json
+fi
+if (( punch_block_seconds > 0 )); then
+    sleep "$punch_block_seconds"
+    state a >a/blocked.json
+    state b >b/blocked.json
+    jq -e '.keepalive == 0 and any(.peers[]; .path == "down")' {a,b}/blocked.json
+    iptables -nvxL FORWARD >blocked.tsv
+    udp=$(getent protocols udp | awk '{print $2}')
+    awk -v udp="$udp" '$3 == "DROP" && $4 == udp && $1 > 0 { dropped++ }
+        END { exit !(dropped == 2) }' blocked.tsv
+    filter_punch -D
+    # Wait for recovery without sending any traffic through either TUN.
+    for ((attempt = 0; attempt < probe_seconds; attempt++)); do
+        state a >a/idle-after-unblock.json
+        state b >b/idle-after-unblock.json
+        if direct a/idle-after-unblock.json "$b" "$transit_b.2:$udp_b" >/dev/null &&
+            direct b/idle-after-unblock.json "$a" "$transit_a.2:$udp_a" >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < probe_seconds ))
 fi
 # Trigger both owners together, then check that each chose the translated port.
 in_ns node-a ping -n -c 18 -i 0.5 -w "$probe_seconds" "$b" >a/warmup.log &
@@ -157,10 +192,6 @@ for side in a b; do
     in_ns "nat-$side" iptables -nvL >"$side/filter-counters"
     in_ns "node-$side" ip -s link >"$side/links"
 done
-direct() {
-    jq -e --arg address "$2" --arg endpoint "$3" \
-        'any(.peers[]; .address==$address and .connected and .path=="vpn_direct" and .endpoint==$endpoint and .via==null)' "$1"
-}
 state a >a/direct.json
 state b >b/direct.json
 (( warm_ok == 0 ))

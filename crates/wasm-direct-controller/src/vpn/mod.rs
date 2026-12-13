@@ -1868,6 +1868,18 @@ impl Vpn {
                     if let Ok((address, machines)) = found {
                         public = address.or(public);
                         known.extend(machines.keys().copied());
+                        // With peer keepalives off, a lost initial burst
+                        // otherwise leaves the check waiting for TUN traffic.
+                        // Use current candidates for another direct exchange.
+                        if options.keepalive == 0 {
+                            peers.retain(|peer, pair| {
+                                pair.punches_left > 0
+                                    || pair.endpoint.is_some()
+                                    || pair.lan.is_some()
+                                    || options.via.contains_key(peer)
+                                    || !machines.contains_key(peer)
+                            });
+                        }
                         // pop() takes the tail. Keep pending peers ahead of
                         // retries so one unreachable peer cannot starve them.
                         let mut discovered: Vec<_> = machines

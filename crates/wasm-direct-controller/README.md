@@ -93,6 +93,8 @@ independently of peer keepalives, following
 The controller gathers server-reflexive candidates using
 [RFC 8445, §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2)
 and restarts unfinished direct checks when it observes a new candidate.
+With peer keepalives disabled, discovery also retries an initial exchange
+whose entire punch window elapsed without an authenticated packet.
 
 Both peers send direct UDP punches to the advertised candidates. They retry
 within a bounded window to overlap the NAT mappings while the rendezvous
@@ -114,6 +116,10 @@ printed by Cargo.
 
 Set `CONTROLLER_NAT_RELAY_DELAY` and `CONTROLLER_NAT_PROBE_SECONDS` to delay
 startup of the local relay and STUN server and extend the direct-path check.
+Set `CONTROLLER_NAT_PUNCH_BLOCK_SECONDS=7` and
+`CONTROLLER_NAT_PROBE_SECONDS=35` to drop the initial direct punches while
+leaving relay and STUN reachable. The script checks direct recovery with
+zero peer keepalives before sending any ICMP traffic.
 
 ```sh
 cargo test -p wasm-direct-controller --features vpn --lib --no-run
