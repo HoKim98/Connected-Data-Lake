@@ -384,9 +384,34 @@ if [[ -n $wss_launcher ]]; then
         status=$(wss_get "/remote/$(<"$side/id")/v1/info" -sS -o /dev/null -w '%{http_code}')
         [[ $status == 404 ]]
     done
-    state a >a/peer-missing.json
-    missing_peer=$(state a4 | jq -er .address)
-    jq -e --arg peer "$missing_peer" 'all(.peers[]; .address != $peer)' a/peer-missing.json
+    # Observe the registered source through the same relay endpoint as vpn-auto.
+    source_state="/remote/$id_a/v1/vpn/state"
+    wss_get "$source_state" -fsS >a/peer-missing.json
+    : >a/blocked-peers.tsv
+    for side in b a4 b4 a5 b5; do
+        key=$(<"$side/id")
+        missing_peer=$(state "$side" | jq -er '.address | strings | select(length > 0)')
+        status=$(wss_get "/remote/$key/v1/vpn/state" -sS -o /dev/null -w '%{http_code}')
+        [[ $status == 404 ]]
+        observation=$(jq -er --arg peer "$missing_peer" '
+            select(.peers | type == "array") |
+            (first(.peers[] | select(.address == $peer)) // null) |
+            if . == null then "relay:peer_missing"
+            elif .connected != true then "relay:connected=false"
+            elif (.path | IN("l3_direct", "vpn_direct", "via")) then "relay:path"
+            elif .path != null then "relay:unsupported_path"
+            elif .via != null then "relay:connected=true;via"
+            elif (has("path") or has("transport") or has("via") | not) then
+                "relay:connected=true;path_fields_missing"
+            elif (.endpoint | type == "string" and length > 0) then
+                "relay:connected=true;direct_kind_unavailable"
+            else "relay:connected=true;endpoint_unavailable" end' a/peer-missing.json)
+        # The release executable can initiate rendezvous before it registers.
+        if [[ $side != b || -z $update_binary ]]; then
+            [[ $observation == relay:peer_missing ]]
+        fi
+        printf '%s\t%s\t%s\n' "$side" "$status" "$observation" >>a/blocked-peers.tsv
+    done
     cat "${nodes[@]/%//id}" | jq -Rs 'split("\n") | map(select(length > 0)) | sort' >expected-directory.json
     path="/remote/$id_b/v1/info"
     if [[ -n $update_binary ]]; then
@@ -576,9 +601,15 @@ fi
 direct a/direct.json "$b" "$endpoint_b"
 direct b/direct.json "$a" "$endpoint_a"
 for side in a b; do
-    if [[ $side == a ]]; then key=$id_a peer=$b; else key=$id_b peer=$a; fi
+    if [[ $side == a ]]; then
+        key=$id_a peer=$b endpoint=$endpoint_b
+    else
+        key=$id_b peer=$a endpoint=$endpoint_a
+    fi
     path="/remote/$key/v1/vpn/echo"
     if [[ -n $wss_launcher ]]; then
+        wss_get "/remote/$key/v1/vpn/state" -fsS >"$side/relay-direct.json"
+        direct "$side/relay-direct.json" "$peer" "$endpoint"
         wss_get "$path" -fsS --max-time 8 -H 'Content-Type: application/json' \
             --data-binary "\"$peer\"" >"$side/echo.json"
     else

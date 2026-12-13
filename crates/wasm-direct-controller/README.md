@@ -180,13 +180,19 @@ evidence directory with an absolute path. The gateway runs with io-uring and
 the relay's normal startup export. The network namespace has no external
 route. The TLS front simulates single-member Kubernetes discovery locally.
 
-The shell checks the directory at 3/8 while five WSS upgrades receive 404,
-then requires 8/8 exact-key identity responses after it removes the rejected
-routes. It also withdraws one controller's exact-key route while the
+The shell checks the directory at 3/8 while five WSS upgrades receive 404.
+It reads VPN state through the relay, verifies HTTP 404 for all five
+unregistered keys, and records the registered source's peer observations
+using the same classifications as `vpn-auto`. A full release executable
+can initiate rendezvous before its own registration and appear in the
+registered source's peer list during this phase.
+The shell then requires 8/8 exact-key identity responses after it removes
+the rejected routes. It also withdraws one controller's exact-key route while the
 directory still lists it and waits for renewal. The existing two-NAT check
-then verifies simultaneous direct connectivity checks before ICMP, followed
-by ICMP in both directions with the relay stopped. The fixed timeout for the
-whole WSS case is under ten minutes.
+then verifies simultaneous direct connectivity checks before ICMP. It reads
+both selected direct endpoints through the relay's VPN state route before
+stopping the relay and verifying ICMP in both directions again. The fixed
+timeout for the whole WSS case is under ten minutes.
 
 Set `CONTROLLER_NAT_UPDATE_BINARY` to a locally built Linux controller with
 the `vpn` and `update` features to include SHA-based delivery in the same
