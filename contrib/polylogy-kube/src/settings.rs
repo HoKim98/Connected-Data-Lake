@@ -103,39 +103,55 @@ impl Settings {
     pub async fn load() -> Result<Self> {
         let environment = Self::environment().await;
         let absolute = |name| Self::absolute(&environment, name);
-        let path = absolute("POLYLOGY_KUBE_CONFIG")
+        if let Some(path) = absolute("POLYLOGY_KUBE_CONFIG")
             .or_else(|| absolute("POLYLOGY_CONFIG"))
-            .map(String::from)
-            .or_else(|| {
-                Self::directory(&environment, "CONFIGURATION_DIRECTORY").map(
-                    |dir| format!("{}/config.json", dir.trim_end_matches('/')),
-                )
-            })
-            .or_else(|| {
-                absolute("XDG_CONFIG_HOME").map(|dir| {
-                    format!(
-                        "{}/polylogy/config.json",
-                        dir.trim_end_matches('/')
-                    )
-                })
-            })
-            .or_else(|| {
+        {
+            return Self::read_from(path, &environment).await;
+        }
+        let service =
+            Self::directories(&environment, "CONFIGURATION_DIRECTORY").map(
+                |dir| format!("{}/config.json", dir.trim_end_matches('/')),
+            );
+        let account =
+            absolute("XDG_CONFIG_HOME").map(String::from).or_else(|| {
                 absolute("HOME").map(|home| {
-                    format!(
-                        "{}/.config/polylogy/config.json",
-                        home.trim_end_matches('/')
-                    )
+                    format!("{}/.config", home.trim_end_matches('/'))
                 })
             });
-        Self::read_from(path.as_deref(), &environment).await
+        let xdg = account
+            .as_deref()
+            .into_iter()
+            .chain(Self::directories(&environment, "XDG_CONFIG_DIRS"))
+            .map(|dir| {
+                format!("{}/polylogy/config.json", dir.trim_end_matches('/'))
+            });
+        for path in service.chain(xdg) {
+            if let Some(bytes) = Self::read_configuration(&path).await? {
+                return Self::decode(Some(&bytes), &environment);
+            }
+        }
+        Self::decode(None, &environment)
     }
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        Self::read_from(Some(path), &Self::environment().await).await
+        Self::read_from(path, &Self::environment().await).await
     }
 
-    async fn read_from(path: Option<&str>, environment: &[u8]) -> Result<Self> {
+    async fn read_from(path: &str, environment: &[u8]) -> Result<Self> {
+        let bytes = Self::read_configuration(path).await?;
+        Self::decode(bytes.as_deref(), environment)
+    }
+
+    async fn read_configuration(path: &str) -> Result<Option<Vec<u8>>> {
+        match fs::read(&PathBuf::try_from(path)?).await {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if *error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn decode(bytes: Option<&[u8]>, environment: &[u8]) -> Result<Self> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct FileSettings {
@@ -143,16 +159,9 @@ impl Settings {
             kube: Kube,
         }
 
-        let file: FileSettings = if let Some(path) = path {
-            match fs::read(&PathBuf::try_from(path)?).await {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(error) if *error.kind() == ErrorKind::NotFound => {
-                    FileSettings::default()
-                }
-                Err(error) => return Err(error),
-            }
-        } else {
-            FileSettings::default()
+        let file: FileSettings = match bytes {
+            Some(bytes) => serde_json::from_slice(bytes)?,
+            None => FileSettings::default(),
         };
         let mut settings = Self {
             state: file.state.unwrap_or_default(),
@@ -187,9 +196,17 @@ impl Settings {
     }
 
     fn directory<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
-        Self::value(environment, name)?
-            .split(':')
-            .find(|path| path.starts_with('/'))
+        Self::directories(environment, name).next()
+    }
+
+    fn directories<'a>(
+        environment: &'a [u8],
+        name: &str,
+    ) -> impl Iterator<Item = &'a str> + use<'a> {
+        Self::value(environment, name)
+            .into_iter()
+            .flat_map(|value| value.split(':'))
+            .filter(|path| path.starts_with('/'))
     }
 
     fn service_state(environment: &[u8]) -> Option<&str> {
