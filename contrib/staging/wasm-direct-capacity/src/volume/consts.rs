@@ -184,7 +184,7 @@ cfg_select! {
         pub(super) const WORDS: usize = 271;
     }
     windows => {
-        use core::ops::{Range, RangeInclusive};
+        use core::ops::Range;
 
         /// `DRIVE_FIXED` of winbase.h: a drive of a fixed disk.
         pub(super) const FIXED: u32 = 3;
@@ -193,24 +193,8 @@ cfg_select! {
         /// `\\?\Volume{<GUID>}\`.
         pub(super) const GUID: Range<usize> = 11..47;
 
-        /// The place of the letter in `ROOT`.
-        pub(super) const LETTER: usize = 0;
-
-        /// The letters of the drives, one bit each of `GetLogicalDrives`.
-        pub(super) const LETTERS: RangeInclusive<u8> = b'A'..=b'Z';
-
-        /// The bytes of the name of a drive in `ROOT`, such as `C:`.
-        pub(super) const NAME: usize = 2;
-
-        /// The bytes of the root directory of a drive in `ROOT`, such as
-        /// `C:\`.
-        pub(super) const POINT: usize = 3;
-
         /// The radix of the digits of a GUID.
         pub(super) const RADIX: u32 = 16;
-
-        /// The root directory of a drive with its NUL, its letter set first.
-        pub(super) const ROOT: [u8; 4] = *b"A:\\\0";
 
         /// The bytes of the volume name `\\?\Volume{<GUID>}\` with its NUL.
         pub(super) const VOLUME: u32 = 50;

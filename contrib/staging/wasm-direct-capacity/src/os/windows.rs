@@ -120,9 +120,14 @@ unsafe extern "system" {
     /// `DRIVE_FIXED` (GetDriveTypeA of fileapi.h).
     pub(crate) unsafe fn GetDriveTypeA(root: *const c_char) -> u32;
 
-    /// Answers the drives of the machine, one bit each from `A:` at bit 0,
-    /// or zero on a failure (GetLogicalDrives of fileapi.h).
-    pub(crate) unsafe fn GetLogicalDrives() -> u32;
+    /// Writes the NUL-terminated roots of the machine's drives, followed by
+    /// a final NUL. With a short buffer it returns the required size
+    /// including the final NUL. With a sufficient buffer it returns the
+    /// length excluding the final NUL (GetLogicalDriveStringsA of fileapi.h).
+    pub(crate) unsafe fn GetLogicalDriveStringsA(
+        size: u32,
+        roots: *mut c_char,
+    ) -> u32;
 }
 
 // 교시: "모든 리소스는 고유한 UUID 를 가지도록 하라. 고유 UUID 를 지원하는

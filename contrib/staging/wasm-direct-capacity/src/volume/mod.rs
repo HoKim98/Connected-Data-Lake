@@ -508,6 +508,7 @@ cfg_select! {
     }
     windows => {
         use alloc::vec;
+        use core::ptr;
 
         use wasm_direct_core::{
             error::{Error, bail},
@@ -515,13 +516,11 @@ cfg_select! {
         };
 
         use crate::os::windows::{
-            GetDiskFreeSpaceExA, GetDriveTypeA, GetLogicalDrives,
+            GetDiskFreeSpaceExA, GetDriveTypeA, GetLogicalDriveStringsA,
             GetVolumeNameForVolumeMountPointA,
         };
 
-        use self::consts::{
-            FIXED, GUID, LETTER, LETTERS, NAME, POINT, RADIX, ROOT, VOLUME,
-        };
+        use self::consts::{FIXED, GUID, RADIX, VOLUME};
 
         impl Volume {
             /// Answers each drive of a fixed disk with the space that
@@ -531,15 +530,36 @@ cfg_select! {
             /// drive of `subst` over a directory of another drive, stays out
             /// of the list.
             async fn machine() -> Result<Vec<Self>> {
-                // SAFETY: the call takes no pointer.
-                let drives = unsafe { GetLogicalDrives() };
+                // SAFETY: Zero size queries the buffer length.
+                let mut size =
+                    unsafe { GetLogicalDriveStringsA(0, ptr::null_mut()) };
+                let mut roots = Vec::new();
+                loop {
+                    if size == 0 {
+                        return Ok(Vec::new());
+                    }
+                    roots.resize(size.to_usize(), 0_u8);
+                    // SAFETY: The buffer provides size writable bytes.
+                    let length = unsafe {
+                        GetLogicalDriveStringsA(size, roots.as_mut_ptr().cast())
+                    };
+                    if length == 0 {
+                        return Ok(Vec::new());
+                    }
+                    if length < size {
+                        roots.truncate(length.to_usize());
+                        break;
+                    }
+                    size = length;
+                }
                 let mut volumes = Vec::new();
-                for (bit, letter) in LETTERS.enumerate() {
-                    if drives >> bit & 1 == 0 {
+                for root in roots.split_inclusive(|&byte| byte == 0) {
+                    let Some(point) = root.strip_suffix(&[0]) else {
+                        bail!(InvalidData, "unterminated drive root");
+                    };
+                    if point.is_empty() {
                         continue;
                     }
-                    let mut root = ROOT;
-                    root[LETTER] = letter;
                     let at = root.as_ptr().cast();
                     // SAFETY: `root` ends in NUL.
                     if unsafe { GetDriveTypeA(at) } != FIXED {
@@ -555,6 +575,7 @@ cfg_select! {
                     {
                         continue;
                     }
+                    let point = String::from_utf8(point.to_vec())?;
                     let (mut available, mut total, mut free) = (0, 0, 0);
                     // SAFETY: `root` ends in NUL and the three counts outlive
                     // the call.
@@ -567,8 +588,7 @@ cfg_select! {
                         )
                     };
                     if stated == 0 {
-                        let letter = char::from(letter);
-                        bail!(NotFound, "drive {letter}, status {stated}");
+                        bail!(NotFound, "drive {point}, status {stated}");
                     }
                     let guid = String::from_utf8(volume[GUID].to_vec())?;
                     let digits = guid.replace(DASH, "");
@@ -576,8 +596,7 @@ cfg_select! {
                     let id = id.map_err(|error| {
                         Error::InvalidData(format_args!("{guid:?}: {error}"))
                     })?;
-                    let point = String::from_utf8(root[..POINT].to_vec())?;
-                    let name = String::from(&point[..NAME]);
+                    let name = String::from(point.trim_end_matches('\\'));
                     volumes.push(Self {
                         available,
                         id,
