@@ -209,22 +209,18 @@ cfg_select! {
     }
 }
 
-// 교시: "단하나의하드코딩도용납안한다" The system directory and the temporary
-// directory of Windows stand on whatever volume it installed to, so both come
-// from the environment values the system sets in every process.
+// 교시: "단하나의하드코딩도용납안한다" The Windows system and temporary
+// directories are resolved through Windows APIs unless explicitly supplied.
 cfg_select! {
     windows => {
-        /// The archiver of the system under its system directory: bsdtar of
-        /// Windows, which reads TAR under gzip, bzip2 and xz, ZIP and 7z.
+        /// The archiver under an explicit Windows installation root.
         pub(super) const ARCHIVER_PROGRAM: &str = "System32\\tar.exe";
 
         /// The separator of the paths of the platform.
         pub(super) const SEPARATOR: char = '\\';
 
-        /// The environment value that names the system directory, and its
-        /// default: none, as Windows names it in every process.
-        pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
-            (Some("SystemRoot"), None);
+        /// Windows resolves the default archiver through the OS.
+        pub(super) const SYSTEM: (Option<&str>, Option<&str>) = (None, None);
 
         /// The account environment can override the Windows temporary directory.
         pub(super) const TEMPORARY_ENV: &str = "TEMP";

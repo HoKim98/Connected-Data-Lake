@@ -135,8 +135,10 @@ impl Filesystem {
             format!("{folder}{SEPARATOR}{tail}").leak()
         };
         let system = switches.get_one::<String>(SYSTEM_ID);
-        let temporary =
-            switches.get_one::<String>(TEMPORARY_ID).map(String::as_str);
+        let temporary = switches
+            .get_one::<String>(TEMPORARY_ID)
+            .map(String::as_str)
+            .filter(|path| !path.is_empty());
         #[cfg(target_os = "macos")]
         let darwin_directory = temporary
             .is_none()
@@ -148,9 +150,10 @@ impl Filesystem {
         let temporary = temporary.or_else(|| {
             let [(service, _), (runtime, _), (home, _)] =
                 consts::EXPORT_DIRECTORIES;
-            let service = switches
-                .get_one::<String>(service)
-                .and_then(|paths| paths.split(':').next());
+            let service =
+                switches.get_one::<String>(service).and_then(|paths| {
+                    paths.split(':').find(|path| path.starts_with('/'))
+                });
             [
                 service,
                 switches.get_one::<String>(runtime).map(String::as_str),
@@ -972,13 +975,22 @@ mod cases {
         });
         let settings = [
             "--filesystem-temporary", "/override",
-            "--filesystem-service-runtime", "/service:/other",
+            "--filesystem-service-runtime", "relative:/service:/other",
             "--filesystem-account-runtime", "/runtime",
             "--filesystem-account-home", "/account:name",
         ];
         for (settings, expected) in [
             (&settings[..], "/override"),
             (&settings[2..], "/service"),
+            (
+                &[
+                    "--filesystem-temporary",
+                    "",
+                    "--filesystem-account-runtime",
+                    "/runtime",
+                ][..],
+                "/runtime",
+            ),
             (&settings[4..], "/runtime"),
             (&settings[6..], "/account:name"),
         ] {
@@ -988,6 +1000,41 @@ mod cases {
             let places = Filesystem::places(&switches).unwrap();
             assert_eq!(places.temporary, format!("{expected}/{TEMPORARY}"));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archiver_uses_the_system_directory_without_an_override() {
+        use super::consts::TEMPORARY_ID;
+
+        let command = Filesystem::switch(Command::new("controller"))
+            .mut_arg(TEMPORARY_ID, |arg| arg.env(None::<&str>));
+        let switches = command
+            .clone()
+            .try_get_matches_from(["controller"])
+            .unwrap();
+        assert!(Filesystem::places(&switches).unwrap().archiver.is_none());
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        let expected = crate::os::windows::system_program("tar.exe").unwrap();
+        runtime.block_on(async {
+            assert_eq!(
+                Filesystem::archiver(None).await.unwrap(),
+                PathBuf::try_from(expected).unwrap()
+            );
+        });
+
+        let root = crate::os::windows::windows_directory().unwrap();
+        let switches = command
+            .try_get_matches_from(["controller", "--filesystem-system", &root])
+            .unwrap();
+        let expected = format!(r"{}\{}", root, super::ARCHIVER_PROGRAM);
+        assert_eq!(
+            Filesystem::places(&switches).unwrap().archiver,
+            Some(expected.as_str()),
+        );
     }
 
     /// One entry of a listing as the dashboard reads it.
