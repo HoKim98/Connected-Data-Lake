@@ -20,7 +20,7 @@
 //! body reaches linear memory with zero bound guards and holds its core until
 //! its loops end, so every record it takes holds `BOUNDED_MEMORY` and
 //! `BOUNDED_LOOPS`. `QemuMachine::from(path)` runs the emulator at `path`,
-//! and the default machine runs `/usr/bin/qemu-system-aarch64`.
+//! and the default machine resolves `qemu-system-aarch64` on the host's PATH.
 
 #![feature(decl_macro)]
 

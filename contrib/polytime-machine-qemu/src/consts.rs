@@ -43,8 +43,8 @@ pub(crate) const CODE: usize = 0x2000;
 /// level of the record.
 pub(crate) const CPACR: u64 = 0x30_0000;
 
-/// The emulator of the default machine.
-pub(crate) const EMULATOR: &str = "/usr/bin/qemu-system-aarch64";
+/// The emulator of the default machine, resolved on the host's PATH.
+pub(crate) const EMULATOR: &str = "qemu-system-aarch64";
 
 /// The arguments of every boot: the board `virt` over the guest RAM `ram`,
 /// the processor with every feature QEMU models, KVM where the host offers

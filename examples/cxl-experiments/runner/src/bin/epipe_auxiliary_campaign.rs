@@ -151,11 +151,11 @@ struct Settings {
     /// Blocks of the geometry phase.
     #[arg(long, default_value_t = 2)]
     geometry_blocks: usize,
-    /// GNU time executable of the profile phase.
-    #[arg(long, default_value = "/usr/bin/time")]
+    /// GNU time executable of the profile phase, resolved on PATH by default.
+    #[arg(long, default_value = "time")]
     time_tool: PathBuf,
-    /// strace executable of the futex phase.
-    #[arg(long, default_value = "/usr/bin/strace")]
+    /// strace executable of the futex phase, resolved on PATH by default.
+    #[arg(long, default_value = "strace")]
     strace_tool: PathBuf,
 }
 
