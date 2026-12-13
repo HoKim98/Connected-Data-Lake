@@ -9,8 +9,6 @@ use alloc::{format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
 
-pub use crate::consts::settings::CONFIG_PATH;
-
 /// The fields this crate reads from the configuration file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -101,30 +99,43 @@ impl Default for Kube {
 }
 
 impl Settings {
-    /// Reads `POLYLOGY_KUBE_CONFIG`, the systemd configuration directory, or
-    /// the conventional [`CONFIG_PATH`] when the service supplies neither.
+    /// Reads the Kubernetes configuration from the service or account.
     pub async fn load() -> Result<Self> {
         let environment = Self::environment().await;
-        let path = if let Some(path) =
-            Self::absolute(&environment, "POLYLOGY_KUBE_CONFIG")
-        {
-            String::from(path)
-        } else if let Some(directory) =
-            Self::directory(&environment, "CONFIGURATION_DIRECTORY")
-        {
-            format!("{}/config.json", directory.trim_end_matches('/'))
-        } else {
-            String::from(CONFIG_PATH)
-        };
-        Self::read_from(&path, &environment).await
+        let absolute = |name| Self::absolute(&environment, name);
+        let path = absolute("POLYLOGY_KUBE_CONFIG")
+            .or_else(|| absolute("POLYLOGY_CONFIG"))
+            .map(String::from)
+            .or_else(|| {
+                Self::directory(&environment, "CONFIGURATION_DIRECTORY").map(
+                    |dir| format!("{}/config.json", dir.trim_end_matches('/')),
+                )
+            })
+            .or_else(|| {
+                absolute("XDG_CONFIG_HOME").map(|dir| {
+                    format!(
+                        "{}/polylogy/config.json",
+                        dir.trim_end_matches('/')
+                    )
+                })
+            })
+            .or_else(|| {
+                absolute("HOME").map(|home| {
+                    format!(
+                        "{}/.config/polylogy/config.json",
+                        home.trim_end_matches('/')
+                    )
+                })
+            });
+        Self::read_from(path.as_deref(), &environment).await
     }
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        Self::read_from(path, &Self::environment().await).await
+        Self::read_from(Some(path), &Self::environment().await).await
     }
 
-    async fn read_from(path: &str, environment: &[u8]) -> Result<Self> {
+    async fn read_from(path: Option<&str>, environment: &[u8]) -> Result<Self> {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct FileSettings {
@@ -132,13 +143,16 @@ impl Settings {
             kube: Kube,
         }
 
-        let path = PathBuf::try_from(path)?;
-        let file: FileSettings = match fs::read(&path).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if *error.kind() == ErrorKind::NotFound => {
-                FileSettings::default()
+        let file: FileSettings = if let Some(path) = path {
+            match fs::read(&PathBuf::try_from(path)?).await {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error) if *error.kind() == ErrorKind::NotFound => {
+                    FileSettings::default()
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        } else {
+            FileSettings::default()
         };
         let mut settings = Self {
             state: file.state.unwrap_or_default(),

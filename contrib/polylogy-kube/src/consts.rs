@@ -1035,11 +1035,6 @@ pub(crate) mod registry {
     ];
 }
 
-pub(crate) mod settings {
-    /// The configuration file every polylogy crate reads.
-    pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
-}
-
 pub(crate) mod table {
     use crate::table::{Col, col};
 
