@@ -340,8 +340,9 @@ cfg_select! {
             path::PathBuf,
             serde::BytesDeserialize,
         };
+        use wasm_direct_host::mounts::Mounts;
 
-        use self::consts::{HEX, INDEX_HEAD, INDEX_TAIL, LIMIT, ROUTES};
+        use self::consts::{HEX, IFINDEX, INTERFACES, LIMIT, ROUTES};
 
         /// One IPv4 route of the machine in the JSON form the console reads:
         /// its identity, its prefix, its next hop, the name and the index of
@@ -384,17 +385,22 @@ cfg_select! {
         }
 
         impl Telemetry {
-            /// The IPv4 routes of `/proc/net/route` in JSON, each address in
+            /// The IPv4 routes from procfs in JSON, each address in
             /// the byte order of the machine, and the index of each
             /// interface through sysfs once per interface.
             async fn routes() -> Result<Vec<u8>> {
-                let text = Self::kernel(ROUTES).await?;
-                Table { routes: Self::route_entries(&text).await }
+                let mounts = Mounts::read().await?;
+                let text = Self::kernel(&mounts.procfs()?.join(ROUTES)).await?;
+                Table { routes: Self::route_entries(&text, &mounts).await }
                     .to_json_bytes()
                     .await
             }
 
-            async fn route_entries(text: &str) -> Vec<Route<'_>> {
+            async fn route_entries<'a>(
+                text: &'a str,
+                mounts: &Mounts,
+            ) -> Vec<Route<'a>> {
+                let interfaces = mounts.sysfs().ok().map(|sysfs| sysfs.join(INTERFACES));
                 let mut indexes: BTreeMap<&str, u32> = BTreeMap::new();
                 let mut routes = Vec::new();
                 let address = |hex: &str| {
@@ -425,7 +431,10 @@ cfg_select! {
                     let index = match indexes.get(name) {
                         Some(index) => *index,
                         None => {
-                            let index = Self::index(name).await.unwrap_or(0);
+                            let index = match interfaces.as_ref() {
+                                Some(dir) => Self::index(dir, name).await.unwrap_or(0),
+                                None => 0,
+                            };
                             indexes.insert(name, index);
                             index
                         }
@@ -457,8 +466,9 @@ cfg_select! {
                 }
                 let prefix = format!("{address}/{length}");
                 let next_hop = change.next_hop.to_string();
+                let mounts = Mounts::read().await?;
                 if matches!(change.operation, RouteOperation::Add) {
-                    let directory = PathBuf::try_new(INDEX_HEAD.trim_end_matches('/'))?;
+                    let directory = mounts.sysfs()?.join(INTERFACES);
                     let links = fs_stream::listdir(&directory).await?;
                     let links: Vec<_> = links.try_collect().await?;
                     for link in &links {
@@ -466,15 +476,15 @@ cfg_select! {
                             .name()
                             .map_err(|_| ErrorKind::InvalidData)?
                             .to_str()?;
-                        if Self::index(name).await.ok() == Some(change.interface_index) {
+                        if Self::index(&directory, name).await.ok() == Some(change.interface_index) {
                             return Self::ip_route("add", &prefix, &next_hop, name, change.metric).await;
                         }
                     }
                     return Err(ErrorKind::NotFound.into());
                 }
 
-                let text = Self::kernel(ROUTES).await?;
-                let routes = Self::route_entries(&text).await;
+                let text = Self::kernel(&mounts.procfs()?.join(ROUTES)).await?;
+                let routes = Self::route_entries(&text, &mounts).await;
                 let mut matching = routes.iter().filter(|route| {
                     change.id.as_deref() == Some(route.id.as_str())
                         && route.interface_index == change.interface_index
@@ -531,8 +541,8 @@ cfg_select! {
             }
 
             /// The index of the interface `name` of sysfs.
-            async fn index(name: &str) -> Result<u32> {
-                let path = format!("{INDEX_HEAD}{name}{INDEX_TAIL}");
+            async fn index(directory: &PathBuf, name: &str) -> Result<u32> {
+                let path = directory.join(name).join(IFINDEX);
                 let index = Self::kernel(&path).await?;
                 index
                     .trim()
@@ -543,10 +553,9 @@ cfg_select! {
             /// Reads at most `LIMIT` bytes of the kernel file `path` through
             /// one eDMA read, since its statx size, zero for procfs, leaves
             /// the read to its count.
-            async fn kernel(path: &str) -> Result<String> {
+            async fn kernel(path: &PathBuf) -> Result<String> {
                 let options = FileOptions::default().read_only();
-                let path = PathBuf::try_new(path)?;
-                let file = File::open(&path, options).await?;
+                let file = File::open(path, options).await?;
                 let mut text = Vec::new();
                 let offset = 0;
                 let nonblock = false;

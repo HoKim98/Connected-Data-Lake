@@ -26,12 +26,11 @@ cfg_select! {
         /// The radix of the addresses of `/proc/net/route`.
         pub(super) const HEX: u32 = 16;
 
-        /// The index of each network interface (sysfs-class-net), between
-        /// this head and `INDEX_TAIL`.
-        pub(super) const INDEX_HEAD: &str = "/sys/class/net/";
+        /// The interface directory relative to the sysfs mount.
+        pub(super) const INTERFACES: &str = "class/net";
 
         /// The tail of the path of the index of an interface.
-        pub(super) const INDEX_TAIL: &str = "/ifindex";
+        pub(super) const IFINDEX: &str = "ifindex";
 
         /// The bytes of each read of a kernel file: the IPv4 routes of a
         /// machine take far less.
@@ -39,7 +38,7 @@ cfg_select! {
 
         /// The IPv4 routes of the kernel (proc_net(5)): one line of heads,
         /// then one line per route.
-        pub(super) const ROUTES: &str = "/proc/net/route";
+        pub(super) const ROUTES: &str = "net/route";
     }
     windows => {
         /// The byte offset of `Alias` of a `MIB_IF_ROW2` of netioapi.h, 257
