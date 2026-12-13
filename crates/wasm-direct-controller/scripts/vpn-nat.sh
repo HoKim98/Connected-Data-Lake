@@ -16,7 +16,7 @@
 # Run these modes separately from the timing and membership cases above.
 # CONTROLLER_NAT_WSS_LAUNCHER starts an isolated relay with TLS. See README.
 # CONTROLLER_NAT_PREDECESSOR_BINARY uses a prior executable for the SHA update.
-# CONTROLLER_NAT_UPDATE_FIRST=1 checks delivery before injecting the route fault.
+# CONTROLLER_NAT_UPDATE_FIRST=1 checks delivery while WSS registration returns 404.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
@@ -258,7 +258,7 @@ check_registrations() {
             jq -e --arg id "$key" '.id == $id' >/dev/null || return 1
     done
 }
-check_update() {
+check_delivery() {
     local attempt
     for ((attempt = 0; attempt < 150; attempt++)); do
         if [[ -f b/releases/$candidate_name ]]; then break; fi
@@ -272,6 +272,9 @@ check_update() {
     done
     (( attempt < 150 ))
     printf '%s  %s\n' "$candidate_sha" "b/releases/$candidate_name" | sha256sum -c >b/update-sha.log
+}
+check_updated_identity() {
+    local attempt
     for ((attempt = 0; attempt < 25; attempt++)); do
         if wss_get "$path" -fsS >b/updated.json 2>/dev/null &&
             jq -e --arg id "$id_b" '.id == $id' b/updated.json >/dev/null; then
@@ -385,14 +388,6 @@ if [[ -n $wss_launcher ]]; then
     missing_peer=$(state a4 | jq -er .address)
     jq -e --arg peer "$missing_peer" 'all(.peers[]; .address != $peer)' a/peer-missing.json
     cat "${nodes[@]/%//id}" | jq -Rs 'split("\n") | map(select(length > 0)) | sort' >expected-directory.json
-    rm faults/local/*
-    for ((attempt = 0; attempt < 70; attempt++)); do
-        if check_registrations directory-after.json >registration-after.log 2>&1; then
-            break
-        fi
-        sleep 1
-    done
-    (( attempt < 70 ))
     path="/remote/$id_b/v1/info"
     if [[ -n $update_binary ]]; then
         predecessor=$(<b/predecessor.pid)
@@ -406,8 +401,30 @@ if [[ -n $wss_launcher ]]; then
             --arg url "https://$CONTROLLER_NAT_UPDATE_HOST/downloads/$candidate_name" \
             '[{kind:"wasm-direct-controller",$arch,$platform,sha256:$sha,$url}]' >downloads/manifest.next
         mv downloads/manifest.next downloads/manifest.json
-        if [[ $update_first == 1 ]]; then check_update; fi
+        if [[ $update_first == 1 ]]; then
+            check_delivery
+            # A new rejection after the predecessor exits belongs to the
+            # successor. Keep the route blocked until it actually tries WSS.
+            rejected=$(relay_requests "/local/$id_b" 404)
+            for attempt in {1..30}; do
+                if (( $(relay_requests "/local/$id_b" 404) > rejected )); then break; fi
+                sleep 1
+            done
+            (( attempt < 30 ))
+            wss_get /remote -fsS >b/directory-during-update.json
+            jq -e --arg id "$id_b" 'length == 3 and index($id) == null' b/directory-during-update.json
+            [[ $(wss_get "$path" -sS -o /dev/null -w '%{http_code}') == 404 ]]
+        fi
     fi
+    rm faults/local/*
+    for ((attempt = 0; attempt < 70; attempt++)); do
+        if check_registrations directory-after.json >registration-after.log 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < 70 ))
+    if [[ $update_first == 1 ]]; then check_updated_identity; fi
     mkdir -p "faults${path%/*}"
     touch "faults$path"
     closed=$(relay_requests "/local/$id_b" 101)
@@ -437,7 +454,8 @@ if [[ -n $wss_launcher ]]; then
         [[ ! -e b/releases/$candidate_name ]]
         kill -0 "$predecessor"
         rm "slow/downloads/$candidate_name"
-        check_update
+        check_delivery
+        check_updated_identity
     fi
 fi
 if (( relay_delay > 0 )); then
