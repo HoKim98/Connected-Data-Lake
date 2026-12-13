@@ -2,6 +2,30 @@
 
 use core::ffi::c_void;
 
+// File metadata cannot distinguish an unused drive letter from an assigned
+// drive that is currently unreachable. Windows exposes those assignments.
+#[cfg(feature = "mount")]
+pub(crate) fn assigned_drive_letters() -> wasm_direct_core::result::Result<u32>
+{
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLogicalDrives() -> u32;
+        fn GetLastError() -> u32;
+    }
+
+    // SAFETY: GetLogicalDrives takes no arguments and accesses no Rust memory.
+    let assigned = unsafe { GetLogicalDrives() };
+    if assigned == 0 {
+        // SAFETY: This reads only the calling thread's Win32 error code.
+        let code = unsafe { GetLastError() };
+        wasm_direct_core::error::bail!(
+            Other,
+            "GetLogicalDrives answered {code}"
+        );
+    }
+    Ok(assigned)
+}
+
 // Windows supplies the directory of its trusted system executables. The
 // process builtins take a path and do not resolve that system directory.
 #[cfg(any(

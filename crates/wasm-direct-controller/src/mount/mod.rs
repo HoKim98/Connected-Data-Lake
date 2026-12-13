@@ -2710,11 +2710,11 @@ cfg_select! {
 
         use crate::os::windows::{
             GetCurrentPackageFullName, GetModuleFileNameW, RegDeleteTreeW,
-            RegSetKeyValueW, SHChangeNotify,
+            RegSetKeyValueW, SHChangeNotify, assigned_drive_letters,
         };
 
         use self::consts::{
-            BACKSLASH, COLON, LETTERS, LOCAL, REPLIES, SEPARATORS, THREADS,
+            BACKSLASH, COLON, LOCAL, REPLIES, SEPARATORS, THREADS,
         };
 
         const EJECT_DRIVE: &str = "eject-drive";
@@ -2763,7 +2763,7 @@ cfg_select! {
                     bail!(InvalidInput, "drive letter of {target:?}");
                 };
                 let letter = letter.to_ascii_uppercase();
-                if !LETTERS.contains(&letter) {
+                if !letter.is_ascii_uppercase() {
                     bail!(InvalidInput, "drive letter of {target:?}");
                 }
                 Ok(letter)
@@ -3267,13 +3267,16 @@ cfg_select! {
                 sent.and(closed).and(ended).and(shut)
             }
 
-            /// The highest drive letter from `Z:` down to `D:` that no live
-            /// drive of `drives` holds and whose root answers `NotFound` to
-            /// the eDMA `statx` of wasm-direct-core, the way `net use *` of
-            /// Windows takes a letter; the letters of the live drives stay
-            /// unread, since this thread serves them.
+            /// The highest free drive letter reported by Windows whose root
+            /// also answers `NotFound`. Skip live controller drives before
+            /// probing their roots because this thread serves those drives.
             async fn letter(drives: &[(Drive, String)]) -> Result<String> {
-                for letter in LETTERS.rev() {
+                let assigned = assigned_drive_letters()?;
+                // GetLogicalDrives maps bit 0 to A and bit 25 to Z.
+                for letter in (b'A'..=b'Z').rev() {
+                    if assigned & (1 << (letter - b'A')) != 0 {
+                        continue;
+                    }
                     let letter = format!("{}{COLON}", char::from(letter));
                     if drives.iter().any(|(drive, _)| drive.target == letter) {
                         continue;
@@ -3313,11 +3316,9 @@ cfg_select! {
             // 교시: "내가 보는 화면에선 모든 기능이 정상 작동하고, 모두 즉각
             // 반응하고"
             /// Answers the command of `message` into `completion` through
-            /// `Controller`, each path of its work that opens with a letter
-            /// of `LETTERS` and `COLON`, the head every target of a drive
-            /// takes, placed beside the live drives the owner on `queue`
-            /// answers for it, so no work of a drive waits on a drive its
-            /// own runtime serves.
+            /// `Controller`, resolving paths that begin with a drive letter
+            /// and colon against the live drives the owner on `queue`
+            /// reports, so no work waits on a drive its own runtime serves.
             async fn answer(
                 controller: &mut Controller,
                 message: &Rc<Vec<u8>>,
@@ -3329,7 +3330,7 @@ cfg_select! {
                     let lettered = matches!(
                         path.as_bytes(),
                         [letter, colon, ..]
-                            if LETTERS.contains(&letter.to_ascii_uppercase())
+                            if letter.is_ascii_alphabetic()
                                 && char::from(*colon) == COLON
                     );
                     if !lettered {

@@ -261,10 +261,7 @@ cfg_select! {
         pub(super) const USERS: &str = "/run/user";
     }
     windows => {
-        use core::{
-            net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-            ops::RangeInclusive,
-        };
+        use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
         /// The separator of a drive letter and the root directory of its
         /// drive, `\`.
@@ -272,10 +269,6 @@ cfg_select! {
 
         /// The mark of a drive letter, the `:` of `D:`.
         pub(super) const COLON: char = ':';
-
-        /// The letters a drive takes, `D` to `Z`, past the floppy and the
-        /// system letters `A` to `C`.
-        pub(super) const LETTERS: RangeInclusive<u8> = b'D'..=b'Z';
 
         /// The local HTTP owner, `http://127.0.0.1:17832`, the
         /// `controllerUrl` of the console: the drive of a resource of the
