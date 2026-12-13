@@ -138,8 +138,21 @@ async fn process_bundle() -> Result<Option<wasm_direct_core::path::PathBuf>> {
         fs::{File, FileOptions},
         path::PathBuf,
     };
+    use wasm_direct_host::mounts::Mounts;
 
-    let path = PathBuf::try_new("/proc/self/environ")?;
+    let procfs = match Mounts::read().await.and_then(|mounts| mounts.procfs()) {
+        Ok(procfs) => procfs,
+        Err(error)
+            if matches!(
+                *error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let path = procfs.join("self/environ");
     let file = match File::open(&path, FileOptions::default().read_only()).await
     {
         Ok(file) => file,
