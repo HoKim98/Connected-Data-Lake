@@ -2317,6 +2317,13 @@ impl Vpn {
     /// IP and port, even when the peer advertised a different mapping. This
     /// applies the peer-reflexive candidate learning principle in
     /// [ICE, RFC 8445 §7.3.1.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3).
+    /// With an explicit UDP mapping on one NAT, the peer behind a
+    /// destination-dependent NAT can punch that reachable endpoint. This
+    /// side learns the peer-specific port from the authenticated punch and
+    /// answers there. See [RFC 4787 §4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1)
+    /// for mapping behavior and [RFC 6887 §11](https://www.rfc-editor.org/rfc/rfc6887.html#section-11)
+    /// for PCP MAP. The isolated NAT test emulates MAP reachability with a
+    /// router-side UDP forward.
     /// This lets traffic follow a peer that changes ports during handover.
     /// An IPv4 packet from the address of its sender enters the interface
     /// through one eDMA write. Other packets are control packets of the pair.
@@ -2607,7 +2614,10 @@ impl Vpn {
     /// The responder starts before returning its candidates over the account
     /// relay, and the initiator starts on receipt of those candidates. Both
     /// send from their VPN UDP socket and retry within a bounded window so
-    /// the NAT mappings can be open at the same time, following
+    /// the NAT mappings can be open at the same time. These authenticated
+    /// PUNCH messages apply the connectivity-check principle of
+    /// [ICE, RFC 8445 §7.3](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3)
+    /// and the overlapping UDP hole punching described by
     /// [Ford, Srisuresh, and Kegel, USENIX ATC 2005, §3.4](https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000).
     fn start_punching(&self, pair: &mut Pair, sealed: &mut Vec<u8>) {
         self.signal(pair, PUNCH, None, sealed);
@@ -2765,37 +2775,46 @@ impl Vpn {
     /// The port uses the high 16 bits of the magic cookie and the address
     /// uses all 32 bits. Adapted from the decoder in contrib/wasm-direct-vpn.
     fn decode_reflexive(packet: &[u8]) -> Result<SocketAddrV4> {
-        if packet[..2] != STUN_BINDING_SUCCESS || packet[4..8] != STUN_COOKIE {
+        if packet.len() < STUN_HEADER_BYTES
+            || packet[..2] != STUN_BINDING_SUCCESS
+            || packet[4..8] != STUN_COOKIE
+        {
             bail!(InvalidData, "invalid STUN Binding response");
         }
-        let mut at = STUN_HEADER_BYTES;
-        while at + STUN_ATTRIBUTE_BYTES <= packet.len() {
-            let kind = u16::from_be_bytes([packet[at], packet[at + 1]]);
-            let size = usize::from(u16::from_be_bytes([
-                packet[at + 2],
-                packet[at + 3],
-            ]));
-            at += STUN_ATTRIBUTE_BYTES;
-            if at + size > packet.len() {
-                bail!(InvalidData, "invalid STUN attribute size");
-            }
-            if kind == STUN_XOR_MAPPED_ADDRESS
+        // RFC 8489 §§5 and 14: the message length excludes the header and
+        // includes attribute padding. One UDP datagram carries one message.
+        let length = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+        let mut attributes = &packet[STUN_HEADER_BYTES..];
+        if length != attributes.len()
+            || !length.is_multiple_of(STUN_ATTRIBUTE_BYTES)
+        {
+            bail!(InvalidData, "invalid STUN message length");
+        }
+        let mut endpoint = None;
+        while !attributes.is_empty() {
+            let kind = u16::from_be_bytes([attributes[0], attributes[1]]);
+            let size =
+                usize::from(u16::from_be_bytes([attributes[2], attributes[3]]));
+            let (value, remaining) = attributes[STUN_ATTRIBUTE_BYTES..]
+                .split_at_checked(size.next_multiple_of(STUN_ATTRIBUTE_BYTES))
+                .ok_or(ErrorKind::InvalidData)?;
+            if endpoint.is_none()
+                && kind == STUN_XOR_MAPPED_ADDRESS
                 && size == STUN_IPV4_ADDRESS_BYTES
-                && packet[at + 1] == STUN_IPV4_FAMILY
+                && value[1] == STUN_IPV4_FAMILY
             {
                 let port = u16::from_be_bytes([
-                    packet[at + 2] ^ STUN_COOKIE[0],
-                    packet[at + 3] ^ STUN_COOKIE[1],
+                    value[2] ^ STUN_COOKIE[0],
+                    value[3] ^ STUN_COOKIE[1],
                 ]);
                 let ip = Ipv4Addr::from(core::array::from_fn::<_, 4, _>(|i| {
-                    packet[at + 4 + i] ^ STUN_COOKIE[i]
+                    value[4 + i] ^ STUN_COOKIE[i]
                 }));
-                return Ok(SocketAddrV4::new(ip, port));
+                endpoint = Some(SocketAddrV4::new(ip, port));
             }
-            at +=
-                (size + STUN_ATTRIBUTE_BYTES - 1) & !(STUN_ATTRIBUTE_BYTES - 1);
+            attributes = remaining;
         }
-        Err(ErrorKind::InvalidData.into())
+        endpoint.ok_or_else(|| ErrorKind::InvalidData.into())
     }
 
     /// The key of the controller whose machine stands at `address` in the
@@ -3411,9 +3430,36 @@ mod cases {
         Vpn,
         consts::{
             FORWARDED, GET, HOSTS, NETWORK, NONCE, PAIRS, PATH, PREFIX, PUNCH,
-            REACHED, REMOTE, RENDEZVOUS_WAIT, ROUTE,
+            REACHED, REMOTE, RENDEZVOUS_WAIT, ROUTE, STUN_BINDING_SUCCESS,
+            STUN_COOKIE, STUN_HEADER_BYTES,
         },
     };
+
+    #[test]
+    fn stun_candidate_requires_a_complete_binding_response() {
+        let mut packet = alloc::vec![0; STUN_HEADER_BYTES];
+        packet[..2].copy_from_slice(&STUN_BINDING_SUCCESS);
+        packet[4..8].copy_from_slice(&STUN_COOKIE);
+        // SOFTWARE with three bytes of padding.
+        packet.extend_from_slice(&[0x80, 0x22, 0, 1, b'x', 0, 0, 0]);
+        // XOR-MAPPED-ADDRESS for 192.0.2.1:32852.
+        packet.extend_from_slice(&[
+            0, 0x20, 0, 8, 0, 1, 0xa1, 0x46, 0xe1, 0x12, 0xa6, 0x43,
+        ]);
+        packet[2..4].copy_from_slice(&20_u16.to_be_bytes());
+        let expected = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 32852);
+        assert_eq!(Vpn::decode_reflexive(&packet).unwrap(), expected);
+
+        packet[2..4].copy_from_slice(&8_u16.to_be_bytes());
+        assert!(Vpn::decode_reflexive(&packet).is_err());
+        packet[2..4].copy_from_slice(&24_u16.to_be_bytes());
+        assert!(Vpn::decode_reflexive(&packet).is_err());
+        packet.extend_from_slice(&[0x80, 0x22, 0, 1]);
+        assert!(Vpn::decode_reflexive(&packet).is_err());
+        assert!(
+            Vpn::decode_reflexive(&packet[..STUN_HEADER_BYTES - 1]).is_err()
+        );
+    }
 
     /// The second endpoint of the peer of the case.
     const CANDIDATE: SocketAddrV4 =
