@@ -1192,6 +1192,8 @@ impl Relay {
         // out).
         let owning =
             Self::watched(owning, &heard, tx, silence, Some(raw), unlisted);
+        let mut next_account = None;
+        let mut stop_requested = false;
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
         // The receiving half that outlives the owner waits for the closing
@@ -1228,7 +1230,11 @@ impl Relay {
                     // the watch restarted the controller at 09:05:43Z with
                     // the accept loop at 0); the queue now drains while the
                     // receiving half runs to its end.
-                    let mut drain = pin!(Self::drain(&queue.rx));
+                    let mut drain = pin!(Self::drain(
+                        &queue.rx,
+                        &mut next_account,
+                        &mut stop_requested,
+                    ));
                     let mut receiving = pin!(async {
                         match select(receiving.as_mut(), drain.as_mut()).await
                         {
@@ -1256,7 +1262,12 @@ impl Relay {
             }
         };
         let closed = receiver.close().await;
-        received.and(closed).and(owned)
+        let outcome = received.and(closed).and(owned);
+        if stop_requested {
+            *stopped = true;
+            return Ok(None);
+        }
+        next_account.map_or(outcome, |user| Ok(Some(user)))
     }
 
     /// Hands `line` to the log owner through `log`, when there is one, from a
@@ -1466,11 +1477,31 @@ impl Relay {
         }
     }
 
-    /// Takes each message of the queue `rx` of an owner that ended and
-    /// leaves it, so no sender waits on a full pipe; a queue that fails
-    /// leaves the drain standing without end.
-    async fn drain(rx: &TypedRx<Message>) -> Infallible {
-        while rx.next().await.is_ok() {}
+    /// Drains the outgoing session while its receiver shuts down. Answers
+    /// pending streams and preserves account changes and stop for the owner
+    /// that will decide whether to register again.
+    async fn drain(
+        rx: &TypedRx<Message>,
+        next_account: &mut Option<User>,
+        stop_requested: &mut bool,
+    ) -> Infallible {
+        while let Ok(message) = rx.next().await {
+            match message {
+                Message::Account(user) => *next_account = Some(user),
+                Message::Stop => *stop_requested = true,
+                Message::Answer(_, _, answer) => {
+                    let _ =
+                        answer.send(Err(ErrorKind::BrokenPipe.into())).await;
+                }
+                Message::Finish(_, answer) => {
+                    let _ = answer.send(Ok(None)).await;
+                }
+                Message::End(_)
+                | Message::Packet(_)
+                | Message::Ping(_)
+                | Message::Retry => {}
+            }
+        }
         core::future::pending().await
     }
 
@@ -2400,6 +2431,61 @@ mod cases {
             let broken = answer.rx.next().await.unwrap().unwrap_err();
             assert_eq!(*broken.kind(), ErrorKind::BrokenPipe);
             assert!(answer.rx.next().await.unwrap().unwrap().is_none());
+            answer.rx.close().await.unwrap();
+            answer.tx.close().await.unwrap();
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn session_drain_preserves_account_change_and_stop() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let answer = pipe::pipe2(ANSWER).await.unwrap();
+            let account = User {
+                email: None,
+                issuer: String::new(),
+                key: None,
+                name: None,
+                sub: String::new(),
+                username: None,
+            };
+            let newer = User {
+                sub: format!("{QUEUE}"),
+                ..account.clone()
+            };
+            let tx = &queue.tx;
+            tx.send(Message::Account(account)).await.unwrap();
+            tx.send(Message::Account(newer.clone())).await.unwrap();
+            tx.send(Message::Stop).await.unwrap();
+            tx.send(Message::Answer(1, Vec::new(), answer.tx.detach()))
+                .await
+                .unwrap();
+            tx.send(Message::Finish(1, answer.tx.detach()))
+                .await
+                .unwrap();
+
+            let mut next = None;
+            let mut stopped = false;
+            {
+                let drained = Relay::drain(&queue.rx, &mut next, &mut stopped);
+                let answered = async {
+                    let broken = answer.rx.next().await.unwrap().unwrap_err();
+                    assert_eq!(*broken.kind(), ErrorKind::BrokenPipe);
+                    assert!(answer.rx.next().await.unwrap().unwrap().is_none());
+                };
+                assert!(matches!(
+                    select(pin!(answered), pin!(drained)).await,
+                    Either::Left(_)
+                ));
+            }
+            assert!(stopped);
+            assert_eq!(next.unwrap().sub, newer.sub);
             answer.rx.close().await.unwrap();
             answer.tx.close().await.unwrap();
             queue.rx.close().await.unwrap();
