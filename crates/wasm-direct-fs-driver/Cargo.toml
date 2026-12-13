@@ -27,6 +27,9 @@ wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "buil
 wasm-direct-fs-websocket = { workspace = true }
 wasm-direct-http = { workspace = true, features = ["runtime"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+wasm-direct-host = { workspace = true }
+
 [dev-dependencies]
 # A binary that links `std` takes `panic_impl` and the allocator from it.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items", "runtime"] }

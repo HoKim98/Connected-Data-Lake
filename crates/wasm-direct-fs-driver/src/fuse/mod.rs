@@ -28,6 +28,8 @@ use wasm_direct_core::{
 use wasm_direct_fs_websocket::{
     command::Command, completion::Completion, record::Record, space::Space,
 };
+#[cfg(target_os = "linux")]
+use wasm_direct_host::mounts::Mounts;
 
 use crate::link::Link;
 #[cfg(target_os = "linux")]
@@ -40,8 +42,8 @@ use self::consts::{
     FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
     INIT_FLAGS, INIT_OUT, INPLACE, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
     MAX_PAGES, MAX_WRITE, MINOR, MKDIR, MKNOD, MNT_DETACH, MNT_FORCE,
-    MODE_BITS, MOUNTINFO, NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR, OPTIONS,
-    OUT_HEADER, PAGE, PART, PIPE, READ, READAHEAD, READDIR, READLINK, RELEASE,
+    MODE_BITS, NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR, OPTIONS, OUT_HEADER,
+    PART, PIPE, READ, READAHEAD, READDIR, READLINK, RELEASE,
     RELEASEDIR, RENAME, RIGHTS, RMDIR, ROOM, ROOT, SETATTR, SOURCE, STATFS,
     STATFS_OUT, STREAM, SYMLINK, TARGET, UNKNOWN_INO, UNLINK, USER, VALID,
     WRITE, at,
@@ -192,27 +194,6 @@ impl Fuse {
         }
     }
 
-    /// Reads the mount table of the current process.
-    #[cfg(target_os = "linux")]
-    async fn mount_table() -> Result<String> {
-        let options = FileOptions::default().read_only();
-        let path = PathBuf::try_from(MOUNTINFO)?;
-        let file = builtins::fs::open_file(&path, options).await?;
-        let (fd, mut lines, mut offset) = (file.as_raw_fd(), Vec::new(), 0);
-        let read = loop {
-            match builtins::pipe::pread(fd, offset, &mut lines, PAGE, false)
-                .await
-            {
-                Ok(0) => break Ok(()),
-                Ok(read) => offset += read.to_i64(),
-                Err(error) => break Err(error),
-            }
-        };
-        file.close().await?;
-        read?;
-        Ok(String::from_utf8(lines)?)
-    }
-
     /// Finds the FUSE device on a device filesystem or a device bind mount.
     #[cfg(target_os = "linux")]
     fn device_paths(table: &str) -> impl Iterator<Item = String> + '_ {
@@ -244,7 +225,8 @@ impl Fuse {
     /// exposed in the current mount namespace.
     #[cfg(target_os = "linux")]
     pub async fn is_inherited_device(fd: RawFd) -> Result<bool> {
-        let table = Self::mount_table().await?;
+        let mounts = Mounts::read().await?;
+        let table = mounts.text()?;
         let proc_mounts = table.lines().filter_map(|line| {
             let (mount, filesystem) = line.split_once(" - ")?;
             if filesystem.split_ascii_whitespace().next()? != "proc" {
@@ -262,7 +244,7 @@ impl Fuse {
                 procfs.trim_end_matches('/')
             ))?;
             if let Ok(target) = builtins::fs::read_link(&path).await {
-                return Ok(Self::device_paths(&table)
+                return Ok(Self::device_paths(table)
                     .any(|candidate| &**target == candidate.as_str())
                     && builtins::fs::statx(&target)
                         .await
@@ -281,9 +263,9 @@ impl Fuse {
     async fn open_device() -> Result<OwnedFd> {
         use wasm_direct_core::fs::FileType;
 
-        let table = Self::mount_table().await?;
+        let mounts = Mounts::read().await?;
         let mut failure = None;
-        for candidate in Self::device_paths(&table) {
+        for candidate in Self::device_paths(mounts.text()?) {
             let path = PathBuf::try_from(candidate)?;
             match builtins::fs::statx(&path).await {
                 Ok(metadata)
@@ -315,7 +297,8 @@ impl Fuse {
     /// through one eDMA write each.
     #[cfg(target_os = "linux")]
     async fn widen(point: &str) -> Result<()> {
-        let lines = Self::mount_table().await?;
+        let mounts = Mounts::read().await?;
+        let lines = mounts.text()?;
         let device = lines.lines().rev().find_map(|line| {
             let mut fields = line.split_whitespace().skip(2);
             let device = fields.next()?;
@@ -326,7 +309,7 @@ impl Fuse {
         let Some(device) = device else {
             bail!(NotFound, "the drive at {point} without its mount line");
         };
-        let Some(sysfs) = Self::backing_mount(&lines) else {
+        let Some(sysfs) = Self::backing_mount(lines) else {
             bail!(NotFound, "no sysfs mount exposes the backing devices");
         };
         for (name, value) in BACKING {

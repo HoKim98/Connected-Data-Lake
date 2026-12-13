@@ -200,9 +200,6 @@ pub(super) const MNT_FORCE: c_int = 1;
 /// kernel names beside them in a `SETATTR`.
 pub(super) const MODE_BITS: u32 = 0o7777;
 
-/// The mounts of the mount namespace of the drive, one line each.
-pub(super) const MOUNTINFO: &str = "/proc/self/mountinfo";
-
 /// The longest name of the drive.
 pub(super) const NAME_LENGTH: u32 = 255;
 
@@ -219,9 +216,6 @@ pub(super) const OPENDIR: u32 = 27;
 /// head stays within the slots of `PIPE`.
 pub(super) const OPTIONS: &str =
     "rootmode=40000,allow_other,default_permissions,max_read=524288,fd=";
-
-/// The bytes of each read of `MOUNTINFO`.
-pub(super) const PAGE: u64 = 4_096;
 
 /// The bytes of each `READ` command the drive sends: the largest `READ` of
 /// the kernel (`max_read` of `OPTIONS`), so each `READ` goes as one command
