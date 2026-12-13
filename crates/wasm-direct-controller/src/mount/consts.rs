@@ -219,10 +219,7 @@ cfg_select! {
         /// once.
         pub(super) const REPLIES: i32 = 1;
 
-        /// The user identity of the superuser.
-        pub(super) const ROOT: u32 = 0;
-
-        /// The directory of the drives of the superuser, `/run`.
+        /// The runtime tree used by drives handed over from older releases.
         pub(super) const RUN: &str = "/run";
 
         /// The delimiter of the names of a path (path_resolution(7)).
@@ -247,8 +244,6 @@ cfg_select! {
         /// follows binds its target again at the address of its disk.
         pub(super) const UNHELD: i32 = -1;
 
-        /// The directory of the directory of each user, `/run/user`.
-        pub(super) const USERS: &str = "/run/user";
     }
     windows => {
         use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};

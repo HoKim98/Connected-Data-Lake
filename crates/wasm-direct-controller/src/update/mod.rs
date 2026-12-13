@@ -83,7 +83,7 @@ use self::consts::{
     RUNNING, SCHEME, SETTINGS_ID, STOP, TEMPORARY_REDIRECT, WATCH,
 };
 #[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-use self::consts::{ASUSER, HAND, LAUNCHCTL, SESSION, TAKEOVER, TRAY, TRUE};
+use self::consts::{ASUSER, HAND, LAUNCHCTL, SESSION, TRAY, TRUE};
 #[cfg(target_os = "linux")]
 use self::consts::{
     CHILDREN, DOWNLOADS, EXECUTABLE, FIELDS, INSTALLERS, KILL, KILLED, LINK,
@@ -1542,7 +1542,7 @@ impl Update {
     /// controller that `held` its menu bar already starts `TRUE` alone, so
     /// the asking again of one login starts zero more, and an asuser start
     /// that ends within `HAND` with a fault (141 in the bootstrap of an ended
-    /// session) connects to the socket `TAKEOVER` before its answer, so
+    /// session) connects to the socket from the installed launchd plist, so
     /// launchd starts the launch daemon of the controller in the system
     /// domain, which takes the stop of this one and hands its release into
     /// the session (`console`).
@@ -1573,7 +1573,7 @@ impl Update {
         let probe = system_program(TRUE).await?;
         let line = [ASUSER, &*uid, &*probe];
         if !Self::start(&launchctl, &line, &directory).await? {
-            let takeover = PathBuf::try_from(TAKEOVER)?;
+            let takeover = crate::os::macos::takeover_socket().await?;
             socket::connect_unix(&takeover).await?.close().await?;
         }
         Http::ok(handle).await?.send().await

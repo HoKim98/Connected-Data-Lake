@@ -160,6 +160,120 @@ pub(crate) fn console_user() -> Option<(u32, u32)> {
     (uid != 0).then_some((uid, gid))
 }
 
+/// Reads the listener path from the launchd job installed by the package.
+#[cfg(all(feature = "update", feature = "tray"))]
+pub(crate) async fn takeover_socket()
+-> wasm_direct_core::result::Result<wasm_direct_core::path::PathBuf> {
+    use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf};
+
+    let library = local_directory(LocalDirectory::Library)?;
+    let job = library.join("LaunchDaemons").join("DataPondTakeover.plist");
+    let bytes = fs::read(&job).await?;
+    let mut path = [0; 104]; // Darwin's sockaddr_un.sun_path.
+    if !takeover_socket_path(&bytes, &mut path) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let path = CStr::from_bytes_until_nul(&path)
+        .map_err(|_| ErrorKind::InvalidFilename)?
+        .to_str()?;
+    if !path.starts_with('/') {
+        return Err(ErrorKind::InvalidFilename.into());
+    }
+    PathBuf::try_from(path)
+}
+
+// launchd accepts XML and binary property lists. CoreFoundation decodes both
+// and exposes the typed fields without running an external plist reader.
+#[cfg(all(feature = "update", feature = "tray"))]
+fn takeover_socket_path(bytes: &[u8], path: &mut [u8; 104]) -> bool {
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDataCreate(
+            allocator: *const c_void,
+            bytes: *const u8,
+            length: isize,
+        ) -> *const c_void;
+        fn CFPropertyListCreateWithData(
+            allocator: *const c_void,
+            data: *const c_void,
+            options: usize,
+            format: *mut isize,
+            error: *mut *const c_void,
+        ) -> *const c_void;
+        fn CFGetTypeID(object: *const c_void) -> usize;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            text: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFDictionaryGetValue(
+            dictionary: *const c_void,
+            key: *const c_void,
+        ) -> *const c_void;
+        fn CFStringGetCString(
+            string: *const c_void,
+            buffer: *mut c_char,
+            size: isize,
+            encoding: u32,
+        ) -> u8;
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+    let Ok(length) = isize::try_from(bytes.len()) else {
+        return false;
+    };
+    // SAFETY: the data copies the input slice, the dictionary children stay
+    // borrowed from the retained plist, and the string writes at most the
+    // supplied buffer length. All created objects are released here.
+    unsafe {
+        let data = CFDataCreate(ptr::null(), bytes.as_ptr(), length);
+        if data.is_null() {
+            return false;
+        }
+        let plist = CFPropertyListCreateWithData(
+            ptr::null(),
+            data,
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        CFRelease(data);
+        if plist.is_null() {
+            return false;
+        }
+        let mut read = || {
+            let mut value = plist;
+            for key in [c"Sockets", c"Listener", c"SockPathName"] {
+                if CFGetTypeID(value) != CFDictionaryGetTypeID() {
+                    return false;
+                }
+                let key =
+                    CFStringCreateWithCString(ptr::null(), key.as_ptr(), UTF8);
+                if key.is_null() {
+                    return false;
+                }
+                value = CFDictionaryGetValue(value, key);
+                CFRelease(key);
+                if value.is_null() {
+                    return false;
+                }
+            }
+            CFGetTypeID(value) == CFStringGetTypeID()
+                && CFStringGetCString(
+                    value,
+                    path.as_mut_ptr().cast(),
+                    104,
+                    UTF8,
+                ) != 0
+        };
+        let read = read();
+        CFRelease(plist);
+        read
+    }
+}
+
 // 교시: "버전은 get.mobilex.kr 에서 공표하며, 컨트롤러는 30분 단위 주기로
 // 버전을 확인해 무중단 롤아웃을 한다." and "반드시 사용해야만 하는 OS-의존성
 // 외부 함수들, extern import 등은 모두 그 "반드시" 사용해야 하는 근거를 명확히

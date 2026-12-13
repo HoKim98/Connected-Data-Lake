@@ -225,8 +225,8 @@ enum Order {
 /// wasm-direct-nvme-target answers, its completion entry of 16 bytes and the
 /// bytes of a Read or an Identify leaving as one binary message. A message
 /// out of form ends the connection. `POST /v1/mounts?resource=<UUID>` mounts
-/// that resource of the machine as a drive under `/run/user/<uid>/<UUID>`, or
-/// `/run/<UUID>` for the superuser, linked to `GET /v1/mount` of this
+/// that resource of the machine as a drive under the service or account
+/// directory, linked to `GET /v1/mount` of this
 /// controller, and on Linux an empty disk of the machine as the block device
 /// `/dev/nvme<N>n1` of the NVMe host of the kernel, whose target carries each
 /// command to `GET /v1/namespace` of this controller, and
@@ -1291,8 +1291,8 @@ cfg_select! {
             ASKS, ATTACH, BLOCK_SHIFT, CONTROLLERS, CURRENT, DATA_LENGTH,
             DELETE, FABRICS, GID, HANDOVER, HEX, INSTANCE,
             INTERNAL, LARGE, LINKS, LOCAL, LOGICAL_BLOCKS, NAMESPACE, NODE,
-            NQN, PAGE, PARENT, REPLIES, RESOURCE, ROOT, RUN, SLASH,
-            SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, USERS, WRITE,
+            NQN, PAGE, PARENT, REPLIES, RESOURCE, RUN, SLASH,
+            SPLICE, STATUS, TARGET, THREADS, UID, UNHELD, WRITE,
         };
 
         /// One command of a block drive on its pipe2 queue: the buffer of
@@ -2374,15 +2374,17 @@ cfg_select! {
                 let (Some(user), Some(group)) = (real(UID), real(GID)) else {
                     bail!(InvalidData, "a status without its user");
                 };
-                let target = match Self::runtime_directory(&procfs).await? {
-                    Some(directory) => format!("{directory}/{resource}"),
-                    None if user == ROOT => format!("{RUN}/{resource}"),
-                    None => format!("{USERS}/{user}/{resource}"),
-                };
+                let directory =
+                    Self::mount_directory(&procfs).await?.ok_or_else(|| {
+                        Error::NotFound(format_args!(
+                            "the service and account supply no mount directory"
+                        ))
+                    })?;
+                let target = format!("{directory}/{resource}");
                 Ok((target, [user, group]))
             }
 
-            async fn runtime_directory(
+            async fn mount_directory(
                 procfs: &PathBuf,
             ) -> Result<Option<String>> {
                 let path = procfs.join("self/environ");
@@ -2421,10 +2423,10 @@ cfg_select! {
                 .await;
                 let closed = file.close().await;
                 read.and(closed)?;
-                Ok(Self::runtime_from_environment(&bytes).map(String::from))
+                Ok(Self::directory_from_environment(&bytes))
             }
 
-            fn runtime_from_environment(bytes: &[u8]) -> Option<&str> {
+            fn directory_from_environment(bytes: &[u8]) -> Option<String> {
                 let value = |name: &str| {
                     bytes.split(|byte| *byte == 0).find_map(|entry| {
                         let (key, value) = core::str::from_utf8(entry)
@@ -2446,7 +2448,19 @@ cfg_select! {
                 value("RUNTIME_DIRECTORY")
                     .and_then(|paths| paths.split(':').find(absolute))
                     .or_else(|| value("XDG_RUNTIME_DIR").filter(absolute))
-                    .map(|path| path.trim_end_matches(SLASH))
+                    .or_else(|| {
+                        value("STATE_DIRECTORY")
+                            .and_then(|paths| paths.split(':').find(absolute))
+                    })
+                    .or_else(|| value("XDG_STATE_HOME").filter(absolute))
+                    .map(|path| String::from(path.trim_end_matches(SLASH)))
+                    .or_else(|| {
+                        let home = value("HOME").filter(absolute)?;
+                        Some(format!(
+                            "{}/.local/state",
+                            home.trim_end_matches(SLASH)
+                        ))
+                    })
             }
 
             async fn devices() -> Result<PathBuf> {
@@ -2481,7 +2495,7 @@ cfg_select! {
                     .and_then(|mounts| mounts.procfs())
                 {
                     Ok(procfs) => {
-                        Self::runtime_directory(&procfs).await.ok().flatten()
+                        Self::mount_directory(&procfs).await.ok().flatten()
                     }
                     Err(_) => None,
                 };
@@ -2647,6 +2661,8 @@ cfg_select! {
                 runtime: Option<&str>,
             ) -> Result<Lead> {
                 let reach = async |path: PathBuf| {
+                    // Handover can still carry a drive created by an
+                    // earlier controller under the system runtime tree.
                     let run = RUN.trim_start_matches(SLASH);
                     if !path
                         .split(SLASH)

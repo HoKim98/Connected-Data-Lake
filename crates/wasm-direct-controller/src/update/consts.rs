@@ -455,12 +455,6 @@ pub(super) const PROCESS: &str = cfg_select! {
     _ => "?process=",
 };
 
-/// The Unix socket of the takeover daemon of the package
-/// (`deploy/controller/macos/takeover.plist`), at whose connection launchd
-/// starts the launch daemon of the controller in the system domain.
-#[cfg(all(feature = "http", feature = "tray", target_os = "macos"))]
-pub(super) const TAKEOVER: &str = "/var/run/data-pond.sock";
-
 /// The program of Windows that ends the processes its filters name.
 #[cfg(target_os = "windows")]
 pub(super) const TASKKILL: &str = "taskkill.exe";
