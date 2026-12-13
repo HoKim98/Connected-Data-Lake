@@ -82,19 +82,50 @@ cfg_select! {
             async fn machine() -> Result<(String, String)> {
                 let mounts = Mounts::read().await?;
                 let id = PathBuf::try_new(MACHINE_ID)?;
-                let id = match fs::read_to_string(&id).await {
-                    Ok(id) if Self::kept(&id) => id,
-                    Ok(_) => Self::physical(&mounts).await?,
-                    Err(error)
-                        if matches!(error.kind(), ErrorKind::NotFound) =>
-                    {
-                        Self::physical(&mounts).await?
-                    }
-                    Err(error) => return Err(error),
+                let id = match Self::installed_id(&id).await? {
+                    Some(id) => id,
+                    None => match Self::mounted_id(&mounts).await? {
+                        Some(id) => id,
+                        None => Self::physical(&mounts).await?,
+                    },
                 };
                 let name =
                     Self::kernel(&mounts.procfs()?.join(HOSTNAME)).await?;
                 Ok((id, name))
+            }
+
+            async fn installed_id(path: &PathBuf) -> Result<Option<String>> {
+                match fs::read_to_string(path).await {
+                    Ok(id) => Ok(Self::kept(&id).then_some(id)),
+                    Err(error)
+                        if matches!(error.kind(), ErrorKind::NotFound) =>
+                    {
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+
+            /// Reads the installed ID at the paths the service mounted.
+            async fn mounted_id(mounts: &Mounts) -> Result<Option<String>> {
+                let mut observed: Option<String> = None;
+                for path in mounts.read_only_file_mounts(MACHINE_ID) {
+                    let path = path?;
+                    if let Some(id) = Self::installed_id(&path).await? {
+                        if observed.as_ref().is_some_and(|previous| {
+                            !previous
+                                .trim_end()
+                                .eq_ignore_ascii_case(id.trim_end())
+                        }) {
+                            bail!(
+                                InvalidData,
+                                "The mounted machine IDs disagree"
+                            );
+                        }
+                        observed = Some(id);
+                    }
+                }
+                Ok(observed)
             }
 
             /// Whether the content `id` of `/etc/machine-id` names an

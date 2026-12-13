@@ -74,6 +74,23 @@ impl Mounts {
             .map_err(|error| Error::InvalidData(format_args!("{error}")))
     }
 
+    /// Returns the visible paths of read-only mounts of a particular file.
+    pub(crate) fn read_only_file_mounts<'a>(
+        &'a self,
+        source: &'a str,
+    ) -> impl Iterator<Item = Result<PathBuf>> + 'a {
+        self.0.split(|byte| *byte == b'\n').filter_map(move |line| {
+            let (mount, _) =
+                core::str::from_utf8(line).ok()?.split_once(" - ")?;
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            let root = fields.next()?;
+            let path = fields.next().filter(|path| path.starts_with('/'))?;
+            let options = fields.next()?;
+            (root == source && options.split(',').any(|option| option == "ro"))
+                .then(|| Self::path(Some(path), "file"))
+        })
+    }
+
     /// Returns the complete device filesystem, including a container's
     /// tmpfs populated with device nodes.
     pub async fn devfs(&self) -> Result<Option<PathBuf>> {
@@ -148,5 +165,19 @@ mod tests {
         );
         let mounts = Mounts(table.into_bytes());
         assert_eq!(mounts.sysfs().unwrap().to_string(), "/kernel files");
+    }
+
+    #[test]
+    fn read_only_file_mounts_use_the_visible_path() {
+        let table = b"1 0 0:3 /etc/machine-id /host/id rw - ext4 /dev/root rw\n\
+                      2 0 0:3 /etc/machine-id /host\\040files/id ro - ext4 /dev/root rw\n\
+                      3 0 0:3 /other/machine-id /host/other ro - ext4 /dev/root rw";
+        let mounts = Mounts(table.as_slice().into());
+        let mut paths = mounts.read_only_file_mounts("/etc/machine-id");
+        assert_eq!(
+            paths.next().unwrap().unwrap().to_string(),
+            "/host files/id"
+        );
+        assert!(paths.next().is_none());
     }
 }
