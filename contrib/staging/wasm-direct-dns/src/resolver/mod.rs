@@ -45,9 +45,15 @@ impl Resolver {
         if servers.is_empty() {
             bail!(NotFound, "zero IPv4 name servers");
         }
-        let hosts = match fs::read(&Self::hosts()?).await {
-            Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
-            hosts => hosts?,
+        let hosts = if let Some(path) = Self::hosts()? {
+            match fs::read(&path).await {
+                Err(error) if *error.kind() == ErrorKind::NotFound => {
+                    Vec::new()
+                }
+                hosts => hosts?,
+            }
+        } else {
+            Vec::new()
         };
         Ok(Self { hosts, servers })
     }
@@ -137,35 +143,20 @@ cfg_select! {
 
         use wasm_direct_core::primitive::Primitive;
 
-        use alloc::{string::String, vec};
-
         use crate::os::windows::{
-            FixedInfo, GetNetworkParams, GetSystemDirectoryW,
+            FixedInfo, GetNetworkParams, tcpip_database_directory,
         };
 
         use self::consts::{BUFFER_OVERFLOW, FILLED, WORD};
 
         impl Resolver {
-            /// Answers the hosts file under the system directory of the
-            /// machine, which `GetSystemDirectoryW` names.
-            fn hosts() -> Result<PathBuf> {
-                // SAFETY: A null buffer with zero capacity queries the size.
-                let size = unsafe { GetSystemDirectoryW(ptr::null_mut(), 0) };
-                if size == 0 {
-                    bail!(NotFound, "system directory");
-                }
-                let mut units = vec![0; size.to_usize_or_max()];
-                // SAFETY: The buffer holds `size` units.
-                let len =
-                    unsafe { GetSystemDirectoryW(units.as_mut_ptr(), size) };
-                if len == 0 || len >= size {
-                    bail!(NotFound, "system directory, length {len}");
-                }
-                let mut path =
-                    String::from_utf16(&units[..len.to_usize_or_max()])
-                        .map_err(|_| ErrorKind::InvalidData)?;
-                path.push_str(HOSTS);
-                PathBuf::try_from(path)
+            /// Answers the hosts file from the Windows TCP/IP database path.
+            fn hosts() -> Result<Option<PathBuf>> {
+                tcpip_database_directory()?
+                    .map(|directory| {
+                        Ok(PathBuf::try_from(directory)?.join(HOSTS))
+                    })
+                    .transpose()
             }
 
             /// Answers the IPv4 DNS servers of the machine through two
@@ -209,8 +200,8 @@ cfg_select! {
 
         impl Resolver {
             /// Answers the hosts file of the machine.
-            fn hosts() -> Result<PathBuf> {
-                PathBuf::try_new(HOSTS)
+            fn hosts() -> Result<Option<PathBuf>> {
+                PathBuf::try_new(HOSTS).map(Some)
             }
 
             /// Answers the IPv4 name servers of the `nameserver` lines of

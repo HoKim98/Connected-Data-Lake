@@ -1,5 +1,14 @@
 //! The external items of Windows that `Resolver` must use.
 
+use alloc::{string::String, vec, vec::Vec};
+use core::{ffi::c_void, ptr};
+
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    primitive::Primitive,
+    result::Result,
+};
+
 // 교시: "Ops 는 등록한 계정 관리 시스템의 공유하기 버튼을 눌러서 익명링크를
 // 얻는다." and "반드시 사용해야만 하는 OS-의존성 외부 함수들, extern import
 // 등은 모두 그 "반드시" 사용해야 하는 근거를, 특히 wasm-direct-core 로는 절대
@@ -9,9 +18,8 @@
 // Ground: Windows keeps the DNS servers of the machine in the IP Helper of
 // the kernel and in the registry, one value per interface
 // (`Tcpip\Parameters\Interfaces\{GUID}\NameServer` and `DhcpNameServer`);
-// no file holds them (`C:\Windows\System32\drivers\etc\resolv.conf` stands
-// absent in DataPond-VM). wasm-direct-core offers no network parameter or
-// registry work: its builtins are clock, epipe, fs, fs_stream, pipe,
+// no resolv.conf file holds them. wasm-direct-core offers no network parameter
+// or registry work: its builtins are clock, epipe, fs, fs_stream, pipe,
 // process, process_pipe, socket, socket_stream, stdio and time. The process
 // builtins reach the servers through a start of `ipconfig /all` (37.9 ms for
 // each start in DataPond-VM, 20 starts) or `netsh interface ipv4 show
@@ -30,24 +38,79 @@ unsafe extern "system" {
     ) -> u32;
 }
 
-// 교시: "단하나의하드코딩도용납안한다" Ground: the hosts file stands under the
-// system directory of Windows, on the volume and in the folder the machine
-// installed to, so no path written here holds it. wasm-direct-core offers no
-// work that names the system directory (its builtins are clock, epipe, fs,
-// fs_stream, pipe, process, process_pipe, socket, socket_stream, stdio and
-// time), and this library takes no environment of its caller, so the one
-// call of kernel32 that answers it in the process takes the work, once for
-// each `Resolver::open`.
-#[link(name = "kernel32")]
+// DataBasePath is a registry value. The filesystem builtins only read files,
+// and a process builtin would need to start reg.exe and parse its output.
+// RegGetValueW reads the native Unicode value and expands Windows variables.
+#[link(name = "advapi32")]
 unsafe extern "system" {
-    /// Writes the system directory of the machine in UTF-16, without its
-    /// NUL, into `buffer` of `size` units and answers its length, or answers
-    /// the size it needs, or zero for a fault (GetSystemDirectoryW of
-    /// sysinfoapi.h).
-    pub(crate) unsafe fn GetSystemDirectoryW(
-        buffer: *mut u16,
-        size: u32,
-    ) -> u32;
+    fn RegGetValueW(
+        root: isize,
+        key: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        bytes: *mut u32,
+    ) -> i32;
+}
+
+pub(crate) fn tcpip_database_directory() -> Result<Option<String>> {
+    const LOCAL_MACHINE: isize = -2_147_483_646;
+    const STRING_TYPES: u32 = 0x0000_0002 | 0x0000_0004;
+    const FILE_NOT_FOUND: i32 = 2;
+
+    let key: Vec<u16> =
+        "SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\0"
+            .encode_utf16()
+            .collect();
+    let name: Vec<u16> = "DataBasePath\0".encode_utf16().collect();
+    let read = |data, bytes| {
+        // SAFETY: Both names are NUL-terminated. The caller supplies either a
+        // null data pointer for the size query or a buffer of `*bytes` bytes.
+        unsafe {
+            RegGetValueW(
+                LOCAL_MACHINE,
+                key.as_ptr(),
+                name.as_ptr(),
+                STRING_TYPES,
+                ptr::null_mut(),
+                data,
+                bytes,
+            )
+        }
+    };
+    let mut bytes = 0;
+    match read(ptr::null_mut(), &mut bytes) {
+        FILE_NOT_FOUND => return Ok(None),
+        0 => {}
+        status => bail!(
+            Other,
+            "Windows TCP/IP database path query returned {status}"
+        ),
+    }
+    let mut units = vec![0u16; bytes.to_usize_or_max().div_ceil(2)];
+    match read(units.as_mut_ptr().cast(), &mut bytes) {
+        FILE_NOT_FOUND => return Ok(None),
+        0 => {}
+        status => {
+            bail!(Other, "Windows TCP/IP database path read returned {status}")
+        }
+    }
+    let count = bytes.to_usize_or_max() / 2;
+    let Some(path) = units
+        .get(..count)
+        .and_then(|units| units.strip_suffix(&[0]))
+    else {
+        bail!(
+            InvalidData,
+            "Windows TCP/IP database path is not terminated"
+        );
+    };
+    if bytes % 2 != 0 || path.is_empty() || path.contains(&0) {
+        bail!(InvalidData, "Windows TCP/IP database path is malformed");
+    }
+    let path = String::from_utf16(path).map_err(|_| ErrorKind::InvalidData)?;
+    Ok(Some(path))
 }
 
 /// One entry of a list of IPv4 addresses in text (`IP_ADDR_STRING` of

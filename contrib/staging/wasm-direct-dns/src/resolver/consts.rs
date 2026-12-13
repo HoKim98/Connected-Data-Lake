@@ -28,10 +28,8 @@ cfg_select! {
         /// (`NO_ERROR` of winerror.h).
         pub(super) const FILLED: u32 = 0;
 
-        /// The static table of names of the machine, the hosts file in the
-        /// default `DataBasePath` of the TCP/IP parameters of Windows, under
-        /// the system directory of the machine on whatever volume it stands.
-        pub(super) const HOSTS: &str = "\\drivers\\etc\\hosts";
+        /// The hosts file in the configured Windows TCP/IP database directory.
+        pub(super) const HOSTS: &str = "hosts";
 
         /// The bytes of one word of the buffer, the alignment of its
         /// pointers.
