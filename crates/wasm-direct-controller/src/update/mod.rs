@@ -59,7 +59,7 @@ use crate::http::Http;
 use crate::os::system_program;
 #[cfg(target_os = "windows")]
 use crate::os::windows::{
-    current_package_family, current_package_path, system_program,
+    current_application_id, current_package_path, system_program,
     windows_program,
 };
 #[cfg(all(feature = "engine", target_os = "windows"))]
@@ -614,14 +614,14 @@ impl Update {
     /// registers none and answers 0.
     #[cfg(target_os = "windows")]
     async fn registered(directory: &PathBuf) -> Result<i32> {
-        if Self::package_directory()?.is_none() {
-            return Ok(0);
-        }
-        let Some(family) = current_package_family()? else {
+        let Some((_, image)) = Self::packaged_image()? else {
             return Ok(0);
         };
+        let application =
+            current_application_id()?.ok_or(ErrorKind::NotFound)?;
         let explorer = windows_program("explorer.exe")?;
-        let definition = Self::restart_definition(&family, &explorer);
+        let definition =
+            Self::restart_definition(&application, &explorer, &image);
         let program = system_program(SCHTASKS)?;
         let bytes = definition.encode_utf16().flat_map(u16::to_le_bytes);
         let bytes: Vec<u8> = bytes.collect();
@@ -651,34 +651,60 @@ impl Update {
     /// Returns the AppModel package directory when it contains this image.
     #[cfg(target_os = "windows")]
     fn package_directory() -> Result<Option<String>> {
+        Ok(Self::packaged_image()?.map(|(directory, _)| directory))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn packaged_image() -> Result<Option<(String, String)>> {
         let image = Self::image()?;
         let Some(package) = current_package_path()? else {
             return Ok(None);
         };
         let image = core::str::from_utf8(image.as_bytes())?;
-        Ok(Self::within_windows_package(image, &package).then_some(package))
+        let name = Self::windows_package_image_name(image, &package);
+        Ok(name.map(|name| (package, String::from(name))))
     }
 
     /// An unpacked update launched by the controller can inherit its
     /// package identity. The registered image resides in the package root.
     #[cfg(any(target_os = "windows", test))]
-    fn within_windows_package(image: &str, package: &str) -> bool {
-        image.rsplit_once('\\').is_some_and(|(directory, name)| {
-            name.eq_ignore_ascii_case("wasm-direct-controller.exe")
-                && directory
-                    .eq_ignore_ascii_case(package.trim_end_matches('\\'))
-        })
+    fn windows_package_image_name<'a>(
+        image: &'a str,
+        package: &str,
+    ) -> Option<&'a str> {
+        let (directory, name) = image.rsplit_once('\\')?;
+        (!name.is_empty()
+            && directory.eq_ignore_ascii_case(package.trim_end_matches('\\')))
+        .then_some(name)
     }
 
     /// The restart task activates the package's full controller application.
     #[cfg(any(target_os = "windows", test))]
-    fn restart_definition(family: &str, explorer: &str) -> String {
-        let [head, arguments, application, end] = RESTART_DEFINITION;
-        let explorer = explorer
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;");
-        [head, &explorer, arguments, family, application, end].concat()
+    fn restart_definition(
+        application: &str,
+        explorer: &str,
+        image: &str,
+    ) -> String {
+        fn xml_text(text: &str) -> String {
+            text.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        }
+
+        let [query, command, arguments, end] = RESTART_DEFINITION;
+        // Windows file names may contain apostrophes and exclude double quotes.
+        let quote = if image.contains('\'') { '"' } else { '\'' };
+        let image = format!("{quote}{image}{quote}");
+        [
+            query,
+            &xml_text(&xml_text(&image)),
+            command,
+            &xml_text(explorer),
+            arguments,
+            &xml_text(application),
+            end,
+        ]
+        .concat()
     }
 
     // 교시: "자동 업데이트 기능 구현 후에는 자동 업데이트 기능으로 컨트롤러를
@@ -2240,25 +2266,25 @@ mod cases {
         const { assert!(RELEASE >= 160_150_884) };
     }
 
-    /// The restart task uses the package family independently of the
+    /// The restart task uses the application ID independently of the
     /// controller's installation directory.
     #[test]
     fn a_crash_of_the_packaged_controller_starts_it_again() {
         let package = r"Z:\Packages\opaque";
-        let image = r"z:\Packages\opaque\wasm-direct-controller.exe";
-        assert!(Update::within_windows_package(image, package));
+        let image = r"z:\Packages\opaque\Controller's Tools & Files.exe";
+        let name = Update::windows_package_image_name(image, package).unwrap();
         let explorer = r"E:\System & Tools\explorer.exe";
-        let family = "Example.Controller_testpublisher";
-        let definition = Update::restart_definition(family, explorer);
+        let application = "Example.Controller_testpublisher!Recovery";
+        let definition = Update::restart_definition(application, explorer, name);
         assert!(definition.contains(
             r"<Command>E:\System &amp; Tools\explorer.exe</Command>"
         ));
         let target =
-            r"<Arguments>shell:AppsFolder\Example.Controller_testpublisher!DataPond</Arguments>";
+            r"<Arguments>shell:AppsFolder\Example.Controller_testpublisher!Recovery</Arguments>";
         assert!(definition.contains(target));
         assert!(definition.contains(
             "*[System[Provider[@Name='Application Error'] and (EventID=1000)]] \
-             and *[EventData[Data='wasm-direct-controller.exe']]"
+             and *[EventData[Data=\"Controller's Tools &amp;amp; Files.exe\"]]"
         ));
         assert!(definition.contains(
             "<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege\
@@ -2268,11 +2294,9 @@ mod cases {
         assert!(definition.starts_with('\u{feff}'));
         assert!(definition.ends_with("</Task>"));
         let temporary = r"Z:\Temp\wasm-direct-controller-copy.exe";
-        assert!(!Update::within_windows_package(temporary, package));
+        assert!(Update::windows_package_image_name(temporary, package).is_none());
         let loose = r"Z:\Packages\opaque-copy\wasm-direct-controller.exe";
-        assert!(!Update::within_windows_package(loose, package));
-        let other = r"Z:\Packages\opaque\other.exe";
-        assert!(!Update::within_windows_package(other, package));
+        assert!(Update::windows_package_image_name(loose, package).is_none());
     }
 
     /// The paths of the controller of the cases.

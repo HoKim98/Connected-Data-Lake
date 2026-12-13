@@ -227,14 +227,14 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-// AppModel supplies the installed package directory and family of the
+// AppModel supplies the installed package directory and application ID of the
 // current process. Neither the executable path nor a filesystem query
 // identifies the package that Windows assigned to the process.
 #[cfg(feature = "update")]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentPackagePath(length: *mut u32, path: *mut u16) -> i32;
-    fn GetCurrentPackageFamilyName(length: *mut u32, name: *mut u16) -> i32;
+    fn GetCurrentApplicationUserModelId(length: *mut u32, id: *mut u16) -> i32;
 }
 
 #[cfg(feature = "update")]
@@ -244,9 +244,9 @@ pub(crate) fn current_package_path()
 }
 
 #[cfg(feature = "update")]
-pub(crate) fn current_package_family()
+pub(crate) fn current_application_id()
 -> wasm_direct_core::result::Result<Option<alloc::string::String>> {
-    package_property(GetCurrentPackageFamilyName)
+    package_property(GetCurrentApplicationUserModelId)
 }
 
 #[cfg(feature = "update")]
@@ -258,10 +258,14 @@ fn package_property(
 
     const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
     const APPMODEL_ERROR_NO_PACKAGE: i32 = 15_700;
+    const APPMODEL_ERROR_NO_APPLICATION: i32 = 15_703;
     let mut length = 0;
     // SAFETY: AppModel uses a null output to query the size including NUL.
     let status = unsafe { query(&mut length, core::ptr::null_mut()) };
-    if status == APPMODEL_ERROR_NO_PACKAGE {
+    if matches!(
+        status,
+        APPMODEL_ERROR_NO_PACKAGE | APPMODEL_ERROR_NO_APPLICATION
+    ) {
         return Ok(None);
     }
     if status != ERROR_INSUFFICIENT_BUFFER || length == 0 {

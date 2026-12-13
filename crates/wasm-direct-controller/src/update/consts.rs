@@ -355,8 +355,7 @@ pub(super) const RESTART: [&str; 5] =
 #[cfg(target_os = "windows")]
 pub(super) const RESTART_FILE: &str = "DataPond-Restart.xml";
 
-/// The definition of the task of `RESTART` in three parts, ahead of the
-/// target of the shell, after it and at the end: a hidden task of the
+/// The definition of the task of `RESTART`: a hidden task of the
 /// account that registers it, at its least run level, which the
 /// `Application Error` event 1000 of the packaged image fires 30 s later and
 /// which starts the application of the package through the shell, as the
@@ -370,8 +369,8 @@ pub(super) const RESTART_DEFINITION: [&str; 4] = [
      <Triggers><EventTrigger><Enabled>true</Enabled><Subscription>\
      &lt;QueryList&gt;&lt;Query Id=\"0\" Path=\"Application\"&gt;&lt;\
      Select Path=\"Application\"&gt;*[System[Provider[@Name='Application \
-     Error'] and (EventID=1000)]] and *[EventData[Data=\
-     'wasm-direct-controller.exe']]&lt;/Select&gt;&lt;/Query&gt;&lt;\
+     Error'] and (EventID=1000)]] and *[EventData[Data=",
+    "]]&lt;/Select&gt;&lt;/Query&gt;&lt;\
      /QueryList&gt;</Subscription><Delay>PT30S</Delay></EventTrigger>\
      </Triggers><Principals><Principal id=\"Controller\"><LogonType>\
      InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>\
@@ -382,7 +381,6 @@ pub(super) const RESTART_DEFINITION: [&str; 4] = [
      </Hidden><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>\
      <Actions Context=\"Controller\"><Exec><Command>",
     "</Command><Arguments>shell:AppsFolder\\",
-    "!DataPond",
     "</Arguments></Exec></Actions></Task>",
 ];
 
