@@ -195,6 +195,15 @@ pub async fn run() -> Result<()> {
         }
         _ => {}
     }
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = &args.settings_directory {
+        wasm_direct_core::builtins::fs::mkdir(
+            directory,
+            wasm_direct_core::fs::DIR_MODE,
+            true,
+        )
+        .await?;
+    }
     let (root, settings) =
         join(Root::new(), Settings::load(&args.settings)).await;
     let root = root?;

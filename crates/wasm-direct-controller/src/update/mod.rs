@@ -2268,6 +2268,8 @@ mod cases {
         Args {
             settings: PathBuf::try_from("/settings.json").unwrap(),
             logs: PathBuf::try_from("/logs").unwrap(),
+            #[cfg(target_os = "linux")]
+            settings_directory: None,
         }
     }
 

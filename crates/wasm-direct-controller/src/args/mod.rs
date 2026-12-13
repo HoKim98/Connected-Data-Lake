@@ -28,6 +28,8 @@ pub struct Args {
     pub settings: PathBuf,
     /// The directory of the log files of the controller.
     pub logs: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub(crate) settings_directory: Option<PathBuf>,
 }
 
 impl Args {
@@ -79,11 +81,12 @@ impl Args {
             .args(former)
             .subcommands(FORMER_COMMANDS.map(Command::new));
         cfg_select! {
-            target_os = "linux" => {
-                command.args(consts::SERVICE_DIRECTORIES.map(
-                    |(_, id, env, _)| Arg::new(id).long(id).env(env).hide(true),
-                ))
-            }
+            target_os = "linux" => command.args(
+                consts::SERVICE_DIRECTORIES
+                    .into_iter()
+                    .chain(consts::ACCOUNT_DIRECTORIES)
+                    .map(|(id, env)| Arg::new(id).long(id).env(env).hide(true)),
+            ),
             _ => command,
         }
     }
@@ -94,6 +97,22 @@ impl Args {
     /// Takes the paths out of the answer `matches` of Clap, each default one
     /// under the folder of programs of the platform where it names one.
     fn of(matches: &mut ArgMatches) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let [state, logs] = consts::SERVICE_DIRECTORIES.map(|(id, _)| {
+            matches.remove_one::<String>(id).and_then(|path| {
+                let path = path.split(':').next()?;
+                path.starts_with('/').then(|| String::from(path))
+            })
+        });
+        #[cfg(target_os = "linux")]
+        let [account_state, account_home] =
+            consts::ACCOUNT_DIRECTORIES.map(|(id, _)| {
+                matches
+                    .remove_one::<String>(id)
+                    .filter(|path| path.starts_with('/'))
+            });
+        #[cfg(target_os = "linux")]
+        let mut settings_directory = None;
         let programs = PROGRAMS.and_then(|(_, separator)| {
             matches
                 .remove_one::<String>(PROGRAMS_ID)
@@ -104,20 +123,26 @@ impl Args {
                 matches.value_source(id) == Some(ValueSource::DefaultValue);
             let value = matches.remove_one::<String>(id).unwrap_or_default();
             #[cfg(target_os = "linux")]
-            if let Some((_, directory, _, name)) = consts::SERVICE_DIRECTORIES
-                .iter()
-                .find(|(argument, _, _, _)| *argument == id)
-                && let Some(path) = matches.remove_one::<String>(*directory)
-                && let Some(path) = path.split(':').next()
-                && default
-                && path.starts_with('/')
-            {
-                let path = PathBuf::try_from(path)?;
-                return Ok(if name.is_empty() {
-                    path
+            if default {
+                if id == LOGS_ID
+                    && let Some(logs) = logs.as_deref()
+                {
+                    return PathBuf::try_from(logs);
+                }
+                let directory = if let Some(state) = state.as_deref() {
+                    PathBuf::try_from(state)?
+                } else if let Some(state) = account_state.as_deref() {
+                    PathBuf::try_from(state)?.join(NAME)
                 } else {
-                    path.join(*name)
-                });
+                    let home = account_home
+                        .as_deref()
+                        .ok_or(wasm_direct_core::error::ErrorKind::NotFound)?;
+                    PathBuf::try_from(home)?.join(".local/state").join(NAME)
+                };
+                if id == SETTINGS_ID && state.is_none() {
+                    settings_directory = Some(directory.clone());
+                }
+                return Ok(directory.join(value.as_str()));
             }
             #[cfg(target_os = "macos")]
             if default {
@@ -139,6 +164,8 @@ impl Args {
         Ok(Self {
             settings: take(SETTINGS_ID)?,
             logs: take(LOGS_ID)?,
+            #[cfg(target_os = "linux")]
+            settings_directory,
         })
     }
 }
@@ -274,5 +301,35 @@ mod cases {
         let args = Args::of(&mut matches).unwrap();
         assert_eq!(&**args.settings, "/run/override.json");
         assert_eq!(&**args.logs, "/run/example-logs");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn account_state_supplies_defaults() {
+        let given = [
+            NAME,
+            "--state-directory",
+            "",
+            "--logs-directory",
+            "",
+            "--account-state",
+            "/tmp/custom-state",
+            "--account-home",
+            "/tmp/example-account",
+        ];
+        let mut matches = Args::command().try_get_matches_from(given).unwrap();
+        let args = Args::of(&mut matches).unwrap();
+        assert_eq!(
+            &**args.settings,
+            "/tmp/custom-state/wasm-direct-controller/settings.json"
+        );
+        assert_eq!(
+            &**args.logs,
+            "/tmp/custom-state/wasm-direct-controller/logs"
+        );
+        assert_eq!(
+            args.settings_directory.as_deref().map(|path| &**path),
+            Some("/tmp/custom-state/wasm-direct-controller")
+        );
     }
 }
