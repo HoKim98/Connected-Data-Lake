@@ -252,7 +252,7 @@ impl<'a> Ledger<'a> {
     /// its VM.
     pub async fn holder_alive(&self, lease: &Lease) -> bool {
         if let Some(pid) = lease.pid
-            && attr::exists(&format!("{}/{pid}", self.config.procfs)).await
+            && attr::exists(&format!("{}/{pid}", self.config.proc_root())).await
         {
             return true;
         }

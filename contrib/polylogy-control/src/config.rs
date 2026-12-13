@@ -23,7 +23,7 @@ pub struct Config {
     /// The device filesystem mount. An omitted value uses the kernel mount
     /// table, including the device tmpfs used in containers.
     pub devfs: String,
-    /// The procfs mount.
+    /// The procfs mount. An omitted value uses the kernel mount table.
     pub procfs: String,
     /// The cgroup v2 mount. An omitted value uses the kernel mount table.
     pub cgroup: String,
@@ -50,7 +50,7 @@ impl Default for Config {
             state: String::new(),
             sysfs: String::new(),
             devfs: String::new(),
-            procfs: String::from("/proc"),
+            procfs: String::new(),
             cgroup: String::new(),
             cgroup_parent: String::from("polylogy"),
             tool_dirs: None,
@@ -89,11 +89,34 @@ impl Config {
         Ok(config)
     }
 
-    /// Resolves omitted filesystem paths using the configured procfs mount.
+    /// Resolves omitted filesystem paths using the kernel mount table.
     pub async fn resolve_host_defaults(&mut self) -> Result<()> {
-        if self.sysfs.is_empty() || self.devfs.is_empty() {
+        if self.procfs.is_empty()
+            || self.sysfs.is_empty()
+            || self.devfs.is_empty()
+        {
             let path = self.proc_path("mountinfo");
             let table = attr::text(&path).await?;
+            if self.procfs.is_empty() {
+                // Prefer the procfs that supplied the table when multiple
+                // procfs mounts expose different PID namespaces.
+                let bootstrap = self.proc_root();
+                self.procfs = table
+                    .lines()
+                    .filter_map(Mount::parse)
+                    .find(|mount| {
+                        mount.filesystem == "proc"
+                            && mount.directory == bootstrap
+                    })
+                    .map(|mount| mount.path())
+                    .or_else(|| Mount::find(&table, "proc"))
+                    .ok_or_else(|| {
+                        crate::fault::Fault::new(
+                            ErrorKind::NotFound,
+                            format!("No procfs mount in {path}"),
+                        )
+                    })?;
+            }
             if self.sysfs.is_empty() {
                 self.sysfs = Mount::find(&table, "sysfs").ok_or_else(|| {
                     crate::fault::Fault::new(
@@ -120,7 +143,16 @@ impl Config {
     }
 
     pub(crate) fn proc_path(&self, file: &str) -> String {
-        format!("{}/self/{file}", self.procfs.trim_end_matches('/'))
+        format!("{}/self/{file}", self.proc_root().trim_end_matches('/'))
+    }
+
+    pub(crate) fn proc_root(&self) -> &str {
+        if self.procfs.is_empty() {
+            // Linux exposes the calling process and its mount table here.
+            "/proc"
+        } else {
+            &self.procfs
+        }
     }
 
     /// The directory of one PCI function.
