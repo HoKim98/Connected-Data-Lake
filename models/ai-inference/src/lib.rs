@@ -29,6 +29,7 @@ pub mod fp8;
 pub mod generate;
 pub mod layer;
 pub mod model;
+mod procfs;
 pub mod prompt;
 pub mod request;
 pub mod response;

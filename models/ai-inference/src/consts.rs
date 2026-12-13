@@ -110,8 +110,6 @@ pub mod checkpoint {
     pub const MEMINFO_BYTES: usize = 8192;
     /// The `/proc/meminfo` line of the memory available to new allocations.
     pub const MEMINFO_AVAILABLE: &str = "MemAvailable:";
-    /// The procfs file of the host memory counters.
-    pub const MEMINFO_FILE: &str = "/proc/meminfo";
     /// Bytes per `/proc/meminfo` unit.
     pub const MEMINFO_UNIT: u64 = 1024;
     /// Bytes the host keeps free beside the resident tensors.

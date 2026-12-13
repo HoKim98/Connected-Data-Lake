@@ -42,7 +42,6 @@ use wasm_direct_core::{
     builtins::{clock, pipe},
     error::ErrorKind,
     fd::AsRawFd,
-    fs::{File, FileOptions},
     futures::stream,
     path::PathBuf,
     result::Result,
@@ -59,6 +58,7 @@ use crate::{
     error::{Error, Rejection},
     generate::{Generation, Step},
     model::Model,
+    procfs,
     request::{Chat, Completions, Prompt, Sampling},
     response::{Completion, Finish, TextCompletion, TextLogprobs},
     sampling::Sample,
@@ -104,10 +104,7 @@ struct AccountPaths {
 /// Reads the gateway's exec-time environment when its filesystem exposes
 /// procfs.
 async fn account_paths() -> Option<AccountPaths> {
-    let path = PathBuf::try_from("/proc/self/environ").ok()?;
-    let file = File::open(&path, FileOptions::default().read_only())
-        .await
-        .ok()?;
+    let file = procfs::open("self/environ").await?;
     let read = async {
         let mut bytes = Vec::new();
         let mut start = 0;

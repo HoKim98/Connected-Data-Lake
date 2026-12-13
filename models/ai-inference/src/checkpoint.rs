@@ -37,7 +37,7 @@ use wasm_direct_core::{
     fd::AsRawFd,
     fs::{File, FileOptions},
     math::dense::{Operand, consts::Code},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use crate::{
@@ -45,6 +45,7 @@ use crate::{
     consts::{VALUE_FALSE, VALUE_NULL, VALUE_TRUE, checkpoint::*},
     error::Rejection,
     model::{Model, Tensors},
+    procfs,
     template::Template,
     tensor::Layout,
     tokenizer::Tokenizer,
@@ -594,15 +595,8 @@ async fn header(
 /// The bytes the host still offers new allocations (`MemAvailable`).
 async fn host_resident_budget() -> Option<u64> {
     // MODELS:50 max_io_memory_mb=args.max_io_memory_mb
-    // CPU: the path of /proc/meminfo.
-    let path = PathBuf::try_from(MEMINFO_FILE).ok()?;
-    // MODELS:50 max_io_memory_mb=args.max_io_memory_mb
-    // CPU: the file opened read-only.
-    let file = File::open(&path, FileOptions::default().read_only())
-        .await
-        // MODELS:50 max_io_memory_mb
-        // CPU: an open failure reads no budget.
-        .ok()?;
+    // CPU: the host memory counters opened read-only.
+    let file = procfs::open("meminfo").await?;
     // MODELS:50 max_io_memory_mb
     // CPU: room for the counters.
     // Procfs supplies live counters through reads while its stat size is
