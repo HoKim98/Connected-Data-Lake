@@ -18,7 +18,7 @@ pub(crate) const BUILD: &str = "assets/build.json";
 pub(crate) const CONNECTIONS: usize = 8;
 
 /// The kernel file of the processors and the bytes it reads at most.
-pub(crate) const CPUINFO: (&str, u64) = ("/proc/cpuinfo", 32_768);
+pub(crate) const CPUINFO: (&str, u64) = ("cpuinfo", 32_768);
 
 /// Bytes one receive of a request header asks for.
 pub(crate) const HEADER_CHUNK: usize = 512;
@@ -29,31 +29,29 @@ pub(crate) const HEADER_LIMIT: usize = 4096;
 /// The store file of the board page.
 pub(crate) const INDEX: &str = "assets/index.html";
 
-/// The Linux process mount table and the bytes it reads at most.
+/// The Linux process mount table used to discover the kernel filesystems.
 pub(crate) const MOUNTINFO: (&str, u64) = ("/proc/self/mountinfo", 1 << 20);
 
 /// The kernel IPv4 routing table and the bytes it reads at most.
-pub(crate) const ROUTES: (&str, u64) = ("/proc/net/route", 65_536);
+pub(crate) const ROUTES: (&str, u64) = ("net/route", 65_536);
 
-/// The Linux overview: each field, the kernel file it carries and the
-/// bytes that file reads at most.
-pub(crate) const LINUX: [(&str, (&str, u64)); 13] = [
+/// The procfs fields of the Linux overview, with their read limits.
+pub(crate) const PROC_FIELDS: [(&str, (&str, u64)); 12] = [
     ("cpuinfo", CPUINFO),
-    ("min_free_kbytes", ("/proc/sys/vm/min_free_kbytes", 256)),
+    ("min_free_kbytes", ("sys/vm/min_free_kbytes", 256)),
     (
         "watermark_boost_factor",
-        ("/proc/sys/vm/watermark_boost_factor", 256),
+        ("sys/vm/watermark_boost_factor", 256),
     ),
     ("meminfo", MEMINFO),
-    ("process", ("/proc/self/status", 16_384)),
-    ("kernel_build", ("/proc/version", 4096)),
-    ("hostname", ("/proc/sys/kernel/hostname", 256)),
-    ("loadavg", ("/proc/loadavg", 256)),
-    ("mounts", ("/proc/mounts", 32_768)),
-    ("partitions", ("/proc/partitions", 16_384)),
-    ("filesystems", ("/proc/filesystems", 16_384)),
-    ("modules", ("/proc/modules", 32_768)),
-    ("os_release", ("/etc/os-release", 8192)),
+    ("process", ("self/status", 16_384)),
+    ("kernel_build", ("version", 4096)),
+    ("hostname", ("sys/kernel/hostname", 256)),
+    ("loadavg", ("loadavg", 256)),
+    ("mounts", ("mounts", 32_768)),
+    ("partitions", ("partitions", 16_384)),
+    ("filesystems", ("filesystems", 16_384)),
+    ("modules", ("modules", 32_768)),
 ];
 
 /// The overview fields read relative to the selected interface directory.
@@ -73,14 +71,14 @@ pub(crate) const NETWORK: [(&str, &str); 12] = [
 ];
 
 /// The kernel file of the memory counters and the bytes it reads at most.
-pub(crate) const MEMINFO: (&str, u64) = ("/proc/meminfo", 16_384);
+pub(crate) const MEMINFO: (&str, u64) = ("meminfo", 16_384);
 
 /// The kernel file of the kernel release and the bytes it reads at most.
-pub(crate) const OSRELEASE: (&str, u64) = ("/proc/sys/kernel/osrelease", 256);
+pub(crate) const OSRELEASE: (&str, u64) = ("sys/kernel/osrelease", 256);
 
 /// The wasm-direct-fs root of the store: the working directory.
 pub(crate) const STORE_ROOT: &str = ".";
 
 /// The kernel file of the seconds since boot and the bytes it reads at
 /// most.
-pub(crate) const UPTIME: (&str, u64) = ("/proc/uptime", 256);
+pub(crate) const UPTIME: (&str, u64) = ("uptime", 256);

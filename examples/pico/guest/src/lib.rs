@@ -41,8 +41,8 @@ use wasm_direct_fs::{filesystem::Filesystem, writer::Writer};
 
 use self::consts::{
     ADDRESS_CHUNK, BLINK_CYCLES, BLINK_PHASE, BUILD, CONNECTIONS, CPUINFO,
-    HEADER_CHUNK, HEADER_LIMIT, INDEX, LINUX, MEMINFO, MOUNTINFO, NETWORK,
-    OSRELEASE, ROUTES, STORE_ROOT, UPTIME,
+    HEADER_CHUNK, HEADER_LIMIT, INDEX, MEMINFO, MOUNTINFO, NETWORK, OSRELEASE,
+    PROC_FIELDS, ROUTES, STORE_ROOT, UPTIME,
 };
 
 mod consts;
@@ -161,11 +161,12 @@ fn route_interface(routes: &str) -> Option<&str> {
         .map(|(_, _, interface)| interface)
 }
 
-/// Returns the mount point of a complete sysfs tree visible to this process.
-fn sysfs_mount(mountinfo: &str) -> Option<String> {
+/// Returns the mount point of a complete filesystem tree visible to this
+/// process.
+fn filesystem_mount(mountinfo: &str, kind: &str) -> Option<String> {
     mountinfo.lines().find_map(|line| {
         let (mount, filesystem) = line.split_once(" - ")?;
-        if filesystem.split_ascii_whitespace().next()? != "sysfs" {
+        if filesystem.split_ascii_whitespace().next()? != kind {
             return None;
         }
         let mut fields = mount.split_ascii_whitespace().skip(3);
@@ -183,14 +184,28 @@ fn sysfs_mount(mountinfo: &str) -> Option<String> {
     })
 }
 
-async fn sysfs_root() -> Result<String> {
-    let mounts = read_text(MOUNTINFO).await?;
-    sysfs_mount(&mounts).ok_or_else(|| Error::from_kind(ErrorKind::NotFound))
+fn filesystem_root(mountinfo: &str, kind: &str) -> Result<String> {
+    filesystem_mount(mountinfo, kind)
+        .ok_or_else(|| Error::from_kind(ErrorKind::NotFound))
+}
+
+async fn read_proc(root: &str, (file, limit): (&str, u64)) -> Result<String> {
+    let path = format!("{}/{file}", root.trim_end_matches('/'));
+    read_text((&path, limit)).await
+}
+
+async fn os_release() -> Result<String> {
+    match read_text(("/etc/os-release", 8192)).await {
+        Err(error) if *error.kind() == ErrorKind::NotFound => {
+            read_text(("/usr/lib/os-release", 8192)).await
+        }
+        result => result,
+    }
 }
 
 /// Reads the route table each time so a change of interface is visible.
-async fn network_directory(sysfs: &str) -> Option<String> {
-    let routes = read_text(ROUTES).await.ok()?;
+async fn network_directory(procfs: &str, sysfs: &str) -> Option<String> {
+    let routes = read_proc(procfs, ROUTES).await.ok()?;
     let interface = route_interface(&routes)?;
     Some(format!(
         "{}/class/net/{interface}",
@@ -285,19 +300,25 @@ fn memory_kb(content: &str, name: &str) -> Result<u64> {
 
 /// Answers the board status as JSON, with the address the page listens on.
 async fn status(address: SocketAddr) -> Result<String> {
-    let sysfs = sysfs_root().await?;
+    let mounts = read_text(MOUNTINFO).await?;
+    let procfs = filesystem_root(&mounts, "proc")?;
+    let sysfs = filesystem_root(&mounts, "sysfs")?;
     let network = async {
-        let directory = network_directory(&sysfs).await?;
+        let directory = network_directory(&procfs, &sysfs).await?;
         let speed =
             read_text((&format!("{directory}/speed"), 128)).await.ok()?;
         speed.trim().parse::<i32>().ok()
     };
     let (facts, (speed, led)) = join(
-        read_texts([CPUINFO, MEMINFO, UPTIME, OSRELEASE]),
+        try_join_all(
+            [CPUINFO, MEMINFO, UPTIME, OSRELEASE]
+                .map(|file| read_proc(&procfs, file)),
+        ),
         join(network, led_directory(&sysfs)),
     )
     .await;
-    let [cpu, memory, uptime, kernel] = facts?;
+    let [cpu, memory, uptime, kernel]: [String; 4] =
+        facts?.try_into().map_err(|_| input_error())?;
     let led = led?;
     let triggers = read_text((&format!("{led}/trigger"), 4096)).await?;
     let cores = cpu
@@ -330,10 +351,16 @@ async fn status(address: SocketAddr) -> Result<String> {
 /// Answers a Linux overview of the board as JSON, every file read side by
 /// side and `null` for a file the kernel holds back.
 async fn linux() -> String {
+    let mounts = read_text(MOUNTINFO).await.unwrap_or_default();
+    let procfs = filesystem_mount(&mounts, "proc");
+    let procfs = procfs.as_deref();
+    let sysfs = filesystem_mount(&mounts, "sysfs");
     let network = async {
-        let directory = match sysfs_root().await {
-            Ok(sysfs) => network_directory(&sysfs).await,
-            Err(_) => None,
+        let directory = match (procfs, sysfs.as_deref()) {
+            (Some(procfs), Some(sysfs)) => {
+                network_directory(procfs, sysfs).await
+            }
+            _ => None,
         };
         join_all(NETWORK.map(|(_, attribute)| {
             let directory = directory.as_deref();
@@ -346,13 +373,19 @@ async fn linux() -> String {
         }))
         .await
     };
-    let (texts, network) =
-        join(join_all(LINUX.map(|(_, file)| read_text(file))), network).await;
+    let (texts, (release, network)) = join(
+        join_all(PROC_FIELDS.map(|(_, file)| async move {
+            read_proc(procfs?, file).await.ok()
+        })),
+        join(os_release(), network),
+    )
+    .await;
     let mut body = String::from("{");
-    let fields = LINUX
+    let fields = PROC_FIELDS
         .into_iter()
-        .zip(texts.into_iter().map(Result::ok))
+        .zip(texts)
         .map(|((name, _), text)| (name, text))
+        .chain([("os_release", release.ok())])
         .chain(
             NETWORK
                 .into_iter()
@@ -376,7 +409,8 @@ async fn linux() -> String {
 
 /// Blinks the LED and restores its trigger and brightness.
 async fn blink() -> Result<String> {
-    let directory = led_directory(&sysfs_root().await?).await?;
+    let mounts = read_text(MOUNTINFO).await?;
+    let directory = led_directory(&filesystem_root(&mounts, "sysfs")?).await?;
     let trigger = format!("{directory}/trigger");
     let level = format!("{directory}/brightness");
     let maximum = format!("{directory}/max_brightness");
