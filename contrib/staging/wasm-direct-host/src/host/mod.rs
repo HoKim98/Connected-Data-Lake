@@ -19,8 +19,10 @@ use self::consts::RADIX;
 /// DNS host name on Windows). A Linux installation whose `/etc/machine-id`
 /// stands absent or holds no identity of its own (empty, `uninitialized` of
 /// machine-id(5), or the null or the all-ones identity a container image
-/// carries for every container of it) takes the permanent hardware address
-/// of its network devices, the lowest one, in the low 48 bits, the same at
+/// carries for every container of it) looks up the identity supplied by the
+/// service in its credentials directory or a read-only mount. Without a
+/// service identity it takes the lowest permanent hardware address of its
+/// network devices in the low 48 bits, the same at
 /// every start, and one whose network carries no device of its own, as a
 /// container of a bridge network, takes the lowest serial number of its NVMe
 /// drives, six bits a character.
@@ -74,23 +76,20 @@ cfg_select! {
         };
 
         impl Host {
-            /// Answers the 32 hexadecimal digits of the machine identity
-            /// through one eDMA read of `/etc/machine-id`, or those of
-            /// `physical` when it stands absent or `kept` reads no identity
-            /// in it, and the host name through the `kernel` read of
-            /// `/proc/sys/kernel/hostname`.
+            /// Reads the installed, service-provided or physical identity
+            /// and the host name reported by the kernel.
             async fn machine() -> Result<(String, String)> {
                 let mounts = Mounts::read().await?;
+                let procfs = mounts.procfs()?;
                 let id = PathBuf::try_new(MACHINE_ID)?;
                 let id = match Self::installed_id(&id).await? {
                     Some(id) => id,
-                    None => match Self::mounted_id(&mounts).await? {
+                    None => match Self::service_id(&mounts, &procfs).await? {
                         Some(id) => id,
                         None => Self::physical(&mounts).await?,
                     },
                 };
-                let name =
-                    Self::kernel(&mounts.procfs()?.join(HOSTNAME)).await?;
+                let name = Self::kernel(&procfs.join(HOSTNAME)).await?;
                 Ok((id, name))
             }
 
@@ -106,9 +105,39 @@ cfg_select! {
                 }
             }
 
-            /// Reads the installed ID at the paths the service mounted.
-            async fn mounted_id(mounts: &Mounts) -> Result<Option<String>> {
-                let mut observed: Option<String> = None;
+            /// Reads the ID supplied by the service and checks its sources
+            /// agree.
+            async fn service_id(
+                mounts: &Mounts,
+                procfs: &PathBuf,
+            ) -> Result<Option<String>> {
+                let mut observed =
+                    match Mounts::read_proc_file(&procfs.join("self/environ"))
+                        .await
+                    {
+                        Ok(environment) => {
+                            match Self::credentials_directory(&environment) {
+                                Some(directory) => {
+                                    Self::installed_id(
+                                        &PathBuf::try_new(directory)?
+                                            .join("machine-id"),
+                                    )
+                                    .await?
+                                }
+                                None => None,
+                            }
+                        }
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                ErrorKind::NotFound
+                                    | ErrorKind::PermissionDenied
+                            ) =>
+                        {
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    };
                 for path in mounts.read_only_file_mounts(MACHINE_ID) {
                     let path = path?;
                     if let Some(id) = Self::installed_id(&path).await? {
@@ -119,13 +148,23 @@ cfg_select! {
                         }) {
                             bail!(
                                 InvalidData,
-                                "The mounted machine IDs disagree"
+                                "The service machine IDs disagree"
                             );
                         }
                         observed = Some(id);
                     }
                 }
                 Ok(observed)
+            }
+
+            fn credentials_directory(environment: &[u8]) -> Option<&str> {
+                environment.split(|&byte| byte == 0).find_map(|entry| {
+                    let value =
+                        entry.strip_prefix(b"CREDENTIALS_DIRECTORY=")?;
+                    core::str::from_utf8(value)
+                        .ok()
+                        .filter(|path| path.starts_with('/'))
+                })
             }
 
             /// Whether the content `id` of `/etc/machine-id` names an

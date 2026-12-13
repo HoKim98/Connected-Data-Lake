@@ -18,13 +18,17 @@ impl Mounts {
     /// Reads the mount table through the procfs bootstrap entry.
     pub async fn read() -> Result<Self> {
         let path = PathBuf::try_new("/proc/self/mountinfo")?;
-        let file =
-            File::open(&path, FileOptions::default().read_only()).await?;
+        Self::read_proc_file(&path).await.map(Self)
+    }
+
+    /// Reads a procfs file whose stat size need not describe its contents.
+    pub(crate) async fn read_proc_file(path: &PathBuf) -> Result<Vec<u8>> {
+        let file = File::open(path, FileOptions::default().read_only()).await?;
         let read: Result<Vec<u8>> = async {
             let mut bytes = Vec::new();
             loop {
                 let Ok(offset) = i64::try_from(bytes.len()) else {
-                    bail!(InvalidData, "the process mount table is too large");
+                    bail!(InvalidData, "the procfs file is too large");
                 };
                 if pipe::pread(
                     file.as_raw_fd(),
@@ -44,7 +48,7 @@ impl Mounts {
         let closed = file.close().await;
         let bytes = read?;
         closed?;
-        Ok(Self(bytes))
+        Ok(bytes)
     }
 
     /// Returns the complete procfs mount that exposes this process.
