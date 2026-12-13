@@ -95,7 +95,7 @@ pub(super) const ENV: &str = "WASM_DIRECT_CONTROLLER_UPDATE";
 /// The link of procfs to the executable of the calling process
 /// (proc_pid_exe(5)).
 #[cfg(target_os = "linux")]
-pub(super) const EXECUTABLE: &str = "/proc/self/exe";
+pub(super) const EXECUTABLE: &str = "self/exe";
 
 /// The rights of the release that follows on Linux and macOS: every right
 /// of its owner, and read and run for every other user, as the packages
@@ -321,11 +321,7 @@ pub(super) const PORT: u16 = 443;
 /// The link of procfs that names the process ID of the calling process
 /// (proc_pid(5)).
 #[cfg(target_os = "linux")]
-pub(super) const PROCESS: &str = "/proc/self";
-
-/// The directory of procfs that holds one directory per process (proc(5)).
-#[cfg(target_os = "linux")]
-pub(super) const PROCESSES: &str = "/proc";
+pub(super) const PROCESS: &str = "self";
 
 /// The messages the pipe of the update owner holds at once: its stop.
 pub(super) const QUEUE: i32 = 1;
@@ -472,7 +468,7 @@ pub(super) const TASKKILL: &str = "taskkill.exe";
 /// The directory of procfs that holds one directory per thread of the
 /// calling process, each with the file `CHILDREN` (proc_pid_task(5)).
 #[cfg(target_os = "linux")]
-pub(super) const TASKS: &str = "/proc/self/task";
+pub(super) const TASKS: &str = "self/task";
 
 /// The status of a download the release deployment answers with the place
 /// of its blob (RFC 9110 clause 15.4.8).

@@ -42,6 +42,8 @@ use wasm_direct_core::{
     serde::BytesDeserialize,
 };
 use wasm_direct_dns::resolver::Resolver;
+#[cfg(target_os = "linux")]
+use wasm_direct_host::mounts::Mounts;
 use wasm_direct_http::{
     HttpClient,
     wire::{HttpRequest, ResponseDecoder},
@@ -86,7 +88,7 @@ use self::consts::{ASUSER, HAND, LAUNCHCTL, SESSION, TAKEOVER, TRAY, TRUE};
 use self::consts::{
     CHILDREN, DOWNLOADS, EXECUTABLE, FIELDS, INSTALLERS, KILL, KILLED, LINK,
     MAIN, MANAGERS, NOTIFIED, NOTIFY, NOTIFY_ENV, NOTIFY_ID, OS_RELEASE, PAGE,
-    PID_ENV, PID_ID, PROCESS, PROCESSES, QUOTES, ROLLING, RUNNER, STAT, TASKS,
+    PID_ENV, PID_ID, PROCESS, QUOTES, ROLLING, RUNNER, STAT, TASKS,
     TRANSIENT,
 };
 #[cfg(target_os = "windows")]
@@ -752,8 +754,7 @@ impl Update {
 
     /// Whether this controller runs from the temporary directory
     /// `directory`, a release a controller before it started, in place of
-    /// the executable of its package: the target of the link of procfs
-    /// `EXECUTABLE` names it.
+    /// the executable of its package. The procfs executable link names it.
     // 교시: "결함은 늘 우리 코드 탓" `executable` answers the link
     // `/proc/self/exe` itself on Linux, which stands inside no temporary
     // directory, so no release of 641 or 642 deployed its package
@@ -761,7 +762,7 @@ impl Update {
     // 2026-12-11 08:32 KST beside the package of 640).
     #[cfg(target_os = "linux")]
     async fn temporary(directory: &PathBuf) -> bool {
-        let Ok(executable) = Self::executable() else {
+        let Ok(executable) = Self::executable().await else {
             return false;
         };
         builtins::fs::read_link(&executable).await.is_ok_and(|executable| {
@@ -1133,8 +1134,9 @@ impl Update {
     #[cfg(target_os = "linux")]
     async fn main(&self, sha256: &str) -> Result<()> {
         let name = format!("{KIND}-{sha256}");
-        let tasks = PathBuf::try_from(TASKS)?;
-        let tasks = builtins::fs_stream::listdir(&tasks).await?;
+        let procfs = Mounts::read().await?.procfs()?;
+        let task_directory = procfs.join(TASKS);
+        let tasks = builtins::fs_stream::listdir(&task_directory).await?;
         let tasks: Vec<_> = tasks.try_collect().await?;
         let tasks = tasks
             .iter()
@@ -1144,9 +1146,9 @@ impl Update {
         {
             // A file of procfs answers a statx size of zero, so its one
             // eDMA read takes the count of one page.
-            let path = format!("{TASKS}/{task}/{CHILDREN}");
+            let path = task_directory.join(task).join(CHILDREN);
             let options = FileOptions::default().read_only();
-            let file = File::open(&PathBuf::try_from(&*path)?, options).await?;
+            let file = File::open(&path, options).await?;
             let mut children = Vec::new();
             let fd = file.as_raw_fd();
             let read = pipe::pread(fd, 0, &mut children, PAGE, false).await;
@@ -1155,8 +1157,7 @@ impl Update {
             for child in
                 core::str::from_utf8(&children)?.split_ascii_whitespace()
             {
-                let link = format!("{PROCESSES}/{child}/{LINK}");
-                let link = PathBuf::try_from(&*link)?;
+                let link = procfs.join(child).join(LINK);
                 // A child that ended before its reap holds no link.
                 let link = builtins::fs::read_link(&link).await;
                 if !link.is_ok_and(|link| {
@@ -1223,10 +1224,11 @@ impl Update {
     /// applies.
     #[cfg(target_os = "linux")]
     async fn parents() -> Result<Vec<String>> {
-        let mut ancestor = String::from(PROCESS);
+        let procfs = Mounts::read().await?.procfs()?;
+        let mut ancestor = procfs.join(PROCESS);
         let mut held = Vec::new();
         loop {
-            let path = PathBuf::try_from(&*format!("{ancestor}/{STAT}"))?;
+            let path = ancestor.join(STAT);
             let options = FileOptions::default().read_only();
             let file = File::open(&path, options).await?;
             let mut stat = Vec::new();
@@ -1241,8 +1243,8 @@ impl Update {
             let parent = fields
                 .and_then(|fields| fields.split_ascii_whitespace().nth(1));
             let parent = parent.ok_or(ErrorKind::InvalidData)?;
-            ancestor = format!("{PROCESSES}/{parent}");
-            let link = PathBuf::try_from(&*format!("{ancestor}/{LINK}"))?;
+            ancestor = procfs.join(parent);
+            let link = ancestor.join(LINK);
             // A parent that ended hands this controller to the service
             // manager, whose link names no controller or answers no link.
             if !builtins::fs::read_link(&link).await.is_ok_and(|link| {
@@ -1648,7 +1650,8 @@ impl Update {
     /// the unit; a short write answers a fault.
     #[cfg(target_os = "linux")]
     async fn name(path: &str) -> Result<()> {
-        let id = builtins::fs::read_link(&PathBuf::try_from(PROCESS)?).await?;
+        let procfs = Mounts::read().await?.procfs()?;
+        let id = builtins::fs::read_link(&procfs.join(PROCESS)).await?;
         let options = FileOptions::default().create().truncate();
         let options = options.no_follow().write_only();
         let file = File::open(&PathBuf::try_from(path)?, options).await?;
@@ -2018,7 +2021,11 @@ impl Update {
 
     /// The SHA-256 in lowercase hex of the executable of the controller.
     async fn own() -> Result<String> {
-        Self::file_hex(&Self::executable()?).await
+        let executable = cfg_select! {
+            target_os = "linux" => Self::executable().await?,
+            _ => Self::executable()?,
+        };
+        Self::file_hex(&executable).await
     }
 
     // 교시: "컨트롤러가 생성하는 파일은 단일 JSON 설정 파일과 작은 로그
@@ -2072,12 +2079,16 @@ impl Update {
         Ok(())
     }
 
-    /// The path of the executable of the controller: the link of procfs on
-    /// Linux, the path dyld keeps on macOS and the path the loader keeps on
-    /// Windows, each through its os item.
+    /// The executable link on the procfs mount of this process.
+    #[cfg(target_os = "linux")]
+    async fn executable() -> Result<PathBuf> {
+        Ok(Mounts::read().await?.procfs()?.join(EXECUTABLE))
+    }
+
+    /// The path dyld keeps on macOS and the path the loader keeps on Windows.
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn executable() -> Result<PathBuf> {
         cfg_select! {
-            target_os = "linux" => PathBuf::try_from(EXECUTABLE),
             target_os = "macos" => {
                 let mut name = [0; NAME];
                 let mut size = u32::try_from(NAME).unwrap_or(u32::MAX);
@@ -2204,7 +2215,10 @@ mod cases {
     #[cfg(unix)]
     use super::consts::EXECUTABLE_MODE;
     #[cfg(target_os = "linux")]
-    use super::consts::FIELDS;
+    use super::{
+        Mounts,
+        consts::{FIELDS, PROCESS},
+    };
     use core::sync::atomic::Ordering;
 
     use super::{
@@ -2378,14 +2392,15 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
-            let link = PathBuf::try_from("/proc/self/exe").unwrap();
+            let link = Update::executable().await.unwrap();
             let path = builtins::fs::read_link(&link).await.unwrap();
             let bytes = path.as_bytes();
             let end = bytes.iter().rposition(|byte| *byte == b'/').unwrap();
             let directory = core::str::from_utf8(&bytes[..end]).unwrap();
             let directory = PathBuf::try_from(directory).unwrap();
             assert!(Update::temporary(&directory).await);
-            let procfs = PathBuf::try_from("/proc/self").unwrap();
+            let procfs = Mounts::read().await.unwrap().procfs().unwrap();
+            let procfs = procfs.join(PROCESS);
             assert!(!Update::temporary(&procfs).await);
         })
     }
@@ -2549,7 +2564,10 @@ mod cases {
                 Update::open(&args(), &switches.unwrap(), log.tx.detach())
                     .await;
             let update = update.unwrap().unwrap();
-            let program = Update::executable().unwrap();
+            let program = cfg_select! {
+                target_os = "linux" => Update::executable().await.unwrap(),
+                _ => Update::executable().unwrap(),
+            };
             let id = process::spawn(
                 &program,
                 &["--list"],
@@ -2736,7 +2754,8 @@ mod cases {
                 .await
                 .unwrap();
             let id = fs::read(&path).await.unwrap();
-            let thread = PathBuf::try_from("/proc/thread-self").unwrap();
+            let procfs = Mounts::read().await.unwrap().procfs().unwrap();
+            let thread = procfs.join("thread-self");
             let thread = builtins::fs::read_link(&thread).await.unwrap();
             let id = core::str::from_utf8(&id).unwrap();
             println!("PID {id} THREAD {thread:?}");
