@@ -15,14 +15,14 @@ use wasm_direct_core::{
 const APPLICATION: &str = "wasm-direct-console";
 const FILE: &str = "config.json";
 
-async fn environment() -> Result<Vec<u8>> {
-    let path = PathBuf::try_from("/proc/self/environ")?;
+async fn read_process_file(path: &str) -> Result<Vec<u8>> {
+    let path = PathBuf::try_from(path)?;
     let file = File::open(&path, FileOptions::default().read_only()).await?;
     let read: Result<Vec<u8>> = async {
         let mut bytes = Vec::new();
         loop {
             let Ok(offset) = i64::try_from(bytes.len()) else {
-                bail!(InvalidInput, "Process environment is too large");
+                bail!(InvalidInput, "Process file is too large");
             };
             if builtins::pipe::pread(
                 file.as_raw_fd(),
@@ -53,8 +53,49 @@ fn value<'a>(environment: &'a [u8], key: &str) -> Option<&'a str> {
     })
 }
 
+/// Finds read-only configuration files mounted by the service. The chart
+/// mounts the file as a subpath of a volume, with a separate mount entry.
+fn mounted_configurations(table: &[u8]) -> impl Iterator<Item = String> + '_ {
+    let suffix = format!("/{APPLICATION}/{FILE}");
+    table.split(|byte| *byte == b'\n').filter_map(move |line| {
+        let (mount, _) = core::str::from_utf8(line).ok()?.split_once(" - ")?;
+        let mut fields = mount.split_ascii_whitespace().skip(3);
+        let (_, name) = fields.next()?.rsplit_once('/')?;
+        let path = fields.next()?;
+        let options = fields.next()?;
+        if name != FILE
+            || !path.starts_with('/')
+            || !path.ends_with(&suffix)
+            || !options.split(',').any(|option| option == "ro")
+        {
+            return None;
+        }
+        Some(
+            path.replace("\\040", " ")
+                .replace("\\011", "\t")
+                .replace("\\012", "\n")
+                .replace("\\134", "\\"),
+        )
+    })
+}
+
+async fn read_configurations(
+    paths: impl IntoIterator<Item = String>,
+) -> Result<Option<Config>> {
+    for path in paths {
+        match fs::read_to_json(&PathBuf::try_from(path.as_str())?).await {
+            Ok(config) => return Ok(Some(config)),
+            Err(error) if *error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn load() -> Result<Config> {
-    let environment = environment().await.unwrap_or_default();
+    let environment = read_process_file("/proc/self/environ")
+        .await
+        .unwrap_or_default();
     let setting = |key| value(&environment, key);
     if let Some(path) =
         setting("WASM_DIRECT_CONSOLE_CONFIG").filter(|path| !path.is_empty())
@@ -82,19 +123,21 @@ pub(crate) async fn load() -> Result<Config> {
         .into_iter()
         .flat_map(|directories| directories.split(':'))
         .filter(|root| root.starts_with('/'));
-    // Existing service mounts are under the OS system configuration root.
-    let installed = roots.chain(core::iter::once("/etc"));
-    let candidates =
-        account.as_deref().into_iter().chain(installed).map(|root| {
-            format!("{}/{APPLICATION}/{FILE}", root.trim_end_matches('/'))
-        });
+    let candidates = account.as_deref().into_iter().chain(roots).map(|root| {
+        format!("{}/{APPLICATION}/{FILE}", root.trim_end_matches('/'))
+    });
+    if let Some(config) = read_configurations(systemd.chain(candidates)).await?
+    {
+        return Ok(config);
+    }
 
-    for path in systemd.chain(candidates) {
-        match fs::read_to_json(&PathBuf::try_from(path.as_str())?).await {
-            Ok(config) => return Ok(config),
-            Err(error) if *error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+    let table = read_process_file("/proc/self/mountinfo")
+        .await
+        .unwrap_or_default();
+    if let Some(config) =
+        read_configurations(mounted_configurations(&table)).await?
+    {
+        return Ok(config);
     }
     bail!(NotFound, "Console configuration file was not found")
 }

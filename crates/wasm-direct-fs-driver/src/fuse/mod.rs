@@ -35,7 +35,7 @@ use crate::os::linux::{mount, umount2};
 
 use self::consts::{
     ACCESS, BACKGROUND, BACKING, BATCH_FORGET, BLOCK, BLOCK_SIZE, BUFFER, CID,
-    CREATE, DEVICE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID, FATTR_MODE,
+    CREATE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID, FATTR_MODE,
     FATTR_MTIME, FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH, FORGET,
     FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
     INIT_FLAGS, INIT_OUT, INPLACE, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
@@ -160,9 +160,7 @@ impl Fuse {
     #[cfg(target_os = "linux")]
     async fn attach(point: &str, [user, group]: [u32; 2]) -> Result<OwnedFd> {
         let target = PathBuf::try_from(point)?;
-        let device = PathBuf::try_from(DEVICE)?;
-        let options = FileOptions::default().read_write();
-        let device = builtins::fs::open_file(&device, options).await?;
+        let device = Self::open_device().await?;
         let fd = device.as_raw_fd();
         let data = format!("{OPTIONS}{fd}{USER}{user}{GROUP}{group}");
         let mounted = PathBuf::try_from(data).and_then(|data| {
@@ -194,15 +192,9 @@ impl Fuse {
         }
     }
 
-    /// Widens the backing device of the drive at `point`: its share of the
-    /// dirty pages of the system to the whole, each file of `BACKING` under
-    /// the directory named by the device numbers of the newest line of
-    /// `/proc/self/mountinfo` whose mount point ends in `point` at a
-    /// component (the kernel names a relative `point` under the working
-    /// directory), read through eDMA reads of a page each and written
-    /// through one eDMA write each.
+    /// Reads the mount table of the current process.
     #[cfg(target_os = "linux")]
-    async fn widen(point: &str) -> Result<()> {
+    async fn mount_table() -> Result<String> {
         let options = FileOptions::default().read_only();
         let path = PathBuf::try_from(MOUNTINFO)?;
         let file = builtins::fs::open_file(&path, options).await?;
@@ -218,7 +210,75 @@ impl Fuse {
         };
         file.close().await?;
         read?;
-        let lines = String::from_utf8(lines)?;
+        Ok(String::from_utf8(lines)?)
+    }
+
+    /// Finds the FUSE device on a device filesystem or a device bind mount.
+    #[cfg(target_os = "linux")]
+    fn device_paths(table: &str) -> impl Iterator<Item = String> + '_ {
+        table.lines().filter_map(|line| {
+            let (mount, filesystem) = line.split_once(" - ")?;
+            if !matches!(
+                filesystem.split_ascii_whitespace().next()?,
+                "devtmpfs" | "tmpfs"
+            ) {
+                return None;
+            }
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            let root = fields.next()?;
+            let directory = Self::mount_directory(fields.next()?);
+            if fields.next()?.split(',').any(|flag| flag == "nodev") {
+                return None;
+            }
+            match root {
+                "/" => {
+                    Some(format!("{}/fuse", directory.trim_end_matches('/')))
+                }
+                "/fuse" => Some(directory),
+                _ => None,
+            }
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn open_device() -> Result<OwnedFd> {
+        use wasm_direct_core::fs::FileType;
+
+        let table = Self::mount_table().await?;
+        let mut failure = None;
+        for candidate in Self::device_paths(&table) {
+            let path = PathBuf::try_from(candidate)?;
+            match builtins::fs::statx(&path).await {
+                Ok(metadata)
+                    if matches!(metadata.ty(), FileType::CharDevice) => {}
+                Ok(_) => continue,
+                Err(error) if *error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            }
+            let options = FileOptions::default().read_write();
+            match builtins::fs::open_file(&path, options).await {
+                Ok(device) => return Ok(device),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| ErrorKind::NotFound.into()))
+    }
+
+    /// Widens the backing device of the drive at `point`: its share of the
+    /// dirty pages of the system to the whole, each file of `BACKING` under
+    /// the directory named by the device numbers of the newest line of
+    /// `/proc/self/mountinfo` whose mount point ends in `point` at a
+    /// component (the kernel names a relative `point` under the working
+    /// directory), read through eDMA reads of a page each and written
+    /// through one eDMA write each.
+    #[cfg(target_os = "linux")]
+    async fn widen(point: &str) -> Result<()> {
+        let lines = Self::mount_table().await?;
         let device = lines.lines().rev().find_map(|line| {
             let mut fields = line.split_whitespace().skip(2);
             let device = fields.next()?;

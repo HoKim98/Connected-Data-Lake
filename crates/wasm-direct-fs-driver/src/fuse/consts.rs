@@ -46,9 +46,6 @@ pub(super) const CID: u16 = 0;
 /// The `CREATE` request: a file comes to be and opens.
 pub(super) const CREATE: u32 = 35;
 
-/// The device of FUSE.
-pub(super) const DEVICE: &str = "/dev/fuse";
-
 /// The alignment of each directory entry of a `READDIR` answer
 /// (`FUSE_DIRENT_ALIGN`).
 pub(super) const DIRENT_ALIGN: usize = 8;
