@@ -222,8 +222,14 @@ pub(super) const SUBMENU: &str = "submenu";
 /// The method of systemd that hands the connection its signals.
 pub(super) const SUBSCRIBE: &str = "Subscribe";
 
-/// The address of the system bus.
+/// The standard D-Bus system socket when the OS supplies no address.
 pub(super) const SYSTEM: &str = "unix:path=/run/dbus/system_bus_socket";
+
+/// The system bus address inherited from the process environment.
+pub(super) const SYSTEM_ENV: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+
+/// The argument of the system bus address.
+pub(super) const SYSTEM_ID: &str = "tray-system-bus";
 
 /// The bus name, the object path and the interface of systemd.
 pub(super) const SYSTEMD: (&str, &str, &str) = (

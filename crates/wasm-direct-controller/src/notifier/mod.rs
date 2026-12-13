@@ -25,8 +25,9 @@ use self::consts::{
     MENU_PROPERTIES, NAME, NOTHING, NOTIFICATIONS, NOTIFY, NOTIFY_SIGNATURE,
     OPEN, OPENER, OWNER_CHANGED, PROPERTIES, QUEUE, QUIET, REGISTER, REPLACES,
     REVISION, ROOT, RUNNER, RUNNING, STOP, STRING, STRUCTURE, SUBMENU,
-    SUBSCRIBE, SYSTEM, SYSTEMD, TRUE, UINT32, UNIT, UNKNOWN_METHOD,
-    UNKNOWN_PROPERTY, UPDATE, USER, VARIANT, WATCHER, WORD, WORKING,
+    SUBSCRIBE, SYSTEM, SYSTEM_ENV, SYSTEM_ID, SYSTEMD, TRUE, UINT32, UNIT,
+    UNKNOWN_METHOD, UNKNOWN_PROPERTY, UPDATE, USER, VARIANT, WATCHER, WORD,
+    WORKING,
 };
 
 const LOGIN: &str = "org.freedesktop.login1";
@@ -50,18 +51,19 @@ const LOGIN_USER: &str = "org.freedesktop.login1.User";
 pub struct Notifier {
     queue: TypedPipe2<Option<()>>,
     address: String,
+    system_address: String,
     log: TypedTx<String, RawFd>,
 }
 
 impl Notifier {
     /// Adds the switch `--tray` of the subsystem and the address of the
-    /// session bus `--tray-bus`, each also taken from its environment value
-    /// (`WASM_DIRECT_CONTROLLER_TRAY`, `DBUS_SESSION_BUS_ADDRESS`), to the
-    /// Clap command.
+    /// session bus `--tray-bus` and the system bus `--tray-system-bus` to
+    /// the Clap command. Each also takes its environment value.
     pub fn switch(command: Command) -> Command {
         let switch = Arg::new(ID).long(ID).env(ENV).action(ArgAction::SetTrue);
         let bus = Arg::new(BUS_ID).long(BUS_ID).env(BUS_ENV);
-        command.arg(switch).arg(bus)
+        let system = Arg::new(SYSTEM_ID).long(SYSTEM_ID).env(SYSTEM_ENV);
+        command.arg(switch).arg(bus).arg(system)
     }
 
     /// Opens the pipe of the tray owner through one eDMA work when the
@@ -76,10 +78,15 @@ impl Notifier {
         }
         let address = switches.get_one::<String>(BUS_ID);
         let address = address.cloned().unwrap_or_default();
+        let system_address = switches
+            .get_one::<String>(SYSTEM_ID)
+            .filter(|address| !address.is_empty())
+            .map_or_else(|| String::from(SYSTEM), Clone::clone);
         let queue = pipe::pipe2(QUEUE).await?;
         Ok(Some(Self {
             queue,
             address,
+            system_address,
             log,
         }))
     }
@@ -109,7 +116,13 @@ impl Notifier {
     async fn serve(&self, root: TypedTx<Result<()>, RawFd>) -> Result<()> {
         let mut stopped = pin!(self.queue.rx.next());
         if self.address.is_empty() {
-            return Self::follow(&root, &self.log, stopped).await;
+            return Self::follow(
+                &self.system_address,
+                &root,
+                &self.log,
+                stopped,
+            )
+            .await;
         }
         let mut bus = match Self::register(&self.address).await {
             Ok(bus) => bus,
@@ -153,6 +166,7 @@ impl Notifier {
     /// Each bus that stays unopened or ends hands one line to the log owner
     /// through `log`.
     async fn follow<F>(
+        system_address: &str,
         root: &TypedTx<Result<()>, RawFd>,
         log: &TypedTx<String, RawFd>,
         mut stopped: Pin<&mut F>,
@@ -162,7 +176,7 @@ impl Notifier {
     {
         let mut openers = Vec::new();
         loop {
-            let mut system = match Self::subscribe().await {
+            let mut system = match Self::subscribe(system_address).await {
                 Ok(system) => system,
                 Err(error) => {
                     let line =
@@ -242,8 +256,8 @@ impl Notifier {
 
     /// Connects to the system bus and asks it for the end of each job of
     /// systemd, whose signals systemd sends to a connection that subscribes.
-    async fn subscribe() -> Result<Bus> {
-        let mut bus = Bus::open(SYSTEM).await?;
+    async fn subscribe(address: &str) -> Result<Bus> {
+        let mut bus = Bus::open(address).await?;
         let mut rule = Message::call(BUS, BUS_PATH, BUS, ADD_MATCH, STRING);
         rule.string(JOBS);
         bus.call(&rule).await?;
