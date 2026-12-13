@@ -1,17 +1,22 @@
 //! The virtual private network of the account.
 //!
-//! NAT traversal uses STUN Binding on the VPN UDP socket to discover the
-//! server-reflexive endpoint ([RFC 8489 §14.2], [RFC 8445 §5.1.1.2]).
-//! Peers exchange candidates through the account relay and send overlapping
-//! UDP PUNCH rounds as described by [Ford, Srisuresh, and Kegel, §3.4].
+//! The VPN uses the IPv4 address and UDP port in the STUN Binding response's
+//! XOR-MAPPED-ADDRESS as its server-reflexive candidate. The Binding request
+//! uses the same socket as VPN traffic ([RFC 8489 §14.2], [RFC 8445 §5.1.1.2]).
+//! Peers exchange candidates through the account relay and send authenticated
+//! UDP PUNCH rounds from both VPN sockets. The rounds overlap so both NAT
+//! mappings can be open at once ([RFC 5128 §3.3.1],
+//! [Ford, Srisuresh, and Kegel, §3.4]).
 //! The controller applies ICE's incoming-check and peer-reflexive learning
-//! principles to its authenticated PUNCH exchange ([RFC 8445 §7.3],
-//! [RFC 8445 §7.3.1.3]).
+//! principles by recording the observed source of an authenticated direct
+//! datagram, even if its NAT mapping differs from the advertised candidate
+//! ([RFC 8445 §7.3], [RFC 8445 §7.3.1.3]).
 //!
 //! [RFC 8489 §14.2]: https://www.rfc-editor.org/rfc/rfc8489.html#section-14.2
 //! [RFC 8445 §5.1.1.2]: https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2
 //! [RFC 8445 §7.3]: https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3
 //! [RFC 8445 §7.3.1.3]: https://www.rfc-editor.org/rfc/rfc8445.html#section-7.3.1.3
+//! [RFC 5128 §3.3.1]: https://www.rfc-editor.org/rfc/rfc5128.html#section-3.3.1
 //! [Ford, Srisuresh, and Kegel, §3.4]: https://www.usenix.org/legacy/events/usenix05/tech/general/full_papers/ford/ford_html/#SECTION00034000000000000000
 
 mod consts;
