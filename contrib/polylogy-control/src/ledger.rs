@@ -26,7 +26,7 @@ pub use crate::consts::ledger::VM_GROUP_LABEL;
 use crate::{
     action::{Action, Outcome},
     attr,
-    config::{Config, machine_id_credential},
+    config::{Config, machine_id_sources},
     fault::{Result, bail},
     kmod, lock,
     pci::{self, Binding, Function},
@@ -1030,25 +1030,32 @@ pub async fn engines_busy(
 }
 
 /// The installed machine key. Services without a mounted system machine ID
-/// can receive it through their credential directory. Older installations
-/// may keep the machine ID in the D-Bus state directory.
+/// can receive it through their credential directory or a read-only bind
+/// mount. Older installations may keep it in the D-Bus state directory.
 pub async fn machine_id() -> Result<String> {
-    if let Some(id) = attr::text_opt("/etc/machine-id").await? {
+    let installed = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+    if let Some(id) = attr::text_opt(installed[0]).await? {
         return Ok(id);
     }
-    let installed = match attr::text("/var/lib/dbus/machine-id").await {
+    let missing = match attr::text(installed[1]).await {
         Err(error) if *error.kind() == ErrorKind::NotFound => error,
         result => return result,
     };
-    if let Some(path) = machine_id_credential().await?
-        && let Some(id) = attr::text_opt(&path).await?
-    {
-        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            bail!(InvalidData, "The service machine-id credential is invalid");
+    let mut observed = None;
+    for path in machine_id_sources(&installed).await? {
+        if let Some(id) = attr::text_opt(&path).await? {
+            if id.len() != 32
+                || !id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                bail!(InvalidData, "The service machine ID is invalid");
+            }
+            if observed.as_ref().is_some_and(|previous| previous != &id) {
+                bail!(InvalidData, "The service machine ID sources disagree");
+            }
+            observed = Some(id);
         }
-        return Ok(id);
     }
-    Err(installed)
+    observed.ok_or(missing)
 }
 
 /// Milliseconds since the Unix epoch.

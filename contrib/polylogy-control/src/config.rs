@@ -367,19 +367,45 @@ fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
     })
 }
 
-/// Returns the machine ID credential installed for this service, if any.
-pub(crate) async fn machine_id_credential() -> Result<Option<String>> {
-    let host = Config::default();
+/// Resolves a machine ID credential and bind-mounted host machine ID files.
+pub(crate) async fn machine_id_sources(
+    installed: &[&str],
+) -> Result<Vec<String>> {
+    let mut host = Config::default();
+    let table = attr::text(&host.proc_path("mountinfo")).await.ok();
+    if let Some(procfs) = table
+        .as_deref()
+        .and_then(|table| Mount::procfs(table, host.proc_root()))
+    {
+        host.procfs = procfs;
+    }
     let environment = match attr::read(&host.proc_path("environ")).await {
         Ok(environment) => environment,
-        Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    Ok(environment_value(&environment, "CREDENTIALS_DIRECTORY")
-        .filter(|directory| directory.starts_with('/'))
-        .map(|directory| {
-            format!("{}/machine-id", directory.trim_end_matches('/'))
-        }))
+    let mut paths = Vec::new();
+    if let Some(directory) =
+        environment_value(&environment, "CREDENTIALS_DIRECTORY")
+            .filter(|directory| directory.starts_with('/'))
+    {
+        paths.push(format!("{}/machine-id", directory.trim_end_matches('/')));
+    }
+    for mount in table
+        .iter()
+        .flat_map(|table| table.lines())
+        .filter_map(Mount::parse)
+    {
+        if installed.contains(&mount.root)
+            && mount.options.split(',').any(|option| option == "ro")
+        {
+            let path = mount.path();
+            if !installed.contains(&path.as_str()) && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// Resolves the state directory from the host process's startup environment.
