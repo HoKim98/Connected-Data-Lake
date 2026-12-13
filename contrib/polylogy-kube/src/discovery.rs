@@ -11,7 +11,10 @@ use alloc::{
 use serde_json::{Map, Value, json};
 
 pub use crate::consts::discovery::{AGGREGATED, AGGREGATED_BETA};
-use crate::registry::{self, Registry, Resource};
+use crate::{
+    io,
+    registry::{self, Registry, Resource},
+};
 
 /// Which aggregated form an `Accept` header asks for, if any.
 pub fn aggregated(accept: &str) -> Option<&'static str> {
@@ -30,8 +33,43 @@ pub fn aggregated(accept: &str) -> Option<&'static str> {
     None
 }
 
+/// The operating system and architecture of the gateway that serves the API.
+async fn host_platform() -> Option<String> {
+    let os = io::read("/proc/sys/kernel/ostype").await.ok()??;
+    let os = core::str::from_utf8(&os).ok()?.trim().to_ascii_lowercase();
+    if os.is_empty() {
+        return None;
+    }
+
+    // The host executable is ELF even when the handler itself is a guest.
+    // EI_DATA is byte 5 and e_machine is the 16-bit field at offset 18.
+    let elf = io::read_head("/proc/self/exe", 20).await.ok()??;
+    if elf.len() < 20 || !elf.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let machine = [elf[18], elf[19]];
+    let machine = match elf[5] {
+        1 => u16::from_le_bytes(machine),
+        2 => u16::from_be_bytes(machine),
+        _ => return None,
+    };
+    let arch = match (machine, elf[5]) {
+        (3, _) => "386",
+        (21, 1) => "ppc64le",
+        (21, 2) => "ppc64",
+        (22, _) => "s390x",
+        (40, _) => "arm",
+        (62, _) => "amd64",
+        (183, _) => "arm64",
+        (243, _) => "riscv64",
+        (258, _) => "loong64",
+        _ => return None,
+    };
+    Some(alloc::format!("{os}/{arch}"))
+}
+
 /// `/version`.
-pub fn version(text: &str) -> Value {
+pub async fn version(text: &str) -> Value {
     let mut parts = text.split('.');
     let major = parts.next().unwrap_or("1");
     let minor = parts.next().unwrap_or("0");
@@ -48,7 +86,7 @@ pub fn version(text: &str) -> Value {
         "buildDate": "",
         "goVersion": "",
         "compiler": "rustc",
-        "platform": "linux/amd64",
+        "platform": host_platform().await.unwrap_or_default(),
     })
 }
 

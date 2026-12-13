@@ -300,7 +300,7 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
             200,
             &json!({ "paths": ["/api", "/api/v1", "/apis", "/healthz", "/livez", "/openapi/v2", "/openapi/v3", "/readyz", "/version"] }),
         )),
-        ["version"] => Ok(Reply::json(200, &discovery::version(release))),
+        ["version"] => Ok(Reply::json(200, &discovery::version(release).await)),
         ["healthz" | "livez" | "readyz", ..] => Ok(Reply::text(200, "ok")),
         ["api"] => {
             let registry = Registry::builtin();
