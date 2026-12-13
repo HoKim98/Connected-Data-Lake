@@ -1,7 +1,7 @@
 //! Whole-file reads, appends and atomic replacement through the
 //! wasm-direct-core `fs` and `pipe` operations.
 
-use alloc::{format, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use wasm_direct_core::{
     builtins,
@@ -64,6 +64,42 @@ pub async fn read(text: &str) -> Result<Option<Vec<u8>>> {
     let result = read_from(&file, 0).await;
     file.close().await?;
     result.map(Some)
+}
+
+/// Resolves the visible procfs mount from the calling process's mount table.
+pub(crate) async fn procfs() -> Option<String> {
+    const BOOTSTRAP: &str = "/proc";
+    let table = read(&format!("{BOOTSTRAP}/self/mountinfo")).await.ok()??;
+    let mut directories =
+        table.split(|byte| *byte == b'\n').filter_map(|line| {
+            let line = core::str::from_utf8(line).ok()?;
+            let (mount, filesystem) = line.split_once(" - ")?;
+            if filesystem.split_ascii_whitespace().next()? != "proc" {
+                return None;
+            }
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            if fields.next()? != "/" {
+                return None;
+            }
+            fields.next().filter(|directory| directory.starts_with('/'))
+        });
+    // The bootstrap mount exposes the same PID namespace as the table.
+    let first = directories.next()?;
+    let directory = if first == BOOTSTRAP {
+        first
+    } else {
+        directories
+            .find(|directory| *directory == BOOTSTRAP)
+            .unwrap_or(first)
+    };
+    // Decode the backslash last so a literal escape stays literal.
+    Some(
+        directory
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\"),
+    )
 }
 
 /// Reads at most `len` bytes from the start of a file.

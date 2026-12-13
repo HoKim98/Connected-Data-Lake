@@ -163,7 +163,11 @@ impl Settings {
     }
 
     async fn environment() -> Vec<u8> {
-        crate::io::read("/proc/self/environ")
+        let Some(procfs) = crate::io::procfs().await else {
+            return Vec::new();
+        };
+        let path = format!("{}/self/environ", procfs.trim_end_matches('/'));
+        crate::io::read(&path)
             .await
             .ok()
             .flatten()

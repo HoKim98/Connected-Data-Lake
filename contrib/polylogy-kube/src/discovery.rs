@@ -35,7 +35,11 @@ pub fn aggregated(accept: &str) -> Option<&'static str> {
 
 /// The operating system and architecture of the gateway that serves the API.
 async fn host_platform() -> Option<String> {
-    let os = io::read("/proc/sys/kernel/ostype").await.ok()??;
+    let procfs = io::procfs().await?;
+    let procfs = procfs.trim_end_matches('/');
+    let os = io::read(&alloc::format!("{procfs}/sys/kernel/ostype"))
+        .await
+        .ok()??;
     let os = core::str::from_utf8(&os).ok()?.trim().to_ascii_lowercase();
     if os.is_empty() {
         return None;
@@ -43,7 +47,9 @@ async fn host_platform() -> Option<String> {
 
     // The host executable is ELF even when the handler itself is a guest.
     // EI_DATA is byte 5 and e_machine is the 16-bit field at offset 18.
-    let elf = io::read_head("/proc/self/exe", 20).await.ok()??;
+    let elf = io::read_head(&alloc::format!("{procfs}/self/exe"), 20)
+        .await
+        .ok()??;
     if elf.len() < 20 || !elf.starts_with(b"\x7fELF") {
         return None;
     }

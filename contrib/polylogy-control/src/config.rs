@@ -98,18 +98,7 @@ impl Config {
             let path = self.proc_path("mountinfo");
             let table = attr::text(&path).await?;
             if self.procfs.is_empty() {
-                // Prefer the procfs that supplied the table when multiple
-                // procfs mounts expose different PID namespaces.
-                let bootstrap = self.proc_root();
-                self.procfs = table
-                    .lines()
-                    .filter_map(Mount::parse)
-                    .find(|mount| {
-                        mount.filesystem == "proc"
-                            && mount.directory == bootstrap
-                    })
-                    .map(|mount| mount.path())
-                    .or_else(|| Mount::find(&table, "proc"))
+                self.procfs = Mount::procfs(&table, self.proc_root())
                     .ok_or_else(|| {
                         crate::fault::Fault::new(
                             ErrorKind::NotFound,
@@ -225,6 +214,18 @@ impl<'a> Mount<'a> {
         };
         Some(mount.path())
     }
+
+    fn procfs(table: &'a str, bootstrap: &str) -> Option<String> {
+        // The mount that supplied the table exposes its PID namespace.
+        table
+            .lines()
+            .filter_map(Self::parse)
+            .find(|mount| {
+                mount.filesystem == "proc" && mount.directory == bootstrap
+            })
+            .map(|mount| mount.path())
+            .or_else(|| Self::find(table, "proc"))
+    }
 }
 
 async fn device_mount(table: &str) -> Option<String> {
@@ -265,7 +266,13 @@ pub async fn service_configuration_path(
     application: &str,
     file: &str,
 ) -> Result<Option<String>> {
-    let environment = match attr::read("/proc/self/environ").await {
+    let mut host = Config::default();
+    if let Ok(table) = attr::text(&host.proc_path("mountinfo")).await {
+        if let Some(procfs) = Mount::procfs(&table, host.proc_root()) {
+            host.procfs = procfs;
+        }
+    }
+    let environment = match attr::read(&host.proc_path("environ")).await {
         Ok(environment) => environment,
         Err(error) if *error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
