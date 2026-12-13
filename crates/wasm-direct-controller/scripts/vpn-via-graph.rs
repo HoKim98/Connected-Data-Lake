@@ -213,18 +213,34 @@ fn update(
     unknown: usize,
     mut output: impl Write,
 ) -> Result<(), &'static str> {
-    let rows = graph.split_inclusive('\n');
-    let is_via_row = |row: &str| row.starts_with("최적화\tVPN 경유 쌍\t");
-    let mut matches = rows.clone().filter(|row| is_via_row(row));
-    let row = matches.next().ok_or("Missing VPN 경유 쌍 graph row")?;
-    if matches.next().is_some() {
-        return Err("Duplicate VPN 경유 쌍 graph row");
+    let mut rows = graph.split_inclusive('\n');
+    let header = rows.next().ok_or("Missing graph header")?;
+    if header.trim_end_matches(['\r', '\n'])
+        != "그래프\t항목\t처음\t지금\t목표\t단위"
+    {
+        return Err("Invalid graph header");
     }
-    let fields: Vec<_> =
-        row.trim_end_matches(['\r', '\n']).split('\t').collect();
-    let [group, item, baseline, current, goal, unit] = fields[..] else {
-        return Err("Invalid VPN graph row width");
-    };
+    let mut offset = header.len();
+    let mut via_row = None;
+    for row in rows {
+        let body = row.trim_end_matches(['\r', '\n']);
+        let fields: Vec<_> = body.split('\t').collect();
+        let [group, item, baseline, current, goal, unit] = fields[..] else {
+            return Err("Invalid graph row width");
+        };
+        if (group, item) == ("최적화", "VPN 경유 쌍") {
+            let start = offset + group.len() + item.len() + baseline.len() + 3;
+            if via_row
+                .replace((start, baseline, current, goal, unit))
+                .is_some()
+            {
+                return Err("Duplicate VPN 경유 쌍 graph row");
+            }
+        }
+        offset += row.len();
+    }
+    let (start, baseline, current, goal, unit) =
+        via_row.ok_or("Missing VPN 경유 쌍 graph row")?;
     let current_value = current
         .parse::<usize>()
         .map_err(|_| "Invalid VPN graph value")?;
@@ -241,19 +257,17 @@ fn update(
             "Incomplete relay evidence for verifying the total pair count",
         );
     }
-    let ending = &row[row.trim_end_matches(['\r', '\n']).len()..];
-    for line in rows {
-        if is_via_row(line) && via != current_value {
-            write!(
-                output,
-                "{group}\t{item}\t{baseline}\t{via}\t{goal}\t{unit}{ending}"
-            )
-        } else {
-            output.write_str(line)
-        }
-        .map_err(|_| "Cannot write graph candidate")?;
+    if via == current_value {
+        output.write_str(graph)
+    } else {
+        write!(
+            output,
+            "{}{via}{}",
+            &graph[..start],
+            &graph[start + current.len()..]
+        )
     }
-    Ok(())
+    .map_err(|_| "Cannot write graph candidate")
 }
 
 fn run(
