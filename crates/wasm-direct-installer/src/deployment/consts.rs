@@ -8,13 +8,6 @@ pub(super) const APPLICATION: &str = "DataPond";
 /// application user model ID.
 pub(super) const APPS: &str = r"shell:AppsFolder\";
 
-/// The processor architecture of the machine, chosen at build time, as the
-/// rows of the manifest of the releases name it.
-pub(super) const ARCH: &str = cfg_select! {
-    target_arch = "aarch64" => "aarch64",
-    target_arch = "x86_64" => "x86_64",
-};
-
 /// The bytes a response body of the download of a package holds at most:
 /// 128 MiB, past the 68,209,245 bytes of the x86_64 package of release 445.
 pub(super) const BODY: usize = 128 << 20;

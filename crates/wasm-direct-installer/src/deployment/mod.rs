@@ -46,15 +46,15 @@ use crate::{
 };
 
 use self::consts::{
-    APPLICATION, APPS, ARCH, BODY, CLOSED, COMPLETED, COMPLETION_IDS,
-    CONTROLLER, CREATE, DEFINITION, DELETE, DOWNLOADS, ENDING, EXPLORER,
-    EXTENSION, FILTER, FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS,
-    ICACLS, INSTALLATION, KEPT, KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED,
-    KEPT_TASK, KIND, LOCATION, MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED,
-    OK, OPTIONS, OPTIONS_ID, OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID,
-    RESULT_ID, RIGHTS, SCHEME, SCHTASKS, START, STEP_DEPLOY, STEP_DRIVERS,
-    STEP_HOME, STEP_KEEP, STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK,
-    TASKKILL, TASKS, TEMPORARY_REDIRECT, URI, URI_ID,
+    APPLICATION, APPS, BODY, CLOSED, COMPLETED, COMPLETION_IDS, CONTROLLER,
+    CREATE, DEFINITION, DELETE, DOWNLOADS, ENDING, EXPLORER, EXTENSION, FILTER,
+    FORMAT, FORMAT_KEPT, GET, GRANT, HOME, HOST, HTTPS, ICACLS, INSTALLATION,
+    KEPT, KEPT_DOWNLOAD, KEPT_PROGRAM, KEPT_REMOVED, KEPT_TASK, KIND, LOCATION,
+    MANAGER, MANAGER_ID, MANIFEST, MULTITHREADED, OK, OPTIONS, OPTIONS_ID,
+    OWNER, PLATFORM, PORT, PROGRAM, REMOVAL_ID, RESULT_ID, RIGHTS, SCHEME,
+    SCHTASKS, START, STEP_DEPLOY, STEP_DRIVERS, STEP_HOME, STEP_KEEP,
+    STEP_PAYLOAD, STEP_ROW, STEP_START, STEP_UNLINK, TASKKILL, TASKS,
+    TEMPORARY_REDIRECT, URI, URI_ID,
 };
 
 /// One row of the manifest of the releases at `get.mobilex.kr`: the kind,
@@ -295,7 +295,7 @@ impl Deployment {
         let name = format!("{}{EXTENSION}", package.full_name());
         let path = PathBuf::try_new(directory)?.join(&name);
         *step = STEP_ROW;
-        let row = Self::row(FORMAT).await?;
+        let row = Self::row(FORMAT, &package).await?;
         // 교시: "로컬엔 서명 없는 Winget 패키지를 강제로 설치해 로컬엔 반드시
         // 컨트롤러가 설치되어야 한다."
         *step = STEP_DEPLOY;
@@ -371,7 +371,7 @@ impl Deployment {
         let mut tries = DOWNLOADS;
         let read = loop {
             let read = async {
-                let row = Self::row(FORMAT).await?;
+                let row = Self::row(FORMAT, &package).await?;
                 Self::download(&row, &path).await?;
                 Result::Ok(row)
             };
@@ -379,7 +379,9 @@ impl Deployment {
                 Ok(row) => break Ok(row),
                 Err(error) if tries <= 1 => break Err(error),
                 Err(error) => {
-                    warn!("failed to read the package: {error}; it reads again");
+                    warn!(
+                        "failed to read the package: {error}; it reads again"
+                    );
                     tries -= 1;
                 }
             }
@@ -419,7 +421,7 @@ impl Deployment {
                 "a process past the controller holds the package"
             ))
         };
-        Self::renew().await?;
+        Self::renew(&package).await?;
         started?;
         self.clear(package.full_name()).await
     }
@@ -435,8 +437,8 @@ impl Deployment {
     /// aside to `KEPT_REMOVED`, the download takes its name, and Windows ends
     /// `KEPT_REMOVED` at its next start; an installer of another SHA-256
     /// answers `InvalidData` and leaves the kept one in place.
-    async fn renew() -> Result<()> {
-        let row = Self::row(FORMAT_KEPT).await?;
+    async fn renew(package: &Package) -> Result<()> {
+        let row = Self::row(FORMAT_KEPT, package).await?;
         let directory = Self::kept_directory()?;
         let download = directory.join(KEPT_DOWNLOAD);
         Self::download(&row, &download).await?;
@@ -697,17 +699,16 @@ impl Deployment {
         self.add(path).await
     }
 
-    /// Answers the row of the installer of the format `format` for the
-    /// architecture of the machine in the manifest of the releases at
-    /// `get.mobilex.kr`.
-    async fn row(format: &str) -> Result<Row> {
+    /// Finds the row matching the embedded Windows package's architecture.
+    async fn row(format: &str, package: &Package) -> Result<Row> {
+        let arch = package.release_architecture()?;
         let decoder = ResponseDecoder::new();
         let response = Self::fetch(HOST, MANIFEST, decoder).await?;
         let rows: Vec<Row> = response.body.parse_json_bytes().await?;
         let mut rows = rows.into_iter();
         let row = rows.find(|row| {
             let fields = (&*row.kind, &*row.platform, &*row.arch, &*row.format);
-            fields == (KIND, PLATFORM, ARCH, format)
+            fields == (KIND, PLATFORM, arch, format)
         });
         Ok(row.ok_or(ErrorKind::NotFound)?)
     }

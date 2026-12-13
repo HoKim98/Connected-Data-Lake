@@ -86,6 +86,18 @@ impl Package {
         &self.full_name
     }
 
+    /// Takes the release architecture from the Windows package identity.
+    #[cfg(windows)]
+    pub(crate) fn release_architecture(&self) -> Result<&'static str> {
+        // Windows package full names are
+        // Name_Version_Architecture_ResourceId_PublisherId.
+        match self.full_name.split('_').nth(2) {
+            Some("x64") => Ok("x86_64"),
+            Some("arm64") => Ok("aarch64"),
+            _ => bail!(Unsupported, "unsupported Windows package architecture"),
+        }
+    }
+
     /// Writes the payload to a new file `path` through one eDMA splice.
     pub async fn write(&self, path: &Path) -> Result<u64> {
         // Open
