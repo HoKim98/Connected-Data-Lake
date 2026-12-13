@@ -34,10 +34,10 @@ use crate::link::Link;
 use crate::os::linux::{mount, umount2};
 
 use self::consts::{
-    ACCESS, BACKGROUND, BACKING, BATCH_FORGET, BDI, BLOCK, BLOCK_SIZE, BUFFER,
-    CID, CREATE, DEVICE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID,
-    FATTR_MODE, FATTR_MTIME, FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH,
-    FORGET, FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
+    ACCESS, BACKGROUND, BACKING, BATCH_FORGET, BLOCK, BLOCK_SIZE, BUFFER, CID,
+    CREATE, DEVICE, DIRENT, DIRENT_ALIGN, EIO, ENOSYS, FATTR_GID, FATTR_MODE,
+    FATTR_MTIME, FATTR_SIZE, FATTR_UID, FAULTS, FLAGS, FLUSH, FORGET,
+    FORGET_ONE, FSTYPE, FSYNC, FSYNCDIR, GETATTR, GROUP, HAND, INIT,
     INIT_FLAGS, INIT_OUT, INPLACE, INTERRUPT, KIND_SHIFT, LINK, LOOKUP, MAJOR,
     MAX_PAGES, MAX_WRITE, MINOR, MKDIR, MKNOD, MNT_DETACH, MNT_FORCE,
     MODE_BITS, MOUNTINFO, NAME_LENGTH, OPEN, OPEN_OUT, OPENDIR, OPTIONS,
@@ -222,14 +222,18 @@ impl Fuse {
         let device = lines.lines().rev().find_map(|line| {
             let mut fields = line.split_whitespace().skip(2);
             let device = fields.next()?;
-            let at = fields.nth(1)?.strip_suffix(point)?;
+            let directory = Self::mount_directory(fields.nth(1)?);
+            let at = directory.strip_suffix(point)?;
             (at.is_empty() || at.ends_with('/')).then_some(device)
         });
         let Some(device) = device else {
             bail!(NotFound, "the drive at {point} without its mount line");
         };
+        let Some(sysfs) = Self::backing_mount(&lines) else {
+            bail!(NotFound, "no sysfs mount exposes the backing devices");
+        };
         for (name, value) in BACKING {
-            let path = PathBuf::try_from(format!("{BDI}{device}{name}"))?;
+            let path = PathBuf::try_from(format!("{sysfs}/{device}{name}"))?;
             let options = FileOptions::default().write_only();
             let file = builtins::fs::open_file(&path, options).await?;
             let (fd, count) = (file.as_raw_fd(), value.len().to_u64());
@@ -238,6 +242,53 @@ impl Fuse {
             written?;
         }
         Ok(())
+    }
+
+    /// Finds the backing device class in this mount namespace. A full
+    /// sysfs mount or a bind mount of the class can expose it.
+    #[cfg(target_os = "linux")]
+    fn backing_mount(table: &str) -> Option<String> {
+        let mounts = table.lines().filter_map(|line| {
+            let (mount, filesystem) = line.split_once(" - ")?;
+            if filesystem.split_ascii_whitespace().next()? != "sysfs" {
+                return None;
+            }
+            let mut fields = mount.split_ascii_whitespace().skip(3);
+            let root = fields.next()?;
+            let directory = Self::mount_directory(fields.next()?);
+            let options = fields.next()?;
+            let relative = match root {
+                "/" => "class/bdi",
+                "/class" => "bdi",
+                "/class/bdi" => "",
+                _ => return None,
+            };
+            let directory = directory.trim_end_matches('/');
+            let path = if relative.is_empty() {
+                directory.to_string()
+            } else {
+                format!("{directory}/{relative}")
+            };
+            let writable = options.split(',').any(|option| option == "rw");
+            Some((writable, path))
+        });
+        let mut first = None;
+        for (writable, path) in mounts {
+            if writable {
+                return Some(path);
+            }
+            first.get_or_insert(path);
+        }
+        first
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mount_directory(value: &str) -> String {
+        value
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\")
     }
 
     /// Aborts the session of the drive at `point` and detaches it, so the
@@ -872,16 +923,14 @@ impl Fuse {
         match head.opcode {
             #[cfg(target_os = "linux")]
             INIT => {
-                {
-                    let flags = Self::u32_at(body, at::INIT_FLAGS)? & INIT_FLAGS;
-                    let start = reply.len();
-                    Self::put32(
-                        reply,
-                        &[MAJOR, MINOR, READAHEAD, flags, BACKGROUND],
-                    );
-                    Self::put32(reply, &[MAX_WRITE, 1, MAX_PAGES]);
-                    reply.resize(start + INIT_OUT, 0);
-                }
+                let flags = Self::u32_at(body, at::INIT_FLAGS)? & INIT_FLAGS;
+                let start = reply.len();
+                Self::put32(
+                    reply,
+                    &[MAJOR, MINOR, READAHEAD, flags, BACKGROUND],
+                );
+                Self::put32(reply, &[MAX_WRITE, 1, MAX_PAGES]);
+                reply.resize(start + INIT_OUT, 0);
             }
             LOOKUP => {
                 let path = self.child(head.nodeid, Self::name(body)?)?;

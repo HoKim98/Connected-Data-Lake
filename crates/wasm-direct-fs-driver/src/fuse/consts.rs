@@ -29,10 +29,6 @@ pub(super) const BACKING: [(&str, &[u8]); 2] =
 /// The `BATCH_FORGET` request: the kernel forgets nodes, answered by nothing.
 pub(super) const BATCH_FORGET: u32 = 42;
 
-/// The directory of the backing devices of the kernel, each named by the
-/// device numbers of its file system (`/sys/class/bdi/<major>:<minor>`).
-pub(super) const BDI: &str = "/sys/class/bdi/";
-
 /// The bytes of a block in the `blocks` of an attribute (`st_blocks`).
 pub(super) const BLOCK: u64 = 512;
 
@@ -72,16 +68,22 @@ pub(super) const ENOSYS: i32 = cfg_select! {
 pub(super) const FAULTS: [(ErrorKind, i32); 14] = [
     (ErrorKind::AlreadyExists, 17),
     (ErrorKind::CrossesDevices, 18),
-    (ErrorKind::DirectoryNotEmpty, cfg_select! {
-        target_os = "macos" => 66,
-        _ => 39,
-    }),
+    (
+        ErrorKind::DirectoryNotEmpty,
+        cfg_select! {
+            target_os = "macos" => 66,
+            _ => 39,
+        },
+    ),
     (ErrorKind::FileTooLarge, 27),
     (ErrorKind::InvalidData, 22),
-    (ErrorKind::InvalidFilename, cfg_select! {
-        target_os = "macos" => 63,
-        _ => 36,
-    }),
+    (
+        ErrorKind::InvalidFilename,
+        cfg_select! {
+            target_os = "macos" => 63,
+            _ => 36,
+        },
+    ),
     (ErrorKind::InvalidInput, 22),
     (ErrorKind::IsADirectory, 21),
     (ErrorKind::NotADirectory, 20),
