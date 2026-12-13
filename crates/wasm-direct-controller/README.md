@@ -126,6 +126,18 @@ reestablishes direct paths before either node sends further ICMP. The
 controller exchanges current candidates again for an expired path, following
 the ICE restart principle in [RFC 8445 §9](https://www.rfc-editor.org/rfc/rfc8445.html#section-9).
 
+Run the NAT mapping cases separately with a fresh evidence directory each
+time. `CONTROLLER_NAT_MAPPING=destination` gives each controller a different
+public UDP port for STUN and peer traffic. It checks the NAT counters and
+requires both direct paths to stay down and both ICMP probes to receive zero
+replies. `CONTROLLER_NAT_MAPPING=explicit` keeps destination-dependent mapping
+on the first NAT and emulates PCP MAP reachability on the second. It checks
+that both paths are direct before ICMP and that the second controller learns
+the first controller's peer-specific port. Set
+`CONTROLLER_NAT_PROBE_SECONDS=45` for these cases.
+[RFC 4787 §4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1),
+[RFC 6887 §11](https://www.rfc-editor.org/rfc/rfc6887.html#section-11)
+
 ```sh
 cargo test -p wasm-direct-controller --features vpn --lib --no-run
 evidence=$(mktemp -d)

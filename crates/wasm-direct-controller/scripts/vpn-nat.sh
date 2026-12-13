@@ -9,9 +9,24 @@
 # Set CONTROLLER_NAT_PUNCH_BLOCK_SECONDS to drop the initial direct punches.
 # Set CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1 to check expiry and recovery.
 # Set CONTROLLER_NAT_LATE_MEMBER=1 to add one peer to an empty relay directory.
+# Set CONTROLLER_NAT_MAPPING=destination for two destination-dependent NATs,
+# or explicit for a destination-dependent NAT and an explicit UDP mapping.
+# Run these modes separately from the timing and membership cases above.
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
+mapping=${CONTROLLER_NAT_MAPPING:-independent}
+case "$mapping" in
+    independent|destination|explicit) ;;
+    *) printf 'Invalid CONTROLLER_NAT_MAPPING: %s\n' "$mapping" >&2; exit 2 ;;
+esac
+if [[ $mapping != independent && ( $idle_recovery != 0 ||
+    ${CONTROLLER_NAT_RELAY_DELAY:-0} != 0 ||
+    ${CONTROLLER_NAT_PUNCH_BLOCK_SECONDS:-0} != 0 ||
+    ${CONTROLLER_NAT_LATE_MEMBER:-0} != 0 || ${CONTROLLER_NAT_CHECK_REFRESH:-0} != 0 ) ]]; then
+    printf 'Run the mapping case separately from the timing and membership cases.\n' >&2
+    exit 2
+fi
 
 if [[ ${1:-} != --isolated ]]; then
     if (( $# != 8 )); then
@@ -44,6 +59,17 @@ if [[ ${1:-} != --isolated ]]; then
 fi
 shift
 test_bin=$1 evidence=$2 device_dir=$3 lan_a=$4 lan_b=$5 transit_a=$6 transit_b=$7 udp_a=$8 udp_b=$9
+endpoint_a="$transit_a.2:$udp_a"
+endpoint_b="$transit_b.2:$udp_b"
+if [[ $mapping != independent ]]; then
+    for port in "$udp_a" "$udp_b"; do
+        if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port >= 65535 )); then
+            printf 'Mapping cases require translated UDP ports between 1 and 65534.\n' >&2
+            exit 2
+        fi
+    done
+    endpoint_a="$transit_a.2:$((udp_a + 1))"
+fi
 cd "$evidence"
 mount -t tmpfs tmpfs /run
 mount --bind "$device_dir" /dev
@@ -53,7 +79,7 @@ ip link set lo up
 in_ns() { nsenter --net="/run/netns/$1" "${@:2}"; }
 
 attach_router() {
-    local side=$1 lan=$2 transit=$3 external_port=$4
+    local side=$1 lan=$2 transit=$3 external_port=$4 peer_transit=$5
     local node="node-$side" nat="nat-$side" uplink="uplink-$side"
     ip netns add "$node"
     ip netns add "$nat"
@@ -83,6 +109,11 @@ attach_router() {
         -j DNAT --to-destination "$lan.2:$http_port"
     in_ns "$nat" iptables -A FORWARD -i public -o lan -p tcp --dport "$http_port" \
         -m conntrack --ctstate NEW -j ACCEPT
+    # RFC 4787 §4.1: give STUN and peer-bound UDP different public ports.
+    if [[ $mapping == destination || ( $mapping == explicit && $side == a ) ]]; then
+        in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp -d "$peer_transit.2" \
+            -j SNAT --to-source "$transit.2:$((external_port + 1))"
+    fi
     in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p udp \
         -j SNAT --to-source "$transit.2:$external_port"
     in_ns "$nat" iptables -t nat -A POSTROUTING -o public -p tcp -j MASQUERADE
@@ -94,8 +125,8 @@ attach_router() {
 read -r http_port < /proc/sys/net/ipv4/ip_local_port_range
 http_port=${http_port%%[[:space:]]*}
 stun_port=$((http_port + 1))
-attach_router a "$lan_a" "$transit_a" "$udp_a"
-attach_router b "$lan_b" "$transit_b" "$udp_b"
+attach_router a "$lan_a" "$transit_a" "$udp_a" "$transit_b"
+attach_router b "$lan_b" "$transit_b" "$udp_b" "$transit_a"
 
 punch_block_seconds=${CONTROLLER_NAT_PUNCH_BLOCK_SECONDS:-0}
 [[ $punch_block_seconds =~ ^(0|[1-9][0-9]*)$ ]]
@@ -157,6 +188,15 @@ done
 a=$(jq -er .address a/before.json)
 b=$(jq -er .address b/before.json)
 [[ $a != "$b" ]]
+if [[ $mapping == explicit ]]; then
+    # Emulate the reachability of a PCP MAP (RFC 6887 §11). Read the
+    # controller's private UDP port from state before installing the mapping.
+    port_b=$(jq -er '.port | select(type == "number" and . > 0 and . <= 65535)' b/before.json)
+    in_ns nat-b iptables -t nat -A PREROUTING -i public -p udp -d "$transit_b.2" --dport "$udp_b" \
+        -j DNAT --to-destination "$lan_b.2:$port_b"
+    in_ns nat-b iptables -A FORWARD -i public -o lan -p udp -d "$lan_b.2" --dport "$port_b" \
+        -m conntrack --ctstate NEW -j ACCEPT
+fi
 direct() {
     jq -e --arg address "$2" --arg endpoint "$3" \
         'any(.peers[]; .address==$address and .connected and .path=="vpn_direct" and .endpoint==$endpoint and .via==null)' "$1"
@@ -225,14 +265,27 @@ if (( punch_block_seconds > 0 )); then
     done
     (( attempt < probe_seconds ))
 fi
+if [[ $mapping == explicit ]]; then
+    # The peer-reflexive port must be learned before the TUN sends ICMP.
+    for ((attempt = 0; attempt < probe_seconds; attempt++)); do
+        state a >a/pre-icmp.json
+        state b >b/pre-icmp.json
+        if direct a/pre-icmp.json "$b" "$endpoint_b" >/dev/null &&
+            direct b/pre-icmp.json "$a" "$endpoint_a" >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    (( attempt < probe_seconds ))
+fi
 # Trigger both owners together, then check that each chose the translated port.
 in_ns node-a ping -n -c 18 -i 0.5 -w "$probe_seconds" "$b" >a/warmup.log &
 warm_a=$!
 in_ns node-b ping -n -c 18 -i 0.5 -w "$probe_seconds" "$a" >b/warmup.log &
 warm_b=$!
-warm_ok=0
-wait "$warm_a" || warm_ok=1
-wait "$warm_b" || warm_ok=1
+warm_status_a=0 warm_status_b=0
+wait "$warm_a" || warm_status_a=$?
+wait "$warm_b" || warm_status_b=$?
 for side in a b; do
     in_ns "nat-$side" iptables -t nat -nvL >"$side/nat-counters"
     in_ns "nat-$side" iptables -nvL >"$side/filter-counters"
@@ -240,9 +293,23 @@ for side in a b; do
 done
 state a >a/direct.json
 state b >b/direct.json
-(( warm_ok == 0 ))
-direct a/direct.json "$b" "$transit_b.2:$udp_b"
-direct b/direct.json "$a" "$transit_a.2:$udp_a"
+if [[ $mapping == destination ]]; then
+    (( warm_status_a == 1 && warm_status_b == 1 ))
+    udp=$(getent protocols udp | awk '{print $2}')
+    for side in a b; do
+        if [[ $side == a ]]; then peer=$b; else peer=$a; fi
+        jq -e --arg peer "$peer" \
+            'any(.peers[]; .address == $peer and (.connected | not) and .path == "down")' "$side/direct.json"
+        grep -E '[1-9][0-9]* packets transmitted, 0 received' "$side/warmup.log"
+        awk '$3 == "SNAT" && $1 > 0 { seen++ } END { exit !(seen == 2) }' "$side/nat-counters"
+        awk -v udp="$udp" '$3 == "DROP" && $4 == udp && $1 > 0 { seen++ }
+            END { exit !(seen == 1) }' "$side/filter-counters"
+    done
+    exit 0
+fi
+(( warm_status_a == 0 && warm_status_b == 0 ))
+direct a/direct.json "$b" "$endpoint_b"
+direct b/direct.json "$a" "$endpoint_a"
 for side in a b; do
     if [[ $side == a ]]; then key=$id_a peer=$b; else key=$id_b peer=$a; fi
     curl --noproxy '*' -fsS --max-time 8 -H 'Content-Type: application/json' \
