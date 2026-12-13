@@ -14,6 +14,22 @@ unsafe extern "system" {
     fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
     #[cfg(any(feature = "update", all(test, feature = "filesystem")))]
     fn GetWindowsDirectoryW(path: *mut u16, capacity: u32) -> u32;
+    #[cfg(any(feature = "update", feature = "filesystem"))]
+    fn GetTempPathW(capacity: u32, path: *mut u16) -> u32;
+}
+
+// The Windows API resolves the temporary path from the process environment
+// and system directory when Clap supplies no override. The filesystem
+// builtins require an already resolved path.
+#[cfg(any(feature = "update", feature = "filesystem"))]
+pub(crate) fn temporary_directory()
+-> wasm_direct_core::result::Result<alloc::string::String> {
+    unsafe extern "system" fn query(path: *mut u16, capacity: u32) -> u32 {
+        // SAFETY: The caller supplies the buffer and capacity for GetTempPathW.
+        unsafe { GetTempPathW(capacity, path) }
+    }
+
+    directory(query)
 }
 
 #[cfg(any(

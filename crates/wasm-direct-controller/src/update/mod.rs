@@ -73,7 +73,7 @@ use self::consts::{
     CONTROLLERS, KILLED, NOTIFIED, PKILL, UNMATCHED,
 };
 use self::consts::{
-    ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY, DIRECTORY_ENV,
+    ARCH, CLOSED, CONTROLLER, DIGEST_PART, DIRECTORY_ENV,
     DIRECTORY_ID, DISABLE_ID, END, ENV, FETCHED,
     GET, HOST, ID, KIND, LOCATION, LOGS_ID, LONG, MANIFEST, NO_CONTENT, OK, PERIOD,
     PERIOD_ENV, PERIOD_ID, PLATFORM, PORT, QUEUE, READ_STEP, RELEASE, RETRY,
@@ -227,8 +227,7 @@ impl Update {
             .default_value(PERIOD);
         let directory = Arg::new(DIRECTORY_ID)
             .long(DIRECTORY_ID)
-            .env(DIRECTORY_ENV)
-            .default_value(DIRECTORY);
+            .env(DIRECTORY_ENV);
         let command =
             command.arg(switch).arg(disabled).arg(period).arg(directory);
         cfg_select! {
@@ -271,6 +270,18 @@ impl Update {
         };
         #[cfg(target_os = "macos")]
         let directory = directory.or(darwin_directory.as_deref());
+        #[cfg(windows)]
+        let windows_directory = if directory.is_none() {
+            Some(crate::os::windows::temporary_directory()?)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let directory = directory.or(windows_directory.as_deref());
+        // On Linux startup has already opened the configured logs directory
+        // and can use it for staging when the service supplies no TMPDIR.
+        #[cfg(target_os = "linux")]
+        let directory = directory.or(Some(&*args.logs));
         let directory = directory.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::try_from(directory)?;
         let period = switches.get_one::<u64>(PERIOD_ID).copied();
@@ -1739,13 +1750,8 @@ impl Update {
 
     // 교시: "결함은 늘 우리 코드 탓" The reads of the manifest, the installers
     // table and the bytes of a release had no bound, so one connection the
-    // releases front left without an answer held the update owner for good:
-    // DESKTOP-G1FCDN8 read no release on 640 from 06:51 to 07:45 KST, until
-    // the releases pod that held its read ended, and both data-pond-ubuntu
-    // ran the executable of 641 for 28 min without the deployment of its
-    // package (2026-12-11 07:50 KST), while one of six reads of the
-    // installers table answered nothing in 15 s. The read now
-    // runs in a task of its own to its end and answers `TimedOut` at
+    // releases front left without an answer held the update owner for good.
+    // The read runs in a task of its own to its end and answers `TimedOut` at
     // `FETCHED`, so the bound leaves its eDMA work in place of dropping it.
     /// The read of `fetch_at` bounded by `within`, `FETCHED` outside the
     /// cases.
@@ -2265,9 +2271,19 @@ mod cases {
 
     /// The paths of the controller of the cases.
     fn args() -> Args {
+        #[cfg(target_os = "linux")]
+        let logs = {
+            let matches = Command::new("controller")
+                .arg(super::Arg::new("home").env("HOME").required(true))
+                .get_matches_from(["controller"]);
+            let home = matches.get_one::<String>("home").unwrap();
+            PathBuf::try_from(home.as_str()).unwrap()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let logs = PathBuf::try_from("/logs").unwrap();
         Args {
             settings: PathBuf::try_from("/settings.json").unwrap(),
-            logs: PathBuf::try_from("/logs").unwrap(),
+            logs,
         }
     }
 

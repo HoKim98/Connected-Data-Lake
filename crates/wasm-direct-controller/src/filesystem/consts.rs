@@ -226,10 +226,8 @@ cfg_select! {
         pub(super) const SYSTEM: (Option<&str>, Option<&str>) =
             (Some("SystemRoot"), None);
 
-        /// The environment value that names the temporary directory, and its
-        /// default: none, as Windows names it in every process.
-        pub(super) const TEMPORARY_DIRECTORY: (&str, Option<&str>) =
-            ("TEMP", None);
+        /// The account environment can override the Windows temporary directory.
+        pub(super) const TEMPORARY_ENV: &str = "TEMP";
     }
     _ => {
         /// The archiver under an explicit system root: GNU tar on Linux,
@@ -249,15 +247,18 @@ cfg_select! {
             },
         );
 
-        /// An explicit temporary directory from the environment. On macOS
-        /// the fallback is the account's private directory from Darwin.
-        pub(super) const TEMPORARY_DIRECTORY: (&str, Option<&str>) =
-            ("TMPDIR", cfg_select! {
-                target_os = "macos" => None,
-                _ => Some("/tmp"),
-            });
+        /// The account environment can override the temporary directory.
+        pub(super) const TEMPORARY_ENV: &str = "TMPDIR";
     }
 }
+
+/// Service and account paths used for exports when TMPDIR is absent.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(super) const EXPORT_DIRECTORIES: [(&str, &str); 3] = [
+    ("filesystem-service-runtime", "RUNTIME_DIRECTORY"),
+    ("filesystem-account-runtime", "XDG_RUNTIME_DIR"),
+    ("filesystem-account-home", "HOME"),
+];
 
 /// The argument of the system directory, `--filesystem-system`.
 pub(super) const SYSTEM_ID: &str = "filesystem-system";

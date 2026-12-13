@@ -49,13 +49,6 @@ pub(super) const CONTROLLERS: &str = cfg_select! {
 /// controller: 64 KiB.
 pub(super) const DIGEST_PART: usize = 64 << 10;
 
-/// The Linux fallback when the environment names no temporary directory.
-/// Windows supplies it through TEMP and Darwin can look it up for the user.
-pub(super) const DIRECTORY: Option<&str> = cfg_select! {
-    target_os = "linux" => Some("/tmp"),
-    _ => None,
-};
-
 /// The environment value that names the temporary directory of the
 /// process: `TMPDIR` of POSIX on Linux and macOS, `TEMP` on Windows.
 pub(super) const DIRECTORY_ENV: &str = cfg_select! {

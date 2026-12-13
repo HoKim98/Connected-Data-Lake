@@ -28,7 +28,7 @@ use self::consts::{
     FILE_OLD, FOREIGN, HEX, ID, JSON, KIND, MAGIC, NAME, OCTAL, OPEN, PACK,
     PACKED, PACKED_RANDOM, PART, PART_BYTES, PERCENT, PREFIX, ROUTE,
     SEPARATOR, SIZE, SLASH, STATS, SYSTEM, SYSTEM_ID, TAR, TEMPORARY,
-    TEMPORARY_DIRECTORY, TEMPORARY_ID, USTAR, WORKING,
+    TEMPORARY_ENV, TEMPORARY_ID, USTAR, WORKING,
 };
 
 /// The places of the system the archiver work takes, each under a directory
@@ -116,11 +116,13 @@ impl Filesystem {
             .long(SYSTEM_ID)
             .env(system_env)
             .default_value(system);
-        let (temporary_env, temporary) = TEMPORARY_DIRECTORY;
         let temporary = Arg::new(TEMPORARY_ID)
             .long(TEMPORARY_ID)
-            .env(temporary_env)
-            .default_value(temporary);
+            .env(TEMPORARY_ENV);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let command = command.args(consts::EXPORT_DIRECTORIES.map(
+            |(id, env)| Arg::new(id).long(id).env(env).hide(true),
+        ));
         command.arg(switch).arg(system).arg(temporary)
     }
 
@@ -142,6 +144,29 @@ impl Filesystem {
             .flatten();
         #[cfg(target_os = "macos")]
         let temporary = temporary.or(darwin_directory.as_deref());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let temporary = temporary.or_else(|| {
+            let [(service, _), (runtime, _), (home, _)] =
+                consts::EXPORT_DIRECTORIES;
+            let service = switches
+                .get_one::<String>(service)
+                .and_then(|paths| paths.split(':').next());
+            [
+                service,
+                switches.get_one::<String>(runtime).map(String::as_str),
+                switches.get_one::<String>(home).map(String::as_str),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|path| path.starts_with('/'))
+        });
+        #[cfg(windows)]
+        let windows_directory = temporary
+            .is_none()
+            .then(crate::os::windows::temporary_directory)
+            .and_then(Result::ok);
+        #[cfg(windows)]
+        let temporary = temporary.or(windows_directory.as_deref());
         Some(Places {
             archiver: system.map(|system| under(system, ARCHIVER_PROGRAM)),
             temporary: under(temporary?, TEMPORARY),
@@ -934,6 +959,36 @@ mod cases {
         Filesystem,
         consts::{BUFFER, CHANGE, ID, OPEN, ROUTE},
     };
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn export_directory_prefers_an_override_then_the_service_and_account() {
+        use super::consts::{EXPORT_DIRECTORIES, TEMPORARY, TEMPORARY_ID};
+
+        let command = Filesystem::switch(Command::new("controller"))
+            .mut_arg(TEMPORARY_ID, |arg| arg.env(None::<&str>));
+        let command = EXPORT_DIRECTORIES.into_iter().fold(command, |command, (id, _)| {
+            command.mut_arg(id, |arg| arg.env(None::<&str>))
+        });
+        let settings = [
+            "--filesystem-temporary", "/override",
+            "--filesystem-service-runtime", "/service:/other",
+            "--filesystem-account-runtime", "/runtime",
+            "--filesystem-account-home", "/account:name",
+        ];
+        for (settings, expected) in [
+            (&settings[..], "/override"),
+            (&settings[2..], "/service"),
+            (&settings[4..], "/runtime"),
+            (&settings[6..], "/account:name"),
+        ] {
+            let switches = command.clone()
+                .try_get_matches_from(core::iter::once("controller").chain(settings.iter().copied()))
+                .unwrap();
+            let places = Filesystem::places(&switches).unwrap();
+            assert_eq!(places.temporary, format!("{expected}/{TEMPORARY}"));
+        }
+    }
 
     /// One entry of a listing as the dashboard reads it.
     #[derive(Debug, Deserialize, PartialEq)]
