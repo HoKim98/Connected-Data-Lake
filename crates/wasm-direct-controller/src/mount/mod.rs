@@ -3849,6 +3849,7 @@ mod cases {
                 print::println, serde::BytesDeserialize,
             };
             use wasm_direct_fs_driver::{fuse::Fuse, link::Link};
+            use wasm_direct_host::mounts::Mounts;
 
             use super::{
                 Handover, Order,
@@ -3869,12 +3870,15 @@ mod cases {
                 let builder = RuntimeBuilder::try_default().unwrap();
                 let runtime = builder.build_local().unwrap();
                 runtime.block_on(async {
+                    let procfs = Mounts::read().await.unwrap().procfs().unwrap();
                     let path = PathBuf::try_from(".mount-inherit").unwrap();
                     let file = File::create(&path, false).await.unwrap();
-                    let probe = format!("/proc/self/fd/{}", file.as_raw_fd());
+                    let fd = format!("self/fd/{}", file.as_raw_fd());
+                    let probe = procfs.join(&fd);
+                    let probe: &str = &probe;
                     let test = crate::os::system_program("test").await.unwrap();
                     let probe = async || {
-                        let arguments = ["-e", probe.as_str()];
+                        let arguments = ["-e", probe];
                         let id = builtins::process::spawn(
                             &test,
                             &arguments,
@@ -4200,7 +4204,8 @@ mod cases {
                 let builder = RuntimeBuilder::try_default().unwrap();
                 let runtime = builder.build_local().unwrap();
                 runtime.block_on(async {
-                    let cwd = PathBuf::try_from("/proc/self/cwd").unwrap();
+                    let procfs = Mounts::read().await.unwrap().procfs().unwrap();
+                    let cwd = procfs.join("self/cwd");
                     let cwd = builtins::fs::read_link(&cwd).await.unwrap();
                     let cwd: &str = &cwd;
                     let case = format!("{cwd}/.mount-walk");
@@ -4211,9 +4216,11 @@ mod cases {
                     let drives = [live(&target, &format!("{volume}/"))];
                     let inside = format!("{target}/b");
                     let back = format!("{volume}/../drive/./b/");
-                    let linked = format!("/proc/self/root{target}/b");
+                    let process_root = procfs.join("self/root");
+                    let process_root: &str = &process_root;
+                    let linked = format!("{process_root}{target}/b");
                     let absent = format!("{case}/absent/b");
-                    let looped = "/proc/self/root".repeat(21);
+                    let looped = process_root.repeat(21);
                     let walked = [
                         walk(&inside, &drives).await,
                         walk(&target, &drives).await,
