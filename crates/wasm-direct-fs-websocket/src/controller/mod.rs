@@ -67,6 +67,8 @@ pub struct Controller {
     depth: usize,
     fault: Option<Error>,
     held: Option<(NvmeCommandOpcode, String, File)>,
+    #[cfg(target_os = "linux")]
+    proc_fd: core::cell::OnceCell<PathBuf>,
     share: Option<Rc<Vec<u8>>>,
     span: (u64, u64),
     splice: Option<Option<(RawFd, i64, u64)>>,
@@ -318,7 +320,7 @@ impl Controller {
         }
         let path = reach(PathBuf::try_from(command.path())?).await?;
         match opcode {
-            Command::LIST => Self::list(&path, data, reach).await,
+            Command::LIST => self.list(&path, data, reach).await,
             Command::READ | Command::WRITE => {
                 let options = match opcode {
                     Command::READ => FileOptions::default().read_only(),
@@ -327,14 +329,14 @@ impl Controller {
                 let options = options.no_follow();
                 let open =
                     async |path: PathBuf| File::open(&path, options).await;
-                let file = Self::beneath(&path, open).await?;
+                let file = self.beneath(&path, open).await?;
                 self.through(command, file, data).await
             }
             _ => {
                 let run = async |path: PathBuf| {
-                    Self::run(command, &path, data, reach).await
+                    self.run(command, &path, data, reach).await
                 };
-                Self::beneath(&path, run).await
+                self.beneath(&path, run).await
             }
         }
     }
@@ -354,6 +356,7 @@ impl Controller {
     /// the owner of an entry that stands through the same os items, since
     /// wasm-direct-core holds no work that sets either.
     async fn run<R>(
+        &self,
         command: &Command<'_>,
         path: &PathBuf,
         data: &mut Vec<u8>,
@@ -393,14 +396,14 @@ impl Controller {
                 };
                 let target = reach(PathBuf::try_from(target)?).await?;
                 let link = async |target: PathBuf| Self::link(path, &target);
-                Self::beneath(&target, link).await
+                self.beneath(&target, link).await
             }
             Command::MODE => {
                 let asker = command.offset().high_half();
-                Self::set_mode(path, asker, command.length()).await
+                self.set_mode(path, asker, command.length()).await
             }
             Command::NODE => {
-                Self::node(path, command.length(), command.offset()).await
+                self.node(path, command.length(), command.offset()).await
             }
             Command::OWNER => {
                 Self::set_owner(path, command.offset(), command.length()).await
@@ -424,7 +427,7 @@ impl Controller {
                 let rename = async |target: PathBuf| {
                     builtins::fs::rename(path, &target).await
                 };
-                Self::beneath(&target, rename).await
+                self.beneath(&target, rename).await
             }
             Command::RESIZE => {
                 let options = FileOptions::default().write_only().no_follow();
@@ -440,7 +443,7 @@ impl Controller {
                 Ok(())
             }
             Command::STATFS => {
-                Self::space(path).await?.encode(data);
+                self.space(path).await?.encode(data);
                 Ok(())
             }
             Command::SYMLINK => {
@@ -522,6 +525,7 @@ impl Controller {
     /// Windows volume answers `System Volume Information` and `pagefile.sys`
     /// beside every other entry.
     async fn list<R>(
+        &self,
         path: &PathBuf,
         data: &mut Vec<u8>,
         reach: &R,
@@ -548,7 +552,7 @@ impl Controller {
             }
             Ok(())
         };
-        Self::beneath(&listed, list).await
+        self.beneath(&listed, list).await
     }
 
     /// The metadata, the owner and the name of `entry` of the listing of
@@ -619,7 +623,7 @@ impl Controller {
     /// an owner or rights call through its path lands on whatever entry a
     /// user swaps in, a hard link to a file of root among them, so a socket of
     /// macOS keeps the owner and the rights its bind gives it.
-    async fn node(path: &PathBuf, mode: u32, owner: u64) -> Result<()> {
+    async fn node(&self, path: &PathBuf, mode: u32, owner: u64) -> Result<()> {
         let kind = FileMetadata {
             mode,
             mtime: Duration::UNIX_EPOCH,
@@ -629,7 +633,7 @@ impl Controller {
             builtins::socket::bind_unix(path).await?.close().await?;
             return cfg_select! {
                 target_os = "macos" => Ok(()),
-                _ => Self::own_socket(path, owner, mode).await,
+                _ => self.own_socket(path, owner, mode).await,
             };
         }
         Self::fifo(path, mode)?;
@@ -673,7 +677,7 @@ cfg_select! {
         };
 
         impl Controller {
-            async fn space(path: &PathBuf) -> Result<Space> {
+            async fn space(&self, path: &PathBuf) -> Result<Space> {
                 let fd = Self::open_entry(path, consts::WALK_OPEN).await?;
                 let space = cfg_select! {
                     target_os = "linux" => crate::os::linux::space(fd.as_raw_fd()),
@@ -824,14 +828,18 @@ cfg_select! {
             /// so a symbolic link a user swaps in anywhere on the path
             /// answers an error; a failure answers the error of the kernel.
             async fn set_mode(
+                &self,
                 path: &PathBuf,
                 asker: u32,
                 mode: u32,
             ) -> Result<()> {
                 let entry = Self::open_entry(path, LINK_OPEN).await?;
                 let fd = entry.as_raw_fd();
-                let set = Self::admitted(fd, asker)
-                    .and_then(|()| Self::chmod_held(fd, mode));
+                let set = async {
+                    Self::admitted(fd, asker)?;
+                    self.chmod_held(fd, mode).await
+                }
+                .await;
                 entry.close().await?;
                 set
             }
@@ -1089,10 +1097,20 @@ cfg_select! {
         cfg_select! {
             target_os = "linux" => {
                 use wasm_direct_core::futures::future::join;
+                use wasm_direct_host::mounts::Mounts;
 
                 use self::consts::PROC_FD;
 
                 impl Controller {
+                    async fn proc_fd(&self) -> Result<&PathBuf> {
+                        if let Some(path) = self.proc_fd.get() {
+                            return Ok(path);
+                        }
+                        let directory =
+                            Mounts::read().await?.procfs()?.join(PROC_FD);
+                        Ok(self.proc_fd.get_or_init(|| directory))
+                    }
+
                     /// The descriptor of the parent directory of `path`, opened
                     /// link-free from the start of the path down, and the name
                     /// of its last component: a walk opens the start (the root
@@ -1189,20 +1207,20 @@ cfg_select! {
                     /// the descriptors of the directories the walk passed close
                     /// beside `work` in its own rounds, and the descriptor of
                     /// the parent once `work` ends.
-                    async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+                    async fn beneath<T, W>(
+                        &self,
+                        path: &PathBuf,
+                        work: W,
+                    ) -> Result<T>
                     where
                         W: AsyncFnOnce(PathBuf) -> Result<T>,
                     {
+                        let proc_fd = self.proc_fd().await?;
                         let (dir, name, walked) = Self::parent(path).await?;
                         let fd = dir.as_raw_fd();
                         let name: &str = &name;
-                        let held = alloc::format!("{PROC_FD}/{fd}/{name}");
-                        let worked = async {
-                            match PathBuf::try_from(held) {
-                                Ok(held) => work(held).await,
-                                Err(error) => Err(error),
-                            }
-                        };
+                        let held = proc_fd.join(&alloc::format!("{fd}/{name}"));
+                        let worked = work(held);
                         let (worked, closed) =
                             join(worked, Self::close_all(walked)).await;
                         dir.close().await?;
@@ -1216,13 +1234,15 @@ cfg_select! {
                     /// reaches the socket object and never its file: a
                     /// `O_PATH` open pins the inode.
                     async fn own_socket(
+                        &self,
                         path: &PathBuf,
                         owner: u64,
                         mode: u32,
                     ) -> Result<()> {
                         let entry = Self::open_entry(path, LINK_OPEN).await?;
-                        let owned =
-                            Self::own_pinned(entry.as_raw_fd(), owner, mode);
+                        let owned = self
+                            .own_pinned(entry.as_raw_fd(), owner, mode)
+                            .await;
                         entry.close().await?;
                         owned
                     }
@@ -1232,26 +1252,32 @@ cfg_select! {
                     /// `AT_EMPTY_PATH` and the rights of `mode` through its
                     /// `/proc` entry, once `made` finds a socket of one name
                     /// there; a failure answers the error of the kernel.
-                    fn own_pinned(
+                    async fn own_pinned(
+                        &self,
                         fd: RawFd,
                         owner: u64,
                         mode: u32,
                     ) -> Result<()> {
                         Self::made(fd, FileType::Socket)?;
                         Self::chown_held(fd, owner)?;
-                        Self::chmod_held(fd, mode)
+                        self.chmod_held(fd, mode).await
                     }
 
                     /// Gives the entry of the `O_PATH` descriptor `fd` the
                     /// rights of `mode` through its `/proc` entry, since
                     /// fchmod(2) of an `O_PATH` descriptor answers `EBADF`; a
                     /// failure answers the error of the kernel.
-                    fn chmod_held(fd: RawFd, mode: u32) -> Result<()> {
-                        let proc = alloc::format!("{PROC_FD}/{fd}\0");
-                        // SAFETY: the `/proc` entry of `fd` names the pinned
-                        // inode and the string holds its ending NUL.
+                    async fn chmod_held(
+                        &self,
+                        fd: RawFd,
+                        mode: u32,
+                    ) -> Result<()> {
+                        let proc =
+                            self.proc_fd().await?.join(&alloc::format!("{fd}"));
+                        // SAFETY: the procfs entry of `fd` names the pinned
+                        // inode and PathBuf supplies its ending NUL.
                         let moded = unsafe {
-                            fchmodat(HERE, proc.as_ptr().cast(), mode, 0)
+                            fchmodat(HERE, proc.as_ptr(), mode, 0)
                         };
                         if moded != 0 {
                             return Err(Error::last_os_error());
@@ -1267,7 +1293,11 @@ cfg_select! {
                     /// Gives the entry of the descriptor `fd` the rights of
                     /// `mode` through fchmod(2); a failure answers the error
                     /// of the kernel.
-                    fn chmod_held(fd: RawFd, mode: u32) -> Result<()> {
+                    async fn chmod_held(
+                        &self,
+                        fd: RawFd,
+                        mode: u32,
+                    ) -> Result<()> {
                         // SAFETY: `fd` is an open descriptor held past the
                         // call.
                         if unsafe { fchmod(fd, mode.low_half()) } != 0 {
@@ -1331,7 +1361,11 @@ cfg_select! {
                     /// after the drive looks the path up carries no command
                     /// beyond the drive; the descriptor closes once `work`
                     /// ends.
-                    async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+                    async fn beneath<T, W>(
+                        &self,
+                        path: &PathBuf,
+                        work: W,
+                    ) -> Result<T>
                     where
                         W: AsyncFnOnce(PathBuf) -> Result<T>,
                     {
@@ -1392,7 +1426,7 @@ cfg_select! {
         };
 
         impl Controller {
-            async fn space(path: &PathBuf) -> Result<Space> {
+            async fn space(&self, path: &PathBuf) -> Result<Space> {
                 let path = path.replace('\\', "/");
                 let path = alloc::format!("{}/", path.trim_end_matches('/'));
                 let path = PathBuf::try_from(path)?;
@@ -1416,7 +1450,7 @@ cfg_select! {
                     })
                 };
                 // The trailing slash includes the directory itself in the pin.
-                Self::beneath(&path, work).await
+                self.beneath(&path, work).await
             }
 
             /// Whether `path` itself names a directory through
@@ -1525,7 +1559,7 @@ cfg_select! {
             /// runs, and a directory that stands as a reparse point answers
             /// `NotADirectory` with zero work; the handles close once `work`
             /// ends.
-            async fn beneath<T, W>(path: &PathBuf, work: W) -> Result<T>
+            async fn beneath<T, W>(&self, path: &PathBuf, work: W) -> Result<T>
             where
                 W: AsyncFnOnce(PathBuf) -> Result<T>,
             {
@@ -1584,7 +1618,12 @@ cfg_select! {
             }
 
             /// Leaves the rights of a socket as Windows hands them down.
-            async fn own_socket(_: &PathBuf, _: u64, _: u32) -> Result<()> {
+            async fn own_socket(
+                &self,
+                _: &PathBuf,
+                _: u64,
+                _: u32,
+            ) -> Result<()> {
                 Ok(())
             }
 
@@ -1596,7 +1635,12 @@ cfg_select! {
             /// Leaves the rights of an entry as Windows hands them down, the
             /// record of each Windows entry naming no owner, so the drive
             /// answers every right for it.
-            async fn set_mode(_: &PathBuf, _: u32, _: u32) -> Result<()> {
+            async fn set_mode(
+                &self,
+                _: &PathBuf,
+                _: u32,
+                _: u32,
+            ) -> Result<()> {
                 Ok(())
             }
 

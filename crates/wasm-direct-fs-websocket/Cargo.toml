@@ -27,6 +27,9 @@ wasm-direct-core = { workspace = true, features = ["alloc", "builtins-fs", "buil
 libc = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["edma-blocking"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+wasm-direct-host = { workspace = true }
+
 [target.'cfg(windows)'.dependencies]
 wasm-direct-core = { workspace = true, features = ["edma-windows"] }
 

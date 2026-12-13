@@ -174,7 +174,7 @@ cfg_select! {
                 /// The directory of procfs whose entries name the descriptors
                 /// of the process, each the very file its descriptor holds,
                 /// so a path under one resolves from that file.
-                pub(super) const PROC_FD: &str = "/proc/self/fd";
+                pub(super) const PROC_FD: &str = "self/fd";
                 /// The fields statx(2) answers for the check of an entry: its
                 /// kind and its link count (`STATX_TYPE | STATX_NLINK`).
                 pub(super) const STAT_MASK: u32 = 0x5;
