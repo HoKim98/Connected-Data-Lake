@@ -808,11 +808,15 @@ impl Relay {
                 }
                 Message::Stop => return Ok(None),
                 // A task an owner left where it stood ends here with its
-                // loopback stream, in place of holding it open (627).
+                // loopback stream. Its reply channel may already be closed
+                // when the owner drains these messages before registering.
                 Message::Answer(_, _, answer) => {
-                    answer.send(Err(ErrorKind::BrokenPipe.into())).await?;
+                    let _ =
+                        answer.send(Err(ErrorKind::BrokenPipe.into())).await;
                 }
-                Message::Finish(_, answer) => answer.send(Ok(None)).await?,
+                Message::Finish(_, answer) => {
+                    let _ = answer.send(Ok(None)).await;
+                }
                 _ => {}
             }
         }
@@ -2432,6 +2436,50 @@ mod cases {
             assert_eq!(*broken.kind(), ErrorKind::BrokenPipe);
             assert!(answer.rx.next().await.unwrap().unwrap().is_none());
             answer.rx.close().await.unwrap();
+            answer.tx.close().await.unwrap();
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_closed_stream_reply_keeps_registration_retrying() {
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            let answer = pipe::pipe2(ANSWER).await.unwrap();
+            let account = User {
+                email: None,
+                issuer: String::new(),
+                key: None,
+                name: None,
+                sub: String::new(),
+                username: None,
+            };
+            queue
+                .tx
+                .send(Message::Answer(1, Vec::new(), answer.tx.detach()))
+                .await
+                .unwrap();
+            queue
+                .tx
+                .send(Message::Finish(1, answer.tx.detach()))
+                .await
+                .unwrap();
+            queue.tx.send(Message::Retry).await.unwrap();
+            answer.rx.close().await.unwrap();
+
+            let mut hand = false;
+            let next = Relay::wait(&queue.rx, Some(account.clone()), &mut hand)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(Relay::same(&next, &account));
+            assert!(!hand);
+
             answer.tx.close().await.unwrap();
             queue.rx.close().await.unwrap();
             queue.tx.close().await.unwrap();
