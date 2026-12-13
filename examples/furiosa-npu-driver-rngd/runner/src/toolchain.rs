@@ -77,9 +77,6 @@ fn rust_library(layout: &Layout) -> Outcome<PathBuf> {
             .toolchain()
             .join(format!("extract/usr/src/{name}/rust")),
         PathBuf::from(format!("/usr/src/{name}/rust")),
-        PathBuf::from(format!(
-            "/mnt/build/polytime-npu-work/kmod-probe/extract/usr/src/{name}/rust"
-        )),
     ];
     for candidate in &candidates {
         if candidate.is_dir() {
@@ -106,19 +103,12 @@ fn compiler(layout: &Layout) -> Outcome<PathBuf> {
 
 /// Unpacks one package into a directory, downloading it when it is absent.
 ///
-/// The work directory holds the first copy looked for and the probe
-/// directory the second, so a host downloads each package once.
+/// The selected work directory caches each downloaded package.
 fn unpack(layout: &Layout, package: &str, into: &Path) -> Outcome<()> {
     let debs = layout.toolchain().join("debs");
     make_directory(&debs)?;
     make_directory(into)?;
-    let mut archive = find_archive(&debs, package);
-    if archive.is_none() {
-        let probe =
-            PathBuf::from("/mnt/build/polytime-npu-work/kmod-probe/debs");
-        archive = find_archive(&probe, package);
-    }
-    let archive = match archive {
+    let archive = match find_archive(&debs, package) {
         Some(archive) => archive,
         None => {
             run(

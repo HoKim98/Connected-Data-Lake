@@ -167,18 +167,25 @@ impl Client {
                     !program.rsplit('/').next().unwrap_or("").ends_with(".exe"),
                     "Windows console tools cannot run directly in WSL"
                 );
-                let mut argv: Vec<String> = [
-                    "-i",
-                    "LANG=C.UTF-8",
-                    "/usr/bin/bwrap",
-                    "--die-with-parent",
-                    "--new-session",
-                    "--unshare-all",
-                    "--cap-drop",
-                    "ALL",
-                ]
-                .map(String::from)
-                .into();
+                let env = super::programs::system_program("env")
+                    .context("No env on the system executable search path")?;
+                let bwrap = super::programs::system_program("bwrap")
+                    .context("No bwrap on the system executable search path")?;
+                let mut argv = Vec::from([
+                    String::from("-i"),
+                    String::from("LANG=C.UTF-8"),
+                    bwrap,
+                ]);
+                argv.extend(
+                    [
+                        "--die-with-parent",
+                        "--new-session",
+                        "--unshare-all",
+                        "--cap-drop",
+                        "ALL",
+                    ]
+                    .map(String::from),
+                );
                 if *network {
                     argv.push("--share-net".into());
                 }
@@ -213,7 +220,7 @@ impl Client {
                 let result = self
                     .submit(
                         Command {
-                            program: "/usr/bin/env".into(),
+                            program: env,
                             arguments: argv,
                             directory: "/".into(),
                             input,

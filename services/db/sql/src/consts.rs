@@ -161,8 +161,6 @@ const _: () = const {
 /// Constants of [`crate::execution`].
 #[cfg(all(feature = "distributed", feature = "guest"))]
 pub(crate) mod execution {
-    pub const SETTINGS_PATH: &str =
-        "/etc/connected-data-lake/db-execution.json";
     pub const WORKER_PATH: &str = "/db/query-worker";
     pub const WORKER_REQUEST_BYTES: usize = 128 * 1024 * 1024;
     pub(crate) const CHUNK: usize = 65_536;

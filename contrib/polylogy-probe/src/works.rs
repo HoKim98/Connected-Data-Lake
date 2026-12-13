@@ -1,16 +1,21 @@
 //! The probe works. Each reads one optional JSON request from standard
-//! input, falls back to `/etc/polylogy/config.json` for what the request
-//! leaves out, and answers JSON on standard output.
+//! input, falls back to the service or account configuration for what the
+//! request leaves out, and answers JSON on standard output.
 
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use polylogy_graph::AcceleratorClass;
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::{builtins, error::bail, export, result::Result};
+use wasm_direct_core::{
+    builtins,
+    error::{ErrorKind, bail},
+    export,
+    result::Result,
+};
 
 use crate::{
-    consts::works::{CHUNK, CONFIG, STATE},
-    discover, fragment, kube, route, status as availability, sysfs, tool,
+    consts::works::CHUNK, discover, fragment, kube, route,
+    status as availability, sysfs, tool,
 };
 
 /// The request every work reads; each field is optional.
@@ -89,10 +94,7 @@ async fn request() -> Result<Request> {
     } else {
         ::serde_json::from_slice(&input)?
     };
-    let config: Config = match sysfs::read_bytes(CONFIG).await {
-        Ok(bytes) => ::serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => Config::default(),
-    };
+    let config = read_config().await;
     if request.state.is_none() {
         request.state = config.state;
     }
@@ -115,6 +117,86 @@ async fn request() -> Result<Request> {
     Ok(request)
 }
 
+async fn read_config() -> Config {
+    let Ok(environment) = sysfs::environment().await else {
+        return Config::default();
+    };
+    let value = |name| environment_value(&environment, name);
+    let absolute = |name| value(name).filter(|path| path.starts_with('/'));
+    if let Some(path) = absolute("POLYLOGY_CONFIG") {
+        return load_config(path).await.unwrap_or_default();
+    }
+    let directories = |name| {
+        value(name)
+            .into_iter()
+            .flat_map(|value| value.split(':'))
+            .filter(|path| path.starts_with('/'))
+    };
+    let service = directories("CONFIGURATION_DIRECTORY")
+        .map(|dir| format!("{}/config.json", dir.trim_end_matches('/')));
+    let account = absolute("XDG_CONFIG_HOME").map(String::from).or_else(|| {
+        absolute("HOME")
+            .map(|dir| format!("{}/.config", dir.trim_end_matches('/')))
+    });
+    let xdg = account
+        .as_deref()
+        .into_iter()
+        .chain(directories("XDG_CONFIG_DIRS"))
+        .map(|dir| {
+            format!("{}/polylogy/config.json", dir.trim_end_matches('/'))
+        });
+    for path in service.chain(xdg) {
+        if let Some(config) = load_config(&path).await {
+            return config;
+        }
+    }
+    Config::default()
+}
+
+async fn load_config(path: &str) -> Option<Config> {
+    match sysfs::read_bytes(path).await {
+        Ok(bytes) => Some(::serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(error) if *error.kind() == ErrorKind::NotFound => None,
+        Err(_) => Some(Config::default()),
+    }
+}
+
+fn environment_value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
+    environment.split(|byte| *byte == 0).find_map(|entry| {
+        let (key, value) = core::str::from_utf8(entry).ok()?.split_once('=')?;
+        (key == name).then_some(value)
+    })
+}
+
+async fn state(configured: Option<String>) -> Result<String> {
+    if let Some(path) = configured.filter(|path| !path.is_empty()) {
+        return Ok(path);
+    }
+    let environment = sysfs::environment().await?;
+    let value = |name| environment_value(&environment, name);
+    let absolute = |name| value(name).filter(|path| path.starts_with('/'));
+    let directory =
+        |name| value(name)?.split(':').find(|path| path.starts_with('/'));
+    if let Some(path) = absolute("POLYLOGY_STATE_DIR")
+        .or_else(|| directory("STATE_DIRECTORY"))
+        .or_else(|| directory("RUNTIME_DIRECTORY"))
+    {
+        Ok(String::from(path))
+    } else if let Some(path) = absolute("XDG_STATE_HOME") {
+        Ok(format!("{}/polylogy", path.trim_end_matches('/')))
+    } else if let Some(path) = absolute("HOME") {
+        Ok(format!(
+            "{}/.local/state/polylogy",
+            path.trim_end_matches('/')
+        ))
+    } else {
+        bail!(
+            NotFound,
+            "Polylogy state directory is missing from configuration and environment"
+        )
+    }
+}
+
 #[derive(Serialize)]
 struct DiscoverAnswer {
     graph: polylogy_graph::Graph,
@@ -132,10 +214,14 @@ pub async fn discover() -> Result<()> {
         return write_stdout(&fragment::build(&observation)).await;
     }
     let names = |part: &str| parts.iter().any(|name| name == part);
-    let state = request.state.clone().unwrap_or_else(|| String::from(STATE));
+    let state = state(request.state).await?;
+    let dirs = match request.tool_dirs {
+        Some(dirs) => dirs,
+        None => tool::default_dirs().await,
+    };
     let reach = discover::Reach {
         tools: tool::Tools {
-            dirs: request.tool_dirs.clone().unwrap_or_else(tool::default_dirs),
+            dirs,
             scratch: sysfs::join(&state, "proc"),
             poll_ms: 20,
         },
@@ -173,7 +259,7 @@ struct StatusAnswer {
 #[export(namespace = "polylogy-probe", name = "status")]
 pub async fn status() -> Result<()> {
     let request = request().await?;
-    let state = request.state.unwrap_or_else(|| String::from(STATE));
+    let state = state(request.state).await?;
     let mut classes = availability::classes(&state).await;
     for class in request.classes {
         if !classes.iter().any(|known| known.name == class.name) {

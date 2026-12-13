@@ -13,7 +13,8 @@ use core::{
 use polylogy_control::{
     Config, Launch, Runtime,
     cgroup::{self, Group},
-    launch, process,
+    config::service_configuration_path,
+    launch, ledger, process,
 };
 use polylogy_graph::{Body, Graph, Path as GraphPath, View};
 use serde::{Deserialize, Serialize};
@@ -26,9 +27,7 @@ use wasm_direct_core::{
 };
 use wasm_direct_tls::{Credentials, Halt, Request as TlsRequest};
 
-pub use crate::consts::execution::{
-    SETTINGS_PATH, WORKER_PATH, WORKER_REQUEST_BYTES,
-};
+pub use crate::consts::execution::{WORKER_PATH, WORKER_REQUEST_BYTES};
 use crate::{
     Catalog, ResultSet, SqlError, SqlResult, Value,
     consts::execution::{CHUNK, GRAPH_EDGES, GRAPH_VERTICES},
@@ -61,6 +60,8 @@ fn numa_program() -> String {
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub graph_path: String,
+    /// An optional registered origin to verify against the local machine ID.
+    #[serde(default)]
     pub local_machine: String,
     pub allowed_machines: Vec<String>,
     pub workers: Vec<Worker>,
@@ -194,11 +195,22 @@ fn allowance(value: u64, maximum: usize, name: &str) -> SqlResult<usize> {
 }
 
 impl Settings {
+    /// Reads distributed execution settings from the service or account.
     pub async fn load() -> SqlResult<Option<Self>> {
-        let path = PathBuf::try_from(SETTINGS_PATH).map_err(io_error)?;
-        match builtins::fs::statx(&path).await {
+        let path = service_configuration_path(
+            "CDL_DB_EXECUTION_CONFIG",
+            "connected-data-lake",
+            "db-execution.json",
+        )
+        .await
+        .map_err(io_error)?;
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let settings = PathBuf::try_from(path.as_str()).map_err(io_error)?;
+        match builtins::fs::statx(&settings).await {
             Ok(_) => {
-                let bytes = read_file(SETTINGS_PATH, 1024 * 1024).await?;
+                let bytes = read_file(&path, 1024 * 1024).await?;
                 serde_json::from_slice(&bytes).map(Some).map_err(|e| {
                     configuration(format!("Execution settings: {e}"))
                 })
@@ -458,6 +470,7 @@ fn remote_address(address: &str) -> SqlResult<SocketAddrV4> {
 fn placements<'a>(
     graph: &Graph,
     settings: &'a Settings,
+    local_machine: &str,
     payload_bytes: usize,
     local_only: Option<&str>,
 ) -> SqlResult<Vec<Placement<'a>>> {
@@ -471,14 +484,18 @@ fn placements<'a>(
             "Execution deadline requires 1 through 3600000 milliseconds",
         ));
     }
-    if !settings.allowed_machines.contains(&settings.local_machine) {
+    if !settings
+        .allowed_machines
+        .iter()
+        .any(|id| id == local_machine)
+    {
         return Err(SqlError::new(
             "42501",
             "Execution origin requires an allowed machine",
         ));
     }
     let view = View::new(graph);
-    let origin = view.vertex(&settings.local_machine).ok_or_else(|| {
+    let origin = view.vertex(local_machine).ok_or_else(|| {
         configuration("Execution origin requires a Polylogy machine")
     })?;
     if !matches!(origin.body, Body::Machine(_)) {
@@ -591,7 +608,7 @@ fn placements<'a>(
         }
         match &worker.transport {
             Transport::Local { module } => {
-                if worker.machine != settings.local_machine {
+                if worker.machine != local_machine {
                     return Err(configuration(
                         "Local transport requires the execution origin machine",
                     ));
@@ -609,7 +626,7 @@ fn placements<'a>(
                 client_cert_path,
                 client_key_path,
             } => {
-                if worker.machine == settings.local_machine {
+                if worker.machine == local_machine {
                     return Err(configuration(
                         "Origin-machine workers use local transport",
                     ));
@@ -649,8 +666,7 @@ fn placements<'a>(
         }) {
             continue;
         }
-        let Some(route) = view.path(&settings.local_machine, &worker.machine)
-        else {
+        let Some(route) = view.path(local_machine, &worker.machine) else {
             continue;
         };
         let Some(memory_route) = view.path(&worker.numa, &worker.memory) else {
@@ -731,14 +747,14 @@ pub async fn run(
 ) -> SqlResult<ResultSet> {
     let bytes = encode_request(catalog, query, params, settings)?;
     let graph = topology(settings).await?;
-    let candidates = placements(&graph, settings, bytes.len(), None)?;
+    let origin = local_identity(&graph, settings).await?;
+    let candidates = placements(&graph, settings, origin, bytes.len(), None)?;
     let selected = &candidates[0];
     match &selected.worker.transport {
         Transport::Local { module } => {
-            local(&graph, selected, module, &bytes, settings).await
+            local(selected, module, &bytes, settings).await
         }
         Transport::Remote { .. } => {
-            local_identity(&graph, settings).await?;
             remote(selected.worker, &bytes, settings).await
         }
     }
@@ -761,13 +777,14 @@ pub async fn accept(
         settings,
     )?;
     let graph = topology(settings).await?;
+    let origin = local_identity(&graph, settings).await?;
     let candidates =
-        placements(&graph, settings, bytes.len(), Some(worker_id))?;
+        placements(&graph, settings, origin, bytes.len(), Some(worker_id))?;
     let selected = &candidates[0];
     let Transport::Local { module } = &selected.worker.transport else {
         return Err(configuration("Worker intake requires local transport"));
     };
-    local(&graph, selected, module, &bytes, settings).await
+    local(selected, module, &bytes, settings).await
 }
 
 pub async fn write_worker_response(response: &WorkerResponse) -> SqlResult<()> {
@@ -800,11 +817,8 @@ pub async fn write_worker_response(response: &WorkerResponse) -> SqlResult<()> {
     Ok(())
 }
 
-async fn worker_lock(
-    settings: &Settings,
-    worker: &Worker,
-) -> SqlResult<OwnedFd> {
-    let directory = settings.control.state_path("db-worker-locks");
+async fn worker_lock(control: &Config, worker: &Worker) -> SqlResult<OwnedFd> {
+    let directory = control.state_path("db-worker-locks");
     mkdir(&directory, true).await?;
     let path = PathBuf::try_from(format!("{directory}/{}.lock", worker.id))
         .map_err(io_error)?;
@@ -838,7 +852,31 @@ async fn worker_lock(
     }
 }
 
-async fn local_identity(graph: &Graph, settings: &Settings) -> SqlResult<()> {
+async fn local_identity<'a>(
+    graph: &'a Graph,
+    settings: &Settings,
+) -> SqlResult<&'a str> {
+    let observed = ledger::machine_id().await.map_err(io_error)?;
+    if settings.local_machine.is_empty() {
+        let mut matches = graph.vertices.iter().filter(|vertex| {
+            vertex.realm.is_owned()
+                && settings.allowed_machines.contains(&vertex.id)
+                && matches!(&vertex.body, Body::Machine(machine) if machine.machine_id == observed)
+        });
+        let origin = matches.next().ok_or_else(|| {
+            SqlError::new(
+                "42501",
+                "Local machine has no allowed Polylogy registration",
+            )
+        })?;
+        if matches.next().is_some() {
+            return Err(configuration(
+                "Local machine has multiple allowed Polylogy registrations",
+            ));
+        }
+        return Ok(&origin.id);
+    }
+
     let view = View::new(graph);
     let vertex = view.vertex(&settings.local_machine).ok_or_else(|| {
         configuration("Local worker requires its machine vertex")
@@ -846,15 +884,13 @@ async fn local_identity(graph: &Graph, settings: &Settings) -> SqlResult<()> {
     let Body::Machine(machine) = &vertex.body else {
         return Err(configuration("Local worker requires a machine identity"));
     };
-    let bytes = read_file("/etc/machine-id", 256).await?;
-    let observed = core::str::from_utf8(&bytes).map_err(io_error)?.trim();
     if observed != machine.machine_id {
         return Err(SqlError::new(
             "42501",
             "Local machine identity differs from its registered Polylogy machine",
         ));
     }
-    Ok(())
+    Ok(&vertex.id)
 }
 
 async fn clean_directory(
@@ -887,15 +923,16 @@ async fn clean_directory(
 }
 
 async fn local(
-    graph: &Graph,
     placement: &Placement<'_>,
     module: &str,
     bytes: &[u8],
     settings: &Settings,
 ) -> SqlResult<ResultSet> {
-    local_identity(graph, settings).await?;
-    let lock = worker_lock(settings, placement.worker).await?;
-    let answer = local_locked(placement, module, bytes, settings).await;
+    let mut control = settings.control.clone();
+    control.resolve_host_defaults().await.map_err(io_error)?;
+    let lock = worker_lock(&control, placement.worker).await?;
+    let answer =
+        local_locked(placement, module, bytes, settings, control).await;
     let closed = builtins::pipe::close(lock.into_raw_fd())
         .await
         .map_err(io_error);
@@ -909,16 +946,17 @@ async fn local_locked(
     module: &str,
     bytes: &[u8],
     settings: &Settings,
+    mut control: Config,
 ) -> SqlResult<ResultSet> {
     let response_limit = allowance(
         settings.response_bytes,
         WORKER_REQUEST_BYTES,
         "Response allowance",
     )?;
-    let runtime = process::resolve(&settings.control, &settings.runtime)
+    let runtime = process::resolve(&control, &settings.runtime)
         .await
         .map_err(io_error)?;
-    let numa = process::resolve(&settings.control, &settings.numactl)
+    let numa = process::resolve(&control, &settings.numactl)
         .await
         .map_err(io_error)?;
     let tag = process::random()
@@ -928,7 +966,7 @@ async fn local_locked(
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     let name = format!("db-{tag}");
-    let parent = settings.control.state_path("db-workers");
+    let parent = control.state_path("db-workers");
     mkdir(&parent, true).await?;
     let directory = format!("{parent}/{name}");
     mkdir(&directory, false).await?;
@@ -942,7 +980,6 @@ async fn local_locked(
         }
         return Err(error);
     }
-    let mut control = settings.control.clone();
     control.state = directory.clone();
     let mut group = Group::named(&control, &name);
     group.cpus = Some(placement.cpus.clone());

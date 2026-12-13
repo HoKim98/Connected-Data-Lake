@@ -31,6 +31,7 @@ use polylogy_graph::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    consts::net::NET,
     kube::{Reading, url_host},
     net::{self, Network},
     tool::{Exit, Job, Tools},
@@ -483,11 +484,16 @@ fn lay(
 /// of the cable the egress interface (the active member of an
 /// active-backup bond) runs on, when the graph holds that cable; the egress
 /// interface otherwise; the machine for a target without a route.
-async fn egress(known: &Graph, machine: &str, device: Option<&str>) -> String {
+async fn egress(
+    known: &Graph,
+    machine: &str,
+    device: Option<&str>,
+    net_dir: &str,
+) -> String {
     let Some(device) = device else {
         return id::machine(machine);
     };
-    let dir = crate::sysfs::join("/sys/class/net", device);
+    let dir = crate::sysfs::join(net_dir, device);
     let active =
         crate::sysfs::text(&crate::sysfs::join(&dir, "bonding/active_slave"))
             .await
@@ -720,9 +726,13 @@ pub async fn trace(
     let mut graph = Graph::default();
     let mut devices: Vec<String> = Vec::new();
     let mut starts: BTreeMap<Option<String>, String> = BTreeMap::new();
+    let procfs = crate::sysfs::proc_root().await;
+    let net_dir =
+        crate::sysfs::join(&crate::sysfs::sys_root(&procfs).await, NET);
     for trace in &traces {
         if !starts.contains_key(&trace.device) {
-            let start = egress(known, machine, trace.device.as_deref()).await;
+            let start =
+                egress(known, machine, trace.device.as_deref(), &net_dir).await;
             starts.insert(trace.device.clone(), start);
         }
         if let Some(device) = &trace.device

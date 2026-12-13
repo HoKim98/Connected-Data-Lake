@@ -13,6 +13,9 @@ use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     export,
+    fd::AsRawFd,
+    fs::{File, FileOptions},
+    path::PathBuf,
     primitive::U64Primitive,
     result::Result,
 };
@@ -118,6 +121,68 @@ fn storage_error(error: wasm_direct_core::error::Error) -> SqlError {
     } else {
         SqlError::new("58030", format!("Database storage: {error}"))
     }
+}
+
+/// Uses the service's configured SQL data directory and preserves the
+/// existing table layout for services without an override.
+async fn data_directory() -> Result<String> {
+    let environment = PathBuf::try_new("/proc/self/environ")?;
+    let file = match File::open(
+        &environment,
+        FileOptions::default().read_only(),
+    )
+    .await
+    {
+        Ok(file) => file,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(String::from(ROOT));
+        }
+        Err(error) => return Err(error),
+    };
+    let read: Result<_> = async {
+        let mut bytes = Vec::new();
+        loop {
+            let Ok(offset) = i64::try_from(bytes.len()) else {
+                bail!(InvalidData, "The process environment is too large");
+            };
+            if builtins::pipe::pread(
+                file.as_raw_fd(),
+                offset,
+                &mut bytes,
+                CHUNK,
+                false,
+            )
+            .await?
+                == 0
+            {
+                break;
+            }
+        }
+        Ok(bytes)
+    }
+    .await;
+    let closed = file.close().await;
+    let bytes = read?;
+    closed?;
+
+    let Some(value) = bytes
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"CDL_SQL_DATA_ROOT="))
+    else {
+        return Ok(String::from(ROOT));
+    };
+    let Ok(path) = core::str::from_utf8(value) else {
+        bail!(InvalidData, "CDL_SQL_DATA_ROOT requires UTF-8");
+    };
+    if !path.starts_with('/') {
+        bail!(InvalidInput, "CDL_SQL_DATA_ROOT requires an absolute path");
+    }
+    Ok(String::from(path))
 }
 
 async fn context(owner: &str) -> SqlResult<Context> {
@@ -677,7 +742,8 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             return respond(handle, 400, &answer).await;
         }
     };
-    let answer = execute(Filesystem::new(ROOT), &owner, request).await;
+    let root = data_directory().await?;
+    let answer = execute(Filesystem::new(&root), &owner, request).await;
     let status = match answer.error.as_ref().map(|error| error.code.as_str()) {
         None => 200,
         Some("40001") => 409,

@@ -20,11 +20,12 @@ use wasm_direct_core::{
     },
 };
 
+#[cfg(not(target_os = "linux"))]
+use self::consts::SINK;
 use self::consts::{
     AHEAD, BLOCKS, CAPACITY_AT, CNS, DATA_SIZE_AT, FORMAT_AT, GUID_AT,
     IDENTIFY, INTERNAL, INVALID_FIELD, INVALID_OPCODE, LENGTH, NAMESPACE, PART,
-    RANGE, RUNS, SHIFT, SINK, SIZE_AT, STREAM, SUCCESS, USED_AT, WORKS,
-    WRITEBACK,
+    RANGE, RUNS, SHIFT, SIZE_AT, STREAM, SUCCESS, USED_AT, WORKS, WRITEBACK,
 };
 
 // 교시: "마운트 드라이버는 NVMe-over-WebSocket, FS-over-WebSocket 만 허용하고,
@@ -74,11 +75,17 @@ impl Namespace {
         if blocks == 0 {
             bail!(InvalidInput, "a namespace of {bytes} bytes");
         }
+        let sink_path = Self::sink_path().await?;
         let options = FileOptions::default().read_write();
         let device = builtins::fs::open_file(path, options).await?;
         let options = FileOptions::default().write_only();
-        let sink = PathBuf::try_from(SINK)?;
-        let sink = builtins::fs::open_file(&sink, options).await?;
+        let sink = match builtins::fs::open_file(&sink_path, options).await {
+            Ok(sink) => sink,
+            Err(error) => {
+                let _ = device.close().await;
+                return Err(error);
+            }
+        };
         Ok(Self {
             device,
             sink,
@@ -89,6 +96,21 @@ impl Namespace {
             writeback: None,
             written: 0,
         })
+    }
+
+    /// Resolves the read-ahead sink in the calling process's namespace.
+    async fn sink_path() -> Result<PathBuf> {
+        cfg_select! {
+            target_os = "linux" => {
+                use wasm_direct_host::mounts::Mounts;
+
+                let Some(devices) = Mounts::read().await?.devfs().await? else {
+                    bail!(NotFound, "the process has no device filesystem");
+                };
+                Ok(devices.join("null"))
+            }
+            _ => PathBuf::try_from(SINK),
+        }
     }
 
     /// Answers the command `entry` with its in-capsule data `data` and

@@ -278,13 +278,41 @@ extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             .take(deadline)
             .unwrap_or_else(|| fail(c"upgrade timeout"));
         if header[..=index].ends_with(b"\r\n\r\n") {
-            if !(header.starts_with(b"HTTP/1.1 101\r\n")
-                || header.starts_with(b"HTTP/1.1 101 "))
-                || !header[..index]
-                    .windows(28)
-                    .any(|value| value == b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
-            {
-                fail(c"controller did not upgrade");
+            let mut lines = header[..=index].split(|byte| *byte == b'\n');
+            let status_line = lines.next().unwrap_or_default().trim_ascii_end();
+            let mut status_fields = status_line.splitn(3, |byte| *byte == b' ');
+            let version = status_fields.next();
+            let status = status_fields.next().filter(|status| {
+                status.len() == 3 && status.iter().all(u8::is_ascii_digit)
+            });
+            let Some(status) = status
+                .filter(|_| matches!(version, Some(b"HTTP/1.1" | b"HTTP/1.0")))
+            else {
+                fail(c"invalid upgrade response status line");
+            };
+            if status != b"101" {
+                unsafe {
+                    dprintf(
+                        2,
+                        c"desktop probe: upgrade rejected (HTTP %.3s)\n".as_ptr(),
+                        status.as_ptr().cast::<c_char>(),
+                    );
+                    _exit(1);
+                }
+            }
+            if version != Some(b"HTTP/1.1") {
+                fail(c"invalid upgrade response HTTP version");
+            }
+            let accepted = lines.any(|line| {
+                let mut fields = line.splitn(2, |byte| *byte == b':');
+                fields.next().is_some_and(|name| {
+                    name.eq_ignore_ascii_case(b"Sec-WebSocket-Accept")
+                }) && fields.next().is_some_and(|value| {
+                    value.trim_ascii() == b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+                })
+            });
+            if !accepted {
+                fail(c"invalid upgrade response accept header");
             }
             break;
         }

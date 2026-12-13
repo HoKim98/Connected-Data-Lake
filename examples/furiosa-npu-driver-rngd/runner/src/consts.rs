@@ -17,7 +17,7 @@ pub(crate) mod experiment {
     /// The class description on the node that a run's lease writes to
     /// polylogy's state when polylogy keeps no class of that name (its state
     /// starts empty on every node boot).
-    pub(crate) const CLASS_FILE: &str = "/data/npu-runner/rngd-class.json";
+    pub(crate) const CLASS_FILE: &str = "rngd-class.json";
 
     /// The rustup toolchain of the current PolyASM lane, which builds the
     /// wasm-direct-fs works image a gateway run stages its root with.
@@ -48,11 +48,6 @@ pub(crate) mod experiment {
     /// ends.
     pub(crate) const LOCAL_LOG_ROOT: &str = "/run";
 
-    /// The node's hardware lock: a directory whose `owner` file names its
-    /// holder. A run over the cards `--available` names holds the lock of
-    /// that card set, this path with `.` and the card numbers joined by `-`.
-    pub(crate) const LOCK: &str = "/mnt/build/npu-hw.lock";
-
     /// The two-sided 95% quantile of the standard normal distribution, the
     /// leading term of the t quantile expansion.
     pub(crate) const NORMAL_95: f64 = 1.959_963_984_540_054;
@@ -65,7 +60,7 @@ pub(crate) mod experiment {
 
     /// The polylogy runtime (`wasm-direct-npu`) and control image
     /// (`polylogy_control.poly`) on the node.
-    pub(crate) const POLYLOGY: &str = "/data/npu-runner/polylogy-r2";
+    pub(crate) const POLYLOGY: &str = "polylogy";
 
     /// The port every arm's server listens on inside the VM.
     pub(crate) const PORT: u16 = 8000;

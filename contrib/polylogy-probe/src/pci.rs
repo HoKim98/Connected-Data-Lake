@@ -18,7 +18,6 @@ use core::{future::Future, pin::Pin};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{futures::join, result::Result};
 
-pub use crate::consts::pci::{CLASSES, DEVICES, IOMMU_GROUPS};
 use crate::{
     config::Capabilities,
     consts::pci::IORESOURCE_MEM,
@@ -358,12 +357,18 @@ fn walk<'a>(
 
 /// Reads the IOMMU groups and their members.
 pub async fn iommu_groups() -> BTreeMap<u32, IommuGroup> {
+    let procfs = sysfs::proc_root().await;
+    iommu_groups_in(&sysfs::sys_root(&procfs).await).await
+}
+
+async fn iommu_groups_in(sys: &str) -> BTreeMap<u32, IommuGroup> {
+    let directory = sysfs::join(sys, "kernel/iommu_groups");
     let mut groups = BTreeMap::new();
-    for name in sysfs::names(IOMMU_GROUPS).await {
+    for name in sysfs::names(&directory).await {
         let Ok(number) = name.parse::<u32>() else {
             continue;
         };
-        let dir = sysfs::join(IOMMU_GROUPS, &name);
+        let dir = sysfs::join(&directory, &name);
         let (kind, devices) =
             (sysfs::join(&dir, "type"), sysfs::join(&dir, "devices"));
         let (kind, members) = join!(sysfs::text(&kind), sysfs::names(&devices));
@@ -374,16 +379,24 @@ pub async fn iommu_groups() -> BTreeMap<u32, IommuGroup> {
 
 /// Reads the whole PCI hierarchy of this machine.
 pub async fn discover() -> Result<Pci> {
+    let procfs = sysfs::proc_root().await;
+    discover_in(&sysfs::sys_root(&procfs).await).await
+}
+
+pub(crate) async fn discover_in(sys: &str) -> Result<Pci> {
+    let devices = sysfs::join(sys, "devices");
     let mut pci = Pci::default();
-    let classes: BTreeSet<String> =
-        sysfs::names(CLASSES).await.into_iter().collect();
-    for entry in sysfs::list(DEVICES).await? {
+    let classes: BTreeSet<String> = sysfs::names(&sysfs::join(sys, "class"))
+        .await
+        .into_iter()
+        .collect();
+    for entry in sysfs::list(&devices).await? {
         let Some((domain, bus)) = parse_root(&entry.name) else {
             continue;
         };
         let mut functions = Vec::new();
         walk(
-            sysfs::join(DEVICES, &entry.name),
+            sysfs::join(&devices, &entry.name),
             &entry.name,
             None,
             &classes,
@@ -398,7 +411,7 @@ pub async fn discover() -> Result<Pci> {
         });
         pci.functions.extend(functions);
     }
-    pci.iommu_groups = iommu_groups().await;
+    pci.iommu_groups = iommu_groups_in(sys).await;
     let mut member_of = BTreeMap::new();
     for (number, group) in &pci.iommu_groups {
         for member in &group.members {

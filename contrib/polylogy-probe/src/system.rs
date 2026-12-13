@@ -16,7 +16,7 @@ use crate::{
 /// The identity of one machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
-    /// `/etc/machine-id`.
+    /// The machine ID exposed by the installation or service.
     pub machine_id: String,
     pub hostname: String,
     /// SMBIOS system uuid; a VM carries its lease id here.
@@ -75,23 +75,25 @@ fn size(text: Option<String>) -> Option<u64> {
     }
 }
 
-async fn identity() -> Identity {
-    let dmi = |name: &str| sysfs::join(DMI, name);
+async fn identity(procfs: &str, sys: &str) -> Identity {
+    let directory = sysfs::join(sys, DMI);
+    let dmi = |name: &str| sysfs::join(&directory, name);
     Identity {
-        machine_id: sysfs::text("/etc/machine-id").await.unwrap_or_default(),
-        hostname: sysfs::proc_text("/proc/sys/kernel/hostname")
+        machine_id: sysfs::machine_id(procfs).await.unwrap_or_default(),
+        hostname: sysfs::proc_text(&sysfs::join(procfs, "sys/kernel/hostname"))
             .await
             .unwrap_or_default(),
         product_uuid: sysfs::text(&dmi("product_uuid")).await,
         sys_vendor: sysfs::text(&dmi("sys_vendor")).await,
         product_name: sysfs::text(&dmi("product_name")).await,
         board_name: sysfs::text(&dmi("board_name")).await,
-        kernel: sysfs::proc_text("/proc/sys/kernel/osrelease").await,
+        kernel: sysfs::proc_text(&sysfs::join(procfs, "sys/kernel/osrelease"))
+            .await,
     }
 }
 
-async fn node(index: u32) -> Node {
-    let dir = sysfs::join(NODES, &alloc::format!("node{index}"));
+async fn node(index: u32, nodes: &str, cpus_dir: &str) -> Node {
+    let dir = sysfs::join(nodes, &alloc::format!("node{index}"));
     let cpus = sysfs::ranges(
         &sysfs::text(&sysfs::join(&dir, "cpulist"))
             .await
@@ -99,8 +101,9 @@ async fn node(index: u32) -> Node {
     );
     let package = match cpus.first() {
         Some(cpu) => {
-            let path =
-                alloc::format!("{CPUS}/cpu{cpu}/topology/physical_package_id");
+            let path = alloc::format!(
+                "{cpus_dir}/cpu{cpu}/topology/physical_package_id"
+            );
             sysfs::number(&path).await
         }
         None => None,
@@ -134,10 +137,11 @@ async fn node(index: u32) -> Node {
     }
 }
 
-async fn cxl() -> Vec<CxlDevice> {
+async fn cxl(sys: &str) -> Vec<CxlDevice> {
+    let directory = sysfs::join(sys, CXL_DEVICES);
     let mut out = Vec::new();
-    for name in sysfs::names(CXL_DEVICES).await {
-        let dir = sysfs::join(CXL_DEVICES, &name);
+    for name in sysfs::names(&directory).await {
+        let dir = sysfs::join(&directory, &name);
         let uevent = sysfs::pairs(
             &sysfs::text(&sysfs::join(&dir, "uevent"))
                 .await
@@ -162,24 +166,32 @@ async fn cxl() -> Vec<CxlDevice> {
 
 /// Reads the machine part of this machine.
 pub async fn discover() -> System {
+    let procfs = sysfs::proc_root().await;
+    discover_in(&procfs, &sysfs::sys_root(&procfs).await).await
+}
+
+pub(crate) async fn discover_in(procfs: &str, sys: &str) -> System {
+    let nodes_dir = sysfs::join(sys, NODES);
+    let cpus_dir = sysfs::join(sys, CPUS);
+    let tiers_dir = sysfs::join(sys, MEMORY_TIERS);
     let mut nodes = Vec::new();
-    for name in sysfs::names(NODES).await {
+    for name in sysfs::names(&nodes_dir).await {
         if let Some(index) =
             name.strip_prefix("node").and_then(|it| it.parse().ok())
         {
-            nodes.push(node(index).await);
+            nodes.push(node(index, &nodes_dir, &cpus_dir).await);
         }
     }
     nodes.sort_by_key(|node| node.index);
     let mut memory_tiers = BTreeMap::new();
-    for name in sysfs::names(MEMORY_TIERS).await {
+    for name in sysfs::names(&tiers_dir).await {
         let Some(tier) = name
             .strip_prefix("memory_tier")
             .and_then(|it| it.parse().ok())
         else {
             continue;
         };
-        let path = sysfs::join(&sysfs::join(MEMORY_TIERS, &name), "nodelist");
+        let path = sysfs::join(&sysfs::join(&tiers_dir, &name), "nodelist");
         let members =
             sysfs::ranges(&sysfs::text(&path).await.unwrap_or_default());
         for node in &mut nodes {
@@ -189,29 +201,32 @@ pub async fn discover() -> System {
         }
         memory_tiers.insert(tier, members);
     }
-    let cpu_model = sysfs::proc_text("/proc/cpuinfo").await.and_then(|text| {
-        text.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            (key.trim() == "model name").then(|| value.trim().to_string())
-        })
-    });
+    let cpu_model = sysfs::proc_text(&sysfs::join(procfs, "cpuinfo"))
+        .await
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == "model name").then(|| value.trim().to_string())
+            })
+        });
     System {
-        identity: identity().await,
+        identity: identity(procfs, sys).await,
         cpu_model,
         online_cpus: sysfs::ranges(
-            &sysfs::text(&sysfs::join(CPUS, "online"))
+            &sysfs::text(&sysfs::join(&cpus_dir, "online"))
                 .await
                 .unwrap_or_default(),
         ),
         nodes,
         memory_tiers,
-        cxl: cxl().await,
+        cxl: cxl(sys).await,
     }
 }
 
 /// Returns the identity alone.
 pub async fn machine() -> Identity {
-    identity().await
+    let procfs = sysfs::proc_root().await;
+    identity(&procfs, &sysfs::sys_root(&procfs).await).await
 }
 
 /// Renders a CPU list in the kernel's `cpulist` form, `0-3,8,10-11`.

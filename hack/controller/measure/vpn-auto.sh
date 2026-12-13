@@ -266,7 +266,7 @@ DATA
 }
 
 render() {
-    awk -F '\t' -v view="$1" '
+    awk -F '\t' -v view="$1" -v stamp="$2" '
     function xml(s) {
         gsub(/&/, "\\&amp;", s); gsub(/</, "\\&lt;", s); gsub(/>/, "\\&gt;", s)
         return s
@@ -291,6 +291,7 @@ render() {
             title=sprintf("VPN 홀펀칭 방향 표 (%d/%d 측정, 응답 %d쌍)", measured, n*(n-1), length(replies))
         printf "<text x=\"10\" y=\"18\" font-size=\"14\" font-weight=\"bold\">%s</text>\n", title
         print "<text x=\"10\" y=\"38\">행은 출발지, 열은 목적지</text>"
+        printf "<text x=\"10\" y=\"54\" fill=\"#5f6368\">측정 %s</text>\n", xml(stamp)
         for (i=1;i<=n;i++) {
             label=xml(name[i] (duplicate[name[i]]>1 ? " (" substr(id[i],1,8) ")" : ""))
             printf "<text x=\"268\" y=\"%d\" text-anchor=\"end\">%s</text>\n", 234+(i-1)*40,label
@@ -439,7 +440,7 @@ DATA
         return
     fi
     stage=svg-render
-    render direct >"$work/svg" && render via >"$work/via-svg" || return 1
+    render direct "$(now)" >"$work/svg" && render via "$(now)" >"$work/via-svg" || return 1
     stage=matrix-publish
     publish "$matrix" "$work/matrix" "$matrix" || return 1
     stage=svg-publish

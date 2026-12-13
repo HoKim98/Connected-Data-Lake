@@ -99,6 +99,178 @@ pub async fn proc_text(path: &str) -> Option<String> {
     read_text(path).await.ok()
 }
 
+/// Finds a complete procfs tree in the process's mount table.
+pub(crate) async fn proc_root() -> String {
+    const BOOTSTRAP: &str = "/proc";
+    mount_root(BOOTSTRAP, "proc", BOOTSTRAP).await
+}
+
+/// Finds sysfs using the current mount namespace.
+pub(crate) async fn sys_root(procfs: &str) -> String {
+    mount_root(procfs, "sysfs", "/sys").await
+}
+
+/// Finds devtmpfs or the device tmpfs published in a container.
+pub(crate) async fn dev_root(procfs: &str) -> Option<String> {
+    let table = proc_text(&join(procfs, "self/mountinfo"))
+        .await
+        .unwrap_or_default();
+    let mounts: Vec<_> = table.lines().filter_map(Mount::parse).collect();
+    for pts in mounts
+        .iter()
+        .filter(|mount| mount.kind == "devpts" && mount.root == "/")
+    {
+        if let Some(device) = mounts.iter().find(|mount| {
+            mount.id == pts.parent
+                && mount.root == "/"
+                && matches!(mount.kind, "devtmpfs" | "tmpfs")
+        }) {
+            let path = mount_path(device.directory);
+            if has_null_device(&path).await {
+                return Some(path);
+            }
+        }
+    }
+    for kind in ["devtmpfs", "tmpfs"] {
+        for mount in mounts
+            .iter()
+            .filter(|mount| mount.root == "/" && mount.kind == kind)
+        {
+            let path = mount_path(mount.directory);
+            if has_null_device(&path).await {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+async fn has_null_device(directory: &str) -> bool {
+    let Ok(path) = PathBuf::try_from(join(directory, "null")) else {
+        return false;
+    };
+    builtins::fs::statx(&path)
+        .await
+        .is_ok_and(|meta| meta.mode & 0o170000 == 0o020000)
+}
+
+pub(crate) async fn environment() -> Result<Vec<u8>> {
+    read_bytes(&join(&proc_root().await, "self/environ")).await
+}
+
+/// Reads the installed machine ID or the host ID supplied to the service.
+pub(crate) async fn machine_id(procfs: &str) -> Option<String> {
+    const INSTALLED: [&str; 2] =
+        ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+    for path in INSTALLED {
+        if let Some(id) = text(path).await.filter(|id| valid_machine_id(id)) {
+            return Some(id);
+        }
+    }
+
+    let mut observed = None;
+    if let Ok(environment) = read_bytes(&join(procfs, "self/environ")).await
+        && let Some(directory) =
+            environment.split(|&byte| byte == 0).find_map(|entry| {
+                let value = entry.strip_prefix(b"CREDENTIALS_DIRECTORY=")?;
+                core::str::from_utf8(value)
+                    .ok()
+                    .filter(|path| path.starts_with('/'))
+            })
+        && let Some(id) = text(&join(directory, "machine-id"))
+            .await
+            .filter(|id| valid_machine_id(id))
+    {
+        observed = Some(id);
+    }
+
+    let table = proc_text(&join(procfs, "self/mountinfo"))
+        .await
+        .unwrap_or_default();
+    for mount in table.lines().filter_map(Mount::parse).filter(|mount| {
+        INSTALLED.contains(&mount.root)
+            && mount.options.split(',').any(|option| option == "ro")
+    }) {
+        let path = mount_path(mount.directory);
+        if let Some(id) = text(&path).await.filter(|id| valid_machine_id(id)) {
+            if observed.as_ref().is_some_and(|previous| previous != &id) {
+                return None;
+            }
+            observed = Some(id);
+        }
+    }
+    observed
+}
+
+fn valid_machine_id(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && u128::from_str_radix(id, 16)
+            .is_ok_and(|id| !matches!(id, u128::MIN | u128::MAX))
+}
+
+async fn mount_root(procfs: &str, kind: &str, preferred: &str) -> String {
+    let table = proc_text(&join(procfs, "self/mountinfo"))
+        .await
+        .unwrap_or_default();
+    mounted_root(table.lines().filter_map(Mount::parse), kind, preferred)
+}
+
+struct Mount<'a> {
+    id: &'a str,
+    parent: &'a str,
+    root: &'a str,
+    directory: &'a str,
+    options: &'a str,
+    kind: &'a str,
+}
+
+impl<'a> Mount<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let (mount, filesystem) = line.split_once(" - ")?;
+        let mut fields = mount.split_ascii_whitespace();
+        let id = fields.next()?;
+        let parent = fields.next()?;
+        fields.next()?; // Device major:minor.
+        let root = fields.next()?;
+        let directory = fields.next().filter(|path| path.starts_with('/'))?;
+        let options = fields.next()?;
+        let kind = filesystem.split_ascii_whitespace().next()?;
+        Some(Self {
+            id,
+            parent,
+            root,
+            directory,
+            options,
+            kind,
+        })
+    }
+}
+
+fn mounted_root<'a>(
+    mounts: impl Iterator<Item = Mount<'a>>,
+    kind: &str,
+    preferred: &str,
+) -> String {
+    let mut roots = mounts
+        .filter(|mount| mount.root == "/" && mount.kind == kind)
+        .map(|mount| mount.directory);
+    if let Some(first) = roots.next() {
+        if first == preferred || roots.any(|root| root == preferred) {
+            return String::from(preferred);
+        }
+        return mount_path(first);
+    }
+    String::from(preferred)
+}
+
+fn mount_path(path: &str) -> String {
+    path.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
 /// Reads a text attribute with its trailing newline removed, answering
 /// `None` when the kernel holds it back.
 pub async fn text(path: &str) -> Option<String> {

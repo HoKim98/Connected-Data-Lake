@@ -381,9 +381,9 @@ cfg_select! {
         };
 
         use self::consts::{
-            ATTRIBUTES, AVAILABLE, BLOCKS, BROWSE, BSIZE, DEVICE, FLAGS, FROM,
-            IDENTITY, LOCAL, LOW, MOUNTED, NEW, NONBLOCK, NONBLOCKING, NOWAIT,
-            ON, PAGE, REGISTERED, REPLY, REUSE, UNMOUNTED, WORDS,
+            ATTRIBUTES, AVAILABLE, BLOCKS, BROWSE, BSIZE, DEVFS, FLAGS, FROM,
+            FS_TYPE, IDENTITY, LOCAL, LOW, MOUNTED, NEW, NONBLOCK, NONBLOCKING,
+            NOWAIT, ON, PAGE, REGISTERED, REPLY, REUSE, UNMOUNTED, WORDS,
         };
 
         impl Volume {
@@ -408,6 +408,13 @@ cfg_select! {
                     bail!(NotFound, "file systems, status {filled}");
                 };
                 records.truncate(filled);
+                let mut devices = Vec::new();
+                for record in &records {
+                    if Self::text(&record[FS_TYPE])? == DEVFS {
+                        let directory = Self::text(&record[ON])?;
+                        devices.push(format!("{}/", directory.trim_end_matches('/')));
+                    }
+                }
                 let mut volumes = Vec::new();
                 for record in &records {
                     let flags = record[FLAGS];
@@ -415,7 +422,10 @@ cfg_select! {
                         continue;
                     }
                     let from = Self::text(&record[FROM])?;
-                    let name = from.strip_prefix(DEVICE).unwrap_or(&from);
+                    let name = devices
+                        .iter()
+                        .find_map(|directory| from.strip_prefix(directory.as_str()))
+                        .unwrap_or(&from);
                     let block = record[BSIZE] & LOW;
                     let point = Self::text(&record[ON])?;
                     let path = PathBuf::try_new(point.as_str())?;

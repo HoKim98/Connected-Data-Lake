@@ -112,21 +112,20 @@ struct Process {
 }
 
 /// Reads the command line of every process.
-async fn processes() -> Vec<Process> {
+async fn processes(procfs: &str) -> Vec<Process> {
     let mut out = Vec::new();
-    for entry in sysfs::names("/proc").await {
+    for entry in sysfs::names(procfs).await {
         let Ok(pid) = entry.parse::<i64>() else {
             continue;
         };
-        let Ok(cmdline) =
-            sysfs::read_bytes(&format!("/proc/{pid}/cmdline")).await
-        else {
+        let path = sysfs::join(procfs, &format!("{pid}/cmdline"));
+        let Ok(cmdline) = sysfs::read_bytes(&path).await else {
             continue;
         };
         if cmdline.is_empty() {
             continue;
         }
-        let comm = kernel::comm(pid).await.unwrap_or_default();
+        let comm = kernel::comm_in(procfs, pid).await.unwrap_or_default();
         out.push(Process { pid, comm, cmdline });
     }
     out
@@ -149,11 +148,12 @@ fn naming(processes: &[Process], bdf: &str) -> Vec<(i64, String)> {
 /// The use of one VFIO group read from `/proc` alone: open when a process
 /// command line names one of the group's functions.
 async fn named_group(
+    dev: &str,
     observation: &Observation,
     processes: &[Process],
     group: u32,
 ) -> VfioGroup {
-    if !sysfs::exists(&format!("/dev/vfio/{group}")).await {
+    if !sysfs::exists(&kernel::vfio_path(dev, group)).await {
         return VfioGroup::Absent;
     }
     let named = observation
@@ -210,6 +210,7 @@ pub async fn classes(state: &str) -> Vec<AcceleratorClass> {
 
 /// One line per processing element, `1` for a busy one.
 async fn occupancy(
+    sys: &str,
     class: &AcceleratorClass,
     function: &Function,
 ) -> Option<(u32, u32)> {
@@ -220,7 +221,7 @@ async fn occupancy(
     ) {
         // A virtual management device names its function in an attribute.
         (Some(management), Some(named)) => {
-            let dir = format!("/sys/class/{management}");
+            let dir = sysfs::join(sys, &format!("class/{management}"));
             let mut found = None;
             for name in sysfs::names(&dir).await {
                 let device = sysfs::join(&dir, &name);
@@ -238,11 +239,15 @@ async fn occupancy(
                 .class_devices
                 .iter()
                 .find(|device| device.class == management)?;
-            format!("/sys/class/{management}/{}/{attribute}", device.name)
+            sysfs::join(
+                sys,
+                &format!("class/{management}/{}/{attribute}", device.name),
+            )
         }
-        (None, _) => {
-            format!("/sys/bus/pci/devices/{}/{attribute}", function.bdf)
-        }
+        (None, _) => sysfs::join(
+            sys,
+            &format!("bus/pci/devices/{}/{attribute}", function.bdf),
+        ),
     };
     let text = sysfs::text(&path).await?;
     let lines: Vec<&str> = text.split_whitespace().collect();
@@ -254,6 +259,7 @@ async fn occupancy(
 
 struct Context<'a> {
     machine: &'a str,
+    procfs: &'a str,
     classes: &'a [AcceleratorClass],
     leases: &'a [Lease],
     locks: &'a [Lock],
@@ -402,7 +408,10 @@ impl Context<'_> {
                         }
                     }
                     LockProtocol::Flock => {
-                        for pid in kernel::holders(&path, self.locks).await {
+                        for pid in
+                            kernel::holders_in(self.procfs, &path, self.locks)
+                                .await
+                        {
                             holders.push(Holder::FileLock {
                                 pid: pid32(pid),
                                 path: path.clone(),
@@ -440,20 +449,24 @@ pub async fn status(
     graph: &mut Graph,
 ) -> Status {
     let machine = observation.system.identity.machine_id.as_str();
-    let locks = kernel::locks().await;
-    let blocks = kernel::block_uses().await;
+    let procfs = sysfs::proc_root().await;
+    let sys = sysfs::sys_root(&procfs).await;
+    let dev = sysfs::dev_root(&procfs).await;
+    let locks = kernel::locks_in(&procfs).await;
+    let blocks = kernel::block_uses_in(&procfs, &sys).await;
     let vfio_bound = observation
         .pci
         .functions
         .iter()
         .any(|function| function.driver.as_deref() == Some("vfio-pci"));
     let processes = if vfio_bound {
-        processes().await
+        processes(&procfs).await
     } else {
         Vec::new()
     };
     let context = Context {
         machine,
+        procfs: &procfs,
         classes,
         leases,
         locks: &locks,
@@ -484,10 +497,14 @@ pub async fn status(
             Some(group) => match groups.get(&group) {
                 Some(known) => Some(*known),
                 None => {
-                    let probed = if open_probe {
-                        kernel::vfio_group(group).await
-                    } else {
-                        named_group(observation, &processes, group).await
+                    let probed = match dev.as_deref() {
+                        Some(dev) if open_probe => {
+                            kernel::vfio_group_in(dev, group).await
+                        }
+                        Some(dev) => {
+                            named_group(dev, observation, &processes, group).await
+                        }
+                        None => VfioGroup::Unknown,
                     };
                     groups.insert(group, probed);
                     Some(probed)
@@ -496,7 +513,7 @@ pub async fn status(
             None => None,
         };
         let pes = match class {
-            Some(class) => occupancy(class, function).await,
+            Some(class) => occupancy(&sys, class, function).await,
             None => None,
         };
         let availability = match context.faults(function) {
@@ -568,7 +585,8 @@ pub async fn status(
                     }
                 }
                 LockProtocol::Flock => {
-                    state.pids = kernel::holders(&lock.path, &locks).await;
+                    state.pids =
+                        kernel::holders_in(&procfs, &lock.path, &locks).await;
                     state.held = !state.pids.is_empty();
                 }
             }

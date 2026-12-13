@@ -18,12 +18,12 @@ pub(crate) mod config {
 
 pub(crate) mod discover {
     /// The directory the kernel publishes loaded modules under.
-    pub(crate) const MODULES: &str = "/sys/module";
+    pub(crate) const MODULES: &str = "module";
 }
 
 pub(crate) mod kernel {
     /// The directory the kernel publishes block devices under.
-    pub(crate) const BLOCK: &str = "/sys/class/block";
+    pub(crate) const BLOCK: &str = "class/block";
 
     /// The `device` links one walk from a block device toward its PCI
     /// function follows at most.
@@ -44,20 +44,11 @@ pub(crate) mod net {
     pub(crate) const ATF_COM: u32 = 0x2;
     /// The directories the kernel publishes network and InfiniBand devices
     /// under.
-    pub(crate) const NET: &str = "/sys/class/net";
-    pub(crate) const INFINIBAND: &str = "/sys/class/infiniband";
+    pub(crate) const NET: &str = "class/net";
+    pub(crate) const INFINIBAND: &str = "class/infiniband";
 }
 
 pub(crate) mod pci {
-    /// The directory the kernel publishes devices under.
-    pub const DEVICES: &str = "/sys/devices";
-
-    /// The directory the kernel publishes device classes under.
-    pub const CLASSES: &str = "/sys/class";
-
-    /// The directory the kernel publishes IOMMU groups under.
-    pub const IOMMU_GROUPS: &str = "/sys/kernel/iommu_groups";
-
     /// `IORESOURCE_MEM` of a `resource` line: the region is memory.
     pub(crate) const IORESOURCE_MEM: u64 = 0x200;
 }
@@ -175,11 +166,11 @@ pub(crate) mod sysfs {
 pub(crate) mod system {
     /// The directories the kernel publishes NUMA nodes, CPUs, memory tiers,
     /// CXL devices and the DMI identity under.
-    pub(crate) const NODES: &str = "/sys/devices/system/node";
-    pub(crate) const CPUS: &str = "/sys/devices/system/cpu";
-    pub(crate) const MEMORY_TIERS: &str = "/sys/devices/virtual/memory_tiering";
-    pub(crate) const CXL_DEVICES: &str = "/sys/bus/cxl/devices";
-    pub(crate) const DMI: &str = "/sys/class/dmi/id";
+    pub(crate) const NODES: &str = "devices/system/node";
+    pub(crate) const CPUS: &str = "devices/system/cpu";
+    pub(crate) const MEMORY_TIERS: &str = "devices/virtual/memory_tiering";
+    pub(crate) const CXL_DEVICES: &str = "bus/cxl/devices";
+    pub(crate) const DMI: &str = "class/dmi/id";
 }
 
 pub(crate) mod tool {
@@ -189,11 +180,6 @@ pub(crate) mod tool {
 
 #[cfg(feature = "works")]
 pub(crate) mod works {
-    /// The configuration file a request falls back to.
-    pub(crate) const CONFIG: &str = "/etc/polylogy/config.json";
-
     /// The bytes one read of standard input asks for.
     pub(crate) const CHUNK: u64 = 1 << 16;
-    /// The polylogy state directory a request falls back to.
-    pub(crate) const STATE: &str = "/run/polylogy";
 }

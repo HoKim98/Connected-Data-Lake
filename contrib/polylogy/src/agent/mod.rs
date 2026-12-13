@@ -112,6 +112,8 @@ pub struct Agent {
     name: String,
     machine_id: String,
     host_ip: String,
+    os_name: Option<String>,
+    os_image: Option<String>,
     api: Api,
     /// Process handles of the containers this agent started, by launch id.
     handles: BTreeMap<String, u64>,
@@ -233,10 +235,62 @@ fn kube_arch(arch: &str) -> &str {
     }
 }
 
+fn release_name(release: &str, key: &str) -> Option<String> {
+    let value = release.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name == key).then_some(value.trim())
+    })?;
+    if let Some(value) = value.strip_prefix('\'') {
+        return value
+            .strip_suffix('\'')
+            .filter(|value| !value.is_empty())
+            .map(String::from);
+    }
+    let quoted = value.starts_with('"');
+    let value = if quoted {
+        value.strip_prefix('"')?.strip_suffix('"')?
+    } else {
+        value
+    };
+    let mut name = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let next = chars.next()?;
+            if quoted && !matches!(next, '"' | '\\' | '$' | '`') {
+                name.push(ch);
+            }
+            name.push(next);
+        } else {
+            name.push(ch);
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+async fn os_image() -> Option<String> {
+    let release = match attr::text("/etc/os-release").await {
+        Ok(release) => release,
+        Err(error) if *error.kind() == ErrorKind::NotFound => {
+            attr::text("/usr/lib/os-release").await.ok()?
+        }
+        Err(_) => return None,
+    };
+    release_name(&release, "PRETTY_NAME")
+        .or_else(|| release_name(&release, "NAME"))
+}
+
 impl Agent {
     /// The agent of this machine.
     pub async fn new(node: Node) -> Result<Self> {
         let identity = polylogy_probe::system::machine().await;
+        let os_type = format!(
+            "{}/sys/kernel/ostype",
+            node.settings.control.procfs.trim_end_matches('/')
+        );
+        let os_name = polylogy_probe::sysfs::proc_text(&os_type)
+            .await
+            .filter(|value| !value.is_empty());
         let name = node
             .settings
             .own
@@ -273,6 +327,8 @@ impl Agent {
             node,
             name,
             host_ip,
+            os_name,
+            os_image: os_image().await,
             api,
             handles: BTreeMap::new(),
             local: None,
@@ -474,9 +530,28 @@ impl Agent {
                 "metadata": { "name": self.name },
             })
         });
+        let node_info =
+            current.and_then(|node| json::at(node, &["status", "nodeInfo"]));
+        let os_image = self
+            .os_image
+            .as_deref()
+            .or_else(|| {
+                node_info.and_then(|info| json::str_at(info, &["osImage"]))
+            })
+            .or(self.os_name.as_deref())
+            .unwrap_or_default();
+        let operating_system = self
+            .os_name
+            .as_deref()
+            .or_else(|| {
+                node_info
+                    .and_then(|info| json::str_at(info, &["operatingSystem"]))
+            })
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         let labels = json!({
             "kubernetes.io/hostname": self.name,
-            "kubernetes.io/os": "linux",
+            "kubernetes.io/os": operating_system,
             "kubernetes.io/arch": kube_arch(&arch),
             "polylogy.io/machine": self.machine_id,
         });
@@ -510,7 +585,8 @@ impl Agent {
                 json::set(item, &["lastHeartbeatTime"], json!(stamp));
             }
         }
-        let version = format!("v{}", self.node.settings.kube.kube.version);
+        let release = self.node.settings.kube.kube.version();
+        let version = format!("v{}", release.trim_start_matches('v'));
         json::set(
             &mut node,
             &["status", "nodeInfo"],
@@ -519,11 +595,11 @@ impl Agent {
                 "systemUUID": uuid,
                 "bootID": "",
                 "kernelVersion": kernel,
-                "osImage": "Linux",
-                "containerRuntimeVersion": "polylogy://1",
+                "osImage": os_image,
+                "containerRuntimeVersion": concat!("polylogy://", env!("CARGO_PKG_VERSION")),
                 "kubeletVersion": version,
                 "kubeProxyVersion": version,
-                "operatingSystem": "linux",
+                "operatingSystem": operating_system,
                 "architecture": kube_arch(&arch),
             }),
         );
@@ -1169,7 +1245,7 @@ impl Agent {
         let args = strings(&["args"]);
         let mut env = self.environment(pod, container, view, granted);
         let image = json::text(container, &["image"]).to_owned();
-        let tool_path = config.tool_dirs.join(":");
+        let tool_path = process::tool_dirs(config).await?.join(":");
         let mut cwd = None;
         let runtime = if json::text(pod, &["spec", "runtimeClassName"])
             == WORK_RUNTIME

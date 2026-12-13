@@ -36,9 +36,6 @@ pub(crate) mod namespace {
 }
 
 pub(crate) mod settings {
-    /// The configuration file every polylogy crate reads.
-    pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
-
     /// The container image of a holder Pod when `namespace.holderImage` is
     /// absent.
     pub const HOLDER_IMAGE: &str = "polylogy-holder";

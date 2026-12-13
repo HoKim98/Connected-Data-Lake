@@ -13,19 +13,20 @@ use serde_json::{Value, json};
 /// RNGD runner
 #[derive(Parser)]
 struct Cli {
-    #[arg(long, default_value = "furiosa-npu-sandbox")]
-    node: String,
-    #[arg(long, default_value = "/mnt/build/models/furiosa-ai")]
+    #[arg(long, env = "RNGD_NODE")]
+    node: Option<String>,
+    #[arg(long, env = "FURIOSA_MODELS_DIR")]
     models: PathBuf,
-    #[arg(long, default_value = "/mnt/build/venvs")]
+    /// An installed SDK environment or a directory of installed SDKs.
+    #[arg(long, env = "FURIOSA_SDKS_DIR")]
     sdks: PathBuf,
+    #[arg(long, env = "FURIOSA_MODEL_CACHE", value_delimiter = ',')]
+    model_cache: Vec<PathBuf>,
     #[arg(
         long,
-        value_delimiter = ',',
-        default_value = "/data/hf_cache/hub,/home/ubuntu/.cache/huggingface/hub"
+        env = "FURIOSA_WORK_DIR",
+        default_value = "target/furiosa-inference"
     )]
-    model_cache: Vec<PathBuf>,
-    #[arg(long, default_value = "/mnt/build/cdl-baseline-current")]
     work: PathBuf,
     #[arg(long, default_value_t = 16)]
     jobs: usize,
@@ -98,6 +99,17 @@ struct Service {
     package: String,
 }
 
+impl Cli {
+    fn remote_node(&self) -> io::Result<&str> {
+        self.node
+            .as_deref()
+            .filter(|node| !node.is_empty())
+            .ok_or_else(|| {
+                io::Error::other("remote execution needs --node or RNGD_NODE")
+            })
+    }
+}
+
 fn directories(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = fs::read_dir(root)?
         .map(|entry| entry.map(|entry| entry.path()))
@@ -106,9 +118,61 @@ fn directories(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+fn sdk_release(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.strip_prefix("furiosa-llm-")
+}
+
+fn release_order(release: &str) -> ([u32; 3], bool, u32) {
+    let mut numbers = release.split(|c: char| !c.is_ascii_digit());
+    let components = core::array::from_fn(|_| {
+        numbers
+            .next()
+            .and_then(|part| part.parse().ok())
+            .unwrap_or(0)
+    });
+    let stable = release
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.');
+    let revision = numbers.find_map(|part| part.parse().ok()).unwrap_or(0);
+    (components, stable, revision)
+}
+
+fn select_sdk(
+    root: &Path,
+    model: &str,
+    published_releases: &BTreeSet<String>,
+) -> io::Result<PathBuf> {
+    if root.join("lib").is_dir() {
+        return Ok(root.to_path_buf());
+    }
+    let series = model.rsplit_once("-v").map(|(_, version)| version);
+    directories(root)?
+        .into_iter()
+        .filter_map(|path| {
+            let release = sdk_release(&path)?;
+            let matches = if published_releases.is_empty() {
+                series.is_none_or(|series| {
+                    release == series
+                        || release
+                            .strip_prefix(series)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                })
+            } else {
+                published_releases.contains(release)
+            };
+            matches.then_some((release_order(release), path))
+        })
+        .max()
+        .map(|(_, path)| path)
+        .ok_or_else(|| {
+            io::Error::other(format!("no installed SDK matches {model}"))
+        })
+}
+
 fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
+    let account_dir = wasm_direct_example_base::working_directory()?;
     let mut models = Vec::new();
-    let mut candidates = directories(&cli.models)?
+    let mut candidates = directories(&account_dir.join(&cli.models))?
         .into_iter()
         .filter_map(|directory| {
             let name = directory.file_name()?.to_string_lossy().into_owned();
@@ -120,10 +184,11 @@ fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
         .map(|(_, name)| name.clone())
         .collect::<BTreeSet<_>>();
     for cache in &cli.model_cache {
+        let cache = account_dir.join(cache);
         if !cache.is_dir() {
             continue;
         }
-        for model in directories(cache)? {
+        for model in directories(&cache)? {
             let Some(name) = model
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -177,7 +242,7 @@ fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
             parameters.iter().try_fold(0u64, |total, p| {
                 Ok::<_, io::Error>(total + p.metadata()?.len())
             })?;
-        let mut current_sdk = name.contains("2026.4");
+        let mut sdk_releases = BTreeSet::new();
         for artifact in &artifacts {
             if Part::of(artifact) != Part::Program {
                 continue;
@@ -195,18 +260,26 @@ fn catalog(cli: &Cli) -> io::Result<Vec<Model>> {
                 )));
             }
             let manifest: Value = serde_json::from_slice(&output.stdout)?;
-            current_sdk |= manifest["versions"]["furiosa_llm"]["version"]
-                .as_str()
-                .is_some_and(|release| release.starts_with("2026.4"));
+            if let Some(release) =
+                manifest["versions"]["furiosa_llm"]["version"].as_str()
+            {
+                sdk_releases.insert(release.to_owned());
+            }
         }
-        let sdk = cli.sdks.join(if current_sdk {
-            "furiosa-llm-2026.4.0b7"
-        } else {
-            "furiosa-llm-2026.3.0"
-        });
-        let architecture = sdk.join(
-            "lib/python3.12/site-packages/furiosa/models/language/architecture",
-        );
+        let sdk =
+            select_sdk(&account_dir.join(&cli.sdks), &name, &sdk_releases)?;
+        let architecture = directories(&sdk.join("lib"))?
+            .into_iter()
+            .map(|entry| {
+                entry.join("site-packages/furiosa/models/language/architecture")
+            })
+            .find(|path| path.is_dir())
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "SDK model sources are absent in {}",
+                    sdk.display()
+                ))
+            })?;
         let mut source = Vec::new();
         let module = architecture.join(format!("{family}.py"));
         if module.is_file() {
@@ -260,20 +333,58 @@ fn run(command: &mut Command) -> io::Result<()> {
 }
 
 fn remote_catalog(cli: &Cli) -> io::Result<Vec<Model>> {
-    let remote =
-        format!("/data/cdl-furiosa-example/catalog-{}", std::process::id());
-    run(Command::new("ssh").args([
-        "-o",
-        "BatchMode=yes",
-        &cli.node,
-        "sudo -n install -d -o $(id -u) -g $(id -g) /data/cdl-furiosa-example",
-    ]))?;
+    let node = cli.remote_node()?;
+    let directory = Command::new("ssh")
+        .args(["-o", "BatchMode=yes", node, "mktemp -d"])
+        .output()?;
+    if !directory.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&directory.stderr).into_owned(),
+        ));
+    }
+    let directory = core::str::from_utf8(&directory.stdout)
+        .map_err(io::Error::other)?
+        .trim_end_matches('\n');
+    if !directory.starts_with('/')
+        || directory == "/"
+        || directory.contains('\n')
+    {
+        return Err(io::Error::other(
+            "the node returned an invalid temporary directory",
+        ));
+    }
+    let remote = format!("{directory}/catalog");
+    let catalog = remote_catalog_at(cli, node, &remote);
+    let removed = Command::new("ssh")
+        .args([
+            "-o",
+            "BatchMode=yes",
+            node,
+            &format!(
+                "rm -f -- {} && rmdir -- {}",
+                shell_word(&remote),
+                shell_word(directory)
+            ),
+        ])
+        .status();
+    let catalog = catalog?;
+    if !removed?.success() {
+        return Err(io::Error::other(
+            "the temporary catalog directory remains on the node",
+        ));
+    }
+    Ok(catalog)
+}
+
+fn remote_catalog_at(
+    cli: &Cli,
+    node: &str,
+    remote: &str,
+) -> io::Result<Vec<Model>> {
     let exe = wasm_direct_example_base::current_executable()?;
-    run(Command::new("scp")
-        .arg(exe)
-        .arg(format!("{}:{remote}", cli.node)))?;
+    run(Command::new("scp").arg(exe).arg(format!("{node}:{remote}")))?;
     let mut words = vec![
-        remote.clone(),
+        remote.to_owned(),
         "--models".to_owned(),
         cli.models.display().to_string(),
         "--sdks".to_owned(),
@@ -290,24 +401,11 @@ fn remote_catalog(cli: &Cli) -> io::Result<Vec<Model>> {
         .collect::<Vec<_>>()
         .join(" ");
     let output = Command::new("ssh")
-        .args(["-o", "BatchMode=yes", &cli.node, &line])
+        .args(["-o", "BatchMode=yes", node, &line])
         .output()?;
-    let removed = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            &cli.node,
-            &format!("rm -- {}", shell_word(&remote)),
-        ])
-        .status();
     if !output.status.success() {
         return Err(io::Error::other(
             String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
-    }
-    if !removed?.success() {
-        return Err(io::Error::other(
-            "the remote catalog executable remains on the node",
         ));
     }
     Ok(serde_json::from_slice(&output.stdout)?)
@@ -568,7 +666,8 @@ fn execute(cli: &Cli) -> io::Result<bool> {
         out,
     } = arguments.as_ref();
     let repository = wasm_direct_example_base::repository();
-    fs::create_dir_all(&cli.work)?;
+    let work = wasm_direct_example_base::working_directory()?.join(&cli.work);
+    fs::create_dir_all(&work)?;
     let catalog = remote_catalog(cli)?;
     let installed_model_count = catalog.len();
     let services = services(&repository)?;
@@ -588,7 +687,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
             )));
         }
     }
-    let native = cli.work.join("native");
+    let native = work.join("native");
     run(Command::new("cargo")
         .current_dir(&repository)
         .args([
@@ -604,7 +703,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
         .arg(cli.jobs.to_string()))?;
     let driver =
         native.join("release/wasm-direct-example-furiosa-npu-driver-rngd");
-    let guest_target = cli.work.join("guest");
+    let guest_target = work.join("guest");
     let mut rows = Vec::new();
     let mut prepared_rows = Vec::new();
     for model in models {
@@ -631,12 +730,13 @@ fn execute(cli: &Cli) -> io::Result<bool> {
             continue;
         };
         row["package"] = json!(service.package);
-        let logs = cli.work.join("logs").join(&name);
+        let logs = work.join("logs").join(&name);
         fs::create_dir_all(&logs)?;
         let previous = directories(&logs)?.into_iter().collect::<BTreeSet<_>>();
         let result = (|| {
             run(Command::new("rustup")
                 .current_dir(&repository)
+                .env("AI_INFERENCE_CHECKPOINT", &model.directory)
                 .args([
                     "run",
                     toolchain,
@@ -669,10 +769,9 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                 .join("nostd")
                 .join(format!("{}.poly", service.package.replace('-', "_")));
             let result_path = if npu_groups.is_empty() {
-                cli.work.join(&name).join("result.json")
+                work.join(&name).join("result.json")
             } else {
-                cli.work
-                    .join(&name)
+                work.join(&name)
                     .join(format!("batch-{}", std::process::id()))
                     .join("result.json")
             };
@@ -683,9 +782,9 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                 .arg("--repository")
                 .arg(&repository)
                 .arg("--work-dir")
-                .arg(cli.work.join(&name).join("driver"))
+                .arg(work.join(&name).join("driver"))
                 .arg("--target-dir")
-                .arg(cli.work.join(&name).join("native"))
+                .arg(work.join(&name).join("native"))
                 .arg("--jobs")
                 .arg(cli.jobs.to_string())
                 .args([
@@ -693,7 +792,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                     "--goal",
                     "3",
                     "--node",
-                    &cli.node,
+                    cli.remote_node()?,
                     "--model",
                 ])
                 .arg(&model.directory)
@@ -704,7 +803,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                 .arg("--endpoint")
                 .arg(&model.endpoint)
                 .arg("--gateway-target")
-                .arg(cli.work.join("gateway"))
+                .arg(work.join("gateway"))
                 .arg("--blocks")
                 .arg(blocks.to_string())
                 .arg("--warmup-blocks")
@@ -721,8 +820,6 @@ fn execute(cli: &Cli) -> io::Result<bool> {
                 .arg(concurrency)
                 .arg("--keep")
                 .arg(&logs)
-                .arg("--remote")
-                .arg("/data/cdl-furiosa-example/runs")
                 .arg("--out")
                 .arg(&result_path);
             for argument in gateway_arguments {
@@ -794,7 +891,7 @@ fn execute(cli: &Cli) -> io::Result<bool> {
             for &index in indices {
                 let row = &mut rows[index];
                 let name = row["model"]["name"].as_str().unwrap();
-                let logs = cli.work.join("logs").join(name);
+                let logs = work.join("logs").join(name);
                 let result = (|| {
                     let prepared: Value = serde_json::from_slice(&fs::read(
                         row["prepared"].as_str().unwrap(),

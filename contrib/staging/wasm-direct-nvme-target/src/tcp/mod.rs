@@ -667,6 +667,7 @@ mod cases {
         primitive::{ShortPrimitive, U64Primitive},
         sys::device::nvme::squeue::Entry,
     };
+    use wasm_direct_host::mounts::Mounts;
 
     use crate::namespace::Namespace;
 
@@ -684,9 +685,6 @@ mod cases {
 
     /// The Subsystem NQN of the target of the case.
     const NQN: &str = "nqn.2014-08.org.nvmexpress:wasm-direct-nvme-target-case";
-
-    /// The control device of the NVMe over Fabrics host of Linux.
-    const FABRICS: &str = "/dev/nvme-fabrics";
 
     /// The bytes of one logical block of the namespace.
     const BLOCK: usize = 4096;
@@ -725,6 +723,9 @@ mod cases {
         let builder = RuntimeBuilder::try_default().unwrap();
         let runtime = builder.build_local().unwrap();
         runtime.block_on(async {
+            let mounts = Mounts::read().await.unwrap();
+            let devices = mounts.devfs().await.unwrap().unwrap();
+            let controllers = mounts.sysfs().unwrap().join("class/nvme");
             let path = PathBuf::try_from(FILE).unwrap();
             let file = File::create(&path, false).await.unwrap();
             let [ahead, through] = BLOCKS.map(|at| at * BLOCK.to_i64());
@@ -761,7 +762,7 @@ mod cases {
             let target = Target::bind(address).await.unwrap();
             let served = pin!(target.run(hook));
             let host = pin!(async {
-                let fabrics = PathBuf::try_from(FABRICS).unwrap();
+                let fabrics = devices.join("nvme-fabrics");
                 let options = FileOptions::default().read_write();
                 let control =
                     builtins::fs::open_file(&fabrics, options).await.unwrap();
@@ -786,8 +787,7 @@ mod cases {
                     .unwrap()
                     .trim();
 
-                let disk = format!("/dev/nvme{instance}n1");
-                let disk = PathBuf::try_from(disk).unwrap();
+                let disk = devices.join(&format!("nvme{instance}n1"));
                 let (pause, looks) = PAUSE;
                 let mut look = 0;
                 while builtins::fs::statx(&disk).await.is_err() {
@@ -823,9 +823,9 @@ mod cases {
                 file.close().await.unwrap();
                 assert_eq!(read, written);
 
-                let delete =
-                    format!("/sys/class/nvme/nvme{instance}/delete_controller");
-                let delete = PathBuf::try_from(delete).unwrap();
+                let delete = controllers
+                    .join(&format!("nvme{instance}"))
+                    .join("delete_controller");
                 let options = FileOptions::default().write_only();
                 let control =
                     builtins::fs::open_file(&delete, options).await.unwrap();

@@ -125,8 +125,8 @@ pub fn contains(network: Ipv4Addr, prefix: u8, address: Ipv4Addr) -> bool {
     u32::from(network) & mask == u32::from(address) & mask
 }
 
-async fn routes() -> Vec<Route> {
-    let text = sysfs::proc_text("/proc/net/route")
+async fn routes(procfs: &str) -> Vec<Route> {
+    let text = sysfs::proc_text(&sysfs::join(procfs, "net/route"))
         .await
         .unwrap_or_default();
     text.lines()
@@ -147,8 +147,10 @@ async fn routes() -> Vec<Route> {
         .collect()
 }
 
-async fn neighbours() -> Vec<Neighbour> {
-    let text = sysfs::proc_text("/proc/net/arp").await.unwrap_or_default();
+async fn neighbours(procfs: &str) -> Vec<Neighbour> {
+    let text = sysfs::proc_text(&sysfs::join(procfs, "net/arp"))
+        .await
+        .unwrap_or_default();
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -171,8 +173,8 @@ async fn neighbours() -> Vec<Neighbour> {
 }
 
 /// The local IPv4 addresses from `/proc/net/fib_trie`.
-async fn local_addresses() -> Vec<Ipv4Addr> {
-    let text = sysfs::proc_text("/proc/net/fib_trie")
+async fn local_addresses(procfs: &str) -> Vec<Ipv4Addr> {
+    let text = sysfs::proc_text(&sysfs::join(procfs, "net/fib_trie"))
         .await
         .unwrap_or_default();
     let mut out = Vec::new();
@@ -192,11 +194,12 @@ async fn local_addresses() -> Vec<Ipv4Addr> {
 }
 
 async fn interface(
+    directory: &str,
     name: &str,
     routes: &[Route],
     locals: &[Ipv4Addr],
 ) -> Interface {
-    let dir = sysfs::join(NET, name);
+    let dir = sysfs::join(directory, name);
     let attr = |leaf: &str| sysfs::join(&dir, leaf);
     let entries = sysfs::names(&dir).await;
     let pci = sysfs::text(&attr("device/uevent"))
@@ -270,8 +273,8 @@ async fn interface(
     }
 }
 
-async fn infiniband(name: &str) -> IbDevice {
-    let dir = sysfs::join(INFINIBAND, name);
+async fn infiniband(directory: &str, name: &str) -> IbDevice {
+    let dir = sysfs::join(directory, name);
     let attr = |leaf: &str| sysfs::join(&dir, leaf);
     let mut ports = Vec::new();
     for port in sysfs::names(&attr("ports")).await {
@@ -306,25 +309,33 @@ async fn infiniband(name: &str) -> IbDevice {
 
 /// Reads the network part of this machine.
 pub async fn discover() -> Network {
-    let routes = routes().await;
-    let locals = local_addresses().await;
+    let procfs = sysfs::proc_root().await;
+    discover_in(&procfs, &sysfs::sys_root(&procfs).await).await
+}
+
+pub(crate) async fn discover_in(procfs: &str, sys: &str) -> Network {
+    let net_dir = sysfs::join(sys, NET);
+    let ib_dir = sysfs::join(sys, INFINIBAND);
+    let routes = routes(procfs).await;
+    let locals = local_addresses(procfs).await;
     let mut interfaces = Vec::new();
-    for entry in sysfs::list(NET).await.unwrap_or_default() {
+    for entry in sysfs::list(&net_dir).await.unwrap_or_default() {
         // Each interface is a link to its device directory; plain files such
         // as `bonding_masters` sit beside them.
         if entry.kind != sysfs::EntryKind::File {
-            interfaces.push(interface(&entry.name, &routes, &locals).await);
+            interfaces
+                .push(interface(&net_dir, &entry.name, &routes, &locals).await);
         }
     }
     let mut infiniband_devices = Vec::new();
-    for name in sysfs::names(INFINIBAND).await {
-        infiniband_devices.push(infiniband(&name).await);
+    for name in sysfs::names(&ib_dir).await {
+        infiniband_devices.push(infiniband(&ib_dir, &name).await);
     }
     Network {
         interfaces,
         infiniband: infiniband_devices,
         routes,
-        neighbours: neighbours().await,
+        neighbours: neighbours(procfs).await,
     }
 }
 

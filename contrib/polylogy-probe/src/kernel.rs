@@ -30,7 +30,13 @@ pub struct Module {
 
 /// Reads `/proc/modules`.
 pub async fn modules() -> Vec<Module> {
-    let text = sysfs::proc_text("/proc/modules").await.unwrap_or_default();
+    modules_in(&sysfs::proc_root().await).await
+}
+
+pub(crate) async fn modules_in(procfs: &str) -> Vec<Module> {
+    let text = sysfs::proc_text(&sysfs::join(procfs, "modules"))
+        .await
+        .unwrap_or_default();
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -71,7 +77,13 @@ pub struct Lock {
 
 /// Reads the granted locks of `/proc/locks`.
 pub async fn locks() -> Vec<Lock> {
-    let text = sysfs::proc_text("/proc/locks").await.unwrap_or_default();
+    locks_in(&sysfs::proc_root().await).await
+}
+
+pub(crate) async fn locks_in(procfs: &str) -> Vec<Lock> {
+    let text = sysfs::proc_text(&sysfs::join(procfs, "locks"))
+        .await
+        .unwrap_or_default();
     text.lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
@@ -103,14 +115,18 @@ pub async fn locks() -> Vec<Lock> {
 /// The file opens read-only; `/proc/self/fdinfo` answers its inode and mount
 /// id, and `/proc/self/mountinfo` turns the mount id into device numbers.
 pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
+    file_id_in(&sysfs::proc_root().await, path).await
+}
+
+async fn file_id_in(procfs: &str, path: &str) -> Option<(u32, u32, u64)> {
     let path = PathBuf::try_from(path).ok()?;
     let options = FileOptions::default().read_only();
     let fd = builtins::fs::open_file(&path, options)
         .await
         .ok()?
         .into_raw_fd();
-    let info =
-        sysfs::proc_text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
+    let fdinfo = sysfs::join(procfs, &alloc::format!("self/fdinfo/{fd}"));
+    let info = sysfs::proc_text(&fdinfo).await;
     if let Err(error) = builtins::pipe::close(fd).await {
         ::wasm_direct_core::tracing::warn!(
             "failed to close a descriptor: {error}"
@@ -119,7 +135,8 @@ pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
     let info = sysfs::pairs(&info?.replace(":\t", "=").replace(": ", "="));
     let inode: u64 = info.get("ino")?.parse().ok()?;
     let mount: u64 = info.get("mnt_id")?.parse().ok()?;
-    let mountinfo = sysfs::proc_text("/proc/self/mountinfo").await?;
+    let mountinfo =
+        sysfs::proc_text(&sysfs::join(procfs, "self/mountinfo")).await?;
     let (major, minor) = mountinfo.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let id: u64 = fields.next()?.parse().ok()?;
@@ -133,7 +150,15 @@ pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
 
 /// The processes holding a lock on one file.
 pub async fn holders(path: &str, locks: &[Lock]) -> Vec<i64> {
-    let Some((major, minor, inode)) = file_id(path).await else {
+    holders_in(&sysfs::proc_root().await, path, locks).await
+}
+
+pub(crate) async fn holders_in(
+    procfs: &str,
+    path: &str,
+    locks: &[Lock],
+) -> Vec<i64> {
+    let Some((major, minor, inode)) = file_id_in(procfs, path).await else {
         return Vec::new();
     };
     let mut pids: Vec<i64> = locks
@@ -178,7 +203,13 @@ async fn function(dir: &str) -> Option<String> {
 /// mounts of `/proc/self/mountinfo`, the swap areas of `/proc/swaps` and the
 /// devices under `holders`, for each disk and each of its partitions.
 pub async fn block_uses() -> Vec<BlockUse> {
-    let mountinfo = sysfs::proc_text("/proc/self/mountinfo")
+    let procfs = sysfs::proc_root().await;
+    block_uses_in(&procfs, &sysfs::sys_root(&procfs).await).await
+}
+
+pub(crate) async fn block_uses_in(procfs: &str, sys: &str) -> Vec<BlockUse> {
+    let block = sysfs::join(sys, BLOCK);
+    let mountinfo = sysfs::proc_text(&sysfs::join(procfs, "self/mountinfo"))
         .await
         .unwrap_or_default();
     let mounts: Vec<(&str, &str)> = mountinfo
@@ -190,17 +221,19 @@ pub async fn block_uses() -> Vec<BlockUse> {
             Some((ids, point))
         })
         .collect();
-    let swaps = sysfs::proc_text("/proc/swaps").await.unwrap_or_default();
+    let swaps = sysfs::proc_text(&sysfs::join(procfs, "swaps"))
+        .await
+        .unwrap_or_default();
     // The first line names the columns.
     let swaps: Vec<&str> = swaps
         .lines()
         .skip(1)
         .filter_map(|line| line.split_whitespace().next()?.rsplit('/').next())
         .collect();
-    let names = sysfs::names(BLOCK).await;
+    let names = sysfs::names(&block).await;
     let mut out = Vec::new();
     for name in &names {
-        let dir = sysfs::join(BLOCK, name);
+        let dir = sysfs::join(&block, name);
         // A partition comes in through its disk, and a virtual device leads
         // to no PCI function.
         let Some(bdf) = function(&dir).await else {
@@ -214,7 +247,7 @@ pub async fn block_uses() -> Vec<BlockUse> {
                 .filter(|entry| names.contains(entry)),
         );
         for device in devices {
-            let dir = sysfs::join(BLOCK, &device);
+            let dir = sysfs::join(&block, &device);
             let ids = sysfs::text(&sysfs::join(&dir, "dev"))
                 .await
                 .unwrap_or_default();
@@ -241,7 +274,11 @@ pub async fn block_uses() -> Vec<BlockUse> {
 
 /// The command name of one process.
 pub async fn comm(pid: i64) -> Option<String> {
-    sysfs::proc_text(&alloc::format!("/proc/{pid}/comm")).await
+    comm_in(&sysfs::proc_root().await, pid).await
+}
+
+pub(crate) async fn comm_in(procfs: &str, pid: i64) -> Option<String> {
+    sysfs::proc_text(&sysfs::join(procfs, &alloc::format!("{pid}/comm"))).await
 }
 
 /// The use of one VFIO group character device.
@@ -261,7 +298,19 @@ pub enum VfioGroup {
 
 /// Probes one VFIO group by opening its character device.
 pub async fn vfio_group(group: u32) -> VfioGroup {
-    let path = alloc::format!("/dev/vfio/{group}");
+    let procfs = sysfs::proc_root().await;
+    let Some(dev) = sysfs::dev_root(&procfs).await else {
+        return VfioGroup::Unknown;
+    };
+    vfio_group_in(&dev, group).await
+}
+
+pub(crate) fn vfio_path(dev: &str, group: u32) -> String {
+    sysfs::join(dev, &alloc::format!("vfio/{group}"))
+}
+
+pub(crate) async fn vfio_group_in(dev: &str, group: u32) -> VfioGroup {
+    let path = vfio_path(dev, group);
     if !sysfs::exists(&path).await {
         return VfioGroup::Absent;
     }

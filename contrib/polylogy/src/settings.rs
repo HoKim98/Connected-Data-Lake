@@ -1,18 +1,18 @@
-//! The node configuration: one `/etc/polylogy/config.json` for every polylogy
-//! crate, read once and handed to each library as its own view.
+//! The node configuration, read once and handed to each library as its own
+//! view.
 //!
 //! The file carries the control fields (`state`, `sysfs`, `toolDirs`, …),
 //! the probe's `snmp` object, the `kube` object and the fields below. An
-//! absent file yields the defaults of every view.
+//! absent file yields service and account defaults.
 
 use alloc::{string::String, vec::Vec};
 
-use polylogy_control::{Config, attr};
+use polylogy_control::{Config, attr, config::configuration_path};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use wasm_direct_core::error::ErrorKind;
 
 use crate::Result;
-pub use crate::consts::settings::{CONFIG_PATH, HOLDER_IMAGE};
+pub use crate::consts::settings::HOLDER_IMAGE;
 
 /// The fields of this crate.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -119,20 +119,32 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Reads [`CONFIG_PATH`], or the defaults when the file is absent.
+    /// Reads the service or account configuration, or uses defaults.
     pub async fn load() -> Result<Self> {
-        Self::load_from(CONFIG_PATH).await
+        Self::read_from(configuration_path().await?.as_deref()).await
     }
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
-        match attr::read(path).await {
-            Ok(bytes) => Self::parse(&bytes),
-            Err(fault) if *fault.kind() == ErrorKind::NotFound => {
-                Self::parse(b"{}")
+        Self::read_from(Some(path)).await
+    }
+
+    async fn read_from(path: Option<&str>) -> Result<Self> {
+        let mut settings = if let Some(path) = path {
+            match attr::read(path).await {
+                Ok(bytes) => Self::parse(&bytes)?,
+                Err(fault) if *fault.kind() == ErrorKind::NotFound => {
+                    Self::parse(b"{}")?
+                }
+                Err(fault) => return Err(fault),
             }
-            Err(fault) => Err(fault),
-        }
+        } else {
+            Self::parse(b"{}")?
+        };
+        settings.control.resolve_host_defaults().await?;
+        settings.kube.state.clone_from(&settings.control.state);
+        settings.kube.resolve_host_defaults().await;
+        Ok(settings)
     }
 
     /// Takes every view from one configuration document.

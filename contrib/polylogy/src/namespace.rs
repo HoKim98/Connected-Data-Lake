@@ -75,7 +75,7 @@ use crate::{
     deploy::{Deployment, Endpoint, Held},
     node::{GraphQuery, LeaseRequest, Node, PeerState, Scope},
     peers::Peer,
-    settings::{CONFIG_PATH, NamespaceOptions},
+    settings::NamespaceOptions,
 };
 
 /// One global namespace over the graph of this machine, the peer gateways
@@ -196,9 +196,9 @@ fn hold_leased(graph: &mut Graph, leases: &[Lease]) {
 }
 
 impl Namespace {
-    /// The namespace of [`CONFIG_PATH`].
+    /// The namespace of the service or account configuration.
     pub async fn open() -> Result<Self> {
-        Self::open_from(CONFIG_PATH).await
+        Self::over(Node::load().await?).await
     }
 
     /// The namespace of one configuration file.
@@ -263,8 +263,8 @@ impl Namespace {
         })
     }
 
-    /// The namespace of [`CONFIG_PATH`] with the classes a caller adds (a
-    /// runtime's class writer), each in place of the class on file with its
+    /// The namespace of the service or account with the classes a caller adds
+    /// (a runtime's class writer), each in place of the class on file with its
     /// name.
     pub async fn with_classes(classes: &[AcceleratorClass]) -> Result<Self> {
         Self::over(Node::load().await?.with_classes(classes)).await

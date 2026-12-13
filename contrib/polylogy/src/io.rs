@@ -9,12 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use wasm_direct_core::builtins;
 
-use crate::{
-    Fault, Result,
-    consts::io::CHUNK,
-    node::Node,
-    settings::{CONFIG_PATH, Settings},
-};
+use crate::{Fault, Result, consts::io::CHUNK, node::Node, settings::Settings};
 
 /// Reads standard input to its end.
 pub async fn read_stdin() -> Result<Vec<u8>> {
@@ -24,8 +19,7 @@ pub async fn read_stdin() -> Result<Vec<u8>> {
 }
 
 /// One work's request: the JSON object on standard input, whose `config`
-/// field names the configuration file in place of
-/// `/etc/polylogy/config.json`.
+/// field overrides the service or account configuration.
 pub struct Input {
     value: Value,
 }
@@ -43,11 +37,8 @@ pub async fn input() -> Result<Input> {
 
 impl Input {
     /// The configuration file the request names.
-    pub fn config(&self) -> &str {
-        self.value
-            .get("config")
-            .and_then(Value::as_str)
-            .unwrap_or(CONFIG_PATH)
+    pub fn config(&self) -> Option<&str> {
+        self.value.get("config").and_then(Value::as_str)
     }
 
     /// The node over the named configuration, with the classes the
@@ -58,12 +49,19 @@ impl Input {
             Some(classes) => Vec::<AcceleratorClass>::deserialize(classes)?,
             None => Vec::new(),
         };
-        Ok(Node::load_from(self.config()).await?.with_classes(&classes))
+        let node = match self.config() {
+            Some(path) => Node::load_from(path).await?,
+            None => Node::load().await?,
+        };
+        Ok(node.with_classes(&classes))
     }
 
     /// The settings of the named configuration.
     pub async fn settings(&self) -> Result<Settings> {
-        Settings::load_from(self.config()).await
+        match self.config() {
+            Some(path) => Settings::load_from(path).await,
+            None => Settings::load().await,
+        }
     }
 
     /// The request as one type.

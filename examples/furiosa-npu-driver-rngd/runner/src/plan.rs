@@ -45,17 +45,21 @@ pub struct Plan {
     pub model: Option<PathBuf>,
     /// The wasm-direct-fs root on this machine whose `models/` mirrors
     /// `--models-root`.
-    #[arg(long, default_value = "/mnt/build/fs-origins/fs")]
+    #[arg(long, env = "RNGD_FS_ROOT", default_value = "fs-origins/fs")]
     pub fs_root: PathBuf,
     /// The directory the fs root's `models/` mirrors.
-    #[arg(long, default_value = "/mnt/build/models")]
+    #[arg(long, env = "RNGD_MODELS_ROOT", default_value = "models")]
     pub models_root: PathBuf,
     /// The wasm-direct-fs works image; by default the runner builds it on
     /// the current PolyASM lane under `--gateway-target`.
     #[arg(long)]
     pub fs_works: Option<PathBuf>,
     /// The gateway's cargo target directory.
-    #[arg(long, default_value = "/mnt/build/npu-runner/gateway-target")]
+    #[arg(
+        long,
+        env = "RNGD_GATEWAY_TARGET",
+        default_value = "target/rngd-gateway"
+    )]
     pub gateway_target: PathBuf,
     /// Prompt lengths of the warm-up requests, comma separated.
     #[arg(long, value_delimiter = ',', default_value = "128")]

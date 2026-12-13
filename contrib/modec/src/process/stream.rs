@@ -102,8 +102,10 @@ impl Pipes {
     ) -> Result<()> {
         let stdout = scratch.stdout.to_string();
         let stderr = scratch.stderr.to_string();
+        let mkfifo = programs::system_program("mkfifo")
+            .context("No mkfifo on the system executable search path")?;
         let handle = builtins::process::spawn(
-            "/usr/bin/mkfifo",
+            &mkfifo,
             &["-m", "600", "--", &stdout, &stderr],
             "/",
             &scratch.file("setup.stdout")?,

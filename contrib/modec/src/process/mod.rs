@@ -42,6 +42,8 @@ use crate::{
 };
 
 mod execution;
+#[cfg(not(windows))]
+mod programs;
 mod stream;
 mod target;
 #[cfg(windows)]
@@ -643,20 +645,10 @@ async fn spawn(
             arguments.extend(command.arguments.iter().cloned());
             let arguments: Vec<_> =
                 arguments.iter().map(String::as_str).collect();
-            // Preserve /bin/sh on hosts that provide it, including macOS. An
-            // /usr-only sandbox can omit /bin; resolve its shell inside the
-            // existing grant.
-            let shell =
-                match builtins::fs::statx(&PathBuf::try_from("/bin/sh")?).await
-                {
-                    Ok(_) => "/bin/sh",
-                    Err(error) if *error.kind() == ErrorKind::NotFound => {
-                        "/usr/bin/sh"
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+            let shell = programs::system_program("sh")
+                .context("No shell on the system executable search path")?;
             Ok(builtins::process::spawn(
-                shell,
+                &shell,
                 &arguments,
                 &command.directory,
                 stdout,

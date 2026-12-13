@@ -79,7 +79,7 @@ use crate::{
         experiment::{
             CARD_RUN, CLASS, CLASS_FILE, FS_WORKS_BACKEND, FS_WORKS_LANE,
             FS_WORKS_TARGET, GATEWAY_BASE_GIB, GATEWAY_FEATURES, LAGS,
-            LEASE_TTL_MS, LOCAL_LOG_ROOT, LOCK, NORMAL_95, OWNER, POLL_SECONDS,
+            LEASE_TTL_MS, LOCAL_LOG_ROOT, NORMAL_95, OWNER, POLL_SECONDS,
             POLYLOGY, PORT, SERVING, TICK_NS, VM_BASE_GIB, VM_HOST_RESERVE_GIB,
         },
         kbuild::MODULE,
@@ -184,11 +184,14 @@ pub struct Experiment {
     pub class: String,
     /// The class description on the node that the lease writes to
     /// polylogy's state when polylogy keeps no class of `--class`.
-    #[arg(long, default_value = CLASS_FILE)]
+    #[arg(long, env = "RNGD_CLASS_FILE", default_value = CLASS_FILE)]
     pub class_file: PathBuf,
     /// The NPU node (an ssh host).
-    #[arg(long, default_value = "furiosa-npu-sandbox")]
+    #[arg(long, env = "RNGD_NODE", default_value = "")]
     pub node: String,
+    /// The common hardware lock path used by all runners on the node.
+    #[arg(long, env = "RNGD_HARDWARE_LOCK")]
+    pub hardware_lock: Option<PathBuf>,
     /// The reference model directory on the node (`config.json`, and
     /// `artifact.json` or an FXB), for goals 1 to 3.
     #[arg(long)]
@@ -222,31 +225,35 @@ pub struct Experiment {
     #[arg(long = "run-file", value_name = "PATH")]
     pub run_files: Vec<PathBuf>,
     /// The vendor SDK environment on the node.
-    #[arg(long, default_value = "/mnt/build/venvs/furiosa-llm-2026.3.0")]
+    #[arg(long, env = "RNGD_SDK", default_value = "furiosa-llm")]
     pub sdk: PathBuf,
     /// The directory the vendor serve reads the Harmony vocabulary from
     /// (`TIKTOKEN_RS_CACHE_DIR`), on the node.
-    #[arg(long, default_value = "/mnt/build/tiktoken-rs-cache")]
-    pub vocabulary_cache: PathBuf,
-    /// The vendor module source on this machine.
     #[arg(
         long,
-        default_value = "/mnt/build/polytime-npu-work/official-rngd-7.0-src"
+        env = "TIKTOKEN_RS_CACHE_DIR",
+        default_value = "tiktoken-rs-cache"
     )]
+    pub vocabulary_cache: PathBuf,
+    /// The vendor module source on this machine.
+    #[arg(long, env = "RNGD_OFFICIAL_SOURCE", default_value = "official-rngd")]
     pub official_source: PathBuf,
     /// The VM kernel (`vmlinuz-*`) and its 9p modules (`modules/`), on the
     /// node.
-    #[arg(long, default_value = "/mnt/build/toolchains/rngd-linux7-vm")]
+    #[arg(long, env = "RNGD_KERNEL_INPUTS", default_value = "rngd-vm")]
     pub kernel_inputs: PathBuf,
+    /// The BusyBox executable on the node.
+    #[arg(long, env = "RNGD_NODE_BUSYBOX")]
+    pub node_busybox: Option<PathBuf>,
     /// The polylogy runtime (`wasm-direct-npu`) and control
     /// (`polylogy_control.poly`), on the node.
-    #[arg(long, default_value = POLYLOGY)]
+    #[arg(long, env = "RNGD_POLYLOGY_DIR", default_value = POLYLOGY)]
     pub polylogy: PathBuf,
     /// The wasm-direct-fs root the gateway's root links, on the node.
-    #[arg(long, default_value = "/data/npu-runner/fs-origins/fs")]
+    #[arg(long, env = "RNGD_FS_ROOT", default_value = "fs-origins/fs")]
     pub fs_root: PathBuf,
     /// The directory the fs root's `models/` mirrors, on the node.
-    #[arg(long, default_value = "/mnt/build/models")]
+    #[arg(long, env = "RNGD_MODELS_ROOT", default_value = "models")]
     pub models_root: PathBuf,
     /// The wasm-direct-fs works image, on this machine; by default the
     /// runner builds it on the current PolyASM lane (`FS_WORKS_LANE` for
@@ -255,7 +262,11 @@ pub struct Experiment {
     #[arg(long)]
     pub fs_works: Option<PathBuf>,
     /// The gateway's cargo target directory, on this machine.
-    #[arg(long, default_value = "/mnt/build/npu-runner/gateway-target")]
+    #[arg(
+        long,
+        env = "RNGD_GATEWAY_TARGET",
+        default_value = "target/rngd-gateway"
+    )]
     pub gateway_target: PathBuf,
     /// The API the requests take: streamed generation, embeddings or
     /// scores.
@@ -362,11 +373,11 @@ pub struct Experiment {
     pub out: PathBuf,
     /// The directory the node's VM console and server logs land in, one
     /// subdirectory per run, on this machine.
-    #[arg(long, default_value = "/mnt/build/npu-runner/kept")]
+    #[arg(long, env = "RNGD_KEEP_DIR", default_value = "target/rngd-kept")]
     pub keep: PathBuf,
     /// The node directory each run's files land in, one subdirectory per
     /// run.
-    #[arg(long, default_value = "/data/npu-runner")]
+    #[arg(long, env = "RNGD_REMOTE_DIR", default_value = "npu-runner")]
     pub remote: PathBuf,
     #[arg(long, value_enum, default_value_t = Role::Local, hide = true)]
     pub role: Role,
@@ -376,6 +387,12 @@ pub struct Experiment {
 }
 
 impl Experiment {
+    fn hardware_lock(&self) -> Outcome<&Path> {
+        self.hardware_lock.as_deref().ok_or_else(|| {
+            Fault::new("the run needs --hardware-lock or RNGD_HARDWARE_LOCK")
+        })
+    }
+
     /// The model directory goals 1 to 3 serve.
     fn model(&self) -> Outcome<&Path> {
         self.model.as_deref().ok_or_else(|| {
@@ -394,7 +411,12 @@ impl Experiment {
     }
 
     /// The node-role arguments: every option the node and guest read.
-    fn forwarded(&self, run_directory: &Path) -> Vec<String> {
+    fn forwarded(
+        &self,
+        run_directory: &Path,
+        account_dir: &Path,
+        hardware_lock: &Path,
+    ) -> Vec<String> {
         let mut out = vec![
             "experiment".to_owned(),
             "--role".to_owned(),
@@ -408,6 +430,7 @@ impl Experiment {
             out.push(format!("--{name}"));
             out.push(value);
         };
+        put("hardware-lock", hardware_lock.display().to_string());
         if let Some(npus) = self.npus {
             put("npus", npus.to_string());
         }
@@ -415,16 +438,19 @@ impl Experiment {
             put("available", joined(&self.available));
         }
         if let Some(model) = &self.model {
-            put("model", model.display().to_string());
+            put("model", account_dir.join(model).display().to_string());
         }
         if let Some(work) = &self.work {
             put("work", work.clone());
         }
         if let Some(fxb) = &self.fxb {
-            put("fxb", fxb.display().to_string());
+            put("fxb", account_dir.join(fxb).display().to_string());
         }
         put("class", self.class.clone());
-        put("class-file", self.class_file.display().to_string());
+        put(
+            "class-file",
+            account_dir.join(&self.class_file).display().to_string(),
+        );
         if !self.prompt.is_empty() {
             put("prompt", joined(&self.prompt));
         }
@@ -436,7 +462,13 @@ impl Experiment {
             ("fs-root", &self.fs_root),
             ("models-root", &self.models_root),
         ] {
-            put(name, value.display().to_string());
+            put(name, account_dir.join(value).display().to_string());
+        }
+        if let Some(busybox) = &self.node_busybox {
+            put(
+                "node-busybox",
+                account_dir.join(busybox).display().to_string(),
+            );
         }
         put("endpoint", self.endpoint.name().to_owned());
         put("prompt-length", joined(&self.prompt_length));
@@ -485,9 +517,9 @@ impl Experiment {
 }
 
 /// Runs the role the arguments name.
-pub fn experiment(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
+pub fn worker(arguments: &Experiment) -> Outcome<()> {
     match arguments.role {
-        Role::Local => local(layout, arguments),
+        Role::Local => Err(Fault::new("the local role needs the build layout")),
         Role::Node => node(arguments),
         Role::Guest => guest(arguments).inspect_err(|failed| {
             if let Some(run_directory) = &arguments.run
@@ -551,7 +583,11 @@ fn real(count: usize) -> f64 {
 
 // ------------------------------------------------------------------ local
 
-fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
+pub fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
+    if arguments.node.is_empty() {
+        return Err(Fault::new("the local role needs --node or RNGD_NODE"));
+    }
+    let hardware_lock = arguments.hardware_lock()?;
     let ssh = |command: &str| {
         run(
             Path::new("ssh"),
@@ -603,20 +639,31 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     )?;
     let runner = std::fs::read_link("/proc/self/exe")
         .map_err(|source| fault("runner executable", source))?;
-    let remote = arguments.remote.join(format!("run-{}", std::process::id()));
+    let account_dir = ssh("pwd -P")?;
+    let account_dir = Path::new(account_dir.trim_end_matches('\n'));
+    if !account_dir.is_absolute()
+        || account_dir.to_string_lossy().contains('\n')
+    {
+        return Err(Fault::new(
+            "the node returned an invalid account directory",
+        ));
+    }
+    let remote_root = account_dir.join(&arguments.remote);
+    let hardware_lock = account_dir.join(hardware_lock);
+    let remote = remote_root.join(format!("run-{}", std::process::id()));
     let at = |name: &str| remote.join(name).display().to_string();
     // The run directories belong to the ssh user, wherever `--remote` sits.
     // Each module keeps its own name, the name polylogy reads back after
     // the load, in a directory of its arm.
     ssh(&format!(
         "sudo -n install -d -o \"$(id -un)\" {} {} {} {} {} {} {}",
-        shell_word(&arguments.remote.display().to_string()),
-        at(""),
-        at("gateway"),
-        at("control"),
-        at("own"),
-        at("official"),
-        at("files")
+        shell_word(&remote_root.display().to_string()),
+        shell_word(&at("")),
+        shell_word(&at("gateway")),
+        shell_word(&at("control")),
+        shell_word(&at("own")),
+        shell_word(&at("official")),
+        shell_word(&at("files"))
     ))?;
     scp(&runner, &at("runner"))?;
     scp(&layout.object(), &at(&format!("own/{MODULE}.ko")))?;
@@ -659,7 +706,7 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
             prepared,
             &json!({
                 "node": arguments.node, "run": remote,
-                "arguments": arguments.forwarded(&remote),
+                "arguments": arguments.forwarded(&remote, account_dir, &hardware_lock),
                 "out": arguments.out, "keep": arguments.keep,
             }),
         );
@@ -668,11 +715,11 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
     let mut line = match arguments.vm_numa {
         Some(node) => format!(
             "sudo -n numactl --cpunodebind={node} --membind={node} {}",
-            at("runner")
+            shell_word(&at("runner"))
         ),
-        None => format!("sudo -n {}", at("runner")),
+        None => format!("sudo -n {}", shell_word(&at("runner"))),
     };
-    for word in arguments.forwarded(&remote) {
+    for word in arguments.forwarded(&remote, account_dir, &hardware_lock) {
         line.push(' ');
         line.push_str(&shell_word(&word));
     }
@@ -900,11 +947,18 @@ fn node_batch(entries: &Value) -> Outcome<()> {
         }
         experiments.push(experiment);
     }
-    if experiments.is_empty() {
-        return Err(Fault::new("a batch names its prepared experiments"));
+    let hardware_lock = experiments
+        .first()
+        .ok_or_else(|| Fault::new("a batch names its prepared experiments"))?
+        .hardware_lock()?;
+    for experiment in &experiments {
+        if experiment.hardware_lock()? != hardware_lock {
+            return Err(Fault::new("a batch shares one hardware lock path"));
+        }
     }
     let cards = cards.into_iter().collect::<Vec<_>>();
-    lock(&cards)?;
+    let lock_path = lock_path(hardware_lock, &cards);
+    lock(&lock_path)?;
     let outcome = (|| {
         let required = experiments
             .iter()
@@ -943,7 +997,7 @@ fn node_batch(entries: &Value) -> Outcome<()> {
             Err(Fault::new(failures.join("; ")))
         }
     })();
-    unlock(&cards);
+    unlock(&lock_path);
     outcome
 }
 
@@ -1034,7 +1088,7 @@ pub struct Discover {
     pub node: Option<String>,
     /// The polylogy runtime (`wasm-direct-npu`) and control
     /// (`polylogy_control.poly`) on that machine.
-    #[arg(long, default_value = POLYLOGY)]
+    #[arg(long, env = "RNGD_POLYLOGY_DIR", default_value = POLYLOGY)]
     pub polylogy: PathBuf,
     /// The accelerator class polylogy keeps on file.
     #[arg(long, default_value = CLASS)]
@@ -1248,26 +1302,32 @@ fn holder() -> String {
 /// The hardware lock of a card set: the node's lock when the run takes every
 /// card, and for the card numbers `--available` names a lock named after
 /// them, so runs over disjoint card sets hold their locks side by side.
-fn lock_path(cards: &[usize]) -> PathBuf {
+fn lock_path(base: &Path, cards: &[usize]) -> PathBuf {
+    if cards.is_empty() {
+        return base.to_path_buf();
+    }
     let mut cards = cards.to_vec();
     cards.sort_unstable();
     cards.dedup();
-    if cards.is_empty() {
-        PathBuf::from(LOCK)
-    } else {
-        let names = cards.iter().map(ToString::to_string).collect::<Vec<_>>();
-        PathBuf::from(format!("{LOCK}.{}", names.join("-")))
-    }
+    let names = cards.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut name = base.as_os_str().to_os_string();
+    name.push(format!(".{}", names.join("-")));
+    name.into()
 }
 
 /// Takes the hardware lock of `cards`. A lock whose holder line names a
 /// runner process that has ended passes to this run; every other holder
 /// keeps it until it lets go.
-fn lock(cards: &[usize]) -> Outcome<()> {
-    let lock = lock_path(cards);
+fn lock(lock: &Path) -> Outcome<()> {
+    if !lock.is_absolute() || !lock.parent().is_some_and(Path::is_dir) {
+        return Err(Fault::new(format!(
+            "the hardware lock needs an existing parent directory: {}",
+            lock.display()
+        )));
+    }
     let mine = holder();
     loop {
-        if std::fs::create_dir(&lock).is_ok() {
+        if std::fs::create_dir(lock).is_ok() {
             return write_file(&lock.join("owner"), &format!("{mine}\n"));
         }
         let owner =
@@ -1282,7 +1342,7 @@ fn lock(cards: &[usize]) -> Outcome<()> {
                 owner = owner.trim(),
                 "the hardware lock passes on from an ended runner",
             );
-            if let Err(error) = std::fs::remove_dir_all(&lock) {
+            if let Err(error) = std::fs::remove_dir_all(lock) {
                 ::wasm_direct_core::tracing::warn!(
                     "failed to remove a hardware lock: {error}"
                 );
@@ -1298,11 +1358,10 @@ fn lock(cards: &[usize]) -> Outcome<()> {
     }
 }
 
-fn unlock(cards: &[usize]) {
-    let lock = lock_path(cards);
+fn unlock(lock: &Path) {
     if std::fs::read_to_string(lock.join("owner"))
         .is_ok_and(|owner| owner.trim() == holder())
-        && let Err(error) = std::fs::remove_dir_all(&lock)
+        && let Err(error) = std::fs::remove_dir_all(lock)
     {
         ::wasm_direct_core::tracing::warn!(
             "failed to remove a hardware lock: {error}"
@@ -1311,9 +1370,10 @@ fn unlock(cards: &[usize]) {
 }
 
 fn node(arguments: &Experiment) -> Outcome<()> {
-    lock(&arguments.available)?;
+    let lock_path = lock_path(arguments.hardware_lock()?, &arguments.available);
+    lock(&lock_path)?;
     let outcome = node_locked(arguments);
-    unlock(&arguments.available);
+    unlock(&lock_path);
     outcome
 }
 
@@ -2101,10 +2161,8 @@ fn boot(
     ] {
         make_directory(&init_root.join(directory))?;
     }
-    copy_file(
-        Path::new("/usr/bin/busybox"),
-        &init_root.join("bin/busybox"),
-    )?;
+    let busybox = crate::busybox(arguments.node_busybox.as_deref())?;
+    copy_file(&busybox, &init_root.join("bin/busybox"))?;
     crate::vm::set_executable(&init_root.join("bin/busybox"))?;
     for applet in ["sh", "mount", "insmod", "mkdir", "ip", "chroot", "poweroff"]
     {
@@ -2121,14 +2179,23 @@ fn boot(
             &init_root.join(format!("modules/{module}.ko")),
         )?;
     }
-    let run_text = run_directory.display().to_string();
+    let run_text = shell_word(&run_directory.display().to_string());
+    let runner =
+        shell_word(&run_directory.join("runner").display().to_string());
+    let node_run = run_directory.strip_prefix("/").map_err(|source| {
+        fault("the node run directory must be absolute", source)
+    })?;
+    let host_root = Path::new("/hostroot").join(node_run);
+    let host_fs = shell_word(&host_root.join("fs").display().to_string());
+    let host_control =
+        shell_word(&host_root.join("control").display().to_string());
     let model = arguments.model.as_ref().map_or_else(String::new, |model| {
         format!(" --model {}", shell_word(&model.display().to_string()))
     });
     let polylogy_root = shell_word(&arguments.polylogy.display().to_string());
     let fs_mount = if arguments.goal.serves_requests() {
         format!(
-            "mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 fsroot /hostroot{run_text}/fs\n"
+            "mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 fsroot {host_fs}\n"
         )
     } else {
         String::new()
@@ -2142,8 +2209,8 @@ fn boot(
         mount -t tmpfs -o size=16G tmpfs /tmp\nmount -t tmpfs -o size=1G tmpfs /run\n\
         mkdir -p /tmp/home /tmp/cache /tmp/hf /tmp/watch /dev/shm\nmount -t tmpfs -o size=2G tmpfs /dev/shm\n\
         for dir in proc sys dev tmp run; do mount --bind /$dir /hostroot/$dir; done\n\
-        mount --bind /control /hostroot{run_text}/control\nip link set lo up\n\
-        if chroot /hostroot {run_text}/runner experiment --role guest --run {run_text}{model} --polylogy {polylogy_root}; then echo complete >/control/guest-complete; \
+        mount --bind /control {host_control}\nip link set lo up\n\
+        if chroot /hostroot {runner} experiment --role guest --run {run_text}{model} --polylogy {polylogy_root}; then echo complete >/control/guest-complete; \
         else echo failed >/control/guest-failed; fi\npoweroff -f\n"
     );
     write_file(&init_root.join("init"), &init)?;

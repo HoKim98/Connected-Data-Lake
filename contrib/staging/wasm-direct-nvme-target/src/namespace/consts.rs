@@ -74,6 +74,7 @@ pub(super) const SIZE_AT: usize = 0;
 
 /// The sink of the read ahead, the null device, which takes every byte it
 /// receives.
+#[cfg(not(target_os = "linux"))]
 pub(super) const SINK: &str = cfg_select! {
     windows => "NUL",
     _ => "/dev/null",

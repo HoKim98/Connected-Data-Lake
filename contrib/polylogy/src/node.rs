@@ -14,7 +14,7 @@ use polylogy_control::{
     Action, Ledger, Outcome, Report, Request, VmSpec, attr,
     cgroup::{self, Group},
     launch::{self, Launch, Started},
-    ledger,
+    ledger, process,
 };
 use polylogy_graph::{
     AcceleratorClass, Body, Calibration, Demand, Graph, KRange, Lease,
@@ -29,12 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::error::ErrorKind;
 
-use crate::{
-    Fault, Result,
-    api::PREFIX,
-    peers::Peer,
-    settings::{CONFIG_PATH, Settings},
-};
+use crate::{Fault, Result, api::PREFIX, peers::Peer, settings::Settings};
 
 /// Which graph a call reads.
 #[derive(
@@ -202,9 +197,12 @@ fn names_machine(name: &str, vertex_id: &str) -> bool {
 }
 
 impl Node {
-    /// The node over [`CONFIG_PATH`].
+    /// The node over the service or account configuration.
     pub async fn load() -> Result<Self> {
-        Self::load_from(CONFIG_PATH).await
+        Ok(Self {
+            settings: Settings::load().await?,
+            extra_classes: Vec::new(),
+        })
     }
 
     /// The node over one configuration file.
@@ -333,7 +331,7 @@ impl Node {
         let control = &settings.control;
         let reach = discover::Reach {
             tools: polylogy_probe::tool::Tools {
-                dirs: control.tool_dirs.clone(),
+                dirs: process::tool_dirs(control).await?.into_owned(),
                 scratch: settings.state_path("proc"),
                 poll_ms: control.poll_ms,
             },

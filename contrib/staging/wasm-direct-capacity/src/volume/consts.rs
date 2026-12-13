@@ -114,8 +114,8 @@ cfg_select! {
         /// block, in its low half.
         pub(super) const BSIZE: usize = 0;
 
-        /// The directory of the devices, before the name of each device.
-        pub(super) const DEVICE: &str = "/dev/";
+        /// The filesystem type of the kernel device mount.
+        pub(super) const DEVFS: &str = "devfs";
 
         /// The word that holds `f_flags` of `struct statfs` in its low half.
         pub(super) const FLAGS: usize = 8;
@@ -123,6 +123,9 @@ cfg_select! {
         /// The words of `f_mntfromname` of `struct statfs`, bytes 1,112 to
         /// 2,136.
         pub(super) const FROM: Range<usize> = 139..267;
+
+        /// The words of `f_fstypename` of `struct statfs`, bytes 72 to 88.
+        pub(super) const FS_TYPE: Range<usize> = 9..11;
 
         /// The bytes of the `uuid_t` in the reply of getattrlist(2) to
         /// `ATTRIBUTES`, after its length word.

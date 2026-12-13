@@ -47,6 +47,7 @@ pub struct Observation {
 /// `<bus>:<driver>`; the walk asks the module whose name the driver spells
 /// first and the remaining modules after it.
 async fn driver_modules(
+    module_dir: &str,
     pci: &Pci,
     modules: &[Module],
 ) -> BTreeMap<String, String> {
@@ -75,7 +76,7 @@ async fn driver_modules(
         if pending.is_empty() {
             break;
         }
-        let dir = sysfs::join(&sysfs::join(MODULES, module), "drivers");
+        let dir = sysfs::join(&sysfs::join(module_dir, module), "drivers");
         for entry in sysfs::names(&dir).await {
             let Some(driver) = entry.strip_prefix("pci:") else {
                 continue;
@@ -90,18 +91,21 @@ async fn driver_modules(
 
 /// Observes this machine.
 pub async fn observe() -> Result<Observation> {
-    let system = system::discover().await;
-    let pci = pci::discover().await?;
-    let network = net::discover().await;
-    let modules = kernel::modules().await;
-    let driver_modules = driver_modules(&pci, &modules).await;
+    let procfs = sysfs::proc_root().await;
+    let sys = sysfs::sys_root(&procfs).await;
+    let module_dir = sysfs::join(&sys, MODULES);
+    let system = system::discover_in(&procfs, &sys).await;
+    let pci = pci::discover_in(&sys).await?;
+    let network = net::discover_in(&procfs, &sys).await;
+    let modules = kernel::modules_in(&procfs).await;
+    let driver_modules = driver_modules(&module_dir, &pci, &modules).await;
     let mut module_parameters = BTreeMap::new();
     for module in driver_modules.values() {
-        let dir = sysfs::join(&sysfs::join(MODULES, module), "parameters");
+        let dir = sysfs::join(&sysfs::join(&module_dir, module), "parameters");
         module_parameters.insert(module.clone(), sysfs::names(&dir).await);
     }
     Ok(Observation {
-        arch: sysfs::proc_text("/proc/sys/kernel/arch").await,
+        arch: sysfs::proc_text(&sysfs::join(&procfs, "sys/kernel/arch")).await,
         system,
         pci,
         network,

@@ -19,16 +19,20 @@ use wasm_direct_core::{builtins, path::PathBuf};
 
 use crate::{consts::tool::RUNNING, sysfs};
 
-/// The directories a tool name resolves in, first match first.
-pub fn default_dirs() -> Vec<String> {
-    vec![
-        String::from("/usr/local/sbin"),
-        String::from("/usr/local/bin"),
-        String::from("/usr/sbin"),
-        String::from("/usr/bin"),
-        String::from("/sbin"),
-        String::from("/bin"),
-    ]
+/// The host process's absolute PATH entries, in search order.
+pub async fn default_dirs() -> Vec<String> {
+    let Ok(environment) = sysfs::environment().await else {
+        return Vec::new();
+    };
+    environment
+        .split(|byte| *byte == 0)
+        .find_map(|entry| entry.strip_prefix(b"PATH="))
+        .into_iter()
+        .flat_map(|path| path.split(|byte| *byte == b':'))
+        .filter_map(|dir| core::str::from_utf8(dir).ok())
+        .filter(|dir| dir.starts_with('/'))
+        .map(String::from)
+        .collect()
 }
 
 /// Where tools resolve and how their runs go.

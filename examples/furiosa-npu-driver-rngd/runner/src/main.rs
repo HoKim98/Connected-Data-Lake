@@ -6,9 +6,8 @@
 //! the kernel module tree. This runner drives both halves and the guest that
 //! loads the result.
 //!
-//! Every artifact this runner writes lands under `--work-dir`, outside the
-//! source tree, including the kbuild `Makefile` and the module sources kbuild
-//! compiles.
+//! The generated module sources and kbuild files live under `--work-dir`,
+//! separate from the source inputs.
 //!
 //! The commands are `toolchain`, `shim`, `module`, `build`, `vm`,
 //! `experiment`, `discover`, `inspect` and `plan`. `build` runs the first
@@ -160,44 +159,32 @@ struct Arguments {
     repository: PathBuf,
 
     /// The directory every generated artifact lands in.
-    #[arg(
-        long,
-        global = true,
-        default_value = "/mnt/build/polytime-npu-work/furiosa-npu-driver-rngd"
-    )]
-    work_dir: PathBuf,
+    #[arg(long, global = true, env = "RNGD_WORK_DIR")]
+    work_dir: Option<PathBuf>,
 
     /// The cargo target directory.
     ///
     /// The freestanding build takes a directory of its own beneath this one,
     /// named after the work directory, because the fold clears that
     /// directory before every build and each work directory keeps its own.
-    #[arg(
-        long,
-        global = true,
-        default_value = "/mnt/build/polytime-npu-work/target"
-    )]
-    target_dir: PathBuf,
+    #[arg(long, global = true, env = "CARGO_TARGET_DIR")]
+    target_dir: Option<PathBuf>,
 
     /// The parallel jobs every cargo build takes.
     #[arg(long, global = true, default_value_t = 8)]
     jobs: usize,
 
     /// The kernel release the module is built against.
-    #[arg(long, global = true, default_value = "7.0.0-30-generic")]
-    kernel_release: String,
+    #[arg(long, global = true, env = "RNGD_KERNEL_RELEASE")]
+    kernel_release: Option<String>,
 
     /// The kernel image the guest boots.
-    #[arg(
-        long,
-        global = true,
-        default_value = "/mnt/build/polytime-npu-work/vmlinuz-7.0.0-30-generic"
-    )]
-    kernel_image: PathBuf,
+    #[arg(long, global = true, env = "RNGD_KERNEL_IMAGE")]
+    kernel_image: Option<PathBuf>,
 
     /// The static shell the guest root carries.
-    #[arg(long, global = true, default_value = "/usr/bin/busybox")]
-    busybox: PathBuf,
+    #[arg(long, global = true, env = "RNGD_BUSYBOX")]
+    busybox: Option<PathBuf>,
 
     /// The seconds a guest run takes before it stops.
     #[arg(long, global = true, default_value_t = 900)]
@@ -298,37 +285,7 @@ fn main() -> ExitCode {
     ::wasm_direct_core::edma::EDMABuilder::observe(
         arguments.runtime.edma.openark.clone(),
     );
-    // The repository is canonical here, so every path a fault names is one
-    // a reader opens directly.
-    let repository = arguments
-        .repository
-        .canonicalize()
-        .unwrap_or_else(|_| arguments.repository.clone());
-    let (rust, cc) = toolchain::identity(&arguments.kernel_release);
-    let layout = Layout {
-        repository,
-        work: arguments.work_dir.clone(),
-        target: arguments.target_dir.clone(),
-        release: arguments.kernel_release.clone(),
-        rust,
-        cc,
-        jobs: arguments.jobs,
-    };
-    let answer = match arguments.command.clone().unwrap_or(Work::Build) {
-        Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),
-        Work::Shim => shim::fold(&layout).map(|_| ()),
-        Work::Module => kbuild::build(&layout).map(|_| ()),
-        Work::Build => build(&layout),
-        Work::Vm => guest(&layout, &arguments),
-        Work::Experiment(experiment) => {
-            experiment::experiment(&layout, &experiment)
-        }
-        Work::Batch(arguments) => experiment::batch(&arguments),
-        Work::Discover(arguments) => experiment::discover(&arguments),
-        Work::Inspect(arguments) => inspect::inspect(&arguments),
-        Work::Plan(arguments) => plan::plan(&layout, &arguments),
-    };
-    match answer {
+    match dispatch(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(fault) => {
             ::wasm_direct_core::tracing::error!("{fault}");
@@ -337,14 +294,81 @@ fn main() -> ExitCode {
     }
 }
 
+fn dispatch(arguments: &Arguments) -> Outcome<()> {
+    let command = arguments.command.clone().unwrap_or(Work::Build);
+    let command = match command {
+        Work::Batch(arguments) => return experiment::batch(&arguments),
+        Work::Discover(arguments) => return experiment::discover(&arguments),
+        Work::Inspect(arguments) => return inspect::inspect(&arguments),
+        Work::Experiment(arguments)
+            if arguments.role != experiment::Role::Local =>
+        {
+            return experiment::worker(&arguments);
+        }
+        command => command,
+    };
+    // The repository is canonical here, so every path a fault names is one
+    // a reader opens directly.
+    let repository = arguments
+        .repository
+        .canonicalize()
+        .unwrap_or_else(|_| arguments.repository.clone());
+    let release = match &arguments.kernel_release {
+        Some(release) => release.clone(),
+        None => {
+            let release =
+                capture(Path::new("uname"), &["-r".into()], None, &[])?;
+            let release = release.trim();
+            if release.is_empty() {
+                return Err(Fault::new(
+                    "uname returned an empty kernel release",
+                ));
+            }
+            release.to_owned()
+        }
+    };
+    let (rust, cc) = toolchain::identity(&release);
+    let target = arguments
+        .target_dir
+        .clone()
+        .unwrap_or_else(|| repository.join("target"));
+    let work = arguments
+        .work_dir
+        .clone()
+        .unwrap_or_else(|| target.join("furiosa-npu-driver-rngd"));
+    let layout = Layout {
+        repository,
+        work,
+        target,
+        release,
+        rust,
+        cc,
+        jobs: arguments.jobs,
+    };
+    match command {
+        Work::Toolchain => toolchain::prepare(&layout).map(|_| ()),
+        Work::Shim => shim::fold(&layout).map(|_| ()),
+        Work::Module => kbuild::build(&layout).map(|_| ()),
+        Work::Build => build(&layout),
+        Work::Vm => guest(&layout, arguments),
+        Work::Experiment(experiment) => experiment::local(&layout, &experiment),
+        Work::Plan(arguments) => plan::plan(&layout, &arguments),
+        Work::Batch(_) | Work::Discover(_) | Work::Inspect(_) => unreachable!(),
+    }
+}
+
 /// Boots one guest, building the module first when requested.
 fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
+    let kernel = arguments.kernel_image.clone().unwrap_or_else(|| {
+        Path::new("/boot").join(format!("vmlinuz-{}", layout.release))
+    });
+    let busybox = busybox(arguments.busybox.as_deref())?;
     if arguments.build_module {
         build(layout)?;
     }
     let request = vm::Request {
-        kernel: arguments.kernel_image.clone(),
-        busybox: arguments.busybox.clone(),
+        kernel,
+        busybox,
         timeout: arguments.timeout,
         command_timeout: arguments.command_timeout,
         guest_memory_mib: arguments.guest_memory_mib,
@@ -355,6 +379,21 @@ fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
         parameters: arguments.module_parameters.clone(),
     };
     vm::boot(layout, &request).map(|_| ())
+}
+
+fn busybox(configured: Option<&Path>) -> Outcome<PathBuf> {
+    if let Some(path) = configured {
+        return Ok(path.to_path_buf());
+    }
+    let discovered = capture(
+        Path::new("sh"),
+        &["-c".into(), "command -v busybox".into()],
+        None,
+        &[],
+    )?;
+    let path = Path::new(discovered.trim());
+    path.canonicalize()
+        .map_err(|error| Fault::new(format!("BusyBox path: {error}")))
 }
 
 /// Runs every build step in order.
