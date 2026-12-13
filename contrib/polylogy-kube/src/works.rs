@@ -10,8 +10,7 @@
 //!   of every pod, node, claim and DeviceLease.
 //!
 //! `reconcile` and `summary` take one optional JSON request on standard input,
-//! whose `config` field names the configuration file in place of
-//! `/etc/polylogy/config.json`.
+//! whose `config` field overrides the service configuration path.
 
 use alloc::{collections::BTreeMap, format, string::String};
 use core::{fmt::Write, time::Duration};
@@ -24,7 +23,7 @@ use crate::{
     api::{self, Ctx},
     clock::Instant,
     control, io, json,
-    settings::{CONFIG_PATH, Settings},
+    settings::Settings,
 };
 
 #[offload(
@@ -45,13 +44,10 @@ async fn requested() -> Result<Settings> {
     } else {
         ::serde_json::from_slice(&bytes)?
     };
-    Settings::load_from(
-        value
-            .get("config")
-            .and_then(Value::as_str)
-            .unwrap_or(CONFIG_PATH),
-    )
-    .await
+    match value.get("config").and_then(Value::as_str) {
+        Some(path) => Settings::load_from(path).await,
+        None => Settings::load().await,
+    }
 }
 
 /// One reconcile pass; answers the store sequence before and after.

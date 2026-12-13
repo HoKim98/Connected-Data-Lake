@@ -1,11 +1,10 @@
-//! The Kubernetes fields of `/etc/polylogy/config.json`.
+//! The Kubernetes fields of the polylogy service configuration.
 //!
-//! Every polylogy crate reads the same file and takes its own fields:
-//! `state` roots the object store at `<state>/kube`, and the `kube` object
-//! carries the timings of the control plane. An absent file yields the
+//! The `state` field roots the object store at `<state>/kube`. The `kube`
+//! object carries control-plane settings. An absent file yields the service
 //! defaults.
 
-use alloc::{format, string::String};
+use alloc::{format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
@@ -17,6 +16,8 @@ pub use crate::consts::settings::CONFIG_PATH;
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     /// The polylogy state directory; the store lives in `<state>/kube`.
+    /// If omitted, the service's `POLYLOGY_STATE_DIR` or systemd state
+    /// directory supplies it.
     pub state: String,
     pub kube: Kube,
 }
@@ -100,62 +101,112 @@ impl Default for Kube {
 }
 
 impl Settings {
-    /// Reads [`CONFIG_PATH`], or the defaults when the file is absent.
+    /// Reads `POLYLOGY_KUBE_CONFIG`, the systemd configuration directory, or
+    /// the conventional [`CONFIG_PATH`] when the service supplies neither.
     pub async fn load() -> Result<Self> {
-        Self::load_from(CONFIG_PATH).await
+        let environment = Self::environment().await;
+        let path = if let Some(path) =
+            Self::absolute(&environment, "POLYLOGY_KUBE_CONFIG")
+        {
+            String::from(path)
+        } else if let Some(directory) =
+            Self::directory(&environment, "CONFIGURATION_DIRECTORY")
+        {
+            format!("{}/config.json", directory.trim_end_matches('/'))
+        } else {
+            String::from(CONFIG_PATH)
+        };
+        Self::read_from(&path, &environment).await
     }
 
     /// Reads one configuration file, or the defaults when it is absent.
     pub async fn load_from(path: &str) -> Result<Self> {
+        Self::read_from(path, &Self::environment().await).await
+    }
+
+    async fn read_from(path: &str, environment: &[u8]) -> Result<Self> {
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct FileSettings {
+            state: Option<String>,
+            kube: Kube,
+        }
+
         let path = PathBuf::try_from(path)?;
-        let mut settings: Self = match fs::read(&path).await {
+        let file: FileSettings = match fs::read(&path).await {
             Ok(bytes) => serde_json::from_slice(&bytes)?,
             Err(error) if *error.kind() == ErrorKind::NotFound => {
-                Self::default()
+                FileSettings::default()
             }
             Err(error) => return Err(error),
         };
-        settings.resolve_host_defaults().await;
+        let state = file.state.unwrap_or_else(|| {
+            Self::service_state(environment)
+                .map_or_else(|| Self::default().state, String::from)
+        });
+        let mut settings = Self {
+            state,
+            kube: file.kube,
+        };
+        settings.apply_kube_environment(environment);
         Ok(settings)
     }
 
-    /// Resolves missing settings from the service's startup environment.
-    pub async fn resolve_host_defaults(&mut self) {
-        if !self.kube.version.is_empty() && !self.kube.local_root.is_empty() {
-            return;
-        }
-        let environment = crate::io::read("/proc/self/environ")
+    async fn environment() -> Vec<u8> {
+        crate::io::read("/proc/self/environ")
             .await
             .ok()
             .flatten()
-            .unwrap_or_default();
-        let value = |name: &str| {
-            environment.split(|byte| *byte == 0).find_map(|entry| {
-                let (key, value) =
-                    core::str::from_utf8(entry).ok()?.split_once('=')?;
-                (key == name).then_some(value)
-            })
-        };
+            .unwrap_or_default()
+    }
+
+    fn value<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
+        environment.split(|byte| *byte == 0).find_map(|entry| {
+            let (key, value) =
+                core::str::from_utf8(entry).ok()?.split_once('=')?;
+            (key == name).then_some(value)
+        })
+    }
+
+    fn absolute<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
+        Self::value(environment, name).filter(|path| path.starts_with('/'))
+    }
+
+    fn directory<'a>(environment: &'a [u8], name: &str) -> Option<&'a str> {
+        Self::value(environment, name)?
+            .split(':')
+            .find(|path| path.starts_with('/'))
+    }
+
+    fn service_state(environment: &[u8]) -> Option<&str> {
+        Self::absolute(environment, "POLYLOGY_STATE_DIR")
+            .or_else(|| Self::directory(environment, "STATE_DIRECTORY"))
+    }
+
+    /// Resolves missing Kubernetes settings from the startup environment.
+    pub async fn resolve_host_defaults(&mut self) {
+        if self.kube.version.is_empty() || self.kube.local_root.is_empty() {
+            self.apply_kube_environment(&Self::environment().await);
+        }
+    }
+
+    fn apply_kube_environment(&mut self, environment: &[u8]) {
         if self.kube.version.is_empty() {
-            self.kube.version = value("POLYLOGY_KUBE_VERSION")
-                .map(str::trim)
-                .filter(|version| !version.is_empty())
-                .map_or_else(
-                    || String::from(env!("CARGO_PKG_VERSION")),
-                    String::from,
-                );
+            self.kube.version =
+                Self::value(environment, "POLYLOGY_KUBE_VERSION")
+                    .map(str::trim)
+                    .filter(|version| !version.is_empty())
+                    .map_or_else(
+                        || String::from(env!("CARGO_PKG_VERSION")),
+                        String::from,
+                    );
         }
         if self.kube.local_root.is_empty() {
-            let absolute =
-                |name| value(name).filter(|path| path.starts_with('/'));
+            let absolute = |name| Self::absolute(environment, name);
             self.kube.local_root =
                 if let Some(root) = absolute("POLYLOGY_VOLUME_ROOT") {
                     String::from(root)
-                } else if let Some(state) =
-                    value("STATE_DIRECTORY").and_then(|paths| {
-                        paths.split(':').find(|path| path.starts_with('/'))
-                    })
-                {
+                } else if let Some(state) = Self::service_state(environment) {
                     format!("{}/volumes", state.trim_end_matches('/'))
                 } else if let Some(data) = absolute("XDG_DATA_HOME") {
                     format!("{}/polylogy/volumes", data.trim_end_matches('/'))

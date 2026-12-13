@@ -137,33 +137,33 @@ cfg_select! {
 
         use wasm_direct_core::primitive::Primitive;
 
-        use alloc::string::String;
+        use alloc::{string::String, vec};
 
         use crate::os::windows::{
-            FixedInfo, GetNetworkParams, GetSystemWindowsDirectoryW,
+            FixedInfo, GetNetworkParams, GetSystemDirectoryW,
         };
 
-        use self::consts::{BUFFER_OVERFLOW, FILLED, SYSTEM, WORD};
+        use self::consts::{BUFFER_OVERFLOW, FILLED, WORD};
 
         impl Resolver {
             /// Answers the hosts file under the system directory of the
-            /// machine, which `GetSystemWindowsDirectoryW` names.
+            /// machine, which `GetSystemDirectoryW` names.
             fn hosts() -> Result<PathBuf> {
-                let mut units = [u16::MIN; SYSTEM];
-                let size = u32::try_from(units.len()).unwrap_or(u32::MAX);
+                // SAFETY: A null buffer with zero capacity queries the size.
+                let size = unsafe { GetSystemDirectoryW(ptr::null_mut(), 0) };
+                if size == 0 {
+                    bail!(NotFound, "system directory");
+                }
+                let mut units = vec![0; size.to_usize_or_max()];
                 // SAFETY: The buffer holds `size` units.
-                let len = unsafe {
-                    GetSystemWindowsDirectoryW(units.as_mut_ptr(), size)
-                };
-                let Some(units) = units.get(..len.to_usize_or_max()) else {
-                    bail!(NotFound, "system directory, length {len}");
-                };
-                if units.is_empty() {
+                let len =
+                    unsafe { GetSystemDirectoryW(units.as_mut_ptr(), size) };
+                if len == 0 || len >= size {
                     bail!(NotFound, "system directory, length {len}");
                 }
-                let mut path: String = char::decode_utf16(units.iter().copied())
-                    .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-                    .collect();
+                let mut path =
+                    String::from_utf16(&units[..len.to_usize_or_max()])
+                        .map_err(|_| ErrorKind::InvalidData)?;
                 path.push_str(HOSTS);
                 PathBuf::try_from(path)
             }

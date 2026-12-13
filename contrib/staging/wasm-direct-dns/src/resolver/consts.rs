@@ -31,11 +31,7 @@ cfg_select! {
         /// The static table of names of the machine, the hosts file in the
         /// default `DataBasePath` of the TCP/IP parameters of Windows, under
         /// the system directory of the machine on whatever volume it stands.
-        pub(super) const HOSTS: &str = "\\System32\\drivers\\etc\\hosts";
-
-        /// The UTF-16 units of the longest system directory the resolver
-        /// reads (`MAX_PATH` of minwindef.h).
-        pub(super) const SYSTEM: usize = 260;
+        pub(super) const HOSTS: &str = "\\drivers\\etc\\hosts";
 
         /// The bytes of one word of the buffer, the alignment of its
         /// pointers.

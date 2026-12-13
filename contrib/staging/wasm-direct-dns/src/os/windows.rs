@@ -42,9 +42,9 @@ unsafe extern "system" {
 unsafe extern "system" {
     /// Writes the system directory of the machine in UTF-16, without its
     /// NUL, into `buffer` of `size` units and answers its length, or answers
-    /// the size it needs, or zero for a fault (GetSystemWindowsDirectoryW of
+    /// the size it needs, or zero for a fault (GetSystemDirectoryW of
     /// sysinfoapi.h).
-    pub(crate) unsafe fn GetSystemWindowsDirectoryW(
+    pub(crate) unsafe fn GetSystemDirectoryW(
         buffer: *mut u16,
         size: u32,
     ) -> u32;
