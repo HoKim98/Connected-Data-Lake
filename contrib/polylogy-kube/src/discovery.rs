@@ -70,10 +70,17 @@ async fn host_platform() -> Option<String> {
 
 /// `/version`.
 pub async fn version(text: &str) -> Value {
-    let text = text.strip_prefix('v').unwrap_or(text);
-    let mut parts = text.split(['.', '-', '+']);
-    let major = parts.next().unwrap_or("1");
-    let minor = parts.next().unwrap_or("0");
+    let configured = text.trim();
+    let configured = configured.strip_prefix('v').unwrap_or(configured);
+    let (text, major, minor) = if let Some((major, minor)) =
+        version_components(configured)
+    {
+        (configured, major, minor)
+    } else {
+        let package = env!("CARGO_PKG_VERSION");
+        let (major, minor) = version_components(package).unwrap_or_default();
+        (package, major, minor)
+    };
     json!({
         "major": major,
         "minor": minor,
@@ -93,6 +100,19 @@ pub async fn version(text: &str) -> Value {
         "compiler": "rustc",
         "platform": host_platform().await.unwrap_or_default(),
     })
+}
+
+fn version_components(version: &str) -> Option<(&str, &str)> {
+    let release = version.split(['-', '+']).next()?;
+    let mut parts = release.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    [major, minor]
+        .iter()
+        .all(|part| {
+            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .then_some((major, minor))
 }
 
 /// `/api`.

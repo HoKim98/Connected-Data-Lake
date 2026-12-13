@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+mod config;
 mod consts;
 
 // 교시: "설치 파일 등 일체는 get.mobilex.kr 에서 제공해야 하며, 이 파일들은
@@ -21,19 +22,16 @@ pub mod winget;
 
 use alloc::format;
 
-use wasm_direct_console::config::Config;
-use wasm_direct_core::{
-    export, fs, path::PathBuf, result::Result, serde::BytesSerialize,
-};
+use wasm_direct_core::{export, result::Result, serde::BytesSerialize};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 use self::{
     blobs::Blobs,
     catalog::Catalog,
     consts::{
-        ACCEPT, BLOBS, BROWSER, CALLBACK, CONFIG, CONTENT_TYPE, DOWNLOADS,
-        INDEX, INSTALLATION, JSON, LOCATION, NAVIGATE, QUERY, SEE_OTHER,
-        SEPARATOR, SETTINGS, WINGET,
+        ACCEPT, BLOBS, BROWSER, CALLBACK, CONTENT_TYPE, DOWNLOADS, INDEX,
+        INSTALLATION, JSON, LOCATION, NAVIGATE, QUERY, SEE_OTHER, SEPARATOR,
+        SETTINGS, WINGET,
     },
     downloads::Downloads,
     site::Site,
@@ -57,7 +55,7 @@ use self::{
 /// release store and the page at `/`.
 #[offload(route = r"^/", arch = "CPU", protocol = "L7/http")]
 async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    let config: Config = fs::read_to_json(&PathBuf::try_new(CONFIG)?).await?;
+    let config = config::load().await?;
     let path = handle.path();
     let download = path.strip_prefix(DOWNLOADS);
     if path == SETTINGS {

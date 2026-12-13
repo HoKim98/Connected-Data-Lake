@@ -22,9 +22,6 @@ pub(crate) const NAVIGATE: &str = "navigate";
 /// management system names (OpenID Connect Core 1.0 clause 3.1.2.1).
 pub(crate) const CALLBACK: &str = "/auth/callback";
 
-/// The settings file that the deployment mounts from its ConfigMap.
-pub(crate) const CONFIG: &str = "/etc/wasm-direct-console/config.json";
-
 /// The header that names the media type of an answer (RFC 9110 clause
 /// 8.3).
 pub(crate) const CONTENT_TYPE: &str = "content-type";
