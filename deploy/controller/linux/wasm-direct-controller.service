@@ -8,6 +8,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# The current controller reports its successor as MAINPID before it exits.
+NotifyAccess=main
 # 교시: "설치는 winget, deb, yum 등 패키징 방식만 허용한다. 예외는 없다."
 ExecStart=/opt/wasm-direct/bin/wasm-direct-controller --http --account --desktop --filesystem --mount --relay --share --tray --update --vpn --workspace
 RuntimeDirectory=wasm-direct-controller
