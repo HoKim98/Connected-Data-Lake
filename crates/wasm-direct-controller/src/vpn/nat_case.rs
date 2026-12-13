@@ -1,7 +1,7 @@
 //! Isolated NAT case driven by
 //! crates/wasm-direct-controller/scripts/vpn-nat.sh.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::net::{SocketAddr, SocketAddrV4};
 
 use wasm_direct_core::{RuntimeBuilder, default::TryDefault};
@@ -73,11 +73,22 @@ fn controller_nat() {
                 stun,
                 account,
             } => {
-                let mut http =
-                    Http::listen(listen, log.detach()).await.unwrap();
-                let switches = Vpn::switch(Command::new("controller"))
-                    .try_get_matches_from(["controller", "--vpn"])
-                    .unwrap();
+                let live = listen.is_none();
+                assert_eq!(live, relay_address().is_none());
+                let mut switches = vec!["controller", "--vpn"];
+                if live {
+                    switches.extend(["--http", "--relay"]);
+                }
+                let switches = Relay::switch(Http::switch(Vpn::switch(
+                    Command::new("controller"),
+                )))
+                .try_get_matches_from(switches)
+                .unwrap();
+                let mut http = if let Some(listen) = listen {
+                    Http::listen(listen, log.detach()).await.unwrap()
+                } else {
+                    Http::bind(&switches, log.detach()).await.unwrap().unwrap()
+                };
                 let mut stage = "initial";
                 let options = VpnOptions {
                     keepalive: 0,
@@ -88,7 +99,7 @@ fn controller_nat() {
                 };
                 let vpn = Vpn::open(
                     &switches,
-                    log,
+                    log.detach(),
                     PathBuf::try_from(String::from("settings.json")).unwrap(),
                     Some(options),
                     None,
@@ -104,11 +115,26 @@ fn controller_nat() {
                     issuer: String::new(),
                     key: Some(account.clone()),
                     name: None,
-                    sub: account,
+                    sub: format!("{account}-console"),
                     username: None,
                 };
+                let account = if live {
+                    let relay =
+                        Relay::open(&switches, Some(vpn.accounts()), log)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    spawn_local(relay.run(
+                        Some(user),
+                        Vec::new(),
+                        root.tx.detach(),
+                    ));
+                    None
+                } else {
+                    Some(user)
+                };
                 let owner = vpn.run(
-                    Some(user),
+                    account,
                     root.tx.detach(),
                     None::<fn() -> core::future::Ready<Result<()>>>,
                 );
@@ -159,7 +185,9 @@ fn controller_nat() {
 #[serde(tag = "role", rename_all = "snake_case")]
 enum Config {
     Node {
-        listen: SocketAddr,
+        // Omit for an isolated relay reached through the controller's normal
+        // registration and discovery paths.
+        listen: Option<SocketAddr>,
         stun: SocketAddrV4,
         account: String,
     },
