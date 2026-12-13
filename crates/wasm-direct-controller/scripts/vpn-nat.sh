@@ -8,6 +8,8 @@
 # Set CONTROLLER_NAT_CHECK_REFRESH=1 to observe STUN after initial success.
 # Set CONTROLLER_NAT_PUNCH_BLOCK_SECONDS to drop the initial direct punches.
 # Set CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1 to check expiry and recovery.
+# Set CONTROLLER_NAT_KEEPALIVE to an interval longer than the idle recovery
+# window to verify discovery renews a path before its next keepalive.
 # Set CONTROLLER_NAT_LATE_MEMBER=1 to add one peer to an empty relay directory.
 # Set CONTROLLER_NAT_MAPPING=destination for two destination-dependent NATs,
 # or explicit for a destination-dependent NAT and an explicit UDP mapping.
@@ -15,6 +17,8 @@
 set -euo pipefail
 
 idle_recovery=${CONTROLLER_NAT_CHECK_IDLE_RECOVERY:-0}
+keepalive=${CONTROLLER_NAT_KEEPALIVE:-0}
+[[ $keepalive =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( keepalive <= 65535 )) || exit 2
 mapping=${CONTROLLER_NAT_MAPPING:-independent}
 case "$mapping" in
     independent|destination|explicit) ;;
@@ -142,7 +146,7 @@ for side in a b; do
     mkdir -p "$side"
     tr -d '-' </proc/sys/kernel/random/uuid >"$side/machine-id"
     jq -n --arg listen "0.0.0.0:$http_port" --arg stun "$stun" --arg account "${evidence##*/}" \
-        '{role:"node",$listen,$stun,$account}' >"$side/config.json"
+        --argjson keepalive "$keepalive" '{role:"node",$listen,$stun,$account,$keepalive}' >"$side/config.json"
 done
 id_a=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' a/machine-id)
 id_b=$(sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/' b/machine-id)
@@ -322,11 +326,13 @@ if [[ $idle_recovery == 1 ]]; then
         state a >a/idle.json
         state b >b/idle.json
         if [[ ! -s a/expired.json ]] &&
-            jq -e '.keepalive == 0 and any(.peers[]; .path == "down")' a/idle.json >/dev/null; then
+            jq -e --argjson keepalive "$keepalive" \
+                '.keepalive == $keepalive and any(.peers[]; .path == "down")' a/idle.json >/dev/null; then
             cp a/idle.json a/expired.json
         fi
         if [[ ! -s b/expired.json ]] &&
-            jq -e '.keepalive == 0 and any(.peers[]; .path == "down")' b/idle.json >/dev/null; then
+            jq -e --argjson keepalive "$keepalive" \
+                '.keepalive == $keepalive and any(.peers[]; .path == "down")' b/idle.json >/dev/null; then
             cp b/idle.json b/expired.json
         fi
         if [[ -s a/expired.json && -s b/expired.json ]] &&

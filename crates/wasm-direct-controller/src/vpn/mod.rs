@@ -1885,21 +1885,20 @@ impl Vpn {
                     if let Ok((address, machines)) = found {
                         public = address.or(public);
                         known.extend(machines.keys().copied());
-                        // Rediscover failed or expired direct pairs with
-                        // keepalives off. An expired path may need new
-                        // candidates (ICE, RFC 8445 §9).
-                        if options.keepalive == 0 {
-                            let now = Self::now().await;
-                            peers.retain(|peer, pair| {
-                                pair.punches_left > 0
-                                    || pair.live_endpoint(now).is_some()
-                                    || (now.is_none()
-                                        && (pair.endpoint.is_some()
-                                            || pair.lan.is_some()))
-                                    || options.via.contains_key(peer)
-                                    || !machines.contains_key(peer)
-                            });
-                        }
+                        // Rediscover failed or expired direct pairs on the
+                        // directory schedule. Keepalives can be disabled or
+                        // arrive after the path expires. An expired path may
+                        // need new candidates (ICE, RFC 8445 §9).
+                        let now = Self::now().await;
+                        peers.retain(|peer, pair| {
+                            pair.punches_left > 0
+                                || pair.live_endpoint(now).is_some()
+                                || (now.is_none()
+                                    && (pair.endpoint.is_some()
+                                        || pair.lan.is_some()))
+                                || options.via.contains_key(peer)
+                                || !machines.contains_key(peer)
+                        });
                         // pop() takes the tail. Keep pending peers ahead of
                         // retries so one unreachable peer cannot starve them.
                         let mut discovered: Vec<_> = machines

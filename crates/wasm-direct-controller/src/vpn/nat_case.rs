@@ -72,6 +72,7 @@ fn controller_nat() {
                 listen,
                 stun,
                 account,
+                keepalive,
             } => {
                 let live = listen.is_none();
                 assert_eq!(live, relay_address().is_none());
@@ -91,7 +92,7 @@ fn controller_nat() {
                 };
                 let mut stage = "initial";
                 let options = VpnOptions {
-                    keepalive: 0,
+                    keepalive,
                     mtu: MTU,
                     preshared: Vec::new(),
                     via: BTreeMap::new(),
@@ -190,6 +191,8 @@ enum Config {
         listen: Option<SocketAddr>,
         stun: SocketAddrV4,
         account: String,
+        #[serde(default)]
+        keepalive: u16,
     },
     Relay {
         listen: SocketAddr,

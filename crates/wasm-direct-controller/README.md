@@ -97,8 +97,9 @@ independently of peer keepalives, following
 The controller gathers server-reflexive candidates using
 [RFC 8445, §5.1.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.1.2)
 and restarts unfinished direct checks when it observes a new candidate.
-With peer keepalives disabled, discovery also retries an initial exchange
-whose entire punch window elapsed without an authenticated packet.
+Directory discovery also retries an initial exchange whose entire punch
+window elapsed without an authenticated packet, independently of peer
+keepalives.
 
 Both peers send direct UDP punches to the advertised candidates. They retry
 within a bounded window to overlap the NAT mappings while the rendezvous
@@ -125,10 +126,11 @@ Set `CONTROLLER_NAT_PUNCH_BLOCK_SECONDS=7` and
 leaving relay and STUN reachable. The script checks direct recovery with
 zero peer keepalives before sending any ICMP traffic.
 Set `CONTROLLER_NAT_CHECK_IDLE_RECOVERY=1` to wait for both authenticated
-paths to expire with zero peer keepalives and verify that discovery
-reestablishes direct paths before either node sends further ICMP. The
-controller exchanges current candidates again for an expired path, following
-the ICE restart principle in [RFC 8445 §9](https://www.rfc-editor.org/rfc/rfc8445.html#section-9).
+paths to expire and verify that discovery reestablishes them before either
+node sends further ICMP. Add `CONTROLLER_NAT_KEEPALIVE=180` to verify
+recovery before the next peer keepalive. The controller exchanges current
+candidates again for an expired path, following the ICE restart principle
+in [RFC 8445 §9](https://www.rfc-editor.org/rfc/rfc8445.html#section-9).
 
 Run the NAT mapping cases separately with a fresh evidence directory each
 time. `CONTROLLER_NAT_MAPPING=destination` gives each controller a different
