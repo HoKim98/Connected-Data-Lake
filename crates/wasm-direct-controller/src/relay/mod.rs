@@ -1784,16 +1784,10 @@ impl Relay {
         }
         // 교시: "무중단 배포에는 마운트나 VPN, 원격 접속 등 일체 연결이
         // 끊기지 않게 하는 것을 포함한다."
-        // A stop waits for the closing frame of the relay and the answers in
-        // flight for `ENDED` at most, so the stop of a handover stands bound
-        // (DataPond-VM: "the relay owner stands past its stop" held the
-        // successor past its END of 120 s). A new account ends the session
-        // under the same bound, so its own session opens within `ENDED`
-        // while the relay sends no closing frame.
-        let mut bound = pin!(Fuse::terminated());
-        if *stopped || next.is_some() {
-            bound.set(time::sleep(ENDED).fuse());
-        }
+        // A local error can end the owner while the relay keeps sending
+        // heartbeats without acknowledging the close. Bound the wait for
+        // its closing frame on every exit so registration can resume.
+        let mut bound = pin!(time::sleep(ENDED).fuse());
         // The answer tasks hold eDMA works on their loopback streams, so the
         // bound ends the wait for the closing frame alone and the owner reads
         // on until each task ends: a task left at the end of the owner drops
@@ -2519,6 +2513,50 @@ mod cases {
             closed.tx.close().await.unwrap();
             open.rx.close().await.unwrap();
             open.tx.close().await.unwrap();
+        });
+    }
+
+    #[test]
+    fn local_session_fault_does_not_wait_for_a_relay_close_forever() {
+        use super::{Sender, consts::ENDED};
+        use wasm_direct_tls::{client, record::Record};
+
+        let runtime = RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local()
+            .unwrap();
+        runtime.block_on(async {
+            let local =
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+            // An unconnected socket cannot acknowledge the closing frame.
+            let socket = builtins::socket::bind_udp(local).await.unwrap();
+            let record = Record::new(&Default::default()).unwrap();
+            let sender = Sender::new(client::sender::Sender::new(
+                socket.as_raw_fd(),
+                record,
+            ));
+            let queue = pipe::pipe2(QUEUE).await.unwrap();
+            queue.tx.send(Message::Packet(Vec::new())).await.unwrap();
+            let error = {
+                let mut stopped = false;
+                let mut owner = pin!(Relay::own(
+                    &queue.rx, sender, queue.tx.detach(), local, Kind::Key,
+                    &mut stopped, None,
+                ));
+                let bound = pin!(builtins::time::sleep(ENDED * 2));
+                match select(owner.as_mut(), bound).await {
+                    Either::Left((result, _)) => result.err().unwrap(),
+                    Either::Right(_) => {
+                        queue.tx.send(Message::End(Ok(()))).await.unwrap();
+                        let _ = owner.await;
+                        panic!("relay session still waiting after the close deadline");
+                    }
+                }
+            };
+            assert_eq!(*error.kind(), ErrorKind::InvalidData);
+            queue.rx.close().await.unwrap();
+            queue.tx.close().await.unwrap();
+            socket.close().await.unwrap();
         });
     }
 
