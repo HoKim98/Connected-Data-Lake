@@ -26,7 +26,7 @@ pub use crate::consts::ledger::VM_GROUP_LABEL;
 use crate::{
     action::{Action, Outcome},
     attr,
-    config::{Config, machine_id_sources},
+    config::Config,
     fault::{Result, bail},
     kmod, lock,
     pci::{self, Binding, Function},
@@ -278,7 +278,7 @@ impl<'a> Ledger<'a> {
         }
         let demand = &request.demand;
         let class = self.class(&demand.class).await?;
-        let machine = machine_id().await?;
+        let machine = self.config.machine_id().await?;
         let excluded: BTreeSet<&str> =
             demand.exclude.iter().map(String::as_str).collect();
         let mut free: Vec<Survey> = self
@@ -1029,41 +1029,10 @@ pub async fn engines_busy(
     Ok(None)
 }
 
-/// The installed machine key. Services without a mounted system machine ID
-/// can receive it through their credential directory or a read-only bind
-/// mount. Older installations may keep it in the D-Bus state directory.
+/// The machine key selected by the host's service or installation.
+/// The service can set `WASM_DIRECT_MACHINE_ID_FILE` to an absolute path.
 pub async fn machine_id() -> Result<String> {
-    let installed = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
-    for path in installed {
-        if let Some(id) = attr::text_opt(path).await?
-            && valid_machine_id(&id)
-        {
-            return Ok(id);
-        }
-    }
-    let mut observed = None;
-    for path in machine_id_sources(&installed).await? {
-        if let Some(id) = attr::text_opt(&path).await? {
-            if !valid_machine_id(&id) {
-                bail!(InvalidData, "The service machine ID is invalid");
-            }
-            if observed.as_ref().is_some_and(|previous| previous != &id) {
-                bail!(InvalidData, "The service machine ID sources disagree");
-            }
-            observed = Some(id);
-        }
-    }
-    match observed {
-        Some(id) => Ok(id),
-        None => bail!(NotFound, "No installed or service machine ID"),
-    }
-}
-
-fn valid_machine_id(id: &str) -> bool {
-    id.len() == 32
-        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && u128::from_str_radix(id, 16)
-            .is_ok_and(|id| !matches!(id, u128::MIN | u128::MAX))
+    Config::default().machine_id().await
 }
 
 /// Milliseconds since the Unix epoch.

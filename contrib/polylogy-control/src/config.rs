@@ -445,19 +445,53 @@ fn credential_path(environment: &[u8], name: &str) -> Option<String> {
     Some(format!("{}/{name}", directory.trim_end_matches('/')))
 }
 
-/// Resolves a machine ID credential and bind-mounted host machine ID files.
-pub(crate) async fn machine_id_sources(
-    installed: &[&str],
-) -> Result<Vec<String>> {
-    let mut host = Config::default();
-    let table = attr::text(&host.proc_path("mountinfo")).await.ok();
-    if let Some(procfs) = table
-        .as_deref()
-        .and_then(|table| Mount::procfs(table, host.proc_root()))
-    {
-        host.procfs = procfs;
+impl Config {
+    /// Reads the machine ID using this configuration's process filesystem.
+    pub async fn machine_id(&self) -> Result<String> {
+        let mut host = self.clone();
+        if host.procfs.is_empty() {
+            let table = attr::text(&host.proc_path("mountinfo")).await.ok();
+            if let Some(procfs) = table
+                .as_deref()
+                .and_then(|table| Mount::procfs(table, host.proc_root()))
+            {
+                host.procfs = procfs;
+            }
+        }
+        machine_id_in(&host).await
     }
-    let environment = match attr::read(&host.proc_path("environ")).await {
+}
+
+async fn machine_id_in(host: &Config) -> Result<String> {
+    // Linux machine-id(5) and the legacy D-Bus installation location.
+    const INSTALLED: [&str; 2] =
+        ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+    let environment = attr::read(&host.proc_path("environ")).await;
+    if let Some(path) = environment.as_ref().ok().and_then(|environment| {
+        environment.split(|&byte| byte == 0).find_map(|entry| {
+            entry.strip_prefix(b"WASM_DIRECT_MACHINE_ID_FILE=")
+        })
+    }) {
+        let path = core::str::from_utf8(path)
+            .ok()
+            .filter(|path| path.starts_with('/'));
+        let Some(path) = path else {
+            bail!(InvalidInput, "The machine ID file path must be absolute");
+        };
+        let id = attr::text(path).await?;
+        if !valid_machine_id(&id) {
+            bail!(InvalidData, "The configured machine ID is invalid");
+        }
+        return Ok(id);
+    }
+    for path in INSTALLED {
+        if let Some(id) = attr::text_opt(path).await?
+            && valid_machine_id(&id)
+        {
+            return Ok(id);
+        }
+    }
+    let environment = match environment {
         Ok(environment) => environment,
         Err(error) if *error.kind() == ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
@@ -466,22 +500,45 @@ pub(crate) async fn machine_id_sources(
     if let Some(path) = credential_path(&environment, "machine-id") {
         paths.push(path);
     }
+    let table = attr::text(&host.proc_path("mountinfo")).await.ok();
     for mount in table
         .iter()
         .flat_map(|table| table.lines())
         .filter_map(Mount::parse)
     {
-        if installed
+        if INSTALLED
             .iter()
             .any(|source| mount.is_read_only_bind_of(source))
         {
             let path = mount.path();
-            if !installed.contains(&path.as_str()) && !paths.contains(&path) {
+            if !INSTALLED.contains(&path.as_str()) && !paths.contains(&path) {
                 paths.push(path);
             }
         }
     }
-    Ok(paths)
+    let mut observed = None;
+    for path in paths {
+        if let Some(id) = attr::text_opt(&path).await? {
+            if !valid_machine_id(&id) {
+                bail!(InvalidData, "The service machine ID is invalid");
+            }
+            if observed.as_ref().is_some_and(|previous| previous != &id) {
+                bail!(InvalidData, "The service machine ID sources disagree");
+            }
+            observed = Some(id);
+        }
+    }
+    match observed {
+        Some(id) => Ok(id),
+        None => bail!(NotFound, "No installed or service machine ID"),
+    }
+}
+
+fn valid_machine_id(id: &str) -> bool {
+    id.len() == 32
+        && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && u128::from_str_radix(id, 16)
+            .is_ok_and(|id| !matches!(id, u128::MIN | u128::MAX))
 }
 
 /// Resolves the state directory from the host process's startup environment.
