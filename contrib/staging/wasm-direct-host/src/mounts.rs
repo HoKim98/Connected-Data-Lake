@@ -128,11 +128,7 @@ impl Mounts {
         if let Ok(table) = Self::read().await {
             for &source in sources {
                 for path in table.read_only_file_mounts(source) {
-                    let path = path?;
-                    if sources.contains(&&**path) {
-                        continue;
-                    }
-                    match wasm_direct_core::fs::read(&path).await {
+                    match wasm_direct_core::fs::read(&path?).await {
                         Err(error) if *error.kind() == ErrorKind::NotFound => {}
                         result => return result,
                     }
