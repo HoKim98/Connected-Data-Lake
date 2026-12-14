@@ -32,7 +32,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VmSpec {
-    /// The qemu tool name.
+    /// The qemu tool name or path. An omitted value resolves the system
+    /// emulator for the host architecture using the configured tool paths.
     pub qemu: String,
     /// The `-machine` value.
     pub machine: String,
@@ -66,7 +67,7 @@ pub struct VmSpec {
 impl Default for VmSpec {
     fn default() -> Self {
         Self {
-            qemu: String::from("qemu-system-x86_64"),
+            qemu: String::new(),
             machine: String::from("q35,accel=kvm,kernel-irqchip=split"),
             cpu: String::from("host"),
             vcpus: 0,
@@ -383,6 +384,29 @@ pub fn group_of(config: &Config, id: &str) -> Group {
     Group::named(config, &format!("vm-{id}"))
 }
 
+async fn qemu_program(config: &Config, spec: &VmSpec) -> Result<String> {
+    if !spec.qemu.is_empty() {
+        return process::resolve(config, &spec.qemu).await;
+    }
+    let uname = process::run(config, "uname", &["-m"]).await?.success()?;
+    let arch = uname.stdout.trim();
+    if arch.is_empty()
+        || !arch
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        bail!(InvalidData, "uname did not report a valid machine architecture");
+    }
+    // QEMU groups the kernel's architecture variants under one binary.
+    let arch = match arch {
+        "i386" | "i486" | "i586" | "i686" => "i386",
+        "armv5tel" | "armv6l" | "armv7l" | "armv8l" => "arm",
+        "ppc64le" => "ppc64",
+        _ => arch,
+    };
+    process::resolve(config, &format!("qemu-system-{arch}")).await
+}
+
 /// Starts the VM of a lease: cgroup on the NUMA node, `cgexec` + qemu
 /// daemonized, and the pid from its pidfile.
 pub async fn start(
@@ -391,6 +415,7 @@ pub async fn start(
     spec: &VmSpec,
     functions: &[Passthrough],
 ) -> Result<Running> {
+    let qemu = qemu_program(config, spec).await?;
     let numa = spec.numa.or_else(|| shared_numa(functions));
     let memory = memory(config, numa, spec).await?;
     let mut group = group_of(config, id);
@@ -408,7 +433,6 @@ pub async fn start(
     }
     attr::mkdir(&config.state_path("vm")).await?;
     let files = VmFiles::of(config, id);
-    let qemu = process::resolve(config, &spec.qemu).await?;
     let mut argv = alloc::vec![qemu];
     argv.extend(arguments(id, spec, functions, memory, vcpus, &files));
     cgroup::create(config, &group).await?;
