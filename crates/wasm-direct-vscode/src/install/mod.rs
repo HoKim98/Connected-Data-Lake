@@ -16,9 +16,7 @@ use self::consts::{COMMANDS, ID, PROGRAM, WAIT};
 
 cfg_select! {
     windows => {
-        use alloc::format;
-
-        use self::consts::{DATA, LOCAL};
+        use self::consts::{DATA, LOCAL, SEARCH};
     }
     _ => {
         use self::consts::WORKING;
@@ -39,6 +37,8 @@ cfg_select! {
 pub struct Install {
     program: String,
     #[cfg(windows)]
+    search: String,
+    #[cfg(windows)]
     working: String,
 }
 
@@ -49,7 +49,9 @@ impl Install {
         let switch = Arg::new(ID).long(ID).action(ArgAction::SetTrue);
         let command = command.arg(switch);
         cfg_select! {
-            windows => command.arg(Arg::new(DATA).long(DATA).env(LOCAL)),
+            windows => command
+                .arg(Arg::new(DATA).long(DATA).env(LOCAL))
+                .arg(Arg::new(SEARCH).long(SEARCH).env("PATH").hide(true)),
             _ => command,
         }
     }
@@ -65,9 +67,15 @@ impl Install {
                 if working.is_empty() {
                     return None;
                 }
-                let base = working.trim_end_matches(['\\', '/']);
-                let program = format!(r"{base}\{PROGRAM}");
-                Some(Self { program, working })
+                let search = matches
+                    .get_one::<String>(SEARCH)
+                    .cloned()
+                    .unwrap_or_default();
+                Some(Self {
+                    program: String::from(PROGRAM),
+                    search,
+                    working,
+                })
             }
             _ => Some(Self {
                 program: String::from(PROGRAM),
@@ -83,7 +91,9 @@ impl Install {
     pub async fn run(self) -> Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let program = system_program(&self.program)?;
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        let program = windows_program(&self.search, &self.program)?;
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let program = self.program;
         let working = cfg_select! {
             windows => self.working.as_str(),
@@ -108,6 +118,56 @@ impl Install {
         }
         Ok(())
     }
+}
+
+/// Resolves an executable using only the search path supplied by the account.
+#[cfg(windows)]
+fn windows_program(search: &str, name: &str) -> Result<String> {
+    use alloc::{vec, vec::Vec};
+    use core::ptr;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SearchPathW(
+            search: *const u16,
+            name: *const u16,
+            extension: *const u16,
+            capacity: u32,
+            path: *mut u16,
+            file_part: *mut *mut u16,
+        ) -> u32;
+    }
+
+    if search.is_empty() {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let search: Vec<_> = search.encode_utf16().chain([0]).collect();
+    let name: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let resolve = |capacity, path| {
+        // SAFETY: Both inputs are NUL terminated and the caller supplies
+        // a writable path buffer of the given capacity or a size query.
+        unsafe {
+            SearchPathW(
+                search.as_ptr(),
+                name.as_ptr(),
+                ptr::null(),
+                capacity,
+                path,
+                ptr::null_mut(),
+            )
+        }
+    };
+    let capacity = resolve(0, ptr::null_mut());
+    if capacity == 0 {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let mut path = vec![0; capacity as usize];
+    let length = resolve(capacity, path.as_mut_ptr());
+    if length == 0 || length >= capacity {
+        return Err(ErrorKind::NotFound.into());
+    }
+    String::from_utf16(&path[..length as usize])
+        .map_err(|_| ErrorKind::InvalidData.into())
 }
 
 /// Finds a utility on the operating system's POSIX executable search path.
@@ -217,8 +277,11 @@ mod cases {
         #[cfg(windows)]
         let install = {
             let working = system_directory();
-            let program = alloc::format!(r"{working}\where.exe");
-            Install { program, working }
+            Install {
+                program: String::from("where.exe"),
+                search: working.clone(),
+                working,
+            }
         };
         #[cfg(not(windows))]
         let install = Install {

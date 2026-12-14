@@ -34,16 +34,16 @@ cfg_select! {
             ],
         ];
 
-        /// The argument of the local application data of the user, where
-        /// Windows keeps the app execution alias of winget.
+        /// The argument of the working directory for the install commands.
         pub(super) const DATA: &str = "local-app-data";
 
         /// The environment value of the local application data of the user.
         pub(super) const LOCAL: &str = "LOCALAPPDATA";
 
-        /// The app execution alias of winget under the local application data
-        /// of the user.
-        pub(super) const PROGRAM: &str = r"Microsoft\WindowsApps\winget.exe";
+        /// The executable searched on the current account's PATH.
+        pub(super) const PROGRAM: &str = "winget.exe";
+
+        pub(super) const SEARCH: &str = "install-search-path";
     }
     _ => {
         /// The arguments of the shell that runs the one-line entry of the
