@@ -137,6 +137,11 @@ impl Http {
         Ok(http)
     }
 
+    /// The address this owner bound for its listener.
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
     /// A sending end of the pipe of the owner for the root owner: the first
     /// `None` it sends closes the listening socket, so the subsystem owners

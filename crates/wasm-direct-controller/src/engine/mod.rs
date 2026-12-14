@@ -963,8 +963,9 @@ async fn controller(
                         _ => || None,
                     };
                     let watch = match &http {
-                        Some(_) => {
-                            match Watch::open(
+                        Some(http) => {
+                            match Watch::open_at(
+                                http.address(),
                                 root.sender(),
                                 tx.detach(),
                                 words,
@@ -1177,7 +1178,7 @@ where
 /// completion failed both machines at a free in ntdll once the thread of
 /// 533u ended (DataPond-VM and DataPond-ARM, 533u -> 533v). An engine that
 /// ends clean with zero follower ends the process.
-#[cfg(feature = "engine")]
+#[cfg(all(feature = "engine", windows))]
 #[::wasm_direct_core::export(namespace = "controller", name = "engine")]
 pub async fn engine() -> Result<()> {
     let ended = ::wasm_direct_core::try_block_on(async {

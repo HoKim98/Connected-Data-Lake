@@ -717,8 +717,8 @@ impl Update {
     /// on Windows: the row of `INSTALLERS` for the platform and the
     /// architecture of the machine whose distribution is the first of the
     /// `ID` and `ID_LIKE` of os-release(5) with a row of its `VERSION_ID`
-    /// (`ROLLING` when it names none) and a format of `MANAGERS`, the form
-    /// of install.sh; its bytes through `download`; and its package manager
+    /// (`ROLLING` when it names none) and a format with an installed package
+    /// manager; its bytes through `download`; and its package manager
     /// started by `RUNNER` in a transient unit of the system manager by the
     /// eDMA process start of wasm-direct-core, outside the unit of this
     /// controller, so a package script that stops or starts that unit
@@ -731,7 +731,7 @@ impl Update {
         let [id, like, version] = FIELDS.map(|key| Self::field(release, key));
         let version = version.unwrap_or(ROLLING);
         let like = like.into_iter().flat_map(str::split_ascii_whitespace);
-        let mut names = id.into_iter().chain(like);
+        let names = id.into_iter().chain(like);
         let (resolver, trust) = Self::network().await?;
         let response =
             Self::follow(&resolver, &trust, HOST, INSTALLERS).await?;
@@ -741,29 +741,37 @@ impl Update {
         let rows = core::str::from_utf8(&response.body)?.lines();
         let rows: Vec<Vec<&str>> =
             rows.map(|row| row.split('\t').collect()).collect();
-        let row = names.find_map(|name| {
-            rows.iter().find_map(|row| match row[..] {
-                [
-                    platform,
-                    distribution,
-                    number,
-                    arch,
-                    format,
-                    sha256,
-                    file,
-                ] if (platform, distribution, number, arch)
-                    == (PLATFORM, name, version, ARCH) =>
+        let candidates = names.flat_map(|name| {
+            rows.iter().filter_map(move |row| match row[..] {
+                [platform, distribution, number, arch, format, sha256, file]
+                    if (platform, distribution, number, arch)
+                        == (PLATFORM, name, version, ARCH) =>
                 {
-                    let mut managers = MANAGERS.iter();
-                    let manager = managers.find(|manager| manager.0 == format);
-                    Some((manager?, sha256, file))
+                    Some((format, sha256, file))
                 }
                 _ => None,
             })
         });
-        let ((_, manager, arguments), sha256, file) =
-            row.ok_or(ErrorKind::NotFound)?;
-        let manager = system_program(manager).await?;
+        let mut selected = None;
+        'candidate: for (format, sha256, file) in candidates {
+            let Some((_, names, arguments)) =
+                MANAGERS.iter().find(|manager| manager.0 == format)
+            else {
+                continue;
+            };
+            for &name in *names {
+                match system_program(name).await {
+                    Ok(manager) => {
+                        selected = Some((manager, *arguments, sha256, file));
+                        break 'candidate;
+                    }
+                    Err(error) if *error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let (manager, arguments, sha256, file) =
+            selected.ok_or(ErrorKind::NotFound)?;
         let runner = system_program(RUNNER).await?;
         let row = Row {
             sha256: String::from(sha256),
@@ -810,12 +818,15 @@ impl Update {
     }
 
     /// The value of the field `key` of the os-release(5) text `release`,
-    /// its quotes left out, or `None` when no line names it.
+    /// its quotes left out, or `None` when it has no value.
     #[cfg(target_os = "linux")]
     fn field<'a>(release: &'a str, key: &str) -> Option<&'a str> {
-        let mut lines = release.lines();
-        let value = lines.find_map(|line| line.strip_prefix(key))?;
-        Some(value.trim_matches(QUOTES))
+        let value = release
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(key))?
+            .trim_matches(QUOTES);
+        (!value.is_empty()).then_some(value)
     }
 
     // 교시: "제거 과정엔 종료 과정이 당연히 포함된다."
@@ -2444,6 +2455,11 @@ mod cases {
         let fields = FIELDS.map(|key| Update::field(release, key));
         assert_eq!(fields, [Some("ubuntu"), Some("debian"), Some("26.04")]);
         assert_eq!(Update::field("ID=arch\n", FIELDS[2]), None);
+        assert_eq!(Update::field("VERSION_ID=\"\"\n", FIELDS[2]), None);
+        assert_eq!(
+            Update::field("VERSION_ID=1\nVERSION_ID=2\n", FIELDS[2]),
+            Some("2"),
+        );
     }
 
     /// The release of the controller: the manifest at `get.mobilex.kr` holds

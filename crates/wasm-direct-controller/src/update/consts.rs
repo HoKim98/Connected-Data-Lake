@@ -216,13 +216,13 @@ pub(super) const APP_INSTALLER: &str = "installer";
 #[cfg(target_os = "macos")]
 pub(super) const APP_INSTALL_TIMEOUT: u32 = 120_000;
 
-/// The package manager of each format of `INSTALLERS` and its arguments
-/// ahead of the path of the package, the forms of install.sh.
+/// System package managers that can install each format in `INSTALLERS`,
+/// in preference order, and their arguments before the package path.
 #[cfg(target_os = "linux")]
-pub(super) const MANAGERS: [(&str, &str, &[&str]); 3] = [
-    ("deb", "apt-get", &["install", "-y", "--reinstall"]),
-    ("pacman", "pacman", &["--upgrade", "--noconfirm"]),
-    ("rpm", "dnf", &["install", "-y"]),
+pub(super) const MANAGERS: [(&str, &[&str], &[&str]); 3] = [
+    ("deb", &["apt-get"], &["install", "-y", "--reinstall"]),
+    ("pacman", &["pacman"], &["--upgrade", "--noconfirm"]),
+    ("rpm", &["dnf", "yum"], &["install", "-y"]),
 ];
 
 /// The longest path of the executable of the controller its platform names:

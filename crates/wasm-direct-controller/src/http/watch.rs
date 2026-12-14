@@ -23,18 +23,6 @@ use wasm_direct_core::{
     thread::pool::{PoolBuilder, ThreadArgs, ThreadPool},
 };
 
-/// The address of the local HTTP owner the watch asks,
-/// `http://127.0.0.1:17832`.
-const LOCAL: SocketAddr = SocketAddr::V4(core::net::SocketAddrV4::new(
-    core::net::Ipv4Addr::LOCALHOST,
-    17_832,
-));
-
-/// The request of the watch: the information of the controller, answered
-/// by the local HTTP owner alone.
-const REQUEST: &[u8] =
-    b"GET /v1/info HTTP/1.1\r\nHost: 127.0.0.1:17832\r\nConnection: close\r\n\r\n";
-
 /// The head of the answer of a local HTTP owner that serves.
 const ANSWERED: &[u8] = b"HTTP/1.1 200";
 
@@ -80,6 +68,7 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// What the watch takes on its thread.
 struct Watched {
+    address: SocketAddr,
     root: TypedTx<Result<()>, RawFd>,
     log: TypedTx<String, RawFd>,
     relayed: fn() -> Option<[u64; 2]>,
@@ -106,12 +95,22 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Starts the watch on a thread of its own, the end of the controller
-    /// going to the root owner through `root`, its line to the log owner
-    /// through `log`, and the words of the relay sessions and of the session
-    /// of the key read through `relayed`, which answers `None` while no
-    /// account stands.
+    /// Starts the watch for the default local HTTP address.
     pub async fn open(
+        root: TypedTx<Result<()>, RawFd>,
+        log: TypedTx<String, RawFd>,
+        relayed: fn() -> Option<[u64; 2]>,
+    ) -> Result<Self> {
+        Self::open_at(super::consts::ADDRESS, root, log, relayed).await
+    }
+
+    /// Starts the watch of the HTTP owner at `address` on its own thread.
+    /// The end of the controller goes to the root owner through `root` and
+    /// its line to the log owner through `log`. The words of the relay
+    /// sessions and of the session of the key are read through `relayed`,
+    /// which answers `None` while no account stands.
+    pub(crate) async fn open_at(
+        address: SocketAddr,
         root: TypedTx<Result<()>, RawFd>,
         log: TypedTx<String, RawFd>,
         relayed: fn() -> Option<[u64; 2]>,
@@ -122,7 +121,13 @@ impl Watch {
             rt: RuntimeBuilder::try_default()?,
         };
         let pool = pool.build(Self::own).await?;
-        pool.send(Watched { root, log, relayed }).await?;
+        pool.send(Watched {
+            address,
+            root,
+            log,
+            relayed,
+        })
+        .await?;
         Ok(Self { pool })
     }
 
@@ -139,7 +144,12 @@ impl Watch {
 
     /// The work of the watch on its thread.
     async fn own(args: ThreadArgs<Watched>) -> Result<()> {
-        let Watched { root, log, relayed } = args.signal.next().await?;
+        let Watched {
+            address,
+            root,
+            log,
+            relayed,
+        } = args.signal.next().await?;
         if Self::pause(GRACE).await? {
             return Ok(());
         }
@@ -151,7 +161,7 @@ impl Watch {
             if Self::pause(EVERY).await? {
                 return Ok(());
             }
-            let asked = Self::ask(LOCAL, ASK).await;
+            let asked = Self::ask(address, ASK).await;
             misses = if asked { 0 } else { misses + 1 };
             let words = relayed();
             (silent, unkeyed) = Self::silences(words, last, silent, unkeyed);
@@ -269,7 +279,10 @@ impl Watch {
         };
         let raw = fd.as_raw_fd();
         let asked = async {
-            socket::send_exact(REQUEST, raw).await?;
+            let request = format!(
+                "GET /v1/info HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+            );
+            socket::send_exact(request.as_bytes(), raw).await?;
             let mut answer = alloc::vec::Vec::new();
             socket::recv(raw, &mut answer, PAGE, true).await?;
             Ok::<_, Error>(answer.starts_with(ANSWERED))
