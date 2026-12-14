@@ -33,6 +33,8 @@ pub struct Host {
 
 impl Host {
     /// Reads the identity of the machine and its host name once.
+    /// On Linux, the service can set `WASM_DIRECT_MACHINE_ID_FILE` to the
+    /// absolute path of its machine ID file.
     pub async fn read() -> Result<Self> {
         let (digits, name) = Self::machine().await?;
         let id = u128::from_str_radix(digits.trim_end(), RADIX);
@@ -77,19 +79,60 @@ cfg_select! {
             /// Reads the installed, service-provided or physical identity
             /// and the host name reported by the kernel.
             async fn machine() -> Result<(String, String)> {
+                let mounts = Mounts::read().await;
+                let environment = match mounts.as_ref().ok() {
+                    Some(mounts) => Self::environment(mounts).await,
+                    None => Ok(Vec::new()),
+                };
+                if let Some(path) = environment.as_ref().ok().and_then(|env| {
+                    Self::environment_value(
+                        env,
+                        b"WASM_DIRECT_MACHINE_ID_FILE=",
+                    )
+                }) {
+                    if !path.starts_with(b"/") {
+                        bail!(
+                            InvalidInput,
+                            "the machine ID file must be an absolute path"
+                        );
+                    }
+                    let path = PathBuf::try_new(path)?;
+                    let Some(id) = Self::installed_id(&path).await? else {
+                        bail!(
+                            InvalidData,
+                            "the configured machine ID file is missing or invalid"
+                        );
+                    };
+                    return Ok((id, linux::hostname()?));
+                }
                 let id = PathBuf::try_new(MACHINE_ID)?;
                 let id = match Self::installed_id(&id).await? {
                     Some(id) => id,
                     None => {
-                        let mounts = Mounts::read().await?;
-                        let procfs = mounts.procfs()?;
-                        match Self::service_id(&mounts, &procfs).await? {
+                        let mounts = mounts?;
+                        match Self::service_id(&mounts, &environment?).await? {
                             Some(id) => id,
                             None => Self::physical(&mounts).await?,
                         }
                     }
                 };
                 Ok((id, linux::hostname()?))
+            }
+
+            async fn environment(mounts: &Mounts) -> Result<Vec<u8>> {
+                let procfs = mounts.procfs()?;
+                match Mounts::read_proc_file(&procfs.join("self/environ")).await
+                {
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            ErrorKind::NotFound | ErrorKind::PermissionDenied
+                        ) =>
+                    {
+                        Ok(Vec::new())
+                    }
+                    environment => environment,
+                }
             }
 
             async fn installed_id(path: &PathBuf) -> Result<Option<String>> {
@@ -108,35 +151,20 @@ cfg_select! {
             /// agree.
             async fn service_id(
                 mounts: &Mounts,
-                procfs: &PathBuf,
+                environment: &[u8],
             ) -> Result<Option<String>> {
-                let mut observed =
-                    match Mounts::read_proc_file(&procfs.join("self/environ"))
-                        .await
-                    {
-                        Ok(environment) => {
-                            match Self::credentials_directory(&environment) {
-                                Some(directory) => {
-                                    Self::installed_id(
-                                        &PathBuf::try_new(directory)?
-                                            .join("machine-id"),
-                                    )
-                                    .await?
-                                }
-                                None => None,
-                            }
-                        }
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                ErrorKind::NotFound
-                                    | ErrorKind::PermissionDenied
-                            ) =>
-                        {
-                            None
-                        }
-                        Err(error) => return Err(error),
-                    };
+                let mut observed = None;
+                if let Some(directory) = Self::environment_value(
+                    environment,
+                    b"CREDENTIALS_DIRECTORY=",
+                )
+                .filter(|path| path.starts_with(b"/"))
+                {
+                    observed = Self::installed_id(
+                        &PathBuf::try_new(directory)?.join("machine-id"),
+                    )
+                    .await?;
+                }
                 for path in mounts.read_only_file_mounts(MACHINE_ID) {
                     let path = path?;
                     if let Some(id) = Self::installed_id(&path).await? {
@@ -156,14 +184,13 @@ cfg_select! {
                 Ok(observed)
             }
 
-            fn credentials_directory(environment: &[u8]) -> Option<&str> {
-                environment.split(|&byte| byte == 0).find_map(|entry| {
-                    let value =
-                        entry.strip_prefix(b"CREDENTIALS_DIRECTORY=")?;
-                    core::str::from_utf8(value)
-                        .ok()
-                        .filter(|path| path.starts_with('/'))
-                })
+            fn environment_value<'a>(
+                environment: &'a [u8],
+                key: &[u8],
+            ) -> Option<&'a [u8]> {
+                environment
+                    .split(|&byte| byte == 0)
+                    .find_map(|entry| entry.strip_prefix(key))
             }
 
             /// Whether the content `id` of `/etc/machine-id` names an
