@@ -221,9 +221,9 @@ The shell samples exact-key identities for all eight registrations, the
 selected direct endpoints and bidirectional ICMP during the workload. It
 fails if an endpoint process changes, a loopback socket stays in
 `CLOSE_WAIT` across samples, sockets remain after the load stops, or the
-controller logs a watchdog termination or panic. The evidence directory
-keeps HTTP counts and socket samples for each endpoint. The requested
-duration is additional to the registration and update checks.
+controller logs a watchdog startup failure, termination or panic. The
+evidence directory keeps HTTP counts and socket samples for each endpoint.
+The requested duration is additional to the registration and update checks.
 
 ## The wasm-direct-core parts it carries out
 

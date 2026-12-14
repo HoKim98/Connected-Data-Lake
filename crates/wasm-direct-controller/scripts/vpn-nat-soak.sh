@@ -106,7 +106,7 @@ controller_soak() {
     soak_probe a "$pid_a" "$id_a" "$b" "$endpoint_b"
     soak_probe b "$pid_b" "$id_b" "$a" "$endpoint_a"
     status=0
-    grep -Ei 'panicked at|the controller ends to start again:' \
+    grep -Ei 'panicked at|failed to start the watch of the controller:|the controller ends to start again:' \
         {a,b}/controller.log {a,b}/controller-logs/*.log >soak-faults.log || status=$?
     (( status == 1 ))
     printf '%s\t%s\t%s\n' "$((SECONDS - started))" "$pid_a" "$pid_b" >soak-passed.tsv
